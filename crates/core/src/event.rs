@@ -998,6 +998,29 @@ pub enum Event {
         /// Every step of the issue, from 1.
         steps: Vec<crate::model::IssueStep>,
     },
+    /// The read of a step's session in the service that captures sessions
+    /// came back: the person's corrections, the judge's verdicts and the
+    /// lessons it was given. Applying it keeps it on the step, once, and
+    /// changes no `version`.
+    StepFeedback {
+        /// The issue.
+        issue: IssueId,
+        /// The step's number.
+        step: u32,
+        /// What the read found.
+        feedback: crate::model::SessionFeedback,
+    },
+    /// A step's outcome was sent to the service that captures sessions, or
+    /// its last try failed. Applying it keeps it on the step, once, and
+    /// changes no `version`.
+    StepOutcomeSent {
+        /// The issue.
+        issue: IssueId,
+        /// The step's number.
+        step: u32,
+        /// When, or why it failed.
+        sent: crate::model::OutcomeSent,
+    },
     /// A person or an outside client set a record (`set_record`).
     RecordSet {
         /// The record, at its new version, with its body.
@@ -1159,6 +1182,8 @@ kinds!(
     StepEnded,
     StepLost,
     StepsImported,
+    StepFeedback,
+    StepOutcomeSent,
     RecordSet,
     RecordRemoved,
     TextKept,

@@ -625,6 +625,8 @@ fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row() {
         base: None,
         issue_text: None,
         corpus: None,
+        feedback: None,
+        outcome_sent: None,
         issue: twelve.clone(),
         step: 1,
         stage: "plan".into(),
@@ -696,6 +698,8 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
         base: None,
         issue_text: None,
         corpus: None,
+        feedback: None,
+        outcome_sent: None,
         issue: IssueId::new(project, key),
         step: n,
         stage: stage.into(),
@@ -747,6 +751,41 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
         Event::StepChanged { step: changed },
         Event::StepLost { step: lost },
     ]);
+    // The read of a session and the send of an outcome, which change no
+    // version, are written in the step's row too.
+    let twelve = IssueId::new("ankh", "12");
+    events.push(vec![
+        Event::StepFeedback {
+            issue: twelve.clone(),
+            step: 1,
+            feedback: store::core::model::SessionFeedback {
+                read_ms: 1_764_772_460_000,
+                judged: true,
+                corrections: vec![store::core::model::Correction {
+                    turn: "41".into(),
+                    prompt: "No, the other bell".into(),
+                    evidence: Some("the person named another bell".into()),
+                }],
+                verdicts: vec![store::core::model::SessionVerdict {
+                    judge: "judge-model".into(),
+                    rubric: None,
+                    verdict: "partial".into(),
+                    score_hundredths: Some(62),
+                    reason: "It rang the wrong bell first".into(),
+                }],
+                arm: Some("mod".into()),
+                ..Default::default()
+            },
+        },
+        Event::StepOutcomeSent {
+            issue: twelve.clone(),
+            step: 1,
+            sent: store::core::model::OutcomeSent {
+                at_ms: 1_764_772_460_001,
+                failed: None,
+            },
+        },
+    ]);
     let (made, world) = made(events);
     assert_eq!(world.steps.len(), 4, "{:?}", world.steps);
     block_on(store.commit(made)).expect("a commit");
@@ -774,6 +813,11 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
         .get("n");
     assert_eq!(n, 1, "the load sent {n} statements");
     assert_eq!(kept.steps, world.steps);
+    let read = &kept.steps[&(twelve, 1)];
+    assert!(
+        read.feedback.is_some() && read.outcome_sent.is_some(),
+        "{read:?}"
+    );
     let open = kept.steps_of(None, Some(&ProjectId::new("ankh")), true);
     assert_eq!(
         open.iter()
@@ -983,6 +1027,8 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
         base: Some("c0ffee0000000000000000000000000000000000".into()),
         issue_text: Some(format!("sha256:{}", hash_of(b"Find who rang the bell"))),
         corpus: None,
+        feedback: None,
+        outcome_sent: None,
     };
     events.push(vec![
         Event::StepStarted { step },

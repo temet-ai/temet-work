@@ -15,8 +15,6 @@ pub mod ext;
 mod follow;
 pub mod history;
 pub mod mcp;
-#[cfg(feature = "mike")]
-pub mod mike_notes;
 pub mod onboard;
 mod retry;
 #[cfg(feature = "store")]
@@ -125,10 +123,16 @@ pub fn parts_with_extensions(
     #[cfg(feature = "store")]
     parts.push(Box::new(store::Stores));
     #[cfg(feature = "mike")]
-    parts.push(Box::new(match mike_notes::Inspect::from_env() {
-        Some(api) => mike::Mike::with(std::sync::Arc::new(api)),
-        None => mike::Mike::default(),
-    }));
+    {
+        #[cfg(feature = "mike-inspect")]
+        let part = match inspect::mike::Inspect::from_env() {
+            Some(api) => mike::Mike::with(std::sync::Arc::new(api)),
+            None => mike::Mike::default(),
+        };
+        #[cfg(not(feature = "mike-inspect"))]
+        let part = mike::Mike::default();
+        parts.push(Box::new(part));
+    }
     #[cfg(feature = "mirror")]
     {
         #[cfg(feature = "mirror-github")]

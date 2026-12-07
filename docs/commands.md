@@ -321,7 +321,8 @@ way; the command line has no `watch`. Between the views, a follower is sent a `w
 reply holding the one workflow each time a client sets an issue's workflow (see "An issue's
 workflow"), and a `steps` reply holding the one step each time a step is started, changed,
 ended or lost, and every step of the issue each time steps are imported (see "An issue's
-steps"), and a `notes` reply holding the one note, with its text and step, each time a note
+steps"; none when the daemon keeps what mike holds of a step's session or that its outcome was
+sent), and a `notes` reply holding the one note, with its text and step, each time a note
 is written (see "Notes on an issue"), whichever daemon on the database kept it. A follower
 keys notes by their id. A follower
 so slow that it misses one
@@ -1273,6 +1274,18 @@ is over 16,000,000 bytes) and `why` when it could not be read. The manifest arri
 answer, so a `steps` read right after may not hold it yet. Nothing is started, and no setting turns it off. The text of each file is kept by
 its key in `texts`; `keep_text` refuses every key that starts with `sha256:`.
 
+When mike's inspect API is configured (`MIKE_INSPECT_URL`) and a session step has ended, the
+daemon that keeps the issue's steps fills in two more fields, each without changing `version`.
+`feedback` is what mike held of the step's session, read once mike can have judged it (40
+minutes after the end, and again 10 minutes, 1 hour and 6 hours after a try that failed or
+found no verdict): `read` (`found`, `missing` when mike does not hold the session, or `failed`
+after the last try, with `why`), `read_ms`, `judged`, `corrections` (each turn a person
+corrected: `turn`, `prompt` and `evidence`), `verdicts` (`judge`, `rubric`, `verdict`,
+`score_hundredths` and `reason`), `lessons` (`id` and `text`) and `arm`, the lesson arm, when
+mike gives one; at most 20 of each list, each text cut to 1,000 characters. `outcome_sent` says
+when the step's outcome went to mike, once its issue is done: `at_ms`, and `failed` with why
+when the last try failed. A `steps` read shows both; a follower is sent no reply for either.
+
 `stage` is the name of the workflow's stage, compared as it is. `seat`, which may be left
 out, names one of the stage's seats, such as `reviewer-2` for the second of its reviewers; one
 that is given takes 1 to 64 characters, on an import too. `kind` is `session` or `command`; a
@@ -1366,7 +1379,9 @@ done issue goes to the daemon that holds its project, and is refused naming anot
 has paused its work refuses them too. A
 body over 1,000,000 bytes as JSON is refused with its size. Each start, change, end and loss is an
 event, and so is each import; a client that follows the view (`watch`) is sent a `steps` reply
-with the one step, or with every step of the issue for an import.
+with the one step, or with every step of the issue for an import. The daemon's own `feedback`
+and `outcome_sent` on a step are events too (`StepFeedback` and `StepOutcomeSent`), and send no
+`steps` reply.
 
 ## A client's records and texts
 

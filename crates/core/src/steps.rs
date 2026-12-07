@@ -542,6 +542,8 @@ impl World {
             base: self.base_of(issue, None),
             issue_text: None,
             corpus: None,
+            feedback: None,
+            outcome_sent: None,
         })
     }
 
@@ -682,6 +684,8 @@ impl World {
             base: None,
             issue_text: None,
             corpus: None,
+            feedback: None,
+            outcome_sent: None,
         };
         let mut incoming: Vec<&ImportedStep> = steps.iter().collect();
         incoming.sort_by_key(|s| (s.started_ms, s.step));
@@ -803,6 +807,133 @@ impl World {
             .collect()
     }
 
+    /// The ended session steps whose session has not been read yet, on the
+    /// issues this daemon keeps the steps of ([`World::keeps_steps`]): only
+    /// that daemon asks the service that captures sessions.
+    pub fn sessions_to_read(&self) -> impl Iterator<Item = &IssueStep> + '_ {
+        self.ended_sessions()
+            .filter(|s| s.feedback.is_none())
+            .filter(|s| self.keeps_steps(&s.issue))
+    }
+
+    /// The ended session steps of done issues whose outcome has not been
+    /// sent yet, on the issues this daemon keeps the steps of.
+    pub fn outcomes_to_send(&self) -> impl Iterator<Item = &IssueStep> + '_ {
+        self.ended_sessions()
+            .filter(|s| s.outcome_sent.is_none())
+            .filter(|s| {
+                self.issues
+                    .get(&s.issue)
+                    .is_some_and(|i| i.stage == Stage::Done)
+            })
+            .filter(|s| self.keeps_steps(&s.issue))
+    }
+
+    /// The steps that ran a session, have its id and have ended.
+    fn ended_sessions(&self) -> impl Iterator<Item = &IssueStep> + '_ {
+        self.steps
+            .values()
+            .filter(|s| s.session.is_some() && !s.is_open())
+    }
+
+    /// What came of `step`, from what the world holds of its issue: which run
+    /// of its stage it was in, whether that stage ran again after that run,
+    /// how many steps each stage ran, how many a person ran
+    /// again, how many ended lost, stopped or failed, and the loop's own
+    /// counts when a loop agent worked the issue.
+    pub fn step_outcome(&self, step: &IssueStep) -> crate::model::StepOutcome {
+        let mut all: Vec<&IssueStep> = self.steps_on(&step.issue).collect();
+        all.sort_by_key(|s| (s.started_ms, s.step));
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        // A run of a stage is an unbroken stretch of its steps in start order,
+        // whatever their seats: the reviewers and the arbiter of one round are
+        // one run, and the stage runs again only after another stage ran.
+        let mut runs = 0u32;
+        let mut this_run = 0u32;
+        let mut later_run = false;
+        let mut previous: Option<&str> = None;
+        for s in &all {
+            if s.stage == step.stage && previous != Some(s.stage.as_str()) {
+                runs += 1;
+                later_run |= this_run != 0;
+            }
+            previous = Some(s.stage.as_str());
+            if s.step == step.step {
+                this_run = runs;
+            }
+        }
+        let mut stages = BTreeMap::new();
+        for s in &all {
+            *stages.entry(s.stage.clone()).or_insert(0u32) += 1;
+        }
+        let issue = self.issues.get(&step.issue);
+        crate::model::StepOutcome {
+            issue: step.issue.clone(),
+            step: step.step,
+            stage: step.stage.clone(),
+            seat: step.seat.clone(),
+            result: step.result.clone(),
+            stage_round: this_run,
+            stage_ran_again: later_run,
+            stages,
+            run_again: count(all.iter().filter(|s| s.again).count()),
+            unfinished: count(
+                all.iter()
+                    .filter(|s| {
+                        matches!(
+                            s.result,
+                            Some(
+                                StepResult::Lost(_)
+                                    | StepResult::Stopped(_)
+                                    | StepResult::Failed(_)
+                            )
+                        )
+                    })
+                    .count(),
+            ),
+            loop_counts: issue.filter(|i| i.started_by.is_some()).map(|i| {
+                crate::model::LoopCounts {
+                    merged: i.has_merged,
+                    closed_by_loop: i.closed_by_loop,
+                    review_rounds: i.rounds(),
+                    send_backs: i.send_backs,
+                    overturned: self.overturned_on(&step.issue),
+                }
+            }),
+        }
+    }
+
+    /// Keeps what the read of a step's session found on the step, unless the
+    /// step is gone or has one already. It changes no `version`: that counts
+    /// the client's own changes.
+    pub(crate) fn keep_feedback(
+        &mut self,
+        issue: &IssueId,
+        step: u32,
+        feedback: &crate::model::SessionFeedback,
+    ) {
+        if let Some(s) = self.steps.get_mut(&(issue.clone(), step))
+            && s.feedback.is_none()
+        {
+            s.feedback = Some(feedback.clone());
+        }
+    }
+
+    /// Keeps that a step's outcome was sent, unless the step is gone or has
+    /// one already. It changes no `version`.
+    pub(crate) fn keep_outcome_sent(
+        &mut self,
+        issue: &IssueId,
+        step: u32,
+        sent: &crate::model::OutcomeSent,
+    ) {
+        if let Some(s) = self.steps.get_mut(&(issue.clone(), step))
+            && s.outcome_sent.is_none()
+        {
+            s.outcome_sent = Some(sent.clone());
+        }
+    }
+
     /// A [`Event::StepLost`] for each step whose lease has passed at
     /// `now_ms`, on an issue this daemon keeps the steps of.
     pub fn lapsed_steps(&self, now_ms: u64) -> Vec<Event> {
@@ -874,9 +1005,21 @@ impl World {
 
     /// Keeps `step` as an event brings it, with its lease. A daemon commits a
     /// stream only at the version it has applied, so an event never brings
-    /// an older step than the one kept.
+    /// an older step than the one kept. The read of its session and the send
+    /// of its outcome, which change no version, stay when the event's step
+    /// has none.
     pub(crate) fn keep_step(&mut self, step: &IssueStep) {
         let key = (step.issue.clone(), step.step);
+        let mut step = step.clone();
+        if let Some(kept) = self.steps.get(&key) {
+            if step.feedback.is_none() {
+                step.feedback.clone_from(&kept.feedback);
+            }
+            if step.outcome_sent.is_none() {
+                step.outcome_sent.clone_from(&kept.outcome_sent);
+            }
+        }
+        let step = &step;
         match step.until_ms {
             Some(until) if step.is_open() && self.keeps_steps(&step.issue) => {
                 self.leases.raise(&key, until);

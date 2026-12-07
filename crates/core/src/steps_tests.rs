@@ -584,6 +584,8 @@ fn the_wire_forms_are_the_contracts() {
         base: None,
         issue_text: None,
         corpus: None,
+        feedback: None,
+        outcome_sent: None,
         issue: issue("ankh", "6"),
         step: 2,
         stage: "plan".into(),
@@ -1924,3 +1926,251 @@ fn a_brief_or_setup_field_over_its_limit_is_refused() {
 
 #[allow(dead_code)]
 fn unused(_: Agent) {}
+
+#[test]
+fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
+    // Three plan-review rounds: two reviewers in each, and an arbiter only in
+    // the second. Each unbroken stretch of plan-review steps is one run.
+    let seven = issue("ankh", "7");
+    let mut w = world();
+    let steps = [
+        ("plan", None),
+        ("plan-review", Some("reviewer-1")),
+        ("plan-review", Some("reviewer-2")),
+        ("plan", None),
+        ("plan-review", Some("reviewer-1")),
+        ("plan-review", Some("reviewer-2")),
+        ("plan-review", Some("arbiter")),
+        ("plan", None),
+        ("plan-review", Some("reviewer-1")),
+        ("plan-review", Some("reviewer-2")),
+    ];
+    for (n, (stage, seat)) in steps.into_iter().enumerate() {
+        w.clock.now_ms = T0 + n as u64 * 60_000;
+        let mut command = session_start(&seven, stage, &format!("c1b2c3d{n}"));
+        if let Command::StartStep { seat: s, .. } = &mut command {
+            *s = seat.map(Into::into);
+        }
+        let number = started(&mut w, &command).step;
+        ended(
+            &mut w,
+            &seven,
+            number,
+            StepResult::Note(format!("0193a1b2-7c3d-7e4f-8a5b-00000000001{n}")),
+        );
+    }
+    let all: Vec<IssueStep> = w.steps_on(&seven).cloned().collect();
+    let run = |n: usize| {
+        let o = w.step_outcome(&all[n]);
+        (o.stage_round, o.stage_ran_again)
+    };
+    // reviewer-1 of round 1, reviewer-2 of round 1 (not a run again of
+    // reviewer-1), the arbiter of round 2 and reviewer-2 of round 3.
+    assert_eq!(run(1), (1, true));
+    assert_eq!(run(2), (1, true));
+    assert_eq!(run(6), (2, true));
+    assert_eq!(run(9), (3, false));
+    assert_eq!(run(7), (3, false));
+    assert_eq!(run(0), (1, true));
+}
+
+/// A start of a session step of `stage` on `on`, in the session `session`.
+fn session_start(on: &IssueId, stage: &str, session: &str) -> Command {
+    let mut command = start(on, stage, "morpork", true);
+    if let Command::StartStep { session: s, .. } = &mut command {
+        *s = Some(session.into());
+    }
+    command
+}
+
+/// Ends step `step` of `on` with `result`, returning its event.
+fn ended(w: &mut World, on: &IssueId, step: u32, result: StepResult) -> Event {
+    run(
+        w,
+        &Command::EndStep {
+            issue: on.clone(),
+            step,
+            result,
+            expect: None,
+        },
+    )
+    .expect("taken")
+    .expect("an end")
+}
+
+fn feedback(read_ms: u64) -> crate::model::SessionFeedback {
+    crate::model::SessionFeedback {
+        read_ms,
+        judged: true,
+        corrections: vec![crate::model::Correction {
+            turn: "41".into(),
+            prompt: "No, the other clock tower".into(),
+            evidence: None,
+        }],
+        arm: Some("mod".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_steps_feedback_is_kept_on_its_record_and_a_replay_gives_the_same() {
+    let six = issue("ankh", "6");
+    let mut w = world();
+    let base = w.clone();
+    let mut log = vec![Event::StepStarted {
+        step: started(&mut w, &session_start(&six, "plan", "a1b2c3d4")),
+    }];
+    log.push(ended(&mut w, &six, 1, StepResult::Stopped(())));
+    let version = w.steps_on(&six).next().expect("a step").version;
+    let read = Event::StepFeedback {
+        issue: six.clone(),
+        step: 1,
+        feedback: feedback(T0 + 1),
+    };
+    let sent = Event::StepOutcomeSent {
+        issue: six.clone(),
+        step: 1,
+        sent: crate::model::OutcomeSent {
+            at_ms: T0 + 2,
+            failed: None,
+        },
+    };
+    for e in [&read, &sent] {
+        assert_eq!(w.stream(e), Stream::Issue(six.clone()));
+        assert_eq!(news(e), None, "{e:?}");
+        w.apply(e);
+        log.push(e.clone());
+    }
+    let kept = w.steps_on(&six).next().expect("a step").clone();
+    assert_eq!(kept.version, version);
+    assert_eq!(kept.feedback, Some(feedback(T0 + 1)));
+    assert_eq!(kept.outcome_sent.as_ref().map(|s| s.at_ms), Some(T0 + 2));
+
+    // A replay of the log gives an equal record.
+    let replayed = base.replay_onto(&log).0;
+    assert_eq!(replayed.steps_on(&six).next(), Some(&kept));
+
+    // A second read, one for an unknown step, and the end applied again
+    // change nothing.
+    w.apply(&Event::StepFeedback {
+        issue: six.clone(),
+        step: 1,
+        feedback: feedback(T0 + 9),
+    });
+    w.apply(&Event::StepFeedback {
+        issue: six.clone(),
+        step: 9,
+        feedback: feedback(T0 + 9),
+    });
+    w.apply(&Event::StepOutcomeSent {
+        issue: six.clone(),
+        step: 1,
+        sent: crate::model::OutcomeSent {
+            at_ms: T0 + 9,
+            failed: None,
+        },
+    });
+    w.apply(&log[1]);
+    assert_eq!(w.steps_on(&six).collect::<Vec<_>>(), vec![&kept]);
+}
+
+#[test]
+fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps() {
+    let six = issue("ankh", "6");
+    let mut w = world();
+    // 1 ended in a session; 2 still runs; 3 ended and was read; 4 ended
+    // with no session.
+    started(&mut w, &session_start(&six, "plan", "a1b2c3d4"));
+    ended(&mut w, &six, 1, StepResult::Stopped(()));
+    started(&mut w, &session_start(&six, "review", "e5f6a7b8"));
+    started(&mut w, &session_start(&six, "implement", "c9d0e1f2"));
+    ended(
+        &mut w,
+        &six,
+        3,
+        StepResult::Failed("the clacks went down".into()),
+    );
+    w.apply(&Event::StepFeedback {
+        issue: six.clone(),
+        step: 3,
+        feedback: feedback(T0),
+    });
+    started(&mut w, &start(&six, "check", "morpork", true));
+    ended(&mut w, &six, 4, StepResult::Stopped(()));
+    let numbers = |steps: Vec<&IssueStep>| steps.iter().map(|s| s.step).collect::<Vec<_>>();
+    assert_eq!(numbers(w.sessions_to_read().collect()), vec![1]);
+    // Not done: no outcome yet.
+    assert_eq!(numbers(w.outcomes_to_send().collect()), Vec::<u32>::new());
+    w.apply(&Event::IssueSynced {
+        issue: six.clone(),
+        title: "The lamp on Treacle Mine Road 6".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: true,
+    });
+    assert_eq!(numbers(w.outcomes_to_send().collect()), vec![1, 3]);
+    w.apply(&Event::StepOutcomeSent {
+        issue: six.clone(),
+        step: 1,
+        sent: crate::model::OutcomeSent {
+            at_ms: T0,
+            failed: None,
+        },
+    });
+    assert_eq!(numbers(w.outcomes_to_send().collect()), vec![3]);
+    // Another daemon holds the issue: it reads and sends, not this one.
+    w.claims = Some(claims("carrot", &[], "vimes"));
+    assert_eq!(numbers(w.sessions_to_read().collect()), Vec::<u32>::new());
+    assert_eq!(numbers(w.outcomes_to_send().collect()), Vec::<u32>::new());
+}
+
+#[test]
+fn a_steps_outcome_counts_its_issues_steps() {
+    let seven = issue("ankh", "7");
+    let mut w = world();
+    for (n, stage) in ["plan", "plan-review", "plan", "plan-review", "implement"]
+        .into_iter()
+        .enumerate()
+    {
+        w.clock.now_ms = T0 + n as u64 * 60_000;
+        let number = u32::try_from(n + 1).expect("small");
+        started(
+            &mut w,
+            &session_start(&seven, stage, &format!("a1b2c3d{n}")),
+        );
+        let result = if n == 4 {
+            StepResult::Failed("the clacks went down".into())
+        } else {
+            StepResult::Note(format!("0193a1b2-7c3d-7e4f-8a5b-00000000000{n}"))
+        };
+        ended(&mut w, &seven, number, result);
+    }
+    let steps: Vec<IssueStep> = w.steps_on(&seven).cloned().collect();
+    let first = w.step_outcome(&steps[0]);
+    assert_eq!(first.stage_round, 1);
+    assert!(first.stage_ran_again);
+    assert_eq!(
+        first.stages,
+        [("implement", 1), ("plan", 2), ("plan-review", 2)]
+            .map(|(s, n)| (s.to_string(), n))
+            .into()
+    );
+    // Every start was a run again, and one step failed.
+    assert_eq!((first.run_again, first.unfinished), (5, 1));
+    // No loop agent worked ankh#7, so the loop kept no counts.
+    assert_eq!(first.loop_counts, None);
+    let third = w.step_outcome(&steps[2]);
+    assert_eq!((third.stage_round, third.stage_ran_again), (2, false));
+    // author-1 works ankh#6: its counts are the loop's, even at nought.
+    started(
+        &mut w,
+        &session_start(&issue("ankh", "6"), "plan", "b1b2c3d4"),
+    );
+    let six: Vec<IssueStep> = w.steps_on(&issue("ankh", "6")).cloned().collect();
+    let counts = w.step_outcome(&six[0]).loop_counts.expect("the loop's");
+    assert_eq!(
+        (counts.merged, counts.review_rounds, counts.send_backs),
+        (false, 0, 0)
+    );
+}

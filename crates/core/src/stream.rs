@@ -126,7 +126,9 @@ impl World {
             | E::StepChanged { step }
             | E::StepEnded { step }
             | E::StepLost { step } => issue(&step.issue),
-            E::StepsImported { issue: i, .. } => issue(i),
+            E::StepsImported { issue: i, .. }
+            | E::StepFeedback { issue: i, .. }
+            | E::StepOutcomeSent { issue: i, .. } => issue(i),
             E::CorpusRead { subject, .. } => match subject {
                 crate::corpus::Subject::Step { issue: i, .. } => issue(i),
                 crate::corpus::Subject::Agent { agent: a } => agent(a),

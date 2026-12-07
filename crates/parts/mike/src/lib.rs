@@ -1,190 +1,424 @@
-//! The mike part: each note an agent records in its session
-//! ([`Effect::Noted`]) is written to mike as a session note on that session,
-//! through the part's [`SessionNotes`] service, so mike's own readers find it
-//! beside the session's turns. Without a service, as when mike's address is not
-//! configured, the part does nothing. A write runs as work away from the loop;
-//! one that fails is not tried again, and the part's problem line says so until
-//! a later write succeeds.
+//! The mike part: temet-work's side of mike, the service that captures every
+//! Claude Code session its agents run, keyed by the session id. Through its
+//! [`Sessions`] service it does three things:
+//!
+//! - Each note an agent records in its session ([`Effect::Noted`]) is written
+//!   to mike as a session note on that session, so mike's own readers find it
+//!   beside the session's turns.
+//! - Each ended session step ([`World::sessions_to_read`]) is read back once:
+//!   the person's corrections in the session, the judge's verdicts on it, and
+//!   the lessons it was given with its lesson arm. mike judges a session only
+//!   once it has gone quiet, so the first read waits [`READ_AFTER_MS`] after
+//!   the step ended. A read that fails, or finds the session not judged yet,
+//!   is tried again after each of [`AGAIN_MS`]; the last try keeps what it
+//!   found or why it failed. A session mike does not hold is kept as missing
+//!   at once. What a read brings is reported as one
+//!   [`Event::StepFeedback`], so every daemon on the database and every
+//!   replay has it, and nothing else asks mike.
+//! - Each ended session step of a done issue ([`World::outcomes_to_send`])
+//!   has its outcome ([`World::step_outcome`]) posted to mike once, under its
+//!   session id, with the same tries, and reported as
+//!   [`Event::StepOutcomeSent`].
+//!
+//! Reads and posts are found from the world on every [`Part::due`], so a
+//! restarted daemon or a new holder of an issue's claim carries on with what
+//! is still unread or unsent; only the daemon that keeps the issue's steps
+//! asks. At most [`MOST_IN_FLIGHT`] run at once, as work away from the loop.
+//! The tries are counted in memory, so a restart gives a step up to four
+//! more. The part's problem line says why the latest call failed, until one
+//! succeeds. Without a service, as when mike's address is not configured, the
+//! part does nothing.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use temet_work_core::model::Note as Written;
-use temet_work_core::{Effect, Note, Outcome, Part, Work, World};
+use temet_work_core::model::{OutcomeSent, SessionRead};
+use temet_work_core::{Due, Effect, Event, Note, Outcome, Part, Work, World};
 
-/// A service that keeps notes on a session.
-pub trait SessionNotes: Send + Sync {
-    /// Writes `note` on the session `session`. It blocks, and ends in a
-    /// bounded time.
-    fn write(&self, session: &str, note: &Written) -> Result<(), String>;
+/// What the service reads, writes and posts, as the core keeps them, for a
+/// service, which does not depend on the core itself.
+pub use temet_work_core::ids::IssueId;
+/// Whether a read found the session, for a service.
+pub use temet_work_core::model::SessionRead as Read;
+pub use temet_work_core::model::{
+    Correction, FEEDBACK_MOST, FEEDBACK_TEXT_CHARS, GivenLesson, Note as Written, NoteKind,
+    SessionFeedback, SessionVerdict, StepOutcome, feedback_text,
+};
+
+/// How long after a session step ends its session is first read: mike closes
+/// an idle turn after 30 minutes, then polls and runs its judge, and only
+/// then are the session's verdicts and corrected turns there. It follows
+/// mike's own timers, so it is not a setting.
+pub const READ_AFTER_MS: u64 = 40 * 60 * 1000;
+
+/// How long after a try that failed, or found the session not judged, the
+/// next one runs: 10 minutes, 1 hour and 6 hours. The try after the last of
+/// these is the last.
+pub const AGAIN_MS: [u64; 3] = [10 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000];
+
+/// The most reads and posts that run at once.
+pub const MOST_IN_FLIGHT: usize = 4;
+
+/// A call to the service: a future the daemon runs away from its loop.
+pub type Call<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The service that keeps sessions: mike's inspect API in the daemon.
+pub trait Sessions: Send + Sync {
+    /// Writes `note` on the session `session`. It ends in a bounded time.
+    fn write<'a>(&'a self, session: &'a str, note: &'a Written) -> Call<'a, Result<(), String>>;
+
+    /// Reads what the service holds of `session`: its corrections, verdicts
+    /// and lessons ([`Read::Found`]), or that it does not hold the session
+    /// ([`Read::Missing`]). An error is a read that failed, which is tried
+    /// again. It ends in a bounded time.
+    fn feedback<'a>(&'a self, session: &'a str) -> Call<'a, Result<SessionFeedback, String>>;
+
+    /// Posts `outcome` on the session `session`. It ends in a bounded time.
+    fn post_outcome<'a>(
+        &'a self,
+        session: &'a str,
+        outcome: &'a StepOutcome,
+    ) -> Call<'a, Result<(), String>>;
+}
+
+/// A step by its issue and number.
+type Key = (IssueId, u32);
+
+/// What runs for a step: a read of its session or a post of its outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Job {
+    Read,
+    Post,
+}
+
+/// The tries a step's job has had, and when the next is due.
+#[derive(Clone, Copy, Debug)]
+struct Tries {
+    done: usize,
+    next_ms: u64,
 }
 
 /// The part, with its service when one is configured.
 #[derive(Default)]
 pub struct Mike {
-    notes: Option<Arc<dyn SessionNotes>>,
-    /// Why the last write failed, until one succeeds.
+    sessions: Option<Arc<dyn Sessions>>,
+    /// The tries of each job that has had one and is not over.
+    tries: BTreeMap<(Job, Key), Tries>,
+    /// The jobs running now.
+    flying: BTreeSet<(Job, Key)>,
+    /// Why the latest call failed, until one succeeds.
     failed: Option<String>,
 }
 
 impl Mike {
-    /// The part writing through `notes`.
-    pub fn with(notes: Arc<dyn SessionNotes>) -> Self {
+    /// The part working through `sessions`.
+    pub fn with(sessions: Arc<dyn Sessions>) -> Self {
         Self {
-            notes: Some(notes),
-            failed: None,
+            sessions: Some(sessions),
+            ..Self::default()
         }
     }
 }
 
-/// What a write brought back.
-struct Wrote(Result<(), String>);
+/// What a call brought back.
+enum Brought {
+    Wrote(Result<(), String>),
+    Read(Key, Result<SessionFeedback, String>),
+    Posted(Key, Result<(), String>),
+}
 
 impl Part for Mike {
     fn id(&self) -> &'static str {
         "mike"
     }
 
+    fn due(&mut self, world: &World, now_ms: u64) -> Due {
+        let Some(sessions) = self.sessions.clone() else {
+            return Due::nothing();
+        };
+        let mut wanted: Vec<(Job, Key, String, u64)> = Vec::new();
+        for s in world.sessions_to_read() {
+            if let (Some(session), Some(ended)) = (&s.session, s.ended_ms) {
+                let key = (s.issue.clone(), s.step);
+                wanted.push((Job::Read, key, session.clone(), ended + READ_AFTER_MS));
+            }
+        }
+        for s in world.outcomes_to_send() {
+            if let Some(session) = &s.session {
+                wanted.push((
+                    Job::Post,
+                    (s.issue.clone(), s.step),
+                    session.clone(),
+                    now_ms,
+                ));
+            }
+        }
+        // A job the world no longer lists is over: another daemon did it, or
+        // the issue moved on.
+        let listed: BTreeSet<(Job, Key)> =
+            wanted.iter().map(|(j, k, _, _)| (*j, k.clone())).collect();
+        self.tries
+            .retain(|job, _| listed.contains(job) || self.flying.contains(job));
+        let mut due = Due::nothing();
+        for (job, key, session, first_ms) in wanted {
+            let id = (job, key);
+            if self.flying.contains(&id) {
+                continue;
+            }
+            let at = self.tries.get(&id).map_or(first_ms, |t| t.next_ms);
+            if at > now_ms {
+                due = due.no_later_than(Some(at));
+                continue;
+            }
+            if self.flying.len() >= MOST_IN_FLIGHT {
+                // One that comes back calls `due` again.
+                continue;
+            }
+            let (job, key) = id;
+            let s = Arc::clone(&sessions);
+            due.work.push(match job {
+                Job::Read => {
+                    let k = key.clone();
+                    let lost = key.clone();
+                    Work::future_or(
+                        async move { Brought::Read(k, s.feedback(&session).await) },
+                        move |why| Brought::Read(lost, Err(why)),
+                    )
+                }
+                Job::Post => {
+                    let Some(step) = world.steps.get(&key) else {
+                        continue;
+                    };
+                    let outcome = world.step_outcome(step);
+                    let k = key.clone();
+                    let lost = key.clone();
+                    Work::future_or(
+                        async move { Brought::Posted(k, s.post_outcome(&session, &outcome).await) },
+                        move |why| Brought::Posted(lost, Err(why)),
+                    )
+                }
+            });
+            self.flying.insert((job, key));
+        }
+        due
+    }
+
     fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
         let Effect::Noted { note } = effect else {
             return Outcome::NotMine;
         };
-        let (Some(notes), Some(session)) = (self.notes.clone(), note.session.clone()) else {
+        let (Some(sessions), Some(session)) = (self.sessions.clone(), note.session.clone()) else {
             return Outcome::NotMine;
         };
         let note = (**note).clone();
-        Outcome::later(Work::blocking_or(
-            move || Wrote(notes.write(&session, &note)),
-            |why| Wrote(Err(why)),
+        Outcome::later(Work::future_or(
+            async move { Brought::Wrote(sessions.write(&session, &note).await) },
+            |why| Brought::Wrote(Err(why)),
         ))
     }
 
-    fn settled(&mut self, note: Note, _world: &World, _now_ms: u64) -> Outcome {
-        if let Ok(wrote) = note.downcast::<Wrote>() {
-            self.failed = wrote.0.err();
+    fn settled(&mut self, note: Note, _world: &World, now_ms: u64) -> Outcome {
+        let Ok(brought) = note.downcast::<Brought>() else {
+            return Outcome::done();
+        };
+        let events = match *brought {
+            Brought::Wrote(wrote) => {
+                self.failed = wrote
+                    .err()
+                    .map(|why| format!("the last note was not written to mike: {why}"));
+                Vec::new()
+            }
+            Brought::Read(key, read) => self.read(key, read, now_ms),
+            Brought::Posted(key, posted) => self.posted(key, posted, now_ms),
+        };
+        Outcome::Done {
+            events,
+            effects: Vec::new(),
         }
-        Outcome::done()
     }
 
     fn problem(&self) -> Option<String> {
-        self.failed
-            .as_ref()
-            .map(|why| format!("the last note was not written to mike: {why}"))
+        self.failed.clone()
     }
 }
 
-/// A [`SessionNotes`] that keeps what it is given, for tests: each session
-/// with the note written on it, and a failure to give instead when set.
+impl Mike {
+    /// Counts a try of `job` on `key` that came back, and whether it was the
+    /// last; schedules the next when it was not.
+    fn tried(&mut self, job: Job, key: &Key, now_ms: u64) -> bool {
+        let id = (job, key.clone());
+        self.flying.remove(&id);
+        let done = self.tries.get(&id).map_or(0, |t| t.done) + 1;
+        match AGAIN_MS.get(done - 1) {
+            Some(wait) => {
+                self.tries.insert(
+                    id,
+                    Tries {
+                        done,
+                        next_ms: now_ms + wait,
+                    },
+                );
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// The events a read of `key`'s session leads to: one
+    /// [`Event::StepFeedback`] when it found a verdict, found no session, or
+    /// was the last try; none when it is tried again.
+    fn read(&mut self, key: Key, read: Result<SessionFeedback, String>, now_ms: u64) -> Vec<Event> {
+        let last = self.tried(Job::Read, &key, now_ms);
+        let feedback = match read {
+            Ok(mut found) => {
+                found.read_ms = now_ms;
+                self.failed = None;
+                if found.read == SessionRead::Found && !found.judged && !last {
+                    return Vec::new();
+                }
+                found
+            }
+            Err(why) => {
+                self.failed = Some(format!(
+                    "step {} of {} was not read from mike: {why}",
+                    key.1, key.0
+                ));
+                if !last {
+                    return Vec::new();
+                }
+                SessionFeedback {
+                    read: SessionRead::Failed,
+                    why: Some(why),
+                    read_ms: now_ms,
+                    ..SessionFeedback::default()
+                }
+            }
+        };
+        self.tries.remove(&(Job::Read, key.clone()));
+        vec![Event::StepFeedback {
+            issue: key.0,
+            step: key.1,
+            feedback,
+        }]
+    }
+
+    /// The events a post of `key`'s outcome leads to: one
+    /// [`Event::StepOutcomeSent`] when it was sent or was the last try.
+    fn posted(&mut self, key: Key, posted: Result<(), String>, now_ms: u64) -> Vec<Event> {
+        let last = self.tried(Job::Post, &key, now_ms);
+        let failed = match posted {
+            Ok(()) => {
+                self.failed = None;
+                None
+            }
+            Err(why) => {
+                self.failed = Some(format!(
+                    "the outcome of step {} of {} was not sent to mike: {why}",
+                    key.1, key.0
+                ));
+                if !last {
+                    return Vec::new();
+                }
+                Some(why)
+            }
+        };
+        self.tries.remove(&(Job::Post, key.clone()));
+        vec![Event::StepOutcomeSent {
+            issue: key.0,
+            step: key.1,
+            sent: OutcomeSent {
+                at_ms: now_ms,
+                failed,
+            },
+        }]
+    }
+}
+
+/// A [`Sessions`] that keeps what it is given, for tests: the notes written,
+/// the feedback it holds for each session, the outcomes posted, how many
+/// requests it was sent, and a failure to give instead when set. A read of a
+/// session it holds nothing for finds it missing. Each read counts as the
+/// three requests mike's API takes, and each write or post as one.
 #[derive(Clone, Default)]
-pub struct FakeNotes {
+pub struct FakeMike {
     written: Arc<Mutex<Vec<(String, Written)>>>,
+    held: Arc<Mutex<BTreeMap<String, SessionFeedback>>>,
+    posted: Arc<Mutex<Vec<(String, StepOutcome)>>>,
+    requests: Arc<Mutex<usize>>,
     fails: Arc<Mutex<Option<String>>>,
 }
 
-impl FakeNotes {
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl FakeMike {
     /// What was written, oldest first.
     pub fn written(&self) -> Vec<(String, Written)> {
-        self.written
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.written).clone()
     }
 
-    /// Makes each write fail with `why`, or succeed again with none.
+    /// The outcomes posted, oldest first, by session.
+    pub fn posted(&self) -> Vec<(String, StepOutcome)> {
+        locked(&self.posted).clone()
+    }
+
+    /// How many requests it was sent.
+    pub fn requests(&self) -> usize {
+        *locked(&self.requests)
+    }
+
+    /// Holds `feedback` for `session`, which a read gives.
+    pub fn hold(&self, session: &str, feedback: SessionFeedback) {
+        locked(&self.held).insert(session.into(), feedback);
+    }
+
+    /// Makes each call fail with `why`, or succeed again with none.
     pub fn fail(&self, why: Option<&str>) {
-        *self.fails.lock().unwrap_or_else(PoisonError::into_inner) = why.map(String::from);
+        *locked(&self.fails) = why.map(String::from);
+    }
+
+    /// Counts `n` requests, then gives the failure set, if any.
+    fn ask(&self, n: usize) -> Result<(), String> {
+        *locked(&self.requests) += n;
+        locked(&self.fails).clone().map_or(Ok(()), Err)
     }
 }
 
-impl SessionNotes for FakeNotes {
-    fn write(&self, session: &str, note: &Written) -> Result<(), String> {
-        if let Some(why) = self
-            .fails
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
-            return Err(why);
-        }
-        self.written
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((session.to_string(), note.clone()));
-        Ok(())
+impl Sessions for FakeMike {
+    fn write<'a>(&'a self, session: &'a str, note: &'a Written) -> Call<'a, Result<(), String>> {
+        let done = self.ask(1).map(|()| {
+            locked(&self.written).push((session.to_string(), note.clone()));
+        });
+        Box::pin(std::future::ready(done))
+    }
+
+    fn feedback<'a>(&'a self, session: &'a str) -> Call<'a, Result<SessionFeedback, String>> {
+        let read = self.ask(3).map(|()| {
+            locked(&self.held)
+                .get(session)
+                .cloned()
+                .unwrap_or(SessionFeedback {
+                    read: SessionRead::Missing,
+                    ..SessionFeedback::default()
+                })
+        });
+        Box::pin(std::future::ready(read))
+    }
+
+    fn post_outcome<'a>(
+        &'a self,
+        session: &'a str,
+        outcome: &'a StepOutcome,
+    ) -> Call<'a, Result<(), String>> {
+        let done = self.ask(1).map(|()| {
+            locked(&self.posted).push((session.to_string(), outcome.clone()));
+        });
+        Box::pin(std::future::ready(done))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use temet_work_core::Event;
-    use temet_work_core::Host;
-    use temet_work_core::ids::IssueId;
-    use temet_work_core::model::NoteKind;
-
-    const SESSION: &str = "5c1d6e2a-8b3f-4c7d-9e0a-1f2b3c4d5e6f";
-
-    fn noted(n: u32, session: Option<&str>) -> Event {
-        Event::NoteWritten {
-            note: Written {
-                id: format!("0193a1b2-7c3d-7e4f-8a5b-{n:012x}"),
-                issue: IssueId::new("ankh", "1"),
-                kind: NoteKind::Finding,
-                by: None,
-                stage: None,
-                round: None,
-                step: None,
-                session: session.map(String::from),
-                heads: Default::default(),
-                replaces: None,
-                at: 0,
-                at_ms: 0,
-                text: "The clock is wound backwards".into(),
-            },
-        }
-    }
-
-    fn host(part: Mike) -> Host {
-        Host::new(World::default(), vec![Box::new(part)])
-    }
-
-    #[test]
-    fn a_note_written_in_a_session_becomes_one_session_note_on_it() {
-        let fake = FakeNotes::default();
-        let mut host = host(Mike::with(Arc::new(fake.clone())));
-        host.handle(1, noted(1, Some(SESSION))).expect("handled");
-        // The same note again, and one written outside any session.
-        host.handle(2, noted(1, Some(SESSION))).expect("handled");
-        host.handle(3, noted(2, None)).expect("handled");
-        let written = fake.written();
-        assert_eq!(written.len(), 1, "{written:?}");
-        assert_eq!(written[0].0, SESSION);
-        assert_eq!(written[0].1.text, "The clock is wound backwards");
-        assert!(host.problems().is_empty(), "{:?}", host.problems());
-    }
-
-    #[test]
-    fn without_a_service_nothing_is_written_and_nothing_is_wrong() {
-        let mut host = host(Mike::default());
-        host.handle(1, noted(1, Some(SESSION))).expect("handled");
-        assert!(host.problems().is_empty(), "{:?}", host.problems());
-        assert_eq!(host.world().notes.len(), 1);
-    }
-
-    #[test]
-    fn a_failed_write_is_the_parts_problem_until_one_succeeds() {
-        let fake = FakeNotes::default();
-        let mut host = host(Mike::with(Arc::new(fake.clone())));
-        fake.fail(Some("mike did not answer"));
-        host.handle(1, noted(1, Some(SESSION))).expect("handled");
-        host.advance(2).expect("advanced");
-        assert_eq!(
-            host.problems().get("mike").map(String::as_str),
-            Some("the last note was not written to mike: mike did not answer")
-        );
-        fake.fail(None);
-        host.handle(3, noted(2, Some(SESSION))).expect("handled");
-        host.advance(4).expect("advanced");
-        assert!(host.problems().is_empty(), "{:?}", host.problems());
-        assert_eq!(fake.written().len(), 1);
-    }
-}
+mod tests;

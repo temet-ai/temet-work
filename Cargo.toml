@@ -66,6 +66,7 @@ webhook = { path = "crates/services/webhook", default-features = false }
 jsonl = { path = "crates/services/jsonl", default-features = false }
 postgres = { path = "crates/services/postgres", default-features = false }
 bridge = { path = "crates/services/bridge", default-features = false }
+inspect = { path = "crates/services/inspect", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -88,7 +89,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "tracker-bridge", "ext-test"]
+default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "tracker-bridge", "ext-test", "mike-inspect"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -109,6 +110,9 @@ harness-opencode = ["harness", "opencode/harness"]
 codehost-github = ["codehost", "github/codehost"]
 codehost-gitlab = ["codehost", "gitlab/codehost"]
 notify-webhook = ["notify", "webhook/notify"]
+# mike's inspect API, which the mike part writes notes to, reads sessions from
+# and posts outcomes to.
+mike-inspect = ["mike", "inspect/mike"]
 # The event log, which `temet-workd import` reads into the database. No daemon
 # runs on it.
 store-jsonl = ["store", "jsonl/store"]
@@ -156,6 +160,7 @@ webhook = { workspace = true, optional = true }
 jsonl = { workspace = true, optional = true }
 postgres = { workspace = true, optional = true }
 bridge = { workspace = true, optional = true }
+inspect = { workspace = true, optional = true }
 # The contract checks `temet-work ext test` runs; the conformance crate depends
 # on the core and the parts only, and turns on no service's stand-ins.
 temet-work-conformance = { path = "crates/conformance", optional = true }
