@@ -58,8 +58,8 @@ fn retry_delay(base: u64, failures: u32) -> u64 {
 pub const START_AGAIN_MS: u64 = 60_000;
 
 /// How long the runner part waits after a work folder's preparation for an
-/// issue failed before it prepares that folder for that issue again, the delay
-/// doubling after each failure up to thirty minutes.
+/// issue failed, or found a main folder not clean, before it prepares that
+/// folder for that issue again, doubling after each failure up to thirty minutes.
 pub const PREPARE_AGAIN_MS: u64 = 60_000;
 
 /// The initial wait before sending again. Busy input waits until a new idle
@@ -183,8 +183,9 @@ pub struct Update {
     pub status: Status,
     /// What the agent says it is doing, when it says.
     pub doing: Option<String>,
-    /// How many turns the terminal has finished, as its runner counts them;
-    /// `None` from a runner that does not count them.
+    /// How many turns the terminal has finished, counted by its runner, going up
+    /// each time the status leaves working; `None` from a runner that does not
+    /// count them.
     pub turns: Option<u64>,
 }
 
@@ -257,8 +258,8 @@ pub trait Runner: Send + Sync {
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError>;
 
     /// Runs `program` to its end on `machine` (this one when `None`), with no
-    /// terminal and no shell, and returns what it wrote to standard output. A
-    /// failure is an error that says why in one line.
+    /// terminal and no shell, and returns its standard output. A program that cannot
+    /// start, exits nonzero or runs out of time is an error that says why in one line.
     fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         let _ = (machine, program);
         Err(RunnerError::NotBuilt(
@@ -278,9 +279,9 @@ pub trait Runner: Send + Sync {
         self.exec(machine, program)
     }
 
-    /// Types `text` and presses Enter, and says whether the program started a turn
-    /// ([`Delivery`]). With `only_if_idle`, a terminal in a turn refuses with
-    /// [`RunnerError::Busy`]; a terminal at a prompt refuses with [`RunnerError::Blocked`].
+    /// Types `text`, presses Enter and says whether a turn started ([`Delivery`]). A
+    /// terminal at a prompt refuses with [`RunnerError::Blocked`], and with `only_if_idle`
+    /// one in a turn refuses with [`RunnerError::Busy`]; a refusal types nothing.
     fn send(
         &self,
         terminal: &TerminalId,
@@ -308,8 +309,9 @@ pub trait Runner: Send + Sync {
         Ok(())
     }
 
-    /// Where this runner's updates come in. The part reads it on the daemon's loop
-    /// while a call of this runner's may be running.
+    /// Where this runner's updates come in, read on the daemon's loop while a call
+    /// may be running: it touches only what the runner's own thread fills, never
+    /// what a call holds.
     fn feed(&self) -> Arc<dyn Feed>;
 }
 
@@ -320,7 +322,8 @@ pub trait Feed: Send + Sync {
     fn updates(&self) -> Vec<Update>;
 
     /// The terminals it has listed in full since the last call, each with its
-    /// labels, if it has. A terminal that is not on the list is gone.
+    /// labels, if it has. A runner lists every terminal it holds when it connects,
+    /// and a terminal that is not on the list is gone.
     fn listed(&self) -> Option<Vec<Update>> {
         None
     }
@@ -862,7 +865,8 @@ pub struct Runners {
     /// The accounts whose usage windows a read's work is reading.
     limit_reads: BTreeSet<Account>,
     /// Each declared account's sign-in check ([`World::sign_in_programs`]): when it
-    /// was last asked, with the program asked, and what the last check found.
+    /// was last asked, with the program asked, and what the last check found. Not
+    /// logged.
     sign_ins: BTreeMap<Account, SignInCheck>,
     /// The accounts whose sign-in a check's work is checking.
     sign_in_reads: BTreeSet<Account>,
@@ -916,8 +920,7 @@ pub struct Runners {
     /// The agents whose last sends were held, typing nothing, because the input
     /// box held text or a dialog was open.
     held: BTreeMap<String, Hold>,
-    /// Held input is checked after 30 then 60 seconds, then paused until a
-    /// new turn demonstrates that the person sent their input.
+    /// When each agent's held input is next checked.
     hold_until: BTreeMap<String, u64>,
     /// The agents whose last message stayed in their input box after the
     /// extra Enter presses, with the problem line, until a send to the agent
@@ -941,7 +944,7 @@ impl Default for Programs {
 }
 
 /// New agents' secrets: each is the SHA-256 of random bits read once, when
-/// the part is made, and a count.
+/// the part is made, and a count. The bits stay in this process only.
 struct Secrets {
     seed: Result<[u8; 32], String>,
     made: u64,
@@ -1177,9 +1180,9 @@ impl Runners {
                 .is_some_and(|f| f.again.is_none_or(|at| now_ms < at))
     }
 
-    /// Reminds an idle agent its issue waits on, `reminders` times `remind_after`
-    /// apart, then stops its session so the loop starts a fresh one. Returns the
-    /// stops' work and notes in `next` when the next reminder or stop is due.
+    /// Reminds an idle agent its issue waits on, `reminders` times, `remind_after`
+    /// minutes apart, then stops its session so the loop starts a fresh one. Returns
+    /// the stops' work and notes in `next` when the next reminder or stop is due.
     fn remind(
         &mut self,
         world: &World,
@@ -1519,8 +1522,8 @@ impl Runners {
     }
 
     /// Starts sending what is waiting, at most one message per agent and none to an
-    /// agent that cannot take it yet ([`Runners::cannot_send`]), and returns the
-    /// sends' work. `only` limits it to one agent's messages.
+    /// agent that cannot take it yet ([`Runners::cannot_send`]). `seen` holds the states
+    /// this `due` has seen that `world` does not have yet; `only` limits it to one agent.
     fn deliver(
         &mut self,
         world: &World,
@@ -9798,8 +9801,8 @@ mod tests {
     }
 
     /// Loses `author`'s terminal t1 to a shell, polls at `at_ms` and then every
-    /// minute for 70 minutes, and checks the author ended once, the terminal was
-    /// stopped once and nothing was typed into the shell.
+    /// minute for 70 minutes, and checks the author ended once, a new author is due,
+    /// the terminal was stopped once and nothing was typed into the shell.
     fn lose_to_a_shell_and_watch(
         mut w: World,
         mut part: Runners,

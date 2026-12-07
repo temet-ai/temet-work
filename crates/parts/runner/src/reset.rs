@@ -6,9 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-/// How long after the time a line names that time still counts as passed, so a
-/// restart or a slow poll just after a reset continues at once instead of
-/// waiting a day.
+/// How long after the time a line names that time still counts as passed.
 const PASSED_FOR_MS: i64 = 60 * 60 * 1000;
 
 /// The furthest ahead a reset time is read.
@@ -43,9 +41,9 @@ fn is_rule(line: &str) -> bool {
     line.chars().count() >= 3 && line.chars().all(|c| c == '─' || c == '━')
 }
 
-/// When the limit `line` names resets, for a line seen at `seen_ms`: the clock
-/// time after "resets ", such as `5pm`, `5:40 PM` or `17:40`, read in `zone`.
-/// `None` for any other line, or a time more than six hours ahead.
+/// When the limit `line` names resets, in ms since 1970, for a line seen at
+/// `seen_ms`: the clock time after "resets " in `zone`, on the earliest day at most
+/// an hour past. `None` for any other line or a time more than six hours ahead.
 pub fn reset_time(line: &str, seen_ms: u64, zone: &TimeZone) -> Option<u64> {
     let (hour, minute) = line
         .match_indices("resets ")

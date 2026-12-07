@@ -6,9 +6,8 @@ use std::time::Duration;
 
 use crate::Program;
 
-/// How long one of these programs may run before its runner ends it: a fetch,
-/// and a setup command such as `uv sync`, can take minutes. herdr-core ends a
-/// program after 600 s at most.
+/// How long one of these programs, a fetch and the project's setup, may run
+/// before its runner ends it.
 pub const WITHIN: Duration = Duration::from_secs(600);
 
 /// How many of the last lines a failed step printed its problem names.

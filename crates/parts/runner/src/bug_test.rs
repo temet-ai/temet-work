@@ -8,16 +8,15 @@ use temet_work_core::tests_changed::{BugRun, RunOutcome, TestRun, tail};
 
 use crate::Program;
 
-/// How long one run of the test may take before the script ends it. Two runs
-/// and the checkouts fit in herdr-core's 600 s limit on a program
-/// ([`WITHIN`]), so the script always gets to put the folder back.
+/// How long one run of the test may take before the script ends it, so that two
+/// runs and the checkouts fit within [`WITHIN`].
 pub const LIMIT: Duration = Duration::from_secs(270);
 
 /// How long the whole program may run before its runner ends it.
 pub const WITHIN: Duration = crate::prepare::WITHIN;
 
-/// The shell functions both programs use, after [`crate::prepare::PRELUDE`]:
-/// `notrun`, `lock`, `restore` and `unlock`.
+/// The shell functions both programs use, after `prepare::PRELUDE`: `notrun`,
+/// `lock`, `restore` and `unlock`.
 const COMMON: &str = r#"notrun() {
 	printf 'notrun %s\n' "$1"
 	exit 0

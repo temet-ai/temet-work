@@ -1,6 +1,6 @@
-//! The config half of a corpus manifest: the instruction files a runtime
-//! loads from its config folder on a machine, listed by path, SHA-256 and
-//! size, with their text for the files whose text is kept.
+//! The config half of a corpus manifest: the instruction files a runtime loads
+//! from its config folder on a machine, listed by path, SHA-256 and size. A file's
+//! text is never in an event, a log line, a problem or a `Debug`.
 
 use std::collections::BTreeMap;
 
