@@ -399,22 +399,6 @@ impl World {
 
     /// One place an investigator files issues in, with the repositories it reads.
     fn covered(&self, source: &ProjectId) -> brief::Covered {
-        // The person's own checkout of a project worked in worktrees, which is
-        // there before any worktree is made; else a folder of the project.
-        let folder_of = |p: &ProjectId| {
-            let mut of_project = self.folders.values().filter(|f| &f.project == p);
-            of_project
-                .clone()
-                .find_map(|f| match &f.kind {
-                    crate::model::FolderKind::Worktree { checkout }
-                        if f.machine.0 == crate::world::LOCAL =>
-                    {
-                        Some(checkout.clone())
-                    }
-                    _ => None,
-                })
-                .or_else(|| of_project.next().map(|f| f.path.clone()))
-        };
         let repos = match self.areas.get(source) {
             Some(a) => a.projects.clone(),
             None => vec![source.clone()],
@@ -423,13 +407,7 @@ impl World {
             source: source.clone(),
             tracker: self.source_name_of(source).unwrap_or_default().to_string(),
             area: self.areas.contains_key(source),
-            repos: repos
-                .into_iter()
-                .map(|r| {
-                    let folder = folder_of(&r);
-                    (r, folder)
-                })
-                .collect(),
+            repos,
         }
     }
 

@@ -370,13 +370,14 @@ entry still says where that is (`docs/configuration.md`).
   it. A machine the terminal service cannot reach fails the start, which is listed under
   Problems; a fresh agent is started a minute later.
 - A refiner, reviewer or arbiter is told in its brief, and a reviewer again on each later
-  round, not to switch the folder's branch or change any file in it. It reads a pull
-  request's changes from its code host. To run checks it makes a separate checkout of the
-  pull request (with none, of the commit it needs) outside the folder, and removes it
-  afterwards. A refiner is told to read the code its issue touches at the current head of
-  the repository's default branch, in each of an area's repositories the change may touch:
-  it fetches, which moves no branch and changes no file an author works on, then reads with
-  `git show` or in a separate checkout outside the folder.
+  round, not to switch the folder's branch or change any file in it. It makes no checkout
+  or clone, builds nothing and runs no tests: CI runs the checks on every pull request. It
+  reads with `temet-work change`, `show`, `search` and `ci` (`docs/commands.md`, "Reading
+  code and CI"). A refiner reads the code its issue touches at the head of the repository's
+  default branch, in each of an area's repositories the change may touch. A reviewer and an
+  arbiter judge the evidence the author gives in the pull request; where a check's test or
+  a run's evidence is missing, or does not show what the check states, the check does not
+  hold, and they ask the author for it rather than produce it.
 - An author that already holds a folder keeps it when the setting changes. The new value
   applies the next time a folder is picked.
 - A name no checkout uses is accepted, because a checkout may be listed later. An empty

@@ -1045,10 +1045,10 @@ The investigator holds no folder and changes no file. It runs in the daemon's em
 for the group's first project, as a refiner or reviewer does (`docs/settings.md`, "Which
 machine an agent runs on"). It reads each project's docs for planned work that is not built
 and the open issues, and files an issue for each planned item no open issue covers
-(`temet-work file`, `docs/commands.md`). It reads docs and code at the current head of each
-repository's default branch, not as a checkout's files stand: it fetches, then reads with `git
-show` or in a separate checkout outside the checkouts its brief names and the folder it runs
-in. A project's `[investigate] focus` adds lines to its brief.
+(`temet-work file`, `docs/commands.md`). It reads docs and code at the head of each
+repository's default branch with `temet-work show` and `temet-work search`, as the other
+readers do, not as a checkout's files stand. It makes no checkout or clone, builds nothing and
+runs no tests. A project's `[investigate] focus` adds lines to its brief.
 
 Each issue it files goes in the last milestone of the group's list unless it names another
 the group takes, and is in the loop as soon as it is filed.
