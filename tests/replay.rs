@@ -578,8 +578,6 @@ fn an_implement_replay_scores_a_passing_and_a_failing_run() {
             holding(&launch.folder, "night watch").len(),
         ));
         std::fs::write(&marker, "x").expect("marker");
-        git(&launch.folder, &["add", "-A"]);
-        git(&launch.folder, &["commit", "-q", "-m", "marker"]);
         inner(launch)
     }));
     let mut daemon = InProcess::new();
