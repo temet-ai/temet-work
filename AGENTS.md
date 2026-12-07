@@ -60,8 +60,9 @@ push. CI does not run for it.
   record it as a decision with your reason, and finish your step. Do not stop to ask for
   approval or wait for an answer.
 - A real run goes on a second `temet-workd` started from your branch, with its own
-  `--config`, `--log` and `TEMET_WORK_SOCKET`. Start it in the background and run
-  `temet-work wait-for daemon`, which returns once it answers; never poll for it.
+  `--config`, `--log` and `TEMET_WORK_SOCKET`. Start it in the background, then run
+  your branch's `temet-work wait-for daemon --socket SOCKET`, with that daemon's socket,
+  which returns once it answers; never poll for it.
 - After a rebase, push your own branch with `git push --force-with-lease`.
 - A change to what temet-work stores or sends updates `docs/privacy.md` in the same
   commit.
