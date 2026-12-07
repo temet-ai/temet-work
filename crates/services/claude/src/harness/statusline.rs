@@ -128,6 +128,81 @@ pub fn keep(input: &Value, file: &Path, identity: Option<&str>, now_ms: u64) -> 
         })
 }
 
+/// How long a session's cost file is kept after it last changed.
+pub const COST_KEPT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The file the cost of the session `id` is kept in, under `state`:
+/// `sessions/claude-<id>.json`, holding `{"cost_usd": N}`.
+pub fn cost_file(state: &Path, id: &str) -> Option<PathBuf> {
+    let ok = !id.is_empty()
+        && id.len() <= 100
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ok.then(|| state.join("sessions").join(format!("claude-{id}.json")))
+}
+
+/// The cost of the session `id`, in cents, as its status line last kept it.
+pub fn cost_cents(state: &Path, id: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(cost_file(state, id)?).ok()?;
+    let usd = serde_json::from_str::<Value>(&text).ok()?["cost_usd"].as_f64()?;
+    (usd >= 0.0).then(|| (usd * 100.0).round() as u64)
+}
+
+/// Keeps the session's cost of `input` in its [`cost_file`] under `state`, replacing it
+/// whole; its first write also removes session files unchanged for [`COST_KEPT_MS`].
+pub fn keep_cost(input: &Value, state: &Path) -> Result<(), String> {
+    let (Some(id), Some(usd)) = (
+        input.get("session_id").and_then(Value::as_str),
+        input
+            .get("cost")
+            .and_then(|c| c.get("total_cost_usd"))
+            .and_then(Value::as_f64),
+    ) else {
+        return Ok(());
+    };
+    let Some(file) = cost_file(state, id) else {
+        return Ok(());
+    };
+    let dir = file.parent().ok_or("the cost file has no folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    if !file.exists() {
+        remove_old(dir);
+    }
+    let text = serde_json::json!({ "cost_usd": usd }).to_string();
+    let temp = file.with_extension(format!("json.tmp{}", std::process::id()));
+    std::fs::write(&temp, text)
+        .and_then(|()| std::fs::rename(&temp, &file))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            format!("cannot write {}: {e}", file.display())
+        })
+}
+
+fn remove_old(dir: &Path) {
+    let old = std::time::Duration::from_millis(COST_KEPT_MS);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_string_lossy().starts_with("claude-");
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > old);
+        if ours && stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// temet-work's state folder, from the environment `get` reads:
+/// `$XDG_STATE_HOME/temet-work`, else `~/.local/state/temet-work`.
+pub fn state_folder(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let set = |k: &str| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("XDG_STATE_HOME")
+        .or_else(|| set("HOME").map(|h| h.join(".local").join("state")))
+        .map(|s| s.join("temet-work"))
+}
+
 /// The Claude user file that names the login, from the environment `get`
 /// reads: `.claude.json` in the folder `CLAUDE_CONFIG_DIR` names, where Claude
 /// Code keeps it when that is set, else in the home folder.
@@ -254,6 +329,9 @@ pub fn run(
         identity(claude_json).as_deref(),
         now_ms,
     ) {
+        eprintln!("temet-work statusline: {e}");
+    }
+    if let Err(e) = keep_cost(&parsed, state) {
         eprintln!("temet-work statusline: {e}");
     }
     match person_command(&parsed, claude_dir) {
@@ -506,6 +584,34 @@ mod tests {
             Some(::harness::short_digest(
                 "00000000-0000-4000-8000-0000000000bb"
             ))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_status_line_keeps_the_sessions_cost_and_usage_reads_it() {
+        let dir = temp("cost");
+        let state = dir.join("state");
+        let input = json(BOTH);
+        keep_cost(&input, &state).expect("kept");
+        let id = input["session_id"].as_str().expect("an id");
+        assert_eq!(cost_cents(&state, id), Some(1));
+        let file = cost_file(&state, id).expect("a file");
+        assert!(file.ends_with(format!("sessions/claude-{id}.json")));
+        let mut dearer = input.clone();
+        dearer["cost"]["total_cost_usd"] = serde_json::json!(2.5);
+        keep_cost(&dearer, &state).expect("kept");
+        assert_eq!(cost_cents(&state, id), Some(250));
+        keep_cost(&serde_json::json!({"session_id": id}), &state).expect("no cost");
+        assert_eq!(
+            cost_cents(&state, id),
+            Some(250),
+            "an input with no cost changes nothing"
+        );
+        assert_eq!(cost_file(&state, "../x"), None);
+        assert_eq!(
+            state_folder(|k| (k == "XDG_STATE_HOME").then(|| "/s".to_string())),
+            Some(PathBuf::from("/s/temet-work"))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

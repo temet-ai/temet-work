@@ -3,6 +3,7 @@
 //! arms in this process ([`temet_work_core::replay`]).
 
 pub mod live;
+pub mod lock;
 pub mod work;
 
 use std::path::{Path, PathBuf};
@@ -177,6 +178,10 @@ pub fn run(
         Err(why) => return Report::refused(project, opts.stage, opts.asked_by.clone(), why),
     };
     let refused = |why: String| Report::refused(project, opts.stage, opts.asked_by.clone(), why);
+    let _lock = match lock::take(&opts.state) {
+        Ok(l) => l,
+        Err(why) => return refused(why),
+    };
     let mut replay = match Replay::prepare(opts, source, limit) {
         Ok(r) => r,
         Err(why) => return refused(why),

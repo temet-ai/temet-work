@@ -339,7 +339,7 @@ struct Script {
     costs: Vec<u64>,
 }
 
-type Act = Box<dyn FnMut(&Launch) -> Script>;
+type Act = Box<dyn FnMut(&Launch) -> Script + Send>;
 
 /// Sessions that act in their folder at once, then follow a script; what each saw and
 /// whether it was stopped is kept.
@@ -856,4 +856,58 @@ fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
         report.variant,
         temet_work_core::replay::ArmCost { runs: 1, .. }
     ));
+}
+
+#[test]
+fn a_second_replay_on_the_machine_is_refused() {
+    let dir = folder("second");
+    let (repo, base, head, diff) = checkout(&dir);
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let first = {
+        let (dir, repo, base, head, diff) = (
+            dir.clone(),
+            repo.clone(),
+            base.clone(),
+            head.clone(),
+            diff.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut source = Fixture::new(&["1"], &base, &head, &diff);
+            let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+            let mut once = Some(started_tx);
+            let mut sessions = scripted(Box::new(move |launch: &Launch| {
+                if let Some(tx) = once.take() {
+                    tx.send(()).expect("told");
+                    go_rx.lock().expect("go").recv().expect("let go");
+                }
+                done(launch)
+            }));
+            run(&o, &mut source, &mut sessions, &mut InProcess::new())
+        })
+    };
+    started_rx
+        .recv()
+        .expect("the first replay's session started");
+    let mut source = Fixture::new(&["1"], &base, &head, &diff);
+    let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let mut sessions = scripted(honest_and_cheating());
+    let refused = run(&o, &mut source, &mut sessions, &mut InProcess::new());
+    let why = refused.refused.clone().unwrap_or_default();
+    assert!(
+        why.contains(&format!(
+            "another replay (pid {}) is running",
+            std::process::id()
+        )),
+        "{why}"
+    );
+    assert!(sessions.started.lock().expect("started").is_empty());
+    go_tx.send(()).expect("let go");
+    let report = first.join().expect("the first replay");
+    assert_eq!(report.refused, None, "{}", report.text());
+    assert!(
+        temet_work::replay::lock::take(&o.state).is_ok(),
+        "the lock is free"
+    );
 }
