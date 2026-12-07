@@ -522,7 +522,6 @@ pub fn merged_change(
     use temet_work_core::cases::Refusal;
     let what = pull.repo.what();
     let read = pull.repo.with(copies, |copy| {
-        copy.resolve(&Point::Default, &what)?;
         let fetched = copy.resolve(
             &Point::Pull {
                 number: pull.number.clone(),

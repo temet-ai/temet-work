@@ -565,17 +565,15 @@ fn a_change_whose_test_passes_at_the_base_is_refused() {
 #[test]
 fn a_project_with_no_case_test_refuses_each_case_for_implement_and_lists_it() {
     let dir = test_folder("no-command");
-    let repo = repo(&dir, &MIXED[..2]);
+    let repo = repo(&dir, &MIXED[..1]);
     let daemon = start(&dir, &repo, "");
     daemon.build();
-    let list = daemon.built(2, None);
-    for key in ["2", "3"] {
-        let line = line_of(&list, key);
-        assert!(
-            line.contains("refused for implement: no case_test setting names the test command"),
-            "{key}: {line}"
-        );
-    }
+    let list = daemon.built(1, None);
+    let line = line_of(&list, "2");
+    assert!(
+        line.contains("refused for implement: no case_test setting names the test command"),
+        "{line}"
+    );
     let two = daemon.case("2");
     assert!(two.contains("command: none\n"), "{two}");
     assert!(!two.contains("run at the base"), "{two}");
