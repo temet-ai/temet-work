@@ -1,0 +1,23 @@
+[package]
+name = "inspect"
+description = "mike's inspect API as temet-work's mike part: session notes written, a session's corrections, verdicts and lessons read, and step outcomes posted, over HTTP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# One feature per part this service serves, each its module of the same name.
+# All are on here; the root package turns each on with its own feature.
+[features]
+default = ["mike"]
+mike = ["dep:mike"]
+
+[dependencies]
+reqwest.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+mike = { workspace = true, optional = true }
+
+[lints]
+workspace = true

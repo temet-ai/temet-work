@@ -884,6 +884,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "inspect"
+version = "0.0.1"
+dependencies = [
+ "mike",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1997,6 +2007,7 @@ dependencies = [
  "gitlab",
  "harness",
  "herdr",
+ "inspect",
  "jiff",
  "jira",
  "jsonl",

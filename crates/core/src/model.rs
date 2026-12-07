@@ -1773,6 +1773,178 @@ pub struct IssueStep {
     /// ([`crate::corpus`]); none until a read gives them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus: Option<crate::corpus::Corpus>,
+    /// What the read of its session in the capture service found
+    /// ([`crate::Event::StepFeedback`]); none until a read gives it, and for a
+    /// step with no session. It changes no `version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<SessionFeedback>,
+    /// When its outcome went to the capture service, or why it did not
+    /// ([`crate::Event::StepOutcomeSent`]); none until its issue is done. It
+    /// changes no `version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_sent: Option<OutcomeSent>,
+}
+
+/// The most corrections, verdicts and lessons a [`SessionFeedback`] keeps of
+/// each.
+pub const FEEDBACK_MOST: usize = 20;
+
+/// The most characters a text of a [`SessionFeedback`] keeps.
+pub const FEEDBACK_TEXT_CHARS: usize = 1_000;
+
+/// `text` cut to [`FEEDBACK_TEXT_CHARS`] characters.
+pub fn feedback_text(text: &str) -> String {
+    text.chars().take(FEEDBACK_TEXT_CHARS).collect()
+}
+
+/// What a read of a step's session in the service that captures sessions
+/// found: a person's corrections in it, the judge's verdicts on it, and the
+/// lessons it was given, with the lesson arm it was in. Each list keeps at
+/// most [`FEEDBACK_MOST`] entries, and each text at most
+/// [`FEEDBACK_TEXT_CHARS`] characters.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionFeedback {
+    /// Whether the read found the session.
+    pub read: SessionRead,
+    /// Why the read failed, for `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// When it was read, in milliseconds since 1970.
+    pub read_ms: u64,
+    /// Whether the judge had given the session a verdict by then.
+    #[serde(default)]
+    pub judged: bool,
+    /// The turns a person corrected, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<Correction>,
+    /// The judge's verdicts on the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verdicts: Vec<SessionVerdict>,
+    /// The lessons the session was given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lessons: Vec<GivenLesson>,
+    /// The lesson arm the session was in, such as `mod` or `off`; none when
+    /// the service does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<String>,
+}
+
+/// What a read of a session found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionRead {
+    /// The service holds the session.
+    #[default]
+    Found,
+    /// The service does not hold the session.
+    Missing,
+    /// The last try failed.
+    Failed,
+    /// A word a newer build wrote.
+    #[serde(other)]
+    Other,
+}
+
+/// A turn a person corrected.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Correction {
+    /// The turn's id in the service.
+    pub turn: String,
+    /// The person's prompt that opened the turn.
+    pub prompt: String,
+    /// What showed the turn was corrected, when the service says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+}
+
+/// A judge's verdict on a session.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionVerdict {
+    /// The judge's model.
+    pub judge: String,
+    /// The rubric it judged by, when the service names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rubric: Option<String>,
+    /// The verdict, in the service's word.
+    pub verdict: String,
+    /// The quality score in hundredths, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_hundredths: Option<u32>,
+    /// The judge's reason.
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// A lesson a session was given.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GivenLesson {
+    /// Its id in the service.
+    pub id: String,
+    /// Its text.
+    pub text: String,
+}
+
+/// When a step's outcome went to the service that captures sessions.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutcomeSent {
+    /// When, in milliseconds since 1970.
+    pub at_ms: u64,
+    /// Why the last try failed; none when it was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+/// What came of a step, from what the world holds of its issue once the
+/// issue is done ([`crate::World::step_outcome`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StepOutcome {
+    /// The issue.
+    pub issue: IssueId,
+    /// The step's number.
+    pub step: u32,
+    /// Its stage.
+    pub stage: String,
+    /// Its seat, for a stage of more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    /// How it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<StepResult>,
+    /// Its place among the steps of its stage and seat, from 1.
+    #[serde(default)]
+    pub stage_round: u32,
+    /// Whether a later step of its stage and seat started after it.
+    #[serde(default)]
+    pub stage_ran_again: bool,
+    /// How many steps each stage of the issue ran.
+    #[serde(default)]
+    pub stages: std::collections::BTreeMap<String, u32>,
+    /// How many steps of the issue a person ran again.
+    #[serde(default)]
+    pub run_again: u32,
+    /// How many steps of the issue ended lost, stopped or failed.
+    #[serde(default)]
+    pub unfinished: u32,
+    /// The loop's own counts, when a loop agent worked the issue; none on
+    /// an issue only a client's steps worked, whose counts the loop never
+    /// kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_counts: Option<LoopCounts>,
+}
+
+/// The loop's own counts of an issue a loop agent worked.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoopCounts {
+    /// Whether one of its pull requests merged.
+    pub merged: bool,
+    /// Whether the loop closed it.
+    pub closed_by_loop: bool,
+    /// Its review rounds ([`Issue::rounds`]).
+    pub review_rounds: u64,
+    /// How many times it went back to its author.
+    pub send_backs: u8,
+    /// How many of its decisions a person overturned.
+    pub overturned: u64,
 }
 
 impl IssueStep {

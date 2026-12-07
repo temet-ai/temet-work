@@ -831,6 +831,8 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         base: None,
         issue_text: None,
         corpus: None,
+        feedback: None,
+        outcome_sent: None,
         issue: three.clone(),
         step: 1,
         stage: "plan".into(),

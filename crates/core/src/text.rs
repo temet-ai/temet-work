@@ -1523,6 +1523,28 @@ fn event_detail(event: &crate::Event) -> String {
                 .map(|r| format!("; {r:?}"))
                 .unwrap_or_default()
         ),
+        Event::StepFeedback { step, feedback, .. } => format!(
+            "step {step}: {:?}{}{}, {} corrections, {} verdicts, {} lessons{}",
+            feedback.read,
+            if feedback.judged { ", judged" } else { "" },
+            feedback
+                .why
+                .as_ref()
+                .map(|w| format!(" ({w})"))
+                .unwrap_or_default(),
+            feedback.corrections.len(),
+            feedback.verdicts.len(),
+            feedback.lessons.len(),
+            feedback
+                .arm
+                .as_ref()
+                .map(|a| format!(", arm {a}"))
+                .unwrap_or_default()
+        ),
+        Event::StepOutcomeSent { step, sent, .. } => match &sent.failed {
+            Some(why) => format!("step {step}: not sent: {why}"),
+            None => format!("step {step}: sent"),
+        },
         _ => String::new(),
     };
     let mut chars = detail.chars();

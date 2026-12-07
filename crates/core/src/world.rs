@@ -1104,6 +1104,14 @@ impl World {
             | Event::StepEnded { step }
             | Event::StepLost { step } => self.keep_step(step),
             Event::StepsImported { issue, steps } => self.keep_imported(issue, steps),
+            Event::StepFeedback {
+                issue,
+                step,
+                feedback,
+            } => self.keep_feedback(issue, *step, feedback),
+            Event::StepOutcomeSent { issue, step, sent } => {
+                self.keep_outcome_sent(issue, *step, sent);
+            }
             Event::RecordSet { record } => self.keep_record(record),
             Event::RecordRemoved {
                 project,

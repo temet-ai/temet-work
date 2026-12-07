@@ -629,6 +629,21 @@ mod tests {
                     base: None,
                     issue_text: None,
                     corpus: None,
+                    feedback: Some(::store::core::model::SessionFeedback {
+                        read_ms: 1_764_772_460_000,
+                        judged: true,
+                        corrections: vec![::store::core::model::Correction {
+                            turn: "41".into(),
+                            prompt: "No, the other bell".into(),
+                            evidence: None,
+                        }],
+                        arm: Some("mod".into()),
+                        ..Default::default()
+                    }),
+                    outcome_sent: Some(::store::core::model::OutcomeSent {
+                        at_ms: 1_764_772_460_001,
+                        failed: None,
+                    }),
                     issue: twelve.clone(),
                     step: 3,
                     stage: "review".into(),
