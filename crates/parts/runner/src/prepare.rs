@@ -99,9 +99,9 @@ remove_folder() {
 }
 "#;
 
-/// `copy_instructions CHECKOUT PATH`: mirrors into `PATH` the checkout's
-/// instruction files git tracks in neither, never touching a tracked file, and
-/// lists them in `temet-work-instructions` in `PATH`'s git folder.
+/// `copy_instructions CHECKOUT PATH`: mirrors into `PATH` the instruction files
+/// the checkout's git ignores and neither tracks, never touching a tracked file,
+/// and lists them in `temet-work-instructions` in `PATH`'s git folder.
 const COPY_INSTRUCTIONS: &str = r#"is_instruction() {
 	case $1 in
 	CLAUDE.md | CLAUDE.local.md | AGENTS.md) return 0 ;;
@@ -131,7 +131,7 @@ copy_instructions() {
 		for d in .claude/rules .claude/agents .claude/skills .claude/commands; do
 			if [ -d "$d" ]; then find -H "$d" \( -type f -o -type l \) -print; fi
 		done
-	} | grep -vxF -f "$ci_tracked")
+	} | grep -vxF -f "$ci_tracked" | git -c core.quotePath=false check-ignore --stdin)
 	if [ -f "$ci_record" ]; then
 		while IFS= read -r f; do
 			[ -n "$f" ] && is_instruction "$f" || continue

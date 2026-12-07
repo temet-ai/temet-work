@@ -1614,14 +1614,20 @@ fn read(dir: &Path, rel: &str) -> Option<String> {
 }
 
 #[test]
-fn a_work_folder_gets_the_instruction_files_its_checkout_keeps_untracked_and_nothing_else() {
+fn a_work_folder_gets_the_instruction_files_its_checkout_ignores_and_nothing_else() {
     let r = repos("instructions");
     put(&r.seed, "AGENTS.md", "How the Watch works\n");
     put(&r.seed, ".claude/rules/oath.md", "Keep the peace\n");
+    put(&r.seed, ".gitignore", "target/\nCLAUDE.local.md\n");
     git(&r.seed, &["add", "."]);
     git(&r.seed, &["commit", "--quiet", "-m", "Write the oath down"]);
     git(&r.seed, &["push", "--quiet", "../origin.git", "main"]);
-    put(&r.watch, ".git/info/exclude", ".claude/\nCLAUDE.md\n");
+    git(&r.watch, &["pull", "--quiet", "--ff-only"]);
+    put(
+        &r.watch,
+        ".git/info/exclude",
+        ".claude/rules/\n.claude/agents/\n.claude/skills/\nCLAUDE.md\n",
+    );
     let copied = [
         ("CLAUDE.md", "Vimes's rules\n"),
         ("CLAUDE.local.md", "Vimes's own notes\n"),
@@ -1629,12 +1635,12 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_keeps_untracked_and_not
         (".claude/agents/carrot.md", "An honest constable\n"),
         (".claude/skills/clacks/SKILL.md", "Send a clacks\n"),
         (".claude/skills/clacks/codes.txt", "GNU Terry Pratchett\n"),
-        (".claude/commands/curfew.md", "Ring the bell\n"),
     ];
     for (rel, text) in copied {
         put(&r.watch, rel, text);
     }
     let left = [
+        ".claude/commands/curfew.md",
         ".claude/settings.json",
         ".claude/settings.local.json",
         ".claude/hooks/check.sh",
@@ -1672,11 +1678,8 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_keeps_untracked_and_not
             read(&dir, ".claude/rules/oath.md").as_deref(),
             Some("Keep the peace\n")
         );
-        assert_eq!(git(&dir, &["status", "--porcelain"]), "?? CLAUDE.local.md");
-        assert_eq!(
-            git(&dir, &["clean", "-fdn"]),
-            "Would remove CLAUDE.local.md"
-        );
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+        assert_eq!(git(&dir, &["clean", "-fdn"]), "");
     }
 
     std::fs::remove_file(r.watch.join(".claude/rules/patrol.md")).expect("rm");
@@ -1699,8 +1702,9 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_keeps_untracked_and_not
     assert_eq!(
         read(&path, "CLAUDE.local.md").as_deref(),
         Some("Vimes's own notes\n"),
-        "copied again after the clean"
+        "kept by the clean"
     );
+    assert!(!path.join(".claude/commands").exists());
     assert_eq!(
         read(&path, ".claude/rules/oath.md").as_deref(),
         Some("Keep the peace\n")

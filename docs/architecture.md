@@ -390,17 +390,17 @@ starts, the runner part makes the worktree when it is missing (replacing a plain
 before) and puts it at the default branch's head with the same script as an author's worktree,
 under the same lock of the checkout. Nobody builds in it. On a machine with no checkout the folder
 is empty, made with `mkdir -p`. No author is given it, and it holds no build slot. Such an agent
-never waits for a work folder.
+never waits for a work folder. An author holds its issue's folders all through review, so a
+reviewer that waited for a free one would never start.
 
 Each time a worktree is prepared, an author's or the readers', the script copies in the
-instruction files the checkout has and git tracks there in neither: `CLAUDE.md`,
-`CLAUDE.local.md` and `AGENTS.md` at the top, and the files under `.claude/rules`,
-`.claude/agents`, `.claude/skills` and `.claude/commands`. A checkout may keep these out of git
-with `.git/info/exclude`, which its worktrees share, and a worktree made from git alone would not
-have them. A tracked file is never written. A file an earlier copy left that the checkout no longer
-has is removed: the worktree's own git folder lists what was copied. Settings, hooks and every
-other file under `.claude` stay out. An author holds its issue's folders all
-through review, so a reviewer that waited for a free one would never start.
+instruction files the checkout's git ignores (through `.gitignore` or `.git/info/exclude`) and
+neither folder tracks: `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at the top, and the files
+under `.claude/rules`, `.claude/agents`, `.claude/skills` and `.claude/commands`. A worktree made
+from git alone would not have them. A file that is only untracked in the checkout is work in
+progress and is not copied, so no copy shows as untracked in a worktree. A tracked file is never
+written. A copy whose file the checkout no longer has or ignores is removed: the worktree's own git
+folder lists what was copied. Settings, hooks and every other file under `.claude` stay out.
 
 A group has no coordinator agent: in the research fleet the standing seat waited 25 of its 28
 minutes, and in mike's larger runs such seats were where the token and turn costs came from

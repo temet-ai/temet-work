@@ -827,14 +827,14 @@ Before an issue's author starts in a worktree, temet-work makes it ready:
 2. It puts the worktree at the head of the default branch, detached, since your checkout
    holds the default branch itself.
 3. It removes whatever an earlier author left uncommitted.
-4. It copies in the instruction files your checkout has and git tracks in neither:
-   `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at the top, and the files under
-   `.claude/rules`, `.claude/agents`, `.claude/skills` and `.claude/commands`. A file git
-   tracks is never written over. A copy whose file your checkout no longer has is removed.
-   Settings files, hooks and the rest of `.claude` are not copied. A checkout that keeps these
-   files out of git with `.git/info/exclude` keeps them out of its worktrees too, since they
-   share that file. One that only leaves them untracked shows them as untracked in the
-   worktree, where `git add -A` would commit them.
+4. It copies in the instruction files your checkout's git ignores, through `.gitignore` or
+   `.git/info/exclude`, and tracks in neither folder: `CLAUDE.md`, `CLAUDE.local.md` and
+   `AGENTS.md` at the top, and the files under `.claude/rules`, `.claude/agents`,
+   `.claude/skills` and `.claude/commands`. A file that is only untracked in your checkout
+   is work in progress and is not copied. A file git tracks is never written over. A copy
+   whose file your checkout no longer has, or no longer ignores, is removed. Settings files,
+   hooks and the rest of `.claude` are not copied. The worktree ignores the copies as your
+   checkout does, so `git clean -fd` keeps them and `git add -A` does not commit them.
 5. It runs the project's `setup` there, such as `uv sync`.
 
 The author starts only after `setup` exits 0, so no author branches from leftover changes or
