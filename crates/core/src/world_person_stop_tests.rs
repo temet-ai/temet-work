@@ -208,8 +208,13 @@ fn a_person_stop_lets_the_issues_other_agents_carry_on() {
     w.apply(&stop("reviewer-1"));
     w.apply(&ended("reviewer-1"));
     assert!(waited_on(&w, "author-1"));
-    assert_eq!(w.apply(&pull_ready()), vec![], "no reviewer starts");
+    assert_eq!(w.apply(&pull_ready()), vec![]);
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 2 });
+    assert_eq!(
+        w.apply(&checks(true)),
+        vec![],
+        "CI passes, and no reviewer starts"
+    );
     assert!(!starts_or_tells(&w.missing().start));
 }
 
@@ -222,9 +227,8 @@ fn a_person_stop_still_asks_for_the_merge_and_the_close() {
         upto: 0,
     });
     w.apply(&stop("author-1"));
-    w.apply(&verdict(1, Verdict::Approve));
     assert!(
-        w.apply(&checks(true))
+        w.apply(&verdict(1, Verdict::Approve))
             .contains(&Effect::Merge { issue: issue("1") })
     );
     assert!(
@@ -283,6 +287,7 @@ fn a_person_start_lets_the_issue_go_on_with_a_fresh_agent_once_the_stopped_one_e
     let mut w = fixing();
     w.apply(&stop("reviewer-1"));
     w.apply(&pull_ready());
+    w.apply(&checks(true));
     w.apply(&start());
     assert!(
         !w.missing()

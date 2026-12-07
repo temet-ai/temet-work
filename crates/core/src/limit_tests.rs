@@ -250,13 +250,14 @@ fn starts_on_a_limited_account_wait_for_the_reset() {
     assert_eq!(refiners(&other), [issue("klatch", "1")]);
     assert_eq!(refiners(&w.missing().start), [issue("klatch", "1")]);
 
-    // An issue in review with no reviewer running, and the group's
-    // investigation, wait too.
+    // An issue in review with CI passed and no reviewer running, and the
+    // group's investigation, wait too.
     let review = issue("ankh", "3");
     w.apply(&sync("ankh", "3", 4));
     {
         let i = w.issues.get_mut(&review).expect("there");
         i.stage = Stage::InReview { round: 1 };
+        i.checks_ok = Some(true);
         i.group = Some(GroupId::new("watch"));
         i.plan = Some(Plan::default());
     }

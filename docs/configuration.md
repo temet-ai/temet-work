@@ -1070,8 +1070,10 @@ session ends. An idle investigator is reminded and then stopped after `remind_af
 
 temet-work runs no check of its own. While `[checks] ci` is true, it reads the result of the
 project's own CI from the code host, and a pull request merges once its review approved and
-its CI passed, in the way `[merge] how` says. With `ci = false` the project has no CI, and the
-reviewer runs the plan's checks.
+its CI passed, in the way `[merge] how` says. Each review round's reviewer starts once CI has
+passed on that round's change; red CI sends the issue back to its author in the same round, and
+no reviewer sees that change. With `ci = false` the project has no CI, its reviewer starts once
+the daemon has read the pull request from the code host, and the reviewer runs the plan's checks.
 
 With `[merge] by = "person"` the daemon does not merge. An issue whose review approved and
 whose checks passed waits in merging, and `temet-work status` shows it as waiting on a person,
@@ -1081,7 +1083,8 @@ next. The daemon goes on reading the pull requests as it does in review. When a 
 them all, the issue goes on as after the daemon's own merge. A pull request a person closes
 without merging goes back to its author with a point saying so, and the author's next pull
 request replaces it. A commit pushed to the branch while the issue waits does not carry the
-approval: the issue goes back to review as a new round. The setting is a person's to set, in
+approval: the issue goes back to review as a new round, whose reviewer starts once CI has passed
+on the new commit. The setting is a person's to set, in
 the project file or at any level `docs/settings.md` lists; an agent that sets it is refused.
 
 After the merge the issue is done and is closed in its tracker. temet-work runs no command

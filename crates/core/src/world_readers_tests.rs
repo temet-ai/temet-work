@@ -42,7 +42,8 @@ fn in_readers_folder(launch: &Launch) {
 fn reviewer_1_on_watch_12_starts_while_author_1_holds_the_only_work_folder() {
     let mut w = author_1_holds_the_only_folder();
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
-    let effects = apply_all(&mut w, &ready);
+    apply_all(&mut w, &ready);
+    let effects = w.apply(&passed_12());
     assert!(
         effects.contains(&Effect::StartReview {
             issue: watch_12(),
@@ -94,6 +95,7 @@ fn an_arbiter_starts_while_author_1_holds_the_only_work_folder() {
     });
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
     apply_all(&mut w, &ready);
+    w.apply(&passed_12());
     w.apply(&on_watch_12(started("reviewer-1", Role::Reviewer, "12")));
     let effects = w.apply(&block_12(1));
     assert!(
@@ -136,7 +138,8 @@ fn a_reader_on_another_machine_runs_in_the_readers_folder_there() {
         by: "person".into(),
     });
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
-    let effects = apply_all(&mut w, &ready);
+    apply_all(&mut w, &ready);
+    let effects = w.apply(&passed_12());
     assert!(
         effects.contains(&Effect::StartReview {
             issue: watch_12(),

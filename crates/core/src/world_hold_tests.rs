@@ -57,6 +57,12 @@ fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
     assert_eq!(w.missing(), Missing::default());
     assert_eq!(holder(&w, "f1"), Some(issue("1")), "it keeps its folder");
+    assert_eq!(
+        w.apply(&checks(true)),
+        vec![],
+        "CI passes: still no reviewer"
+    );
+    assert_eq!(w.missing(), Missing::default());
     assert_eq!(w.apply(&Event::Resumed), vec![]);
     assert_eq!(
         w.missing().start,
@@ -91,18 +97,13 @@ fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
         }]
     );
 
-    // An approval with passing checks asks for no merge.
+    // An approval after passing checks asks for no merge.
     let mut w = in_review();
     w.apply(&Event::Held);
-    w.apply(&verdict(1, Verdict::Approve));
-    let checked = w.apply(&Event::ChecksFinished {
-        issue: issue("1"),
-        passed: true,
-        failing: vec![],
-    });
+    let approved = w.apply(&verdict(1, Verdict::Approve));
     assert!(
-        !checked.contains(&Effect::Merge { issue: issue("1") }),
-        "{checked:?}"
+        !approved.contains(&Effect::Merge { issue: issue("1") }),
+        "{approved:?}"
     );
     assert_eq!(stage(&w, "1"), Stage::Merging);
     assert_eq!(w.missing(), Missing::default());

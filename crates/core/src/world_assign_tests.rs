@@ -168,8 +168,9 @@ fn two_refining() -> World {
     World::replay(&two_refining_events()).0
 }
 
-/// Issues 1 and 2 in review round 1 on pull requests 51 and 52: author-1 and
-/// reviewer-1 on 1, author-2 and reviewer-2 on 2, each reviewer told.
+/// Issues 1 and 2 in review round 1 on pull requests 51 and 52, CI passed on
+/// each: author-1 and reviewer-1 on 1, author-2 and reviewer-2 on 2, each
+/// reviewer told.
 fn two_in_review_events() -> Vec<Event> {
     let mut events = two_refining_events();
     for key in ["1", "2"] {
@@ -185,9 +186,19 @@ fn two_in_review_events() -> Vec<Event> {
             replies: Vec::new(),
             tests: None,
         });
+        events.push(ci_passed(key));
         events.push(started(&format!("reviewer-{key}"), Role::Reviewer, key));
     }
     events
+}
+
+/// CI passed on issue `key`'s change.
+fn ci_passed(key: &str) -> Event {
+    Event::ChecksFinished {
+        issue: issue(key),
+        passed: true,
+        failing: Vec::new(),
+    }
 }
 
 fn two_in_review() -> World {
@@ -256,6 +267,51 @@ fn a_persons_assign_of_a_reviewer_moves_it_and_the_issue_it_left_gets_a_fresh_on
     assert_eq!(w.running(&issue("1"), Role::Reviewer), None);
     // ankh#1's fresh reviewer uses none of its starts: reviewer-1 did not end.
     assert!(!w.agents.values().any(|a| a.ended_waited_on));
+}
+
+#[test]
+fn no_reviewer_is_assigned_or_handed_to_an_issue_whose_ci_has_not_passed() {
+    let mut w = two_in_review();
+    // ankh#2's reviewer blocks round 1, and CI runs on round 2's change.
+    w.apply(&Event::ReviewFinished {
+        issue: issue("2"),
+        round: 1,
+        verdict: Verdict::Block {
+            points: vec!["the bell rings once too often".into()],
+        },
+        failed: None,
+        open: None,
+    });
+    w.apply(&Event::PullRequestReady {
+        issue: issue("2"),
+        pull: None,
+        pulls: BTreeMap::new(),
+        replies: vec!["it rings nine times now".into()],
+        tests: None,
+    });
+    assert_eq!(stage(&w, "2"), Stage::InReview { round: 2 });
+    assert_eq!(World::stage_needs(&w.issues[&issue("2")]), None);
+    assert_eq!(
+        refused(&w, &assign("2", "reviewer-1")),
+        format!(
+            "ankh#2 is {}, and its code is reviewed only once CI has passed on it, so no \
+             reviewer is assigned to it before then",
+            crate::text::stage(Stage::InReview { round: 2 })
+        )
+    );
+    assert_eq!(w.assignable(&issue("2")), Vec::<AgentId>::new());
+    // reviewer-2, still running from round 1, is handed to ankh#1: ankh#2
+    // gets no fresh reviewer for it while its CI runs.
+    assert_eq!(
+        person(&mut w, &assign("1", "reviewer-2")),
+        vec![stop("reviewer-1"), brief("reviewer-2", "1")]
+    );
+    // Once CI passes on ankh#2, its review round starts.
+    assert_eq!(w.apply(&ci_passed("2")), vec![round("2", 2)]);
+    assert_eq!(
+        World::stage_needs(&w.issues[&issue("2")]),
+        Some(Role::Reviewer)
+    );
 }
 
 #[test]
@@ -450,7 +506,7 @@ fn an_assign_of_a_role_the_issues_stage_does_not_need_now_names_the_role_it_need
             crate::text::stage(Stage::InReview { round: 1 })
         )
     );
-    // With its approval in, ankh#2 waits on its checks and needs no agent.
+    // With its approval in, ankh#2 merges and needs no agent.
     w.apply(&Event::ReviewFinished {
         issue: issue("2"),
         round: 1,
@@ -462,7 +518,7 @@ fn an_assign_of_a_role_the_issues_stage_does_not_need_now_names_the_role_it_need
         refused(&w, &assign("2", "reviewer-1")),
         format!(
             "ankh#2 is {} and needs no agent now, so no reviewer is assigned to it",
-            crate::text::stage(Stage::InReview { round: 1 })
+            crate::text::stage(Stage::Merging)
         )
     );
     // Being refined, an issue needs a refiner.
@@ -638,12 +694,12 @@ fn an_unassigned_reviewer_is_replaced_once_it_has_ended_unless_its_approval_is_i
     w.apply(&ended("reviewer-1"));
     assert_eq!(w.missing().start, vec![round("1", 1)]);
 
-    // With its approval in, the issue waits on its checks: nothing starts.
+    // With its approval in, the issue merges: no reviewer starts.
     let mut w = two_in_review();
     w.apply(&verdict(1, Verdict::Approve));
     person(&mut w, &unassign("1", "reviewer-1"));
     w.apply(&ended("reviewer-1"));
-    assert_eq!(w.missing(), Missing::default());
+    assert_eq!(w.missing().start, vec![Effect::Merge { issue: issue("1") }]);
 }
 
 #[test]

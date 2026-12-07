@@ -124,6 +124,15 @@ fn ready(key: &str) -> Event {
     }
 }
 
+/// CI passed on issue `key`'s change, which starts its reviewer.
+fn passed(key: &str) -> Event {
+    Event::ChecksFinished {
+        issue: issue(key),
+        passed: true,
+        failing: Vec::new(),
+    }
+}
+
 fn verdict(key: &str, round: u8, approve: bool) -> Event {
     Event::ReviewFinished {
         issue: issue(key),
@@ -269,10 +278,12 @@ fn a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting() {
         ],
     );
     assert_eq!(stage(&w, "2"), Stage::Ready);
-    // The reviewer runs where the author built: the issue keeps its slot.
-    assert_eq!(reviews(&w.apply(&ready("1"))), vec![issue("1")]);
+    // The reviewer runs where the author built: the issue keeps its slot
+    // while CI runs, and its reviewer starts once CI has passed.
+    assert_eq!(reviews(&w.apply(&ready("1"))), vec![]);
     assert_eq!(holds(&w, "1"), Some(LOCAL));
     assert_eq!(stage(&w, "2"), Stage::Ready);
+    assert_eq!(reviews(&w.apply(&passed("1"))), vec![issue("1")]);
     w.apply(&started("reviewer-1", Role::Reviewer, "1", LOCAL));
     assert_eq!(fixes(&w.apply(&verdict("1", 1, false))), vec![issue("1")]);
     assert_eq!(holds(&w, "1"), Some(LOCAL));
@@ -281,12 +292,14 @@ fn a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting() {
         issue: issue("1"),
         upto: 0,
     });
-    assert_eq!(reviews(&w.apply(&ready("1"))), vec![issue("1")]);
+    assert_eq!(reviews(&w.apply(&ready("1"))), vec![]);
+    assert_eq!(holds(&w, "1"), Some(LOCAL));
+    assert_eq!(reviews(&w.apply(&passed("1"))), vec![issue("1")]);
     w.apply(&Event::Told {
         issue: issue("1"),
         upto: 0,
     });
-    // Approved, it waits for its checks and builds nothing: the second starts.
+    // Approved, it merges and builds nothing more: the second starts.
     let effects = w.apply(&verdict("1", 2, true));
     assert_eq!(authors(&effects), vec![issue("2")]);
     assert_eq!(holds(&w, "1"), None);
@@ -333,9 +346,12 @@ fn a_reviewer_on_another_machine_is_counted_where_it_runs() {
         crate::text::text(&w, &BTreeMap::new())
             .contains("  ankh#1 waiting for a build slot on local (review round 1)\n")
     );
+    // CI passing on issue 1 starts no reviewer while it waits for the slot.
+    assert!(reviews(&w.apply(&passed("1"))).is_empty());
     // Issue 2 is reviewed on this machine too, and keeps the slot until it is
     // approved; then issue 1's review round starts.
-    assert_eq!(reviews(&w.apply(&ready("2"))), vec![issue("2")]);
+    assert_eq!(reviews(&w.apply(&ready("2"))), vec![]);
+    assert_eq!(reviews(&w.apply(&passed("2"))), vec![issue("2")]);
     w.apply(&started("reviewer-2", Role::Reviewer, "2", LOCAL));
     w.apply(&Event::Told {
         issue: issue("2"),
@@ -374,14 +390,17 @@ fn two_machines_reviewing_each_others_issues_do_not_deadlock() {
     assert!(reviews(&w.apply(&ready("1"))).is_empty());
     assert_eq!(holds(&w, "1"), None);
     // Issue 2 takes it, and gives mac's up to issue 1.
-    assert_eq!(reviews(&w.apply(&ready("2"))), vec![issue("2")]);
+    assert!(reviews(&w.apply(&ready("2"))).is_empty());
     assert_eq!(holds(&w, "1"), Some(MAC));
     assert_eq!(holds(&w, "2"), Some(LOCAL));
+    // Once CI passes on each, both reviewers start.
+    assert_eq!(reviews(&w.apply(&passed("2"))), vec![issue("2")]);
+    assert_eq!(reviews(&w.apply(&passed("1"))), vec![issue("1")]);
     assert!(reviews(&w.missing().start).contains(&issue("1")));
 }
 
 #[test]
-fn an_approved_issue_waiting_for_its_checks_holds_no_slot() {
+fn an_approved_issue_holds_no_slot_and_a_later_fix_waits_for_one() {
     let mut w = World::default();
     apply_all(
         &mut w,
@@ -396,6 +415,7 @@ fn an_approved_issue_waiting_for_its_checks_holds_no_slot() {
             planned("2"),
             started("author-1", Role::Author, "1", LOCAL),
             ready("1"),
+            passed("1"),
             started("reviewer-1", Role::Reviewer, "1", LOCAL),
             Event::Told {
                 issue: issue("1"),
@@ -405,14 +425,14 @@ fn an_approved_issue_waiting_for_its_checks_holds_no_slot() {
     );
     assert_eq!(stage(&w, "2"), Stage::Ready);
     assert_eq!(authors(&w.apply(&verdict("1", 1, true))), vec![issue("2")]);
+    assert_eq!(stage(&w, "1"), Stage::Merging);
     w.apply(&started("author-2", Role::Author, "2", LOCAL));
-    // Its checks fail while the second works: the fix waits for the slot.
-    let failed = Event::ChecksFinished {
+    // Its merge is refused while the second works: the fix waits for the slot.
+    let refused = Event::MergeRefused {
         issue: issue("1"),
-        passed: false,
-        failing: Vec::new(),
+        reason: "the clock tower branch moved".into(),
     };
-    let effects = w.apply(&failed);
+    let effects = w.apply(&refused);
     assert!(matches!(stage(&w, "1"), Stage::Fixing { .. }));
     assert!(fixes(&effects).is_empty(), "{effects:?}");
     assert!(fixes(&w.missing().start).is_empty());
@@ -426,6 +446,7 @@ fn an_approved_issue_waiting_for_its_checks_holds_no_slot() {
     );
     // The second is approved: the first's fix goes out.
     w.apply(&ready("2"));
+    w.apply(&passed("2"));
     w.apply(&started("reviewer-2", Role::Reviewer, "2", LOCAL));
     w.apply(&Event::Told {
         issue: issue("2"),

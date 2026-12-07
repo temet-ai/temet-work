@@ -44,7 +44,9 @@ impl World {
     /// Whether `issue`'s stage needs an agent of `role` now, so the loop starts
     /// one when none runs: a refiner while it is refining, an author while it is
     /// worked on or fixed, a reviewer in review and an arbiter with the arbiter,
-    /// until the approval is in.
+    /// until the approval is in. In review the loop starts the reviewer once CI
+    /// has passed on the round's change ([`World::missing`]), and a message to
+    /// the reviewer waits for that one rather than resuming an earlier session.
     pub fn needs(&self, issue: &Issue, role: Role) -> bool {
         match (issue.stage, role) {
             (Stage::Refining, Role::Refiner)

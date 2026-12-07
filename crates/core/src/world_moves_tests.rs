@@ -307,11 +307,21 @@ fn working(folders: &[&str]) -> Logged {
     l
 }
 
+/// CI passed on watch#12's change.
+fn ci_passed() -> Event {
+    Event::ChecksFinished {
+        issue: twelve(),
+        passed: true,
+        failing: vec![],
+    }
+}
+
 /// watch#12 with pull request 57 on the branch fix/12-gaspode in review round
-/// 1 by reviewer-1.
+/// 1 by reviewer-1, once CI passed on it.
 fn in_review() -> Logged {
     let mut l = working(&["w1"]);
     l.apply(pull_ready(&[("watch", "57")], &[]));
+    l.apply(ci_passed());
     l.apply(started("reviewer-1", Role::Reviewer, twelve(), None));
     l.apply(Event::PullBranch {
         issue: twelve(),
@@ -335,6 +345,7 @@ fn fixing() -> Logged {
 fn arbitration() -> Logged {
     let mut l = fixing();
     l.apply(pull_ready(&[], &["it says so now"]));
+    l.apply(ci_passed());
     l.apply(Event::Told {
         issue: twelve(),
         upto: 0,
@@ -345,15 +356,10 @@ fn arbitration() -> Logged {
     l
 }
 
-/// watch#12 approved with its checks passed: it is merging.
+/// watch#12 approved after its checks passed: it is merging.
 fn merging() -> Logged {
     let mut l = in_review();
     l.apply(verdict(1, Verdict::Approve, vec![]));
-    l.apply(Event::ChecksFinished {
-        issue: twelve(),
-        passed: true,
-        failing: vec![],
-    });
     assert_eq!(l.w.issues[&twelve()].stage, Stage::Merging);
     l
 }
@@ -619,17 +625,17 @@ fn guild_in_review() -> Logged {
 /// refused.
 fn guild_half_merged() -> Logged {
     let mut l = guild_in_review();
+    l.apply(Event::ChecksFinished {
+        issue: gld(),
+        passed: true,
+        failing: vec![],
+    });
     l.apply(Event::ReviewFinished {
         issue: gld(),
         round: 1,
         verdict: Verdict::Approve,
         failed: Some(vec![]),
         open: Some(vec![]),
-    });
-    l.apply(Event::ChecksFinished {
-        issue: gld(),
-        passed: true,
-        failing: vec![],
     });
     l.apply(Event::Merged {
         issue: gld(),
@@ -979,7 +985,8 @@ fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
     // reviewer, and its block for a fresh arbiter.
     l.apply(ended("author-1"));
     l.apply(started("author-2", Role::Author, twelve(), Some("w1")));
-    let effects = l.apply(pull_ready(&[("watch", "61")], &[]));
+    l.apply(pull_ready(&[("watch", "61")], &[]));
+    let effects = l.apply(ci_passed());
     assert!(effects.contains(&Effect::StartReview {
         issue: twelve(),
         round: 1
@@ -996,6 +1003,7 @@ fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
     l.apply(started("reviewer-2", Role::Reviewer, twelve(), None));
     l.apply(verdict(1, block("no tower"), vec![1]));
     l.apply(pull_ready(&[], &["there is now"]));
+    l.apply(ci_passed());
     l.apply(Event::Told {
         issue: twelve(),
         upto: 0,

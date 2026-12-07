@@ -200,8 +200,8 @@ impl Run {
     }
 
     /// Takes rota#`key` from new to merged: its refiner plans it, its author
-    /// opens pull request 7, the reviewer blocks the one round it has, the
-    /// arbiter approves, CI passes and it merges. Returns what the merge led to.
+    /// opens pull request 7, CI passes, the reviewer blocks the one round it
+    /// has, the arbiter approves and it merges. Returns what the merge led to.
     fn new_to_merged(&mut self, key: &str) -> Vec<Effect> {
         self.apply(Event::SettingSet {
             scope: Scope::Task(rota(key)),
@@ -219,6 +219,11 @@ impl Run {
             replies: Vec::new(),
             tests: None,
         });
+        self.apply(Event::ChecksFinished {
+            issue: rota(key),
+            passed: true,
+            failing: vec![],
+        });
         self.apply(Event::ReviewFinished {
             issue: rota(key),
             round: 1,
@@ -232,11 +237,6 @@ impl Run {
             self.w.issues[&rota(key)].stage,
             Stage::Arbitration { round: 1 }
         );
-        self.apply(Event::ChecksFinished {
-            issue: rota(key),
-            passed: true,
-            failing: vec![],
-        });
         let arbiter = self
             .w
             .running(&rota(key), Role::Arbiter)
@@ -423,13 +423,18 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
     ]);
     run.apply(sync("12"));
     run.apply(planned("12"));
-    let effects = run.apply(Event::PullRequestReady {
+    let mut effects = run.apply(Event::PullRequestReady {
         issue: rota("12"),
         pull: Some("7".into()),
         pulls: Default::default(),
         replies: Vec::new(),
         tests: None,
     });
+    effects.extend(run.apply(Event::ChecksFinished {
+        issue: rota("12"),
+        passed: true,
+        failing: vec![],
+    }));
     assert!(
         !effects
             .iter()
@@ -488,18 +493,18 @@ fn a_held_path_is_never_given_to_a_second_issue() {
         replies: Vec::new(),
         tests: None,
     });
-    run.apply(Event::ReviewFinished {
+    run.apply(Event::ChecksFinished {
+        issue: rota("12"),
+        passed: true,
+        failing: vec![],
+    });
+    let before = run.started.len();
+    let mut effects = run.apply(Event::ReviewFinished {
         issue: rota("12"),
         round: 1,
         verdict: Verdict::Approve,
         failed: None,
         open: None,
-    });
-    let before = run.started.len();
-    let mut effects = run.apply(Event::ChecksFinished {
-        issue: rota("12"),
-        passed: true,
-        failing: vec![],
     });
     effects.extend(run.apply(Event::Merged {
         issue: rota("12"),
@@ -711,6 +716,12 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
             pulls: Default::default(),
             replies: Vec::new(),
             tests: None,
+        });
+        // CI passes, and the reviewer starts.
+        run.apply(Event::ChecksFinished {
+            issue: rota("12"),
+            passed: true,
+            failing: vec![],
         });
         assert_eq!(
             run.w.issues[&rota("12")].stage,

@@ -71,6 +71,15 @@ fn ran(round: u8, run: BugRun) -> Event {
     }
 }
 
+/// CI passed on watch#12's change.
+fn ci_passed() -> Event {
+    Event::ChecksFinished {
+        issue: watch_12(),
+        passed: true,
+        failing: Vec::new(),
+    }
+}
+
 fn run_bug_test(round: u8) -> Effect {
     Effect::RunBugTest {
         issue: watch_12(),
@@ -123,10 +132,15 @@ fn a_ready_with_a_bug_test_runs_it_and_holds_the_review_until_it_has_run() {
     let missing = w.missing().start;
     assert!(missing.contains(&run_bug_test(1)), "{missing:?}");
     assert!(!missing.iter().any(reviews), "{missing:?}");
-    // The run is in: the round starts, and nothing asks for the run again.
+    // The run is in, but CI has not passed: nothing asks for the run again,
+    // and the round waits for CI.
     let effects = w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
-    assert!(effects.iter().any(reviews), "{effects:?}");
+    assert!(!effects.iter().any(reviews), "{effects:?}");
     assert!(!w.missing().start.contains(&run_bug_test(1)));
+    assert!(!w.missing().start.iter().any(reviews));
+    // CI passes: the round starts.
+    let effects = w.apply(&ci_passed());
+    assert!(effects.iter().any(reviews), "{effects:?}");
     assert_eq!(
         w.issues[&watch_12()]
             .tests
@@ -137,10 +151,21 @@ fn a_ready_with_a_bug_test_runs_it_and_holds_the_review_until_it_has_run() {
 }
 
 #[test]
-fn a_ready_without_a_bug_test_starts_the_review_at_once() {
+fn ci_passing_first_still_holds_the_review_until_the_bug_test_has_run() {
+    let mut w = working(Some(BUG_TEST));
+    w.apply(&ready(vec![]));
+    let effects = w.apply(&ci_passed());
+    assert!(!effects.iter().any(reviews), "{effects:?}");
+    assert!(!w.missing().start.iter().any(reviews));
+    let effects = w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
+    assert!(effects.iter().any(reviews), "{effects:?}");
+}
+
+#[test]
+fn a_ready_without_a_bug_test_starts_the_review_once_ci_passes() {
     let mut w = working(None);
     let effects = w.apply(&ready(vec![]));
-    assert!(effects.iter().any(reviews), "{effects:?}");
+    assert!(!effects.iter().any(reviews), "{effects:?}");
     assert!(
         !effects
             .iter()
@@ -153,6 +178,8 @@ fn a_ready_without_a_bug_test_starts_the_review_at_once() {
             .iter()
             .any(|e| matches!(e, Effect::RunBugTest { .. }))
     );
+    let effects = w.apply(&ci_passed());
+    assert!(effects.iter().any(reviews), "{effects:?}");
 }
 
 #[test]
@@ -179,6 +206,7 @@ fn a_run_that_does_not_show_the_bug_or_did_not_run_still_starts_the_review() {
     ] {
         let mut w = working(Some(BUG_TEST));
         w.apply(&ready(vec![]));
+        w.apply(&ci_passed());
         let effects = w.apply(&ran(1, outcome));
         assert!(effects.iter().any(reviews), "{effects:?}");
         assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 1 });
@@ -215,6 +243,8 @@ fn a_commit_pushed_while_a_person_is_to_merge_runs_the_bug_test_before_the_new_r
     assert_eq!(report.head.as_deref(), Some("d0d0"));
     assert_eq!(report.changes, None, "no ready check read the change");
     let effects = w.apply(&ran(2, run(RunOutcome::Failed, RunOutcome::Passed)));
+    assert!(!effects.iter().any(reviews), "CI first: {effects:?}");
+    let effects = w.apply(&ci_passed());
     assert!(effects.iter().any(reviews), "{effects:?}");
 }
 

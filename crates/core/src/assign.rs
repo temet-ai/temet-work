@@ -21,13 +21,16 @@ use crate::world::World;
 impl World {
     /// The role `issue`'s stage needs an agent of now: a refiner while it is
     /// refining, an author while it is worked on or fixed, a reviewer while it
-    /// is in review with no approval in, an arbiter while it is with the arbiter
-    /// with no ruling in. None for any other stage.
+    /// is in review with CI passed on the round's change and no approval in, an
+    /// arbiter while it is with the arbiter with no ruling in. None for any
+    /// other stage, and none in review while CI has not passed, since code is
+    /// reviewed only once it has.
     pub fn stage_needs(issue: &Issue) -> Option<Role> {
         match issue.stage {
             Stage::Refining => Some(Role::Refiner),
             Stage::Working | Stage::Fixing { .. } => Some(Role::Author),
             Stage::InReview { .. } | Stage::Arbitration { .. } if issue.review_ok => None,
+            Stage::InReview { .. } if issue.checks_ok != Some(true) => None,
             Stage::InReview { .. } => Some(Role::Reviewer),
             Stage::Arbitration { .. } => Some(Role::Arbiter),
             _ => None,
@@ -126,6 +129,17 @@ impl World {
                 article(a.role),
                 a.role.name()
             )),
+            None if matches!(i.stage, Stage::InReview { .. })
+                && !i.review_ok
+                && i.checks_ok != Some(true) =>
+            {
+                Err(format!(
+                    "{issue} is {}, and its code is reviewed only once CI has passed on it, so \
+                     no {} is assigned to it before then",
+                    stage(i.stage),
+                    a.role.name()
+                ))
+            }
             None => Err(format!(
                 "{issue} is {} and needs no agent now, so no {} is assigned to it",
                 stage(i.stage),
