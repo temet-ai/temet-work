@@ -1,6 +1,6 @@
 //! An account's usage windows: how much of each of its runtime's usage limits
-//! it has used, and when each resets ([`crate::model::Account`]). A window at
-//! its limit holds new agents back on the account until it resets.
+//! it has used, and when each resets ([`crate::model::Account`]). A window is named by its
+//! length in minutes, and one at its limit holds new agents back on the account until it resets.
 //!
 //! [`check`] and the rounding of a reset to the minute are ported from swarmy
 //! (`koorchik/swarmy`, `src/core/limits.rs`, `Reading::parse` and
@@ -80,9 +80,9 @@ pub struct Window {
     pub identity: Option<String>,
 }
 
-/// `raw` as a [`Window`], with its reset rounded to the nearest minute, or why
-/// it cannot be one: a percent not finite or below 0, a time after `now_ms`, or
-/// a reset further from `now_ms` than one window and an hour.
+/// `raw` as a [`Window`], its reset rounded to the nearest minute, or why it cannot be one: a
+/// percent not finite or below 0, a time seen or confirmed more than a minute after `now_ms` (the
+/// daemon's clock, ms since 1970), or a reset later than one window and an hour from `now_ms`.
 pub fn check(raw: &RawReading, now_ms: u64) -> Result<Window, String> {
     let p = raw.used_percent;
     if !p.is_finite() || p < 0.0 {
@@ -172,8 +172,8 @@ impl World {
     }
 
     /// Records a limit on `account` until a minute after `window`'s reset when
-    /// the window is full, newer than what is kept and resets after `at_ms`
-    /// ([`World::record_limit`]). A limit already recorded that opens later stays.
+    /// the window is at 100% or more, newer than what is kept and resets after `at_ms`, when it
+    /// was logged ([`World::record_limit`]). A limit already recorded that opens later stays.
     pub(crate) fn record_full(&mut self, at_ms: Option<u64>, account: &Account, window: &Window) {
         if window.used < 100
             || at_ms.is_some_and(|at| window.resets_ms <= at)

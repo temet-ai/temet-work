@@ -1,6 +1,6 @@
-//! The loop's state as data for a front end: the issues, agents, milestones,
-//! reviews and problems the text form lists, as plain fields with no work
-//! folder paths. The desktop app reads it and `temet-work status --json` prints it.
+//! The loop's state as data for a front end and `status --json`. Times are milliseconds since
+//! 1970 and dates `YYYY-MM-DD`. Secret digests, limit marks, folder paths, plan settings, rules
+//! and the waiting list stay out, and free text is taken without work folder paths.
 
 use std::collections::BTreeMap;
 
@@ -13,8 +13,8 @@ use crate::text;
 use crate::world::World;
 
 /// The state, with what is wrong now. Done issues are counted, not listed.
-/// Every added field is optional or defaulted, and every enum of words has an
-/// `Unknown` variant, so views from older and newer daemons still parse.
+/// Every added field is optional or defaulted, every enum of words has an `Unknown` variant,
+/// and a field whose form changes reads the old form, so older and newer views still parse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     /// The projects, by id.
@@ -34,15 +34,16 @@ pub struct View {
     pub decisions: Vec<Decision>,
     /// What is wrong now, by where it came from.
     pub problems: BTreeMap<String, String>,
-    /// Whether a person has held the daemon, so it takes no issue and starts no
-    /// new work until a person resumes it. False when the daemon does not send it.
+    /// Whether a person has held the daemon: it takes no issue, starts no investigation, and gives
+    /// an issue with nothing merged no new agent, fix, review or merge until a person resumes it.
+    /// False when the daemon does not send it.
     #[serde(default)]
     pub held: bool,
     /// When the hold began, in milliseconds since 1970; null while the daemon is
     /// not held, or when its log does not say.
     #[serde(default)]
     pub held_since: Option<u64>,
-    /// The time of the last timed event the daemon applied, in Unix milliseconds;
+    /// The time of the last timed event the daemon applied, in milliseconds since 1970;
     /// each agent's `recent` ends with its minute. Null for a world replayed
     /// without times, and when the daemon does not send it.
     #[serde(default)]
@@ -667,14 +668,14 @@ pub struct Agent {
     /// for an idle or ended agent, an empty line, or when the daemon does not send it.
     #[serde(default)]
     pub activity: Option<String>,
-    /// When its state word last changed, in Unix milliseconds; a new line from a
+    /// When its state word last changed, in milliseconds since 1970; a new line from a
     /// working agent does not change it. Null when that event had no time, and
     /// when the daemon does not send it.
     #[serde(default)]
     pub state_since_ms: Option<u64>,
-    /// Its state in each recent minute, oldest first, ending with the minute of
-    /// `as_of_ms`: the one that most needs a person among those it held, null
-    /// before it started. Empty when the view has no time.
+    /// Its state in each of the last 30 minutes, oldest first, ending with `as_of_ms`'s: the one
+    /// most needing a person (blocked, errored, working, idle, ended), null before it started.
+    /// Empty when the view has no time, and when the daemon does not send it.
     #[serde(default)]
     pub recent: Vec<Option<StateWord>>,
     /// How full its context is, from the latest reading of its session; null

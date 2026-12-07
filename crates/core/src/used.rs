@@ -1,6 +1,6 @@
-//! What an issue's agents used, kept after each agent ends as
-//! [`Event::AgentUsed`] on the agent ([`crate::model::Agent::used`]) and added
-//! up by role, runtime and model ([`by_role`]).
+//! What an issue's agents used. A live agent's reading is not logged; the last one is logged as
+//! [`Event::AgentUsed`] just before the agent ends, kept on it ([`crate::model::Agent::used`])
+//! and added up by role, runtime and model ([`by_role`]).
 
 use std::collections::BTreeMap;
 
@@ -57,9 +57,9 @@ pub(crate) fn at_end(world: &World, event: &Event) -> Option<Event> {
     })
 }
 
-/// Keeps `tokens` and `cost_cents` as what `agent` used, replacing any figure
-/// it had. An agent that carried on a lost agent's session keeps its reading
-/// less its predecessor's, never below zero.
+/// Keeps `tokens` and `cost_cents` as what `agent` used, replacing any figure it had. An agent
+/// that carried on a lost agent's session keeps its reading less its predecessor's, never below
+/// zero and the cost only when both are known; with no predecessor reading, the whole counts.
 pub(crate) fn record(world: &mut World, agent: &AgentId, tokens: u64, cost_cents: Option<u64>) {
     let Some(from) = world.agents.get(agent).map(|a| a.resumed_from.clone()) else {
         return;

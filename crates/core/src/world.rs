@@ -37,7 +37,7 @@ pub const LOCAL: &str = "local";
 
 /// How many agents of one role whose programs were lost one issue may wait on,
 /// for each start the `starts` setting allows, before [`World::missing`] gives
-/// up on it.
+/// up on it. Lost programs do not use up `starts`.
 pub const LOST_PER_START: u64 = 3;
 
 /// How soon after its start, in milliseconds, an agent that resumed a lost
@@ -143,16 +143,16 @@ pub struct World {
     /// When each issue last changed, from the times events were applied at.
     pub updated: Updated,
     /// Whether a person has held the daemon (`temet-work hold`, or
-    /// `temet-workd --hold`) and not resumed it. While held, no new work starts
-    /// and every issue is paused ([`World::paused`]).
+    /// `temet-workd --hold`) and not resumed it. While held, no new work starts and
+    /// every issue is paused ([`World::paused`]); an issue with a pull request merged still merges the rest.
     pub held: bool,
     /// When the hold began, in milliseconds since 1970: the time its event was
     /// applied at ([`World::apply_at`]). None while the daemon is not held, and
     /// in a world replayed without times.
     pub held_since: Option<u64>,
-    /// The agents a person stopped (`temet-work stop AGENT`), each with the time
-    /// its event was applied at ([`World::apply_at`]), none in a world replayed
-    /// without times. Nothing waits on such an agent and its stop is asked for until it ends.
+    /// The agents a person stopped (`temet-work stop AGENT`), each with when, in milliseconds since
+    /// 1970 ([`World::apply_at`]; none in a world replayed without times). Nothing waits on or is
+    /// told to such an agent, its stop is asked for until it ends, and it stays stopped after a restart of its issue.
     pub person_stops: BTreeMap<AgentId, Option<u64>>,
     /// The issues a person stopped an agent of and has not started again
     /// (`temet-work start ISSUE`), each with the first agent stopped on it since
@@ -199,8 +199,8 @@ pub struct World {
     /// Account turn failures and recovery attempts, rebuilt from events and stored.
     pub health: BTreeMap<crate::model::Account, crate::outage::Health>,
     /// The usage windows each account's runtime last reported, by account and
-    /// by the window's length in minutes ([`Event::UsageRead`]), so built from
-    /// the log and kept in the store ([`crate::usage`]).
+    /// by the window's length in minutes ([`Event::UsageRead`]), built from the
+    /// log and kept in the store ([`crate::usage`]).
     pub usage: BTreeMap<crate::model::Account, crate::usage::Windows>,
     /// The accounts the machine file declares, by name ([`Event::AccountSet`],
     /// [`Event::AccountRemoved`]). The `account` setting names those an agent may
@@ -418,8 +418,8 @@ impl World {
     }
 
     /// Applies one event that happened at `at_ms`, a Unix time in milliseconds,
-    /// and returns what the daemon must do. Each issue whose record it changed
-    /// last changed at `at_ms`.
+    /// and returns what the daemon must do. Each issue whose record it changed, a
+    /// hold ([`World::held_since`]) and a person's stop ([`World::person_stops`]) date from `at_ms`.
     pub fn apply_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
         let new_note = match event {
             Event::NoteWritten { note } if !self.notes.contains_key(&note.id) => {
@@ -2475,9 +2475,9 @@ impl World {
             })
     }
 
-    /// Whether `agent`'s issue, or its group's investigation, is waiting on it to
-    /// finish its step. Nothing waits on an agent whose step is over for good
-    /// ([`Self::over_for_good`]) or that a person stopped or took off its issue.
+    /// Whether `agent`'s issue waits on it to finish its step: a refiner while refining, an author
+    /// while worked on, a reviewer that heard its round, an arbiter with the arbiter, an investigator
+    /// until done; never once approved, over for good ([`Self::over_for_good`]), held, paused, or stopped or taken off by a person.
     pub fn waiting_on(&self, agent: &Agent) -> bool {
         if self.person_stops.contains_key(&agent.id) {
             return false;
@@ -2537,9 +2537,9 @@ impl World {
             .max_by_key(|a| a.started)
     }
 
-    /// The agents each issue needs now and does not have, the messages running
-    /// agents have not heard, and the stops, removals and switch backs owed. It
-    /// gives up on an issue after the `starts` setting's number of agents of one role ended.
+    /// The agents each issue needs now and lacks (refiner, author, reviewer once CI passed, arbiter;
+    /// none for a paused, held or person-stopped issue), the messages running agents have not heard,
+    /// and the stops, removals and switch backs owed. Gives up after `starts` ended agents of one role, or [`LOST_PER_START`] times that lost.
     pub fn missing(&self) -> Missing {
         let mut out = self.missing_without_outages();
         out.start.retain(|e| !self.waits_for_outage(e));
@@ -2749,9 +2749,9 @@ impl World {
         }
     }
 
-    /// Whether nothing will need `agent` again, as for an agent whose issue is
-    /// done or back to new or ready, one started before a person last moved its
-    /// issue, or an investigator whose investigation has ended.
+    /// Whether nothing will need `agent` again: its issue is done or back to new or ready, it started
+    /// before a person last moved the issue, it is not the refiner of an issue being refined, it is a
+    /// refiner whose plan is in, an author whose issue holds other folders, or an investigator whose investigation ended.
     pub fn over_for_good(&self, agent: &Agent) -> bool {
         if agent.unassigned {
             return true;
@@ -2922,9 +2922,9 @@ impl World {
             .or_else(|| self.resume_of(issue, role, machine, folder, chosen))
     }
 
-    /// The session the next agent of `role` on `issue` is to carry on: that of the
-    /// last agent of the role, when it was lost or ended on its own and runs where
-    /// and as `machine`, `folder` and `chosen` say. `None` starts the agent fresh.
+    /// The session the next agent of `role` on `issue` is to carry on: the role's last agent's, when it was lost,
+    /// or for a fix or round ended other than by a person, a last reminder or a renewal, and ran on `machine` in
+    /// `folder` with `chosen`. `None` (fresh) after a failed resume or one lost within [`RESUME_LOST_WITHIN_MS`].
     pub fn resume_of(
         &self,
         issue: &IssueId,
@@ -3482,8 +3482,8 @@ impl World {
     }
 
     /// A free work folder `may` allows in each of `repos`, in their order and all
-    /// on one machine. `None` when no machine has them all. A folder is not free
-    /// while it is in use ([`Self::in_use`]), being removed or owed a switch back.
+    /// on one machine. `None` when no machine has them all. A folder is not free while in use
+    /// ([`Self::in_use`]), being removed, owed a switch back, or no longer in the configuration.
     pub(crate) fn free_folders(
         &self,
         repos: &[ProjectId],

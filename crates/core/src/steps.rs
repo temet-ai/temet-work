@@ -1,6 +1,6 @@
-//! An issue's steps, each one run of a stage of its workflow, kept by the daemon
-//! that decides for the issue so every machine sees one numbering and no stage
-//! runs twice at once. Leases are renewed in memory ([`Leases`]).
+//! An issue's steps, each one run of a stage, numbered by the daemon that decides for the issue
+//! ([`World::decides`]). A start is refused while a step of that stage, seat and kind is open
+//! under a lease, or within a minute of its last start unless a person asked to run it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -265,9 +265,9 @@ impl World {
             .is_none_or(|c| c.paused.is_none() && !c.paused_projects.contains_key(project))
     }
 
-    /// The tracker read that a write of history from `by` waits for when it names
-    /// an issue this daemon never took in, such as one closed before it started.
-    /// None for any other command, or when the world has the issue.
+    /// The tracker read that a note, workflow set, or step change, end or import from `by`
+    /// waits for when it names an issue this daemon never took in, of a project or area with
+    /// a tracker. None for any other command, or when the world has the issue.
     pub fn unread_issue(&self, by: Option<&AgentId>, command: &Command) -> Option<Effect> {
         let (
             None,
@@ -577,9 +577,9 @@ impl World {
         }
     }
 
-    /// Every step of `issue` once an `import_steps` from `by` is merged in, or
-    /// none when it changes nothing, or why it is refused. An imported step that
-    /// changes gets a new version, and an open one a lease from now.
+    /// Every step of `issue` once an `import_steps` from `by` is merged in, or none when it
+    /// changes nothing, or why it is refused. Steps renumber from 1 until the daemon starts one,
+    /// then new ones go last; a changed step gets a new version, an open one a lease from now.
     pub fn import_steps(
         &self,
         by: Option<&AgentId>,
@@ -785,8 +785,8 @@ impl World {
     }
 
     /// What came of `step`, from what the world holds of its issue: which run of
-    /// its stage it was in, whether the stage ran again, and how many steps each
-    /// stage ran, a person ran again, or ended lost, stopped or failed.
+    /// its stage it was in, whether the stage ran again, how many steps each stage ran, a person
+    /// ran again, or ended lost, stopped or failed, and the loop's own counts for a loop agent.
     pub fn step_outcome(&self, step: &IssueStep) -> crate::model::StepOutcome {
         let mut all: Vec<&IssueStep> = self.steps_on(&step.issue).collect();
         all.sort_by_key(|s| (s.started_ms, s.step));
@@ -1008,9 +1008,9 @@ impl World {
 }
 
 impl crate::Host {
-    /// The daemon's answer to a step command from `by`, or none for another
-    /// command: the steps a write wrote, or every step of an import's issue. The
-    /// error, an event that could not be logged, stops the daemon.
+    /// The daemon's answer to `start_step`, `change_step`, `end_step`, `renew_steps`,
+    /// `import_steps` or `steps` from `by`. A write on an issue whose events wait for its rows is
+    /// refused; the error, an event that could not be logged, stops the daemon.
     pub fn step_command(
         &mut self,
         now_ms: u64,

@@ -1,6 +1,6 @@
-//! Writes an outside client sends to a repository's tracker or code host, each
-//! under an id the client chose, recorded from `WriteAsked`, `WriteDone` and
-//! `WriteFailed` so the same id sent again makes nothing.
+//! Writes an outside client sends to a tracker or code host under an id it chose: make an issue,
+//! set its labels, put it in a milestone, merge a pull request. Recorded from `WriteAsked`, then
+//! `WriteDone` or `WriteFailed`, so the same id makes nothing twice and a cut-off write carries on.
 
 use serde::{Deserialize, Serialize};
 

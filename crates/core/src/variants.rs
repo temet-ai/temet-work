@@ -247,9 +247,9 @@ fn path_refused(path: &str, place: Place) -> Result<(), String> {
     Ok(())
 }
 
-/// A passage of the stage brief that a variant can withhold, replace or add
-/// to. The parts the loop's own steps depend on, and the STOP paragraph, are not
-/// passages.
+/// A passage of the stage brief that a variant can withhold, replace or add to. Not passages: the
+/// line naming the issue and its pull requests, the lists of checks, points and fixes, the
+/// commands an agent reports its step with, and the STOP paragraph.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Passage {
     /// How to record a choice.

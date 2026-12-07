@@ -39,7 +39,7 @@ impl World {
 
     /// Whether `issue`, starting now for `group`, joins `rule`'s trial: the rule
     /// is on trial in that group, the issue is not already compared against or
-    /// in it, and the trial has room.
+    /// in it, and the trial has room. The caller checks that the issue has not started before.
     pub(crate) fn joins(&self, rule: &Rule, issue: &IssueId, group: &GroupId) -> bool {
         let Some(t) = rule
             .trial
@@ -139,9 +139,9 @@ impl World {
             .collect()
     }
 
-    /// The event that puts `rule` on trial, or why it cannot: it must be
-    /// proposed, its group may have no other rule on trial, and the group must
-    /// have merged as many issues as the trial takes (`trial_issues`).
+    /// The event that puts `rule` on trial, or why it cannot: it must be proposed, its issue
+    /// started by a group, that group with no other rule on trial and as many issues merged as
+    /// the trial takes (`trial_issues`, read for the rule's issue).
     pub(crate) fn trial_start(&self, rule: RuleId) -> Result<Event, String> {
         let r = self
             .rules

@@ -127,9 +127,9 @@ impl Work {
         })
     }
 
-    /// What it brings back without being run: the part's own note for work made
-    /// with [`Work::blocking_or`] or [`Work::future_or`], else [`Lost`] with
-    /// `why`.
+    /// What it brings back without being run, as when the store did not keep the change it rests
+    /// on: the part's own note for work made with [`Work::blocking_or`] or [`Work::future_or`],
+    /// else [`Lost`] with `why`.
     pub fn lose(self, why: String) -> Note {
         let lost = match &self {
             Self::Blocking(c) => c.lost.as_ref(),

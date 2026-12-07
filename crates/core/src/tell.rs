@@ -36,9 +36,9 @@ impl World {
             .collect()
     }
 
-    /// Whether `issue`'s stage needs an agent of `role` now, so the loop starts
-    /// one when none runs: a refiner while refining, an author while worked on
-    /// or fixed, a reviewer in review and an arbiter with the arbiter.
+    /// Whether `issue`'s stage needs an agent of `role` now: a refiner while refining, an author
+    /// while worked on, fixed or fixing CI in review ([`Issue::fixing_in_review`]), a reviewer in
+    /// review once CI passed on the round's change, and an arbiter with the arbiter until approval.
     pub fn needs(&self, issue: &Issue, role: Role) -> bool {
         match (issue.stage, role) {
             (Stage::Refining, Role::Refiner)
@@ -155,8 +155,8 @@ impl World {
     }
 
     /// The last agent of `role` on `issue`, whose session a message to the role
-    /// resumes when no agent of it runs and its stage needs none; or why it
-    /// cannot be resumed where it ran.
+    /// resumes when no agent of it runs and its stage needs none, or why it cannot be resumed
+    /// where it ran: its machine, work folder, runtime and model, or the readers' folder.
     pub fn call_of(&self, issue: &IssueId, role: Role) -> Result<&Agent, String> {
         let refused = |why: String| {
             Err(format!(
@@ -249,8 +249,8 @@ impl World {
     }
 
     /// The session the next agent of `role` on `issue` resumes to hear the
-    /// messages waiting for the role, its first prompt holding the oldest. `None`
-    /// when there is none, or it cannot be resumed at `machine` and `folder`.
+    /// messages waiting for the role: the oldest in its first prompt within its byte budget, the
+    /// rest queued. `None` when there is none, or it cannot be resumed at `machine` and `folder`.
     pub fn call_resume(
         &self,
         issue: &IssueId,
@@ -280,8 +280,8 @@ impl World {
     }
 
     /// What delivers the messages waiting on `issue`: each typed to its role's
-    /// running agent once its turn ends, or a start that resumes the role's last
-    /// session. Nothing goes on a done or paused issue.
+    /// running agent once its turn ends, or a start that resumes the role's last session. Nothing
+    /// goes to an agent a person stopped, one moved here without its brief, or a done or paused issue.
     pub(crate) fn deliveries(&self, issue: &IssueId) -> Vec<Effect> {
         let Some(i) = self.issues.get(issue) else {
             return Vec::new();
@@ -333,7 +333,7 @@ impl World {
 
     /// Whether `agent` waits on an answer from another agent of its issue: a
     /// message it sent has had no reply from that role, and that role's agent is
-    /// working. Nothing reminds it meanwhile ([`Self::reminds`]).
+    /// working. Nothing reminds it until the answer reaches it or that agent stops ([`Self::reminds`]).
     pub fn awaits_answer(&self, agent: &Agent) -> bool {
         let Some(issue) = &agent.issue else {
             return false;

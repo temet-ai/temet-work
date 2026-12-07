@@ -227,8 +227,8 @@ pub fn experiments_page(world: &World, scores: Option<&[crate::scores::IssueScor
     out
 }
 
-/// The reply to a person's accepted move of `issue`: the stage it is at now, and
-/// each pull request the move dropped, left open on the code host. `dropped` is
+/// The reply to a person's accepted move of `issue`: the stage it is at now, the next one when
+/// the loop took it at once, and each pull request the move dropped, left open. `dropped` is
 /// what [`World::open_pulls`] gave for the issue before the move.
 pub fn moved(
     world: &World,
@@ -326,9 +326,9 @@ pub fn held(world: &World) -> Option<String> {
     })
 }
 
-/// The Accounts section: a line for each account [`World::accounts`] lists, with
-/// the limit that holds its starts back and its usage windows, in the daemon's
-/// time zone. None while there is no account to show.
+/// The Accounts section: a line for each account [`World::accounts`] lists, with the limit that
+/// holds its starts back, then each window, `reset` once its reset passed and its age when given
+/// over ten minutes ago, or `no readings`; times in the daemon's zone. None with no account.
 pub fn accounts(world: &World) -> Option<String> {
     let accounts = world.accounts();
     if accounts.is_empty() {
@@ -748,8 +748,8 @@ fn trial_words(world: &World, rule: &crate::model::Rule) -> String {
 }
 
 /// Every issue a person closed in the projects and areas `group` takes issues
-/// from, one to a line in the tracker's order, or one line saying there is none.
-/// `None` when there is no such group.
+/// from, one to a line in the tracker's order, cleaned with later lines indented, or one line
+/// saying there is none. `None` when there is no such group.
 pub fn closed(world: &World, group: &GroupId) -> Option<String> {
     let issues = world.closed_by_persons(world.groups.get(group)?);
     if issues.is_empty() {
@@ -834,8 +834,8 @@ fn switching_back(out: &mut String, world: &World) {
     }
 }
 
-/// The ready issues waiting for a work folder, the ready ones that would not
-/// start once one is free, with each reason, and the issues whose next stage no
+/// The ready issues waiting for a work folder on the machine a setting names, the ready ones
+/// that would not start once one is free, with each reason, and the issues whose next stage no
 /// group does; no section when there are none.
 fn waiting(out: &mut String, world: &World) {
     let machines = world.machine_waits();
@@ -1171,9 +1171,9 @@ pub(crate) fn lined(text: &str, by: usize) -> String {
     lines.join(&format!("\n{:by$}", ""))
 }
 
-/// `text` with every control character dropped but a line feed and a tab, and
-/// every other line break (carriage return, NEL, line and paragraph separators)
-/// made a line feed.
+/// `text` with every control character (U+0000 to U+001F, DEL, U+0080 to U+009F) dropped but a
+/// line feed and a tab, and every other line break (carriage return, NEL, U+2028, U+2029) made a
+/// line feed.
 pub(crate) fn clean(text: &str) -> String {
     cleaned(text).collect()
 }

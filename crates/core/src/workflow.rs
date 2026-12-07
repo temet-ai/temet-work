@@ -33,9 +33,9 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
 }
 
 impl World {
-    /// What a `set_workflow` command from `by` does, or why it is refused: from
-    /// an agent, on an issue this daemon does not hold, over [`WORKFLOW_BYTES`]
-    /// or [`WORKFLOW_UNTIL_CHARS`], or with an `expect` that does not match.
+    /// What a `set_workflow` command from `by` does, or why it is refused: from an agent, on an issue
+    /// this daemon does not hold, stages over [`WORKFLOW_BYTES`] as JSON, `until` empty or over
+    /// [`WORKFLOW_UNTIL_CHARS`], `at_ms` 0, or an `expect` not naming the kept `at_ms` (0 for none) or not older.
     pub fn set_workflow(&self, by: Option<&AgentId>, command: &Command) -> Result<Set, String> {
         let Command::SetWorkflow {
             issue,
@@ -116,9 +116,9 @@ impl World {
         })
     }
 
-    /// The workflow kept for `issue`, or for every issue of `project`, by issue;
-    /// empty when there is none. An experiment's stages fill in where an issue
-    /// has none of its own ([`crate::experiment`]).
+    /// The workflow kept for `issue`, or for every issue of `project`, by issue; empty when none.
+    /// An experiment's stages fill in where none is kept, as a record set at 0 that runs nothing
+    /// by itself ([`crate::experiment`]); stages a person or the planner set win.
     pub fn workflows_of(
         &self,
         issue: Option<&IssueId>,
