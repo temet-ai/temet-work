@@ -1008,9 +1008,9 @@ impl World {
 }
 
 impl crate::Host {
-    /// The daemon's answer to `start_step`, `change_step`, `end_step`, `renew_steps`, `import_steps`
-    /// or `steps` from `by`: the steps a write wrote as the world kept them, or every step of an import's
-    /// issue; none for another command. A write on an issue whose events wait for its rows is refused.
+    /// The answer to a step command from `by`: the steps a write wrote as kept, or every step of an
+    /// import's issue; none for another command. A write on an issue whose events wait for its rows
+    /// is refused. The error stops the daemon: an event could not be logged.
     pub fn step_command(
         &mut self,
         now_ms: u64,
