@@ -281,6 +281,15 @@ fn a_new_commit_while_it_waits_sends_it_back_to_review_as_a_new_round() {
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
     let effects = w.apply(&head_57("deadbeef"));
+    assert_eq!(effects, vec![], "its review waits for CI on the new commit");
+    let i = &w.issues[&watch_12()];
+    assert_eq!(i.stage, Stage::InReview { round: 2 });
+    assert!(!i.review_ok && i.checks_ok.is_none() && !i.review_waived && !i.told);
+    assert_eq!(i.heads[&pid("watch")], "deadbeef");
+    assert_eq!(w.missing().start, vec![], "no reviewer while CI runs");
+    // CI passing on the new commit starts the new round's review; the
+    // approval does not come back with the checks alone.
+    let effects = w.apply(&passed_12());
     assert_eq!(
         effects,
         vec![Effect::StartReview {
@@ -288,17 +297,6 @@ fn a_new_commit_while_it_waits_sends_it_back_to_review_as_a_new_round() {
             round: 2
         }]
     );
-    let i = &w.issues[&watch_12()];
-    assert_eq!(i.stage, Stage::InReview { round: 2 });
-    assert!(!i.review_ok && i.checks_ok.is_none() && !i.review_waived);
-    assert_eq!(i.heads[&pid("watch")], "deadbeef");
-    // The approval does not come back with the checks alone.
-    let effects = w.apply(&Event::ChecksFinished {
-        issue: watch_12(),
-        passed: true,
-        failing: vec![],
-    });
-    assert!(!effects.iter().any(is_merge), "{effects:?}");
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 2 });
     // The new round's approval is the one that merges, by a person.
     let effects = w.apply(&Event::ReviewFinished {

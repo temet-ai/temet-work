@@ -325,8 +325,9 @@ fn review_blocks_go_back_to_the_author_then_to_an_arbiter_after_three_rounds() {
         open: None,
     };
     for round in 1..3 {
+        assert_eq!(w.apply(&pr), vec![], "no reviewer while CI runs");
         assert_eq!(
-            w.apply(&pr),
+            w.apply(&checks(true)),
             vec![Effect::StartReview {
                 issue: issue("1"),
                 round
@@ -341,6 +342,7 @@ fn review_blocks_go_back_to_the_author_then_to_an_arbiter_after_three_rounds() {
         );
     }
     w.apply(&pr);
+    w.apply(&checks(true));
     assert_eq!(
         w.apply(&block(3)),
         vec![Effect::StartAgent {
@@ -397,13 +399,21 @@ fn merges_once_review_and_checks_pass_in_either_order() {
             passed: true,
             failing: vec![],
         };
-        let (first, second) = if checks_first {
-            (checks, approve)
+        if checks_first {
+            // CI passing starts the reviewer, whose approval merges.
+            assert_eq!(
+                w.apply(&checks),
+                vec![Effect::StartReview {
+                    issue: issue("1"),
+                    round: 1
+                }]
+            );
+            assert_eq!(w.apply(&approve), vec![Effect::Merge { issue: issue("1") }]);
         } else {
-            (approve, checks)
-        };
-        assert_eq!(w.apply(&first), vec![]);
-        assert_eq!(w.apply(&second), vec![Effect::Merge { issue: issue("1") }]);
+            // A person's approval does not wait for CI, and merges once it passes.
+            assert_eq!(w.apply(&approve), vec![]);
+            assert_eq!(w.apply(&checks), vec![Effect::Merge { issue: issue("1") }]);
+        }
     }
 }
 
@@ -1106,21 +1116,26 @@ fn apply_all(w: &mut World, events: &[Event]) -> Vec<Effect> {
     events.iter().flat_map(|e| w.apply(e)).collect()
 }
 
-/// Approves round `round` of watch#12 and passes its checks.
+/// Passes the checks of round `round` of watch#12, then approves it.
 fn approve_12(w: &mut World, round: u8) -> Vec<Effect> {
-    let mut effects = w.apply(&Event::ReviewFinished {
+    let mut effects = w.apply(&passed_12());
+    effects.extend(w.apply(&Event::ReviewFinished {
         issue: watch_12(),
         round,
         verdict: Verdict::Approve,
         failed: None,
         open: None,
-    });
-    effects.extend(w.apply(&Event::ChecksFinished {
+    }));
+    effects
+}
+
+/// CI passed on watch#12's change.
+fn passed_12() -> Event {
+    Event::ChecksFinished {
         issue: watch_12(),
         passed: true,
         failing: vec![],
-    }));
-    effects
+    }
 }
 
 /// Ends `agent` on watch#12 and returns the task of the author started in its
@@ -1319,7 +1334,8 @@ fn a_reviewer_is_given_the_pull_request_that_replaced_a_closed_one() {
     let mut w = watch_12_merging_57();
     w.apply(&closed_57());
     let ready = ready_12(&w, "author-1", Some("58")).expect("ready 58");
-    let effects = apply_all(&mut w, &ready);
+    apply_all(&mut w, &ready);
+    let effects = w.apply(&passed_12());
     assert!(
         effects.contains(&Effect::StartReview {
             issue: watch_12(),
@@ -1709,8 +1725,8 @@ const CLOSED_57: &str = "pull request 57 was closed without merging: reopen it i
                          still exists, or open a new one";
 
 /// watch#12 in review round 1 with pull request 57, on branch
-/// watch-12-night-shift, and its reviewer-1 running, told of the round.
-fn watch_12_reviewing_57() -> World {
+/// watch-12-night-shift, while CI runs on it and no reviewer has started.
+fn watch_12_ci_running_57() -> World {
     let mut w = watch_12_working();
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
     apply_all(&mut w, &ready);
@@ -1720,6 +1736,15 @@ fn watch_12_reviewing_57() -> World {
         number: "57".into(),
         branch: "watch-12-night-shift".into(),
     });
+    w
+}
+
+/// watch#12 in review round 1 with pull request 57, on branch
+/// watch-12-night-shift, its CI passed and its reviewer-1 running, told of the
+/// round.
+fn watch_12_reviewing_57() -> World {
+    let mut w = watch_12_ci_running_57();
+    w.apply(&passed_12());
     w.apply(&on_watch_12(started("reviewer-1", Role::Reviewer, "12")));
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::InReview { round: 1 });
@@ -1885,6 +1910,7 @@ fn watch_12_overturned_on_57() -> World {
         if round < 3 {
             let ready = ready_12(&w, "author-1", None).expect("ready");
             apply_all(&mut w, &ready);
+            w.apply(&passed_12());
         }
     }
     let mut sent_back = ruling(false);
@@ -1899,20 +1925,26 @@ fn watch_12_overturned_on_57() -> World {
     w
 }
 
-/// That a ready naming `pull` on watch#12 asks for a review.
+/// That a ready naming `pull` on watch#12 asks for a review once CI has
+/// passed on it.
 fn ready_asks_for_a_review(w: &mut World, pull: &str) {
     let ready = ready_12(w, "author-1", Some(pull)).expect("ready");
-    let effects = apply_all(w, &ready);
+    apply_all(w, &ready);
     let i = &w.issues[&watch_12()];
     let Stage::InReview { round } = i.stage else {
         panic!("{i:?}");
     };
+    assert!(!i.review_ok && !i.review_waived, "{i:?}");
+    let effects = w.apply(&passed_12());
     let start = Effect::StartReview {
         issue: watch_12(),
         round,
     };
     assert!(effects.contains(&start), "{effects:?}");
-    assert!(!i.review_ok && !i.review_waived, "{i:?}");
+    assert!(
+        !effects.contains(&Effect::Merge { issue: watch_12() }),
+        "{effects:?}"
+    );
 }
 
 #[test]
@@ -2006,13 +2038,18 @@ fn a_reviewer_stopped_for_a_closed_pull_request_does_not_count_against_starts() 
             if round < 3 {
                 let ready = ready_12(w, "author-1", None).expect("ready");
                 apply_all(w, &ready);
+                w.apply(&passed_12());
             }
         }
         assert_eq!(w.issues[&watch_12()].stage, Stage::Arbitration { round: 3 });
     };
+    // CI fails on round 2, while the reviewer of round 1 still runs.
     let fixing = |w: &mut World| {
+        w.apply(&block_12(1));
+        let ready = ready_12(w, "author-1", None).expect("ready");
+        apply_all(w, &ready);
         w.apply(&failed_rust_12());
-        assert_eq!(w.issues[&watch_12()].stage, Stage::Fixing { round: 1 });
+        assert_eq!(w.issues[&watch_12()].stage, Stage::Fixing { round: 2 });
     };
     let merging = |w: &mut World| {
         approve_12(w, 1);
@@ -2023,7 +2060,7 @@ fn a_reviewer_stopped_for_a_closed_pull_request_does_not_count_against_starts() 
         let mut w = watch_12_reviewing_57();
         one_start(&mut w);
         to(&mut w);
-        // The round goes on: 3 after arbitration, else 1.
+        // The round goes on: 3 after arbitration, 2 after the failed check, else 1.
         let (stage, round) = (w.issues[&watch_12()].stage, w.issues[&watch_12()].round);
         w.apply(&on_watch_12(started("arbiter-1", Role::Arbiter, "12")));
         let effects = w.apply(&closed_57());
@@ -2039,6 +2076,8 @@ fn a_reviewer_stopped_for_a_closed_pull_request_does_not_count_against_starts() 
         let ready = ready_12(&w, "author-1", Some("58")).expect("ready 58");
         apply_all(&mut w, &ready);
         assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round });
+        assert_eq!(w.missing().start, vec![], "{stage:?}: CI runs on 58");
+        w.apply(&passed_12());
         let missing = w.missing();
         assert_eq!(missing.given_up, Vec::<String>::new(), "{stage:?}");
         assert_eq!(
@@ -2055,7 +2094,7 @@ fn a_reviewer_stopped_for_a_closed_pull_request_does_not_count_against_starts() 
 
 #[test]
 fn a_pull_request_closed_after_ci_failed_is_dropped_and_ready_58_is_followed() {
-    let mut w = watch_12_reviewing_57();
+    let mut w = watch_12_ci_running_57();
     w.apply(&failed_rust_12());
     assert_eq!(w.issues[&watch_12()].stage, Stage::Fixing { round: 1 });
     // A person closes 57. No one has heard, and 57 is still on record.
@@ -2510,8 +2549,9 @@ fn an_issue_reopened_in_the_tracker_is_worked_again_but_one_the_loop_closed_is_n
     );
 }
 
-/// World `working_on_one` with issue 1's pull request 57 in review round 1.
-fn in_review() -> World {
+/// World `working_on_one` with issue 1's pull request 57 in review round 1,
+/// its CI running and no reviewer started.
+fn ci_running() -> World {
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     w.apply(&Event::PullRequestReady {
@@ -2521,13 +2561,20 @@ fn in_review() -> World {
         replies: Vec::new(),
         tests: None,
     });
+    w
+}
+
+/// World `ci_running` once CI has passed, with reviewer-1 started on round 1.
+fn in_review() -> World {
+    let mut w = ci_running();
+    w.apply(&checks(true));
     w.apply(&started("reviewer-1", Role::Reviewer, "1"));
     w
 }
 
 #[test]
 fn a_ci_failure_or_a_refused_merge_does_not_use_up_a_review_round() {
-    let mut w = in_review();
+    let mut w = ci_running();
     w.apply(&Event::ChecksFinished {
         issue: issue("1"),
         passed: false,
@@ -2546,17 +2593,17 @@ fn a_ci_failure_or_a_refused_merge_does_not_use_up_a_review_round() {
         Stage::InReview { round: 1 },
         "still round 1"
     );
+    w.apply(&Event::ChecksFinished {
+        issue: issue("1"),
+        passed: true,
+        failing: vec![],
+    });
     w.apply(&Event::ReviewFinished {
         issue: issue("1"),
         round: 1,
         verdict: Verdict::Approve,
         failed: None,
         open: None,
-    });
-    w.apply(&Event::ChecksFinished {
-        issue: issue("1"),
-        passed: true,
-        failing: vec![],
     });
     assert_eq!(stage(&w, "1"), Stage::Merging);
     w.apply(&Event::MergeRefused {
@@ -2679,21 +2726,27 @@ fn waited_on(w: &World, agent: &str) -> bool {
 }
 
 #[test]
-fn an_approving_reviewer_is_not_waited_on_while_checks_run() {
+fn an_approving_reviewer_is_not_waited_on_once_its_approval_is_in() {
     let mut w = in_review();
     assert!(waited_on(&w, "reviewer-1"), "before its verdict");
-    w.apply(&verdict(1, Verdict::Approve));
-    assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
-    assert_eq!(w.issues[&issue("1")].checks_ok, None);
+    // CI passed before the reviewer started, so its approval merges at once.
+    assert_eq!(
+        w.apply(&verdict(1, Verdict::Approve)),
+        vec![Effect::Merge { issue: issue("1") }]
+    );
     assert!(!waited_on(&w, "reviewer-1"));
 }
 
 #[test]
-fn an_approving_reviewer_that_ends_is_not_replaced_while_checks_run() {
+fn an_approving_reviewer_that_ends_is_not_replaced() {
     let mut w = in_review();
     w.apply(&verdict(1, Verdict::Approve));
     w.apply(&ended("reviewer-1"));
-    assert_eq!(w.missing(), crate::world::Missing::default());
+    assert_eq!(
+        w.missing().start,
+        vec![Effect::Merge { issue: issue("1") }],
+        "only the merge is asked for again"
+    );
 }
 
 #[test]
@@ -2721,20 +2774,26 @@ fn a_round_approved_before_its_running_reviewer_heard_of_it_is_not_told_again() 
 #[test]
 fn after_a_ci_failure_the_next_round_waits_on_its_reviewer_again() {
     let mut w = in_review();
-    w.apply(&verdict(1, Verdict::Approve));
-    w.apply(&checks(false));
-    let ready = Event::PullRequestReady {
-        issue: issue("1"),
-        pull: None,
-        pulls: Default::default(),
-        replies: Vec::new(),
-        tests: None,
-    };
+    w.apply(&block(1));
+    w.apply(&pull_ready());
+    // Red CI on round 2 goes back to the author: the reviewer hears nothing of it.
+    let red = w.apply(&checks(false));
+    assert!(
+        !red.iter().any(|e| matches!(e, Effect::StartReview { .. })),
+        "{red:?}"
+    );
+    assert_eq!(stage(&w, "1"), Stage::Fixing { round: 2 });
+    assert_eq!(w.apply(&pull_ready()), vec![], "the reviewer waits for CI");
+    assert!(!waited_on(&w, "reviewer-1"));
     let next = Effect::StartReview {
         issue: issue("1"),
-        round: 1,
+        round: 2,
     };
-    assert_eq!(w.apply(&ready), vec![next.clone()], "the reviewer hears it");
+    assert_eq!(
+        w.apply(&checks(true)),
+        vec![next.clone()],
+        "the reviewer hears it"
+    );
     w.apply(&Event::Told {
         issue: issue("1"),
         upto: 0,
@@ -2747,7 +2806,7 @@ fn after_a_ci_failure_the_next_round_waits_on_its_reviewer_again() {
 #[test]
 fn a_repeated_round_1_lost_to_a_restart_is_sent_to_its_running_reviewer_again() {
     let approved = || verdict(1, Verdict::Approve);
-    let conflict = Event::PullConflicts {
+    let conflict = || Event::PullConflicts {
         issue: issue("1"),
         repo: None,
     };
@@ -2756,12 +2815,14 @@ fn a_repeated_round_1_lost_to_a_restart_is_sent_to_its_running_reviewer_again() 
         reason: "it conflicts with main".into(),
     };
     let paths = [
-        ("approved, then CI failed", vec![approved(), checks(false)]),
-        ("still reviewing, then CI failed", vec![checks(false)]),
-        ("still reviewing, then a conflict", vec![conflict]),
+        ("still reviewing, then a conflict", vec![conflict()]),
         (
-            "approved and checks passed, then the merge refused",
-            vec![approved(), checks(true), refused],
+            "a conflict, then red CI on its fix",
+            vec![conflict(), pull_ready(), checks(false)],
+        ),
+        (
+            "approved, then the merge refused",
+            vec![approved(), refused],
         ),
     ];
     let reviewer = AgentId::new("reviewer-1");
@@ -2776,12 +2837,15 @@ fn a_repeated_round_1_lost_to_a_restart_is_sent_to_its_running_reviewer_again() 
         for event in &events {
             w.apply(event);
         }
-        // The effect `ready` returns is dropped, as a restart drops the queued message.
         w.apply(&pull_ready());
         assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 }, "{path}");
         assert!(!w.issues[&issue("1")].told, "{path}");
         let running = w.running(&issue("1"), Role::Reviewer).map(|a| &a.id);
         assert_eq!(running, Some(&reviewer), "{path}");
+        assert_eq!(w.missing().start, vec![], "{path}: not told while CI runs");
+        // The effect CI's pass returns is dropped, as a restart drops the
+        // queued message.
+        w.apply(&checks(true));
         let again = Effect::StartReview {
             issue: issue("1"),
             round: 1,
@@ -2809,7 +2873,10 @@ fn a_repeated_round_1_lost_to_a_restart_is_sent_to_its_running_reviewer_again() 
 #[test]
 fn a_repeated_round_1_approved_before_its_running_reviewer_heard_of_it_is_left_alone() {
     let mut w = in_review();
-    w.apply(&checks(false));
+    w.apply(&Event::PullConflicts {
+        issue: issue("1"),
+        repo: None,
+    });
     w.apply(&pull_ready());
     // A person's verdict does not wait for the reviewer to have heard the round.
     w.apply(&verdict(1, Verdict::Approve));
@@ -2818,6 +2885,95 @@ fn a_repeated_round_1_approved_before_its_running_reviewer_heard_of_it_is_left_a
     assert!(!w.issues[&issue("1")].told);
     assert!(w.running(&issue("1"), Role::Reviewer).is_some());
     assert_eq!(w.missing().start, vec![]);
+}
+
+#[test]
+fn a_ready_starts_no_reviewer_and_ci_passing_starts_it() {
+    let mut w = working_on_one();
+    w.apply(&started("author-1", Role::Author, "1"));
+    let ready = w.apply(&Event::PullRequestReady {
+        issue: issue("1"),
+        pull: Some("57".into()),
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    });
+    assert_eq!(ready, vec![], "no reviewer while CI runs");
+    assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
+    assert_eq!(
+        w.apply(&checks(true)),
+        vec![Effect::StartReview {
+            issue: issue("1"),
+            round: 1
+        }]
+    );
+    assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
+}
+
+#[test]
+fn red_ci_goes_back_to_the_author_in_the_same_round_and_no_reviewer_starts() {
+    let mut w = ci_running();
+    let mut effects = w.apply(&Event::ChecksFinished {
+        issue: issue("1"),
+        passed: false,
+        failing: vec!["tests".into()],
+    });
+    assert!(
+        effects.contains(&Effect::RequestFix {
+            issue: issue("1"),
+            points: vec!["CI check tests failed".into()]
+        }),
+        "{effects:?}"
+    );
+    assert_eq!(stage(&w, "1"), Stage::Fixing { round: 1 });
+    assert!(w.issues[&issue("1")].reviews.is_empty());
+    effects.extend(w.apply(&pull_ready()));
+    assert_eq!(
+        stage(&w, "1"),
+        Stage::InReview { round: 1 },
+        "the next ready is still round 1"
+    );
+    effects.extend(w.missing().start);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartReview { .. })),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn missing_starts_no_reviewer_until_ci_has_passed() {
+    let mut w = ci_running();
+    assert_eq!(w.missing().start, vec![]);
+    w.apply(&checks(true));
+    assert_eq!(
+        w.missing().start,
+        vec![Effect::StartReview {
+            issue: issue("1"),
+            round: 1
+        }]
+    );
+}
+
+#[test]
+fn a_reviewer_still_running_from_round_1_hears_round_2_only_once_ci_has_passed_on_it() {
+    let mut w = in_review();
+    w.apply(&block(1));
+    assert_eq!(w.apply(&pull_ready()), vec![], "not told while CI runs");
+    assert_eq!(stage(&w, "1"), Stage::InReview { round: 2 });
+    let running = w.running(&issue("1"), Role::Reviewer).map(|a| a.id.clone());
+    assert_eq!(running, Some(AgentId::new("reviewer-1")));
+    assert!(!w.issues[&issue("1")].told);
+    assert!(!waited_on(&w, "reviewer-1"), "not reminded while CI runs");
+    assert_eq!(w.missing().start, vec![], "not told again while CI runs");
+    let round_2 = Effect::StartReview {
+        issue: issue("1"),
+        round: 2,
+    };
+    assert_eq!(w.apply(&checks(true)), vec![round_2.clone()]);
+    // Lost to a restart, the round is sent to it again.
+    assert_eq!(w.missing().start, vec![round_2]);
 }
 
 #[test]

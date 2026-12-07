@@ -204,6 +204,12 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
     assert_eq!(w.missing(), Missing::default());
     assert_eq!(holder(&w, "f1"), Some(issue("1")), "it keeps its folder");
+    assert_eq!(
+        w.apply(&checks(true)),
+        vec![],
+        "CI passes: still no reviewer"
+    );
+    assert_eq!(w.missing(), Missing::default());
     w.apply(&moved("1", "m1"));
     assert_eq!(
         w.missing().start,
@@ -222,6 +228,7 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
     });
     w.apply(&moved("1", "m9"));
     assert_eq!(w.apply(&pull_ready()), vec![]);
+    assert_eq!(w.apply(&checks(true)), vec![]);
     assert!(!waited_on(&w, "reviewer-1"));
     assert_eq!(w.missing(), Missing::default());
     w.apply(&moved("1", "m1"));
@@ -238,6 +245,7 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
     for round in 1..3 {
         w.apply(&block(round));
         w.apply(&pull_ready());
+        w.apply(&checks(true));
     }
     w.apply(&Event::Told {
         issue: issue("1"),

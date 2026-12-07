@@ -194,6 +194,12 @@ impl Run {
             replies: vec![],
             tests: None,
         });
+        // CI passes, which starts the reviewer.
+        self.apply(Event::ChecksFinished {
+            issue: self.issue.clone(),
+            passed: true,
+            failing: vec![],
+        });
         self.apply(Event::Told {
             issue: self.issue.clone(),
             upto: 0,
@@ -204,11 +210,6 @@ impl Run {
             verdict: Verdict::Approve,
             failed: None,
             open: None,
-        });
-        self.apply(Event::ChecksFinished {
-            issue: self.issue.clone(),
-            passed: true,
-            failing: vec![],
         });
         assert_eq!(self.stage(), Stage::Merging);
         self.effects.clear();
@@ -426,6 +427,11 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
         replies: vec![],
         tests: None,
     });
+    rest.apply(Event::ChecksFinished {
+        issue: rest.issue.clone(),
+        passed: true,
+        failing: vec![],
+    });
     rest.apply(Event::Told {
         issue: rest.issue.clone(),
         upto: 0,
@@ -436,11 +442,6 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
         verdict: Verdict::Approve,
         failed: None,
         open: None,
-    });
-    rest.apply(Event::ChecksFinished {
-        issue: rest.issue.clone(),
-        passed: true,
-        failing: vec![],
     });
     rest.effects.clear();
     rest.apply(Event::Merged {

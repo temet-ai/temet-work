@@ -30,7 +30,7 @@ its tracker gives. The other objects are not built yet.
 | Issue | a project, in a milestone or none | From the tracker. One group at a time takes it through the loop. |
 | Work folder | a project | A checkout on one machine, held by one issue at a time (an issue holds one in each repository it changes), with a target directory that stays warm between issues. |
 | Plan | an issue | Written by the refiner as YAML: the checks and, for an area's issue, the repositories it changes in merge order (`repos`). The parts and who does each are not built yet. |
-| Check | a plan | One "Done when" line from the issue, the test or command that proves it, and its state: waiting until a change is checked, running while CI and the reviewer check one, then passed or failed as the reviewer finds it. A change sent back before the reviewer judged it, or whose review a person's overturn waived, puts a running check back to waiting. CI's pass or fail is the issue's, not a check's. |
+| Check | a plan | One "Done when" line from the issue, the test or command that proves it, and its state: waiting until a change is checked, running while CI and then the reviewer check one, then passed or failed as the reviewer finds it. A change sent back before the reviewer judged it, or whose review a person's overturn waived, puts a running check back to waiting. CI's pass or fail is the issue's, not a check's. |
 | Pull request | an issue | The branch, CI, and the review rounds. An issue has one in each repository it changes. |
 | Review round | a pull request | The reviewer's verdict and blocking points. Each point has the author's reply, sent with the first ready after the block, and a state: open until the next round judges it, then open or resolved. A point kept open joins the next block. A dispute between them goes to an arbiter. Once the issue settles it, the round keeps its outcome (an approval: merged, or sent back by CI, an arbiter or a person; a block: borne out when a later round approves after the fix, overruled when the issue merges without one) and the `[[agent]]` id its reviewer ran as; the issue counts them by role and `[[agent]]` id. |
 | Decision | an issue | A choice an agent made: the options it weighed, the one it took, why, who decided, its cost to undo (low, medium or high) and the point after which overturning it costs more. Work carries on at once; a person reads decisions afterwards and can overturn them. An arbiter's ruling is one; any other choice an agent records with `temet-work choose`, with the cost it gives. The point is the issue's merge (`docs/commands.md`). A ruling also keeps its outcome (kept at the issue's merge, or overturned by a person) and the `[[agent]]` id its arbiter ran as, none for a person's ruling. |
@@ -40,8 +40,9 @@ its tracker gives. The other objects are not built yet.
 ## The loop an issue goes through
 
 A group takes an issue; the refiner writes its plan; an author works on it in a work folder
-and opens a pull request; a reviewer reviews it in rounds, and an arbiter settles a dispute;
-CI and the checks pass; it merges in each repository in turn; the issue closes and the
+and opens a pull request; CI runs on each change the author pushes, and red CI goes back to
+the author; a reviewer reviews each change once CI has passed on it, in rounds, and an
+arbiter settles a dispute; it merges in each repository in turn; the issue closes and the
 group takes the next one. Each choice along the way is a decision a person
 can overturn, and overturns change the rules agents work by.
 

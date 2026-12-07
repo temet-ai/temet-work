@@ -83,8 +83,8 @@ fn runtimes() -> Choice {
 
 /// watch#12 of the project watch, whose code is ankh-morpork/watch: its plan is
 /// in, written by refiner-1 on `refiner_runtime`, which has ended; author-1
-/// said pull request 57 is ready, and reviewer-1 reviews round 1. Returns the
-/// world and every event it was built from.
+/// said pull request 57 is ready, CI passed on it, and reviewer-1 reviews round
+/// 1. Returns the world and every event it was built from.
 fn in_review_with(refiner_runtime: &str) -> (World, Vec<Event>) {
     let mut w = World::default();
     w.catalog.insert("runtime".into(), runtimes());
@@ -142,7 +142,15 @@ fn in_review_with(refiner_runtime: &str) -> (World, Vec<Event>) {
         replies: Vec::new(),
     };
     let more = w.events(Some(&agent("author-1")), &ready).expect("ready");
-    for e in more.iter().chain([&started("reviewer-1", Role::Reviewer)]) {
+    let passed = Event::ChecksFinished {
+        issue: watch_12(),
+        passed: true,
+        failing: Vec::new(),
+    };
+    for e in more
+        .iter()
+        .chain([&passed, &started("reviewer-1", Role::Reviewer)])
+    {
         w.apply(e);
         events.push(e.clone());
     }

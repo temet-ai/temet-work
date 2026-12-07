@@ -509,6 +509,7 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
             replies: Vec::new(),
         },
     );
+    host.advance(1).expect("CI read: the reviewer starts");
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     let screen = |host: &mut Host, agent: &str| {
         run(
@@ -690,7 +691,7 @@ fn an_issue_syncs_and_closes_through_the_example_tracker() {
         Some("https://clacks.invalid/night-watch")
     );
     merge_ankh_1(&mut host, &starts, || ());
-    host.advance(2).expect("CI read, merge and close");
+    host.advance(2).expect("after the merge and the close");
     assert_eq!(host.world().issues[&issue].stage, Stage::Done);
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     let data: serde_json::Value =
@@ -1390,6 +1391,14 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         "ankh#1 is in review, round 1"
     );
     assert!(
+        !host
+            .world()
+            .agents
+            .contains_key(&AgentId::new("reviewer-1")),
+        "no reviewer while CI runs"
+    );
+    host.advance(1).expect("CI read: the reviewer starts");
+    assert!(
         host.world()
             .agents
             .contains_key(&AgentId::new("reviewer-1"))
@@ -1417,6 +1426,9 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         run(&mut host, "author-1", replied),
         "ankh#1 is in review, round 2"
     );
+    assert!(!host.world().issues[&issue].told, "not told while CI runs");
+    host.advance(2)
+        .expect("CI read: round 2 reaches the reviewer");
     let reviewers: Vec<&str> = host
         .world()
         .agents
@@ -1439,11 +1451,11 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         open: Vec::new(),
     };
     run(&mut host, "reviewer-1", approve);
-    host.advance(2).expect("CI read");
+    host.advance(3).expect("advance");
     assert_eq!(
         host.world().issues[&issue].stage,
         Stage::Done,
-        "approved, CI passed, merged and closed: {:?}",
+        "CI passed, approved, merged and closed: {:?}",
         host.problems()
     );
     assert!(host.world().issues[&issue].closed_by_loop);
@@ -2075,7 +2087,7 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
         ]
     });
     let mut by = Vec::new();
-    for _ in 0..3 {
+    for n in 0..3 {
         let pending = requests
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("a request");
@@ -2086,6 +2098,11 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
         assert_eq!(pending.request.person, None);
         assert_eq!(pending.peer, Peer::NONE);
         let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
+        // After the ready, CI is read and its pass starts the reviewer, before
+        // the client goes on to the reviewer's request.
+        if n == 1 {
+            host.advance(1).expect("CI read: the reviewer starts");
+        }
         pending.answer(reply);
     }
     assert_eq!(
@@ -2569,6 +2586,7 @@ agent = "clerk"
             .expect("lock")
             .insert("group/ui".into(), Checks::Pending);
         let issue = in_review(&mut f);
+        f.host.advance(1).expect("CI read: the reviewer starts");
         done(run(
             &mut f,
             "reviewer-1",
@@ -2579,8 +2597,9 @@ agent = "clerk"
                 open: Vec::new(),
             },
         ));
-        f.host.advance(1).expect("CI read, then ui merges");
-        f.host.advance(2).expect("svc waits for ui's main pipeline");
+        f.host
+            .advance(2)
+            .expect("ui merges, and svc waits for ui's main pipeline");
         assert_eq!(*f.merges.lock().expect("lock"), ["group/ui"]);
         assert_eq!(f.host.world().issues[&issue].stage, Stage::Merging);
         assert!(f.host.problems().is_empty(), "{:?}", f.host.problems());
@@ -2859,6 +2878,11 @@ mod senders {
         while !client.is_finished() {
             if let Ok(p) = requests.recv_timeout(std::time::Duration::from_millis(2)) {
                 let reply = answer(host, 1, &p.request, &p.peer).expect("answer");
+                // After a ready, CI is read and its pass starts the reviewer,
+                // before the client hears back and goes on to the reviewer.
+                if matches!(p.request.command, Command::Ready { .. }) {
+                    host.advance(1).expect("CI read");
+                }
                 seen.push(p.peer.clone());
                 p.answer(reply);
             }
@@ -4816,16 +4840,16 @@ impl Titled {
     }
 }
 
-/// Takes ankh#1 from refining through review and approval, to the point where
-/// the next advance merges it and closes it; `merged` runs just before that, as
-/// the tracker's own close for a pull request that says `Closes #N`.
+/// Takes ankh#1 from refining through CI and review to its approval, which
+/// merges it and closes it; `merged` runs just before the approval, as the
+/// tracker's own close for a pull request that says `Closes #N`.
 fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Verdict;
     use temet_work_core::model::{Check, Plan};
 
     let issue = IssueId::new("ankh", "1");
-    let mut run = |by: &str, command: Command| {
+    let run = |host: &mut Host, by: &str, command: Command| {
         let request = from(starts, Some(by), command);
         if let Reply::Refused { why } = answer(host, 1, &request, &Peer::Person).expect("answer") {
             panic!("{by}: refused: {why}");
@@ -4842,6 +4866,7 @@ fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
         bug_test: None,
     };
     run(
+        host,
         "refiner-1",
         Command::Plan {
             issue: issue.clone(),
@@ -4849,6 +4874,7 @@ fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
         },
     );
     run(
+        host,
         "author-1",
         Command::Ready {
             issue: issue.clone(),
@@ -4857,7 +4883,10 @@ fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
             replies: Vec::new(),
         },
     );
+    host.advance(1).expect("CI read: the reviewer starts");
+    merged();
     run(
+        host,
         "reviewer-1",
         Command::Review {
             issue,
@@ -4866,7 +4895,6 @@ fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
             open: Vec::new(),
         },
     );
-    merged();
 }
 
 fn ankh_1_problems(host: &Host) -> Vec<String> {
@@ -4882,7 +4910,7 @@ fn a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_probl
     let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
     merge_ankh_1(&mut host, &starts, || titled.set_closed("1", true));
-    host.advance(2).expect("CI read, merge and close");
+    host.advance(2).expect("after the merge and the close");
     let issue = IssueId::new("ankh", "1");
     assert_eq!(host.world().issues[&issue].stage, Stage::Done);
     assert!(titled.closes_sent() >= 1, "the close was sent and refused");
@@ -4896,7 +4924,7 @@ fn a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync
     let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
     merge_ankh_1(&mut host, &starts, || ());
-    host.advance(2).expect("CI read, merge and close");
+    host.advance(2).expect("after the merge and the close");
     let issue = IssueId::new("ankh", "1");
     assert_eq!(host.world().issues[&issue].stage, Stage::Done);
     assert_eq!(
@@ -4928,7 +4956,7 @@ fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_mea
     let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
     merge_ankh_1(&mut host, &starts, || ());
-    host.advance(2).expect("CI read, merge and close");
+    host.advance(2).expect("after the merge and the close");
     assert_eq!(ankh_1_problems(&host).len(), 1, "{:?}", host.problems());
     // GitHub closes the issue a moment later; the refusal is still on, and the
     // next sync no longer lists the issue.

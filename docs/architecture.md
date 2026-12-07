@@ -163,7 +163,8 @@ A review round of an issue whose plan names a bug test waits on the bug test
 (`World::bug_test_due`, `crates/core/src/tests_changed.rs`): the ready or the pushed head that
 starts the round asks for `RunBugTest`, `World::waits_for_bug_test` drops the round's start
 in the same two places as `waits_for_slot`, and `World::missing` asks for the run again
-until `BugTestRan` for that round arrives, which starts the round whatever it found. While
+until `BugTestRan` for that round arrives. The round starts whatever it found, once CI has
+passed too: `BugTestRan` starts it when CI already has, and otherwise CI's pass does. While
 it is due, the issue wants its build slot on its first work folder's machine, where the
 test builds and runs.
 Review runs for at most three rounds before an arbiter
@@ -275,9 +276,10 @@ default) before the error came back, the turn counts as recovery and a new count
 error. A shorter turn counts toward the stop: the next reminder or the stop is still timed from
 the last reminder. The count also starts again when such a turn ends between turns, when the
 agent stops at a prompt or on a limit with a reset time, when it ends, and when its issue stops
-waiting on it. A reviewer whose approval is in is not
-waited on while the checks run: it is not reminded, no other is started in its place, and it stays
-until the merge, so after a failed check a reviewer still running hears the next round. A refiner
+waiting on it. A reviewer starts only once CI has passed on its round's change, so red CI goes
+back to the author before any reviewer sees the round. A reviewer whose approval is in is not
+waited on: it is not reminded, no other is started in its place, and it stays until the merge, so
+a reviewer still running when a later round comes hears that round once CI has passed on it. A refiner
 stops once its plan is in and an arbiter once its ruling is in. The arbiter also stops when its
 issue goes back to the author by a failed check, a conflict, a refused merge, a person's
 overturn or a pull request a person closed, so a later arbitration on the issue starts a fresh

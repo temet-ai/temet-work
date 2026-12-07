@@ -1449,22 +1449,20 @@ impl World {
                                 bug: None,
                             });
                             // The author reports that every check holds, all at
-                            // once; CI and the reviewer check that now. With the
+                            // once; CI checks that now, and the reviewer once CI
+                            // has passed ([`Event::ChecksFinished`]). With the
                             // review waived no one will judge them, so they keep
                             // their state.
                             i.set_checks(CheckState::Running);
                             // A round that waits on the plan's bug test starts
-                            // once it has run ([`World::waits_for_bug_test`]).
+                            // once it has run ([`World::waits_for_bug_test`])
+                            // and CI has passed, whichever comes last.
                             if i.plan.as_ref().is_some_and(|p| p.bug_test.is_some()) {
                                 out.push(Effect::RunBugTest {
                                     issue: issue.clone(),
                                     round,
                                 });
                             }
-                            out.push(Effect::StartReview {
-                                issue: issue.clone(),
-                                round,
-                            });
                         }
                     }
                 }
@@ -1479,11 +1477,15 @@ impl World {
                 {
                     tests.bug = Some(run.clone());
                     // What it shows is the reviewer's to judge: the round starts
-                    // whatever the runs found.
-                    out.push(Effect::StartReview {
-                        issue: issue.clone(),
-                        round: *round,
-                    });
+                    // whatever the runs found, once CI has passed too; when CI
+                    // passes later, its pass starts the round
+                    // ([`Event::ChecksFinished`]).
+                    if i.checks_ok == Some(true) {
+                        out.push(Effect::StartReview {
+                            issue: issue.clone(),
+                            round: *round,
+                        });
+                    }
                 }
             }
             Event::AuthorRenewed { issue, .. } => {
@@ -1590,6 +1592,20 @@ impl World {
                             i.checks_ok = Some(*passed);
                             if *passed {
                                 Self::try_merge(i, person, &mut out);
+                                // Code is reviewed only once CI has passed on it:
+                                // the round's reviewer starts now, or the one still
+                                // running from the round before hears this round.
+                                // One that has heard it already, as one an older
+                                // daemon started at the ready, is left to review.
+                                if let Stage::InReview { round } = i.stage
+                                    && !i.review_ok
+                                    && !i.told
+                                {
+                                    out.push(Effect::StartReview {
+                                        issue: issue.clone(),
+                                        round,
+                                    });
+                                }
                             } else {
                                 i.review_ok = false;
                                 i.settle_approvals(Outcome::SentBack);
@@ -1886,6 +1902,8 @@ impl World {
                     // A commit pushed while a person is to merge does not carry
                     // the approval: the issue goes back to review as a new round.
                     // The head held when it was approved is the one reviewed.
+                    // Like any round, its reviewer starts once CI has passed on
+                    // the new head ([`Event::ChecksFinished`]).
                     if person && i.stage == Stage::Merging && before.is_some_and(|b| b != *head) {
                         let round = i.round.max(1).saturating_add(1);
                         i.stage = Stage::InReview { round };
@@ -1893,6 +1911,7 @@ impl World {
                         i.review_ok = false;
                         i.review_waived = false;
                         i.checks_ok = None;
+                        i.told = false;
                         i.set_checks(CheckState::Running);
                         // No ready check reads the change for this round, so
                         // its removed and skipped tests are not listed; the
@@ -1911,10 +1930,6 @@ impl World {
                                 round,
                             });
                         }
-                        out.push(Effect::StartReview {
-                            issue: issue.clone(),
-                            round,
-                        });
                     }
                 }
             }
@@ -2599,9 +2614,12 @@ impl World {
     }
 
     /// The agents each issue needs now and does not have: a refiner while it is
-    /// refining, an author while it is worked on, a reviewer in review, an arbiter
-    /// with the arbiter. An issue in review or with the arbiter whose approval is in
-    /// needs neither while its checks run. This brings back an agent whose session
+    /// refining, an author while it is worked on, a reviewer in review once CI
+    /// has passed on the round's change, an arbiter with the arbiter. An issue in
+    /// review whose CI has not passed needs no reviewer yet, and a reviewer still
+    /// running from the round before is not told of the round until it has. An
+    /// issue in review or with the arbiter whose approval is in needs neither
+    /// while its checks run. This brings back an agent whose session
     /// ended, or one the daemon decided on and did not start before it stopped. A
     /// running author or reviewer that has not heard its fixes or its round is
     /// told again, and an arbiter that ruled in an earlier arbitration and still
@@ -2693,6 +2711,10 @@ impl World {
                 // Approved, by a verdict, a ruling or a person's overturn: only the
                 // checks are left.
                 Stage::InReview { .. } | Stage::Arbitration { .. } if i.review_ok => continue,
+                // Code is reviewed only once CI has passed on it: until then no
+                // reviewer starts, and one still running from the round before
+                // is not told of this one.
+                Stage::InReview { .. } if i.checks_ok != Some(true) => continue,
                 Stage::InReview { round } => (
                     Role::Reviewer,
                     Effect::StartReview {

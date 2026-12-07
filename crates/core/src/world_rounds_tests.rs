@@ -54,6 +54,11 @@ fn a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round() {
         w.apply(&e);
     }
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 2 });
+    w.apply(&Event::ChecksFinished {
+        issue: watch_12(),
+        passed: true,
+        failing: Vec::new(),
+    });
     assert!(w.missing().start.contains(&Effect::StartReview {
         issue: watch_12(),
         round: 2,
