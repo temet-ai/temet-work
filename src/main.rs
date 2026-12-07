@@ -21,6 +21,7 @@ fn main() -> ExitCode {
         Some("help" | "-h" | "--help") => return output(cli::USAGE),
         Some("mcp") => return mcp(&args[1..]),
         Some("relay") => return relay(&args[1..]),
+        Some("wait-for") => return wait_for(&args[1..]),
         Some("token") => return token(&args[1..]),
         Some("trust-folder") => return trust_folder(&args[1..]),
         Some("signed-in") => return signed_in(&args[1..]),
@@ -375,6 +376,46 @@ fn secret() -> Option<String> {
 /// `temet-work relay` (hidden): the far end of an SSH transport. Copies one
 /// request line from standard input to this machine's daemon and the reply line
 /// back to standard output, when the caller names the running daemon's build.
+/// `temet-work wait-for daemon [--within SECONDS] [--socket PATH]`: returns once the
+/// daemon answers, printing its build, or exits 1 when none has within the time.
+fn wait_for(args: &[String]) -> ExitCode {
+    const USAGE: &str = "temet-work wait-for daemon [--within SECONDS] [--socket PATH]";
+    let Some(("daemon", rest)) = args.split_first().map(|(a, r)| (a.as_str(), r)) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let (mut path, mut within) = (None, std::time::Duration::from_secs(100));
+    let mut rest = rest.iter();
+    while let Some(flag) = rest.next() {
+        match (flag.as_str(), rest.next()) {
+            ("--socket", Some(value)) => path = Some(std::path::PathBuf::from(value)),
+            ("--within", Some(value)) => match value.parse::<f64>() {
+                Ok(s) if s >= 0.0 => within = std::time::Duration::from_secs_f64(s),
+                _ => {
+                    eprintln!("--within takes seconds, not {value}");
+                    return ExitCode::from(2);
+                }
+            },
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let path = path.unwrap_or_else(socket::path);
+    let every = std::time::Duration::from_millis(200);
+    match socket::wait_for_daemon(&path, within, every) {
+        Ok(build) => output(&format!(
+            "the daemon at {} answers, build {build}",
+            path.display()
+        )),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn relay(args: &[String]) -> ExitCode {
     let (mut path, mut caller) = (None, socket::Caller::default());
     let mut args = args.iter();

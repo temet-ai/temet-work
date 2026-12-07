@@ -150,6 +150,9 @@ temet-work ext test PROGRAM [ARG...]        runs the contract checks of the prog
                                             --project NAME, the project the checks read,
                                             --writable KEY, an issue they may change, and
                                             --secret REF, where its token is, before PROGRAM
+temet-work wait-for daemon [--within S]     returns once the daemon at TEMET_WORK_SOCKET (or
+                                            --socket PATH) answers, and prints its build; exits 1
+                                            when none has within S seconds (100 when left out)
 temet-work token [--new]                    a person's, on the daemon's machine: make the token a
                                             client presents over TCP (listen in the machine file)
                                             and print its file's path; --new replaces one

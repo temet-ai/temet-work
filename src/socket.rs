@@ -1014,6 +1014,37 @@ fn relayed(line: &str) -> String {
     }
 }
 
+/// `temet-work wait-for daemon`: asks the daemon at `path` its build every `every`
+/// until one answers, and returns that build; an error once `within` has passed.
+pub fn wait_for_daemon(path: &Path, within: Duration, every: Duration) -> Result<String, String> {
+    let start = Instant::now();
+    let question = serde_json::to_string(&Question::Build).map_err(|e| e.to_string())?;
+    loop {
+        let left = within.saturating_sub(start.elapsed());
+        if let Ok(stream) = UnixStream::connect(path) {
+            let _ = stream.set_read_timeout(Some(left.max(Duration::from_millis(1))));
+            let mut replies = BufReader::new(&stream);
+            match exchange(&stream, &mut replies, &question) {
+                Ok(a) if !a.trim().is_empty() => {
+                    return Ok(match serde_json::from_str::<Reply>(&a) {
+                        Ok(Reply::Done { text }) => text,
+                        _ => "a build it does not say".into(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if start.elapsed() >= within {
+            return Err(format!(
+                "no temet-work daemon answered at {} within {} s",
+                path.display(),
+                within.as_secs_f64()
+            ));
+        }
+        std::thread::sleep(every.min(within.saturating_sub(start.elapsed())));
+    }
+}
+
 fn connect(path: &Path) -> Result<UnixStream, String> {
     UnixStream::connect(path).map_err(|e| {
         format!(
@@ -2488,6 +2519,37 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Reply>(&reply).map_err(|e| e.to_string()),
             all_quiet()
+        );
+    }
+
+    #[test]
+    fn wait_for_daemon_returns_the_build_once_the_daemon_answers() {
+        let path = socket_at("wait-for");
+        let later = path.clone();
+        let daemon = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            listen_on(
+                UnixListener::bind(&later).expect("bind"),
+                Path::new(NO_PERSON),
+            )
+        });
+        let build = wait_for_daemon(&path, Duration::from_secs(2), Duration::from_millis(5));
+        let _requests = daemon.join().expect("the daemon thread");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(build, Ok(crate::BUILD.to_string()));
+    }
+
+    #[test]
+    fn wait_for_daemon_gives_up_when_none_answers() {
+        let path = socket_at("wait-for-none");
+        let _held = UnixListener::bind(&path).expect("bind");
+        let why = wait_for_daemon(&path, Duration::from_millis(30), Duration::from_millis(5))
+            .expect_err("nothing answers");
+        let _ = std::fs::remove_file(&path);
+        assert!(why.contains("no temet-work daemon answered"), "{why}");
+        let gone = socket_at("wait-for-gone");
+        assert!(
+            wait_for_daemon(&gone, Duration::from_millis(20), Duration::from_millis(5)).is_err()
         );
     }
 
