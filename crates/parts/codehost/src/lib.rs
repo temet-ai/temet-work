@@ -1456,8 +1456,9 @@ struct MergeTried {
 }
 
 /// The merge of one pull request, about to be asked for: its issue,
-/// repository and number, how the `merge` setting says to merge it, and where
-/// it goes.
+/// repository and number, how the `merge` setting says to merge it, where it
+/// goes, and the head review judged ([`Issue::heads`]), when the daemon has
+/// read one.
 #[derive(Clone)]
 struct Merge {
     issue: IssueId,
@@ -1465,6 +1466,7 @@ struct Merge {
     number: String,
     how: String,
     route: Route,
+    judged: Option<String>,
 }
 
 /// What reading the change of a pull request about to merge found, at the
@@ -1502,6 +1504,7 @@ impl Merge {
             number,
             how,
             route: (host, _, name),
+            judged,
         } = self;
         // A merge whose work panicked is taken as failed and tried again later.
         let lost = (issue.clone(), repo.clone(), number.clone());
@@ -1509,7 +1512,15 @@ impl Merge {
         Outcome::later(work(
             blocks,
             async move {
-                let tried = try_merge(host.as_ref(), &name, &number, &how, checked).await;
+                let tried = try_merge(
+                    host.as_ref(),
+                    &name,
+                    &number,
+                    &how,
+                    checked,
+                    judged.as_deref(),
+                )
+                .await;
                 MergeTried {
                     issue,
                     repo,
@@ -1582,6 +1593,9 @@ struct HeldRuns {
 enum Tried {
     /// It merged, now or before.
     Merged,
+    /// Its head is this commit, not the one review judged: nothing merged,
+    /// and the loop hears of the new head ([`Event::PullHead`]).
+    Moved(String),
     /// A person closed it without merging.
     Closed,
     /// The code host would not merge it, for this reason.
@@ -1616,12 +1630,19 @@ fn millis(d: Duration) -> u64 {
 /// next try reads its change again. Read just before the merge is asked for,
 /// that leaves only the time between this read and the merge for a push to
 /// land unread.
+///
+/// `judged` is the head review judged, as the daemon last read it: an open
+/// pull request whose head is another commit merges nothing, since a commit
+/// pushed after the approval was never judged, and the loop hears of it
+/// ([`Tried::Moved`]). The merge itself names that head, so a push after this
+/// read merges nothing either.
 async fn try_merge(
     host: &dyn CodeHost,
     name: &str,
     number: &str,
     how: &str,
     checked: Option<Result<Touched, String>>,
+    judged: Option<&str>,
 ) -> Result<Tried, String> {
     // The commit whose change was read: the merge goes through only while the
     // pull request's head is still that one.
@@ -1630,6 +1651,12 @@ async fn try_merge(
         .pull(name, number, false)
         .await
         .map_err(|e| e.to_string())?;
+    if pull.state == PullState::Open
+        && !pull.head.is_empty()
+        && judged.is_some_and(|j| j != pull.head)
+    {
+        return Ok(Tried::Moved(pull.head));
+    }
     if pull.state == PullState::Open
         && !pull.conflicting
         && !pull.draft
@@ -1665,7 +1692,10 @@ async fn try_merge(
             "pull request {number} is a draft: mark it ready for review with \
              `gh pr ready {number} -R {name}`"
         )),
-        PullState::Open => match host.merge(name, number, how, read_at.as_deref()).await {
+        PullState::Open => match host
+            .merge(name, number, how, read_at.as_deref().or(judged))
+            .await
+        {
             Ok(()) => Tried::Merged,
             Err(e)
                 if ["not mergeable", "merge conflict", "conflicts"]
@@ -2484,12 +2514,14 @@ impl CodeHosts {
             Err(e) => return Outcome::Failed(e),
         };
         self.merging.insert(issue.clone());
+        let judged = i.heads.get(&repo).cloned();
         let merge = Merge {
             issue: issue.clone(),
             repo,
             number,
             how,
             route,
+            judged,
         };
         // Its change is read first, at the head about to merge: a commit can
         // reach its branch after the last ready. A part with no copies reads
@@ -2515,6 +2547,20 @@ impl CodeHosts {
                     events: vec![Event::Merged {
                         issue,
                         repo: Some(repo),
+                    }],
+                    effects: Vec::new(),
+                }
+            }
+            // A commit review never judged: the loop takes the approval back
+            // and the new head is judged in the same round.
+            Ok(Tried::Moved(head)) => {
+                self.merge_failed.remove(&issue);
+                Outcome::Done {
+                    events: vec![Event::PullHead {
+                        issue,
+                        repo,
+                        number,
+                        head,
                     }],
                     effects: Vec::new(),
                 }

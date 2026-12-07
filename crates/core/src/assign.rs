@@ -30,9 +30,11 @@ impl World {
         match issue.stage {
             Stage::Refining => Some(Role::Refiner),
             Stage::Working | Stage::Fixing { .. } => Some(Role::Author),
-            Stage::InReview { .. } | Stage::Arbitration { .. } if issue.review_ok => None,
-            // CI failed on a commit pushed during the review: its author fixes it.
+            // CI failed on a commit pushed during the review: its author fixes
+            // it, whether or not a person's overturn waived the review, as
+            // [`World::missing`] starts one.
             Stage::InReview { .. } if issue.fixing_in_review() => Some(Role::Author),
+            Stage::InReview { .. } | Stage::Arbitration { .. } if issue.review_ok => None,
             Stage::InReview { .. } if issue.checks_ok != Some(true) => None,
             Stage::InReview { .. } => Some(Role::Reviewer),
             Stage::Arbitration { .. } => Some(Role::Arbiter),

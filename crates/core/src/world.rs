@@ -1094,13 +1094,18 @@ impl World {
                     }
                 }
                 // A new agent hears what its stage needs in its brief; a new
-                // reviewer judges the change as it is now.
+                // reviewer judges the change as it is now. One that starts
+                // while CI runs, as on a commit pushed after the loop asked for
+                // it, has not heard of a head CI passed on: it hears the round
+                // once CI has ([`Event::ChecksFinished`]).
                 if let Some(i) = issue.as_ref().and_then(|id| self.issues.get_mut(id))
                     && i.to_tell() == Some(*role)
                 {
-                    i.told = true;
                     if *role == Role::Reviewer {
                         i.revised_from.clear();
+                        i.told = i.checks_ok == Some(true);
+                    } else {
+                        i.told = true;
                     }
                 }
             }
@@ -1694,6 +1699,9 @@ impl World {
                                         issue: issue.clone(),
                                         points,
                                     });
+                                    // It counts as a send-back the change earned,
+                                    // and steps its author up the ladder as one.
+                                    Self::step_up(i, failed_again, &mut out);
                                 } else {
                                     i.review_ok = false;
                                     i.settle_approvals(Outcome::SentBack);
@@ -2060,12 +2068,24 @@ impl World {
                     // the new head before anyone judges it, as at the round's
                     // start ([`Event::ChecksFinished`]), and only then is the
                     // reviewer told what changed, so a verdict before that is
-                    // refused. A commit someone else pushed, or a head the
-                    // daemon's own rebase moved, is the same: the head changed,
-                    // so it is judged again.
-                    if let (Stage::InReview { .. }, Some(before)) = (i.stage, before.as_ref())
-                        && before != head
+                    // refused. A commit someone else pushed is the same: the
+                    // head changed, so it is judged again.
+                    let moved = before.as_ref().filter(|b| *b != head);
+                    if let (Stage::InReview { .. }, Some(before)) = (i.stage, moved) {
+                        Self::revised(i, repo, before, at);
+                    }
+                    // A commit pushed after the approval, while the daemon
+                    // merges: the approval was of the head before it, so it is
+                    // taken back in the same round, and the new head is judged
+                    // as one pushed during the review. The merge reads the head
+                    // first and merges nothing when it is not this one.
+                    if let (Stage::Merging, Some(before)) = (i.stage, moved)
+                        && !person
+                        && !i.merged.contains(repo)
                     {
+                        let round = i.round.max(1);
+                        i.stage = Stage::InReview { round };
+                        i.round = round;
                         Self::revised(i, repo, before, at);
                     }
                     // A commit pushed while a person is to merge does not carry

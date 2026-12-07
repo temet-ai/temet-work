@@ -1541,6 +1541,59 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
 }
 
 #[test]
+fn a_merge_merges_only_the_head_review_judged_and_reports_a_newer_one() {
+    let judged = "c0ffee".repeat(7)[..40].to_string();
+    let pushed = "feedface".repeat(5);
+    let mut host = FakeCodeHost::default();
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", &pushed)));
+    let (merged, merged_at) = (
+        Arc::clone(&host.merged_numbers),
+        Arc::clone(&host.merged_at),
+    );
+    let mut part = CodeHosts::default();
+    part.add(Box::new(host));
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Merging;
+    i.pulls.insert(watch_project(), "59".into());
+    i.heads.insert(watch_project(), judged.clone());
+    let merge = Effect::Merge { issue: watch_12() };
+    // A commit pushed after the approval, which the daemon has not read: the
+    // merge merges nothing and reports the new head.
+    assert_eq!(
+        carry_out_here(&mut part, &merge, &w, 0),
+        Outcome::Done {
+            events: vec![Event::PullHead {
+                issue: watch_12(),
+                repo: watch_project(),
+                number: "59".into(),
+                head: pushed.clone(),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
+    // Judged at the head the code host names, it merges, holding to that head.
+    w.issues
+        .get_mut(&watch_12())
+        .expect("issue")
+        .heads
+        .insert(watch_project(), pushed.clone());
+    assert_eq!(
+        carry_out_here(&mut part, &merge, &w, 0),
+        Outcome::Done {
+            events: vec![Event::Merged {
+                issue: watch_12(),
+                repo: Some(watch_project()),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert_eq!(*merged_at.lock().expect("merged at"), [Some(pushed)]);
+}
+
+#[test]
 fn a_merge_asked_at_a_head_the_pull_request_has_moved_from_merges_nothing() {
     let mut host = FakeCodeHost::default();
     host.pulls

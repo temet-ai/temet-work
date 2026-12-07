@@ -147,13 +147,15 @@ A review round is settled inside the round. The reviewer tells the author each p
 the fix it has in mind before it blocks, and asks for a fix the author would leave for a new
 round to be pushed now. The author pushes it to the pull request and tells the reviewer what
 changed, by point; it runs no `ready`, since the issue is already in review. A commit pushed
-during the review, by the author, by anyone else or by the daemon's rebase, keeps the round:
+during the review, by the author or by anyone else, keeps the round:
 CI runs on the new head, and the reviewer is neither reminded nor stopped meanwhile. Once CI
 passes, the reviewer is told `The author pushed <commit> during this review, and its checks
 passed: judge what changed since <commit it last heard of>, then give your verdict.`, each
 commit by its first 12 characters, and only then is its verdict taken. When CI fails on that
 head, the author is told the failing checks as a fix, without a `ready` to run, and is waited
-on and reminded as a fixing author is, while the issue stays in review. The reviewer blocks
+on, reminded and stepped up the escalation ladder as a fixing author is, while the issue stays
+in review. A commit pushed after the approval, which the merge finds before it merges, takes the
+approval back in the same round. The reviewer blocks
 only with the points still open once the author has answered each one, by pushing a fix or
 saying why not.
 
