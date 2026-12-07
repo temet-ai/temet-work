@@ -202,7 +202,7 @@ fn a_session_not_judged_yet_is_read_again_and_the_last_try_keeps_what_it_found()
     let fake = FakeMike::default();
     let found = SessionFeedback {
         judged: false,
-        arm: Some("off".into()),
+        arm: Some("control".into()),
         ..SessionFeedback::default()
     };
     fake.hold(SESSION, found.clone());

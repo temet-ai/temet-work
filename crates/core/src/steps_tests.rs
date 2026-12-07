@@ -1927,7 +1927,6 @@ fn a_brief_or_setup_field_over_its_limit_is_refused() {
 #[allow(dead_code)]
 fn unused(_: Agent) {}
 
-/// A start of a session step of `stage` on `on`, in the session `session`.
 #[test]
 fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
     // Three plan-review rounds: two reviewers in each, and an arbiter only in
@@ -1975,6 +1974,7 @@ fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
     assert_eq!(run(0), (1, true));
 }
 
+/// A start of a session step of `stage` on `on`, in the session `session`.
 fn session_start(on: &IssueId, stage: &str, session: &str) -> Command {
     let mut command = start(on, stage, "morpork", true);
     if let Command::StartStep { session: s, .. } = &mut command {

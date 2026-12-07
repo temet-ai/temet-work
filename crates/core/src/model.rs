@@ -1823,7 +1823,7 @@ pub struct SessionFeedback {
     /// The lessons the session was given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lessons: Vec<GivenLesson>,
-    /// The lesson arm the session was in, such as `mod` or `off`; none when
+    /// The lesson arm the session was in, `mod` or `control`; none when
     /// the service does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<String>,
