@@ -12,7 +12,8 @@ pub const FAMILY: &str = "runner";
 /// The contract's major version.
 pub const MAJOR: u32 = 1;
 
-/// The contract's minor version.
+/// The contract's minor version, raised for any change that is not major, such as an added
+/// method or optional field or a changed description.
 pub const MINOR: u32 = 1;
 
 /// The trait methods no request names, which stay in this process.

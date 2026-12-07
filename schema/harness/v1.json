@@ -151,7 +151,7 @@
       "type": "string"
     },
     "Reading": {
-      "description": "The latest reading of an agent's session from its runtime's file on the agent's\nmachine: how full its context is and what it has used ([`crate::World::readings`]).\nA live agent's is not logged; an ended agent's last is, as [`crate::Event::AgentUsed`].",
+      "description": "The latest reading of an agent's session from its runtime's file on the agent's\nmachine: how full its context is and what it has used, kept in [`crate::World::readings`].\nA live agent's is not logged; an ended agent's last is, as [`crate::Event::AgentUsed`].",
       "properties": {
         "context_tokens": {
           "description": "The tokens in its context now: what its last model call took in and\ngave out.",
