@@ -1349,7 +1349,10 @@ pub(crate) mod tests {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("hold"), Ok(Command::Hold));
         assert_eq!(read("resume"), Ok(Command::Resume));
-        assert!(read("hold --json").is_err(), "--json goes with status and replay only");
+        assert!(
+            read("hold --json").is_err(),
+            "--json goes with status and replay only"
+        );
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
     }
 

@@ -1118,6 +1118,23 @@ after a merge, and neither file has `deploy`, `verify` or `run_in`: the project'
 deploys, when it does. The one step temet-work takes after a merge is switching a main
 folder back to its default branch.
 
+## A local code host and tracker
+
+`repo = "local:NAME"` names a project kept in a folder, `$TEMET_WORK_LOCAL/NAME`, which the
+`local` service reads as both its code host and its tracker:
+
+| File | What |
+|---|---|
+| `issues.json` | its issues, each `{"key", "title", "text", "milestone", "closed"}`; the open ones are listed, and the milestones are those of its open issues |
+| `pulls.json` | its pull requests, each `{"number", "branch", "head", "merged"}` |
+| `repo.git` | the repository it is cloned from |
+| `writes.jsonl` | each write it was asked for, one JSON line each (`{"write", "project", "on"}`) |
+
+It takes no write: a comment, close, reopen, retitle, new issue or merge is refused and
+added to `writes.jsonl`. A replay's daemon runs against it (`docs/commands.md`, "Replaying
+a stage"), so nothing a replay does reaches a real code host or tracker. With
+`TEMET_WORK_LOCAL` unset it finds no project.
+
 ## Jira
 
 A project whose issues are in Jira Cloud names the tracker in its project file, with the

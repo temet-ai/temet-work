@@ -40,9 +40,13 @@ pub fn host_part(host: &str) -> String {
         .collect()
 }
 
-/// The database name of the replay `pid` on `host`, made at `ms`.
+/// The database name of the replay `pid` on `host`, made at `ms`, within Postgres's 63
+/// characters: the host is cut further when the pid and time need the room.
 pub fn name(host: &str, pid: u32, ms: u64) -> String {
-    format!("{PREFIX}{}_{pid}_{ms}", host_part(host))
+    let tail = format!("_{pid}_{ms}");
+    let room = 63usize.saturating_sub(PREFIX.len() + tail.len());
+    let host: String = host_part(host).chars().take(room).collect();
+    format!("{PREFIX}{host}{tail}")
 }
 
 /// A replay database's name read from the right, or none for any other name.
@@ -133,12 +137,24 @@ pub async fn hold(server: &PgConnectOptions, name: &str) -> Result<Hold, String>
         .map_err(err("holding the replay's database"))
 }
 
-/// Drops the database `name` without `FORCE`: Postgres refuses while a session uses it.
+/// Drops the database `name` without `FORCE`. One a session uses is left, with that as
+/// the error: it is not tried, so nothing waits on Postgres's own refusal.
 pub async fn drop(server: &PgConnectOptions, name: &str) -> Result<(), String> {
     checked(name)?;
     let mut conn = PgConnection::connect_with(server)
         .await
         .map_err(err("connecting"))?;
+    let sessions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = $1")
+            .bind(name)
+            .fetch_one(&mut conn)
+            .await
+            .map_err(err("reading who uses the replay's database"))?;
+    if sessions > 0 {
+        return Err(format!(
+            "dropping {name}: it is in use by {sessions} session(s), so it is left"
+        ));
+    }
     named(format!("DROP DATABASE IF EXISTS {name}"))
         .execute(&mut conn)
         .await
@@ -176,9 +192,12 @@ mod tests {
             (left.host.as_str(), left.pid, left.ms),
             ("sto_lat_example_com", 4242, 1_796_464_094_719)
         );
-        let long = name(&"a".repeat(80), u32::MAX, u64::MAX);
-        assert!(long.len() <= 63, "{} {long}", long.len());
+        let long = name(&"a".repeat(80), u32::MAX, 9_999_999_999_999);
+        assert_eq!(long.len(), 63, "{long}");
         assert_eq!(parse(&long).map(|l| l.host.len()), Some(20));
+        let longer = name(&"a".repeat(80), u32::MAX, u64::MAX);
+        assert!(longer.len() <= 63, "{longer}");
+        assert_eq!(parse(&longer).map(|l| l.ms), Some(u64::MAX));
         assert_eq!(parse("tw_t_1_2_3"), None);
         assert_eq!(parse("temet_work_replay_x_y_z"), None);
         assert!(checked("temet_work_replay_a_1_2; DROP").is_err());

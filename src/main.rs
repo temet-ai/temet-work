@@ -645,11 +645,21 @@ fn mcp(args: &[String]) -> ExitCode {
 
 /// `temet-work replay`: a replay of a stage on eval cases ([`temet_work::replay`]).
 fn replay(args: &[String]) -> ExitCode {
-    #[cfg(all(feature = "store-postgres", feature = "runner", feature = "harness"))]
+    #[cfg(all(
+        feature = "store-postgres",
+        feature = "store-jsonl",
+        feature = "runner",
+        feature = "harness"
+    ))]
     {
         temet_work::replay::live::main(args)
     }
-    #[cfg(not(all(feature = "store-postgres", feature = "runner", feature = "harness")))]
+    #[cfg(not(all(
+        feature = "store-postgres",
+        feature = "store-jsonl",
+        feature = "runner",
+        feature = "harness"
+    )))]
     {
         let _ = args;
         eprintln!("this build has no replay: it was built without a database, runners or runtimes");

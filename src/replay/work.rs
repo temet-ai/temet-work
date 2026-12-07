@@ -97,7 +97,12 @@ impl Folder {
 
     /// Scores an implement run: puts back what the session left uncommitted, rebuilds
     /// the case's hidden tests from its diff, then runs its command and the checks.
-    pub fn score_implement(&self, opts: &Opts, whole: &CaseWhole) -> Scored {
+    pub fn score_implement(
+        &self,
+        opts: &Opts,
+        whole: &CaseWhole,
+        renew: &mut dyn FnMut(),
+    ) -> Scored {
         let mut scores = BTreeMap::new();
         let mut left = Vec::new();
         if let Err(why) = self
@@ -128,6 +133,7 @@ impl Folder {
                     &command,
                     &[(TESTS_VAR, tests.as_str())],
                     opts.case_limit,
+                    renew,
                 ) {
                     Ran::Stopped => return Scored::Stopped,
                     Ran::Passed => {
@@ -144,7 +150,8 @@ impl Folder {
                 Measure::Checks,
                 "no --check names the project's checks".into(),
             )),
-            Some(check) => match run_limited(opts, &self.work, check, &[], opts.check_limit) {
+            Some(check) => match run_limited(opts, &self.work, check, &[], opts.check_limit, renew)
+            {
                 Ran::Stopped => return Scored::Stopped,
                 Ran::Passed => {
                     scores.insert(Measure::Checks, 1.0);
@@ -240,13 +247,15 @@ pub enum Ran {
 }
 
 /// Runs `command` with `sh -c` in `dir` in a process group of its own, stopping the
-/// whole group on `limit` or the stop flag: SIGTERM, then SIGKILL after 5 s.
+/// whole group on `limit` or the stop flag: SIGTERM, then SIGKILL after 5 s. `renew` is
+/// called while it runs.
 pub fn run_limited(
     opts: &Opts,
     dir: &Path,
     command: &str,
     env: &[(&str, &str)],
     limit: Duration,
+    renew: &mut dyn FnMut(),
 ) -> Ran {
     use std::os::unix::process::CommandExt as _;
     let mut cmd = std::process::Command::new("sh");
@@ -281,6 +290,7 @@ pub fn run_limited(
             stop_group(&mut child);
             return if stop { Ran::Stopped } else { Ran::Failed };
         }
+        renew();
         std::thread::sleep(Duration::from_millis(5));
     }
 }

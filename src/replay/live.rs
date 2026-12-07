@@ -289,7 +289,7 @@ fn append_line(file: &Path, line: &str) {
 }
 
 /// Stops a terminal by its id.
-pub type StopTerminal = Box<dyn Fn(&str) -> Result<(), String>>;
+pub type StopTerminal = Box<dyn Fn(&str) -> Result<(), String> + Send>;
 
 /// The project the replay's daemon holds, as `issues.json` of the local service.
 #[derive(serde::Serialize)]
@@ -316,6 +316,8 @@ pub struct Spawned {
     pub stop_terminal: StopTerminal,
     /// The daemon's own program.
     pub workd: PathBuf,
+    /// How long its start waits for it to hold the case issues.
+    pub wait: Duration,
     runtime: Option<tokio::runtime::Runtime>,
     hold: Option<postgres::replay::Hold>,
     database: Option<String>,
@@ -348,6 +350,7 @@ impl Spawned {
             spawner,
             stop_terminal,
             workd,
+            wait: Duration::from_secs(30),
             runtime: None,
             hold: None,
             database: None,
@@ -357,8 +360,25 @@ impl Spawned {
         }
     }
 
+    /// The person token of its daemon, once started.
+    pub fn token(&self) -> Option<String> {
+        self.token.clone()
+    }
+
+    /// Its socket: in `$XDG_RUNTIME_DIR/temet-work`, named for the replay, where a
+    /// socket's path stays short; in the scratch folder when that is unset.
     fn socket_path(&self) -> PathBuf {
-        self.scratch.join("daemon.sock")
+        let name = format!(
+            "replay-{}.sock",
+            self.scratch
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
+        match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir).join("temet-work").join(name),
+            None => self.scratch.join(name),
+        }
     }
 
     fn rt(&mut self) -> Result<&tokio::runtime::Runtime, String> {
@@ -492,7 +512,26 @@ fn is_workd(pid: i32) -> bool {
     }
 }
 
-/// SIGTERM to `pid`, up to 10 s for it to go, then SIGKILL.
+/// SIGTERM to the replay's own `child`, up to 10 s for it to exit, then SIGKILL; it is
+/// waited on, so it leaves no zombie.
+fn stop_child(child: &mut std::process::Child) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let Some(p) = Pid::from_raw(child.id() as i32) else {
+        return;
+    };
+    let _ = kill_process(p, Signal::TERM);
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(10) {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = kill_process(p, Signal::KILL);
+    let _ = child.wait();
+}
+
+/// SIGTERM to `pid`, a process of a dead replay, up to 10 s for it to go, then SIGKILL.
 fn kill_and_wait(pid: i32) {
     use rustix::process::{Pid, Signal, kill_process};
     let Some(p) = Pid::from_raw(pid) else {
@@ -530,7 +569,10 @@ impl ReplayDaemon for Spawned {
         self.hold = Some(rt.block_on(postgres::replay::hold(&server, &name))?);
         let local = self.scratch.join("local");
         let project = local.join(super::PROJECT);
-        std::fs::create_dir_all(&project).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(project.join("work")).map_err(|e| e.to_string())?;
+        if let Some(dir) = self.socket_path().parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
         let listed: Vec<LocalIssue> = issues
             .iter()
             .map(|(key, title, text)| LocalIssue { key, title, text })
@@ -542,12 +584,24 @@ impl ReplayDaemon for Spawned {
         .map_err(|e| e.to_string())?;
         let repo = project.join("repo.git");
         let r = repo.to_string_lossy().into_owned();
-        super::work::git_in(
-            self.spawner.as_ref(),
-            &project,
-            &["init", "-q", "--bare", &r],
-            None,
+        let git =
+            |dir: &Path, args: &[&str]| super::work::git_in(self.spawner.as_ref(), dir, args, None);
+        git(&project, &["init", "-q", "--bare", "-b", "main", &r])?;
+        let tree = git(&repo, &["hash-object", "-t", "tree", "-w", "/dev/null"])?;
+        let commit = git(
+            &repo,
+            &[
+                "-c",
+                "user.name=temet-work replay",
+                "-c",
+                "user.email=replay@example.invalid",
+                "commit-tree",
+                tree.trim(),
+                "-m",
+                "The replay's project",
+            ],
         )?;
+        git(&repo, &["update-ref", "refs/heads/main", commit.trim()])?;
         let config = self.scratch.join("config.toml");
         std::fs::write(
             &config,
@@ -556,8 +610,11 @@ impl ReplayDaemon for Spawned {
         .map_err(|e| e.to_string())?;
         let xdg = self.scratch.join("config");
         let token_file = temet_work_core::launch::person_token_path(Some(xdg.as_os_str()), None);
-        let token = crate::token::make_person(&token_file, false)?;
-        self.token = Some(token);
+        crate::token::make_person(&token_file, false)?;
+        self.token = Some(crate::token::read_as(
+            &token_file,
+            crate::token::Kind::Person,
+        )?);
         let url = self.url_of(&name)?;
         let env = [
             ("TEMET_WORK_SOCKET", self.socket_path().into_os_string()),
@@ -568,27 +625,32 @@ impl ReplayDaemon for Spawned {
         ];
         let log = self.scratch.join("log").join("events.jsonl");
         std::fs::create_dir_all(self.scratch.join("log")).map_err(|e| e.to_string())?;
-        let mut migrate = std::process::Command::new(&self.workd);
-        migrate
-            .arg("migrate")
-            .arg("--config")
-            .arg(&config)
-            .arg("--log")
-            .arg(&log)
-            .envs(env.iter().cloned())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let out = self
-            .spawner
-            .spawn(&mut migrate)
-            .and_then(std::process::Child::wait_with_output)
-            .map_err(|e| format!("temet-workd migrate: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "temet-workd migrate: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+        let seed = self.scratch.join("log").join("seed.jsonl");
+        seed_log(&seed, issues)?;
+        let seed_arg = seed.to_string_lossy().into_owned();
+        for args in [vec!["migrate"], vec!["import", seed_arg.as_str()]] {
+            let mut step = std::process::Command::new(&self.workd);
+            step.args(&args)
+                .arg("--config")
+                .arg(&config)
+                .arg("--log")
+                .arg(&log)
+                .envs(env.iter().cloned())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            let out = self
+                .spawner
+                .spawn(&mut step)
+                .and_then(std::process::Child::wait_with_output)
+                .map_err(|e| format!("temet-workd {}: {e}", args[0]))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "temet-workd {}: {}",
+                    args[0],
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
         }
         use std::os::unix::process::CommandExt as _;
         let mut daemon = std::process::Command::new(&self.workd);
@@ -600,7 +662,10 @@ impl ReplayDaemon for Spawned {
             .envs(env.iter().cloned())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(
+                std::fs::File::create(self.scratch.join("log").join("stderr"))
+                    .map_err(|e| e.to_string())?,
+            )
             .process_group(0);
         let child = self
             .spawner
@@ -610,7 +675,7 @@ impl ReplayDaemon for Spawned {
             .map_err(|e| e.to_string())?;
         self.child = Some(child);
         let began = Instant::now();
-        let wait = Duration::from_secs(30);
+        let wait = self.wait;
         for (key, _, _) in issues {
             let issue = IssueId::new(super::PROJECT, key);
             loop {
@@ -625,8 +690,13 @@ impl ReplayDaemon for Spawned {
                     break;
                 }
                 if began.elapsed() > wait {
+                    let said = std::fs::read_to_string(self.scratch.join("log").join("stderr"))
+                        .unwrap_or_default();
+                    let tail: Vec<&str> = said.lines().rev().take(5).collect();
                     return Err(format!(
-                        "the replay's daemon did not hold {issue} within 30 s: {asked:?}"
+                        "the replay's daemon did not hold {issue} within {} s: {asked:?}; it said: {}",
+                        wait.as_secs(),
+                        tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -646,9 +716,9 @@ impl ReplayDaemon for Spawned {
     fn stop(&mut self) -> Vec<String> {
         let mut failed = std::mem::take(&mut self.swept);
         if let Some(mut child) = self.child.take() {
-            kill_and_wait(child.id() as i32);
-            let _ = child.wait();
+            stop_child(&mut child);
         }
+        let _ = std::fs::remove_file(self.socket_path());
         if let Some(hold) = self.hold.take()
             && let Ok(rt) = self.rt()
         {
@@ -928,4 +998,34 @@ pub fn replay_budget(config: &crate::config::Config, project: &ProjectId, checko
         Some(Value::Number(n)) => n,
         _ => 0,
     }
+}
+
+/// Writes the log a replay's daemon imports before it starts: its project and each case
+/// issue, open, so the daemon holds them at once instead of after its first claim turn.
+fn seed_log(path: &Path, issues: &[(String, String, String)]) -> Result<(), String> {
+    use temet_work_core::Event;
+    let project = ProjectId::new(super::PROJECT);
+    let (mut log, _) = jsonl::store::Log::open(path).map_err(|e| format!("{e:?}"))?;
+    let now = crate::daemon::now_ms();
+    let mut events = vec![Event::ProjectAdded {
+        project: project.clone(),
+        tracker: "local".into(),
+        name: super::PROJECT.into(),
+        code_host: Some("local".into()),
+        repo: Some(super::PROJECT.into()),
+    }];
+    for (n, (key, title, _)) in issues.iter().enumerate() {
+        events.push(Event::IssueSynced {
+            issue: IssueId::new(super::PROJECT, key),
+            title: title.clone(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: n as u64 + 1,
+            closed: false,
+        });
+    }
+    for event in &events {
+        log.append(now, event).map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(())
 }

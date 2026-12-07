@@ -331,6 +331,46 @@ record, a text, `timeline` (which prints an event's kind and not its body), the 
 the `temet_work_read` views, and no agent's brief or message holds one. A request that names
 an agent, carries an agent's secret or carries no person token is refused both commands.
 
+### Replays
+
+A person's `temet-work replay` (`docs/commands.md`, "Replaying a stage") reads, keeps and
+sends the following, only while `replay_budget` is above 0:
+
+- From the live daemon, with the person token: the project's eval cases with their diff,
+  text, plan, review points, rulings and notes; its recorded steps; and the brief texts they
+  name. None of it is written to disk, except each session's brief and task, which its
+  program is started with.
+- On the database server `--database` names, a database of its own,
+  `temet_work_replay_HOST_PID_MS`, which its daemon keeps its events in while it runs. The
+  replay holds one connection to it, and drops it when it ends. A replay that was killed
+  leaves it; the next replay on the machine drops it, as it does any replay database older
+  than 7 days.
+- Under `~/.local/state/temet-work/replays/`: `lock`, with the running replay's pid; the
+  scratch folder `PID-MS`, with its daemon's machine file, config folder, person token, log,
+  `daemon.pid`, `database-name`, the ids of the terminals it started, and the local project
+  (`issues.json` with each case issue's key and text, an empty `repo.git`, and
+  `writes.jsonl`, each write its daemon was refused); and `run/`, the run folder of the
+  session that runs, a clone of the project's checkout at the commit it starts from, with
+  its config folder and its result file. The run folder is removed after each run, and the
+  scratch folder when the replay ends. The replay's socket is
+  `$XDG_RUNTIME_DIR/temet-work/replay-PID-MS.sock`.
+- The fetch of each case's start commit, from the project's checkout.
+- One `~/.claude.json` trust entry for the run folder, written in the session's own config
+  folder.
+- The sessions under test send to their model's provider like any agent. Nothing goes to a
+  code host or a tracker: the replay's daemon runs against the `local` service, which refuses
+  every write.
+- The report goes to standard output and is not kept.
+
+Claude Code's status line also keeps each session's running cost,
+`sessions/claude-SESSION.json` with `{"cost_usd": N}` under `~/.local/state/temet-work/`,
+replacing it as it changes. A file unchanged for 30 days is removed when the next session's
+file is first written. Claude's usage reading, and with it an ended agent's last reading
+(`AgentUsed`), now carries that cost.
+
+`start_step` keeps the `agent` and `base` a client sends (`docs/commands.md`, "An issue's
+steps"), with `base_given` when the client gave the base.
+
 ## Where it writes files
 
 | Where | What | Moved by |

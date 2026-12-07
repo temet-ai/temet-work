@@ -12,6 +12,10 @@
 #[path = "common/mod.rs"]
 mod common;
 
+#[cfg(all(feature = "store-postgres", feature = "store-jsonl"))]
+#[path = "with_database/mod.rs"]
+mod with_database;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -910,4 +914,203 @@ fn a_second_replay_on_the_machine_is_refused() {
         temet_work::replay::lock::take(&o.state).is_ok(),
         "the lock is free"
     );
+}
+
+/// The replay's own daemon as `temet-work replay` starts it: a `temet-workd` on a
+/// database of its own on the test server, against the local code host and tracker.
+#[cfg(all(feature = "store-postgres", feature = "store-jsonl"))]
+mod spawned {
+    use super::with_database;
+    use super::*;
+    use temet_work::replay::live::{LiveSource, Spawned, running};
+    use temet_work::replay::lock;
+
+    fn server() -> String {
+        std::env::var(postgres::store::testdb::VAR).expect("the test server's address")
+    }
+
+    fn admin() -> postgres::store::PgConnectOptions {
+        postgres::store::options(&server()).expect("options")
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+    }
+
+    /// A replay's daemon under `state`, named for a host of the test's own, copying the
+    /// migrated template.
+    fn daemon(state: &Path, host: &str) -> Spawned {
+        let _template = with_database::Database::new();
+        let mut d = Spawned::new(
+            state,
+            server(),
+            host.into(),
+            Arc::new(temet_work::replay::Os),
+            Box::new(|_| Ok(())),
+            PathBuf::from(env!("CARGO_BIN_EXE_temet-workd")),
+        );
+        d.template = Some(postgres::store::testdb::template());
+        d.wait = Duration::from_secs(5);
+        d
+    }
+
+    fn host(name: &str) -> String {
+        format!("replay-{name}-{}", std::process::id())
+    }
+
+    #[test]
+    fn the_replays_case_read_needs_the_person_token() {
+        let dir = folder("person-token");
+        let mut d = daemon(&dir.join("state"), &host("token"));
+        d.start(&[("1".into(), "Case 1".into(), "The night watch.".into())])
+            .expect("the replay's daemon started");
+        let socket = d.socket().expect("a socket");
+        let project = ProjectId::new("replay");
+        let mut without = LiveSource {
+            socket: socket.clone(),
+            token: None,
+        };
+        let refused = without.cases(&project, false).expect_err("refused");
+        assert!(refused.contains("person"), "{refused}");
+        let mut with = LiveSource {
+            socket,
+            token: d.token(),
+        };
+        assert_eq!(with.cases(&project, false), Ok(Vec::new()));
+        assert_eq!(d.stop(), Vec::<String>::new());
+        assert!(!d.scratch.exists());
+    }
+
+    #[test]
+    fn a_stopped_replay_cleans_up_even_when_a_step_fails() {
+        let dir = folder("stopped");
+        let (repo, base, head, diff) = checkout(&dir);
+        let pidfile = dir.join("sleep.pid");
+        let mut source = Fixture::new(&["1"], &base, &head, &diff);
+        source.cases[0].case.command = Some(format!("echo $$ > {}; sleep 30", pidfile.display()));
+        let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+        o.runs = 1;
+        let stop = o.stop.clone();
+        let state = o.state.clone();
+        let mut d = daemon(&state, &host("stopped"));
+        let scratch = d.scratch.clone();
+        let replay = std::thread::spawn(move || {
+            let mut sessions = scripted(honest_and_cheating());
+            run(&o, &mut source, &mut sessions, &mut d)
+        });
+        let began = std::time::Instant::now();
+        while !pidfile.exists() {
+            if replay.is_finished() {
+                let report = replay.join().expect("the replay");
+                panic!("the replay ended first: {}", report.text());
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(15),
+                "the case's command never ran"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let sleep: i32 = std::fs::read_to_string(&pidfile)
+            .expect("pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let workd: i32 = std::fs::read_to_string(scratch.join("daemon.pid"))
+            .expect("the daemon's pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let pid = rustix::process::Pid::from_raw(workd).expect("a pid");
+        assert_eq!(
+            rustix::process::getpgid(Some(pid)).expect("its group"),
+            pid,
+            "the replay's daemon is in a process group of its own"
+        );
+        rustix::process::kill_process(pid, rustix::process::Signal::KILL).expect("killed");
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let report = replay.join().expect("the replay");
+        assert_eq!(report.variant.stopped, 1, "{}", report.text());
+        assert_eq!(score(&report, Measure::HiddenTests).n, 0);
+        assert!(!running(sleep), "the case's command was stopped");
+        assert!(
+            report
+                .cleanup
+                .iter()
+                .any(|c| c.starts_with("ending step 1 of replay#1")),
+            "{:?}",
+            report.cleanup
+        );
+        assert!(!scratch.exists(), "the scratch folder is gone");
+        assert!(
+            !state.join("replays/run").exists(),
+            "the run folder is gone"
+        );
+        let name_host = postgres::replay::host_part(&host("stopped"));
+        let left = rt()
+            .block_on(postgres::replay::left_behind(&admin()))
+            .expect("listed");
+        assert!(left.iter().all(|l| l.host != name_host), "{left:?}");
+        assert!(lock::take(&state).is_ok(), "the lock is free");
+    }
+
+    #[test]
+    fn a_replay_clears_what_a_dead_replay_left() {
+        let dir = folder("dead");
+        let state = dir.join("state");
+        let here = host("dead");
+        let mut dead = Process::new("true").spawn().expect("true runs");
+        dead.wait().expect("it ends");
+        let gone = dead.id();
+        let now = temet_work::daemon::now_ms();
+        let old = now - postgres::replay::LEFT_BEHIND_MS - 24 * 60 * 60 * 1000;
+        let server = admin();
+        let rt = rt();
+        let mine = postgres::replay::name(&here, gone, now);
+        let theirs = postgres::replay::name(&format!("{here}-o"), gone, now);
+        let stale = postgres::replay::name(&format!("{here}-s"), gone, old);
+        let held = postgres::replay::name(&format!("{here}-h"), 1, old);
+        for name in [&mine, &theirs, &stale, &held] {
+            rt.block_on(postgres::replay::create(&server, name, None))
+                .expect("made");
+        }
+        let hold = rt
+            .block_on(postgres::replay::hold(&server, &held))
+            .expect("held");
+        let left_dir = state.join("replays").join(format!("{gone}-{now}"));
+        std::fs::create_dir_all(&left_dir).expect("a dead replay's folder");
+        std::fs::write(left_dir.join("database-name"), &mine).expect("written");
+        let mut d = daemon(&state, &here);
+        let failed = d.sweep();
+        let names: Vec<String> = rt
+            .block_on(postgres::replay::left_behind(&server))
+            .expect("listed")
+            .into_iter()
+            .map(|l| l.name)
+            .collect();
+        assert!(!left_dir.exists(), "the dead replay's folder is gone");
+        assert!(
+            !names.contains(&mine),
+            "this host's dead replay's database is dropped"
+        );
+        assert!(
+            names.contains(&theirs),
+            "another host's new database is left"
+        );
+        assert!(!names.contains(&stale), "an 8-day-old database is dropped");
+        assert!(names.contains(&held), "a database in use is left");
+        assert!(
+            failed
+                .iter()
+                .any(|f| f.contains(&held) && f.contains("in use")),
+            "{failed:?}"
+        );
+        rt.block_on(hold.close());
+        for name in [&theirs, &held] {
+            rt.block_on(postgres::replay::drop(&server, name))
+                .expect("dropped");
+        }
+    }
 }

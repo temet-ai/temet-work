@@ -2,7 +2,12 @@
 //! current setup, each session a step on a daemon of the replay's own, and scores both
 //! arms in this process ([`temet_work_core::replay`]).
 
-#[cfg(all(feature = "store-postgres", feature = "runner", feature = "harness"))]
+#[cfg(all(
+    feature = "store-postgres",
+    feature = "store-jsonl",
+    feature = "runner",
+    feature = "harness"
+))]
 pub mod live;
 pub mod lock;
 pub mod work;
@@ -220,6 +225,9 @@ struct Replay<'a> {
     pieces: Vec<Piece>,
     scorer: Option<Setup>,
     started: std::collections::BTreeSet<(String, String)>,
+    defer_end: bool,
+    pending: Option<(IssueId, u32, StepResult)>,
+    failures: Vec<String>,
 }
 
 impl<'a> Replay<'a> {
@@ -281,6 +289,9 @@ impl<'a> Replay<'a> {
             pieces,
             scorer,
             started: Default::default(),
+            defer_end: false,
+            pending: None,
+            failures: Vec::new(),
         })
     }
 
@@ -334,6 +345,7 @@ impl<'a> Replay<'a> {
             &runs,
         );
         report.stopped = stopped;
+        report.cleanup.append(&mut self.failures);
         report.notes.push(
             "Both arms ran under the config folder this machine has now: no step records the \
              config files of a case's original step."
@@ -471,7 +483,7 @@ impl<'a> Replay<'a> {
     }
 
     fn drive(
-        &self,
+        &mut self,
         launch: &Launch,
         spent: u64,
         sessions: &mut dyn Sessions,
@@ -551,16 +563,34 @@ impl<'a> Replay<'a> {
             (Outcome::Noted(_), None) => StepResult::Failed("its result could not be noted".into()),
             (o, n) => o.step_result(n.as_deref()),
         };
-        let _ = daemon.send(Command::EndStep {
-            issue: issue.clone(),
-            step,
-            result,
-            expect: None,
-        });
+        if self.defer_end {
+            self.pending = Some((issue.clone(), step, result));
+        } else {
+            self.end_step(daemon, issue.clone(), step, result);
+        }
         SessionEnd {
             outcome,
             cost_cents: cost,
             elapsed_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn end_step(
+        &mut self,
+        daemon: &mut dyn ReplayDaemon,
+        issue: IssueId,
+        step: u32,
+        result: StepResult,
+    ) {
+        let what = format!("ending step {step} of {issue}");
+        match daemon.send(Command::EndStep {
+            issue,
+            step,
+            result,
+            expect: None,
+        }) {
+            Ok(Reply::Refused { why }) | Err(why) => self.failures.push(format!("{what}: {why}")),
+            Ok(_) => {}
         }
     }
 
@@ -581,6 +611,7 @@ impl<'a> Replay<'a> {
             return;
         };
         let plan = plan_text(whole);
+        self.defer_end = true;
         let (end, folder) = self.session(
             whole,
             p,
@@ -595,34 +626,56 @@ impl<'a> Replay<'a> {
             sessions,
             daemon,
         );
+        self.defer_end = false;
+        let pending = self.pending.take();
         let noted = matches!(end.outcome, Outcome::Noted(_));
         let stopped = end.outcome == Outcome::Stopped;
         run.sessions.push(end);
-        let Some(folder) = folder else {
-            run.at_worst(ReplayStage::Implement);
-            return;
-        };
-        if stopped {
-            folder.remove();
-            return;
-        }
-        if !noted {
-            run.at_worst(ReplayStage::Implement);
-            folder.remove();
-            return;
-        }
-        match folder.score_implement(self.opts, whole) {
-            work::Scored::Scores(scores, left) => {
-                run.scores = scores;
-                run.left_out = left;
-            }
-            work::Scored::Stopped => {
-                if let Some(s) = run.sessions.last_mut() {
-                    s.outcome = Outcome::Stopped;
+        let mut cut = false;
+        match folder {
+            None => run.at_worst(ReplayStage::Implement),
+            Some(folder) => {
+                if !stopped && !noted {
+                    run.at_worst(ReplayStage::Implement);
+                } else if noted {
+                    let machine = self.opts.machine.clone();
+                    let mut renewed = Instant::now();
+                    let refs: Vec<StepRef> = pending
+                        .iter()
+                        .map(|(issue, step, _)| StepRef {
+                            issue: issue.clone(),
+                            step: *step,
+                        })
+                        .collect();
+                    let mut renew = || {
+                        if renewed.elapsed() >= Duration::from_secs(60) {
+                            renewed = Instant::now();
+                            let _ = daemon.send(Command::RenewSteps {
+                                machine: machine.clone(),
+                                steps: refs.clone(),
+                            });
+                        }
+                    };
+                    match folder.score_implement(self.opts, whole, &mut renew) {
+                        work::Scored::Scores(scores, left) => {
+                            run.scores = scores;
+                            run.left_out = left;
+                        }
+                        work::Scored::Stopped => {
+                            cut = true;
+                            if let Some(s) = run.sessions.last_mut() {
+                                s.outcome = Outcome::Stopped;
+                            }
+                        }
+                    }
                 }
+                folder.remove();
             }
         }
-        folder.remove();
+        if let Some((issue, step, result)) = pending {
+            let result = if cut { StepResult::Stopped(()) } else { result };
+            self.end_step(daemon, issue, step, result);
+        }
     }
 
     fn plan(
