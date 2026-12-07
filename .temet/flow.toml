@@ -9,7 +9,8 @@ program = "claude"
 model = "opus"
 effort = "high"
 brief = """
-For each loop, timer, event handler, request or migration the plan adds, it states how often \
+For each loop, timer or event handler the plan adds or changes, and each request or write it \
+makes on every pass, it states how often \
 it runs idle and busy and on how many machines, what each run costs, how a failure reaches a \
 person, and the test that holds it to that rate by counting its calls through a fake. \
 First read the issue against its sections: What it is for, What changes, Done when (each line \
@@ -53,7 +54,8 @@ checkout = "worktree"
 model = "opus"
 effort = "high"
 brief = """
-A change that adds a loop, timer, event handler, request or migration adds the test the plan \
+A change that adds or changes a loop, timer or event handler, or a request or write made on \
+every pass, adds the test the plan \
 names, which counts its calls through a fake. A migration is applied by the deploy before \
 the service restarts, or by the service itself. \
 Follow the plan. Run `scripts/scope` with the plan's folders before your first commit. Test \
