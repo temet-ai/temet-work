@@ -2,6 +2,7 @@
 //! current setup, each session a step on a daemon of the replay's own, and scores both
 //! arms in this process ([`temet_work_core::replay`]).
 
+#[cfg(all(feature = "store-postgres", feature = "runner", feature = "harness"))]
 pub mod live;
 pub mod lock;
 pub mod work;
@@ -876,6 +877,16 @@ impl<'a> Replay<'a> {
             run.at_worst(stage);
         }
     }
+}
+
+/// The machine file of a replay's daemon: one project, `replay`, on the local code host
+/// and tracker kept under `local`, with its store on `database`, and no group, so its
+/// loop starts no agent.
+pub fn machine_file(project: &str, local: &Path, database: &str) -> String {
+    format!(
+        "[store]\ndatabase = {database:?}\n\n[[project]]\nid = {project:?}\nrepo = \"local:{project}\"\npath = {:?}\n",
+        local.join(project).join("work").to_string_lossy()
+    )
 }
 
 fn plan_text(whole: &CaseWhole) -> Option<String> {

@@ -275,6 +275,20 @@ pub fn signed_in(runtime: &str) -> Result<temet_work_core::launch::SignIn, Strin
     }
 }
 
+/// The runner a replay starts its sessions in: `herdr` (the default) or `tmux`.
+#[cfg(feature = "runner")]
+pub fn replay_runner(id: Option<&str>) -> Result<std::sync::Arc<dyn runner::Runner>, String> {
+    match id.unwrap_or("herdr") {
+        #[cfg(feature = "runner-herdr")]
+        "herdr" => Ok(std::sync::Arc::new(
+            herdr::runner::Herdr::default().build(BUILD),
+        )),
+        #[cfg(feature = "runner-tmux")]
+        "tmux" => Ok(std::sync::Arc::new(tmux::runner::Tmux::default())),
+        other => Err(format!("this build has no runner {other} for a replay")),
+    }
+}
+
 /// Builds the config folder `dest` for a session that runs a corpus variant
 /// (`temet-work corpus-folder RUNTIME DEST`), from `TEMET_WORK_VARIANT`,
 /// `TEMET_WORK_CORPUS_BASE` and `TEMET_WORK_CORPUS_WORK`, and fails unless it is signed in.

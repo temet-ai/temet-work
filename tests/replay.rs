@@ -671,7 +671,7 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
         1,
         "the counter can fail"
     );
-    let file = temet_work::replay::live::machine_file("replay", Path::new("/srv/r"), "env:DB");
+    let file = temet_work::replay::machine_file("replay", Path::new("/srv/r"), "env:DB");
     for line in file.lines().filter(|l| l.starts_with("repo")) {
         assert!(line.starts_with("repo = \"local:"), "{file}");
     }

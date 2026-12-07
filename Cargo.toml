@@ -143,7 +143,7 @@ sha2.workspace = true
 toml.workspace = true
 # The socket a service manager opened for the daemon (systemd's socket activation).
 listenfd.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tracker = { workspace = true, optional = true }
 runner = { workspace = true, optional = true }
 harness = { workspace = true, optional = true }

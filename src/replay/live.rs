@@ -1,14 +1,931 @@
 //! `temet-work replay` from a shell: the live daemon as the source, sessions in labelled
-//! terminals, and a `temet-workd` of the replay's own.
+//! terminals, and a `temet-workd` of the replay's own on a database of its own.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-/// The machine file of a replay's daemon: one project, `replay`, on the local code host
-/// and tracker kept under `local`, with its store on `database`, and no group, so its
-/// loop starts no agent.
-pub fn machine_file(project: &str, local: &Path, database: &str) -> String {
-    format!(
-        "[store]\ndatabase = {database:?}\n\n[[project]]\nid = {project:?}\nrepo = \"local:{project}\"\npath = {:?}\n",
-        local.join(project).join("work").to_string_lossy()
+use temet_work_core::cases::{Case, CaseWhole};
+use temet_work_core::ids::{IssueId, MachineId, ProjectId};
+use temet_work_core::model::IssueStep;
+use temet_work_core::replay::{AskedBy, ControlSpec, ReplayStage, Variant};
+use temet_work_core::{Command, Reply, Request};
+
+use super::{Launch, Opts, ReplayDaemon, Session, Sessions, Source, Spawner, State, machine_file};
+
+/// Sends `command` as a person's, with `token`, to the daemon at `socket`.
+fn send_to(socket: &Path, token: Option<&str>, command: Command) -> Result<Reply, String> {
+    let transport = crate::socket::transport_for(None, socket.to_path_buf())?;
+    crate::socket::send_request(
+        transport.as_ref(),
+        &Request {
+            by: None,
+            secret: None,
+            person: token.map(String::from),
+            relayed: false,
+            command,
+        },
     )
+}
+
+/// The live daemon, read with the person token.
+pub struct LiveSource {
+    /// The live daemon's socket.
+    pub socket: PathBuf,
+    /// The person token; none when this shell has none.
+    pub token: Option<String>,
+}
+
+impl LiveSource {
+    fn ask(&self, command: Command) -> Result<Reply, String> {
+        match send_to(&self.socket, self.token.as_deref(), command)? {
+            Reply::Refused { why } => Err(why),
+            reply => Ok(reply),
+        }
+    }
+}
+
+impl Source for LiveSource {
+    fn cases(&mut self, project: &ProjectId, holdout: bool) -> Result<Vec<Case>, String> {
+        match self.ask(Command::Cases {
+            project: project.clone(),
+            holdout,
+            case: None,
+            json: true,
+        })? {
+            Reply::Cases { cases } => Ok(cases),
+            other => Err(format!("the cases came back as {other:?}")),
+        }
+    }
+
+    fn case(&mut self, project: &ProjectId, key: &str, holdout: bool) -> Result<CaseWhole, String> {
+        match self.ask(Command::Cases {
+            project: project.clone(),
+            holdout,
+            case: Some(key.into()),
+            json: true,
+        })? {
+            Reply::Case { case } => Ok(*case),
+            other => Err(format!("case {key} came back as {other:?}")),
+        }
+    }
+
+    fn steps(&mut self, project: &ProjectId) -> Result<Vec<IssueStep>, String> {
+        match self.ask(Command::Steps {
+            issue: None,
+            project: Some(project.clone()),
+            open: false,
+        })? {
+            Reply::Steps { steps } => Ok(steps),
+            other => Err(format!("the steps came back as {other:?}")),
+        }
+    }
+
+    fn text(&mut self, project: &ProjectId, key: &str) -> Result<Option<String>, String> {
+        match self.ask(Command::Text {
+            project: project.clone(),
+            key: key.into(),
+        })? {
+            Reply::Text { text, .. } => Ok(text),
+            other => Err(format!("text {key} came back as {other:?}")),
+        }
+    }
+}
+
+/// Sessions started by their harness in a runner's labelled terminals.
+pub struct LiveSessions {
+    /// The runner.
+    pub runner: Arc<dyn runner::Runner>,
+    /// The runtimes.
+    pub harnesses: harness::Harnesses,
+    /// The stage, which names the sessions' role.
+    pub stage: ReplayStage,
+    /// The file each started terminal's id is added to, for a later sweep.
+    pub terminals: PathBuf,
+    /// This replay's pid, as a label.
+    pub replay: u32,
+    /// Starts the cost reads.
+    pub spawner: Arc<dyn Spawner>,
+}
+
+struct LiveSession {
+    runner: Arc<dyn runner::Runner>,
+    terminal: runner::TerminalId,
+    status: runner::Status,
+    cost: Option<Program>,
+    read_at: Option<Instant>,
+    last_cost: Option<u64>,
+    spawner: Arc<dyn Spawner>,
+}
+
+type Program = temet_work_core::launch::Program;
+
+impl Sessions for LiveSessions {
+    fn start(&mut self, launch: &Launch) -> Result<Box<dyn Session>, String> {
+        let runtime = launch.setup.runtime.as_str();
+        if !self.harnesses.reports_cost(runtime) {
+            return Err(format!(
+                "{runtime} gives no running cost, so a replay cannot keep it within its budget"
+            ));
+        }
+        let run = launch
+            .folder
+            .parent()
+            .ok_or("the work folder has no run folder")?;
+        let config = run.join("config");
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let account = self.harnesses.account_var_of(runtime);
+        let base = harness::corpus::Base {
+            folder: account
+                .as_ref()
+                .and_then(std::env::var_os)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            home: PathBuf::from(home),
+        };
+        self.harnesses.build_variant(
+            runtime,
+            &config,
+            &base,
+            &launch.pieces,
+            Some(&launch.folder),
+        )?;
+        crate::harnesses()
+            .with_home(&config)
+            .trust(runtime, &launch.folder)?;
+        let session_id = crate::cli::fresh_id()?;
+        let brief = temet_work_core::launch::Brief {
+            role: self.stage.role(),
+            issue: None,
+            task: launch.task.clone(),
+            runtime: Some(runtime.into()),
+            model: Some(launch.setup.model.clone()),
+            effort: launch.setup.effort.clone(),
+            permission: match temet_work_core::settings::builtin("permission") {
+                Some(temet_work_core::settings::Value::Text(p)) => p,
+                _ => "auto".into(),
+            },
+            folder: Some(launch.folder.clone()),
+            session_id: Some(session_id.clone()),
+            compact_at: None,
+            subagent_model: None,
+        };
+        let mut program = match &launch.setup.agent {
+            Some(agent) => self.harnesses.program_as(runtime, &brief, agent)?,
+            None => self.harnesses.program(runtime, &brief)?,
+        };
+        program.env.extend(launch.env.iter().cloned());
+        if let Some(var) = &account {
+            program
+                .env
+                .push((var.clone(), config.to_string_lossy().into_owned()));
+        }
+        if let Ok(me) = std::env::current_exe() {
+            program
+                .env
+                .push(("TEMET_WORK_BIN".into(), me.to_string_lossy().into_owned()));
+        }
+        let labels = BTreeMap::from([
+            ("owner".to_string(), "temet-work".to_string()),
+            ("program".to_string(), runtime.to_string()),
+            ("replay".to_string(), self.replay.to_string()),
+            ("case".to_string(), launch.case.clone()),
+            ("arm".to_string(), launch.arm.word().to_string()),
+        ]);
+        let _ = self.runner.follow();
+        let terminal = self
+            .runner
+            .start(&runner::Start {
+                program,
+                cwd: launch.folder.clone(),
+                labels,
+                machine: None,
+            })
+            .map_err(|e| e.to_string())?;
+        append_line(&self.terminals, &terminal.0);
+        let mut cost = harness::usage_program(
+            runtime,
+            &harness::Session {
+                folder: Some(launch.folder.clone()),
+                started_ms: Some(crate::daemon::now_ms()),
+                task_sha256: Some(harness::task_sha256(&launch.task)),
+                session_id: Some(session_id),
+            },
+        );
+        if let Some(var) = &account {
+            cost.env
+                .push((var.clone(), config.to_string_lossy().into_owned()));
+        }
+        Ok(Box::new(LiveSession {
+            runner: self.runner.clone(),
+            terminal,
+            status: runner::Status::Working,
+            cost: Some(cost),
+            read_at: None,
+            last_cost: None,
+            spawner: self.spawner.clone(),
+        }))
+    }
+}
+
+impl Session for LiveSession {
+    fn state(&mut self) -> State {
+        let feed = self.runner.feed();
+        for u in feed.updates() {
+            if u.terminal == self.terminal {
+                self.status = u.status;
+            }
+        }
+        match self.status {
+            runner::Status::Between | runner::Status::Error { .. } => State::Idle,
+            runner::Status::Gone | runner::Status::Lost => State::Ended,
+            runner::Status::Working | runner::Status::Blocked { .. } | runner::Status::Unknown => {
+                State::Working
+            }
+        }
+    }
+
+    fn cost_cents(&mut self) -> Option<u64> {
+        if self
+            .read_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+        {
+            return self.last_cost;
+        }
+        self.read_at = Some(Instant::now());
+        let program = self.cost.as_ref()?;
+        let me = std::env::current_exe().ok()?;
+        let mut cmd = std::process::Command::new(me);
+        cmd.args(program.argv.iter().skip(1))
+            .envs(program.env.iter().cloned())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let out = self.spawner.spawn(&mut cmd).ok()?.wait_with_output().ok()?;
+        let reading: temet_work_core::model::Reading = serde_json::from_slice(&out.stdout).ok()?;
+        if reading.cost_cents.is_some() {
+            self.last_cost = reading.cost_cents;
+        }
+        self.last_cost
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        self.runner.stop(&self.terminal).map_err(|e| e.to_string())
+    }
+}
+
+fn append_line(file: &Path, line: &str) {
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Stops a terminal by its id.
+pub type StopTerminal = Box<dyn Fn(&str) -> Result<(), String>>;
+
+/// The project the replay's daemon holds, as `issues.json` of the local service.
+#[derive(serde::Serialize)]
+struct LocalIssue<'a> {
+    key: &'a str,
+    title: &'a str,
+    text: &'a str,
+}
+
+/// A `temet-workd` of the replay's own, on a database of its own, its scratch folder
+/// under `replays/<pid>-<ms>`.
+pub struct Spawned {
+    /// The scratch folder.
+    pub scratch: PathBuf,
+    /// The database server's address.
+    pub server: String,
+    /// This machine's name, as the database names keep it.
+    pub host: String,
+    /// A template to copy the database from, for tests; none migrates it.
+    pub template: Option<String>,
+    /// Starts the daemon and git.
+    pub spawner: Arc<dyn Spawner>,
+    /// Stops a swept replay's terminal, by id.
+    pub stop_terminal: StopTerminal,
+    /// The daemon's own program.
+    pub workd: PathBuf,
+    runtime: Option<tokio::runtime::Runtime>,
+    hold: Option<postgres::replay::Hold>,
+    database: Option<String>,
+    child: Option<std::process::Child>,
+    token: Option<String>,
+    /// The cleanup steps that failed before the replay's own stop.
+    pub swept: Vec<String>,
+}
+
+impl Spawned {
+    /// A replay daemon whose scratch folder is under `state`, on the server `server`.
+    pub fn new(
+        state: &Path,
+        server: String,
+        host: String,
+        spawner: Arc<dyn Spawner>,
+        stop_terminal: StopTerminal,
+        workd: PathBuf,
+    ) -> Self {
+        let scratch = state.join("replays").join(format!(
+            "{}-{}",
+            std::process::id(),
+            crate::daemon::now_ms()
+        ));
+        Self {
+            scratch,
+            server,
+            host,
+            template: None,
+            spawner,
+            stop_terminal,
+            workd,
+            runtime: None,
+            hold: None,
+            database: None,
+            child: None,
+            token: None,
+            swept: Vec::new(),
+        }
+    }
+
+    fn socket_path(&self) -> PathBuf {
+        self.scratch.join("daemon.sock")
+    }
+
+    fn rt(&mut self) -> Result<&tokio::runtime::Runtime, String> {
+        if self.runtime.is_none() {
+            self.runtime = Some(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("a runtime for the database: {e}"))?,
+            );
+        }
+        Ok(self.runtime.as_ref().expect("made"))
+    }
+
+    fn server_options(&self) -> Result<postgres::store::PgConnectOptions, String> {
+        postgres::store::options(&self.server).map_err(|e| e.to_string())
+    }
+
+    /// The address of database `name` on the server.
+    fn url_of(&self, name: &str) -> Result<String, String> {
+        let base = self.server.split('?').next().unwrap_or(&self.server);
+        let (at, _) = base
+            .rsplit_once('/')
+            .filter(|(at, _)| at.contains("://"))
+            .ok_or("the database server's address names no database")?;
+        Ok(format!("{at}/{name}"))
+    }
+
+    /// Clears what dead replays left: each scratch folder whose replay is gone (its
+    /// terminals, its daemon, its database), then each replay database of a dead replay
+    /// of this host or older than [`postgres::replay::LEFT_BEHIND_MS`].
+    pub fn sweep(&mut self) -> Vec<String> {
+        let mut failed = Vec::new();
+        let Some(replays) = self.scratch.parent().map(Path::to_path_buf) else {
+            return failed;
+        };
+        let server = match self.server_options() {
+            Ok(s) => s,
+            Err(why) => return vec![why],
+        };
+        for entry in std::fs::read_dir(&replays).into_iter().flatten().flatten() {
+            let dir = entry.path();
+            let Some(pid) = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.split_once('-'))
+                .and_then(|(p, _)| p.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            if running(pid) {
+                continue;
+            }
+            for t in std::fs::read_to_string(dir.join("terminals"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.is_empty())
+            {
+                if let Err(why) = (self.stop_terminal)(t) {
+                    failed.push(format!("stopping terminal {t} of a dead replay: {why}"));
+                }
+            }
+            if let Some(daemon) = std::fs::read_to_string(dir.join("daemon.pid"))
+                .ok()
+                .and_then(|p| p.trim().parse::<i32>().ok())
+                .filter(|p| is_workd(*p))
+            {
+                kill_and_wait(daemon);
+            }
+            if let Ok(name) = std::fs::read_to_string(dir.join("database-name")) {
+                let name = name.trim().to_string();
+                let rt = self
+                    .rt()
+                    .map(|r| r.block_on(postgres::replay::drop(&server, &name)));
+                if let Ok(Err(why)) | Err(why) = rt {
+                    failed.push(why);
+                }
+            }
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                failed.push(format!("removing {}: {e}", dir.display()));
+            }
+        }
+        let host = postgres::replay::host_part(&self.host);
+        let now = crate::daemon::now_ms();
+        let left = match self
+            .rt()
+            .and_then(|r| r.block_on(postgres::replay::left_behind(&server)))
+        {
+            Ok(l) => l,
+            Err(why) => {
+                failed.push(why);
+                return failed;
+            }
+        };
+        for l in left {
+            let dead_here = l.host == host && !running(l.pid as i32);
+            let old = now.saturating_sub(l.ms) > postgres::replay::LEFT_BEHIND_MS;
+            if !(dead_here || old) {
+                continue;
+            }
+            let dropped = self
+                .rt()
+                .and_then(|r| r.block_on(postgres::replay::drop(&server, &l.name)));
+            if let Err(why) = dropped {
+                failed.push(format!(
+                    "a dead replay's database is in use, so it is left: {why}"
+                ));
+            }
+        }
+        failed
+    }
+}
+
+/// Whether a process `pid` is running.
+pub fn running(pid: i32) -> bool {
+    rustix::process::Pid::from_raw(pid)
+        .is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
+}
+
+/// Whether `pid` is a `temet-workd`: its command line names it on Linux; elsewhere,
+/// the pid alone.
+fn is_workd(pid: i32) -> bool {
+    if !running(pid) {
+        return false;
+    }
+    if cfg!(target_os = "linux") {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|c| String::from_utf8_lossy(&c).contains("temet-workd"))
+    } else {
+        true
+    }
+}
+
+/// SIGTERM to `pid`, up to 10 s for it to go, then SIGKILL.
+fn kill_and_wait(pid: i32) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let Some(p) = Pid::from_raw(pid) else {
+        return;
+    };
+    let _ = kill_process(p, Signal::TERM);
+    let began = Instant::now();
+    while running(pid) && began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = kill_process(p, Signal::KILL);
+}
+
+impl ReplayDaemon for Spawned {
+    fn start(&mut self, issues: &[(String, String, String)]) -> Result<(), String> {
+        self.swept = self.sweep();
+        let server = self.server_options()?;
+        std::fs::create_dir_all(self.scratch.join("config"))
+            .map_err(|e| format!("making {}: {e}", self.scratch.display()))?;
+        let rt = self.rt()?;
+        if !rt.block_on(postgres::replay::may_create(&server))? {
+            return Err("the database server's user may not make a database".into());
+        }
+        let name = postgres::replay::name(&self.host, std::process::id(), crate::daemon::now_ms());
+        let template = self.template.clone();
+        let rt = self.rt()?;
+        rt.block_on(postgres::replay::create(
+            &server,
+            &name,
+            template.as_deref(),
+        ))?;
+        std::fs::write(self.scratch.join("database-name"), &name).map_err(|e| e.to_string())?;
+        self.database = Some(name.clone());
+        let rt = self.rt()?;
+        self.hold = Some(rt.block_on(postgres::replay::hold(&server, &name))?);
+        let local = self.scratch.join("local");
+        let project = local.join(super::PROJECT);
+        std::fs::create_dir_all(&project).map_err(|e| e.to_string())?;
+        let listed: Vec<LocalIssue> = issues
+            .iter()
+            .map(|(key, title, text)| LocalIssue { key, title, text })
+            .collect();
+        std::fs::write(
+            project.join("issues.json"),
+            serde_json::to_string(&listed).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let repo = project.join("repo.git");
+        let r = repo.to_string_lossy().into_owned();
+        super::work::git_in(
+            self.spawner.as_ref(),
+            &project,
+            &["init", "-q", "--bare", &r],
+            None,
+        )?;
+        let config = self.scratch.join("config.toml");
+        std::fs::write(
+            &config,
+            machine_file(super::PROJECT, &local, "env:TEMET_WORK_REPLAY_STORE"),
+        )
+        .map_err(|e| e.to_string())?;
+        let xdg = self.scratch.join("config");
+        let token_file = temet_work_core::launch::person_token_path(Some(xdg.as_os_str()), None);
+        let token = crate::token::make_person(&token_file, false)?;
+        self.token = Some(token);
+        let url = self.url_of(&name)?;
+        let env = [
+            ("TEMET_WORK_SOCKET", self.socket_path().into_os_string()),
+            ("XDG_CONFIG_HOME", xdg.into_os_string()),
+            ("TEMET_WORK_LOCAL", local.into_os_string()),
+            ("TEMET_WORK_SANDBOX", "1".into()),
+            ("TEMET_WORK_REPLAY_STORE", url.into()),
+        ];
+        let log = self.scratch.join("log").join("events.jsonl");
+        std::fs::create_dir_all(self.scratch.join("log")).map_err(|e| e.to_string())?;
+        let mut migrate = std::process::Command::new(&self.workd);
+        migrate
+            .arg("migrate")
+            .arg("--config")
+            .arg(&config)
+            .arg("--log")
+            .arg(&log)
+            .envs(env.iter().cloned())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let out = self
+            .spawner
+            .spawn(&mut migrate)
+            .and_then(std::process::Child::wait_with_output)
+            .map_err(|e| format!("temet-workd migrate: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "temet-workd migrate: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        use std::os::unix::process::CommandExt as _;
+        let mut daemon = std::process::Command::new(&self.workd);
+        daemon
+            .arg("--config")
+            .arg(&config)
+            .arg("--log")
+            .arg(&log)
+            .envs(env.iter().cloned())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let child = self
+            .spawner
+            .spawn(&mut daemon)
+            .map_err(|e| format!("starting temet-workd: {e}"))?;
+        std::fs::write(self.scratch.join("daemon.pid"), child.id().to_string())
+            .map_err(|e| e.to_string())?;
+        self.child = Some(child);
+        let began = Instant::now();
+        let wait = Duration::from_secs(30);
+        for (key, _, _) in issues {
+            let issue = IssueId::new(super::PROJECT, key);
+            loop {
+                let asked = send_to(
+                    &self.socket_path(),
+                    self.token.as_deref(),
+                    Command::Issue {
+                        issue: issue.clone(),
+                    },
+                );
+                if matches!(asked, Ok(Reply::Done { .. })) {
+                    break;
+                }
+                if began.elapsed() > wait {
+                    return Err(format!(
+                        "the replay's daemon did not hold {issue} within 30 s: {asked:?}"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, command: Command) -> Result<Reply, String> {
+        send_to(&self.socket_path(), self.token.as_deref(), command)
+    }
+
+    fn socket(&self) -> Option<PathBuf> {
+        Some(self.socket_path())
+    }
+
+    fn stop(&mut self) -> Vec<String> {
+        let mut failed = std::mem::take(&mut self.swept);
+        if let Some(mut child) = self.child.take() {
+            kill_and_wait(child.id() as i32);
+            let _ = child.wait();
+        }
+        if let Some(hold) = self.hold.take()
+            && let Ok(rt) = self.rt()
+        {
+            rt.block_on(hold.close());
+        }
+        if let Some(name) = self.database.take() {
+            let dropped = self.server_options().and_then(|server| {
+                self.rt()
+                    .and_then(|r| r.block_on(postgres::replay::drop(&server, &name)))
+            });
+            if let Err(why) = dropped {
+                failed.push(why);
+            }
+        }
+        if self.scratch.exists()
+            && let Err(e) = std::fs::remove_dir_all(&self.scratch)
+        {
+            failed.push(format!("removing {}: {e}", self.scratch.display()));
+        }
+        failed
+    }
+}
+
+/// Sets `stop` when Ctrl-C or SIGTERM comes, on a thread of its own.
+pub fn on_signals(stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        rt.block_on(async {
+            let Ok(mut term) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            else {
+                return;
+            };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        });
+        stop.store(true, Ordering::SeqCst);
+    });
+}
+
+const USAGE: &str = "temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement --variant FILE [--control FILE] [--runs N] [--set V] --budget DOLLARS [--limit MINUTES] [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] [--runner herdr|tmux] [--asked-by person|gate:ID] [--json]";
+
+/// Dollars as cents: `2.50` is 250.
+pub fn cents(dollars: &str) -> Result<u64, String> {
+    let bad = || format!("--budget takes dollars, as 2.50, not {dollars}");
+    let (whole, part) = dollars.split_once('.').unwrap_or((dollars, "0"));
+    if part.len() > 2 || whole.is_empty() {
+        return Err(bad());
+    }
+    let whole: u64 = whole.parse().map_err(|_| bad())?;
+    let part: u64 = format!("{part:0<2}").parse().map_err(|_| bad())?;
+    Ok(whole * 100 + part)
+}
+
+/// `temet-work replay`, with the arguments after it.
+pub fn main(args: &[String]) -> ExitCode {
+    match main_inner(args) {
+        Ok((text, ok)) => {
+            println!("{text}");
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(why) => {
+            eprintln!("{why}\n\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn main_inner(args: &[String]) -> Result<(String, bool), String> {
+    let mut flags: BTreeMap<&str, String> = BTreeMap::new();
+    let mut json = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--json" {
+            json = true;
+            continue;
+        }
+        let known = [
+            "--cases",
+            "--stage",
+            "--variant",
+            "--control",
+            "--runs",
+            "--set",
+            "--budget",
+            "--limit",
+            "--check",
+            "--check-limit",
+            "--database",
+            "--checkout",
+            "--runner",
+            "--asked-by",
+        ];
+        let Some(flag) = known.iter().find(|k| **k == a) else {
+            return Err(format!("replay takes no {a}"));
+        };
+        let value = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+        flags.insert(flag, value.clone());
+    }
+    let need = |k: &str| flags.get(k).cloned().ok_or_else(|| format!("missing {k}"));
+    let cases = need("--cases")?;
+    let (project, holdout) = match cases.split_once(':') {
+        Some((p, "holdout")) => (p.to_string(), true),
+        Some((_, other)) => {
+            return Err(format!(
+                "--cases takes PROJECT or PROJECT:holdout, not :{other}"
+            ));
+        }
+        None => (cases, false),
+    };
+    let project = ProjectId::new(&project);
+    let stage = ReplayStage::parse(&need("--stage")?)?;
+    let read = |path: &str| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+    let variant = Variant::parse(&read(&need("--variant")?)?, stage, &read)?;
+    let variant_brief = match &variant {
+        Variant::Brief(path) => Some(read(path)?),
+        _ => None,
+    };
+    let control = match flags.get("--control") {
+        Some(f) => ControlSpec::parse(&read(f)?, stage, &read)?,
+        None => ControlSpec::default(),
+    };
+    let number = |k: &str, default: u64| -> Result<u64, String> {
+        flags.get(k).map_or(Ok(default), |v| {
+            v.parse()
+                .map_err(|_| format!("{k} takes a whole number, not {v}"))
+        })
+    };
+    let runs = u32::try_from(number("--runs", 1)?).map_err(|_| "--runs is too large")?;
+    if runs == 0 {
+        return Err("--runs is at least 1".into());
+    }
+    let asked_by = AskedBy::parse(flags.get("--asked-by").map_or("person", String::as_str))?;
+    let budget_cents = cents(&need("--budget")?)?;
+    let machine_path = crate::config::machine_file();
+    let machine_text = std::fs::read_to_string(&machine_path)
+        .map_err(|e| format!("{}: {e}", machine_path.display()))?;
+    let config = crate::config::Config::parse(&machine_text)?;
+    let conf = config
+        .projects
+        .iter()
+        .find(|p| p.id == project.to_string())
+        .ok_or_else(|| format!("the machine file has no project {project}"))?;
+    let checkout = PathBuf::from(
+        flags
+            .get("--checkout")
+            .cloned()
+            .unwrap_or(conf.path.clone()),
+    );
+    let setting_cents = replay_budget(&config, &project, &checkout);
+    let database = flags
+        .get("--database")
+        .cloned()
+        .or_else(|| config.store_database.clone())
+        .ok_or("no --database, and the machine file's [store] names no database")?;
+    let server = crate::database::address(&database)?;
+    let state = crate::state_dir();
+    let stop = Arc::new(AtomicBool::new(false));
+    on_signals(stop.clone());
+    let spawner: Arc<dyn Spawner> = Arc::new(super::Os);
+    let minutes = |k: &str| -> Result<Option<Duration>, String> {
+        flags
+            .get(k)
+            .map(|v| {
+                v.parse::<u64>()
+                    .map(|m| Duration::from_secs(m * 60))
+                    .map_err(|_| format!("{k} takes minutes, not {v}"))
+            })
+            .transpose()
+    };
+    let opts = Opts {
+        project: project.clone(),
+        holdout,
+        stage,
+        variant,
+        variant_brief,
+        control,
+        runs,
+        set: flags
+            .get("--set")
+            .map(|v| v.parse())
+            .transpose()
+            .map_err(|_| "--set takes a version")?,
+        budget_cents,
+        setting_cents,
+        asked_by,
+        limit: minutes("--limit")?,
+        check: flags.get("--check").cloned(),
+        check_limit: minutes("--check-limit")?.unwrap_or(Duration::from_secs(30 * 60)),
+        case_limit: temet_work_core::cases::CASE_WITHIN,
+        state: state.clone(),
+        checkout,
+        machine: MachineId::new(crate::database::daemon_id(&config)),
+        stop,
+        tick: Duration::from_secs(2),
+        spawner: spawner.clone(),
+    };
+    let token = crate::token::person_for_client(&crate::token::Shell::here(false), || {
+        crate::token::read_as(&crate::token::person_path(), crate::token::Kind::Person)
+    })?;
+    let mut source = LiveSource {
+        socket: crate::socket::path(),
+        token,
+    };
+    let runner: Arc<dyn runner::Runner> =
+        crate::replay_runner(flags.get("--runner").map(String::as_str))?;
+    let stopper = runner.clone();
+    let workd = std::env::current_exe()
+        .ok()
+        .and_then(|me| me.parent().map(|d| d.join("temet-workd")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("temet-workd"));
+    let mut daemon = Spawned::new(
+        &state,
+        server,
+        crate::database::daemon_id(&config),
+        spawner.clone(),
+        Box::new(move |t| {
+            stopper
+                .stop(&runner::TerminalId(t.to_string()))
+                .map_err(|e| e.to_string())
+        }),
+        workd,
+    );
+    let mut sessions = LiveSessions {
+        runner,
+        harnesses: crate::harnesses(),
+        stage,
+        terminals: daemon.scratch.join("terminals"),
+        replay: std::process::id(),
+        spawner,
+    };
+    let report = super::run(&opts, &mut source, &mut sessions, &mut daemon);
+    let ok = report.cleanup.is_empty();
+    let text = if json {
+        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    } else {
+        report.text()
+    };
+    Ok((text, ok))
+}
+
+/// `replay_budget` for `project`, from the machine file and the project's own file in
+/// its checkout, as the daemon resolves it.
+pub fn replay_budget(config: &crate::config::Config, project: &ProjectId, checkout: &Path) -> u64 {
+    use temet_work_core::settings::{Scope, Value};
+    let mut world = temet_work_core::World::default();
+    for event in config.events(&world) {
+        world.apply(&event);
+    }
+    let text = std::fs::read_to_string(checkout.join(".temet-work").join("config.toml")).ok();
+    world.apply(&temet_work_core::Event::ProjectFileRead {
+        project: project.clone(),
+        commit: "checkout".into(),
+        text,
+        briefs: BTreeMap::new(),
+    });
+    match world
+        .resolve(
+            &Scope::Project(project.clone()),
+            None,
+            temet_work_core::replay::REPLAY_BUDGET,
+        )
+        .map(|r| r.value)
+    {
+        Some(Value::Number(n)) => n,
+        _ => 0,
+    }
 }
