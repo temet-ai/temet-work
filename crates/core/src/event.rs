@@ -79,6 +79,23 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         briefs: std::collections::BTreeMap<String, String>,
     },
+    /// The commits that landed on a project's default branch since the last
+    /// report, up to `upto`, each with the pull request that made it, the
+    /// issues that pull request closes and the commits it reverts. The code
+    /// host part reports it once every pull request lookup of the range
+    /// succeeded, so the commits and the cursor move together
+    /// ([`crate::files::ProjectFileState::landed`]). It changes nothing else the
+    /// loop decides on: scores read it ([`crate::scores`]).
+    Landed {
+        /// The project.
+        project: ProjectId,
+        /// The commit on the default branch the report goes up to.
+        upto: String,
+        /// The commits, oldest first; empty for the report that only marks
+        /// where counting starts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        commits: Vec<crate::model::LandedCommit>,
+    },
     /// The configuration no longer lists a work folder. No new author starts in
     /// it; an issue that holds it keeps it until it lets it go, and then it goes.
     /// A clone or main folder on disk is left alone; a worktree is removed, and
@@ -1097,6 +1114,7 @@ kinds!(
     FolderClones,
     FolderPrepared,
     ProjectFileRead,
+    Landed,
     FolderRemoved,
     WorktreeRemoved,
     WorktreeLeft,

@@ -25,6 +25,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+pub use temet_work_core::links::closes_in;
 use temet_work_core::settings::Scope;
 use temet_work_core::write::{Progress, WriteRecord};
 pub use temet_work_core::write::{Write, Written};

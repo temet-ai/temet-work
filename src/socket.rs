@@ -1508,11 +1508,11 @@ fn answer_here(
                     why: NO_RECORD_STORE.into(),
                 }
             }
-            temet_work_core::Command::Notes { .. } | temet_work_core::Command::Timeline { .. } => {
-                Reply::Done {
-                    text: "this daemon keeps no store, so it has no history to read\n".into(),
-                }
-            }
+            temet_work_core::Command::Notes { .. }
+            | temet_work_core::Command::Timeline { .. }
+            | temet_work_core::Command::Scores { .. } => Reply::Done {
+                text: "this daemon keeps no store, so it has no history to read\n".into(),
+            },
             // The same set again, or one older than the workflow kept.
             temet_work_core::Command::SetWorkflow { issue, at_ms, .. } => Reply::Done {
                 text: match host.world().set_workflow(None, &request.command) {

@@ -9,7 +9,7 @@
 //! changing a field's type raises [`MAJOR`]; adding a method or an optional
 //! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
 
-use crate::{CheckRun, Checks, CodeHost, CodeHostError, Pull};
+use crate::{CheckRun, Checks, CodeHost, CodeHostError, Pull, PullOfCommit};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "codehost";
@@ -18,7 +18,7 @@ pub const FAMILY: &str = "codehost";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version.
-pub const MINOR: u32 = 0;
+pub const MINOR: u32 = 1;
 
 /// The trait methods no request names: the service's id, its channel, which
 /// hands back a live object, whether its calls block this process's threads,
@@ -58,6 +58,14 @@ pub enum Request {
         repo: String,
         /// The merged pull request's number.
         number: String,
+    },
+    /// The merged pull request whose merge made a commit on the default
+    /// branch, with its description.
+    PullOfCommit {
+        /// The code host's name for the repository.
+        repo: String,
+        /// The commit's id.
+        commit: String,
     },
     /// Every check of a pull request's latest commit, with failing ones' logs.
     Ci {
@@ -108,6 +116,8 @@ pub enum Reply {
     Merge,
     /// The default branch's CI at that commit.
     MainPipeline(Checks),
+    /// The pull request, or none when no pull request made the commit.
+    PullOfCommit(Option<PullOfCommit>),
     /// The checks, with failing ones' logs.
     Ci(Vec<CheckRun>),
     /// The checks, with failing ones' logs.
@@ -140,6 +150,9 @@ pub async fn answer(adapter: &dyn CodeHost, request: Request) -> Result<Reply, C
         }
         Request::MainPipeline { repo, number } => {
             Reply::MainPipeline(adapter.main_pipeline(&repo, &number).await?)
+        }
+        Request::PullOfCommit { repo, commit } => {
+            Reply::PullOfCommit(adapter.pull_of_commit(&repo, &commit).await?)
         }
         Request::Ci { repo, number } => Reply::Ci(adapter.ci(&repo, &number).await?),
         Request::Logs { repo, runs } => Reply::Logs(adapter.logs(&repo, runs).await?),

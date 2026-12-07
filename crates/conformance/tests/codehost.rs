@@ -2,17 +2,19 @@
 //! fake, with the code hosts it must reject, GitHub on its fake REST API, and
 //! GitLab on recorded `glab` output.
 
-use ::codehost::{CheckRun, Checks, FakeCodeHost, Pull, PullState, RunState};
+use ::codehost::{CheckRun, Checks, FakeCodeHost, Pull, PullOfCommit, PullState, RunState};
 use github::fixture::Pulls;
 use gitlab::codehost::GitLab;
 use gitlab::fixture::{REPO, Recorded};
-use temet_work_conformance::codehost::{Harness, check, check_blocking};
+use temet_work_conformance::codehost::{Harness, NO_COMMIT, check, check_blocking};
 
-/// A repository, a pull request to read, and one the contract may merge.
+/// A repository, a pull request to read, one the contract may merge, and the
+/// commit the first one's merge made.
 struct On {
     repo: &'static str,
     pull: &'static str,
     mergeable: Option<&'static str>,
+    merge_commit: Option<&'static str>,
 }
 
 impl Harness for On {
@@ -25,12 +27,16 @@ impl Harness for On {
     fn mergeable(&self) -> Option<String> {
         self.mergeable.map(String::from)
     }
+    fn merge_commit(&self) -> Option<String> {
+        self.merge_commit.map(String::from)
+    }
 }
 
 const WRITABLE: On = On {
     repo: "city/ankh",
     pull: "58",
     mergeable: Some("57"),
+    merge_commit: None,
 };
 
 fn pull(number: &str, checks: Checks) -> Pull {
@@ -110,6 +116,42 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
         check_blocking(&mut no_clone, &WRITABLE),
         Err("the repository has a clone address that holds its name".into())
     );
+    // A merge commit that gives another pull request's number fails it, and
+    // so does a commit no pull request made that gives one. Pull request 57
+    // merged above, so nothing merges again.
+    let merged = On {
+        mergeable: None,
+        merge_commit: Some("c0ffee"),
+        ..WRITABLE
+    };
+    let made_by = |number: &str| {
+        Ok(Some(PullOfCommit {
+            number: number.into(),
+            text: "Closes #12".into(),
+        }))
+    };
+    host.commit_pulls
+        .lock()
+        .expect("commit pulls")
+        .insert("c0ffee".into(), made_by("58"));
+    assert_eq!(check_blocking(&mut host, &merged), Ok(()));
+    host.commit_pulls
+        .lock()
+        .expect("commit pulls")
+        .insert("c0ffee".into(), made_by("57"));
+    assert_eq!(
+        check_blocking(&mut host, &merged),
+        Err("a merged pull request's merge commit gives its number".into())
+    );
+    host.commit_pulls
+        .lock()
+        .expect("commit pulls")
+        .insert(NO_COMMIT.into(), made_by("57"));
+    assert_eq!(
+        check_blocking(&mut host, &WRITABLE),
+        Err("a commit no pull request made gives none".into())
+    );
+    host.commit_pulls.lock().expect("commit pulls").clear();
     host.runs[0].2[0].log = None;
     assert_eq!(
         check_blocking(&mut host, &WRITABLE),
@@ -124,6 +166,7 @@ fn github_passes_the_code_host_contract_on_recorded_answers() {
         repo: "temet-ai/radar",
         pull: "46",
         mergeable: None,
+        merge_commit: Some("eb7f7a2ed029b4426d58361d4b10e4d3fff86aca"),
     };
     assert_eq!(check(&gh, &radar), Ok(()));
 }
@@ -135,6 +178,7 @@ fn gitlab_passes_the_code_host_contract_on_recorded_output() {
         repo: REPO,
         pull: "7",
         mergeable: None,
+        merge_commit: Some("4b1d0c7e"),
     };
     assert_eq!(check_blocking(&mut host, &project), Ok(()));
 }

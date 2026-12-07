@@ -547,11 +547,12 @@ fn variant(command: &Command) -> usize {
         Command::Leases { .. } => 55,
         Command::Depend { .. } => 56,
         Command::Tell { .. } => 57,
+        Command::Scores { .. } => 58,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 58;
+const VARIANTS: usize = 59;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -847,6 +848,10 @@ fn one_of_each() -> Vec<Command> {
             issue: IssueId::new("ankh", "1"),
             role: "author".into(),
             text: "Does the rota cover Pseudopolis Yard?".into(),
+        },
+        Command::Scores {
+            by: Some(temet_work_core::scores::By::Brief),
+            since: Some("2026-12-01".into()),
         },
     ];
     assert_eq!(

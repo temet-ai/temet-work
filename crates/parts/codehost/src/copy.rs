@@ -269,7 +269,7 @@ impl Copy<'_> {
     }
 
     /// The commit `name` names in the copy, or none.
-    fn commit(&self, name: &str) -> Result<Option<String>, String> {
+    pub(crate) fn commit(&self, name: &str) -> Result<Option<String>, String> {
         let spec = format!("{name}^{{commit}}");
         let ran = self.git(
             &[

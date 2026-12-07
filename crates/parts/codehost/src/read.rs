@@ -182,6 +182,59 @@ pub struct ProjectFileAt {
     /// The files, when that commit is not the one read before; none when it
     /// is, since nothing past the head is read then.
     pub file: Option<ProjectFile>,
+    /// What landed on the default branch since the commit [`Since`] names, up
+    /// to the head; none when the read was to list nothing, or nothing landed
+    /// since; why, when git could not list it.
+    pub landed: Option<Result<Range, String>>,
+}
+
+/// Where a read starts listing what landed on the default branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// It lists nothing: this daemon does not report the project's commits,
+    /// or a report of them is being made.
+    Off,
+    /// Nothing was reported before: the count starts at the head.
+    Start,
+    /// After this commit, the last one reported.
+    After(String),
+}
+
+/// What landed on the default branch from where [`Since`] says up to `upto`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Range {
+    /// The last commit on the default branch it covers: the head, or the last
+    /// one the cap let in.
+    pub upto: String,
+    /// The commits, parents before children.
+    pub commits: Vec<NewCommit>,
+    /// Whether commits after `upto` were left for a later read.
+    pub cut: bool,
+}
+
+impl Range {
+    /// A range with no commit, which moves the count to `upto`.
+    fn at(upto: &str) -> Self {
+        Self {
+            upto: upto.to_string(),
+            commits: Vec::new(),
+            cut: false,
+        }
+    }
+}
+
+/// One commit of a [`Range`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewCommit {
+    /// Its id.
+    pub commit: String,
+    /// Its committer time, in milliseconds since 1970.
+    pub at_ms: u64,
+    /// Whether it is on the default branch's first-parent line; false for a
+    /// commit of a merged branch, kept only because it reverts one.
+    pub landed: bool,
+    /// The commits its message says it reverts.
+    pub reverts: Vec<String>,
 }
 
 /// Reads `repo`'s own file (`.temet-work/config.toml`) at the head of its
@@ -189,16 +242,27 @@ pub struct ProjectFileAt {
 /// `last`, the commit read before: one fetch of the head and, only when it
 /// moved, a read of each file at the new head. A file that does not parse
 /// names no brief file, so none is read; the loop says why it was not applied.
+///
+/// Under the same fetch it lists what landed on the default branch since
+/// `since` ([`landed_since`]), whatever `last` is: the file's cursor moves
+/// apart from the count of what landed.
 pub fn project_file(
     copies: Arc<Copies>,
     repo: Repo,
     last: Option<String>,
+    since: Since,
+    cap: usize,
 ) -> Result<ProjectFileAt, String> {
     let what = repo.what();
     repo.with(&copies, |copy| {
         let commit = copy.resolve(&Point::Default, &what)?;
+        let landed = landed_since(copy, &commit, &since, cap);
         if last.as_deref() == Some(commit.as_str()) {
-            return Ok(ProjectFileAt { commit, file: None });
+            return Ok(ProjectFileAt {
+                commit,
+                file: None,
+                landed,
+            });
         }
         let text = file_at(copy, &commit, File::Project.path())?;
         let mut briefs = BTreeMap::new();
@@ -215,8 +279,117 @@ pub fn project_file(
         Ok(ProjectFileAt {
             commit,
             file: Some(ProjectFile { text, briefs }),
+            landed,
         })
     })
+}
+
+/// What landed on the default branch, whose head is `head`, since `since`:
+/// none for [`Since::Off`] or when `since` is the head; for
+/// [`Since::Start`], or a commit the copy no longer has (as after a
+/// force-push git pruned), a range with no commit that starts the count at
+/// the head. Otherwise the first `cap` commits of the first-parent line after
+/// it, each landed, with every commit of a branch they merged whose message
+/// reverts a commit.
+fn landed_since(
+    copy: &Copy<'_>,
+    head: &str,
+    since: &Since,
+    cap: usize,
+) -> Option<Result<Range, String>> {
+    match since {
+        Since::Off => None,
+        Since::Start => Some(Ok(Range::at(head))),
+        Since::After(from) if from == head => None,
+        Since::After(from) => Some(list_landed(copy, from, head, cap).map_err(|e| {
+            format!(
+                "git could not list the commits after {} on the default branch: {e}",
+                short(from)
+            )
+        })),
+    }
+}
+
+/// See [`landed_since`].
+fn list_landed(copy: &Copy<'_>, from: &str, head: &str, cap: usize) -> Result<Range, String> {
+    if copy.commit(from)?.is_none() {
+        return Ok(Range::at(head));
+    }
+    let firsts = text(copy.read(&[
+        "rev-list",
+        "--first-parent",
+        "--reverse",
+        "--end-of-options",
+        &format!("{from}..{head}"),
+        "--",
+    ])?);
+    let firsts: Vec<&str> = firsts.split_whitespace().collect();
+    let taken = &firsts[..firsts.len().min(cap.max(1))];
+    // Nothing after it, as when the branch was moved back: the count moves to
+    // the head.
+    let Some(upto) = taken.last() else {
+        return Ok(Range::at(head));
+    };
+    let log = text(copy.read(&[
+        "log",
+        "-z",
+        "--topo-order",
+        "--reverse",
+        "--format=%H%n%ct%n%B",
+        "--end-of-options",
+        &format!("{from}..{upto}"),
+        "--",
+    ])?);
+    let mut commits = Vec::new();
+    for entry in log.split('\0') {
+        let mut lines = entry.trim_start_matches('\n').splitn(3, '\n');
+        let (Some(id), Some(at)) = (lines.next(), lines.next()) else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let reverts = reverts_in(lines.next().unwrap_or_default());
+        let landed = taken.contains(&id);
+        if !landed && reverts.is_empty() {
+            continue;
+        }
+        commits.push(NewCommit {
+            commit: id.to_string(),
+            at_ms: at.trim().parse::<u64>().unwrap_or(0).saturating_mul(1000),
+            landed,
+            reverts,
+        });
+    }
+    Ok(Range {
+        upto: (*upto).to_string(),
+        commits,
+        cut: firsts.len() > taken.len(),
+    })
+}
+
+/// The commits a message says it reverts: each 40-hex id on a line that
+/// starts `This reverts commit `, as git's revert writes and GitHub's and
+/// GitLab's revert buttons do, with or without the `.` after it (or the `,`
+/// of a revert of a merge), each once.
+fn reverts_in(message: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in message.lines() {
+        let Some(rest) = line.trim().strip_prefix("This reverts commit ") else {
+            continue;
+        };
+        let id: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+        let after = rest[id.len()..].chars().next();
+        if id.len() != 40 || !matches!(after, None | Some('.' | ',' | ' ')) {
+            continue;
+        }
+        let id = id.to_ascii_lowercase();
+        if !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    found
 }
 
 /// What a change does to one file.

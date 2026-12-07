@@ -450,6 +450,7 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
             &w,
             FileRead {
                 project: project.clone(),
+                since: read::Since::Off,
                 read: Err("cannot reach the clacks".into()),
             },
             at,
@@ -465,9 +466,11 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
         &w,
         FileRead {
             project: project.clone(),
+            since: read::Since::Off,
             read: Ok(read::ProjectFileAt {
                 commit: "abc123".into(),
                 file: None,
+                landed: None,
             }),
         },
         at - 10,

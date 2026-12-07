@@ -142,6 +142,18 @@ pub struct CheckRun {
     pub address: Option<String>,
 }
 
+/// The merged pull request whose merge made a commit on a repository's
+/// default branch, as [`CodeHost::pull_of_commit`] gives it.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct PullOfCommit {
+    /// Its number.
+    pub number: String,
+    /// Its description, as its author wrote it; empty when it has none.
+    pub text: String,
+}
+
 /// Why a code-host call failed.
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -202,6 +214,18 @@ pub trait CodeHost: Send + Sync {
     /// that pull request has not merged, or when its run waits for a person, who
     /// reads the error.
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks>;
+
+    /// The merged pull request whose merge made `commit`, a commit on the
+    /// repository's default branch, with its description: the one whose merge
+    /// (or squash) commit it is, else the only merged one the code host links
+    /// to it, as for each commit of a rebase merge. None for a commit no pull
+    /// request made, such as a push straight to the branch, and for one the
+    /// code host does not have.
+    fn pull_of_commit<'a>(
+        &'a self,
+        repo: &'a str,
+        commit: &'a str,
+    ) -> Call<'a, Option<PullOfCommit>>;
 
     /// The web address of the repository's code, made from its name and the
     /// service's own settings, such as the host it reaches; none when the
@@ -283,6 +307,13 @@ pub trait BlockingCodeHost: Send {
     /// See [`CodeHost::main_pipeline`].
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError>;
 
+    /// See [`CodeHost::pull_of_commit`].
+    fn pull_of_commit(
+        &mut self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<PullOfCommit>, CodeHostError>;
+
     /// See [`CodeHost::address`].
     fn address(&self, repo: &str) -> Option<String>;
 
@@ -332,6 +363,13 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
         (**self).main_pipeline(repo, number)
     }
+    fn pull_of_commit(
+        &mut self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<PullOfCommit>, CodeHostError> {
+        (**self).pull_of_commit(repo, commit)
+    }
     fn address(&self, repo: &str) -> Option<String> {
         (**self).address(repo)
     }
@@ -373,6 +411,13 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
         (**self).main_pipeline(repo, number)
+    }
+    fn pull_of_commit(
+        &mut self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<PullOfCommit>, CodeHostError> {
+        (**self).pull_of_commit(repo, commit)
     }
     fn address(&self, repo: &str) -> Option<String> {
         (**self).address(repo)
@@ -445,6 +490,14 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
 
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks> {
         Box::pin(async move { self.now(|h| h.main_pipeline(repo, number)) })
+    }
+
+    fn pull_of_commit<'a>(
+        &'a self,
+        repo: &'a str,
+        commit: &'a str,
+    ) -> Call<'a, Option<PullOfCommit>> {
+        Box::pin(async move { self.now(|h| h.pull_of_commit(repo, commit)) })
     }
 
     /// None while a call holds the host, so the daemon's loop never waits on
@@ -536,7 +589,18 @@ pub struct FakeCodeHost {
     pub gives_runs: bool,
     /// Each `logs` asked of it, as (repo, how many checks), in order.
     pub logs_asked: Arc<Mutex<Vec<(String, usize)>>>,
+    /// What [`BlockingCodeHost::pull_of_commit`] answers for each commit, by
+    /// its id: the pull request, none, or an error. A commit not named here
+    /// is one no pull request made. Shared, so a test can change it while the
+    /// part holds the fake.
+    pub commit_pulls: CommitPulls,
+    /// Each `pull_of_commit` asked of it, as (repo, commit), in order.
+    pub commits_asked: Arc<Mutex<Vec<(String, String)>>>,
 }
+
+/// What a [`FakeCodeHost`] answers when asked which pull request made a
+/// commit, by the commit's id.
+pub type CommitPulls = Arc<Mutex<BTreeMap<String, Result<Option<PullOfCommit>, CodeHostError>>>>;
 
 /// What a [`FakeCodeHost`]'s pull requests read as from now on, by (repo,
 /// number).
@@ -593,6 +657,8 @@ impl FakeCodeHost {
             answers: Arc::default(),
             gives_runs: false,
             logs_asked: Arc::default(),
+            commit_pulls: Arc::default(),
+            commits_asked: Arc::default(),
         }
     }
 }
@@ -701,6 +767,23 @@ impl BlockingCodeHost for FakeCodeHost {
             .ok()
             .and_then(|m| m.get(repo).cloned())
             .unwrap_or(Checks::Passed))
+    }
+
+    fn pull_of_commit(
+        &mut self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<PullOfCommit>, CodeHostError> {
+        self.commits_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.to_string(), commit.to_string()));
+        self.commit_pulls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(commit)
+            .cloned()
+            .unwrap_or(Ok(None))
     }
 
     fn address(&self, repo: &str) -> Option<String> {
@@ -913,12 +996,122 @@ struct Watched {
     /// Why the last read failed, until one works.
     error: Option<String>,
     retry: Option<(u32, u64)>,
+    /// Whether the code host is being asked for the pull requests of a range
+    /// of commits that landed ([`Landing`]). A read of the file still runs
+    /// meanwhile, and lists nothing new.
+    looking: bool,
+    /// Why the last report of what landed could not be made, until one is:
+    /// the commits could not be listed, or a pull request lookup failed.
+    landing: Option<String>,
 }
+
+/// The most pull request lookups one read of a project's own file asks for:
+/// a range with more landed commits is reported up to the last one in, and
+/// the rest a `sync_every` later.
+pub const LANDED_PER_READ: usize = 50;
 
 /// What a read of a project's own file found.
 struct FileRead {
     project: ProjectId,
+    /// Where it was asked to start listing what landed.
+    since: read::Since,
     read: Result<read::ProjectFileAt, String>,
+}
+
+/// What asking the code host for the pull request of each commit of a range
+/// that landed found: each landed commit's pull request, or none, by commit;
+/// or why a lookup failed, which stopped the rest.
+struct Landing {
+    project: ProjectId,
+    range: read::Range,
+    found: Result<BTreeMap<String, Option<PullOfCommit>>, String>,
+}
+
+/// Where a read of `project`'s own file starts listing what landed on its
+/// default branch: nowhere while this daemon does not write the project's
+/// stream, which the report goes to, or while the lookups of a range run;
+/// at the head when nothing was reported yet; else after the last commit
+/// reported ([`temet_work_core::files::ProjectFileState::landed`]).
+fn since_of(world: &World, project: &ProjectId, looking: bool) -> read::Since {
+    if looking || !world.writes(&temet_work_core::Stream::Project(project.clone())) {
+        return read::Since::Off;
+    }
+    match world
+        .project_files
+        .get(project)
+        .and_then(|s| s.landed.clone())
+    {
+        None => read::Since::Start,
+        Some(commit) => read::Since::After(commit),
+    }
+}
+
+/// The report of `range`, with each landed commit's pull request from
+/// `pulls` and the issues its description closes.
+fn landed_event(
+    project: ProjectId,
+    range: read::Range,
+    pulls: &BTreeMap<String, Option<PullOfCommit>>,
+) -> Event {
+    let commits = range
+        .commits
+        .into_iter()
+        .map(|c| {
+            let pull = pulls.get(&c.commit).cloned().flatten();
+            temet_work_core::model::LandedCommit {
+                closes: pull
+                    .as_ref()
+                    .map(|p| temet_work_core::links::closes_in(&p.text))
+                    .unwrap_or_default(),
+                pull: pull.map(|p| p.number),
+                commit: c.commit,
+                at_ms: c.at_ms,
+                landed: c.landed,
+                reverts: c.reverts,
+            }
+        })
+        .collect();
+    Event::Landed {
+        project,
+        upto: range.upto,
+        commits,
+    }
+}
+
+/// Asks `host` for the pull request of each landed commit of `range`, in
+/// order, away from the loop, stopping at the first that fails.
+fn look_up(project: ProjectId, range: read::Range, route: Route) -> Work {
+    let (host, _, name) = route;
+    let blocks = host.blocks();
+    let lost = (project.clone(), range.clone());
+    work(
+        blocks,
+        async move {
+            let mut pulls = BTreeMap::new();
+            let mut failed = None;
+            for c in range.commits.iter().filter(|c| c.landed) {
+                match host.pull_of_commit(&name, &c.commit).await {
+                    Ok(pull) => {
+                        pulls.insert(c.commit.clone(), pull);
+                    }
+                    Err(e) => {
+                        failed = Some(format!("commit {}: {e}", read::short(&c.commit)));
+                        break;
+                    }
+                }
+            }
+            Landing {
+                project,
+                range,
+                found: failed.map_or(Ok(pulls), Err),
+            }
+        },
+        move |why| Landing {
+            project: lost.0,
+            range: lost.1,
+            found: Err(why),
+        },
+    )
 }
 
 /// What a read of a manifest's work half found: the instruction files of the
@@ -2379,6 +2572,11 @@ impl CodeHosts {
                 .max(1);
             let connected = self.connected.contains(&project);
             let file = self.files.entry(project.clone()).or_default();
+            // What landed is reported only by the daemon that writes the
+            // project's stream: another's failure is not this one's.
+            if !world.writes(&temet_work_core::Stream::Project(project.clone())) {
+                file.landing = None;
+            }
             if file.reading {
                 continue;
             }
@@ -2386,7 +2584,12 @@ impl CodeHosts {
                 None => now_ms,
                 Some(_) if file.pushed => now_ms,
                 Some(_) if file.retry.is_some() && !file.owed => file.retry.expect("checked").1,
-                Some(last) if file.error.is_some() || file.owed || !connected => {
+                Some(last)
+                    if file.error.is_some()
+                        || file.owed
+                        || file.landing.is_some()
+                        || !connected =>
+                {
                     last.saturating_add(every)
                 }
                 // Connected and read: a push says when the head moves.
@@ -2406,16 +2609,23 @@ impl CodeHosts {
                 .get(&project)
                 .map(|s| s.commit.clone())
                 .filter(|c| !c.is_empty());
+            let since = since_of(world, &project, file.looking);
             let copies = Arc::clone(&copies);
-            let lost = project.clone();
+            let lost = (project.clone(), since.clone());
             work.push(Work::blocking_or(
                 move || {
-                    let read = repo_of(&route, &project)
-                        .and_then(|repo| read::project_file(copies, repo, last));
-                    FileRead { project, read }
+                    let read = repo_of(&route, &project).and_then(|repo| {
+                        read::project_file(copies, repo, last, since.clone(), LANDED_PER_READ)
+                    });
+                    FileRead {
+                        project,
+                        since,
+                        read,
+                    }
                 },
                 move |why| FileRead {
-                    project: lost,
+                    project: lost.0,
+                    since: lost.1,
                     read: Err(why),
                 },
             ));
@@ -2426,8 +2636,19 @@ impl CodeHosts {
     /// Takes in what a read of a project's own file found: the file and its
     /// briefs at the new head, reported once for each commit the world has not
     /// read; or why it failed, listed until a read works.
+    ///
+    /// With the file comes what landed on the default branch since the last
+    /// report. A range with no landed commit, as the one that starts the
+    /// count, is reported at once ([`Event::Landed`]). Any other is reported
+    /// once the code host has said which pull request made each landed
+    /// commit ([`Landing`]): the file's event does not wait for that.
     fn file_read(&mut self, world: &World, read: FileRead, now_ms: u64) -> Outcome {
-        let FileRead { project, read } = read;
+        let FileRead {
+            project,
+            since,
+            read,
+        } = read;
+        let route = self.host_for(world, &project);
         let Some(file) = self.files.get_mut(&project) else {
             return Outcome::done();
         };
@@ -2447,17 +2668,77 @@ impl CodeHosts {
         file.error = None;
         file.retry = None;
         let held = world.project_files.get(&project).map(|s| s.commit.as_str());
-        match at.file {
-            Some(found) if held != Some(at.commit.as_str()) => Outcome::Done {
-                events: vec![Event::ProjectFileRead {
-                    project,
-                    commit: at.commit,
-                    text: found.text,
-                    briefs: found.briefs,
-                }],
-                effects: Vec::new(),
-            },
-            _ => Outcome::done(),
+        let mut events = match at.file {
+            Some(found) if held != Some(at.commit.as_str()) => vec![Event::ProjectFileRead {
+                project: project.clone(),
+                commit: at.commit,
+                text: found.text,
+                briefs: found.briefs,
+            }],
+            _ => Vec::new(),
+        };
+        let done = |events| Outcome::Done {
+            events,
+            effects: Vec::new(),
+        };
+        // A read lists nothing while lookups run, so a range here is the only
+        // one in hand.
+        let range = match at.landed {
+            Some(_) if file.looking || since == read::Since::Off => return done(events),
+            None => return done(events),
+            Some(Err(why)) => {
+                file.landing = Some(why);
+                return done(events);
+            }
+            Some(Ok(range)) => range,
+        };
+        if !range.commits.iter().any(|c| c.landed) {
+            file.landing = None;
+            events.push(landed_event(project, range, &BTreeMap::new()));
+            return done(events);
+        }
+        let route = match route {
+            Ok(route) => route,
+            Err(why) => {
+                file.landing = Some(why);
+                return done(events);
+            }
+        };
+        file.looking = true;
+        Outcome::Later {
+            events,
+            work: look_up(project, range, route),
+        }
+    }
+
+    /// Takes in what the lookups of a range that landed found: the report of
+    /// the range, which moves the count past it, once every lookup worked;
+    /// nothing when one failed, so the next read lists the range again. A read
+    /// is owed either way: one that ran meanwhile listed nothing, and a range
+    /// the cap cut has more.
+    fn landed(&mut self, landing: Landing) -> Outcome {
+        let Landing {
+            project,
+            range,
+            found,
+        } = landing;
+        let Some(file) = self.files.get_mut(&project) else {
+            return Outcome::done();
+        };
+        file.looking = false;
+        file.owed = true;
+        match found {
+            Ok(pulls) => {
+                file.landing = None;
+                Outcome::Done {
+                    events: vec![landed_event(project, range, &pulls)],
+                    effects: Vec::new(),
+                }
+            }
+            Err(why) => {
+                file.landing = Some(why);
+                Outcome::done()
+            }
         }
     }
 
@@ -2924,6 +3205,13 @@ impl Part for CodeHosts {
                         temet_work_core::files::File::Project.path()
                     ))
                 }))
+                .chain(self.files.iter().filter_map(|(project, file)| {
+                    let why = file.landing.as_ref()?;
+                    Some(format!(
+                        "{project}: the pull requests of the commits that landed on its default \
+                         branch could not be read: {why}"
+                    ))
+                }))
                 .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
     }
@@ -3002,6 +3290,10 @@ impl Part for CodeHosts {
         };
         let note = match note.downcast::<FileRead>() {
             Ok(read) => return self.file_read(world, *read, now_ms),
+            Err(note) => note,
+        };
+        let note = match note.downcast::<Landing>() {
+            Ok(landing) => return self.landed(*landing),
             Err(note) => note,
         };
         let note = match note.downcast::<WorkRead>() {
@@ -3194,6 +3486,9 @@ mod tests {
         }
         fn main_pipeline<'a>(&'a self, _: &'a str, _: &'a str) -> Call<'a, Checks> {
             Box::pin(std::future::ready(Ok(Checks::Passed)))
+        }
+        fn pull_of_commit<'a>(&'a self, _: &'a str, _: &'a str) -> Call<'a, Option<PullOfCommit>> {
+            Box::pin(std::future::ready(Ok(None)))
         }
         fn address(&self, repo: &str) -> Option<String> {
             Some(format!("https://fake.example.com/{repo}"))
@@ -5057,3 +5352,7 @@ mod tests {
 #[cfg(test)]
 #[path = "channel_tests.rs"]
 mod channel_tests;
+
+#[cfg(test)]
+#[path = "landed_tests.rs"]
+mod landed_tests;

@@ -429,3 +429,35 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
     assert!(read(&search).contains("leans"));
     assert_eq!(read(&notes), again);
 }
+
+#[test]
+fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
+    let fake = Fake::default();
+    let keep = Keep::store(Arc::new(fake.clone()));
+    // Logged a second apart from 14 Nov 2023, 22:13:21 UTC: on 14 Nov in
+    // every time zone from UTC-12 to UTC+14, and before 16 Nov in each.
+    let (batches, world) = store::tests::made(vec![
+        vec![noted("1", 1, "The lamp oil is watered")],
+        vec![noted("2", 2, "The lamp post leans")],
+    ]);
+    store::block_on(keep.commit(batches)).expect("kept");
+    let daemon = Running::on(&fake, world);
+    let scores = |by, since: Option<&str>| Command::Scores {
+        by,
+        since: since.map(Into::into),
+    };
+    let text = done(&daemon.send(scores(None, None)));
+    assert!(
+        text.starts_with("scores by stage\nissues:\n  all  n=2"),
+        "{text}"
+    );
+    let text = done(&daemon.send(scores(
+        Some(temet_work_core::scores::By::Project),
+        Some("2023-11-14"),
+    )));
+    assert!(text.contains("issues:\n  ankh  n=2"), "{text}");
+    let text = done(&daemon.send(scores(None, Some("2023-11-16"))));
+    assert!(text.contains("issues:\n  none\nsteps:\n  none"), "{text}");
+    let why = refused(&daemon.send(scores(None, Some("16 Nov"))));
+    assert!(why.contains("YYYY-MM-DD"), "{why}");
+}

@@ -197,6 +197,7 @@ impl Command {
             Self::GiveLease { .. } => "give_lease",
             Self::Leases { .. } => "leases",
             Self::Timeline { .. } => "timeline",
+            Self::Scores { .. } => "scores",
             Self::Decisions { .. } => "decisions",
             Self::Overturn { .. } => "overturn",
             Self::Proposal { .. } => "proposal",
@@ -240,6 +241,7 @@ impl Command {
                 | Self::Text { .. }
                 | Self::Leases { .. }
                 | Self::Timeline { .. }
+                | Self::Scores { .. }
                 | Self::Decisions { .. }
         )
     }

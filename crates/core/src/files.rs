@@ -1329,6 +1329,11 @@ pub struct ProjectFileState {
     pub error: Option<String>,
     /// The tracker it names, with the tracker's name for the project.
     pub tracker: Option<(String, Option<String>)>,
+    /// The commit on the default branch up to which landed commits were
+    /// reported ([`crate::Event::Landed`]); none before the first report.
+    /// Only that event moves it, so a report that failed is listed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed: Option<String>,
 }
 
 impl crate::world::World {

@@ -4,7 +4,7 @@
 //! `fixture` feature, which no build of temet-work turns on.
 
 #[cfg(feature = "codehost")]
-pub use code::{REPO, Recorded};
+pub use code::{NO_COMMIT, REPO, Recorded};
 #[cfg(feature = "tracker")]
 pub use issues::{BASE, Issues, LIST, MILESTONES, PROJECT};
 
@@ -15,9 +15,12 @@ mod code {
     /// The project the recordings are of.
     pub const REPO: &str = "example-group/example-project";
 
+    /// A commit the project does not have.
+    pub const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
+
     /// Replays `glab` output made up in the shape `glab api` prints, for
-    /// [`REPO`]: merge request 7, merged with a passing pipeline, and 8, open with
-    /// a failed job.
+    /// [`REPO`]: merge request 7, merged with a passing pipeline, with the merge
+    /// requests of its merge commit, and 8, open with a failed job.
     pub struct Recorded;
 
     impl Transport for Recorded {
@@ -36,6 +39,24 @@ mod code {
                 ]
             {
                 return Ok(include_str!("../tests/fixtures/pipeline-9002-jobs.json").into());
+            }
+            if args
+                == [
+                    "api",
+                    &format!("{base}/repository/commits/4b1d0c7e/merge_requests"),
+                ]
+            {
+                return Ok(
+                    include_str!("../tests/fixtures/commit-4b1d0c7e-merge-requests.json").into(),
+                );
+            }
+            if args
+                == [
+                    "api",
+                    &format!("{base}/repository/commits/{NO_COMMIT}/merge_requests"),
+                ]
+            {
+                return Err("glab: 404 Commit Not Found (HTTP 404)".into());
             }
             if args == ["api", &format!("{base}/pipelines?sha=4b1d0c7e&ref=main")] {
                 return Ok(include_str!("../tests/fixtures/main-pipelines.json").into());

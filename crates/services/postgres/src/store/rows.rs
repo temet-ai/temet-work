@@ -516,6 +516,7 @@ mod tests {
                     applied: Some("abc".into()),
                     error: None,
                     tracker: Some(("jira".into(), Some("WATCH".into()))),
+                    landed: Some("abc".into()),
                 }),
             ),
             (

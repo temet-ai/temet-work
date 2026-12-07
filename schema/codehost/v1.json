@@ -185,6 +185,24 @@
       ],
       "type": "object"
     },
+    "PullOfCommit": {
+      "description": "The merged pull request whose merge made a commit on a repository's\ndefault branch, as [`CodeHost::pull_of_commit`] gives it.",
+      "properties": {
+        "number": {
+          "description": "Its number.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Its description, as its author wrote it; empty when it has none.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "text"
+      ],
+      "type": "object"
+    },
     "PullState": {
       "description": "Whether a pull request is open.",
       "oneOf": [
@@ -247,6 +265,30 @@
             },
             "result": {
               "$ref": "#/$defs/Checks"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The pull request, or none when no pull request made the commit.",
+          "properties": {
+            "method": {
+              "const": "pull_of_commit",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PullOfCommit"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -488,6 +530,37 @@
           "type": "object"
         },
         {
+          "description": "The merged pull request whose merge made a commit on the default\nbranch, with its description.",
+          "properties": {
+            "method": {
+              "const": "pull_of_commit",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "commit": {
+                  "description": "The commit's id.",
+                  "type": "string"
+                },
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "commit"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Every check of a pull request's latest commit, with failing ones' logs.",
           "properties": {
             "method": {
@@ -712,5 +785,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work codehost contract",
-  "version": "1.0"
+  "version": "1.1"
 }

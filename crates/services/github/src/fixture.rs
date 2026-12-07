@@ -85,7 +85,7 @@ fn serve(answer: impl Fn(TcpStream) + Send + Sync + 'static) -> String {
 pub use issues::{Issues, State};
 
 #[cfg(feature = "codehost")]
-pub use pulls::{Pulls, Reply};
+pub use pulls::{NO_COMMIT, Pulls, Reply};
 
 #[cfg(feature = "tracker")]
 mod issues {
@@ -343,6 +343,8 @@ mod pulls {
     const RADAR_HEAD: &str = "52a2b12dd7f459d74062dfec6011b22a1f4515e9";
     const RADAR_MERGE: &str = "eb7f7a2ed029b4426d58361d4b10e4d3fff86aca";
     const ASK_KIT_HEAD: &str = "33329a7eac055c08d2cb90abeb2a9cac80c85587";
+    /// A commit no repository has, which GitHub answers 422 for.
+    pub const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
     /// The failing job whose log is recorded.
     const LOGGED: u64 = 137_710_259_021;
 
@@ -359,7 +361,8 @@ mod pulls {
 
     /// A fake of GitHub's REST API, answering with what was recorded from
     /// temet-ai/radar pull request 46 and temet-ai/ask-kit pull request 20 on
-    /// 29 November 2026, and with any answer a test puts in with
+    /// 29 November 2026, the pull requests of radar's merge commit of 46 on
+    /// 7 December 2026, and with any answer a test puts in with
     /// [`Pulls::reply`].
     #[derive(Clone)]
     pub struct Pulls {
@@ -402,6 +405,10 @@ mod pulls {
                 recorded(include_str!("../tests/fixtures/radar-main-runs-rest.json")),
             );
             put(
+                format!("/repos/temet-ai/radar/commits/{RADAR_MERGE}/pulls?per_page=100"),
+                recorded(include_str!("../tests/fixtures/radar-commit-pulls.json")),
+            );
+            put(
                 "/repos/temet-ai/ask-kit/pulls/20".into(),
                 recorded(include_str!("../tests/fixtures/ask-kit-pull-20.json")),
             );
@@ -428,6 +435,18 @@ mod pulls {
                 format!("/blobs/{LOGGED}.txt"),
                 Reply::Text(
                     include_str!("../tests/fixtures/ask-kit-job-137710259021-log.txt").into(),
+                ),
+            );
+            // GitHub answers 422 for a commit it does not have.
+            replies.insert(
+                format!("/repos/temet-ai/radar/commits/{NO_COMMIT}/pulls?per_page=100"),
+                Reply::Json(
+                    422,
+                    json!({
+                        "message": format!("No commit found for SHA: {NO_COMMIT}"),
+                        "documentation_url": "https://docs.github.com/rest/commits/commits#list-pull-requests-associated-with-a-commit",
+                        "status": "422"
+                    }),
                 ),
             );
             replies.insert(

@@ -804,6 +804,7 @@ impl Daemon {
             Command::Notes { issue: None, .. }
             | Command::Timeline { .. }
             | Command::Decisions { .. } => self.history_answer(command, text),
+            Command::Scores { by, since } => self.scores_answer(*by, since.as_deref(), text),
             Command::Issue { issue }
                 if self
                     .host
@@ -835,6 +836,36 @@ impl Daemon {
             }
             _ => Answered::now(Reply::Done { text }),
         }
+    }
+
+    /// The answer to `scores`, from the whole stored log folded with the
+    /// build's catalog, or `text` when the store has none to give. `since` is
+    /// the start of that day in the daemon's time zone.
+    fn scores_answer(
+        &self,
+        by: Option<temet_work_core::scores::By>,
+        since: Option<&str>,
+        text: String,
+    ) -> Answered {
+        use temet_work_core::scores;
+        let world = self.host.world();
+        let since_ms = match since.map(|d| scores::since_ms(d, world.clock.offset_s)) {
+            Some(Err(why)) => return Answered::now(Reply::Refused { why }),
+            Some(Ok(ms)) => Some(ms),
+            None => None,
+        };
+        let read = self
+            .keep
+            .scores(world.catalog.clone(), by.unwrap_or_default(), since_ms);
+        Answered::Future(Box::pin(async move {
+            match read.await {
+                Ok(Some(text)) => Reply::Done { text },
+                Ok(None) => Reply::Done { text },
+                Err(why) => Reply::Refused {
+                    why: format!("the store could not be read: {why}"),
+                },
+            }
+        }))
     }
 
     /// The answer to a history read, from the store, or `text`, the world's

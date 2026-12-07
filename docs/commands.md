@@ -331,7 +331,7 @@ has its connection closed, and follows again from a new view.
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`,
-`change`, `show`, `search` and `ci`, each answering with its command's text; `act` adds
+`scores`, `change`, `show`, `search` and `ci`, each answering with its command's text; `act` adds
 `note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`,
 `move`, `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`,
 `set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
@@ -1166,6 +1166,113 @@ their briefs. TemeT in Herdr joins its own workflow checkpoints with its steps a
 through `temet thread OWNER/REPO NUMBER` and the Activity card.
 Each prints at most 50 rows and 64 KiB, and ends with the `--after` for the next page when
 there is more. `temet-work issue` lists an issue's notes, each cut to its first line.
+
+## Scores
+
+```
+temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus] [--since YYYY-MM-DD]
+```
+
+`scores` scores each issue, and each step and loop agent that worked on one, from what
+happened to it, and prints them in groups, each with its count and a 95% interval for each
+measure (`temet_work_core::scores`). What people decide is the reference: merges, a person's
+overturns, moves, re-runs and corrections, and reverts. The MCP server offers the same as its
+read-only `scores` tool, with `by` and `since`. Anyone may run it, and it changes nothing.
+
+The daemon reads every event the database keeps, oldest first, a thousand a page, and folds
+them into a private copy of the loop's state built with the build's catalog, so rounds,
+send-backs, escalations and the outcomes of verdicts and rulings are those the loop works
+out. That copy asks for agents as the loop would; the fold drops every such ask, so
+`scores` starts nothing. A replay of the same log gives the same scores. The answer is not
+cached: each call reads the whole log. A daemon with no database has no history to score.
+
+Per issue:
+
+- `merged`: the loop merged it, or a commit that landed on its project's default branch has
+  a pull request that is the issue's own or whose description closes it (`close`, `closes`,
+  `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` or `resolved`, then `#` and its
+  number). A close in the tracker alone is not a merge.
+- `reverted`: a commit that reverts such a commit (git's line `This reverts commit <id>.`)
+  landed within 14 days of it, by the two commits' committer times, so a daemon that noticed
+  late moves nothing across the line. A commit reported twice counts at its first report.
+- the steps started per stage (a loop agent's stage is its role), and those that ended lost,
+  stopped or failed;
+- review rounds per review stage (the loop's under `review`), CI failures (failed CI runs, and
+  re-runs of a work step that nothing else explains), and the steps up its author took;
+- a person's overturns (decisions overturned, and step rulings a re-run overturned), moves,
+  steps run again with `again`, and the corrections in its steps' sessions;
+- wall time from its first event to the event that made it done; the tokens and cost its
+  loop agents used, from each one's last reading at its end; and the corpus size in tokens at
+  each step's start.
+
+Per step, by what the step is. A client's step is read from the first non-empty line of its
+result note, and from no other line: `Verdict: PASS` or `Verdict: REVISE` makes it a review,
+`Ruling: APPROVE` or `Ruling: FIX` an arbiter, and any other session step is work. A step with
+no note is a review when a step of its stage in its project opens with a verdict. A command
+step is counted per stage only. A review or a ruling judges the latest work step that ended
+with a note before it started, and the reviews of one review stage that judge one work step are
+one round, which passes when every verdict in it is PASS. A work step that starts after one of
+its stage ended lost, stopped or failed is a retry and adds nothing; another later start of a
+work stage is a re-run, explained by a failed round or a FIX ruling on the step before it, or
+by its own `again`. A re-run nothing explains counts as a CI or check failure of the step
+before it, since the step record holds no CI result.
+
+- Work (a plan, an implement, a loop refiner or author): `accepted_first`, whether the first
+  round, or else ruling, on it passed (a loop refiner has none); `rounds_after`, the review
+  rounds its issue needed after it; `ci_failures`, the failures of its work (for a loop
+  author, the failed CI runs between its start and the next author's).
+- Review: each verdict with its outcome, in #371's words. A PASS reads `sent_back` when its
+  judged stage ran again after it, and `merged` when the issue merged with none; a REVISE reads
+  `borne_out` when a later round of the same review stage passed on a later step of the judged
+  stage, and `overruled` when the issue merged with none. A loop reviewer's verdicts take the
+  outcome the loop gave them. A merged PASS is also marked reverted when the merge was.
+- Arbiter: each ruling, `overturned` when a step started with `again` after it and before the
+  next ruling, `kept` when the issue merged with none; a loop ruling takes the loop's outcome.
+- Every step: the corrections a person made in its session, from the step's session read; a
+  loop agent has none.
+
+An outcome stays unsettled while its issue settles nothing, as on an issue closed with no
+merge.
+
+`--by` groups the steps by the key of their brief (`brief`), `runtime/model/effort` (`agent`,
+`-` for a part not recorded and `none` when none is), their `stage` (the default), their
+issue's `workflow` (the stages its steps ran in first-run order, joined with ` -> `, or `loop`),
+`project`, lesson arm (`lessons`) or the first 12 hex digits of their corpus manifest's hash
+(`corpus`). Issues are grouped by `project` or `workflow`, and are one group, `all`, for the
+other keys. `--since` keeps the issues whose first event, and the steps that started, on or
+after the start of that day in the daemon's time zone; a date not written `YYYY-MM-DD` is
+refused.
+
+Each group prints `KEY  n=COUNT`, then each measure with data as `NAME VALUE [LOW, HIGH] (n=N)`.
+A rate (`merged` over issues done, `reverted` over merged ones, `accepted_first`, `borne_out`
+over settled REVISEs, `sent_back` over settled PASSes, `reverted` over merged PASSes,
+`overturned` over settled rulings) has a Wilson interval; a mean (rounds, CI failures,
+escalations, overturns, moves, re-runs, corrections, wall hours, tokens, cost in cents,
+rounds after, corpus tokens) has mean ± 1.96·s/√n, floored at 0, and none for fewer than two.
+
+Counts start with the build that reports landed commits: commits landed before it have no
+report, so their reverts link to nothing, and issues run by a client's steps that merged before
+it read not merged. Escalations are worked out with the build's catalog: a build whose runtimes
+offer other efforts gives past issues other counts. A client that writes neither a `Verdict:`
+nor a `Ruling:` first line gets only work steps.
+
+### What lands on a default branch
+
+The code host part reports the commits that land on each project's default branch
+(`Landed`), on the daemon that writes the project's stream. With each read of the project's
+own file it lists, from the bare copy, the first-parent commits since the commit it last
+reported up to (`git rev-list --first-parent`), at most 50 a read, and one `git log` of them
+for their ids, parents, committer times and revert lines; a commit of a merged branch is kept
+only when it reverts one. For each landed commit it asks the code host which merged pull request
+made it (GitHub's `GET /repos/{repo}/commits/{sha}/pulls`, GitLab's
+`commits/{sha}/merge_requests`) and reads the issue numbers its description closes. It reports
+the range only once every lookup in it succeeded, so the commits and the place it reported up
+to move together; a lookup that fails reports nothing, is listed as a problem, `{project}: the
+pull requests of the commits that landed on its default branch could not be read: {why}`, and
+the next read lists the same range again. The project's own file never waits on these
+lookups. The first read of a project records where counting starts and lists nothing. When
+the commit last reported up to is gone from the copy, as after a force-push git pruned,
+counting starts again at the head.
 
 ## An issue's workflow
 

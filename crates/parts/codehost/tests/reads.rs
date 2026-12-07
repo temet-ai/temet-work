@@ -9,16 +9,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Git;
 use std::sync::Arc;
 
+use codehost::copy::Copies;
+use codehost::read::{self, NewCommit, Range, Since};
 use codehost::{
-    BlockingCodeHost, CheckRun, Checks, CodeHosts, FakeChannel, FakeCodeHost, Pull, PullState,
-    RunState,
+    BlockingCodeHost, CheckRun, Checks, CodeHostError, CodeHosts, FakeChannel, FakeCodeHost, Pull,
+    PullOfCommit, PullState, RunState,
 };
 use temet_work_core::files::parse_project;
 use temet_work_core::host::{carry_out_here, due_here};
 use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::model::{Plan, Stage};
+use temet_work_core::model::{LandedCommit, Plan, Stage};
 use temet_work_core::settings::{Scope, Value};
-use temet_work_core::{Answer, At, Command, Effect, Event, Outcome, Part, World};
+use temet_work_core::{Answer, At, Claims, Command, Effect, Event, Outcome, Part, Stream, World};
 
 /// A test's own folder, removed when the test ends. Its git repositories live
 /// on tmpfs (`/dev/shm`) where the machine has it: on a disk other tests are
@@ -155,6 +157,27 @@ impl Origin {
             }
             stream.push('\n');
         }
+        self.fast_import(&stream)
+    }
+
+    /// A merge of `second` into `first`, keeping `first`'s files, with
+    /// `message`, pointed at by the ref `to`; gives its id.
+    fn merge(&self, first: &str, second: &str, message: &str, to: &str) -> String {
+        let n = self.made.get() + 1;
+        self.made.set(n);
+        let when = 1_700_000_000 + u64::from(n) * 60;
+        self.fast_import(&format!(
+            "commit {to}\nmark :1\nauthor Sam Vimes <vimes@example.com> {when} +0000\n\
+             committer Sam Vimes <vimes@example.com> {when} +0000\ndata {}\n{message}\n\
+             from {first}\nmerge {second}\n\n",
+            message.len()
+        ))
+        .remove(0)
+    }
+
+    /// Runs `git fast-import` on `stream` and gives the ids of its marks in
+    /// order.
+    fn fast_import(&self, stream: &str) -> Vec<String> {
         let marks = self.bare.join(format!("marks-{}", self.made.get()));
         let mut child = Git::new("git")
             .arg("-C")
@@ -1583,4 +1606,341 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
         }
     );
     assert_eq!(*merged.lock().expect("merged"), ["59"]);
+}
+
+/// The watch repository whose default branch is P, then M, `Watch rota
+/// (#12)`, then R, which reverts M, as git's revert writes it; with its own
+/// file on P when `configured`.
+struct Rota {
+    origin: Origin,
+    p: String,
+    m: String,
+    r: String,
+}
+
+/// The message of a revert of M, as git and the code hosts' revert buttons
+/// write it.
+fn revert_of(m: &str) -> String {
+    format!("Revert \"Watch rota (#12)\"\n\nThis reverts commit {m}.")
+}
+
+fn rota(dir: &Path, configured: bool) -> Rota {
+    let origin = Origin::new(dir, "watch");
+    let mut first = vec![("README.md", "The Night Watch\n")];
+    if configured {
+        first.push((CONFIG, "[review]\nrounds = 2\n"));
+    }
+    let ids = origin.import(&[
+        (None, &first[..], "The watch house", "refs/heads/main"),
+        (
+            Some(":1"),
+            &[("src/rota.rs", "pub fn rota() {}\n")],
+            "Watch rota (#12)",
+            "refs/heads/main",
+        ),
+    ]);
+    let r = origin.commit(
+        Some(&ids[1]),
+        &[("src/rota.rs", REMOVED)],
+        &revert_of(&ids[1]),
+        "refs/heads/main",
+    );
+    Rota {
+        p: ids[0].clone(),
+        m: ids[1].clone(),
+        r,
+        origin,
+    }
+}
+
+/// Watch's repository as a read of its own file names it.
+fn watch_repo(origin: &Origin) -> read::Repo {
+    read::Repo {
+        project: watch_project(),
+        name: "ankh-morpork/watch".into(),
+        host: "fake".into(),
+        url: origin.bare.to_string_lossy().into_owned(),
+    }
+}
+
+/// `commit` of `origin` as a read lists it: its committer time, whether it
+/// landed, and what it reverts.
+fn listed(origin: &Origin, commit: &str, landed: bool, reverts: &[&str]) -> NewCommit {
+    let seconds: u64 = git(&origin.bare, &["show", "-s", "--format=%ct", commit])
+        .parse()
+        .expect("a committer time");
+    NewCommit {
+        commit: commit.into(),
+        at_ms: seconds * 1000,
+        landed,
+        reverts: reverts.iter().map(|c| (*c).to_string()).collect(),
+    }
+}
+
+/// A range with no commit, which starts the count at `upto`.
+fn starts_at(upto: &str) -> Option<Result<Range, String>> {
+    Some(Ok(Range {
+        upto: upto.into(),
+        commits: Vec::new(),
+        cut: false,
+    }))
+}
+
+#[test]
+fn a_read_lists_what_landed_since_the_last_report_whatever_head_it_read_before() {
+    let dir = scratch("landed");
+    for configured in [true, false] {
+        let rota = rota(&dir.join(format!("{configured}")), configured);
+        let copies = Arc::new(Copies::new(dir.join(format!("copies-{configured}"))));
+        let read = |last: Option<&str>, since: Since, cap: usize| {
+            read::project_file(
+                Arc::clone(&copies),
+                watch_repo(&rota.origin),
+                last.map(String::from),
+                since,
+                cap,
+            )
+            .expect("reads")
+        };
+        let after_p = || Since::After(rota.p.clone());
+        let whole = Range {
+            upto: rota.r.clone(),
+            commits: vec![
+                listed(&rota.origin, &rota.m, true, &[]),
+                listed(&rota.origin, &rota.r, true, &[&rota.m]),
+            ],
+            cut: false,
+        };
+        // M, then R reverting M, with their committer times; a repository
+        // with no file of its own lists the same.
+        let first = read(None, after_p(), 50);
+        assert_eq!(
+            first.file.map(|f| f.text.is_some()),
+            Some(configured),
+            "the file at R"
+        );
+        assert_eq!(first.landed, Some(Ok(whole.clone())), "{configured}");
+        // The head was read before, so no file is read, and the range is
+        // listed all the same: the count moves apart from the file.
+        let again = read(Some(&rota.r), after_p(), 50);
+        assert_eq!((again.file, again.landed), (None, Some(Ok(whole))));
+        // Nothing reported yet: the count starts at the head.
+        assert_eq!(
+            read(Some(&rota.r), Since::Start, 50).landed,
+            starts_at(&rota.r)
+        );
+        // Reported up to the head, or not this daemon's to report: nothing.
+        assert_eq!(read(None, Since::After(rota.r.clone()), 50).landed, None);
+        assert_eq!(read(None, Since::Off, 50).landed, None);
+        // The cap: up to M, and the rest left for a later read.
+        assert_eq!(
+            read(None, after_p(), 1).landed,
+            Some(Ok(Range {
+                upto: rota.m.clone(),
+                commits: vec![listed(&rota.origin, &rota.m, true, &[])],
+                cut: true,
+            }))
+        );
+        // A commit the copy does not have, as after a force-push git pruned:
+        // the count starts again at the head.
+        assert_eq!(
+            read(None, Since::After("5".repeat(40)), 50).landed,
+            starts_at(&rota.r)
+        );
+    }
+}
+
+#[test]
+fn a_branch_commit_that_reverts_is_listed_with_the_merge_that_landed_it() {
+    let dir = scratch("landed-merge");
+    let origin = Origin::new(&dir, "watch");
+    let ids = origin.import(&[
+        (
+            None,
+            &[("README.md", "The Night Watch\n")],
+            "The watch house",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[("src/rota.rs", "pub fn rota() {}\n")],
+            "Watch rota (#12)",
+            "refs/heads/main",
+        ),
+    ]);
+    let (p, m) = (&ids[0], &ids[1]);
+    let x = origin.commit(
+        Some(m),
+        &[("src/rota.rs", REMOVED)],
+        &revert_of(m),
+        "refs/heads/revert-rota",
+    );
+    let g = origin.merge(
+        m,
+        &x,
+        "Merge pull request #13 from ankh-morpork/revert-rota",
+        "refs/heads/main",
+    );
+    let copies = Arc::new(Copies::new(dir.join("copies")));
+    let found = read::project_file(
+        copies,
+        watch_repo(&origin),
+        None,
+        Since::After(p.clone()),
+        50,
+    )
+    .expect("reads");
+    assert_eq!(
+        found.landed,
+        Some(Ok(Range {
+            upto: g.clone(),
+            commits: vec![
+                listed(&origin, m, true, &[]),
+                listed(&origin, &x, false, &[m]),
+                listed(&origin, &g, true, &[]),
+            ],
+            cut: false,
+        }))
+    );
+}
+
+/// What landed reported for watch among `events`: each report's last commit
+/// and its commits.
+fn landed_of(events: &[Event]) -> Vec<(String, Vec<LandedCommit>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Landed {
+                project,
+                upto,
+                commits,
+            } if *project == watch_project() => Some((upto.clone(), commits.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_part_reports_a_revert_of_a_merged_pull_request_once_every_lookup_worked() {
+    let dir = scratch("landed-part");
+    let origin = Origin::new(&dir, "watch");
+    let p = origin.commit(
+        None,
+        &[
+            ("README.md", "The Night Watch\n"),
+            (CONFIG, "[review]\nrounds = 2\n"),
+        ],
+        "The watch house",
+        "refs/heads/main",
+    );
+    let mut w = project_only();
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    let (pulls, asked) = (
+        Arc::clone(&host.commit_pulls),
+        Arc::clone(&host.commits_asked),
+    );
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    // The first read starts the count at the head, with the file.
+    let first = due_at(&mut part, &mut w, 0);
+    assert_eq!(file_reads(&first).len(), 1);
+    assert_eq!(landed_of(&first), [(p.clone(), Vec::new())]);
+    // M and R land, and the lookup of M fails: the file is read, and nothing
+    // is reported of what landed.
+    let m = origin.commit(
+        Some(&p),
+        &[("src/rota.rs", "pub fn rota() {}\n")],
+        "Watch rota (#12)",
+        "refs/heads/main",
+    );
+    let r = origin.commit(
+        Some(&m),
+        &[("src/rota.rs", REMOVED)],
+        &revert_of(&m),
+        "refs/heads/main",
+    );
+    pulls.lock().expect("pulls").insert(
+        m.clone(),
+        Err(CodeHostError::Other("the clacks are down".into())),
+    );
+    let second = due_at(&mut part, &mut w, 60_000);
+    assert_eq!(file_reads(&second).len(), 1, "the file at R");
+    assert!(landed_of(&second).is_empty());
+    assert_eq!(
+        w.project_files[&watch_project()].landed.as_deref(),
+        Some(p.as_str())
+    );
+    let problem = part.problem().expect("a problem");
+    assert!(
+        problem.contains(
+            "watch: the pull requests of the commits that landed on its default branch could \
+             not be read"
+        ),
+        "{problem}"
+    );
+    // The lookup works again: the next read, at the head the file was read
+    // at, lists the range again and reports it.
+    let twelve = PullOfCommit {
+        number: "12".into(),
+        text: "Watch rota\n\nCloses #7".into(),
+    };
+    pulls
+        .lock()
+        .expect("pulls")
+        .insert(m.clone(), Ok(Some(twelve)));
+    assert!(due_at(&mut part, &mut w, 119_999).is_empty());
+    let landed =
+        |c: &str, pull: Option<&str>, closes: Vec<u64>, reverts: Vec<String>| LandedCommit {
+            commit: c.into(),
+            at_ms: listed(&origin, c, true, &[]).at_ms,
+            landed: true,
+            pull: pull.map(String::from),
+            closes,
+            reverts,
+        };
+    assert_eq!(
+        due_at(&mut part, &mut w, 120_000),
+        [Event::Landed {
+            project: watch_project(),
+            upto: r.clone(),
+            commits: vec![
+                landed(&m, Some("12"), vec![7], Vec::new()),
+                landed(&r, None, Vec::new(), vec![m.clone()]),
+            ],
+        }]
+    );
+    assert_eq!(
+        w.project_files[&watch_project()].landed.as_deref(),
+        Some(r.as_str())
+    );
+    assert_eq!(part.problem(), None);
+    // A daemon that does not write watch's stream reads its file and asks
+    // the code host nothing.
+    w.claims = Some(Claims {
+        daemon: "lancre".into(),
+        others: [(Stream::Project(watch_project()), "ankh".to_string())].into(),
+        ..Claims::default()
+    });
+    let lookups = asked.lock().expect("asked").len();
+    let s = origin.commit(
+        Some(&r),
+        &[(CONFIG, "[review]\nrounds = 3\n")],
+        "Three rounds",
+        "refs/heads/main",
+    );
+    let fourth = due_at(&mut part, &mut w, 180_000);
+    assert_eq!(
+        file_reads(&fourth),
+        [(
+            s,
+            Some("[review]\nrounds = 3\n".to_string()),
+            BTreeMap::new()
+        )]
+    );
+    assert!(landed_of(&fourth).is_empty());
+    assert_eq!(asked.lock().expect("asked").len(), lookups);
 }

@@ -715,6 +715,14 @@ impl World {
                 text,
                 briefs,
             } => self.read_project_file(project, commit, text.as_deref(), briefs),
+            Event::Landed { project, upto, .. } => {
+                if self.projects.contains_key(project) {
+                    self.project_files
+                        .entry(project.clone())
+                        .or_default()
+                        .landed = Some(upto.clone());
+                }
+            }
             Event::AreaDefined {
                 area,
                 name,

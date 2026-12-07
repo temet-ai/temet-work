@@ -25,6 +25,8 @@ temet-work tell ISSUE ROLE -                an agent's: sends a message to the a
                                             ends, and an ended one is resumed to read it
 temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
 temet-work thread ISSUE [--after N]         the issue's recorded activity (also: timeline)
+temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus] [--since YYYY-MM-DD]
+                                            issues and steps scored from what happened to them
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work screen AGENT                     what an agent's terminal shows now
@@ -593,6 +595,24 @@ pub fn request_in_session(
                 Command::Decisions { issue, after }
             }
         }
+        "scores" => {
+            let (rest, by) = take(args, "--by")?;
+            let (rest, since) = take(&rest, "--since")?;
+            if let Some(extra) = rest.get(1) {
+                return Err(format!("scores takes --by and --since, not {extra}"));
+            }
+            let by = by
+                .map(|b| temet_work_core::scores::By::parse(&b))
+                .transpose()?
+                .unwrap_or_default();
+            if let Some(date) = &since {
+                temet_work_core::scores::since_ms(date, 0)?;
+            }
+            Command::Scores {
+                by: Some(by),
+                since,
+            }
+        }
         "closed" => Command::Closed {
             group: GroupId::new(arg(1, "GROUP")?),
         },
@@ -861,6 +881,30 @@ pub(crate) mod tests {
             crate::history::key(&timeline.command)
         );
         assert!(request(&["thread".into(), "invalid".into()], None, no_files).is_err());
+    }
+
+    #[test]
+    fn scores_reads_its_grouping_and_start_day() {
+        use temet_work_core::scores::By;
+        let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let read = |words: &[&str]| request(&line(words), None, no_files).map(|r| r.command);
+        assert_eq!(
+            read(&["scores"]),
+            Ok(Command::Scores {
+                by: Some(By::Stage),
+                since: None,
+            })
+        );
+        assert_eq!(
+            read(&["scores", "--by", "corpus", "--since", "2026-12-01"]),
+            Ok(Command::Scores {
+                by: Some(By::Corpus),
+                since: Some("2026-12-01".into()),
+            })
+        );
+        assert!(read(&["scores", "--by", "seat"]).is_err());
+        assert!(read(&["scores", "--since", "1 Dec"]).is_err());
+        assert!(read(&["scores", "watch#12"]).is_err());
     }
 
     #[test]

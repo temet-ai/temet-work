@@ -131,6 +131,15 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type": "object", "properties": {"issue": issue_field(), "after": {"type": "string"}}, "required": ["issue"]}),
         },
         Tool {
+            name: "scores",
+            description: "Issues and steps scored from what happened to them: merges, review rounds, CI failures, escalations, a person's overturns, moves, re-runs and corrections, and reverts, grouped by brief, agent, stage, workflow, project, lessons or corpus, each group with its count and 95% intervals. since is YYYY-MM-DD.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "by": {"type": "string", "enum": ["brief", "agent", "stage", "workflow", "project", "lessons", "corpus"]},
+                "since": {"type": "string"}
+            }}),
+        },
+        Tool {
             name: "decisions",
             description: "The decisions made on an issue, done or open: each question, the option taken and why, and an overturn. A page at a time.",
             acts: false,
@@ -477,6 +486,15 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         "thread" | "timeline" => Command::Timeline {
             issue: issue(args)?,
             after: maybe(args, "after"),
+        },
+        "scores" => Command::Scores {
+            by: Some(
+                maybe(args, "by")
+                    .map(|b| temet_work_core::scores::By::parse(&b))
+                    .transpose()?
+                    .unwrap_or_default(),
+            ),
+            since: maybe(args, "since"),
         },
         "decisions" => Command::Decisions {
             issue: issue(args)?,
@@ -919,6 +937,7 @@ mod tests {
                 "decisions",
                 "issue",
                 "notes",
+                "scores",
                 "screen",
                 "search",
                 "settings",
@@ -928,8 +947,33 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 35);
+        assert_eq!(names(Level::Act).len(), 36);
         assert!(names(Level::Act).contains(&"note".to_string()));
+    }
+
+    #[test]
+    fn scores_is_a_read_with_its_grouping_and_start_day() {
+        let mut sent = Vec::new();
+        call(
+            Level::Read,
+            "scores",
+            json!({"by": "brief", "since": "2026-12-01"}),
+            &mut sent,
+        );
+        call(Level::Read, "scores", json!({}), &mut sent);
+        assert_eq!(
+            sent.iter().map(|r| r.command.clone()).collect::<Vec<_>>(),
+            [
+                Command::Scores {
+                    by: Some(temet_work_core::scores::By::Brief),
+                    since: Some("2026-12-01".into()),
+                },
+                Command::Scores {
+                    by: Some(temet_work_core::scores::By::Stage),
+                    since: None,
+                },
+            ]
+        );
     }
 
     #[test]
