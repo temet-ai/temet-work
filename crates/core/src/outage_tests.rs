@@ -133,7 +133,6 @@ fn failures_across_issues_pause_the_account_preserve_starts_and_clear_on_success
             .map(String::as_str),
         Some(ERROR)
     );
-    // Any successful turn on that account proves it has recovered.
     host.handle(AT + MINUTE, started("refiner-3", "1")).unwrap();
     host.handle(AT + MINUTE, working("refiner-3")).unwrap();
     assert!(

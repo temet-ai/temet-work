@@ -1,21 +1,6 @@
-//! A client's records and texts, kept by the daemon so every machine that
-//! reaches it reads and writes one copy (temet-work#351). A record is a JSON
-//! body under a project, a kind and a key; a text is a long text under a
-//! project and a key. A person or an outside client writes them (`set_record`,
-//! `remove_record`, `keep_text`); anyone who may read the view reads them
-//! (`records`, `text`). The core keeps the bodies as they came and reads none
-//! of them.
-//!
-//! Every write is a compare-and-set: it names the version it read, 0 for none,
-//! and is refused when the one kept is another. A project's records are
-//! numbered on from one counter that a removal never takes back, so a key set
-//! again after a removal never comes back at a version a client read before.
-//! A text's version is its own, one more at each keep.
-//!
-//! The world keeps each record's and text's version and time, never its body:
-//! a write's body goes to the store with the batch that wrote it
-//! ([`crate::Host::record_command`]), and a read comes from the store.
-//! Records under the project `""` are the machine's own, on the global stream.
+//! A client's records and texts, one copy kept by the daemon; project `""` is the machine's
+//! own, on the global stream. Each write names the version it read, 0 for none, and is
+//! refused when the one kept is another; the world keeps each version and time, never the body.
 
 use serde::{Deserialize, Serialize};
 
@@ -30,10 +15,8 @@ use crate::world::World;
 /// The most bytes a record's body takes, as JSON.
 pub const RECORD_BYTES: usize = 64 * 1024;
 
-/// The most bytes a text takes. A text has no search index, so the 1 MB a note's
-/// index takes ([`crate::model::NOTE_BYTES`]) does not bound it; this bounds the
-/// one request line the daemon holds in memory to keep it. A review round's diff
-/// since the commit reviewed has reached 2.3 MB.
+/// The most bytes a text takes, which bounds the one request line the daemon
+/// holds in memory to keep it.
 pub const TEXT_BYTES: usize = 16_000_000;
 
 /// The most characters a kind or a key holds.
@@ -430,11 +413,9 @@ pub fn news(event: &Event) -> Option<Reply> {
 }
 
 impl crate::Host {
-    /// Answers `set_record`, `remove_record` and `keep_text` from `by`, or
-    /// none for another command. A write that is kept holds its body for the
-    /// next batch ([`crate::Host::take_batch`]), which puts it in the store;
-    /// the world keeps none. The error stops the daemon: an event could not
-    /// be logged.
+    /// Answers `set_record`, `remove_record` and `keep_text` from `by`, or none for
+    /// another command; a kept write's body goes to the store with the next batch.
+    /// The error stops the daemon: an event could not be logged.
     pub fn record_command(
         &mut self,
         now_ms: u64,

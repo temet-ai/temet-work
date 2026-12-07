@@ -1,4 +1,4 @@
-//! What came of a verdict or a ruling (temet-work#371): when an issue settles
+//! What came of a verdict or a ruling: when an issue settles
 //! each, what is counted on the issue, and which `[[agent]]` it is counted
 //! under.
 
@@ -287,7 +287,6 @@ fn a_block_the_next_round_approves_after_the_fix_reads_borne_out() {
         run.count(Role::Reviewer, Some("vimes"), Outcome::BorneOut),
         1
     );
-    // The approval waits for the merge.
     assert_eq!(run.review_at(1).outcome, None);
     run.checks(true);
     run.merge();
@@ -312,7 +311,6 @@ fn a_block_an_arbiter_merges_past_reads_overruled() {
     run.checks(true);
     let ruling = run.arbitrated(true);
     assert_eq!(run.w.issues[&watch44()].stage, Stage::Merging);
-    // Nothing settles the block or the ruling before the merge.
     assert_eq!(run.reviews(), [None]);
     assert_eq!(run.w.decisions[&ruling].outcome, None);
     assert_eq!(run.w.decisions[&ruling].ran_as.as_deref(), Some("vetinari"));
@@ -340,7 +338,6 @@ fn an_overturned_ruling_reads_overturned() {
         run.count(Role::Arbiter, Some("vetinari"), Outcome::Overturned),
         1
     );
-    // The overturn sent the change back, and the block waits for the fix.
     assert!(matches!(
         run.w.issues[&watch44()].stage,
         Stage::Fixing { .. }
@@ -381,7 +378,6 @@ fn a_ruling_overturned_after_its_merge_goes_from_kept_to_overturned() {
         1
     );
     assert_eq!(run.w.issues[&watch44()].stage, Stage::Done);
-    // Once more does nothing.
     run.overturn(ruling);
     assert_eq!(
         run.count(Role::Arbiter, Some("vetinari"), Outcome::Overturned),
@@ -435,7 +431,6 @@ fn a_ruling_to_merge_then_failed_ci_leaves_the_block_to_the_next_approval() {
 fn an_arbiters_ruling_to_fix_takes_an_approval_back() {
     let mut run = Run::new(1);
     run.review(true);
-    // A person's block of the same round, then the arbiter.
     run.verdict(1, false);
     assert_eq!(run.reviews(), [Some(Outcome::SentBack), None]);
     let ruling = run.arbitrated(false);
@@ -473,7 +468,6 @@ fn an_approval_a_person_moves_back_reads_sent_back() {
                 stage: Stage::Ready,
             });
         }
-        // The rounds are gone, and the counts keep what they came to.
         assert!(run.w.issues[&watch44()].reviews.is_empty(), "{send}");
         assert_eq!(
             run.counts(),
@@ -494,7 +488,6 @@ fn a_ruling_a_person_moves_back_reads_by_what_it_ruled() {
             stage: Stage::Ready,
         });
         assert_eq!(run.w.decisions[&ruling].outcome, Some(outcome), "{approve}");
-        // The block went with its round without being counted.
         assert_eq!(
             run.counts(),
             [(Role::Arbiter, Some("vetinari".into()), outcome, 1)],
@@ -532,7 +525,6 @@ fn a_verdict_records_the_agent_its_reviewer_runs_as() {
     let mut run = Run::new(9);
     run.review(false);
     assert_eq!(run.review_at(0).ran_as.as_deref(), Some("vimes"));
-    // A task's model setting started the next reviewer on another model.
     let mut other = Run::new(9);
     other.apply(Event::SettingSet {
         scope: Scope::Task(watch44()),
@@ -544,7 +536,6 @@ fn a_verdict_records_the_agent_its_reviewer_runs_as() {
     other.start("reviewer-9", Role::Reviewer, Some("haiku"));
     other.review(false);
     assert_eq!(other.review_at(0).ran_as, None);
-    // And a verdict with no reviewer running, as a person's, has none.
     let mut person = Run::new(9);
     person.ready();
     person.verdict(1, false);

@@ -157,7 +157,6 @@ fn an_agent_start_keeps_its_brief_base_and_issue_text() {
     assert_eq!(agent.base.as_deref(), Some(DEFAULT_HEAD));
     assert_eq!(agent.effort.as_deref(), Some("high"));
     assert_eq!(agent.runtime.as_deref(), Some("night"));
-    // Both texts are in the first batch, whole.
     let put = h.take_batch().changes.put;
     for text in [task.as_str(), ISSUE_TEXT] {
         let key = ObjectKey::Text(ProjectId::new("ankh"), records::text_key(text));
@@ -166,8 +165,6 @@ fn an_agent_start_keeps_its_brief_base_and_issue_text() {
             "{text}"
         );
     }
-    // Its manifest is asked for once its start is applied, with the config
-    // folder its program names and never its secret.
     let asked = asked.lock().expect("lock");
     let [Effect::ReadCorpus { ask }] = &asked[..] else {
         panic!("{asked:?}")
@@ -252,7 +249,6 @@ fn world_with_folder() -> (World, IssueId, FolderId) {
 #[test]
 fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_head() {
     let (mut w, issue, folder) = world_with_folder();
-    // Nothing known.
     assert_eq!(w.base_of(&issue, None), None);
     assert_eq!(w.base_of(&issue, Some(&folder)), None);
     w.apply(&Event::ProjectFileRead {
@@ -262,12 +258,10 @@ fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_h
         briefs: Default::default(),
     });
     assert_eq!(w.base_of(&issue, None).as_deref(), Some(DEFAULT_HEAD));
-    // A folder not prepared for the issue gives the default head too.
     assert_eq!(
         w.base_of(&issue, Some(&folder)).as_deref(),
         Some(DEFAULT_HEAD)
     );
-    // The folder, prepared, gives the commit it was prepared at.
     w.folders.get_mut(&folder).expect("folder").holder = Some(issue.clone());
     w.apply(&Event::FolderPrepared {
         folder: folder.clone(),
@@ -278,9 +272,7 @@ fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_h
         w.base_of(&issue, Some(&folder)).as_deref(),
         Some(FOLDER_HEAD)
     );
-    // A step, which has no folder, still gets the default head.
     assert_eq!(w.base_of(&issue, None).as_deref(), Some(DEFAULT_HEAD));
-    // Once a pull request has a head, the work goes on from it.
     w.issues
         .get_mut(&issue)
         .expect("issue")
@@ -294,7 +286,6 @@ fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_h
     });
     assert_eq!(w.base_of(&issue, Some(&folder)).as_deref(), Some(PULL_HEAD));
     assert_eq!(w.base_of(&issue, None).as_deref(), Some(PULL_HEAD));
-    // A folder let go forgets its commit.
     let mut freed = Vec::new();
     w.release(vec![folder.clone()], &mut freed);
     assert_eq!(w.folders[&folder].prepared_commit, None);

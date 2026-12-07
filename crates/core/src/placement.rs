@@ -257,8 +257,7 @@ impl World {
 
     /// The machine and folder a reader of `role` on `issue` runs in: the
     /// readers' folder of the repository the issue is worked in, on the machine
-    /// its `machine` setting names, else this one. It never waits for a work
-    /// folder, so an author holding every one keeps no reader from starting.
+    /// its `machine` setting names, else this one.
     pub(crate) fn reader_place(&self, issue: &Issue, role: Role) -> (MachineId, Option<PathBuf>) {
         let machine = self
             .machine_for(&issue.id, role)
@@ -267,13 +266,8 @@ impl World {
     }
 
     /// The free work folders the author of `issue` is given, one in each
-    /// repository it changes, on its `machine` when one is set. With none set it
-    /// takes folders no ready issue pinned to a machine could use, and any free
-    /// ones when that leaves it without.
-    ///
-    /// The folder of the first repository, where the author builds, must be on
-    /// a machine with a free build slot ([`World::slot_free`]), so an issue with
-    /// no machine set takes a folder on another machine that has room.
+    /// repository it changes, on its `machine` when one is set. The first one
+    /// must be on a machine with a free build slot ([`World::slot_free`]).
     pub(crate) fn author_folders(&self, issue: &Issue) -> Option<Vec<FolderId>> {
         let repos = self.repos_of(issue);
         let first = repos.first()?.clone();
@@ -292,19 +286,13 @@ impl World {
         Some(spare.unwrap_or(any))
     }
 
-    /// The machine `issue` wants a build slot on now, by its stage: the machine
-    /// of its first work folder while its author works or fixes, and the one
-    /// its reviewer runs on while it is in review and not yet approved. None at
-    /// any other stage, once approved, and while a person has stopped one of
-    /// its agents. Refiners, arbiters and investigators only read, and want
-    /// none.
+    /// The machine `issue` wants a build slot on: its first folder's while its author
+    /// works or fixes, its reviewer's while in review. None at other stages, once
+    /// approved, and while a person has stopped one of its agents.
     pub fn slot_wanted(&self, issue: &Issue) -> Option<MachineId> {
         if self.stopped_issues.contains_key(&issue.id) {
             return None;
         }
-        // The plan's bug test builds and runs in the first work folder: the
-        // slot is on its machine, and with no folder there is nothing to hold,
-        // so the run reports at once that it could not run.
         if self.bug_test_due(issue).is_some() {
             return issue
                 .folder
@@ -345,10 +333,9 @@ impl World {
             .then_some(machine)
     }
 
-    /// The machine a ready issue's author waits for a build slot on: a folder
-    /// it could be given is free, and only the slots keep it from starting. It
-    /// is the machine its `machine` setting names, or, when none is set, the
-    /// machine of the free folder it would take with no slots.
+    /// The machine a ready issue's author waits for a build slot on, when a
+    /// folder it could be given is free and only the slots keep it from
+    /// starting.
     pub fn author_slot_wait(&self, issue: &Issue) -> Option<MachineId> {
         if self.paused(issue)
             || self.stopped_issues.contains_key(&issue.id)
@@ -366,13 +353,8 @@ impl World {
     }
 
     /// Gives up and gives out build slots: an issue whose slot is not on the
-    /// machine it wants one on now gives it up, one that wants it where it holds
-    /// it keeps it, and then the issues that want one and hold none get one
-    /// while their machine has one free, in the order their group takes issues.
-    /// A paused issue is given none, as nothing starts on it. Authors placed on
-    /// ready issues come after ([`World::place`]), so a fix or a review round
-    /// is never starved by new work. Lowering a machine's slots takes none
-    /// away.
+    /// machine it wants one on now gives it up, and the issues that want one get
+    /// one while their machine has one free, in the order their group takes them.
     pub(crate) fn settle_slots(&mut self) {
         let given_up: Vec<IssueId> = self
             .slot_holders
@@ -395,7 +377,6 @@ impl World {
             .filter(|i| !self.slot_holders.contains_key(&i.id) && !self.paused(i))
             .filter_map(|i| Some((i, self.slot_wanted(i)?)))
             .collect();
-        // Each group's order puts what an issue waits on first.
         let orders: BTreeMap<&GroupId, BTreeMap<IssueId, usize>> = waiting
             .iter()
             .filter_map(|(i, _)| i.group.as_ref())
@@ -470,22 +451,8 @@ impl World {
     }
 
     /// Why `issue`, ready and taken by `group`, would not start once a work
-    /// folder is free; nothing when it would. It is the one rule: the loop starts
-    /// an author only on a ready issue it returns nothing for, the group's queue
-    /// counts a ready issue only then, and `temet-work status` lists each wait
-    /// under Waiting. Work folders and machines are left out
-    /// ([`World::machine_waits`]).
-    ///
-    /// The issue waits when its group no longer covers it, and on each issue it
-    /// depends on that is not done. Open dependencies in the group's scope are
-    /// followed to their own, nearest first, each issue once. An open dependency
-    /// in a project the group covers that no group's milestones take is in the
-    /// group's scope ([`World::needed_by`]). One the world never synced, and one
-    /// out of scope (no group covers its project, or another group's milestones
-    /// take it), holds the issue where the walk meets it. An open one in scope holds it where the walk ends: when every
-    /// issue it leads to leads back to it, and none leads to a dependency that
-    /// holds for one of the other reasons. A cycle is named once, by the first of
-    /// its issues the walk meets, so in a cycle of two each issue names the other.
+    /// folder is free; nothing when it would. It waits when its group no longer
+    /// covers it, and on each dependency that is not done, followed nearest first.
     pub fn start_waits(&self, group: &Group, issue: &Issue) -> Vec<StartWait> {
         let wait = |why| StartWait {
             issue: issue.id.clone(),
@@ -502,12 +469,9 @@ impl World {
             .map(|u| wait(Why::OutOfScope(u)))
             .into_iter()
             .collect();
-        // An issue that names itself waits on itself.
         if issue.depends_on.contains(&issue.id) {
             out.push(wait(not_done(issue, Vec::new())));
         }
-        // What the walk met, in order: a wait, or an open dependency in scope with
-        // the issues before it.
         let mut met: Vec<Result<StartWait, (&Issue, Vec<IssueId>)>> = Vec::new();
         let mut seen = BTreeSet::from([&issue.id]);
         let mut next = VecDeque::from([(issue, Vec::new())]);
@@ -538,7 +502,6 @@ impl World {
             .chain([issue])
             .map(|i| (&i.id, self.reach(group, i)))
             .collect();
-        // Every issue `id` leads to leads back to it, and none to another hold.
         let far_end = |id: &IssueId| {
             reach.get(id).and_then(Option::as_ref).is_some_and(|ahead| {
                 ahead.iter().all(|a| {
@@ -549,7 +512,6 @@ impl World {
                 })
             })
         };
-        // The far ends named so far: a cycle is named once.
         let mut ends: Vec<&IssueId> = Vec::new();
         for m in met {
             match m {
@@ -590,8 +552,6 @@ impl World {
             .milestone
             .as_ref()
             .filter(|m| !group.milestones.is_empty() && !group.milestones.contains(m));
-        // One a group took because work depends on it is in scope wherever the
-        // issue that waits on it is.
         let needed = self
             .groups
             .values()
@@ -643,7 +603,6 @@ impl World {
             return None;
         }
         let machine = self.machine_for(&i.id, Role::Author)?;
-        // An author holds a folder of every repository the issue changes.
         let repos = self.repos_of(i);
         if self
             .free_folders(&repos, |f| f.machine == machine)

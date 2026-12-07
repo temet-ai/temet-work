@@ -35,8 +35,6 @@ fn decided(id: u64, key: &str, chosen: usize) -> Event {
             issue: watch(key),
             by: AgentId::new("author-2"),
             kind: DecisionKind::Choice,
-            // The work folder's path stands in the question and an option:
-            // the page shows the folder's id in its place.
             question: format!("Is watch#{key} to be done in {PATH}?"),
             options: vec!["by hand".into(), format!("by golem in {PATH}/clock")],
             chosen,
@@ -52,10 +50,8 @@ fn decided(id: u64, key: &str, chosen: usize) -> Event {
 }
 
 /// The log of two projects, `watch` and `unseen`, with an issue in every
-/// stage, one with a pull request in each project, one done 13 days before
-/// the last event and one done 15 days before it, decisions open, overturned
-/// and past their issue's merge, a stopped issue, and agents, a work folder, a
-/// plan and review points that each hold [`MARK`]. Each event is at its time.
+/// stage, issues done 13 and 15 days before the last event, decisions, a
+/// stopped issue, and agents, a folder, a plan and review points holding [`MARK`].
 fn log() -> Vec<(u64, Event)> {
     let day = DAY_MS;
     let start = AS_OF - 20 * day;
@@ -232,7 +228,6 @@ fn log() -> Vec<(u64, Event)> {
             agent: AgentId::new("reviewer-3"),
         },
     ));
-    // Done long ago, then 13 days ago, then a day and an hour before the end.
     log.push((
         AS_OF - 15 * day,
         synced("watch", "10", "Walk the wall", true),
@@ -407,8 +402,6 @@ fn the_day_count_moves_with_the_time_of_the_last_event() {
 
 #[test]
 fn a_quiet_daemons_view_served_later_drops_what_was_done_more_than_14_days_before() {
-    // Nothing happens after the last event; the page serves the same view
-    // a day, then two days, later.
     let view = view();
     let day_on = view.at(AS_OF + DAY_MS);
     assert_eq!(day_on.as_of_ms, Some(AS_OF + DAY_MS));
@@ -420,15 +413,12 @@ fn a_quiet_daemons_view_served_later_drops_what_was_done_more_than_14_days_befor
         [("watch#9", 14)]
     );
     assert_eq!(project(&view.at(AS_OF + 2 * DAY_MS), "watch").done, []);
-    // A clock behind the view's own time changes nothing.
     assert_eq!(view.at(AS_OF - DAY_MS), view);
 }
 
 #[test]
 fn a_dependency_first_heard_of_closed_is_not_listed_as_done() {
     let mut log = log();
-    // As the tracker sends a Depends-on target that was closed before the
-    // loop knew it: no title, no milestone, closed.
     log.push((
         AS_OF,
         Event::IssueSynced {
@@ -475,7 +465,6 @@ fn what_waits_on_a_person_is_under_its_project() {
                 cost: Some(Cost::Medium),
                 overturned: true,
             },
-            // Decision 3 is on watch#9, done: past its merge.
             Waiting::Problem {
                 issue: Some("watch#3".into()),
                 url: Some("https://tracker.example.com/ankh-morpork/watch/issues/3".into()),
@@ -510,7 +499,6 @@ fn what_waits_on_a_person_is_under_its_project() {
 fn an_approved_pull_request_a_person_merges_waits_on_them() {
     let mut w = world();
     w.issues.get_mut(&watch("4")).expect("synced").stage = Stage::Merging;
-    // Merged by the daemon, as when the setting is left out: nothing waits.
     let merge = |v: &PublicView| -> Vec<Waiting> {
         v.projects
             .iter()
@@ -570,8 +558,6 @@ fn a_problem_is_placed_by_its_key_alone() {
         subject(&w, "ankh-morpork/watch: a delivery"),
         Subject::Project(ProjectId::new("watch"))
     );
-    // The keys as the host lists them: an effect no part carried out, by
-    // its own words, and a project's own file that was not applied.
     let remove = crate::Effect::RemoveWorktree {
         folder: FolderId::new("yard-1"),
         project: ProjectId::new("watch"),
@@ -608,7 +594,6 @@ fn a_problem_is_placed_by_its_key_alone() {
         "{}",
         lines[0].0
     );
-    // A path that only starts like the folder's is another folder's.
     assert_eq!(
         subject(&w, &format!("remove the worktree {PATH}-old")),
         Subject::Daemon
@@ -619,11 +604,8 @@ fn a_problem_is_placed_by_its_key_alone() {
 #[test]
 fn nothing_private_reaches_the_projection() {
     let json = serde_json::to_string(&view()).expect("json");
-    // The one place the marker may stand is an option a decision took, which
-    // the page shows by design; the decisions here take it only on watch#4.
     assert!(!json.contains(MARK), "{json}");
     assert!(!json.contains(PATH), "{json}");
-    // The path in a decision's question and option is shown as its folder.
     assert!(json.contains("done in folder yard-1?"), "{json}");
     for word in [
         "author-2",

@@ -1,14 +1,6 @@
-//! What a step or an agent starts with, kept on its record (temet-work#385):
-//! the base commit of its work, the issue's text at the start, the stage brief
-//! or launch text, and the corpus manifest ([`crate::corpus`]). The daemon
-//! fills them at the start; a client sends only what it knows.
-//!
-//! The texts (the brief, the issue's text, each instruction file) are kept
-//! whole in `texts` under the issue's project and their SHA-256 key
-//! ([`crate::records::text_key`]), with no event of their own: a key names its
-//! one possible content, so every daemon that writes it writes the same row,
-//! and a daemon that holds only the issue's claim still puts it. The text goes
-//! in the batch before the start that marks it kept.
+//! What a step or an agent starts with, kept on its record: the base commit of
+//! its work, the issue's text, the brief or launch text and the corpus manifest,
+//! the texts kept whole under their key ([`crate::records::text_key`]).
 
 use crate::effect::Effect;
 use crate::event::Event;
@@ -19,17 +11,9 @@ use crate::records::{self, Text};
 use crate::world::World;
 
 impl World {
-    /// The commit the work of `issue` starts from, as the daemon knows it, the
-    /// first of:
-    /// 1. the head of the issue's pull request in the folder's project, or in
-    ///    the issue's first repository when there is no folder: a fix round, a
-    ///    review or a ruling goes on from the pull request;
-    /// 2. the commit the folder's HEAD was at when it was prepared for `issue`:
-    ///    an author's first round;
-    /// 3. the head of the default branch the code host's read last gave for
-    ///    that project: what TemeT's steps, whose worktrees the daemon never
-    ///    sees, and the readers start from, and a hand-made clone, which is
-    ///    never prepared.
+    /// The commit the work of `issue` starts from, as the daemon knows it: the
+    /// head of its pull request, else the commit the folder was prepared at,
+    /// else the head of the default branch the code host last gave.
     pub fn base_of(&self, issue: &IssueId, folder: Option<&FolderId>) -> Option<String> {
         let folder = folder.and_then(|f| self.folders.get(f));
         let project = folder.map_or(&issue.project, |f| &f.project);
@@ -144,11 +128,9 @@ impl crate::Host {
         (!text.is_empty()).then(|| (records::text_key(&text), text))
     }
 
-    /// Fills the start of an agent an `Effect::Run` is about to log: the key
-    /// of its launch text, its base and the key of its issue's text, and holds
-    /// those texts. Only an agent on an issue is filled. Returns the manifest
-    /// read to ask for once the start is applied. Events other daemons wrote,
-    /// or the store holds, never pass here, so they are never changed.
+    /// Fills the start of an agent on an issue that an `Effect::Run` is about
+    /// to log with its launch text key, base and issue text key, and holds those
+    /// texts. Returns the manifest read to ask for once the start is applied.
     pub(crate) fn stamp_start(
         &mut self,
         effect: &Effect,

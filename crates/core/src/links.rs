@@ -1,7 +1,5 @@
 //! The issues a pull request's description closes, read from its closing
-//! words: one reading for the code host part, which links a commit that landed
-//! to the issues its pull request closes ([`crate::Event::Landed`]), and for the
-//! mirror, which links a pull request to its issue.
+//! words, for the code host part ([`crate::Event::Landed`]) and the mirror.
 
 /// The words that close an issue, as the code hosts temet-work serves read
 /// them by default.
@@ -10,9 +8,8 @@ const WORDS: [&str; 9] = [
 ];
 
 /// The issue numbers `text` closes, in the order it names them, each once: a
-/// closing word in any case, at the start of a word, then one space, `#` and
-/// digits. A reference to another repository (`other/repo#3`) and a number
-/// with no closing word before it close nothing.
+/// closing word in any case at the start of a word, then one space, `#` and
+/// digits. A reference to another repository closes nothing.
 pub fn closes_in(text: &str) -> Vec<u64> {
     let mut found = Vec::new();
     let bytes = text.as_bytes();

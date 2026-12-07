@@ -1,8 +1,5 @@
-//! The objects a batch reports (#312): exactly those whose value changed, at
-//! the grain a store keeps them, and a world started from the objects is the
-//! world their events replay to. The logs are the moves tests' fixtures, which
-//! take an issue from new to done, through review rounds, an arbiter, a merge
-//! across two repositories and a person's move back to new.
+//! The objects a batch reports: exactly those whose value changed, and a world
+//! started from the objects is the world their events replay to.
 
 use super::*;
 use crate::objects::{Changes, ObjectKey, Snapshot};
@@ -20,8 +17,6 @@ fn logs() -> Vec<Vec<Event>> {
         Event::Resumed,
         Event::IssueStartedByPerson { issue: twelve() },
     ]);
-    // An agent on hex whose turn ends on a usage limit: its account is
-    // limited.
     let mut limited = in_review().log;
     limited.extend([
         Event::AgentStarted {
@@ -49,9 +44,6 @@ fn logs() -> Vec<Vec<Event>> {
             lost: false,
         },
     ]);
-    // An experiment that takes watch#12 into its variant arm and ends kept,
-    // with its outcome decision (#390): the issue's first start is kept on
-    // the wall clock.
     let mut experimented = done().log;
     {
         use crate::experiment::*;
@@ -153,7 +145,6 @@ fn timed(log: &[Event]) -> Vec<(u64, &Event)> {
 #[test]
 fn each_batch_reports_exactly_the_objects_whose_value_changed() {
     for log in logs() {
-        // Batches of one event, then two, then three, and so on.
         let mut w = World::default();
         let mut snapshot = Snapshot::of(&w);
         let mut kept = w.objects();
@@ -195,7 +186,6 @@ fn a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan() {
         !keys.iter().any(|k| matches!(k, ObjectKey::Plan(_))),
         "{keys:?}"
     );
-    // A round whose verdict the merge settled carries its outcome.
     assert!(
         l.w.issues[&twelve()]
             .reviews
@@ -262,7 +252,6 @@ fn a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one() {
             };
             assert_eq!(ids(&w), ids(&replayed), "the investigator's closed list");
         }
-        // The next event decides the same with or without the done plans.
         let (mut a, mut b) = (w, replayed);
         let next = Event::IssueSynced {
             issue: watch("14"),
@@ -321,8 +310,6 @@ fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {
     let loaded = whole.clone().without_done_plans();
     let h = loaded.held_out[&twelve()];
     assert!(h.plan && h.rounds >= 1, "{h:?}");
-    // The store holds every object; the daemon's world holds it without the
-    // done issue's plan and rounds.
     let mut store = whole;
     let mut w = World::from_loaded(loaded, BTreeMap::new());
     let mut snapshot = Snapshot::of(&w);
@@ -334,7 +321,6 @@ fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {
         assert!(changes.removed.contains(&ObjectKey::Round(twelve(), n)));
     }
     store.apply(&changes);
-    // What the store now holds is what the whole world holds after the reopen.
     let mut full = replayed;
     full.apply_at(at, &reopen());
     assert_eq!(store, full.objects());
@@ -357,7 +343,6 @@ fn a_world_started_from_its_objects_is_the_replayed_one() {
             crate::text::text(&replayed, &none)
         );
         assert_eq!(View::new(&loaded, &none), View::new(&replayed, &none));
-        // The next event applies to both alike.
         let (mut a, mut b) = (loaded, replayed);
         let next = Event::IssueSynced {
             issue: watch("14"),
@@ -397,8 +382,6 @@ fn a_loop_agents_start_records_its_effort() {
     assert_eq!(a.model.as_deref(), Some("deep"));
     assert_eq!(a.session_id.as_deref(), Some("vimes-1"));
     assert_eq!(a.base.as_deref(), Some("c0ffee"));
-    // The record is an object the store keeps whole, and a world loaded from
-    // the objects holds it.
     let loaded = World::from_loaded(w.objects(), w.catalog.clone());
     assert_eq!(loaded.agents[&agent("arbiter-3")], *a);
 }

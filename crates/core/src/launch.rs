@@ -17,23 +17,18 @@ pub const AGENT_VAR: &str = "TEMET_WORK_AGENT";
 pub const SECRET_VAR: &str = "TEMET_WORK_AGENT_TOKEN";
 
 /// The environment variable that gives the command line the person token
-/// instead of its file ([`person_token_path`]). A command that changes
-/// something and names no agent needs that token ([`crate::sender`]). Every
-/// agent is started with it set to empty, which tells the command line it runs
-/// in an agent's shell and must not read the file.
+/// instead of its file ([`person_token_path`]). Every agent is started with it
+/// set to empty, which tells the command line not to read the file.
 pub const PERSON_VAR: &str = "TEMET_WORK_PERSON_TOKEN";
 
 /// The environment variable that gives an agent on the daemon's machine the
-/// absolute path of the daemon's own `temet-work`. A command the runtime runs
-/// through the person's login shell, such as a status line, which rebuilds
-/// `PATH`, still runs the daemon's build through it.
+/// absolute path of the daemon's own `temet-work`, for commands run through a
+/// login shell that rebuilds `PATH`.
 pub const BIN_VAR: &str = "TEMET_WORK_BIN";
 
-/// The person-token file, from the values of `XDG_CONFIG_HOME` and `HOME`, each
-/// `None` when unset; an empty value counts as unset:
-/// `$XDG_CONFIG_HOME/temet-work/person-token`, else
-/// `$HOME/.config/temet-work/person-token`. Reading the environment and the
-/// file is left to the caller.
+/// The person-token file from the values of `XDG_CONFIG_HOME` and `HOME`, an
+/// empty value counting as unset: `$XDG_CONFIG_HOME/temet-work/person-token`,
+/// else `$HOME/.config/temet-work/person-token`.
 pub fn person_token_path(
     xdg_config_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
@@ -163,15 +158,12 @@ pub struct Launch {
     /// What it is told.
     pub brief: Brief,
     /// The earlier session this agent carries on, for interrupted work, a
-    /// later round or a message ([`crate::World::resume_for`]). The full brief
-    /// allows a fresh start if a work resume fails. A message-only resume
-    /// requires that session and never starts fresh.
+    /// later round or a message ([`crate::World::resume_of`]). A message-only
+    /// resume requires that session and never starts fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
     /// The account it starts under, with the folder its runtime keeps that
-    /// sign-in in ([`crate::accounts`]); none for the daemon's own sign-in. The
-    /// part that makes programs puts the folder in the runtime's own
-    /// variable, in place of the daemon's value.
+    /// sign-in in ([`crate::accounts`]); none for the daemon's own sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::model::AgentAccount>,
     /// The corpus variant it runs ([`crate::variants`]); none runs the corpus
@@ -259,10 +251,9 @@ pub enum InputBox {
     Unrecognised,
 }
 
-/// A runtime's check of a screen's text: a pure function, which reads nothing
-/// but the text it is given. The part that makes programs gives one for each
-/// runtime that has one, and the part that runs terminals calls it before and
-/// after it types into an agent ([`crate::World::input_checks`]).
+/// A runtime's check of a screen's text, a pure function of the text it is
+/// given. The part that runs terminals calls it before and after it types into
+/// an agent ([`crate::World::input_checks`]).
 #[derive(Clone, Copy)]
 pub struct InputCheck(pub fn(&str) -> InputBox);
 

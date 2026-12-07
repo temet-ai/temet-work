@@ -1,7 +1,6 @@
 //! An account's usage limit: recorded from an agent's limit error, holding
-//! back every start on that runtime and machine until a minute after the
-//! reset, ended by a logged [`Event::LimitReset`], listed by `status`, and
-//! kept alike by a replay and by the objects a store keeps.
+//! back every start on that account until a minute after the reset, and ended
+//! by a logged [`Event::LimitReset`].
 
 use std::collections::BTreeMap;
 
@@ -168,7 +167,6 @@ fn a_limit_error_limits_its_runtime_on_its_machine() {
             }
         )])
     );
-    // Other runtimes here and hex elsewhere are not limited.
     for (agent, runtime, machine, key) in [
         ("refiner-2", "omnian", LOCAL, "2"),
         ("refiner-3", "hex", "mac", "3"),
@@ -187,10 +185,8 @@ fn a_limit_error_limits_its_runtime_on_its_machine() {
         );
     }
     assert_eq!(w.limits.len(), 1, "{:?}", w.limits);
-    // An error with no reset time records nothing.
     w.apply_at(AT_1640 + MINUTE, &errored("refiner-2", None));
     assert_eq!(w.limits.len(), 1, "{:?}", w.limits);
-    // A second error with an earlier reset keeps the later opening.
     w.apply_at(AT_1640 + MINUTE, &errored("refiner-3", Some(AT_1640)));
     assert_eq!(
         w.limits[&hex_on("mac")].opens_ms,
@@ -199,8 +195,6 @@ fn a_limit_error_limits_its_runtime_on_its_machine() {
     );
     w.apply_at(AT_1640 + MINUTE, &errored("refiner-1", Some(AT_1640)));
     assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, AT_1740 + MINUTE);
-    // Once the agent was continued after this reset, the same limit coming
-    // back records nothing.
     let mut w = world_at(&limited());
     w.apply_at(
         AT_1740 + MINUTE,
@@ -228,7 +222,6 @@ fn a_reset_already_passed_holds_the_account_a_minute_from_the_error() {
     events.push((late, errored("refiner-1", Some(AT_1740))));
     let w = world_at(&events);
     assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, late + MINUTE);
-    // Without a time, the opening is a minute from the reset.
     let mut w = World::default();
     for (_, e) in &events {
         w.apply(e);
@@ -241,8 +234,6 @@ fn starts_on_a_limited_account_wait_for_the_reset() {
     let mut events = limited();
     events.push((AT_1640, group("klatch", "klatch", "omnian")));
     let mut w = world_at(&events);
-    // ankh#2 is taken for refining, but its hex refiner waits; klatch#1's
-    // omnian refiner starts.
     let taken = w.apply_at(AT_1640 + MINUTE, &sync("ankh", "2", 2));
     assert_eq!(refiners(&taken), Vec::<IssueId>::new());
     assert_eq!(w.issues[&issue("ankh", "2")].stage, Stage::Refining);
@@ -250,8 +241,6 @@ fn starts_on_a_limited_account_wait_for_the_reset() {
     assert_eq!(refiners(&other), [issue("klatch", "1")]);
     assert_eq!(refiners(&w.missing().start), [issue("klatch", "1")]);
 
-    // An issue in review with CI passed and no reviewer running, and the
-    // group's investigation, wait too.
     let review = issue("ankh", "3");
     w.apply(&sync("ankh", "3", 4));
     {
@@ -276,7 +265,6 @@ fn starts_on_a_limited_account_wait_for_the_reset() {
         round: 1
     }));
 
-    // Once the limit's end is logged, every start goes out again.
     assert_eq!(w.limit_due_ms(AT_1740), Some(AT_1740 + MINUTE));
     assert_eq!(w.limit_events(AT_1740 + MINUTE - 1), Vec::<Event>::new());
     let ends = w.limit_events(AT_1740 + MINUTE);
@@ -313,8 +301,6 @@ fn arbiter_group(effects: &[Effect]) -> Option<GroupId> {
 
 #[test]
 fn a_start_waits_on_the_account_of_the_group_its_stage_runs_in() {
-    // The watch refines, writes and reviews on hex; the arbiters arbitrate
-    // on omnian. Hex on this machine is limited.
     let mut events = limited();
     events[0].1 = group_doing(
         "watch",
@@ -335,8 +321,6 @@ fn a_start_waits_on_the_account_of_the_group_its_stage_runs_in() {
         i.group = Some(GroupId::new("watch"));
         i.plan = Some(Plan::default());
     }
-    // A blocking verdict starts the arbiter on omnian, which is open, though
-    // the issue was taken by the watch, whose hex is limited.
     let ruled = w.apply_at(
         AT_1640 + MINUTE,
         &Event::ReviewFinished {
@@ -356,7 +340,6 @@ fn a_start_waits_on_the_account_of_the_group_its_stage_runs_in() {
         Some(GroupId::new("arbiters"))
     );
 
-    // With omnian limited instead, the arbiter waits, though hex is open.
     w.limits.clear();
     w.limits.insert(
         Account {
@@ -438,7 +421,6 @@ fn the_account_of_a_start_is_where_its_launch_runs() {
             name: None,
         })
     );
-    // A round told to a running reviewer starts nothing.
     w.apply(&started(
         "reviewer-1",
         "watch",
@@ -459,7 +441,6 @@ fn the_account_of_a_start_is_where_its_launch_runs() {
 #[test]
 fn status_lists_each_active_limit_in_its_accounts_line() {
     let mut w = world_at(&limited());
-    // The daemon's clock at 16:45 UTC, the day of the limit.
     w.clock.now_ms = AT_1640 + 5 * MINUTE;
     let text = crate::text::text(&w, &BTreeMap::new());
     assert!(text.starts_with("Projects"), "{text}");
@@ -509,7 +490,6 @@ fn status_lists_each_active_limit_in_its_accounts_line() {
 
 #[test]
 fn a_restart_or_a_replay_during_a_limit_holds_the_same_limits() {
-    // Live, one event at a time, as a host applies them.
     let events = limited();
     let mut live = World::default();
     let mut snapshot = Snapshot::of(&live);
@@ -524,8 +504,6 @@ fn a_restart_or_a_replay_during_a_limit_holds_the_same_limits() {
         "the batch puts the limit"
     );
 
-    // A replay of the log and a world started from the store's objects hold
-    // the same limits, the time it opens included.
     assert_eq!(world_at(&events).limits, live.limits);
     let restarted = World::from_loaded(live.objects(), BTreeMap::new());
     assert_eq!(restarted.limits, live.limits);
@@ -536,7 +514,6 @@ fn a_restart_or_a_replay_during_a_limit_holds_the_same_limits() {
         folder: None,
     }));
 
-    // Its end is logged, removed from the store, and replayed alike.
     let end = live.limit_events(AT_1740 + MINUTE);
     live.apply_at(AT_1740 + MINUTE, &end[0]);
     let changes = snapshot.diff(&live);
@@ -551,7 +528,6 @@ fn the_daemon_is_called_when_the_account_opens() {
     let mut host = crate::Host::new(world_at(&limited()), Vec::new());
     let flushed = host.flush(AT_1640 + MINUTE).expect("flush");
     assert_eq!(flushed.next_ms, Some(AT_1740 + MINUTE));
-    // At the opening the limit's end is logged, and nothing more is due.
     let flushed = host.flush(AT_1740 + MINUTE).expect("flush");
     assert!(host.world().limits.is_empty());
     assert!(
@@ -580,7 +556,6 @@ fn a_start_on_the_builds_default_runtime_waits_on_that_runtimes_limit() {
             resumes: Vec::new(),
         },
     );
-    // A group from an older log, which names no agents.
     w.apply(&Event::GroupCreated {
         group: GroupId::new("old"),
         name: "The old watch".into(),

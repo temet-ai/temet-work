@@ -1,8 +1,6 @@
 //! Notes: what an agent, a person or an outside client learned on an issue,
-//! kept on it so the next agent of a stage, a reviewer or an arbiter reads it
-//! instead of a file on one machine. `temet-work note` records one; the loop
-//! refuses one it cannot keep with the reason, and the same id again records
-//! nothing.
+//! kept on it for the agents that come after. `temet-work note` records one;
+//! the same id again records nothing.
 
 use crate::command::Command;
 use crate::ids::{AgentId, IssueId};
@@ -23,14 +21,8 @@ pub fn is_uuid(id: &str) -> bool {
 
 impl World {
     /// The note a `note` command from `by` records: `Ok(None)` when a note with
-    /// its id is on record already, as when a writer sends again after a lost
-    /// answer, or why it is refused.
-    ///
-    /// An agent may note only on the open issue it works on, and not the same
-    /// text twice; a person or an outside client on any issue, a done one
-    /// too, as the history of its work (`temet move-state` sends the results
-    /// TemeT kept in files so). A done issue's notes the daemon loaded
-    /// without are read in before one is checked ([`crate::Host::rows_wait`]).
+    /// its id is on record already, or why it is refused. An agent may note only
+    /// on the open issue it works on; a person or an outside client on any issue.
     pub fn note(&self, by: Option<&AgentId>, command: &Command) -> Result<Option<Note>, String> {
         let Command::Note {
             issue,
@@ -156,8 +148,7 @@ impl World {
     }
 
     /// Why a note on `issue` may not name its step `step`: the issue has no
-    /// such step, or the step was imported and an import can still number it
-    /// again, since no step of the issue was started on the daemon
+    /// such step, or an import can still number it again
     /// ([`World::import_steps`]).
     fn note_step_refusal(&self, issue: &IssueId, step: u32) -> Result<(), String> {
         let Some(named) = self.steps.get(&(issue.clone(), step)) else {
@@ -185,12 +176,9 @@ impl World {
         out
     }
 
-    /// The notes on `issue` that a fresh agent of `role` there starts with:
-    /// for each role, the latest `handoff` of an agent of its role before it;
-    /// a reviewer also every note of the authors, an arbiter those of the
-    /// authors and the reviewers, and a refiner of an issue sent back those of
-    /// the refiners before it. The handoff comes first, then the rest oldest
-    /// first.
+    /// The notes on `issue` that a fresh agent of `role` there starts with: the
+    /// latest `handoff` of its role, then the notes of the roles it judges or
+    /// follows, oldest first.
     pub fn brief_notes_for(&self, issue: &IssueId, role: Role) -> Vec<&Note> {
         let on = self.notes_on(issue);
         let handoff = on

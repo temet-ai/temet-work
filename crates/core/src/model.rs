@@ -48,8 +48,7 @@ pub struct Check {
     pub proven_by: String,
     /// Where it stands, as the loop last learned it: waiting from the plan,
     /// running from the author's ready, passed or failed from the reviewer's
-    /// verdict. None in a plan from an older log. The loop sets it: a plan sent
-    /// with states has each replaced by waiting.
+    /// verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<CheckState>,
 }
@@ -112,7 +111,6 @@ pub struct Plan {
     /// The shell command that runs only the test that shows the bug a fix
     /// fixes, in the first repository's work folder: run at the merge base and
     /// at the head before each review round ([`crate::World::bug_test_due`]).
-    /// None for a plan that names none, and in older logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bug_test: Option<String>,
 }
@@ -155,9 +153,7 @@ pub struct Issue {
     #[serde(default)]
     pub branches: std::collections::BTreeMap<ProjectId, String>,
     /// The commit at the head of its pull request in each repository when the
-    /// code host last reported one; none for one never read, and in older logs.
-    /// An approved issue a person is to merge goes back to review when a read
-    /// finds another.
+    /// code host last reported one; none for one never read.
     #[serde(default)]
     pub heads: std::collections::BTreeMap<ProjectId, String>,
     /// The pull request a person closed without merging, in each repository
@@ -168,11 +164,10 @@ pub struct Issue {
     pub fix: Vec<String>,
     /// Whether the agent its stage needs ([`Self::to_tell`]) has heard what to
     /// do: the author what to fix, the reviewer that a new round is up or that
-    /// a commit pushed during the review passed its checks. A new agent hears
-    /// it in its brief.
+    /// a commit pushed during the review passed its checks.
     pub told: bool,
     /// Whether it is being fixed for CI or a merge, not for a review: the next
-    /// review keeps its round, so CI failures do not use up review rounds.
+    /// review keeps its round.
     pub fix_keeps_round: bool,
     /// Its latest review round; 0 before its first review.
     pub round: u8,
@@ -180,10 +175,8 @@ pub struct Issue {
     /// tracker closed and later reopened is worked again; one the loop closed
     /// stays closed.
     pub closed_by_loop: bool,
-    /// Whether the loop has known it open. One it first heard of closed, as a
-    /// dependency closed before the loop knew it, was never open here, and the
-    /// status page does not list it as done. Replay rebuilds it from the
-    /// events; a store keeps it in the issue's row, written only when true.
+    /// Whether the loop has known it open. One it first heard of closed was
+    /// never open here, and the status page does not list it as done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub was_open: bool,
     /// Whether one of its pull requests has merged. Reopening a done issue in
@@ -191,9 +184,8 @@ pub struct Issue {
     #[serde(default)]
     pub has_merged: bool,
     /// Whether a person's overturn of a ruling approved it: the review is not
-    /// asked again, and it merges once the checks pass. A ready naming a pull
-    /// request not on record, as after one is closed, ends the waiver and asks
-    /// for the review again.
+    /// asked again, and it merges once the checks pass, until a ready names a
+    /// pull request not on record.
     #[serde(default)]
     pub review_waived: bool,
     /// Its review rounds, in the order they finished.
@@ -205,28 +197,23 @@ pub struct Issue {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub person_checks: Vec<Check>,
     /// A person's last move of it to another stage (`temet-work move`), or send
-    /// of it to a refiner (`temet-work refine --send`), which is kept as a move
-    /// to refining; none before any, and in older logs. Every agent of the issue
+    /// of it to a refiner, kept as a move to refining. Every agent of the issue
     /// started before it has its step over for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
     /// How many times it went back to its author because the change failed: a
-    /// review's block, a failed CI run, an arbiter's ruling or a person's
-    /// overturn of an approval. A conflict, a pull request a person closed and
-    /// a merge the code host refused send it back too, but are not counted.
-    /// 0 in older logs.
+    /// block, a failed CI run, an arbiter's ruling or an overturned approval. A
+    /// conflict, a closed pull request and a refused merge send it back uncounted.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub send_backs: u8,
     /// The steps up its author took because it kept going back to be fixed,
     /// in order; the last one is what the author runs now
-    /// ([`crate::World::chosen`]). Empty until the second send-back, and in
-    /// older logs.
+    /// ([`crate::World::chosen`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub escalations: Vec<Escalation>,
     /// When a review round last went to a fresh author because the running one
     /// held too much context ([`crate::Event::AuthorRenewed`]): how many events
-    /// the loop had applied by then. An author that started before it has its
-    /// step over for good. None before any, and in older logs.
+    /// the loop had applied by then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewed_at: Option<u64>,
     /// The group its first agent was started for, and when. Set once from the
@@ -239,9 +226,7 @@ pub struct Issue {
     pub measured: Option<Measured>,
     /// How many of its verdicts and rulings came to each outcome, by role and
     /// the `[[agent]]` the agent ran as, sorted by those and without zero
-    /// counts. Kept on the issue so a load that holds out a done issue's rounds
-    /// and decisions still counts them. Empty until one is settled, and in older
-    /// logs.
+    /// counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<OutcomeCount>,
     /// The messages its agents sent each other (`temet-work tell`), oldest
@@ -254,17 +239,13 @@ pub struct Issue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<crate::tests_changed::TestReport>,
     /// The head its reviewer last heard of, in each repository where a commit
-    /// was pushed to the pull request during the review since: once CI has
-    /// passed on the new head, the reviewer is told to judge what changed since
-    /// it. Empty when no head changed in review after the reviewer heard of the
-    /// round or of the last such commit, and in older logs.
+    /// was pushed to the pull request during the review since. Once CI passes on
+    /// the new head, the reviewer is told to judge what changed since it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revised_from: std::collections::BTreeMap<ProjectId, String>,
     /// When a head last changed in review, or CI last failed on one pushed
-    /// during the review: how many events the loop had applied by then. A
-    /// message to the agent the stage needs written before it was about an
-    /// older head, so its arrival does not count as told. 0 before any, and in
-    /// older logs.
+    /// during the review: how many events the loop had applied by then. 0
+    /// before any.
     #[serde(default, skip_serializing_if = "is_none_yet")]
     pub tells_from: u64,
 }
@@ -288,8 +269,7 @@ fn is_zero(n: &u8) -> bool {
 
 /// One step up the escalation ladder for an issue's author, taken when the
 /// issue went back to be fixed again: a higher effort on the same agent, or
-/// the agent its agent escalates to. It holds what the author runs from then
-/// on, so the last one is all [`crate::World::chosen`] reads.
+/// the agent its agent escalates to. It holds what the author runs from then on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Escalation {
     /// The round the send-back that took it answered.
@@ -432,9 +412,7 @@ impl Review {
 impl Issue {
     /// The review round whose points the author's next ready answers: the
     /// latest one, while the issue is being fixed, when it is a block the
-    /// author has not replied to. The first ready after a block answers it,
-    /// whether the review, an arbiter's ruling or a failed check sent the change
-    /// back; a later ready answers none.
+    /// author has not replied to.
     pub fn block_to_answer(&self) -> Option<&Review> {
         if !matches!(self.stage, Stage::Fixing { .. }) {
             return None;
@@ -445,17 +423,15 @@ impl Issue {
     }
 
     /// Whether CI failed on a commit pushed to its pull request during its
-    /// review: it stays in review, its author fixes it now, in this review, and
-    /// its reviewer waits for a head whose checks pass. CI failing on the
-    /// change a ready named sends it back to its author instead.
+    /// review: it stays in review, its author fixes it now, and its reviewer
+    /// waits for a head whose checks pass.
     pub fn fixing_in_review(&self) -> bool {
         matches!(self.stage, Stage::InReview { .. }) && self.checks_ok == Some(false)
     }
 
-    /// The role whose agent its stage needs to hear what to do, which
-    /// [`Self::told`] says it has: the author what to fix, while it is being
-    /// fixed or fixes in review ([`Self::fixing_in_review`]); otherwise in review
-    /// the reviewer what to judge. None at any other stage.
+    /// The role whose agent its stage needs to hear what to do: the author
+    /// while it is being fixed or fixes in review ([`Self::fixing_in_review`]),
+    /// otherwise in review the reviewer. None at any other stage.
     pub fn to_tell(&self) -> Option<Role> {
         match self.stage {
             Stage::Fixing { .. } => Some(Role::Author),
@@ -494,10 +470,8 @@ impl Issue {
     }
 
     /// Whether a person closed it, as far as the loop can tell: done, not closed
-    /// by the loop after its merge, and with no pull request of its merged,
-    /// since one that merged may have closed it. A closed dependency the loop
-    /// never saw open has no title and does not count. An investigator files
-    /// none of these again; reopening one in the tracker takes it off this list.
+    /// by the loop after its merge, and with no pull request of its merged. A
+    /// closed dependency the loop never saw open does not count.
     pub fn closed_by_a_person(&self) -> bool {
         self.stage == Stage::Done
             && !self.closed_by_loop
@@ -506,9 +480,7 @@ impl Issue {
     }
 
     /// Whether it is merging, or one of its pull requests has merged and the
-    /// rest have not. A pull request can close its issue as it merges, so a
-    /// close in the tracker does not finish such an issue: the loop closes it
-    /// itself once the last one has merged.
+    /// rest have not. A close in the tracker does not finish such an issue.
     pub fn finishing(&self) -> bool {
         self.stage == Stage::Merging || !self.merged.is_empty()
     }
@@ -606,11 +578,9 @@ pub enum AgentState {
     },
     /// The session has ended.
     Ended,
-    /// Its runner cannot tell whether it is in a turn or between turns, as
-    /// when the screen it reads shows nothing it knows, or after its terminal
-    /// service restarted and has no state for it yet. Taken only by an agent last seen
-    /// working, so a state no one can tell is never shown as working. Nothing
-    /// is typed into it and it is neither reminded nor stopped.
+    /// Its runner cannot tell whether an agent last seen working is in a turn
+    /// or between turns. Nothing is typed into it and it is neither reminded
+    /// nor stopped.
     Unknown,
 }
 
@@ -630,9 +600,8 @@ pub struct Agent {
     /// The work folder it runs in, if any.
     pub folder: Option<FolderId>,
     /// The work folders it held when it started: an author's are its issue's,
-    /// one in each repository the issue changes, the first first. A reader
-    /// holds none. No author is given one of them while this agent runs, even
-    /// once its issue has let them go, since it may still change them.
+    /// one in each repository the issue changes, the first first. No author is
+    /// given one of them while this agent runs.
     #[serde(default)]
     pub held: Vec<FolderId>,
     /// What it is doing.
@@ -649,16 +618,12 @@ pub struct Agent {
     pub continued: Option<u64>,
     /// Whether its session ended while its issue still waited on it
     /// ([`crate::world::World::waiting_on`]) and its program was not lost. Only
-    /// such agents count toward the `starts` limit: one stopped because its issue
-    /// moved on had finished its step, and one whose program was lost, as to a
-    /// reboot, did not give up.
+    /// such agents count toward the `starts` limit.
     #[serde(default)]
     pub ended_waited_on: bool,
     /// Whether its session ended while its issue still waited on it and its
     /// program was lost. Such ends have a limit of their own, three times
-    /// `starts` ([`crate::world::LOST_PER_START`]), so a program lost at the
-    /// same point every run, as to an out-of-memory kill, is not started
-    /// forever.
+    /// `starts` ([`crate::world::LOST_PER_START`]).
     #[serde(default)]
     pub lost_waited_on: bool,
     /// The runtime it was started with; none for an agent from an older log.
@@ -684,11 +649,9 @@ pub struct Agent {
     /// after each batch for the brief to be sent. False for an agent never moved.
     #[serde(default)]
     pub briefed: bool,
-    /// Whether a person took it off `issue` (`temet-work unassign`, or an
-    /// assign of another agent in its place). It keeps `issue` for the record
-    /// and its stop, but no longer works on it: its step commands for it are
-    /// refused, nothing waits on it, its stop is asked for after each batch until it
-    /// has ended, and no fresh agent of its role starts on the issue until then.
+    /// Whether a person took it off `issue` (`temet-work unassign`, or an assign of another
+    /// agent). Its step commands are refused, nothing waits on it, and until it has ended its
+    /// stop is asked for and no fresh agent of its role starts on the issue.
     #[serde(default)]
     pub unassigned: bool,
     /// The id its runtime knows its session by, when the runtime was given one
@@ -710,9 +673,7 @@ pub struct Agent {
     pub heard: u64,
     /// The account it was started under, with that account's folder as it was
     /// then ([`crate::Event::AgentStarted`]); none for an agent started with
-    /// the daemon's own sign-in, and in older logs. It keeps this account and
-    /// folder until it ends, whatever the machine file says of the account
-    /// later, since its session's files are in that folder.
+    /// the daemon's own sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AgentAccount>,
     /// The effort its brief named; none when it named none, and in older logs.
@@ -743,10 +704,9 @@ pub struct Agent {
     /// ended with no reading, and in older logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Used>,
-    /// Whether it was started to hear a message (`temet-work tell`) while its
-    /// issue's stage needed no agent of its role: it resumed the session of the
-    /// last one. Nothing waits on it, and it is stopped once its turn ends
-    /// with no message waiting for it ([`crate::World::call_over`]).
+    /// Whether it resumed the last agent's session to hear a message
+    /// (`temet-work tell`) while its issue's stage needed no agent of its role
+    /// ([`crate::World::call_over`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub called: bool,
     /// Whether it has been seen working since the last message reached it
@@ -785,9 +745,8 @@ pub struct Used {
 }
 
 /// A message one agent of an issue sent the agent of another role on the same
-/// issue (`temet-work tell`). It moves no stage. The runner part types it into
-/// the recipient's terminal once its turn ends; a role with no agent running
-/// has the session of its last agent resumed to hear it.
+/// issue (`temet-work tell`). The runner part types it into the recipient's
+/// terminal once its turn ends.
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -830,9 +789,8 @@ pub struct AgentAccount {
 }
 
 /// An account the machine file declares (`[[account]]`): a sign-in of one
-/// runtime, kept in its own config folder on one machine. The person signs in
-/// there; temet-work reads, copies and stores no token, and starts an agent
-/// under the account by naming the folder in the runtime's own variable.
+/// runtime, kept in its own config folder on one machine. temet-work reads,
+/// copies and stores no token, and names the folder in the runtime's own variable.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccountFolder {
     /// The runtime it is a sign-in of, by its id in this build.
@@ -849,8 +807,7 @@ fn is_zero_u64(n: &u64) -> bool {
 
 /// The latest reading of the free space on the disk that holds a machine's work
 /// folders: the smallest free figure over its folders' disks, and when it was
-/// read. The host puts each machine's in the world ([`crate::World::disk_free`]);
-/// none is logged.
+/// read ([`crate::World::disk_free`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiskReading {
     /// The bytes free.
@@ -859,10 +816,9 @@ pub struct DiskReading {
     pub read_ms: u64,
 }
 
-/// Where a runtime's sign-in lives: one runtime on one machine, and, for an
-/// account the machine file declares ([`AccountFolder`]), that account's name.
-/// Every agent started under the same account shares its usage limits; an
-/// agent started with the daemon's own sign-in shares the account with no name.
+/// Where a runtime's sign-in lives: one runtime on one machine, and the name of an
+/// account the machine file declares ([`AccountFolder`]), none for the daemon's own
+/// sign-in. Agents under the same account share its usage limits.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -934,11 +890,9 @@ pub struct Reading {
 }
 
 impl AgentState {
-    /// When the limit an agent in this state waits on resets, for an agent last
-    /// continued after the limit that reset at `continued`: its turn ended in an
-    /// error whose line gives a reset time later than that. `None` for any other
-    /// state, including an error with no reset time or one already acted on:
-    /// such an agent is treated as idle.
+    /// When the limit an agent in this state waits on resets, when its turn
+    /// ended in an error whose reset time is later than `continued`. `None` for
+    /// any other state, and such an agent is treated as idle.
     pub fn limit_reset(&self, continued: Option<u64>) -> Option<u64> {
         match self {
             Self::Errored {
@@ -1196,24 +1150,17 @@ pub struct Folder {
     pub prepared: Option<IssueId>,
     /// The worktree removal asked for once it left the configuration and
     /// nothing held it, until its part reports it done
-    /// ([`crate::event::Event::WorktreeRemoved`]). Meanwhile no author is
-    /// given it, nor its path under another name, even when the
-    /// configuration lists it again.
+    /// ([`crate::event::Event::WorktreeRemoved`]). Meanwhile no author is given it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removing: Option<Removal>,
-    /// The issue whose merge, or close in its tracker, owes this main folder
-    /// its switch back to the default branch: it was prepared for that issue.
-    /// The switch back is asked for once no agent that held the folder runs
-    /// ([`crate::World::in_use`]), and owed until its part reports it ran
-    /// ([`crate::event::Event::SwitchBackFinished`]). Meanwhile no author is
-    /// given the folder, nor its path under another name.
+    /// The issue whose merge or close owes this main folder its switch back to
+    /// the default branch, until its part reports it ran
+    /// ([`crate::event::Event::SwitchBackFinished`]). Meanwhile no author is given it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_back: Option<IssueId>,
     /// Whether its checkout (a worktree's `checkout`, or a main folder itself)
-    /// is cloned from the code host when it is not there yet, before the
-    /// folder is prepared: the machine file gave `folders_in` for it
-    /// ([`crate::event::Event::FolderClones`]). False for a checkout the
-    /// person made, which must exist.
+    /// is cloned from the code host when it is not there yet, as the machine
+    /// file's `folders_in` asks ([`crate::event::Event::FolderClones`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clones: bool,
     /// The commit the folder's HEAD was at when it was prepared for
@@ -1452,10 +1399,8 @@ impl Point {
 
 impl Decision {
     /// What a ruling records when it is made: an approval costs high to undo,
-    /// since once the change merges the loop does not take it back; sending the
-    /// change back costs low, since overturning it throws no work away (the
-    /// author's fix finishes and the issue merges once the checks pass). Both
-    /// stop being cheap at the issue's merge.
+    /// and sending the change back costs low. Both stop being cheap at the
+    /// issue's merge.
     pub fn ruling_cost(approve: bool) -> (Cost, Point) {
         let cost = if approve { Cost::High } else { Cost::Low };
         (cost, Point::Merge)
@@ -1719,11 +1664,8 @@ pub struct Note {
 }
 
 /// The most bytes a note's text holds: what the database's search index of a
-/// note (a tsvector, at most 1 MB) takes. A note is as long as its writer needs:
-/// a brief or a message cuts a long one at [`fit::ITEM_CHARS`](crate::fit::ITEM_CHARS)
-/// and names the command that prints it whole, so it costs no agent its context.
-/// The cap was 16,000 bytes until 3 Dec 2026, and plans of 18 to 49 KB were
-/// refused under it.
+/// note takes. A brief or a message cuts a long note short and names the
+/// command that prints it whole.
 pub const NOTE_BYTES: usize = 1_000_000;
 
 impl Note {
@@ -1737,9 +1679,8 @@ impl Note {
 }
 
 /// An issue's workflow, as a person or an outside client set it last
-/// (`set_workflow`), so every machine that reaches the daemon reads one copy:
-/// its stages, and whether it runs. The core keeps the stages as they came and
-/// reads none of them.
+/// (`set_workflow`): its stages, and whether it runs. The core keeps the stages
+/// as they came and reads none of them.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IssueWorkflow {
     /// The issue.
@@ -1755,9 +1696,7 @@ pub struct IssueWorkflow {
     #[serde(default)]
     pub runs: bool,
     /// The name of the last stage that runs by itself; none runs the workflow
-    /// to its end. It is kept whether `runs` is true or false, so switching
-    /// the workflow off and on keeps the stop. The core does not check it
-    /// against the stages, since it reads none of them.
+    /// to its end. It is kept whether `runs` is true or false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
     /// When the client made the change, in milliseconds since 1970: a set
@@ -1773,10 +1712,8 @@ pub const WORKFLOW_BYTES: usize = 64 * 1024;
 pub const WORKFLOW_UNTIL_CHARS: usize = 64;
 
 /// One run of a stage of an issue's workflow: one session or one command,
-/// numbered on per issue from 1 by the daemon (`start_step`), so every
-/// machine that reaches the daemon sees one numbering and no stage runs twice
-/// at once. The body is the client's: the core keeps it as it came and reads
-/// none of it.
+/// numbered on per issue from 1 by the daemon (`start_step`). The body is the
+/// client's: the core keeps it as it came and reads none of it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IssueStep {
     /// The issue.
@@ -1868,11 +1805,9 @@ pub fn feedback_text(text: &str) -> String {
     text.chars().take(FEEDBACK_TEXT_CHARS).collect()
 }
 
-/// What a read of a step's session in the service that captures sessions
-/// found: a person's corrections in it, the judge's verdicts on it, and the
-/// lessons it was given, with the lesson arm it was in. Each list keeps at
-/// most [`FEEDBACK_MOST`] entries, and each text at most
-/// [`FEEDBACK_TEXT_CHARS`] characters.
+/// What a read of a step's session found: a person's corrections, the judge's
+/// verdicts and the lessons it was given, each list at most [`FEEDBACK_MOST`]
+/// entries and each text at most [`FEEDBACK_TEXT_CHARS`] characters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionFeedback {
     /// Whether the read found the session.
@@ -2125,9 +2060,7 @@ pub struct ImportedStep {
 }
 
 /// The most bytes a step's body takes, as JSON: as many as a note's text
-/// ([`NOTE_BYTES`]), since a body holds what its client keeps of the step,
-/// such as the context a stage was started with. The cap was 64 KiB until
-/// 3 Dec 2026, and TemeT's steps of 69 to 132 KB were refused under it.
+/// ([`NOTE_BYTES`]).
 pub const STEP_BODY_BYTES: usize = NOTE_BYTES;
 
 /// The most characters a step's seat takes ([`IssueStep::seat`]); a seat that
@@ -2142,10 +2075,8 @@ pub const STEP_LEASE_MS: u64 = 3 * 60 * 1000;
 pub const STEP_ONCE_MS: u64 = 60 * 1000;
 
 /// A lease an outside client holds on a project, by the client's own name for
-/// it (`kind`) and a key of its choosing, so one client process on one
-/// machine at a time does what the lease is for. The core reads neither name.
-/// The record stays when the lease is given or lapses, with no holder, so the
-/// next holder gets the epoch after its last.
+/// it (`kind`) and a key of its choosing. The record stays with no holder when
+/// the lease is given or lapses.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClientLease {
     /// The project.

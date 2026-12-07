@@ -1,9 +1,6 @@
 //! The core of temet-work: the objects the system works with, the work loop as a
-//! pure state machine, and the contract every part meets.
-//!
-//! The core does no I/O, names no tool or service, and holds no UI type. The
-//! tests in `tests/parts.rs` check all three. It changes only for something every
-//! part gains.
+//! pure state machine, and the contract every part meets. It does no I/O, names
+//! no tool or service, and holds no UI type.
 
 pub mod accounts;
 pub mod activity;
@@ -88,10 +85,9 @@ pub struct IssueText {
 pub enum Answer {
     /// The text, made now.
     Now(String),
-    /// Work that makes the text, or the reason it could not, run away from the
-    /// daemon's loop: it may fetch from a code host, and the loop answers other
-    /// requests and polls its parts meanwhile. It holds no part, only what the
-    /// read needs. It blocks, so the daemon runs it on a thread of its pool.
+    /// Blocking work that makes the text, or the reason it could not, which the
+    /// daemon runs on a thread of its pool. It holds no part, only what the
+    /// read needs.
     Later(Box<dyn FnOnce() -> Result<String, String> + Send>),
     /// The same as a future, which the daemon runs on its runtime, where
     /// waiting on the network holds no thread.
@@ -121,18 +117,14 @@ impl std::fmt::Debug for Answer {
 
 /// A part of temet-work: one job of the loop, such as the tracker, the runner
 /// or the store. Services (an outside tool each) plug into the parts they
-/// serve. The root package registers each compiled-in part once, behind its
-/// own feature.
+/// serve.
 pub trait Part: Send {
     /// A short, stable id. It is also the part's feature name.
     fn id(&self) -> &'static str;
 
     /// What the part has seen and what it wants done, with no I/O: the events
-    /// its services have brought in (an agent that went idle), the work that is
-    /// due (a sync with its tracker), and when it is next due on its own. The
-    /// host calls it after every batch it applies, at the time it last asked
-    /// for, and when the part's [`Wake`] is called. `now_ms` is the daemon's
-    /// clock, so a part keeps its own schedule without reading one.
+    /// its services brought in, the work that is due, and when it is next due.
+    /// `now_ms` is the daemon's clock.
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
         let _ = (world, now_ms);
         Due::nothing()
@@ -173,8 +165,7 @@ pub trait Part: Send {
     }
 
     /// What `agent`'s terminal shows now, if this part runs it: the text, or
-    /// work that reads it away from the daemon's loop, since a read asks the
-    /// terminal's runner.
+    /// work that reads it away from the daemon's loop.
     fn screen(&mut self, agent: &ids::AgentId) -> Option<Result<Answer, String>> {
         let _ = agent;
         None
@@ -197,8 +188,7 @@ pub trait Part: Send {
 
     /// The web addresses this part gives for the projects and areas it holds,
     /// made from their names in the configuration: a tracker part gives where
-    /// their issues are, a code-host part where their code is. It asks nothing
-    /// of any service. The host puts them in the world after each batch.
+    /// their issues are, a code-host part where their code is.
     fn addresses(
         &self,
         world: &World,
@@ -208,20 +198,15 @@ pub trait Part: Send {
     }
 
     /// The address git clones each project's repository from, for the
-    /// projects this part's services hold: a code-host part gives them. It asks
-    /// nothing of any service. The host puts them in the world after each
-    /// batch ([`World::clone_addresses`]).
+    /// projects this part's services hold ([`World::clone_addresses`]).
     fn clone_addresses(&self, world: &World) -> std::collections::BTreeMap<ids::ProjectId, String> {
         let _ = world;
         std::collections::BTreeMap::new()
     }
 
     /// The program that reads each live agent's session on the agent's
-    /// machine, for each agent whose runtime has a reader: it prints one line,
-    /// a [`model::Reading`] as JSON, or nothing. A harness part gives them; it
-    /// asks nothing of any service. The host puts them in the world after each
-    /// batch ([`World::usage_programs`]), for the part that runs programs on
-    /// agents' machines.
+    /// machine, for each agent whose runtime has a reader: it prints one
+    /// [`model::Reading`] as JSON, or nothing ([`World::usage_programs`]).
     fn usage_programs(
         &self,
         world: &World,
@@ -238,28 +223,22 @@ pub trait Part: Send {
     }
 
     /// The latest reading of each live agent's session this part has taken
-    /// in, from the programs in [`World::usage_programs`]. The host puts them
-    /// in the world after each batch ([`World::readings`]). A live agent's is
-    /// not logged; the last one of an agent that ends is, as
-    /// [`Event::AgentUsed`], built by the host ([`used::at_end`]).
+    /// in, from the programs in [`World::usage_programs`] ([`World::readings`]).
+    /// Only the last one of an agent that ends is logged ([`Event::AgentUsed`]).
     fn readings(&self) -> std::collections::BTreeMap<ids::AgentId, model::Reading> {
         std::collections::BTreeMap::new()
     }
 
     /// The latest reading of the free space on the disk that holds each
     /// machine's work folders ([`World::disk_machines`]), as this part has
-    /// taken them in. The host puts them in the world after each batch
-    /// ([`World::disk_free`]); none is logged.
+    /// taken them in ([`World::disk_free`]); none is logged.
     fn disk_free(&self) -> std::collections::BTreeMap<ids::MachineId, model::DiskReading> {
         std::collections::BTreeMap::new()
     }
 
     /// The program that reads each account's usage windows on its machine
     /// ([`usage::RawReading`] lines), for each account with a live agent whose
-    /// runtime has a reader. A harness part gives them; it asks nothing of any
-    /// service. The host puts them in the world after each batch
-    /// ([`World::account_programs`]), for the part that runs programs on
-    /// agents' machines.
+    /// runtime has a reader ([`World::account_programs`]).
     fn account_programs(
         &self,
         world: &World,
@@ -270,10 +249,7 @@ pub trait Part: Send {
 
     /// The program that checks each declared account's sign-in on its machine
     /// ([`World::account_folders`]), for each account whose runtime has a
-    /// check: it prints one [`launch::SignIn`] as JSON. A harness part gives
-    /// them; it asks nothing of any service. The host puts them in the world
-    /// after each batch ([`World::sign_in_programs`]), for the part that runs
-    /// programs on machines.
+    /// check: it prints one [`launch::SignIn`] as JSON.
     fn sign_in_programs(
         &self,
         world: &World,
@@ -284,8 +260,7 @@ pub trait Part: Send {
 
     /// When the runtime last gave each account's usage window, as this part's
     /// reads of [`World::account_programs`] found it, by account and the
-    /// window's length in minutes. The host puts them in the world after each
-    /// batch ([`World::usage_confirmed`]); none is logged.
+    /// window's length in minutes ([`World::usage_confirmed`]).
     fn usage_confirmed(&self) -> std::collections::BTreeMap<(model::Account, u32), u64> {
         std::collections::BTreeMap::new()
     }
@@ -304,13 +279,9 @@ pub trait Part: Send {
         false
     }
 
-    /// What the part keeps of its services' last answers that a daemon taking
-    /// its work over, or starting again, should start from: a tracker's issue
-    /// texts with their ETags, so its first requests are conditional. Each
-    /// call gives those kept or dropped since the last; a daemon that shares
-    /// its store keeps them in the store's facts ([`crate::Batch::facts`]) and
-    /// gives them back at start ([`crate::Host::seed`]). None for a part that
-    /// keeps nothing.
+    /// What the part keeps of its services' last answers for a daemon that
+    /// takes its work over or starts again, such as a tracker's issue texts with
+    /// their ETags. Each call gives those kept or dropped since the last.
     fn kept(&mut self) -> Vec<Fact> {
         Vec::new()
     }

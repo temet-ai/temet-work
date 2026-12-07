@@ -1,13 +1,6 @@
 //! A person's move of an issue to another stage (`temet-work move`): which moves
 //! the loop takes, what each does to the issue's agents, folders, pull requests
 //! and review rounds, and what the reply says.
-//!
-//! Two moves are taken, both backwards: to new, so the issue is refined again
-//! from nothing, and to ready, so a new author does it again from its plan.
-//! Every other move skips a step the loop or an agent owns, or would undo a
-//! merge, and is refused with its reason. [`World::may_move`] is the one rule:
-//! the command is checked by it and the view lists the moves it takes, so the
-//! window offers only moves the daemon takes.
 
 use crate::effect::Effect;
 use crate::ids::{IssueId, ProjectId};
@@ -18,14 +11,8 @@ use crate::world::World;
 
 impl World {
     /// Why a person may not move `issue` to `to`; `Ok` when the move is taken.
-    /// Taken: to new from refining, ready, working, in review, fixing or with
-    /// the arbiter, and to ready from working, in review, fixing or with the
-    /// arbiter, while none of its pull requests has merged. Refused: a word this
-    /// build does not know; any move out of done (reopen it in its tracker), of
-    /// an issue merging, or of one with a pull request merged (the loop cannot
-    /// undo a merge); to the stage it is at; to done (close it in its tracker);
-    /// to ready before it has a plan; and to every other stage, which the loop
-    /// or an agent moves it to.
+    /// While no pull request has merged it may go to new from refining through the
+    /// arbiter, or to ready from working through the arbiter; any other is refused.
     pub fn may_move(&self, issue: &Issue, to: StageWord) -> Result<(), String> {
         let id = &issue.id;
         let at = text::stage(issue.stage);
@@ -124,10 +111,8 @@ impl World {
     }
 
     /// Whether `agent` started, or was assigned to its issue, before a person
-    /// last moved that issue. Its step is
-    /// over for good ([`World::over_for_good`]), whatever stage the issue has
-    /// reached since, and it is not the issue's agent of its role
-    /// ([`World::running`]), so a fresh one starts in its place.
+    /// last moved that issue. Its step is then over for good
+    /// ([`World::over_for_good`]).
     pub fn before_move(&self, agent: &Agent) -> bool {
         agent
             .issue
@@ -175,11 +160,8 @@ impl World {
     }
 
     /// Applies a person's move of `issue` to `stage`, when [`World::may_move`]
-    /// takes it, through [`World::take_back`]. Back to new it has no group and
-    /// no plan, and is taken for refining in its turn; back to ready it keeps
-    /// both, with each check waiting, and a new author starts once a folder is
-    /// free. Its decisions and its issue-level settings stay. While the daemon is held the stops and releases are made at
-    /// once, and nothing starts on it until a person resumes it.
+    /// takes it, through [`World::take_back`]. Back to new it loses its group
+    /// and plan; back to ready it keeps both, with each check waiting.
     pub(crate) fn apply_move(&mut self, issue: &IssueId, stage: Stage, out: &mut Vec<Effect>) {
         let Some(i) = self.issues.get(issue) else {
             return;
@@ -200,15 +182,9 @@ impl World {
         }
     }
 
-    /// What a person's move and a person's send to a refiner
-    /// (`temet-work refine --send`) do alike to `issue`, which goes to `to`.
-    /// Every agent on the issue that has not ended is stopped, and its step is
-    /// over for good, also once a fresh agent works on the issue
-    /// ([`World::before_move`]). Every work folder it held is released, though
-    /// no author is placed in one while an agent that held it runs
-    /// ([`World::in_use`]). Its pull requests, branches and closed-pull notes,
-    /// fix points, approval, check results, review waiver and review rounds go,
-    /// so its next change starts at round 1. The caller sets the stage.
+    /// What a person's move and a send to a refiner do alike to `issue`: its
+    /// agents are stopped, its work folders released, and its pull requests,
+    /// checks and review rounds go. The caller sets the stage.
     pub(crate) fn take_back(&mut self, issue: &IssueId, to: Stage, out: &mut Vec<Effect>) {
         out.extend(
             self.agents
@@ -218,7 +194,6 @@ impl World {
                     agent: a.id.clone(),
                 }),
         );
-        // Before the rounds go: what came of them is kept in the counts.
         self.settle_taken_back(issue);
         let at = self.applied;
         let Some(i) = self.issues.get_mut(issue) else {
@@ -237,7 +212,6 @@ impl World {
         i.round = 0;
         i.review_waived = false;
         i.reviews.clear();
-        // Moved by a person, it starts the ladder again.
         i.send_backs = 0;
         i.escalations.clear();
         i.moved = Some(Moved { at, to });

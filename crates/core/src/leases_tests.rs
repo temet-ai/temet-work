@@ -151,15 +151,12 @@ fn a_free_lease_is_taken_at_epoch_one_and_its_holder_takes_it_again_at_the_same_
         }]
     );
     assert_eq!(next, Some(T0 + TERM));
-    // The same process takes it again a minute on: the same epoch, a new
-    // term, and no event.
     let again = the_lease(send(&mut host, T0 + 60_000, &take("morpork", 4242, TERM)));
     assert_eq!(again.epoch, 1);
     assert_eq!(again.until_ms, T0 + 60_000 + TERM);
     let (events, next) = flushed(&mut host, T0 + 60_000);
     assert!(events.is_empty(), "{events:?}");
     assert_eq!(next, Some(T0 + 60_000 + TERM));
-    // `leases` answers it from memory, with the term the take gave.
     assert_eq!(
         send(&mut host, T0 + 61_000, &Command::Leases { project: ankh() }),
         Reply::Leases {
@@ -172,7 +169,6 @@ fn a_free_lease_is_taken_at_epoch_one_and_its_holder_takes_it_again_at_the_same_
 fn a_take_of_a_held_lease_is_refused_naming_its_holder_and_term() {
     let mut host = Host::new(world(), Vec::new());
     send(&mut host, T0, &take("morpork", 4242, TERM));
-    // Another machine, and another process on the same machine, are refused.
     for (machine, pid) in [("pseudopolis", 4242), ("morpork", 4243)] {
         let why = refusal(send(&mut host, T0 + 1_000, &take(machine, pid, TERM)));
         assert_eq!(
@@ -180,7 +176,6 @@ fn a_take_of_a_held_lease_is_refused_naming_its_holder_and_term() {
             "the lease drive/morpork of ankh is held by morpork pid 4242 until 1764770180000"
         );
     }
-    // A lease with no key goes by its kind alone, and is a lease of its own.
     let hub = Command::TakeLease {
         project: ankh(),
         kind: "hub".into(),
@@ -211,7 +206,6 @@ fn a_lease_not_renewed_lapses_once_and_the_next_holder_gets_the_next_epoch() {
     let mut host = Host::new(world(), Vec::new());
     send(&mut host, T0, &take("morpork", 4242, TERM));
     flushed(&mut host, T0);
-    // A renewal within its term moves the lapse on, and writes nothing.
     let renewed = the_lease(send(&mut host, T0 + 120_000, &renew(1, TERM)));
     assert_eq!(renewed.until_ms, T0 + 120_000 + TERM);
     let f = host.flush(T0 + 120_000).expect("flushed");
@@ -225,10 +219,8 @@ fn a_lease_not_renewed_lapses_once_and_the_next_holder_gets_the_next_epoch() {
         "a renewal writes no row"
     );
     assert_eq!(f.next_ms, Some(T0 + 120_000 + TERM));
-    // Its old term passes with nothing lapsed.
     let (events, _) = flushed(&mut host, T0 + TERM);
     assert!(lapsed(&events).is_empty(), "{events:?}");
-    // The new one passes, and the lease lapses once, with no holder.
     let at = T0 + 120_000 + TERM;
     let (events, next) = flushed(&mut host, at);
     assert_eq!(
@@ -246,13 +238,10 @@ fn a_lease_not_renewed_lapses_once_and_the_next_holder_gets_the_next_epoch() {
         send(&mut host, at + 1, &Command::Leases { project: ankh() }),
         Reply::Leases { leases: vec![] }
     );
-    // Its holder may not renew it: it takes it again, as a new holder.
     let why = refusal(send(&mut host, at + 2, &renew(1, TERM)));
     assert!(why.contains("take it again"), "{why}");
     let second = the_lease(send(&mut host, at + 3, &take("pseudopolis", 9, TERM)));
     assert_eq!(second.epoch, 2);
-    // A give frees it, and the next take, by the holder that gave it, is
-    // epoch 3: no epoch is used twice.
     assert_eq!(
         send(&mut host, at + 4, &give(2)),
         Reply::Done {
@@ -283,8 +272,6 @@ fn a_take_after_a_term_passed_hears_the_lapse_first() {
     let mut host = Host::new(world(), Vec::new());
     send(&mut host, T0, &take("morpork", 4242, TERM));
     flushed(&mut host, T0);
-    // Another machine takes it the moment its term passes, before the lease
-    // loop is called: the lapse is logged before the take.
     let lease = the_lease(send(&mut host, T0 + TERM, &take("pseudopolis", 9, TERM)));
     assert_eq!(lease.epoch, 2);
     let (events, _) = flushed(&mut host, T0 + TERM);
@@ -305,7 +292,6 @@ fn a_renewal_or_a_give_at_a_stale_epoch_is_refused() {
     send(&mut host, T0 + 1, &give(1));
     send(&mut host, T0 + 2, &take("pseudopolis", 9, TERM));
     flushed(&mut host, T0 + 2);
-    // The first holder, which lost the lease, names epoch 1.
     for command in [renew(1, TERM), give(1)] {
         assert_eq!(
             refusal(send(&mut host, T0 + 3, &command)),
@@ -314,7 +300,6 @@ fn a_renewal_or_a_give_at_a_stale_epoch_is_refused() {
     }
     let (events, _) = flushed(&mut host, T0 + 3);
     assert!(events.is_empty(), "{events:?}");
-    // The lease is still the second holder's, until its own term.
     let held = send(&mut host, T0 + 4, &Command::Leases { project: ankh() });
     assert_eq!(the_lease(held).until_ms, T0 + 2 + TERM);
 }
@@ -370,8 +355,6 @@ fn an_agent_is_refused_bad_names_and_terms_are_refused_and_anyone_may_read() {
         let why = w.check(None, &command).expect_err("refused");
         assert!(why.contains(part), "{part}: {why}");
     }
-    // The longest kind and key, with every character they may take, and
-    // the longest term, are kept.
     let kind = "Az09._/@:-".repeat(10);
     let event = w
         .check(None, &{
@@ -402,12 +385,10 @@ fn claims(daemon: &str, mine: bool, holder: &str) -> Claims {
 
 #[test]
 fn a_daemon_that_takes_a_projects_claim_over_gives_its_held_leases_a_whole_term() {
-    // Daemon a keeps ankh's leases; morpork takes one at T0.
     let mut a = Host::new(world(), Vec::new());
     a.set_claims(Some(claims("vimes", true, "")));
     send(&mut a, T0, &take("morpork", 4242, TERM));
     let (taken, _) = flushed(&mut a, T0);
-    // Daemon b follows it, and refuses the lease's commands, naming a.
     let mut b = Host::new(world(), Vec::new());
     b.set_claims(Some(claims("carrot", false, "vimes")));
     for e in &taken {
@@ -421,19 +402,15 @@ fn a_daemon_that_takes_a_projects_claim_over_gives_its_held_leases_a_whole_term(
         let why = refusal(send(&mut b, T0 + 1_000, &command));
         assert!(why.contains("kept by vimes"), "{why}");
     }
-    // b lapses nothing it does not keep.
     let (events, next) = flushed(&mut b, T0 + TERM);
     assert!(lapsed(&events).is_empty(), "{events:?}");
     assert_eq!(next, None);
-    // morpork renews with a every two minutes, in memory alone.
     for m in [2, 4, 6, 8] {
         let at = T0 + m * 60_000;
         send(&mut a, at, &renew(1, TERM));
         let (events, _) = flushed(&mut a, at);
         assert!(events.is_empty(), "{events:?}");
     }
-    // At T0 + 10 min the claim moves to b. The record's term passed seven
-    // minutes ago, but b lapses nothing: it gives the lease a whole term.
     let at = T0 + 10 * 60_000;
     b.set_claims(Some(claims("carrot", true, "")));
     let why = refusal(send(&mut b, at, &take("pseudopolis", 9, TERM)));
@@ -451,7 +428,6 @@ fn a_daemon_that_takes_a_projects_claim_over_gives_its_held_leases_a_whole_term(
         the_lease(send(&mut b, at + 1_000, &renew(1, TERM))).until_ms,
         at + 1_000 + TERM
     );
-    // A daemon that loads the world does the same.
     let loaded = World::from_loaded(b.world().objects(), Default::default());
     assert_eq!(loaded.client_leases, b.world().client_leases);
     let mut c = Host::new(loaded, Vec::new());
@@ -459,7 +435,6 @@ fn a_daemon_that_takes_a_projects_claim_over_gives_its_held_leases_a_whole_term(
     let (events, next) = flushed(&mut c, later);
     assert!(lapsed(&events).is_empty(), "{events:?}");
     assert_eq!(next, Some(later + LEASE_MOST_MS));
-    // And then lapses it, once its whole term passes unrenewed.
     let (events, _) = flushed(&mut c, later + LEASE_MOST_MS);
     assert_eq!(lapsed(&events).len(), 1, "{events:?}");
 }
@@ -495,7 +470,6 @@ fn the_wire_forms_are_the_contracts() {
         }),
         Some(reply)
     );
-    // A watcher hears a give or a lapse as the lease with no holder.
     let gone = ClientLease {
         holder: None,
         ..taken
@@ -513,7 +487,6 @@ fn the_wire_forms_are_the_contracts() {
             r#"{"reply":"leases","leases":[{"project":"ankh","kind":"drive","key":"morpork","holder":null,"epoch":1,"until_ms":1764770180000}]}"#
         );
     }
-    // A key left out is none.
     let keyless: Command =
         serde_json::from_str(r#"{"command":"leases","project":"ankh"}"#).expect("a command");
     assert_eq!(keyless, Command::Leases { project: ankh() });
@@ -525,7 +498,6 @@ fn a_project_being_removed_takes_no_lease() {
     for name in ["omit", "dawids-macbook-pro-2"] {
         assert!(w.take_lease(None, &take(name, 1, TERM)).is_ok(), "{name}");
     }
-    // The configuration drops it while an issue's work there finishes.
     w.projects.get_mut(&ankh()).expect("ankh").leaving = true;
     let why = w
         .take_lease(None, &take("morpork", 1, TERM))

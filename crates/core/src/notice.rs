@@ -1,9 +1,6 @@
 //! What the loop tells people outside it as it goes: an issue that changed
-//! stage, a decision an agent recorded, a problem line that appeared. The host
-//! works each one out as it applies events and lists problems, and offers it
-//! to the parts as [`crate::Effect::Notify`]; a part that delivers notices
-//! sends it to wherever the project's `notify` setting names. Notices are not
-//! events: none is logged, so replaying the log at start gives none.
+//! stage, a decision an agent recorded, a problem line that appeared. Each is
+//! offered to the parts as [`crate::Effect::Notify`] and none is logged.
 
 use crate::ids::{IssueId, ProjectId};
 use crate::model::Stage;

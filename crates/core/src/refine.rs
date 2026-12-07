@@ -19,11 +19,8 @@ pub fn title(text: &str) -> String {
 
 impl World {
     /// The event a `refine` from `by` becomes, or why it is refused; none when it
-    /// changes nothing and sends nothing. Only a person refines. A title equal to
-    /// the issue's is not written again, and an empty one is refused. Each check
-    /// is stored with its controls dropped, as a plan's are, and one with an
-    /// empty done_when is refused; checks equal to the issue's change nothing. A
-    /// send is refused for the reasons [`Self::may_send`] gives.
+    /// changes nothing. Only a person refines; an empty title, a check with an empty
+    /// done_when and a send [`Self::may_send`] refuses are refused.
     pub(crate) fn refined(
         &self,
         by: Option<&AgentId>,
@@ -98,10 +95,8 @@ impl World {
     }
 
     /// The group a person's send hands `issue` to: the group that took it, when
-    /// that group refines (or the world no longer holds it, as for an older
-    /// log), else the group that refines the issue's project and milestone
-    /// ([`World::group_for`]), as for a new issue. None when no group refines
-    /// it, so nothing would ever plan it.
+    /// that group refines, else the group that refines the issue's project and
+    /// milestone ([`World::group_for`]). None when no group refines it.
     pub(crate) fn sending_group(&self, issue: &Issue) -> Option<GroupId> {
         match &issue.group {
             Some(g)
@@ -115,17 +110,8 @@ impl World {
     }
 
     /// What a person's send (`temet-work refine --send`) does to `issue`: it goes
-    /// to a refiner at once, by the group that took it when that group refines,
-    /// else the group that refines its project and milestone
-    /// ([`World::sending_group`]), past that group's `refining_at_once`. With no
-    /// such group nothing changes: the command refused it ([`World::may_send`]).
-    /// It is taken back as a person's move is ([`World::take_back`]): its agents
-    /// are stopped and from before the send, its folders released, and its pull
-    /// requests (left open on the code host), review rounds, fixes, approvals
-    /// and a person's waiver dropped. Unlike a move to new, it keeps its group
-    /// and its plan, with each check waiting, until the new plan replaces it. A
-    /// merge is not undone: an issue that is finishing or done is not sent, as
-    /// the command already refused.
+    /// to a refiner of [`World::sending_group`] at once and is taken back as a
+    /// move is ([`World::take_back`]), keeping its group and plan.
     pub(crate) fn send_to_refiner(&mut self, issue: &IssueId, out: &mut Vec<Effect>) {
         let Some(i) = self.issues.get(issue) else {
             return;
@@ -151,13 +137,9 @@ impl World {
         });
     }
 
-    /// Why `issue` cannot go to a refiner now. A send is refused while the
-    /// daemon is held, since it stops the agents at work that a hold lets finish
-    /// their turn; on an issue that is merging or done, or that has a pull request merged, since a merge is not undone; on
-    /// a new issue no group's scope covers, and on one that has left the scope
-    /// of its group, when that group refines; on one no group refines, in the
-    /// words of the line it would wait with ([`World::waits`]); and when its
-    /// refiner has no folder on the machine its `machine` setting names.
+    /// Why `issue` cannot go to a refiner now: the daemon is held, the issue is
+    /// merging, done or has a pull request merged, no group in scope refines it,
+    /// or its refiner has no folder on its machine.
     pub(crate) fn may_send(&self, i: &Issue) -> Result<(), String> {
         let id = &i.id;
         if self.held {
@@ -214,8 +196,6 @@ impl World {
                 group.id
             ));
         }
-        // Before anything is taken back: a send no group would refine would
-        // stop its agents and drop its review, and leave it refining for good.
         if self.sending_group(i).is_none() {
             return Err(format!(
                 "{id} is not sent to a refiner: {}, so none would plan it",

@@ -1,14 +1,6 @@
 //! The objects the world keeps between runs, each under a key of its own, and
-//! what a batch changed among them. A store keeps the objects, and a daemon
-//! starts from them ([`World::from_loaded`]) instead of replaying every event.
-//!
-//! An issue is three kinds of object: the issue without its plan and review
-//! rounds, its plan, and each of its review rounds. A batch that changes an
-//! issue's stage reports the issue alone, so a store rewrites neither its plan
-//! nor its rounds. The host finds a batch's changes by comparing the world with
-//! the copy it kept at the end of the last batch ([`Snapshot`]), so no change
-//! the world makes can be missed. The core names no table: a store maps each
-//! kind of key to where it keeps it.
+//! what a batch changed among them ([`Snapshot`]). A daemon starts from them
+//! ([`World::from_loaded`]) instead of replaying every event.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -122,8 +114,6 @@ pub enum ObjectKey {
 }
 
 /// An object's value, of the kind its key names.
-// Objects sit in maps, a few hundred at a time: boxing the large ones would
-// buy nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
@@ -270,10 +260,8 @@ pub struct Loaded {
     /// everything.
     pub held_out: BTreeMap<IssueId, HeldOut>,
     /// Where a reader of the events committed after the load starts, for a
-    /// daemon that shares its store: each stream's last number as loaded, so
-    /// the reader passes over an event the load already holds, and the
-    /// transaction from which it reads (every older one is in the load).
-    /// Empty from a store one daemon keeps alone.
+    /// daemon that shares its store: each stream's last number as loaded, and
+    /// the transaction from which it reads. Empty from a store one daemon keeps alone.
     pub after: AfterLoad,
 }
 
@@ -289,10 +277,7 @@ pub struct AfterLoad {
 }
 
 /// What a store keeps of a done issue that it did not load: whether it has a
-/// plan, and how many review rounds. Nothing the loop decides reads a done
-/// issue's plan or rounds; a reopen clears both, and the host then reports
-/// them removed ([`Snapshot::diff`]), so the next load does not bring them
-/// back.
+/// plan, and how many review rounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeldOut {
     /// Whether the store holds a plan for it.
@@ -331,7 +316,6 @@ impl Loaded {
                 self.held_out.insert(id, HeldOut { plan, rounds });
             }
         }
-        // A done issue's notes are read through the store's history reads.
         let done: BTreeSet<IssueId> = self
             .objects
             .iter()
@@ -344,18 +328,12 @@ impl Loaded {
                 _ => None,
             })
             .collect();
-        // Only open work loads: a done issue's agents and decisions are read
-        // through `issue` and the history reads.
         self.objects.retain(|k, o| match (k, o) {
             (ObjectKey::Note(_), Object::Note(n)) => !done.contains(&n.issue),
-            // An agent still running on a done issue loads, so it is stopped.
             (ObjectKey::Agent(_), Object::Agent(a)) => {
                 a.state != crate::model::AgentState::Ended
                     || a.issue.as_ref().is_none_or(|i| !done.contains(i))
             }
-            // An experiment's outcome is the global stream's, not its issue's:
-            // it loads when that issue is done, so a person can overturn it
-            // after a restart (#390).
             (ObjectKey::Decision(_), Object::Decision(d)) => {
                 !done.contains(&d.issue)
                     || matches!(d.kind, crate::model::DecisionKind::Experiment { .. })
@@ -369,8 +347,7 @@ impl Loaded {
 impl World {
     /// Puts back the plan and rounds of a done issue held out of the load, from
     /// what the store's `issue` read gave, so a copy of the world can show the
-    /// whole issue (`temet-work issue`). The issue stays held out: what the
-    /// daemon commits does not change.
+    /// whole issue (`temet-work issue`). The issue stays held out.
     pub fn with_held_out(&mut self, id: &IssueId, read: Loaded) {
         let Some(issue) = self.issues.get_mut(id) else {
             return;
@@ -407,8 +384,6 @@ impl Loaded {
             self.objects.remove(key);
         }
         for (key, value) in &changes.put {
-            // A record or text put again without its body, as a gained
-            // stream's are, keeps the body kept.
             let kept = match (value, self.objects.get(key)) {
                 (Object::Record(r), Some(Object::Record(k))) if r.body.is_none() => {
                     Object::Record(crate::records::Record {
@@ -482,8 +457,6 @@ impl World {
     /// Everything this world keeps between runs, as objects: what a store
     /// keeps, and what [`World::from_loaded`] starts a world from.
     pub fn objects(&self) -> Loaded {
-        // Every field named, so a field added to the world does not compile
-        // until it is kept here or said to be what no event carries.
         let World {
             log: _,
             projects: _,
@@ -521,19 +494,12 @@ impl World {
             records: _,
             record_tops: _,
             texts: _,
-            // Each open step's lease, made again from the steps at a load
-            // ([`World::index_leases`]) and moved on in memory by renewals.
             leases: _,
             client_leases: _,
-            // When each held lease lapses, made again from the leases at a
-            // load ([`World::index_client_leases`]) and moved on in memory by
-            // renewals.
             lease_terms: _,
             gone: _,
             applied: _,
             activity: _,
-            // What no event carries: the build's offer, the parts' readings
-            // and the paths the daemon puts in at start.
             catalog: _,
             input_checks: _,
             addresses: _,
@@ -550,9 +516,7 @@ impl World {
             usage_confirmed: _,
             clock: _,
             claims: _,
-            // When temet-work made each link, from this run's events only.
             links_made: _,
-            // What the store kept back at the load, which it still holds.
             held_out: _,
             counters: _,
         } = self;
@@ -701,9 +665,8 @@ impl World {
     }
 
     /// A world started from what a store kept, holding `catalog`, the build's
-    /// offer for the settings that name a service: the same world the events
-    /// behind the objects replay to. What no event carries (the addresses, the
-    /// readings, the folders the daemon puts in at start) is left empty.
+    /// offer for the settings that name a service. What no event carries is
+    /// left empty.
     pub fn from_loaded(loaded: Loaded, catalog: BTreeMap<String, crate::settings::Choice>) -> Self {
         let mut w = World {
             catalog,
@@ -820,8 +783,6 @@ impl World {
                 (ObjectKey::Step(i, n), Object::Step(v)) => {
                     w.steps.insert((i, n), v);
                 }
-                // The world keeps no body or text: a read takes them from the
-                // store.
                 (ObjectKey::Record(p, k, key), Object::Record(v)) => {
                     w.records
                         .insert((p, k, key), crate::records::Record { body: None, ..v });
@@ -836,8 +797,6 @@ impl World {
                 (ObjectKey::Lease(p, kind, key), Object::Lease(v)) => {
                     w.client_leases.insert((p, kind, key), v);
                 }
-                // A value of another kind than its key names: no store this
-                // build has writes one, so it is left out.
                 _ => {}
             }
         }
@@ -865,10 +824,8 @@ impl World {
 pub struct Snapshot(World);
 
 impl Snapshot {
-    /// A copy of `world` as it is now, without a client's records and texts:
-    /// those grow with every key a client ever keeps, so the host collects
-    /// what each batch changed of them as it writes them
-    /// ([`crate::Host::take_batch`]) and no batch compares them.
+    /// A copy of `world` as it is now, without a client's records and texts,
+    /// which the host collects as it writes them ([`crate::Host::take_batch`]).
     pub fn of(world: &World) -> Self {
         let mut copy = world.clone();
         copy.records.clear();
@@ -1132,8 +1089,6 @@ impl Snapshot {
             |(i, n)| ObjectKey::Step(i.clone(), *n),
             |v| Object::Step(v.clone()),
         );
-        // A client's records and texts are not compared: the host collects
-        // each batch's ([`crate::Host::take_batch`]).
         walk(
             &mut c,
             &mut old.client_leases,
@@ -1175,7 +1130,6 @@ fn walk<K: Ord + Clone, V: Clone + PartialEq>(
             old.insert(k.clone(), v.clone());
         }
     }
-    // `old` now holds every key of `now`, so it holds more only when some went.
     if old.len() > now.len() {
         let gone: Vec<K> = old
             .keys()

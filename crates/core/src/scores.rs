@@ -1,22 +1,6 @@
-//! Scores of issues and of the steps that worked on them, read from what
-//! happened to them (temet-work#387). What people decide is the reference:
-//! merges, overturns, moves, re-runs, corrections and reverts.
-//!
-//! The scores are a fold over the timed log: [`Scorer::apply`] takes each
-//! event, in log order, and applies it to a private [`World`] built with the
-//! build's catalog, so review rounds, send-backs, escalations and the outcomes
-//! of verdicts and rulings (#371) are what the loop derives. The scorer drops
-//! every effect that world asks for, so scoring starts no agent. Beside it the
-//! scorer keeps only what the world does not: each issue's first and done
-//! times, a person's moves, failed checks, the loop agents' starts, copies of
-//! review rounds a move clears, and the commits each [`Event::Landed`]
-//! reported. A replay of the same log with the same catalog gives the same
-//! scores.
-//!
-//! A client's steps (#311) carry no verdict in their body: a step's kind is
-//! read from the first non-empty line of its result note, `Verdict: PASS` or
-//! `Verdict: REVISE` for a review, `Ruling: APPROVE` or `Ruling: FIX` for an
-//! arbiter. Every other session step is work.
+//! Scores of issues and of the steps that worked on them, read from what people
+//! decided: merges, overturns, moves, re-runs, corrections and reverts. They are
+//! a fold over the timed log ([`Scorer::apply`]) through a private [`World`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,7 +59,7 @@ pub enum StepKey {
 pub struct Judged {
     /// Whether it passed the change: a PASS, an approval, a ruling to approve.
     pub pass: bool,
-    /// What came of it, in #371's words; none while its issue settled nothing.
+    /// What came of it ([`crate::model::Outcome`]); none while its issue settled nothing.
     pub outcome: Option<Outcome>,
     /// Whether it passed a change that merged and whose merge was reverted
     /// within [`REVERT_WINDOW_MS`]; none when its issue's
@@ -98,14 +82,12 @@ pub struct IssueScore {
     /// Whether it is done.
     pub done: bool,
     /// Whether it merged: the loop merged it, or a commit that landed has a
-    /// pull request that is its own or closes it. None when it was done
-    /// before its project's first [`Event::Landed`] and the loop did not
-    /// merge it: it may have merged before commits were reported.
+    /// pull request that is its own or closes it. None when the loop did not
+    /// merge it and it was done before its project's first [`Event::Landed`].
     pub merged: Option<bool>,
     /// Whether a revert of a commit that merged it landed within
     /// [`REVERT_WINDOW_MS`] of that commit, by committer times. None when
-    /// its merge commit cannot be known: done before its project's first
-    /// [`Event::Landed`] with no landed commit linked to it.
+    /// its merge commit cannot be known.
     pub reverted: Option<bool>,
     /// The steps started, by stage; a loop agent's stage is its role.
     pub steps: BTreeMap<String, u32>,
@@ -150,11 +132,11 @@ pub struct StepScore {
     pub stage: String,
     /// What it is.
     pub kind: Kind,
-    /// The key of its brief (#385); none when none was recorded.
+    /// The key of its brief; none when none was recorded.
     pub brief: Option<String>,
     /// `runtime/model/effort` ([`agent_key`]).
     pub agent: String,
-    /// The lesson arm its session was in (#386); none when not recorded.
+    /// The lesson arm its session was in; none when not recorded.
     pub lessons: Option<String>,
     /// The hash of its corpus manifest ([`corpus_key`]); none until read.
     pub corpus: Option<String>,
@@ -342,8 +324,6 @@ impl Scorer {
         for (p, n) in &i.pulls {
             t.pulls.insert((p.clone(), n.clone()));
         }
-        // Copies of the review rounds: a move, a refine with send and a reopen
-        // clear the issue's, and the scores keep them.
         if t.runs.is_empty() {
             t.runs.push(Vec::new());
         }
@@ -452,10 +432,7 @@ impl Scorer {
     }
 
     /// Whether `id` merged and whether its merge was reverted, each none when
-    /// the log cannot tell. A project's commits are reported from its first
-    /// [`Event::Landed`] on, so an issue done before that and not merged by
-    /// the loop may have merged unseen: both are none. A loop issue merged
-    /// before it has no merge commit to match a revert to: reverted is none.
+    /// the log cannot tell.
     fn merged_and_reverted(&self, id: &IssueId, t: &Track) -> (Option<bool>, Option<bool>) {
         let seen = self
             .first_landed
@@ -479,9 +456,6 @@ impl Scorer {
             })
             .map(|((p, _), c)| (p, c))
             .collect();
-        // Each commit is counted once, at the first report of it: a revert
-        // reported again inside the window after a report outside it does
-        // not mark the issue.
         let reverted = linked.iter().any(|(p, m)| {
             self.landed.iter().any(|((q, _), r)| {
                 q == *p
@@ -562,10 +536,6 @@ impl Scorer {
         score.corpus_tokens = out.iter().filter_map(|s| s.corpus_tokens).collect();
         let corrections: Vec<u32> = out.iter().filter_map(|s| s.corrections).collect();
         score.corrections = (!corrections.is_empty()).then(|| corrections.iter().sum());
-        // A person's overturns: every decision overturned, and each step
-        // ruling a re-run overturned.
-        // An experiment's outcome is not the issue's: overturning it is no
-        // overturn on the issue.
         let decisions = self
             .world
             .decisions
@@ -635,8 +605,6 @@ impl Scorer {
                 issue.again += 1;
             }
         }
-        // The work step each review or ruling judges: the latest work step
-        // that ended with a note before it started.
         let judged = |r: &Read| -> Option<u32> {
             read.iter()
                 .filter(|w| {
@@ -647,7 +615,6 @@ impl Scorer {
                 .max_by_key(|w| (w.s.ended_ms, w.s.step))
                 .map(|w| w.s.step)
         };
-        // Rounds: the reviews of one review stage that judge one work step.
         struct Round {
             stage: String,
             judged: u32,
@@ -655,7 +622,7 @@ impl Scorer {
             pass: bool,
         }
         let mut rounds: Vec<Round> = Vec::new();
-        let mut rulings: Vec<(u32, u32, bool)> = Vec::new(); // (step, judged, approve)
+        let mut rulings: Vec<(u32, u32, bool)> = Vec::new();
         for r in &read {
             let Some(w) = judged(r) else { continue };
             if let Some(pass) = r.verdict {
@@ -688,9 +655,6 @@ impl Scorer {
                 .map(|r| r.s.stage.as_str())
         };
         let started = |n: u32| read.iter().find(|r| r.s.step == n).map(|r| r.s.started_ms);
-        // Re-runs of work stages: a retry after a lost, stopped or failed step
-        // adds nothing; a re-run nothing explains is a CI or check failure of
-        // the step before it.
         let mut ci: BTreeMap<u32, u32> = BTreeMap::new();
         let mut by_stage: BTreeMap<&str, Vec<&Read>> = BTreeMap::new();
         for r in read.iter().filter(|r| r.kind == Kind::Work) {
@@ -715,8 +679,6 @@ impl Scorer {
         }
         let merged = issue.merged == Some(true);
         let reverted = issue.reverted;
-        // Whether a judgement of `pass` with `outcome` passed a change whose
-        // merge was reverted; it is that only when it passed what merged.
         let reverted_if = |pass: bool, outcome: Option<Outcome>, merge: Outcome| {
             if pass && outcome == Some(merge) {
                 reverted
@@ -724,7 +686,6 @@ impl Scorer {
                 Some(false)
             }
         };
-        // A later step of the judged one's stage, started after `after`.
         let rerun_after = |judged: u32, after: u64| {
             let stage = stage_of(judged);
             read.iter().any(|w| {
@@ -863,7 +824,6 @@ impl Scorer {
         if starts.is_empty() {
             return Vec::new();
         }
-        // The loop's rounds: the distinct rounds of each run of copies.
         let rounds: BTreeSet<(usize, u8)> = t.reviews.iter().map(|r| (r.run, r.round)).collect();
         if !rounds.is_empty() {
             *issue.rounds.entry("review".into()).or_insert(0) +=
@@ -1072,7 +1032,7 @@ pub fn corpus_key(corpus: &crate::corpus::Corpus) -> String {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum By {
-    /// The brief's key (#385).
+    /// The brief's key.
     Brief,
     /// `runtime/model/effort`.
     Agent,
@@ -1083,9 +1043,9 @@ pub enum By {
     Workflow,
     /// The project.
     Project,
-    /// The lesson arm (#386).
+    /// The lesson arm.
     Lessons,
-    /// The corpus manifest's hash (#385).
+    /// The corpus manifest's hash.
     Corpus,
 }
 
@@ -1271,7 +1231,6 @@ pub fn issue_value(i: &IssueScore, key: &str) -> Option<f64> {
 }
 
 fn issue_measures(list: &[&IssueScore]) -> Vec<Measure> {
-    // An issue whose merge or revert is unknown is left out of that rate.
     let done: Vec<&&IssueScore> = list
         .iter()
         .filter(|i| i.merged.is_some() && (i.done || i.merged == Some(true)))
@@ -1456,7 +1415,6 @@ pub fn since_ms(date: &str, offset_s: i32) -> Result<u64, String> {
     {
         return Err(bad());
     }
-    // Days from 1970-01-01 to the date (Howard Hinnant's days_from_civil).
     let y2 = if m <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
     let yoe = y2 - era * 400;

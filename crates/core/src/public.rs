@@ -1,18 +1,6 @@
-//! What the read-only status page shows the people who filed the issues
-//! (`docs/commands.md`, "The status page"): for each project, what waits on a
-//! person, each open issue with its stage and pull requests, and the issues
-//! done in the last fourteen days.
-//!
-//! It is made from the [`World`] by naming each field it shows, never by
-//! taking a larger view and leaving parts out, so nothing reaches the page
-//! that this file does not name. It holds no agent, role, model, folder, path,
-//! secret, brief, plan, check, review point, issue text, setting or settings
-//! level. A problem is placed by its key alone ([`subject`]): its text, which
-//! may name a path on the daemon's machine, is never read.
-//!
-//! The rules of [`crate::View`] for a field added later hold here too, and the
-//! tests parse a projection an older daemon sent
-//! (`tests/fixtures/public-view-288.json`), which is never written again.
+//! What the read-only status page shows: for each project, what waits on a
+//! person, each open issue with its stage and pull requests, and the issues done
+//! in the last fourteen days. It names each field it shows from the [`World`].
 
 use std::collections::BTreeMap;
 
@@ -29,14 +17,14 @@ pub const DONE_FOR_MS: u64 = 14 * DAY_MS;
 /// A day, in milliseconds.
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The page's data.
+/// The page's data. It holds no agent, role, model, folder, path, secret, brief,
+/// plan, check, review point, issue text or setting; a problem is placed by its
+/// key alone ([`subject`]) and its text is never read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicView {
     /// The time the view is counted to, in milliseconds since 1970: the last
-    /// event the daemon applied with a time, as [`PublicView::new`] builds it,
-    /// and the time the page sent it, as [`PublicView::at`] makes it. The done
-    /// issues' day counts are counted to it. Null for a world replayed without
-    /// times.
+    /// event the daemon applied with a time, or the time the page sent it
+    /// ([`PublicView::at`]). Null for a world replayed without times.
     #[serde(default)]
     pub as_of_ms: Option<u64>,
     /// Whether a person has held the daemon, so it takes no new work.
@@ -227,8 +215,6 @@ impl PublicView {
                 .waiting
                 .push(waiting);
         };
-        // What waits on a person: decisions, then pull requests to merge, then
-        // problems, then stopped issues.
         for d in world.decisions.values() {
             let Some(issue) = world.issues.get(&d.issue) else {
                 continue;
@@ -267,7 +253,6 @@ impl PublicView {
         let mut seen = Vec::new();
         for key in problems {
             let subject = subject(world, key);
-            // One line for each issue or project, however many problems it has.
             if subject != Subject::Daemon && seen.contains(&subject) {
                 continue;
             }
@@ -329,10 +314,8 @@ impl PublicView {
     }
 
     /// This view as at `now_ms`: the done issues counted to it, and those done
-    /// more than fourteen days before it left out. The daemon builds a view
-    /// only when an event changes the world, so a quiet or held one would
-    /// otherwise keep an issue done long ago; the page serves each view at the
-    /// time it sends it. A `now_ms` before the view's own time changes nothing.
+    /// more than fourteen days before it left out. A `now_ms` before the view's
+    /// own time changes nothing.
     pub fn at(&self, now_ms: u64) -> Self {
         let now_ms = self.as_of_ms.map_or(now_ms, |t| t.max(now_ms));
         let mut view = self.clone();
@@ -385,11 +368,8 @@ fn open(world: &World, i: &model::Issue) -> OpenIssue {
     }
 }
 
-/// `i`, done, when it was done in the fourteen days up to `as_of_ms`. The time
-/// it last changed is when it was done, since nothing changes a done issue
-/// but a reopen, which makes it open again. An issue the loop never knew open,
-/// such as a dependency closed before the loop heard of it, was not done here
-/// and is not listed.
+/// `i`, done, when it was done in the fourteen days up to `as_of_ms`. An issue
+/// the loop never knew open is not listed.
 fn done(world: &World, i: &model::Issue, as_of_ms: Option<u64>) -> Option<DoneIssue> {
     if !i.was_open {
         return None;
@@ -405,12 +385,9 @@ fn done(world: &World, i: &model::Issue, as_of_ms: Option<u64>) -> Option<DoneIs
     })
 }
 
-/// What a problem's key names, read from its words alone: an issue id, or an
-/// agent on an issue, names that issue; a project's or area's id, also as a
-/// possessive (`watch's .temet-work/config.toml at COMMIT`), its code host's
-/// name for its repository, or one of its work folders, by id or by path
-/// (`remove the worktree PATH`), names the project; anything else is the
-/// daemon's own.
+/// What a problem's key names, read from its words alone: an issue id or an
+/// agent on an issue names that issue; a project's id, repository or work
+/// folder names the project; anything else is the daemon's own.
 pub fn subject(world: &World, key: &str) -> Subject {
     let words: Vec<&str> = key
         .split(|c: char| c.is_whitespace() || c == ',')
