@@ -68,7 +68,7 @@ check() {
     while IFS= read -r p; do staged+=("$p"); done < <(git diff --cached --name-only --no-renames --diff-filter=ACDMRT)
     local toml=0
     for p in ${staged[@]+"${staged[@]}"}; do
-        case $p in */Cargo.toml) in_scope "$p" ${scope[@]+"${scope[@]}"} && toml=1 ;; esac
+        case $p in Cargo.toml | */Cargo.toml) in_scope "$p" ${scope[@]+"${scope[@]}"} && toml=1 ;; esac
     done
     for p in ${staged[@]+"${staged[@]}"}; do
         in_scope "$p" ${scope[@]+"${scope[@]}"} && continue
