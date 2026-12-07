@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
-use crate::ids::{FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
+use crate::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
 use crate::launch::Launch;
-use crate::model::{FolderKind, Group, Issue, Role, Stage};
+use crate::model::{Agent, AgentState, FolderKind, Group, Issue, Role, Stage};
 use crate::world::{LOCAL, World};
 
 /// A person's checkout of a project on one machine ([`World::checkout_on`]).
@@ -20,6 +20,17 @@ pub struct Checkout {
     pub clones: bool,
 }
 
+/// The checkout a reader's folder is a worktree of ([`World::readers_checkout`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadersCheckout {
+    /// The project whose readers' folder it is.
+    pub project: ProjectId,
+    /// The checkout on the reader's machine.
+    pub checkout: Checkout,
+    /// Whether another reader runs in the folder now, so it is used as it stands.
+    pub in_use: bool,
+}
+
 /// What a reader's folder is, which says how the reader reads the code
 /// ([`World::readers_folder_on`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,7 +39,7 @@ pub enum ReadersFolder {
     /// read commands.
     #[default]
     Empty,
-    /// A checkout of this project's default branch at its head, shared with
+    /// A checkout of a recent head of this project's default branch, shared with
     /// the project's other readers on the machine: the reader reads its files.
     Checkout(ProjectId),
 }
@@ -124,7 +135,7 @@ impl World {
     }
 
     /// The id of the repository `issue` is worked in.
-    fn folders_of(&self, issue: &Issue) -> ProjectId {
+    pub(crate) fn folders_of(&self, issue: &Issue) -> ProjectId {
         self.repo_of(issue)
             .map_or_else(|| issue.id.project.clone(), |p| p.id.clone())
     }
@@ -175,26 +186,73 @@ impl World {
         self.readers_folder_on(&self.folders_of(issue), &machine)
     }
 
+    /// What the readers' folder a running reader runs in is, on the machine it
+    /// runs on; empty for an author.
+    pub fn reads_of(&self, agent: &Agent) -> ReadersFolder {
+        match self.readers_project(agent.role, agent.issue.as_ref(), &agent.group) {
+            Some(project) => self.readers_folder_on(&project, &agent.machine),
+            None => ReadersFolder::Empty,
+        }
+    }
+
+    /// The project whose readers' folder a reader of `role` on `issue`, or an
+    /// investigator of `group`, runs in; none for an author.
+    fn readers_project(
+        &self,
+        role: Role,
+        issue: Option<&IssueId>,
+        group: &GroupId,
+    ) -> Option<ProjectId> {
+        match (role, issue) {
+            (Role::Author, _) => None,
+            (_, Some(id)) => Some(self.folders_of(self.issues.get(id)?)),
+            (_, None) => self.group_repos(self.groups.get(group)?).into_iter().next(),
+        }
+    }
+
+    /// Whether an agent other than `except` runs in `project`'s readers'
+    /// folder on `machine`.
+    pub fn readers_folder_in_use(
+        &self,
+        project: &ProjectId,
+        machine: &MachineId,
+        except: Option<&AgentId>,
+    ) -> bool {
+        self.agents.values().any(|a| {
+            Some(&a.id) != except
+                && a.state != AgentState::Ended
+                && a.folder.is_none()
+                && a.machine == *machine
+                && self
+                    .readers_project(a.role, a.issue.as_ref(), &a.group)
+                    .as_ref()
+                    == Some(project)
+        })
+    }
+
     /// The project and checkout a reader's launch makes its readers' folder a
-    /// worktree of before it starts; none for an author, an agent in no folder,
-    /// or a machine with no checkout of the project.
-    pub fn readers_checkout(&self, launch: &Launch) -> Option<(ProjectId, Checkout)> {
-        if launch.folder.is_some() || launch.brief.role == Role::Author {
+    /// worktree of before it starts, and whether another reader is in it now;
+    /// none for an author, an agent in no folder, or no checkout there.
+    pub fn readers_checkout(&self, launch: &Launch) -> Option<ReadersCheckout> {
+        if launch.folder.is_some() {
             return None;
         }
         let folder = launch.brief.folder.as_ref()?;
-        let project = match &launch.brief.issue {
-            Some(id) => self.folders_of(self.issues.get(id)?),
-            None => self
-                .group_repos(self.groups.get(&launch.group)?)
-                .into_iter()
-                .next()?,
-        };
+        let project = self.readers_project(
+            launch.brief.role,
+            launch.brief.issue.as_ref(),
+            &launch.group,
+        )?;
         if self.readers_folder(&project).as_ref() != Some(folder) {
             return None;
         }
         let checkout = self.checkout_on(&project, &launch.machine)?;
-        Some((project, checkout))
+        let in_use = self.readers_folder_in_use(&project, &launch.machine, Some(&launch.agent));
+        Some(ReadersCheckout {
+            project,
+            checkout,
+            in_use,
+        })
     }
 
     /// The machine and folder a reader of `role` on `issue` runs in: the

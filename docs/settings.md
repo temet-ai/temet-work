@@ -398,9 +398,9 @@ entry still says where that is (`docs/configuration.md`).
   round, not to switch the folder's branch or change any file in it. It makes no checkout
   or clone, builds nothing and runs no tests: CI runs the checks on every pull request. It
   reads with `temet-work change`, `show`, `search` and `ci` (`docs/commands.md`, "Reading
-  code and CI"). In a shared checkout it also reads the files there, with the project's own
-  tools and agents, and reads a pull request with `--at ISSUE` or with `git fetch` and `git
-  show` or `git diff`, never a checkout of its branch. A refiner reads the code its issue
+  code and CI"). In a shared checkout it also reads the files there, which hold a recent
+  head of the default branch, with the project's own tools and agents; `show` and `search`
+  read the latest head, and a pull request with `--at ISSUE`. A refiner reads the code its issue
   touches at the head of the repository's default branch, in each of an area's repositories
   the change may touch. A reviewer and an
   arbiter judge the evidence the author gives in the pull request; where a check's test or

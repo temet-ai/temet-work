@@ -394,13 +394,22 @@ never waits for a work folder. An author holds its issue's folders all through r
 reviewer that waited for a free one would never start.
 
 Each time a worktree is prepared, an author's or the readers', the script copies in the
-instruction files the checkout's git ignores (through `.gitignore` or `.git/info/exclude`) and
-neither folder tracks: `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at the top, and the files
-under `.claude/rules`, `.claude/agents`, `.claude/skills` and `.claude/commands`. A worktree made
-from git alone would not have them. A file that is only untracked in the checkout is work in
-progress and is not copied, so no copy shows as untracked in a worktree. A tracked file is never
-written. A copy whose file the checkout no longer has or ignores is removed: the worktree's own git
-folder lists what was copied. Settings, hooks and every other file under `.claude` stay out.
+checkout's instruction files that git ignores in the worktree (through `.gitignore` or
+`.git/info/exclude`) and neither folder tracks: `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`
+at the top, and the files under `.claude/rules`, `.claude/agents`, `.claude/skills` and
+`.claude/commands`. A worktree made from git alone would not have them. The ignore check runs in
+the worktree, so a file the checkout leaves untracked, or ignores only through an uncommitted
+`.gitignore` line, is not copied, and no copy shows as untracked in a worktree. A tracked file is
+never written. A copy whose file the checkout no longer has, or the worktree no longer ignores, is
+removed: the worktree's own git folder lists what was copied. Settings, hooks and every other
+file under `.claude` stay out.
+
+While another reader of the project runs in a readers' worktree, a new reader there uses it as
+it stands: the core says so (`World::readers_checkout`), and the runner runs no git command in
+it. A failed refresh holds back that machine's readers of that checkout only, for the same
+growing delay as a failed work folder preparation. Once the configuration lists no checkout of a
+project on a machine and no reader runs in its readers' worktree there, the core asks for its
+removal (`Effect::RemoveReaders`), which the runner does with the worktree removal script.
 
 A group has no coordinator agent: in the research fleet the standing seat waited 25 of its 28
 minutes, and in mike's larger runs such seats were where the token and turn costs came from

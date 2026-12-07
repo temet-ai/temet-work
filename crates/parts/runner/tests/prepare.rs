@@ -1626,7 +1626,12 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_ignores_and_nothing_els
     put(
         &r.watch,
         ".git/info/exclude",
-        ".claude/rules/\n.claude/agents/\n.claude/skills/\nCLAUDE.md\n",
+        ".claude/rules/\n.claude/agents/carrot.md\n.claude/skills/\nCLAUDE.md\n",
+    );
+    put(
+        &r.watch,
+        ".gitignore",
+        "target/\nCLAUDE.local.md\n.claude/commands/\n",
     );
     let copied = [
         ("CLAUDE.md", "Vimes's rules\n"),
@@ -1640,6 +1645,7 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_ignores_and_nothing_els
         put(&r.watch, rel, text);
     }
     let left = [
+        ".claude/agents/nobby.md",
         ".claude/commands/curfew.md",
         ".claude/settings.json",
         ".claude/settings.local.json",

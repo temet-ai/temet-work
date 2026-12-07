@@ -1259,9 +1259,9 @@ pub enum FolderKind {
         /// The person's checkout it is a worktree of.
         checkout: String,
     },
-    /// The person's own checkout, worked in by one author: one starts only
-    /// while it is clean and on the default branch, and temet-work changes
-    /// nothing in it but switching it back to that branch after a merge.
+    /// The person's own checkout, worked in by one author while it is clean on
+    /// its default branch; temet-work switches it back after a merge, and adds
+    /// and fetches its readers' worktree.
     Main,
 }
 

@@ -167,7 +167,9 @@ agent = "deep"  # the [[agent]] each role it runs is started as
 ### A project worked in its main folder
 
 With `authors = "main"`, one author works in the person's own checkout, at `path`, and
-temet-work makes no worktree:
+temet-work makes no worktree for authors. The project's readers on that machine still run
+in a worktree of that checkout, `readers/PROJECT`, which temet-work adds to the checkout's
+list of worktrees and fetches into, so the fetch updates the checkout's `origin/*` refs:
 
 ```toml
 # ~/.config/temet-work/config.toml
@@ -785,8 +787,11 @@ configuration gives the project a checkout (`path`, `folders_in` or a `[[project
 that folder is a detached git worktree of the checkout, shared by all the project's readers
 there. Before each reader starts, the daemon makes it when it is missing, fetches, and puts it
 at the head of the default branch with nothing uncommitted, as it does an author's worktree
-("Worktrees", below). It runs no `setup` there, and the readers build nothing in it. A plain
-folder already at that path, as one from before readers shared a checkout, is removed first.
+("Worktrees", below). While another reader of the project runs there, it is used as it
+stands, so a reader's own git command never races the refresh. It runs no `setup` there, and
+the readers build nothing in it. A plain folder already at that path, as one from before
+readers shared a checkout, is removed first. A refresh that fails starts no reader there for
+a growing delay, a minute at first, and holds back no other start on the machine.
 On a machine with no checkout of the project the folder is empty: the daemon makes it before
 such an agent starts and never empties it.
 
@@ -827,14 +832,16 @@ Before an issue's author starts in a worktree, temet-work makes it ready:
 2. It puts the worktree at the head of the default branch, detached, since your checkout
    holds the default branch itself.
 3. It removes whatever an earlier author left uncommitted.
-4. It copies in the instruction files your checkout's git ignores, through `.gitignore` or
-   `.git/info/exclude`, and tracks in neither folder: `CLAUDE.md`, `CLAUDE.local.md` and
-   `AGENTS.md` at the top, and the files under `.claude/rules`, `.claude/agents`,
-   `.claude/skills` and `.claude/commands`. A file that is only untracked in your checkout
-   is work in progress and is not copied. A file git tracks is never written over. A copy
-   whose file your checkout no longer has, or no longer ignores, is removed. Settings files,
-   hooks and the rest of `.claude` are not copied. The worktree ignores the copies as your
-   checkout does, so `git clean -fd` keeps them and `git add -A` does not commit them.
+4. It copies in your checkout's instruction files that git ignores in the worktree, through
+   a committed `.gitignore` or `.git/info/exclude`, and that neither folder tracks:
+   `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at the top, and the files under
+   `.claude/rules`, `.claude/agents`, `.claude/skills` and `.claude/commands`. A file that
+   is only untracked in your checkout is work in progress and is not copied, and neither is
+   one an uncommitted `.gitignore` line in your checkout hides. A file git tracks is never
+   written over. A copy whose file your checkout no longer has, or that the worktree no
+   longer ignores, is removed. Settings files, hooks and the rest of `.claude` are not
+   copied. The worktree ignores every copy, so `git clean -fd` keeps them and `git add -A`
+   does not commit them.
 5. It runs the project's `setup` there, such as `uv sync`.
 
 The author starts only after `setup` exits 0, so no author branches from leftover changes or
@@ -1433,7 +1440,10 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
   or group's line, and a `Leaving` section listing each folder with the issue or agent that
   holds it, or that its worktree is being removed. `status --json` gives a group
   `"leaving": true`.
-- Your own checkout at `path` is left alone: the daemon only stops using it.
+- Your own checkout at `path` is left alone: the daemon only stops using it, and removes
+  the readers' worktree it made of it (`readers/PROJECT`) with `git worktree remove
+  --force` and `git worktree prune`, once no reader runs there. The removal is asked for
+  once; a failed one is listed under Problems, and what it left is yours.
 - Listing the item in the file again adds it back, while it is still finishing or after
   it has gone.
 

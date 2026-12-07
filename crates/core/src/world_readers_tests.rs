@@ -237,7 +237,7 @@ fn checkout() -> crate::placement::Checkout {
 
 /// The words a reader in a checkout its project's readers share is told.
 const IN_A_CHECKOUT: &str =
-    "This folder is a checkout of the project's default branch at its head.";
+    "This folder is a checkout of a recent head of the project's default branch, shared with the";
 
 /// The words a reader in an empty readers' folder is told.
 const NOT_YOURS: &str = "This folder is not yours";
@@ -255,7 +255,11 @@ fn a_reader_on_a_machine_with_a_checkout_of_its_project_shares_a_worktree_of_it(
         in_readers_folder(&launch);
         assert_eq!(
             w.readers_checkout(&launch),
-            Some((watch.clone(), checkout())),
+            Some(crate::placement::ReadersCheckout {
+                project: watch.clone(),
+                checkout: checkout(),
+                in_use: false,
+            }),
             "{role:?}"
         );
         assert!(launch.brief.task.contains(IN_A_CHECKOUT), "{role:?}");
@@ -349,15 +353,102 @@ fn an_investigator_reads_its_first_repository_in_the_shared_checkout() {
         .expect("launch");
     in_readers_folder(&launch);
     assert_eq!(
-        w.readers_checkout(&launch),
+        w.readers_checkout(&launch).map(|r| (r.project, r.checkout)),
         Some((pid("watch"), checkout()))
     );
     assert!(
         launch
             .brief
             .task
-            .contains("This folder is a checkout of watch's default branch at its head"),
+            .contains("This folder is a checkout of a recent head of watch's default branch"),
         "{}",
         launch.brief.task
+    );
+}
+
+/// `w` with reviewer-1 of watch#12 running on this machine, in no work folder.
+fn reviewer_1_runs_here(w: &mut World) {
+    w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: AgentId::new("reviewer-1"),
+        group: GroupId::new("watch"),
+        role: Role::Reviewer,
+        issue: Some(watch_12()),
+        machine: MachineId::new(LOCAL),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    });
+}
+
+#[test]
+fn a_reader_starting_beside_a_live_one_uses_the_shared_checkout_as_it_stands() {
+    let mut w = with_a_checkout_here();
+    let launch = reader(&w, Role::Refiner, &watch_12());
+    assert_eq!(w.readers_checkout(&launch).map(|r| r.in_use), Some(false));
+    reviewer_1_runs_here(&mut w);
+    let launch = reader(&w, Role::Refiner, &watch_12());
+    assert_eq!(w.readers_checkout(&launch).map(|r| r.in_use), Some(true));
+    assert!(w.readers_folder_in_use(&pid("watch"), &MachineId::new(LOCAL), None));
+    assert!(!w.readers_folder_in_use(&pid("watch"), &MachineId::new("uberwald"), None));
+}
+
+#[test]
+fn the_readers_worktree_is_removed_once_its_checkout_leaves_and_no_reader_runs_in_it() {
+    let mut w = with_a_checkout_here();
+    reviewer_1_runs_here(&mut w);
+    let effects = w.apply(&Event::FolderRemoved {
+        folder: FolderId::new("w2"),
+    });
+    assert!(
+        !effects.iter().any(|e| matches!(
+            e,
+            Effect::RemoveReaders { .. } | Effect::RemoveWorktree { .. }
+        )),
+        "kept while reviewer-1 reads there: {effects:?}"
+    );
+    let effects = w.apply(&ended("reviewer-1"));
+    assert!(
+        effects.contains(&Effect::RemoveReaders {
+            project: pid("watch"),
+            machine: MachineId::new(LOCAL),
+            checkout: CHECKOUT.into(),
+            path: format!("{READERS}/watch"),
+        }),
+        "{effects:?}"
+    );
+    assert!(
+        effects.iter().any(
+            |e| matches!(e, Effect::RemoveWorktree { folder, .. } if *folder == FolderId::new("w2"))
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_running_readers_folder_text_follows_the_machine_it_runs_on_not_the_setting() {
+    let mut w = with_a_checkout_here();
+    reviewer_1_runs_here(&mut w);
+    w.apply(&Event::SettingSet {
+        scope: Scope::Task(watch_12()),
+        role: Some(Role::Reviewer),
+        key: "machine".into(),
+        value: Value::Text("uberwald".into()),
+        by: "person".into(),
+    });
+    let i = &w.issues[&watch_12()];
+    assert_eq!(
+        w.reader_reads(i, Role::Reviewer),
+        crate::placement::ReadersFolder::Empty,
+        "a new reviewer would run on uberwald, which has no checkout"
+    );
+    assert_eq!(
+        w.reads_of(&w.agents[&AgentId::new("reviewer-1")]),
+        crate::placement::ReadersFolder::Checkout(pid("watch"))
     );
 }

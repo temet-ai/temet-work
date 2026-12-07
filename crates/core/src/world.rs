@@ -2449,11 +2449,34 @@ impl World {
         // that is done, so a removal that fails or is lost to a restart is asked
         // for again ([`World::missing`]); a hand-made clone and a main folder
         // are the person's, stay on disk, and go at once.
+        let readers_kept: BTreeSet<FolderId> = self
+            .folders
+            .values()
+            .filter(|f| {
+                f.leaving
+                    && self.checkout_on(&f.project, &f.machine).is_none()
+                    && self.readers_folder_in_use(&f.project, &f.machine, None)
+            })
+            .map(|f| f.id.clone())
+            .collect();
         let mut out = Vec::new();
         let mut gone = Vec::new();
+        let mut freed: BTreeMap<(ProjectId, MachineId), String> = BTreeMap::new();
         for f in self.folders.values_mut().filter(|f| {
-            f.leaving && f.holder.is_none() && f.removing.is_none() && !in_use.contains(&f.id)
+            f.leaving
+                && f.holder.is_none()
+                && f.removing.is_none()
+                && !in_use.contains(&f.id)
+                && !readers_kept.contains(&f.id)
         }) {
+            let checkout = match &f.kind {
+                FolderKind::Worktree { checkout } => Some(checkout.clone()),
+                FolderKind::Main => Some(f.path.clone()),
+                FolderKind::Clone => None,
+            };
+            if let Some(c) = checkout {
+                freed.insert((f.project.clone(), f.machine.clone()), c);
+            }
             match &f.kind {
                 FolderKind::Worktree { checkout } => {
                     let removal = crate::model::Removal {
@@ -2469,6 +2492,19 @@ impl World {
         }
         for id in gone {
             self.folders.remove(&id);
+        }
+        for ((project, machine), checkout) in freed {
+            if self.checkout_on(&project, &machine).is_some() {
+                continue;
+            }
+            if let Some(path) = self.readers_folder(&project) {
+                out.push(Effect::RemoveReaders {
+                    project,
+                    machine,
+                    checkout,
+                    path: path.to_string_lossy().into_owned(),
+                });
+            }
         }
         // A removal is not asked for again once the configuration no longer
         // lists the worktree's project: it was asked for once, as it became
@@ -3396,7 +3432,7 @@ impl World {
                 &self.pulled(i),
                 &self.brief_notes_on(&i.id, &self.repos_of(i), Role::Reviewer),
                 &heard(),
-                &self.reader_reads(i, Role::Reviewer),
+                &self.readers_folder_on(&self.folders_of(i), machine),
             ),
             _ if last.lost_waited_on => brief::resume_message(role, issue, &last.id),
             _ => brief::resume_after_end(role, issue, &last.id),

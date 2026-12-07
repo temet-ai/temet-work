@@ -626,6 +626,15 @@ enum Called {
         /// For a start that was to resume a session: whether it did, or why
         /// the fresh program started instead.
         resumed: Option<Result<(), String>>,
+        /// The machine and checkout whose readers' folder was made ready first.
+        readers_ready: Option<(MachineId, String)>,
+    },
+    /// A reader's folder on a machine could not be made a worktree of the
+    /// checkout there, so its agent did not start.
+    ReadersUnprepared {
+        agent: String,
+        checkout: (MachineId, String),
+        why: String,
     },
     /// A stop of an agent's terminal.
     Stopped(Stopped),
@@ -691,6 +700,13 @@ enum Called {
     /// A worktree's removal: what its program printed, or why it could not run.
     Removed {
         folder: FolderId,
+        machine: MachineId,
+        path: String,
+        result: Result<String, RunnerError>,
+    },
+    /// A readers' worktree's removal: what its program printed, or why it could
+    /// not run.
+    ReadersRemoved {
         machine: MachineId,
         path: String,
         result: Result<String, RunnerError>,
@@ -973,6 +989,9 @@ pub struct Runners {
     /// an ask before then, or while the next try runs, is answered with its
     /// reason.
     unprepared: BTreeMap<(FolderId, IssueId), Failure>,
+    /// The last failed preparation of the readers' folder of each checkout on
+    /// each machine; that folder's readers start no sooner than its retry delay.
+    readers_unprepared: BTreeMap<(MachineId, String), Failure>,
     /// A lock for each person's checkout on each machine, held while a
     /// program adds, fetches into or removes one of its worktrees: two such
     /// programs at once would each need a ref the other holds locked, as
@@ -2379,10 +2398,19 @@ impl Runners {
             }
         };
         let readers = match world.readers_checkout(launch) {
-            Some((project, checkout)) => {
+            Some(r) if r.in_use => None,
+            Some(temet_work_core::placement::ReadersCheckout {
+                project, checkout, ..
+            }) => {
                 let Some(path) = brief.folder.clone() else {
                     return Outcome::Failed(format!("{} has no folder to prepare", launch.agent));
                 };
+                let key = (launch.machine.clone(), checkout.path.clone());
+                if let Some(f) = self.readers_unprepared.get(&key)
+                    && self.due_ms < f.next(PREPARE_AGAIN_MS)
+                {
+                    return Outcome::Failed(f.why.clone());
+                }
                 let mut steps = Vec::new();
                 if checkout.clones {
                     let setup = world
@@ -2410,12 +2438,13 @@ impl Runners {
                     &path.to_string_lossy(),
                     &root,
                 ));
-                let lock = Arc::clone(
-                    self.checkouts
-                        .entry((launch.machine.clone(), checkout.path.clone()))
-                        .or_default(),
-                );
-                Some(ReadersPrep { path, steps, lock })
+                let lock = Arc::clone(self.checkouts.entry(key.clone()).or_default());
+                Some(ReadersPrep {
+                    path,
+                    steps,
+                    lock,
+                    key,
+                })
             }
             None => None,
         };
@@ -2537,30 +2566,32 @@ impl Runners {
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
-                let prepared = readers.as_ref().map_or(Ok(()), |r| {
+                if let Some(r) = &readers {
                     let place = start.machine.as_deref().unwrap_or("this machine");
-                    r.run(&held, start.machine.as_deref(), place)
-                });
-                let (result, resumed) = match prepared {
-                    Ok(()) => start_terminal(
-                        &held,
-                        &agent,
-                        &start,
-                        before.as_ref(),
-                        resume.as_ref(),
-                        fresh,
-                    ),
-                    Err(why) => {
+                    if let Err(why) = r.run(&held, start.machine.as_deref(), place) {
                         eprintln!("not started: {agent}: {why}");
-                        (Err(NotUp { why, sent: false }), None)
+                        return Called::ReadersUnprepared {
+                            agent,
+                            checkout: r.key.clone(),
+                            why,
+                        };
                     }
-                };
+                }
+                let (result, resumed) = start_terminal(
+                    &held,
+                    &agent,
+                    &start,
+                    before.as_ref(),
+                    resume.as_ref(),
+                    fresh,
+                );
                 Called::Started {
                     agent,
                     runner: chosen,
                     machine,
                     result,
                     resumed,
+                    readers_ready: readers.map(|r| r.key),
                 }
             },
             // Whether its terminal started is not known.
@@ -2572,6 +2603,7 @@ impl Runners {
                     machine,
                     result: Err(NotUp { why, sent: true }),
                     resumed: None,
+                    readers_ready: None,
                 }
             },
         );
@@ -3747,6 +3779,46 @@ impl Runners {
         ))
     }
 
+    /// Removes `project`'s readers' worktree at `path` of `checkout` on `machine`
+    /// ([`Effect::RemoveReaders`]), in work, or anything else there within the
+    /// readers' folder.
+    fn remove_readers(
+        &mut self,
+        world: &World,
+        project: &ProjectId,
+        machine: &MachineId,
+        checkout: &str,
+        path: &str,
+    ) -> Outcome {
+        let runner = match self.pick(world, &Scope::Project(project.clone()), Role::Author) {
+            Ok(i) => i,
+            Err(e) => return Outcome::Failed(e),
+        };
+        let root = world
+            .readers
+            .as_ref()
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let program = prepare::remove_worktree(checkout, path, &root);
+        let (m, p) = (machine.clone(), path.to_string());
+        let (lost_m, lost_p) = (machine.clone(), path.to_string());
+        Outcome::later(self.git_work(
+            runner,
+            machine,
+            Some(checkout),
+            move |held, on| Called::ReadersRemoved {
+                machine: m,
+                path: p,
+                result: held.exec_within(on, &program, prepare::WITHIN),
+            },
+            move |e| Called::ReadersRemoved {
+                machine: lost_m,
+                path: lost_p,
+                result: Err(e),
+            },
+        ))
+    }
+
     /// Takes in a removal that came back: the worktree is reported removed
     /// ([`Event::WorktreeRemoved`]), or the reason it is not is kept for
     /// [`PREPARE_AGAIN_MS`] and the effect fails with it, listed under
@@ -4025,6 +4097,8 @@ struct ReadersPrep {
     steps: Vec<Program>,
     /// The lock of the checkout, which an author's preparation holds too.
     lock: Arc<Mutex<()>>,
+    /// The machine and checkout, which a failure holds back.
+    key: (MachineId, String),
 }
 
 impl ReadersPrep {
@@ -4514,13 +4588,39 @@ impl Part for Runners {
                 }
                 Outcome::done()
             }
+            Called::ReadersUnprepared {
+                agent,
+                checkout,
+                why,
+            } => {
+                self.starting.remove(&agent);
+                self.started_here.remove(&agent);
+                self.resuming.remove(&agent);
+                remember_failure(&mut self.readers_unprepared, checkout, now_ms, &why);
+                let id = AgentId::new(agent);
+                if world
+                    .agents
+                    .get(&id)
+                    .is_some_and(|a| a.state == AgentState::Ended)
+                {
+                    return Outcome::done();
+                }
+                Outcome::Done {
+                    events: vec![Event::AgentNotStarted { agent: id, why }],
+                    effects: Vec::new(),
+                }
+            }
             Called::Started {
                 agent,
                 runner,
                 machine,
                 result,
                 resumed,
+                readers_ready,
             } => {
+                if let Some(key) = readers_ready {
+                    self.readers_unprepared.remove(&key);
+                }
                 let resuming = self.resuming.remove(&agent);
                 // A lost start reply may already have been recovered through
                 // the terminal feed. That session received its first prompt too.
@@ -4737,6 +4837,26 @@ impl Part for Runners {
                 path,
                 result,
             } => self.after_remove(world, folder, &machine, &path, result, now_ms),
+            Called::ReadersRemoved {
+                machine,
+                path,
+                result,
+            } => {
+                let place = place(&machine);
+                match result.map(|out| prepare::said(&out)) {
+                    Ok(Some(prepare::Said::Done { .. })) => {
+                        eprintln!("removed: the readers' worktree {path}{place}");
+                        Outcome::done()
+                    }
+                    Ok(Some(prepare::Said::Failed { what, last })) => {
+                        Outcome::Failed(prepare::failed_why(&what, &place, &last))
+                    }
+                    Ok(_) => Outcome::Failed(format!(
+                        "cannot remove {path}{place}: its program printed no verdict"
+                    )),
+                    Err(e) => Outcome::Failed(format!("cannot remove {path}{place}: {e}")),
+                }
+            }
         }
     }
 
@@ -4772,6 +4892,12 @@ impl Part for Runners {
                 checkout,
                 path,
             } => self.remove_worktree(world, folder, project, machine, checkout, path, now_ms),
+            Effect::RemoveReaders {
+                project,
+                machine,
+                checkout,
+                path,
+            } => self.remove_readers(world, project, machine, checkout, path),
             Effect::Run {
                 launch,
                 runtime,
@@ -4856,7 +4982,7 @@ impl Part for Runners {
                     &world.pulled(i),
                     &notes,
                     &heard,
-                    &world.reader_reads(i, Role::Reviewer),
+                    &world.reads_of(reviewer),
                 );
                 self.outbox
                     .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
@@ -7870,7 +7996,31 @@ mod tests {
     /// first, with readers in `/srv/readers` and a checkout of ankh,
     /// `/home/vimes/ankh`, on the machine `far` only.
     fn reader_on(part: &mut Runners, machine: &str) -> Outcome {
+        reader_beside(part, machine, false)
+    }
+
+    /// [`reader_on`], with a first reviewer of ankh still running on `far` in
+    /// its readers' folder when `live`.
+    fn reader_beside(part: &mut Runners, machine: &str, live: bool) -> Outcome {
         let mut w = world();
+        if live {
+            w.apply(&Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+                agent: AgentId::new("reviewer-7"),
+                group: GroupId::new("watch"),
+                role: Role::Reviewer,
+                issue: Some(IssueId::new("ankh", "1")),
+                machine: MachineId::new("far"),
+                folder: None,
+                secret_digest: None,
+                runtime: None,
+                model: None,
+                session_id: None,
+            });
+        }
         w.daemon_host = Some("omit".into());
         w.readers = Some("/srv/readers".into());
         w.apply(&Event::FolderAdded {
@@ -8017,6 +8167,67 @@ mod tests {
         );
         let said = calls_of(&calls);
         assert_eq!(said.len(), 1, "no trust and no terminal: {said:?}");
+        assert_eq!(reader_on(&mut part, "far"), Outcome::Failed(why.into()));
+        assert_eq!(calls_of(&calls).len(), 1);
+        let outcome = run_on(&mut part, "far", None);
+        assert!(
+            matches!(&outcome, Outcome::Done { events, .. }
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            calls_of(&calls).last().map(String::as_str),
+            Some("start on far")
+        );
+    }
+
+    #[test]
+    fn a_readers_worktree_is_removed_with_the_worktree_removal_script_on_its_machine() {
+        let fake = FakeRunner::default().prints("-c", "done\n");
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        w.readers = Some("/srv/readers".into());
+        let effect = Effect::RemoveReaders {
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new("far"),
+            checkout: "/home/vimes/ankh".into(),
+            path: ANKHS_READERS.into(),
+        };
+        assert_eq!(carry(&mut part, &effect, &w), Outcome::done());
+        let scripts = scripts_of(&calls);
+        let [(machine, script, args)] = scripts.as_slice() else {
+            panic!("{scripts:?}");
+        };
+        assert_eq!(machine.as_deref(), Some("far"));
+        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, "/srv/readers"]);
+        assert!(
+            script.contains(r#"git -C "$checkout" worktree remove --force "$path""#),
+            "{script}"
+        );
+    }
+
+    #[test]
+    fn a_second_reader_beside_a_live_one_runs_no_worktree_script() {
+        let fake = FakeRunner::default().prints("-c", "done\n");
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let outcome = reader_beside(&mut part, "far", true);
+        assert!(
+            matches!(&outcome, Outcome::Done { events, .. }
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+            "{outcome:?}"
+        );
+        assert!(scripts_of(&calls).is_empty(), "{:?}", calls_of(&calls));
+        assert_eq!(
+            calls_of(&calls),
+            [
+                format!("exec on far: temet-work trust-folder fake {ANKHS_READERS}"),
+                "start on far".to_string()
+            ]
+        );
     }
 
     fn env_of(start: &Start) -> BTreeMap<&str, &str> {

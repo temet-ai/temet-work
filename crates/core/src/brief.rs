@@ -208,14 +208,14 @@ request, or --at COMMIT to read at a commit.";
 /// a checkout of the project that its readers share ([`ReadersFolder::Checkout`]):
 /// they read its files and use the project's tools, and change nothing.
 const LEAVE_THE_CHECKOUT: &str = "\
-This folder is a checkout of the project's default branch at its head. The project's other readers \
-share it, and it moves to a newer head when one of them starts. Read its files here, and use the \
-project's tools and agents on them. Do not switch its branch, and change or add no file in it. Build \
-nothing and run no tests: CI runs the checks on every pull request. To read an issue's pull request, \
-use temet-work show PROJECT PATH --at ISSUE and temet-work search PROJECT PATTERN --at ISSUE, or git \
-fetch, then git show or git diff on its branch. Never check the branch out, and make no other \
-checkout or clone of any repository. temet-work search prints each line that matches PATTERN (a \
-regular expression, as grep -E takes it) as path:line:text, and --at COMMIT reads at a commit.";
+This folder is a checkout of a recent head of the project's default branch, shared with the \
+project's other readers. Read its files here, and use the project's tools and agents on them. Do not \
+switch its branch, run no git command that changes it, and change or add no file in it. Make no other \
+checkout or clone of any repository. Build nothing and run no tests: CI runs the checks on every pull \
+request. temet-work show PROJECT PATH prints a file, or a folder's entries, at the latest head of the \
+default branch, and temet-work search PROJECT PATTERN prints each line there that matches PATTERN (a \
+regular expression, as grep -E takes it) as path:line:text. Add --at ISSUE to read at the head of that \
+issue's pull request, or --at COMMIT to read at a commit.";
 
 /// What a reader is told about its folder: [`LEAVE_THE_CHECKOUT`] in a checkout
 /// its project's readers share, else [`LEAVE_THE_FOLDER`].
@@ -427,8 +427,8 @@ checkout or clone of any repository, build nothing and run no tests.";
 /// repository through temet-work's read commands.
 fn investigator_reads_here(project: &ProjectId) -> String {
     format!(
-        "This folder is a checkout of {project}'s default branch at its head, shared with its other \
-         readers. Read {project}'s docs and code here, and use its tools and agents on them. Read \
+        "This folder is a checkout of a recent head of {project}'s default branch, shared with its \
+         other readers. Read {project}'s docs and code here, and use its tools and agents on them. Read \
          the other repositories at the head of their default branches with temet-work show and \
          temet-work search: temet-work show PROJECT PATH prints a file, or a folder's entries, and \
          temet-work search PROJECT PATTERN prints each line that matches PATTERN (a regular \
@@ -960,8 +960,8 @@ fn role_parts(
                 ReadersFolder::Checkout(here) => format!(
                     "Refine {id}: {title}. It is {source}.\n\
                      {LEAVE_THE_CHECKOUT}\n{area_note}Read the issue. Read the code it touches in \
-                     this folder, which holds {here}'s default branch at its head.{area_read} Change \
-                     no file here.\n",
+                     this folder, which holds a recent head of {here}'s default branch.{area_read} \
+                     Change no file here.\n",
                     title = issue.title,
                     area_read = if repos.is_empty() {
                         String::new()
@@ -3840,8 +3840,8 @@ pub(crate) mod tests {
             ..Workplace::default()
         };
         let code = format!(
-            "Read the issue. Read the code it touches in this folder, which holds {}'s default \
-             branch at its head.",
+            "Read the issue. Read the code it touches in this folder, which holds a recent head of \
+             {}'s default branch.",
             lamp_issue().id.project
         );
         let each = " Read the area's other repositories it may touch with temet-work show and \
@@ -3884,11 +3884,11 @@ pub(crate) mod tests {
         }
         assert!(
             LEAVE_THE_CHECKOUT.starts_with(
-                "This folder is a checkout of the project's default branch at its head. The \
-                 project's other readers share it"
+                "This folder is a checkout of a recent head of the project's default branch, \
+                 shared with the project's other readers."
             ) && LEAVE_THE_CHECKOUT.contains("Build nothing and run no tests")
-                && LEAVE_THE_CHECKOUT
-                    .contains("git fetch, then git show or git diff on its branch")
+                && LEAVE_THE_CHECKOUT.contains("at the latest head of the default branch")
+                && !LEAVE_THE_CHECKOUT.contains("git fetch")
         );
         let world = investigating();
         let looking = Investigating {
@@ -3911,7 +3911,9 @@ pub(crate) mod tests {
             .task;
             assert!(task.contains(&investigator_reads_here(&ProjectId::new("ankh"))));
             assert!(
-                task.contains("This folder is a checkout of ankh's default branch at its head"),
+                task.contains(
+                    "This folder is a checkout of a recent head of ankh's default branch"
+                ),
                 "{task}"
             );
             assert!(!task.contains(INVESTIGATOR_READS), "{task}");
