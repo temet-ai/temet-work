@@ -1,4 +1,4 @@
-//! A session that runs a corpus variant (#393): its programs name the variant's
+//! A session that runs a corpus variant: its programs name the variant's
 //! config folder, the readers keep the login folder, the build runs first, and
 //! a runtime that takes no corpus pieces fails the start naming the piece.
 
@@ -162,7 +162,6 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
     part.add(Box::new(Hex));
     part.add_corpus(Box::new(HexCorpus));
     let mut world = world(&part, true, vec![config_piece()]);
-    // A lost author that ran the same variant, whose session is resumed.
     let author = AgentId::new("author-1");
     world.apply(&Event::AgentStarted {
         agent: author.clone(),
@@ -211,12 +210,9 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
     let dest = format!("{DEST_DIR}/{}", launch.agent.0);
     assert_eq!(launch.variant_folder.as_deref(), Some(Path::new(&dest)));
 
-    // The start names the variant folder, and the login folder in the
-    // variable the sign-in is read through.
     assert_eq!(var(&program, "HEX_HOME"), [dest.as_str()]);
     assert_eq!(var(&program, "HEX_LOGIN"), [WORK]);
 
-    // The build comes first, then the trust step with the variant folder.
     let before = before.expect("the build and the trust step");
     assert_eq!(before.argv[..4], ["sh", "-c", BUILD_THEN, "sh"]);
     assert_eq!(before.argv[4..6], ["hex", dest.as_str()]);
@@ -229,8 +225,6 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
             "trust-folder"
         ]
     );
-    // The build carries the login folder as its base, and never the variant
-    // folder in the account variable.
     assert_eq!(var(&before, CORPUS_BASE_VAR), [WORK]);
     assert_eq!(var(&before, "HEX_HOME"), [WORK]);
     assert_eq!(var(&before, "HEX_LOGIN"), [WORK]);
@@ -239,7 +233,6 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
         serde_json::from_str(var(&before, VARIANT_VAR)[0]).expect("the pieces as JSON");
     assert_eq!(pieces, vec![config_piece()]);
 
-    // A resume names the variant folder, and its check keeps the login folder.
     let resume = resume.expect("the lost session is resumed");
     let ResumeRun::Try { check, program, .. } = *resume else {
         panic!("not a try");
@@ -262,7 +255,6 @@ fn without_an_account_the_login_folder_is_the_one_the_start_program_carries() {
     else {
         panic!("not a run");
     };
-    // The daemon's own value is the base, the login and the readings' folder.
     assert_eq!(var(&program, "HEX_LOGIN"), ["/home/daemon/.hex"]);
     let before = before.expect("built");
     assert_eq!(var(&before, CORPUS_BASE_VAR), ["/home/daemon/.hex"]);
@@ -306,7 +298,6 @@ fn a_runtime_that_takes_no_corpus_pieces_fails_the_start_naming_the_piece() {
     assert!(why.contains("hex takes no corpus pieces"), "{why}");
     assert!(why.contains("config piece add CLAUDE.md"), "{why}");
 
-    // The same variant with no folder to build in fails too.
     let mut part = Harnesses::default();
     part.add(Box::new(Hex));
     part.add_corpus(Box::new(HexCorpus));

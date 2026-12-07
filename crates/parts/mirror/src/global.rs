@@ -1,15 +1,6 @@
-//! The part on a daemon that may share its store with others. The
-//! writes outside clients ask for are global rows, so only the daemon holding
-//! the global claim carries them out; on any other the part reads for its
-//! clients and sends no write. A daemon that gains the global claim, at start
-//! or by taking it over, starts the part afresh, so every write asked for
-//! before is one an earlier holder may have sent and is looked for before it
-//! is sent again ([`Mirrors`]), and it sends nothing until
-//! [`WRITE_TIMEOUT_MS`] after the latest of them was asked: the daemon that
-//! asked has had its answer or given up by then. A pause, which keeps the
-//! claim, sends nothing and is no new start. A daemon without the claim still
-//! follows its projects' webhook channels, so its clients' reads stay fresh.
-//! A lone daemon is the part itself.
+//! The part on a daemon that may share its store with others: only the daemon
+//! holding the global claim sends the writes clients ask for, and it looks for
+//! each one an earlier holder may have sent before sending it ([`Mirrors`]).
 
 use temet_work_core::settings::Scope;
 use temet_work_core::write::Progress;
@@ -88,7 +79,6 @@ impl Part for GlobalWrites {
         };
         if !claims.global {
             self.gained_ms = None;
-            // Follows the channels with no write to carry out.
             let channels = Self::channels(world);
             if channels != self.followed {
                 self.followed = channels;
@@ -238,7 +228,6 @@ mod tests {
         assert!(due.work.is_empty() && due.events.is_empty());
         assert_eq!(due.next_ms, Some(1_000 + WRITE_TIMEOUT_MS));
         assert!(fake.made().is_empty(), "nothing sent before the timeout");
-        // Vimes's last try reached the service after all.
         block_on(fake.write(REPO, &kettle())).expect("made");
         let events = round(&mut part, &mut world, 1_000 + WRITE_TIMEOUT_MS);
         assert!(

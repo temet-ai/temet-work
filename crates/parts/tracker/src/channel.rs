@@ -1,13 +1,6 @@
 //! A tracker's channel: where its service hears, without asking, that a
-//! project's issues or milestones changed, such as a repository's webhook
-//! deliveries. A delivery only says to sync: the sync reads the tracker as
-//! always, so nothing a delivery carries reaches the loop.
-//!
-//! The part follows a project's channel when its `webhook_channel` setting
-//! names one. While the channel is connected, the project is synced when a
-//! delivery says something changed and once after each connect, and not on
-//! its `sync_every` timer; while it is not, the timer runs as it does without
-//! a channel.
+//! project's issues or milestones changed. While a project's channel is
+//! connected, a delivery syncs the project in place of its `sync_every` timer.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -49,9 +42,8 @@ pub trait Channel: Send + Sync {
     fn wake_with(&self, wake: Wake);
 
     /// Whether this part reports `project`'s channel state to the loop
-    /// ([`temet_work_core::Event::ChannelChanged`]). A channel another part
-    /// follows too, as GitHub's code host does a repository's, has one of them
-    /// report it, so each change is logged once.
+    /// ([`temet_work_core::Event::ChannelChanged`]), so that a channel two
+    /// parts follow is logged once.
     fn reports(&self, project: &str) -> bool {
         let _ = project;
         true

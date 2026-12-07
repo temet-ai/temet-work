@@ -1,13 +1,6 @@
-//! The harness (runtime) contract as it crosses a process boundary: one
-//! [`Request`] for each [`Harness`](crate::Harness) method a runtime outside
-//! this process answers, the [`Reply`] to it, and a line of text when it fails,
-//! as [`Harness::trust`](crate::Harness::trust) gives one. The methods in
-//! [`IN_PROCESS`] stay in this process. [`schema`] writes them as one JSON
-//! Schema document, committed at `schema/harness/v<MAJOR>.json`.
-//!
-//! Removing or renaming a method or a field, making a field required, or
-//! changing a field's type raises [`MAJOR`]; adding a method or an optional
-//! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
+//! The harness contract as it crosses a process boundary: one [`Request`] for
+//! each [`Harness`] method a runtime outside this process
+//! answers, and the [`Reply`] to it. [`schema`] writes them as one JSON Schema.
 
 use std::path::PathBuf;
 
@@ -22,10 +15,9 @@ pub const MAJOR: u32 = 1;
 /// The contract's minor version.
 pub const MINOR: u32 = 3;
 
-/// The trait methods no request names: the runtime's id; whether it is the
-/// build's default, which the build decides; and its input box check, a
-/// function the part that runs terminals calls on a screen's text; the
-/// built-in runtime's instruction-file rules; and its resume capability.
+/// The trait methods no request names: the runtime's id, whether it is the
+/// build's default, its input box check, its instruction-file rules and
+/// whether it resumes sessions.
 pub const IN_PROCESS: &[&str] = &["id", "is_default", "input_check", "corpus", "resumes"];
 
 /// A call to a runtime, by its method's name.
@@ -140,9 +132,7 @@ pub enum Reply {
 }
 
 /// Calls `adapter`'s method named by `request`: what a bridge does with a
-/// request on the adapter's side. The match names every request and field, so
-/// a trait method whose parameters or answer change does not compile until its
-/// request or reply changes too, which changes the schema.
+/// request on the adapter's side.
 pub fn answer(adapter: &dyn Harness, request: Request) -> Result<Reply, String> {
     Ok(match request {
         Request::Program { brief } => Reply::Program(adapter.program(&brief)),

@@ -1,26 +1,6 @@
 //! What a pull request's change does to its tests, read from its unified diff
-//! (`git diff -M`): the test functions it removes, the assertions it removes
-//! from tests, and the skips it adds, in Rust and Python files. The reviewer is
-//! told the list ([`temet_work_core::tests_changed`]); judging it is theirs.
-//!
-//! - A test is removed when the diff removes its `fn NAME` (Rust), under a
-//!   `#[test]`, `#[tokio::test]` or `#[...::test]` attribute, or its
-//!   `def test_NAME` (Python), in any `.rs` or `.py` file, since Rust keeps
-//!   tests inline in source files too. The attribute may be removed with it or
-//!   left as context: git often moves a deleted test's attribute onto the next
-//!   test. A Rust function the diff keeps but whose test attribute it removes,
-//!   with none added in its place, no longer runs as a test and is listed the
-//!   same way. A test of the same name added anywhere in the repository's diff
-//!   is a move, not a removal.
-//! - An assertion is removed when a removed line holds `assert!(`,
-//!   `assert_eq!(`, `assert_ne!(` or `assert_matches!(` (Rust), or starts with
-//!   `assert` or holds `self.assert` (Python), in a test file
-//!   ([`is_test_path`]) or inside a test this diff removes. `debug_assert!` is a
-//!   check of production code, never counted. The same line added back in the
-//!   same file, or in the file a rename gives it, is a move.
-//! - A skip is added when an added line starts `#[ignore`, `@pytest.mark.skip`
-//!   or `@unittest.skip`, or holds `pytest.skip(`, unless the same line is
-//!   removed in the same file.
+//! (`git diff -M`): the Rust and Python tests and assertions it removes and the
+//! skips it adds, for the reviewer ([`temet_work_core::tests_changed`]).
 
 use std::collections::BTreeSet;
 
@@ -93,7 +73,6 @@ fn files(diff: &str) -> Vec<FileDiff> {
     for line in diff.lines() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             in_hunk = false;
-            // Until the --- and +++ lines say otherwise: `a/OLD b/NEW`.
             let (old, new) = rest.split_once(" b/").unwrap_or((rest, rest));
             out.push(FileDiff {
                 old: Some(old.trim_start_matches("a/").to_string()),
@@ -128,7 +107,6 @@ fn files(diff: &str) -> Vec<FileDiff> {
         if !in_hunk {
             continue;
         }
-        // Any other line is "\ No newline at end of file".
         let mut chars = line.chars();
         if let Some(sign @ ('-' | '+' | ' ')) = chars.next() {
             file.lines.push((sign, chars.as_str().to_string()));
@@ -267,10 +245,9 @@ fn added_tests(file: &FileDiff, language: Language) -> Vec<String> {
     names
 }
 
-/// Where the walk of a file's old side is: outside any test the diff
-/// removes, or inside the body of one, removed or moved to where a test of the
-/// same name is added. Assertions inside a removed test are listed; those
-/// inside a moved one went with it, and are not.
+/// Where the walk of a file's old side is: outside any test the diff removes,
+/// or inside the body of one that is removed or moved to a test of the same
+/// name; only assertions inside a removed test are listed.
 #[derive(Clone, Copy)]
 enum Body {
     /// Not inside a removed or moved test.
@@ -305,8 +282,6 @@ pub fn test_changes(repo: &ProjectId, diff: &str) -> Vec<TestChange> {
         let test_file = file.is_test_file();
         let added_lines = file.trimmed('+');
         let removed_lines = file.trimmed('-');
-        // Whether a test attribute stands over the next `fn`, on the old side
-        // (context and removed lines) and on the new side (context and added).
         let mut attribute = false;
         let mut new_attribute = false;
         let mut body = Body::Outside;
@@ -328,11 +303,9 @@ pub fn test_changes(repo: &ProjectId, diff: &str) -> Vec<TestChange> {
                 }
                 continue;
             }
-            // The old side: context and removed lines, in the file's order.
             let removed = *sign == '-';
             let t = line.trim();
             let indent = line.len() - line.trim_start().len();
-            // Where a test's body ends.
             match body {
                 Body::Rust(at, _) if indent == at && t.starts_with('}') => {
                     body = Body::Outside;
@@ -362,12 +335,13 @@ pub fn test_changes(repo: &ProjectId, diff: &str) -> Vec<TestChange> {
                             if !t.ends_with('}') {
                                 body = Body::Rust(indent, moved);
                             }
-                        } else if attribute && !removed && !was_new_attribute && !inside {
-                            // The function stays, but its test attribute was
-                            // removed: it no longer runs as a test.
-                            if !added.contains(n) {
-                                out.push(change(TestChangeKind::TestRemoved, n));
-                            }
+                        } else if attribute
+                            && !removed
+                            && !was_new_attribute
+                            && !inside
+                            && !added.contains(n)
+                        {
+                            out.push(change(TestChangeKind::TestRemoved, n));
                         }
                     }
                     follow_attribute(t, &mut attribute);

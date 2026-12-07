@@ -25,11 +25,8 @@ impl std::fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 /// Where a reader stands in the kept events: past every event before it in
-/// the order a store delivers them. A store orders events by the transaction
-/// that wrote them and then by position, and hands out only those of
-/// transactions that have finished, so a reader never passes an event that a
-/// slower writer has not committed yet. A store with one writer at a time
-/// numbers its transactions in commit order.
+/// the order a store delivers them: by the transaction that wrote them, then
+/// by position, counting only transactions that have finished.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cursor {
     /// The transaction that wrote the event, as the store numbers them.
@@ -86,10 +83,9 @@ pub struct Page {
     pub unread: Option<Unread>,
 }
 
-/// A lease on a stream: while a daemon holds it, it alone writes that stream,
-/// and an issue's events under its project's claim too. A claim lapses at
-/// `until_ms` unless renewed; another daemon that takes it over moves its
-/// epoch, so a commit under the old epoch writes nothing.
+/// A lease on a stream, under which one daemon alone writes it (a project's
+/// claim covers its issues too). It lapses at `until_ms` unless renewed; a
+/// takeover moves its epoch, so a commit under the old epoch writes nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
     /// What it is a claim on.
@@ -120,7 +116,7 @@ pub struct Holders {
     pub held: Vec<Held>,
 }
 
-/// How long a store keeps what it may let go, measured back from `now_ms`.
+/// How long a store keeps what it may let go, counted back from `now_ms`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retention {
     /// The time now, in milliseconds since 1970.
@@ -259,11 +255,8 @@ pub trait Follower: Send {
 }
 
 /// Where temet-work keeps its events and objects. The daemon holds one, and
-/// its writer task is the only caller of [`Store::commit`].
-///
-/// The claim methods have defaults for a store that one daemon keeps alone,
-/// as a file on its machine: every claim is granted, none is ever taken over,
-/// and nothing follows its events.
+/// its writer task is the only caller of [`Store::commit`]. The claim methods'
+/// defaults suit a store one daemon keeps alone: every claim is granted.
 pub trait Store: Send + Sync {
     /// The name this handle's daemon goes by in the store, which its claims
     /// and the events it commits carry ([`Followed::daemon`]); empty for a
@@ -297,10 +290,7 @@ pub trait Store: Send + Sync {
 
     /// Deletes, a thousand rows at a time, what `keep` no longer keeps: the
     /// state changes of agents whose issue was done longer ago than its
-    /// window, and the writes that finished longer ago than theirs. The
-    /// agents themselves stay as they were, so what a daemon loads changes
-    /// only by the writes let go. A store that keeps everything deletes
-    /// nothing.
+    /// window, and the writes that finished longer ago than theirs.
     fn prune(&self, keep: Retention) -> Call<'_, Result<Pruned, StoreError>> {
         let _ = keep;
         Box::pin(async { Ok(Pruned::default()) })
@@ -430,9 +420,8 @@ pub trait Store: Send + Sync {
     }
 
     /// The records of `kind` under `project`, newest write first, whose key
-    /// starts with `prefix` when given and whose version is below `after`
-    /// when given: at most [`RECORDS_PAGE`], with the version to pass as
-    /// `after` for the next page when there are more.
+    /// starts with `prefix` and whose version is below `after` when given: at
+    /// most [`RECORDS_PAGE`], with the `after` for the next page if there are more.
     fn records(
         &self,
         project: ProjectId,
@@ -494,29 +483,9 @@ pub trait Store: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Keeps `batches`, in their order, all or none: each batch's events, and
-    /// the objects it changed. It returns once they are durable. One that
-    /// fails keeps none of them, so a load after it gives what was kept
-    /// before it.
-    ///
-    /// A commit checks each claim this handle holds on a stream it writes, or
-    /// on that stream's project: when another daemon has taken one over since,
-    /// it keeps nothing and names the claim. It keeps nothing either when it
-    /// writes a stream whose claim another daemon holds, lapsed or not, until
-    /// a takeover moves it. A stream under no claim at all is written as a
-    /// lone daemon writes. The streams written are those of the events and
-    /// those whose rows the changes write ([`Batch::owners`]).
-    ///
-    /// The claim decides who writes; each stream's last number guards a
-    /// handover. A store several daemons share keeps nothing either when a
-    /// stream it writes has a last number other than the one this daemon has
-    /// applied ([`expected`]): the higher of what this handle's last load
-    /// gave or its own last commit wrote, and what the first batch that
-    /// writes the stream says the daemon had applied ([`Batch::applied`]),
-    /// 0 for none. It names each such stream ([`stale`]). That happens only
-    /// when a daemon has taken a claim over before it applied the last
-    /// holder's last events; it loads again and decides anew. A store one
-    /// daemon keeps alone has no other writer, so it checks nothing.
+    /// Keeps `batches` in their order, all or none, and returns once they are
+    /// durable. Nothing is kept when another daemon holds or took over a written
+    /// stream's claim, or a shared store finds a stream's last number not [`expected`].
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>>;
 
     /// Up to `limit` kept events after `after`, of `kinds` ([`Event::kind`]),
@@ -538,9 +507,8 @@ pub trait Store: Send + Sync {
     }
 
     /// Takes the claim on `on` for this handle's daemon when it is free or
-    /// this daemon's already; none when another daemon holds it, even lapsed:
-    /// a lapsed claim moves only by [`Store::take_over`]. It never waits on
-    /// another daemon.
+    /// already this daemon's; none when another daemon holds it, even lapsed,
+    /// since a lapsed claim moves only by [`Store::take_over`].
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
         Box::pin(async move {
             Ok(Some(Claim {
@@ -560,9 +528,8 @@ pub trait Store: Send + Sync {
     }
 
     /// Takes over `seen`, a claim another daemon holds, when it is still as
-    /// seen (the same epoch and lapse) and has lapsed by the store's clock;
-    /// none otherwise. The epoch moves on, so the old holder's later commits
-    /// keep nothing. A lone daemon's store has nothing to take over.
+    /// seen and has lapsed by the store's clock; none otherwise. The epoch
+    /// moves on, so the old holder's later commits keep nothing.
     fn take_over(&self, seen: Claim) -> Call<'_, Result<Option<Claim>, StoreError>> {
         let _ = seen;
         Box::pin(async { Ok(None) })
@@ -665,10 +632,8 @@ pub fn written(batches: &[Batch]) -> std::collections::BTreeSet<Stream> {
 }
 
 /// The last number of each stream `batches` write that a commit of them
-/// expects to find: the higher of what `seen` holds for it (where the
-/// handle's last load or its own commits since left it) and what the first
-/// batch that writes it says the daemon had applied ([`Batch::applied`]); 0
-/// for none.
+/// expects: the higher of what `seen` holds for it and what the first batch
+/// that writes it says the daemon had applied ([`Batch::applied`]); 0 for none.
 pub fn expected(
     batches: &[Batch],
     seen: &std::collections::BTreeMap<Stream, u64>,
@@ -729,9 +694,8 @@ pub fn held_by_another(on: &Stream, daemon: &str) -> StoreError {
 }
 
 /// The stream a commit was refused on because another daemon holds its
-/// claim, read from the text [`held_by_another`] or [`lost_claim`] made, so
-/// the daemon that sent it drops that claim at once. None for any other
-/// failure.
+/// claim, read from the text [`held_by_another`] or [`lost_claim`] made.
+/// None for any other failure.
 pub fn refused_on(why: &str) -> Option<Stream> {
     let shown = |s: &str| {
         let (kind, key) = s.split_once(' ').unwrap_or((s, ""));
@@ -770,8 +734,6 @@ mod refused_tests {
                 Some(on.clone())
             );
             assert_eq!(refused_on(&lost_claim(&on, 3).0), Some(on.clone()));
-            // A stale commit names its stream, but the claim stays this
-            // daemon's: it loads again and keeps it.
             assert_eq!(refused_on(&stale(&[(on.clone(), 5, 4)]).0), None);
         }
         assert_eq!(refused_on("the database is not reachable"), None);
@@ -789,10 +751,8 @@ mod refused_tests {
         first.applied.insert(on.clone(), 4);
         let mut second = first.clone();
         second.applied.insert(on.clone(), 9);
-        // The first batch that writes a stream says what the run rests on.
         let behind = BTreeMap::from([(on.clone(), 2)]);
         assert_eq!(expected(&[first.clone(), second], &behind)[&on], 4);
-        // The handle's own last commit of it counts when it is further on.
         let ahead = BTreeMap::from([(on.clone(), 7)]);
         assert_eq!(expected(&[first], &ahead)[&on], 7);
         assert!(expected(&[Batch::default()], &ahead).is_empty());

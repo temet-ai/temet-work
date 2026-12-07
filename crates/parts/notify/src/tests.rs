@@ -226,7 +226,6 @@ fn a_post_that_keeps_failing_is_dropped_after_four_attempts_naming_the_reference
         "notify env:WATCH_HOOK: status 500, 4 times; dropped watch#12: new to refining"
     );
     assert!(!line.contains(WATCH));
-    // The next post that works clears the line.
     poster.fail(WATCH, 0);
     carry_out_here(&mut part, &moved(Stage::Refining, Stage::Ready), &w, 0);
     assert_eq!(part.problem(), None);
@@ -345,7 +344,6 @@ fn set_notify(w: &mut World, reference: Option<&str>) {
 
 #[test]
 fn a_line_goes_once_no_project_names_its_reference() {
-    // A drop for env:OLD, then notify moved to a reference whose posts work.
     let poster = fake();
     let mut part = part(&poster, [0; 3]);
     let mut w = world();
@@ -364,7 +362,6 @@ fn a_line_goes_once_no_project_names_its_reference() {
     );
     assert_eq!(part.problem(), None);
 
-    // The same with notify unset: nothing posts again, and the line still goes.
     let mut part = self::part(&poster, [0; 3]);
     let mut w = world();
     set_notify(&mut w, Some("env:OLD"));

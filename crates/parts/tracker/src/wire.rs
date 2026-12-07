@@ -1,12 +1,6 @@
 //! The tracker contract as it crosses a process boundary: one [`Request`] for
-//! each [`Tracker`](crate::Tracker) method a tracker outside this process
-//! answers, the [`Reply`] to it, and [`TrackerError`] when it fails. The
-//! methods in [`IN_PROCESS`] stay in this process. [`schema`] writes the three
-//! as one JSON Schema document, committed at `schema/tracker/v<MAJOR>.json`.
-//!
-//! Removing or renaming a method or a field, making a field required, or
-//! changing a field's type raises [`MAJOR`]; adding a method or an optional
-//! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
+//! each [`Tracker`] method answered outside this process, its
+//! [`Reply`], and [`TrackerError`]; [`schema`] writes them as one JSON Schema.
 
 use crate::{TrackedIssue, TrackedMilestone, Tracker, TrackerError};
 
@@ -19,11 +13,9 @@ pub const MAJOR: u32 = 1;
 /// The contract's minor version.
 pub const MINOR: u32 = 2;
 
-/// The trait methods no request names: the service's id, its channel, which
-/// hands back a live object, whether its calls block this process's threads,
-/// the answers it keeps with their ETags and is seeded with, a cache that
-/// only makes reads cheaper, and whether it links issues, which a bridged
-/// extension answers by the contract version it speaks (1.2 added `block`).
+/// The trait methods no request names, which stay in this process: the id,
+/// the channel, whether calls block, the kept answers and their seed, and
+/// whether it links issues.
 pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks", "kept", "seed", "links"];
 
 /// A call to a tracker, by its method's name.
@@ -155,9 +147,7 @@ pub enum Reply {
 }
 
 /// Calls `adapter`'s method named by `request`: what a bridge does with a
-/// request on the adapter's side. The match names every request and field, so
-/// a trait method whose parameters or answer change does not compile until its
-/// request or reply changes too, which changes the schema.
+/// request on the adapter's side. The match names every request and field.
 pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, TrackerError> {
     Ok(match request {
         Request::Issues { project } => Reply::Issues(adapter.issues(&project).await?),

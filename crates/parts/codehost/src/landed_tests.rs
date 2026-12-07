@@ -1,7 +1,6 @@
-//! What lands on a project's default branch: each read of the project's own
-//! file lists the commits since the last report, the code host is asked which
-//! pull request made each landed one, and the report ([`Event::Landed`]) comes
-//! only once every lookup worked, so a failed one loses nothing.
+//! What lands on a project's default branch: the commits since the last
+//! report, each with the pull request that made it, reported
+//! ([`Event::Landed`]) only once every lookup worked.
 
 use super::*;
 use read::{NewCommit, ProjectFile, ProjectFileAt, Range, Since};
@@ -169,9 +168,6 @@ fn the_count_starts_at_the_head_and_is_reported_with_the_file_at_once() {
     let mut part = part(host);
     let w = world(None, None);
     assert_eq!(started(&mut part, &w, 0), Since::Start);
-    // Nothing reported yet: a range with no commit, which moves the count to
-    // the head, comes with the file's event and asks the code host nothing.
-    // A project with no own file gets it the same way.
     let outcome = part.file_read(
         &w,
         found(
@@ -220,7 +216,6 @@ fn a_range_is_reported_once_each_landed_commits_pull_request_is_known_and_the_fi
     ) else {
         panic!("the lookups run away from the loop");
     };
-    // The file's event comes at once; what landed waits for the lookups.
     assert_eq!(
         now,
         [Event::ProjectFileRead {
@@ -234,8 +229,6 @@ fn a_range_is_reported_once_each_landed_commits_pull_request_is_known_and_the_fi
         w.apply(e);
     }
     assert_eq!(w.project_files[&watch()].landed.as_deref(), Some(P));
-    // A push while they run reads the file again, at once, listing nothing,
-    // and its event is not held back.
     part.files.get_mut(&watch()).expect("watched").pushed = true;
     assert_eq!(started(&mut part, &w, 1), Since::Off);
     assert_eq!(
@@ -251,9 +244,6 @@ fn a_range_is_reported_once_each_landed_commits_pull_request_is_known_and_the_fi
             briefs: BTreeMap::new(),
         }]
     );
-    // The lookups settle: the range is reported with M's pull request and the
-    // issue it closes, and R's revert of M. Only landed commits were asked
-    // about, in order.
     let landed = events(part.settled(work.wait(), &w, 2));
     assert_eq!(landed, [reported()]);
     assert!(part.files[&watch()].owed, "a read is owed");
@@ -268,7 +258,6 @@ fn a_range_is_reported_once_each_landed_commits_pull_request_is_known_and_the_fi
         w.apply(e);
     }
     assert_eq!(w.project_files[&watch()].landed.as_deref(), Some(R));
-    // What came while they ran is owed a read, which lists after R.
     let every = w.source_number(&watch(), "sync_every") * 1000;
     assert!(part.read_files(&w, every).0.is_empty());
     assert_eq!(started(&mut part, &w, every + 1), Since::After(R.into()));
@@ -282,7 +271,6 @@ fn a_failed_lookup_reports_nothing_and_the_next_read_lists_the_range_again() {
     let mut part = part(host);
     let w = world(Some(R), Some(P));
     assert_eq!(started(&mut part, &w, 0), Since::After(P.into()));
-    // The head was read before: no file event, and the range still listed.
     let at_head = FileRead {
         project: watch(),
         since: Since::After(P.into()),
@@ -307,8 +295,6 @@ fn a_failed_lookup_reports_nothing_and_the_next_read_lists_the_range_again() {
              not be read: commit 222222222222: the clacks are down"
         )
     );
-    // The count did not move, so the next read, a `sync_every` later, lists
-    // from P again.
     let every = w.source_number(&watch(), "sync_every") * 1000;
     assert!(part.read_files(&w, every - 1).0.is_empty());
     assert_eq!(started(&mut part, &w, every), Since::After(P.into()));
@@ -325,8 +311,6 @@ fn a_failed_lookup_reports_nothing_and_the_next_read_lists_the_range_again() {
     };
     assert_eq!(events(part.settled(work.wait(), &w, every)), [reported()]);
     assert_eq!(part.problem(), None);
-    // A commit the git copy could not list is a problem of its own, and the
-    // file is still read.
     assert_eq!(
         events(part.file_read(
             &w,

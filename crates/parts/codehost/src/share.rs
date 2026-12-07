@@ -1,8 +1,5 @@
-//! Asks for the same fact at the same moment share one call to the code host.
-//!
-//! An ask made while a call for the same key runs waits for that call's answer
-//! instead of making its own. An ask made after the call ended makes a new one:
-//! nothing is kept here, so an answer is never older than the ask.
+//! Asks for the same key while a call for it runs share that call's answer.
+//! An ask made after the call ended makes a new one, since no answer is kept.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -102,7 +99,6 @@ impl<K: Ord + Clone, T: Clone> Shared<K, T> {
         };
         if !mine {
             return std::future::poll_fn(|cx| {
-                // Under the answer's lock, so a landing after this look wakes it.
                 let answer = lock(&flight.answer);
                 match answer.as_ref() {
                     Some(answer) => Poll::Ready(answer.clone()),
@@ -181,7 +177,6 @@ mod tests {
                 })
             })
         };
-        // The first call is in flight once it is counted.
         while calls.load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }

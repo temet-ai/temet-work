@@ -1,11 +1,6 @@
-//! The store part: what temet-work keeps between runs. The daemon's writer
-//! commits each batch the loop applied ([`Batch`]: its events and the objects
-//! they changed) to a [`Store`], and the daemon starts from what the store
-//! loads ([`Loaded`]) instead of replaying every event.
-//!
-//! This crate holds the [`Store`] contract, a [`Fake`] in memory, and the
-//! [`tests::check`] every store service runs. It holds no file or database
-//! code: a service does, in its module `store`.
+//! The store part: what temet-work keeps between runs. The daemon commits each
+//! batch the loop applied ([`Batch`]) to a [`Store`] and starts from what it
+//! loads ([`Loaded`]). This crate holds the contract, a [`Fake`] and its checks.
 
 pub mod contract;
 mod fake;

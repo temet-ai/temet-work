@@ -33,7 +33,6 @@ fn ensure(ok: bool, what: &str) -> Result<(), String> {
 /// Runs the contract. Returns the first step that failed, in words.
 pub fn check(poster: &dyn Poster, harness: &mut dyn Harness) -> Result<(), String> {
     let post = |reference: &str, text: &str| block_on(poster.post(reference, text));
-    // Two posts arrive, in order, as they were given.
     let reachable = harness.reachable();
     for text in ["The Watch is on its way", "Sam Vimes took watch#12"] {
         post(&reachable, text).map_err(|e| format!("a post to {reachable} failed: {e}"))?;
@@ -42,7 +41,6 @@ pub fn check(poster: &dyn Poster, harness: &mut dyn Harness) -> Result<(), Strin
         harness.taken() == ["The Watch is on its way", "Sam Vimes took watch#12"],
         "the address did not take the two posts in order",
     )?;
-    // A post the address refuses fails, to be tried again, without its address.
     let refusing = harness.refusing();
     match post(&refusing, "Nobody hears this") {
         Err(PostError::Failed(why)) => ensure(
@@ -51,7 +49,6 @@ pub fn check(poster: &dyn Poster, harness: &mut dyn Harness) -> Result<(), Strin
         )?,
         other => return Err(format!("a refused post gave {other:?}, not Failed")),
     }
-    // A reference that cannot be read sends nothing and is not tried again.
     let unset = format!("env:{}", harness.unset());
     ensure(
         matches!(

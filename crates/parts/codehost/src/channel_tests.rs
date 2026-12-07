@@ -126,7 +126,6 @@ fn a_delivery_for_a_pull_request_no_longer_in_review_reads_nothing() {
     let mut w = world();
     channel.connect(REPO);
     read_at(&mut part, &reads, &mut w, 0);
-    // ankh#1 merged and is done, ankh#2 was closed in the tracker meanwhile.
     let one = w.issues.get_mut(&IssueId::new("ankh", "1")).expect("issue");
     one.merged.insert(ProjectId::new("ankh"));
     one.stage = Stage::Done;
@@ -196,7 +195,6 @@ fn a_refused_delivery_reads_nothing_and_is_a_problem_until_one_is_taken_in() {
 #[test]
 fn a_read_that_failed_while_connected_is_tried_again_on_the_timer() {
     let channel = Arc::new(FakeChannel::default());
-    // The fake lists no 59, so ankh#3's read fails.
     let (mut part, reads) = part(&channel, &["57", "58"]);
     let mut w = world();
     channel.connect(REPO);
@@ -213,7 +211,6 @@ fn an_issue_that_enters_review_or_a_new_round_while_connected_is_read_at_once() 
     let mut w = world();
     channel.connect(REPO);
     read_at(&mut part, &reads, &mut w, 0);
-    // CI may have finished, and its delivery come, before the issue was in review.
     w.apply(&Event::IssueSynced {
         issue: IssueId::new("ankh", "4"),
         title: "issue 4".into(),
@@ -227,7 +224,6 @@ fn an_issue_that_enters_review_or_a_new_round_while_connected_is_read_at_once() 
     four.pulls.insert(ProjectId::new("ankh"), "60".into());
     assert_eq!(read_at(&mut part, &reads, &mut w, 1_000), ["60"]);
     assert!(read_at(&mut part, &reads, &mut w, 2_000).is_empty(), "once");
-    // CI asked for again in the same round, after a fix.
     let one = w.issues.get_mut(&IssueId::new("ankh", "1")).expect("issue");
     one.checks_ok = Some(true);
     read_at(&mut part, &reads, &mut w, 3_000);
@@ -254,8 +250,6 @@ fn a_push_to_the_base_branch_reads_each_pull_request_at_once_and_again_ci_every_
     let mut w = world();
     channel.connect(REPO);
     read_at(&mut part, &reads, &mut w, 0);
-    // The code host works out whether each one conflicts after the push, and
-    // no delivery says when it has: the read at once may not see it.
     channel.base_moved(REPO);
     assert_eq!(
         read_at(&mut part, &reads, &mut w, 1_000),
@@ -277,7 +271,6 @@ fn a_push_to_the_base_branch_reads_each_pull_request_at_once_and_again_ci_every_
     for t in (2..=120).map(|n| n * 30_000) {
         assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
     }
-    // A delivery that names one pull request reads it once, with no second read.
     channel.changed(REPO, Some("58"));
     assert_eq!(read_at(&mut part, &reads, &mut w, 3_700_000), ["58"]);
     assert!(read_at(&mut part, &reads, &mut w, 3_730_000).is_empty());
@@ -316,8 +309,6 @@ fn no_run_on_57() -> (CodeHosts, Reads, Answers, World) {
 
 #[test]
 fn a_pull_request_whose_read_found_no_ci_run_is_read_again_ci_every_later() {
-    // No delivery may come for it: CI that skips the change, or a conflict,
-    // starts no run.
     let (mut part, reads, _, mut w) = no_run_on_57();
     assert_eq!(part.due(&w, 1).next_ms, Some(30_000));
     assert!(read_at(&mut part, &reads, &mut w, 29_999).is_empty());
@@ -335,7 +326,6 @@ fn a_pull_request_whose_read_found_no_ci_run_is_read_again_ci_every_later() {
 
 #[test]
 fn setting_ci_to_false_after_a_second_read_with_no_ci_run_reads_it_ci_every_later() {
-    // The problem tells the person to set ci to false; no delivery follows.
     let (mut part, reads, _, mut w) = no_run_on_57();
     assert_eq!(read_at(&mut part, &reads, &mut w, 30_000), ["57"]);
     assert!(part.problem().is_some(), "the second read lists it");
@@ -371,7 +361,6 @@ fn setting_ci_to_false_after_a_second_read_with_no_ci_run_reads_it_ci_every_late
 #[test]
 fn a_conflict_worked_out_after_a_read_with_no_ci_run_is_reported_on_the_second_read() {
     let (mut part, reads, answers, w) = no_run_on_57();
-    // GitHub had not worked out the conflict at the first read.
     answers.lock().expect("answers").insert(
         (REPO.into(), "57".into()),
         Pull {

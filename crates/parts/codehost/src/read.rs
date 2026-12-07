@@ -1,7 +1,6 @@
 //! What `temet-work change`, `show`, `search` and `ci` print, a project's own
 //! file at its default branch's head, and the files a pull request changes
-//! under a folder. All but `ci` read the part's shared copy of a repository
-//! ([`crate::copy`]) and run away from the daemon's loop; `ci` asks the service.
+//! under a folder, read from the shared copy ([`crate::copy`]) except for `ci`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -68,8 +67,7 @@ fn text(bytes: Vec<u8>) -> String {
 
 /// Each pull request whole, as the diff from where its branch left the default
 /// branch to its head, or, `by_commit`, each commit in order with its id,
-/// message and diff. Each starts with a line naming its project, repository and
-/// number, and the two commits.
+/// message and diff, under a line naming its project, repository and number.
 pub fn change(copies: Arc<Copies>, pulls: Vec<Pull>, by_commit: bool) -> Result<String, String> {
     let mut out = String::new();
     for (i, pull) in pulls.iter().enumerate() {
@@ -237,15 +235,9 @@ pub struct NewCommit {
     pub reverts: Vec<String>,
 }
 
-/// Reads `repo`'s own file (`.temet-work/config.toml`) at the head of its
-/// default branch, with each brief file it names, unless that head is still
-/// `last`, the commit read before: one fetch of the head and, only when it
-/// moved, a read of each file at the new head. A file that does not parse
-/// names no brief file, so none is read; the loop says why it was not applied.
-///
-/// Under the same fetch it lists what landed on the default branch since
-/// `since` ([`landed_since`]), whatever `last` is: the file's cursor moves
-/// apart from the count of what landed.
+/// Reads `repo`'s own file (`.temet-work/config.toml`) and the brief files it
+/// names at the head of its default branch, unless that head is still `last`,
+/// and lists the commits since `since` under the same fetch.
 pub fn project_file(
     copies: Arc<Copies>,
     repo: Repo,
@@ -284,13 +276,9 @@ pub fn project_file(
     })
 }
 
-/// What landed on the default branch, whose head is `head`, since `since`:
-/// none for [`Since::Off`] or when `since` is the head; for
-/// [`Since::Start`], or a commit the copy no longer has (as after a
-/// force-push git pruned), a range with no commit that starts the count at
-/// the head. Otherwise the first `cap` commits of the first-parent line after
-/// it, each landed, with every commit of a branch they merged whose message
-/// reverts a commit.
+/// The commits on the default branch since `since`: the first `cap` commits of
+/// the first-parent line after it, with each merged commit that reverts one;
+/// an empty range at `head` for [`Since::Start`] or a commit the copy lacks.
 fn landed_since(
     copy: &Copy<'_>,
     head: &str,
@@ -325,8 +313,6 @@ fn list_landed(copy: &Copy<'_>, from: &str, head: &str, cap: usize) -> Result<Ra
     ])?);
     let firsts: Vec<&str> = firsts.split_whitespace().collect();
     let taken = &firsts[..firsts.len().min(cap.max(1))];
-    // Nothing after it, as when the branch was moved back: the count moves to
-    // the head.
     let Some(upto) = taken.last() else {
         return Ok(Range::at(head));
     };
@@ -370,9 +356,7 @@ fn list_landed(copy: &Copy<'_>, from: &str, head: &str, cap: usize) -> Result<Ra
 }
 
 /// The commits a message says it reverts: each 40-hex id on a line that
-/// starts `This reverts commit `, as git's revert writes and GitHub's and
-/// GitLab's revert buttons do, with or without the `.` after it (or the `,`
-/// of a revert of a merge), each once.
+/// starts `This reverts commit `, as git's revert writes it, each once.
 fn reverts_in(message: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for line in message.lines() {
@@ -434,10 +418,8 @@ pub struct TouchedAt {
 }
 
 /// Each file under `folder`, a folder at the repository's top, that the pull
-/// request's change adds, edits or removes, from where its branch left the
-/// default branch to its head, as `change` reads it, with the commit at that
-/// head. A file moved out of the folder is one it removes, and one moved in
-/// one it adds.
+/// request's change adds, edits or removes, as `change` reads it, with the
+/// commit at its head. A move out of or into the folder counts as a removal or an add.
 pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedAt, String> {
     let what = pull.repo.what();
     pull.repo.with(&copies, |copy| {
@@ -468,7 +450,6 @@ pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedA
             "--",
             folder,
         ])?);
-        // Each entry is its status, then its path, each ended by a NUL.
         let mut fields = listed.split('\0');
         let mut found = Vec::new();
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
@@ -535,10 +516,9 @@ impl std::fmt::Debug for Instruction {
     }
 }
 
-/// The files `rules` take in the commit `commit` names, by path: each regular
-/// file (not a link or a submodule) in the commit's tree, with the hash of its
-/// bytes and its size, and its text when that is UTF-8 and at most
-/// [`TEXT_BYTES`]. A file over that is hashed and listed, its text dropped.
+/// The regular files `rules` take in the tree of `commit`, by path, each with
+/// the hash of its bytes, its size, and its text when that is UTF-8 and at
+/// most [`TEXT_BYTES`].
 pub fn instructions(
     copies: Arc<Copies>,
     repo: Repo,
@@ -549,7 +529,6 @@ pub fn instructions(
     repo.with(&copies, |copy| {
         let commit = copy.resolve(&Point::Commit(commit), &what)?;
         let listed = copy.read(&["ls-tree", "-r", "-z", &commit])?;
-        // The same blob under two paths is read once.
         let mut read: BTreeMap<String, (String, u64, Option<String>)> = BTreeMap::new();
         let mut found = Vec::new();
         for entry in listed.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -700,7 +679,6 @@ pub fn search(
             Some(1) => return Ok(format!("no line matches {pattern} in {what} at {at}\n")),
             _ => return Err(format!("search for {pattern} in {what}: {}", found.err)),
         };
-        // git names each line's commit before its path.
         let prefix = format!("{commit}:");
         let lines: Vec<&str> = out
             .lines()
@@ -722,9 +700,8 @@ pub fn search(
 }
 
 /// One pull request's checks as `temet-work ci` prints them: a line for the
-/// pull request, a line for each check with its state, then the output of each
-/// failing check's failed steps whole, or, for one with no log, its summary and
-/// web address.
+/// pull request, a line for each check with its state, then each failing
+/// check's failed steps' output, or its summary and web address when it has no log.
 pub fn ci(what: &str, number: &str, merged: bool, runs: &[CheckRun]) -> String {
     let merged = if merged { " (merged)" } else { "" };
     let mut out = format!("{what}: pull request {number}{merged}\n");
