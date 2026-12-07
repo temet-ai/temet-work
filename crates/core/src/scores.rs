@@ -78,8 +78,9 @@ pub struct Judged {
     /// What came of it, in #371's words; none while its issue settled nothing.
     pub outcome: Option<Outcome>,
     /// Whether it passed a change that merged and whose merge was reverted
-    /// within [`REVERT_WINDOW_MS`].
-    pub reverted: bool,
+    /// within [`REVERT_WINDOW_MS`]; none when its issue's
+    /// [`IssueScore::reverted`] is.
+    pub reverted: Option<bool>,
 }
 
 /// One issue's scores.
@@ -97,11 +98,15 @@ pub struct IssueScore {
     /// Whether it is done.
     pub done: bool,
     /// Whether it merged: the loop merged it, or a commit that landed has a
-    /// pull request that is its own or closes it.
-    pub merged: bool,
+    /// pull request that is its own or closes it. None when it was done
+    /// before its project's first [`Event::Landed`] and the loop did not
+    /// merge it: it may have merged before commits were reported.
+    pub merged: Option<bool>,
     /// Whether a revert of a commit that merged it landed within
-    /// [`REVERT_WINDOW_MS`] of that commit, by committer times.
-    pub reverted: bool,
+    /// [`REVERT_WINDOW_MS`] of that commit, by committer times. None when
+    /// its merge commit cannot be known: done before its project's first
+    /// [`Event::Landed`] with no landed commit linked to it.
+    pub reverted: Option<bool>,
     /// The steps started, by stage; a loop agent's stage is its role.
     pub steps: BTreeMap<String, u32>,
     /// The steps that ended lost, stopped or failed.
@@ -222,6 +227,9 @@ pub struct Scorer {
     tracks: BTreeMap<IssueId, Track>,
     starts: Vec<LoopStart>,
     landed: BTreeMap<(ProjectId, String), LandedCommit>,
+    /// When each project's first [`Event::Landed`] was logged: its commits
+    /// are known from then on.
+    first_landed: BTreeMap<ProjectId, u64>,
 }
 
 impl Scorer {
@@ -238,6 +246,7 @@ impl Scorer {
             tracks: BTreeMap::new(),
             starts: Vec::new(),
             landed: BTreeMap::new(),
+            first_landed: BTreeMap::new(),
         }
     }
 
@@ -287,6 +296,7 @@ impl Scorer {
             Event::Landed {
                 project, commits, ..
             } => {
+                self.first_landed.entry(project.clone()).or_insert(at_ms);
                 for c in commits {
                     self.landed
                         .entry((project.clone(), c.commit.clone()))
@@ -441,7 +451,16 @@ impl Scorer {
             .collect()
     }
 
-    fn merged_and_reverted(&self, id: &IssueId, t: &Track) -> (bool, bool) {
+    /// Whether `id` merged and whether its merge was reverted, each none when
+    /// the log cannot tell. A project's commits are reported from its first
+    /// [`Event::Landed`] on, so an issue done before that and not merged by
+    /// the loop may have merged unseen: both are none. A loop issue merged
+    /// before it has no merge commit to match a revert to: reverted is none.
+    fn merged_and_reverted(&self, id: &IssueId, t: &Track) -> (Option<bool>, Option<bool>) {
+        let seen = self
+            .first_landed
+            .get(&id.project)
+            .is_some_and(|first| t.done_ms.is_none_or(|done| done >= *first));
         let loop_merged = self
             .world
             .issues
@@ -471,7 +490,13 @@ impl Scorer {
                     && r.at_ms - m.at_ms <= REVERT_WINDOW_MS
             })
         });
-        (loop_merged || !linked.is_empty(), reverted)
+        if !linked.is_empty() {
+            (Some(true), Some(reverted))
+        } else if loop_merged {
+            (Some(true), seen.then_some(false))
+        } else {
+            (seen.then_some(false), seen.then_some(false))
+        }
     }
 
     fn score_issue(
@@ -685,8 +710,17 @@ impl Scorer {
                 }
             }
         }
-        let merged = issue.merged;
+        let merged = issue.merged == Some(true);
         let reverted = issue.reverted;
+        // Whether a judgement of `pass` with `outcome` passed a change whose
+        // merge was reverted; it is that only when it passed what merged.
+        let reverted_if = |pass: bool, outcome: Option<Outcome>, merge: Outcome| {
+            if pass && outcome == Some(merge) {
+                reverted
+            } else {
+                Some(false)
+            }
+        };
         // A later step of the judged one's stage, started after `after`.
         let rerun_after = |judged: u32, after: u64| {
             let stage = stage_of(judged);
@@ -773,13 +807,13 @@ impl Scorer {
                         score.verdicts.push(Judged {
                             pass,
                             outcome,
-                            reverted: pass && outcome == Some(Outcome::Merged) && reverted,
+                            reverted: reverted_if(pass, outcome, Outcome::Merged),
                         });
                     } else if let Some(pass) = r.verdict {
                         score.verdicts.push(Judged {
                             pass,
                             outcome: None,
-                            reverted: false,
+                            reverted: Some(false),
                         });
                     }
                 }
@@ -802,7 +836,7 @@ impl Scorer {
                         score.rulings.push(Judged {
                             pass: approve,
                             outcome,
-                            reverted: approve && outcome == Some(Outcome::Kept) && reverted,
+                            reverted: reverted_if(approve, outcome, Outcome::Kept),
                         });
                     }
                 }
@@ -916,9 +950,11 @@ impl Scorer {
                         .map(|r| Judged {
                             pass: r.approve,
                             outcome: r.outcome,
-                            reverted: r.approve
-                                && r.outcome == Some(Outcome::Merged)
-                                && issue.reverted,
+                            reverted: if r.approve && r.outcome == Some(Outcome::Merged) {
+                                issue.reverted
+                            } else {
+                                Some(false)
+                            },
                         })
                         .collect();
                 }
@@ -932,9 +968,11 @@ impl Scorer {
                             DecisionKind::Ruling { approve } => Some(Judged {
                                 pass: approve,
                                 outcome: d.outcome,
-                                reverted: approve
-                                    && d.outcome == Some(Outcome::Kept)
-                                    && issue.reverted,
+                                reverted: if approve && d.outcome == Some(Outcome::Kept) {
+                                    issue.reverted
+                                } else {
+                                    Some(false)
+                                },
                             }),
                             DecisionKind::Choice => None,
                         })
@@ -1191,8 +1229,13 @@ fn mean(name: &'static str, values: &[f64]) -> Option<Measure> {
 }
 
 fn issue_measures(list: &[&IssueScore]) -> Vec<Measure> {
-    let done: Vec<&&IssueScore> = list.iter().filter(|i| i.done || i.merged).collect();
-    let merged: Vec<&&IssueScore> = list.iter().filter(|i| i.merged).collect();
+    // An issue whose merge or revert is unknown is left out of that rate.
+    let done: Vec<&&IssueScore> = list
+        .iter()
+        .filter(|i| i.merged.is_some() && (i.done || i.merged == Some(true)))
+        .collect();
+    let merged: Vec<&&IssueScore> = list.iter().filter(|i| i.merged == Some(true)).collect();
+    let revert_known: Vec<&&&IssueScore> = merged.iter().filter(|i| i.reverted.is_some()).collect();
     let of = |f: &dyn Fn(&IssueScore) -> Option<f64>| -> Vec<f64> {
         list.iter().filter_map(|i| f(i)).collect()
     };
@@ -1200,8 +1243,11 @@ fn issue_measures(list: &[&IssueScore]) -> Vec<Measure> {
         rate("merged", merged.len(), done.len()),
         rate(
             "reverted",
-            merged.iter().filter(|i| i.reverted).count(),
-            merged.len(),
+            revert_known
+                .iter()
+                .filter(|i| i.reverted == Some(true))
+                .count(),
+            revert_known.len(),
         ),
         mean(
             "rounds",
@@ -1239,7 +1285,7 @@ fn step_measures(list: &[&StepScore]) -> Vec<Measure> {
     let merged: Vec<&&Judged> = passes
         .iter()
         .copied()
-        .filter(|v| v.outcome == Some(Outcome::Merged))
+        .filter(|v| v.outcome == Some(Outcome::Merged) && v.reverted.is_some())
         .collect();
     let rulings: Vec<&Judged> = list
         .iter()
@@ -1275,7 +1321,7 @@ fn step_measures(list: &[&StepScore]) -> Vec<Measure> {
         ),
         rate(
             "reverted",
-            merged.iter().filter(|v| v.reverted).count(),
+            merged.iter().filter(|v| v.reverted == Some(true)).count(),
             merged.len(),
         ),
         rate(

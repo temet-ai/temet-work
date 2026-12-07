@@ -119,7 +119,27 @@ impl Log {
         }
     }
 
+    /// The projects and the group, and each project's first report of what
+    /// landed, which marks where its commits are counted from.
     fn setup(&mut self) {
+        self.setup_before_counting();
+        self.start_counting(&ankh());
+        self.start_counting(&sto_lat());
+    }
+
+    /// The first report of what landed on `project`'s default branch, with no
+    /// commits: what landed before it is not reported.
+    fn start_counting(&mut self, project: &ProjectId) {
+        self.log(Event::Landed {
+            project: project.clone(),
+            upto: "p-0".into(),
+            commits: Vec::new(),
+        });
+    }
+
+    /// The projects and the group, before either project's commits are
+    /// reported.
+    fn setup_before_counting(&mut self) {
         let author = AgentSpec {
             escalate_to: Some(Box::new(spec("deep", "opus", "high"))),
             ..spec("coder", "sonnet", "low")
@@ -621,7 +641,7 @@ fn judged(pass: bool, outcome: Option<Outcome>, reverted: bool) -> Judged {
     Judged {
         pass,
         outcome,
-        reverted,
+        reverted: Some(reverted),
     }
 }
 
@@ -654,7 +674,7 @@ fn three_issues_score_as_their_history_says() {
         .unwrap();
     assert_eq!(
         (ia.merged, ia.reverted, ia.workflow.as_str(), ia.done),
-        (true, true, "loop", true)
+        (Some(true), Some(true), "loop", true)
     );
     assert_eq!(ia.rounds, [("review".to_string(), 3)].into());
     assert_eq!(
@@ -721,7 +741,10 @@ fn three_issues_score_as_their_history_says() {
         ib.workflow,
         "plan -> plan-review -> implement -> review -> merge"
     );
-    assert_eq!((ib.merged, ib.reverted, ib.done), (true, false, true));
+    assert_eq!(
+        (ib.merged, ib.reverted, ib.done),
+        (Some(true), Some(false), true)
+    );
     assert_eq!(
         ib.steps,
         [
@@ -815,7 +838,10 @@ fn three_issues_score_as_their_history_says() {
 
     // C: closed with no merge, after a person's move.
     let ic = issue_of(&issues, &c());
-    assert_eq!((ic.merged, ic.reverted, ic.done), (false, false, true));
+    assert_eq!(
+        (ic.merged, ic.reverted, ic.done),
+        (Some(false), Some(false), true)
+    );
     assert_eq!((ic.moves, ic.ci_failures), (1, 1));
     assert_eq!(ic.rounds, [("review".to_string(), 2)].into());
     let c_closed = log.events.last().map(|(at, _)| *at).unwrap();
@@ -1022,8 +1048,8 @@ fn reverted(then: &[(u64, &str, &str)]) -> bool {
     }
     let issues = log.scorer().issues();
     let b = issue_of(&issues, &b());
-    assert!(b.merged);
-    b.reverted
+    assert_eq!(b.merged, Some(true));
+    b.reverted.expect("its merge commit is known")
 }
 
 #[test]
@@ -1049,7 +1075,111 @@ fn a_merge_reverted_within_14_days_reads_reverted() {
     );
     let issues = log.scorer().issues();
     let a = issue_of(&issues, &a());
-    assert_eq!((a.merged, a.reverted), (true, true));
+    assert_eq!((a.merged, a.reverted), (Some(true), Some(true)));
+}
+
+/// Issues done before their project's first report of what landed: a merge
+/// then was never reported, so it is unknown and left out of the rates.
+#[test]
+fn merged_and_reverted_are_unknown_for_an_issue_done_before_the_first_landed() {
+    let mut log = Log::new();
+    log.setup_before_counting();
+    // B, a client's steps only, closed: it may have merged unseen.
+    log.synced(&b(), false);
+    log.step(
+        &b(),
+        1,
+        "implement",
+        StepKind::Session,
+        false,
+        Some("Opened pull request 21."),
+        None,
+    );
+    log.step(
+        &b(),
+        2,
+        "review",
+        StepKind::Session,
+        false,
+        Some("Verdict: PASS"),
+        None,
+    );
+    log.synced(&b(), true);
+    // A, merged by the loop: merged, but its merge commit is not known.
+    log.synced(&a(), false);
+    log.planned(&a());
+    log.start(&a(), "author-1", Role::Author, "low");
+    log.ready(&a(), "12");
+    log.start(&a(), "reviewer-1", Role::Reviewer, "high");
+    log.verdict(&a(), true);
+    log.checks(&a(), true);
+    log.log(Event::Merged {
+        issue: a(),
+        repo: None,
+    });
+    assert_eq!(log.w.issues[&a()].stage, Stage::Done);
+    // C, a loop issue closed in the tracker: it may have merged unseen.
+    log.synced(&c(), false);
+    log.synced(&c(), true);
+    log.start_counting(&ankh());
+    log.start_counting(&sto_lat());
+    // sto-lat#8, closed after counting starts with nothing that landed for
+    // it: known not merged.
+    let d = IssueId::new("sto-lat", "8");
+    log.synced(&d, false);
+    log.synced(&d, true);
+
+    let (issues, steps) = log.scorer().score();
+    let known = |id: &IssueId| {
+        let i = issue_of(&issues, id);
+        assert!(i.done, "{id} is done");
+        (i.merged, i.reverted)
+    };
+    assert_eq!(known(&b()), (None, None), "steps only, done before");
+    assert_eq!(known(&a()), (Some(true), None), "loop-merged before");
+    assert_eq!(known(&c()), (None, None), "closed before, not loop-merged");
+    assert_eq!(known(&d), (Some(false), Some(false)), "closed after");
+    assert_eq!(
+        step(&steps, &b(), 2).verdicts,
+        vec![judged(true, None, false)],
+        "a pass on a change whose merge is unknown settles nothing"
+    );
+    assert_eq!(
+        agent(&steps, "reviewer-1")
+            .verdicts
+            .iter()
+            .map(|v| v.reverted)
+            .collect::<Vec<_>>(),
+        vec![None],
+        "a pass on a loop merge before counting: its revert is unknown"
+    );
+
+    let scores = group(&issues, &steps, By::Project, None);
+    let rates = |key: &str| -> Vec<(&'static str, usize, f64)> {
+        let g = scores.issues.iter().find(|g| g.key == key).expect(key);
+        g.measures
+            .iter()
+            .filter(|m| matches!(m.name, "merged" | "reverted"))
+            .map(|m| (m.name, m.n, m.value))
+            .collect()
+    };
+    assert_eq!(
+        rates("ankh"),
+        [("merged", 1, 1.0)],
+        "C is left out of merged and A of reverted"
+    );
+    assert_eq!(
+        rates("sto-lat"),
+        [("merged", 1, 0.0)],
+        "B is left out of merged; nothing merged has a revert rate"
+    );
+    let step_rates = scores
+        .steps
+        .iter()
+        .flat_map(|g| &g.measures)
+        .filter(|m| m.name == "reverted")
+        .count();
+    assert_eq!(step_rates, 0, "no merged pass has a known revert");
 }
 
 #[test]

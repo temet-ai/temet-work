@@ -25,17 +25,22 @@ const A_WHILE: Duration = Duration::from_millis(20);
 
 /// A part that says, at the end of each batch, whether the world it sees is
 /// held, and asks for one piece of work each time the world becomes held. The
-/// work counts its runs; the part keeps each note it is given.
+/// work counts its runs; the part keeps each note it is given. It gives the
+/// daemon's time zone, `offset_s` east of UTC, when it has one.
 struct Watcher {
     seen: Sender<bool>,
     held: bool,
     ran: Arc<Mutex<usize>>,
     notes: Arc<Mutex<Vec<String>>>,
+    offset_s: Option<i32>,
 }
 
 impl Part for Watcher {
     fn id(&self) -> &'static str {
         "watcher"
+    }
+    fn utc_offset_s(&self, _now_ms: u64) -> Option<i32> {
+        self.offset_s
     }
     fn due(&mut self, world: &World, _now_ms: u64) -> Due {
         let _ = self.seen.send(world.held);
@@ -84,6 +89,12 @@ impl Running {
 
     /// A daemon that starts on `world`, which `fake` should hold.
     fn on(fake: &Fake, world: World) -> Self {
+        Self::in_zone(fake, world, None)
+    }
+
+    /// A daemon that starts on `world`, in a time zone `offset_s` east of UTC
+    /// when given: its part gives the zone, as the daemon's own part does.
+    fn in_zone(fake: &Fake, world: World, offset_s: Option<i32>) -> Self {
         let (tx, seen) = channel();
         let ran = Arc::new(Mutex::new(0));
         let notes = Arc::new(Mutex::new(Vec::new()));
@@ -92,6 +103,7 @@ impl Running {
             held: false,
             ran: Arc::clone(&ran),
             notes: Arc::clone(&notes),
+            offset_s,
         };
         let host = Host::new(world, vec![Box::new(watcher)]);
         let daemon = Daemon::new(host, Keep::store(Arc::new(fake.clone())), now_ms);
@@ -434,14 +446,14 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
 fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
     let fake = Fake::default();
     let keep = Keep::store(Arc::new(fake.clone()));
-    // Logged a second apart from 14 Nov 2023, 22:13:21 UTC: on 14 Nov in
-    // every time zone from UTC-12 to UTC+14, and before 16 Nov in each.
+    // Logged a second apart from 14 Nov 2023, 22:13:21 UTC, which is 15 Nov,
+    // 00:13:21 in the daemon's zone, two hours east of UTC.
     let (batches, world) = store::tests::made(vec![
         vec![noted("1", 1, "The lamp oil is watered")],
         vec![noted("2", 2, "The lamp post leans")],
     ]);
     store::block_on(keep.commit(batches)).expect("kept");
-    let daemon = Running::on(&fake, world);
+    let daemon = Running::in_zone(&fake, world, Some(7_200));
     let scores = |by, since: Option<&str>| Command::Scores {
         by,
         since: since.map(Into::into),
@@ -451,11 +463,14 @@ fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
         text.starts_with("scores by stage\nissues:\n  all  n=2"),
         "{text}"
     );
+    // 15 Nov starts at 14 Nov, 22:00 UTC in the daemon's zone, before both
+    // events; in UTC it would start after them.
     let text = done(&daemon.send(scores(
         Some(temet_work_core::scores::By::Project),
-        Some("2023-11-14"),
+        Some("2023-11-15"),
     )));
     assert!(text.contains("issues:\n  ankh  n=2"), "{text}");
+    // 16 Nov starts after both, in the daemon's zone and in UTC.
     let text = done(&daemon.send(scores(None, Some("2023-11-16"))));
     assert!(text.contains("issues:\n  none\nsteps:\n  none"), "{text}");
     let why = refused(&daemon.send(scores(None, Some("16 Nov"))));

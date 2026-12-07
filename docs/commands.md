@@ -1244,15 +1244,19 @@ after the start of that day in the daemon's time zone; a date not written `YYYY-
 refused.
 
 Each group prints `KEY  n=COUNT`, then each measure with data as `NAME VALUE [LOW, HIGH] (n=N)`.
-A rate (`merged` over issues done, `reverted` over merged ones, `accepted_first`, `borne_out`
-over settled REVISEs, `sent_back` over settled PASSes, `reverted` over merged PASSes,
+A rate (`merged` over issues done, `reverted` over merged ones, each over those it is known
+for, `accepted_first`, `borne_out` over settled REVISEs, `sent_back` over settled PASSes,
+`reverted` over merged PASSes whose revert is known,
 `overturned` over settled rulings) has a Wilson interval; a mean (rounds, CI failures,
 escalations, overturns, moves, re-runs, corrections, wall hours, tokens, cost in cents,
 rounds after, corpus tokens) has mean ± 1.96·s/√n, floored at 0, and none for fewer than two.
 
-Counts start with the build that reports landed commits: commits landed before it have no
-report, so their reverts link to nothing, and issues run by a client's steps that merged before
-it read not merged. Escalations are worked out with the build's catalog: a build whose runtimes
+Landed commits are reported from a project's first report on, which the first build that
+reports them makes: commits landed before it are not reported. So an issue done before that
+first report and not merged by the loop reads neither merged nor not merged, and a loop issue
+merged before it has no merge commit to match a revert to. Each is left out of the rate it
+cannot be known for (`merged`, `reverted`), and the rates of earlier months stay comparable
+with later ones. Escalations are worked out with the build's catalog: a build whose runtimes
 offer other efforts gives past issues other counts. A client that writes neither a `Verdict:`
 nor a `Ruling:` first line gets only work steps.
 
