@@ -261,6 +261,28 @@ settings:
   starts: 5
 ```
 
+A plan for a fix can name the test that shows the bug with `bug_test`: the shell command
+that runs only that test, run with `sh -c` in the first repository's work folder. A command,
+not a test name, since the daemon serves many languages. An empty one is refused. Before
+each review round the runner part runs it at the merge base and at the head the ready
+read, holding the machine's build slot, and the reviewer's brief says whether it passed or
+failed at each and whether it shows the bug: it fails at the merge base and passes at the
+head. The test files the change adds or edits go to the merge base with it, so a new test
+can fail there. It runs only in a worktree or a clone that is clean and at that head, never
+in a person's own checkout, and the folder is put back on its branch after. Where it cannot
+run, the reviewer is told why; the round starts either way, and the reviewer decides.
+
+```yaml
+checks:
+  - done_when: ...
+    proven_by: ...
+bug_test: cargo nextest run -p watch rota_rings_at_midnight
+```
+
+The reviewer's brief also lists the tests the change removes or skips and the assertions it
+removes, which the ready check reads from the pull request's diff (`docs/architecture.md`,
+the `codehost` row).
+
 A command for an issue at another step is refused, with the step the issue is at. The
 command line exits 0 when the daemon did it, 1 when the daemon refused it, and 2 when the
 command was not understood or no daemon answered. It also exits 2 when its

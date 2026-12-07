@@ -865,6 +865,11 @@ fn role_parts(
                  temet-work plan {id} - <<'PLAN'\n\
                  checks:\n  - done_when: one outcome a person can observe\n    proven_by: the command, test or page that shows it\n\
                  PLAN\n\
+                 When the issue is a fix, add bug_test: beside checks:, the shell command that runs only the \
+                 test that shows the bug, in the first repository's work folder, such as \
+                 bug_test: cargo nextest run -p watch rota_rings_at_midnight. Before each review round the \
+                 daemon runs it at the merge base and at the head, and tells the reviewer whether it fails \
+                 without the fix and passes with it.\n\
                  Leave the author's model and effort to its group's agent: never raise them ahead of time, since \
                  an issue that keeps going back to be fixed steps its author up on its own. Only where every check is \
                  mechanical, self-contained and unambiguous, add a settings: map beside checks: that sets a lower \
@@ -1611,6 +1616,7 @@ fn to_judge(issue: &Issue, round: u8, pointer: &str) -> Vec<Part> {
         checks(issue, true, pointer),
     ];
     let Some(before) = issue.round_before(round).filter(|r| r.blocks()) else {
+        parts.extend(tests_changed(issue, round));
         return parts;
     };
     let entries = (1..)
@@ -1636,6 +1642,111 @@ fn to_judge(issue: &Issue, round: u8, pointer: &str) -> Vec<Part> {
         before.round
     )));
     parts.push(Part::acted_on(entries, left_out(&issue.id, POINTS, true)));
+    parts.extend(tests_changed(issue, round));
+    parts
+}
+
+/// What the change of round `round` of `issue` does to its tests, as its
+/// reviewer is told: the tests it removes or skips and the assertions it
+/// removes, as the ready check read them, and the plan's bug test run at the
+/// merge base and at the head. The reviewer judges what they mean.
+fn tests_changed(issue: &Issue, round: u8) -> Vec<Part> {
+    use crate::tests_changed::{RunOutcome, TestChangeKind};
+    let report = issue.tests.as_ref().filter(|t| t.round == round);
+    let mut parts = Vec::new();
+    match report.and_then(|t| t.changes.as_ref()) {
+        None => parts.push(Part::Whole(
+            "The change's removed and skipped tests were not read for this round.\n".into(),
+        )),
+        Some(changes) if changes.is_empty() => parts.push(Part::Whole(
+            "The change removes no test or assertion and skips no test.\n".into(),
+        )),
+        Some(changes) => {
+            let several = issue.plan.as_ref().is_some_and(|p| p.repos.len() > 1);
+            parts.push(Part::Whole(
+                "The change removes or skips these tests; judge each:\n".into(),
+            ));
+            let entries = changes
+                .iter()
+                .map(|c| -> Entry {
+                    let at = if several {
+                        format!("{} {}", c.repo, c.path)
+                    } else {
+                        c.path.clone()
+                    };
+                    let line = match c.kind {
+                        TestChangeKind::TestRemoved => {
+                            format!("- removes the test {} in {at}\n", c.text)
+                        }
+                        TestChangeKind::AssertionRemoved => {
+                            format!("- removes the assertion `{}` in {at}\n", c.text)
+                        }
+                        TestChangeKind::TestSkipped => {
+                            format!("- skips a test in {at}: `{}`\n", c.text)
+                        }
+                        TestChangeKind::Unknown => format!("- changes a test in {at}\n"),
+                    };
+                    Box::new(move |_| line.clone())
+                })
+                .collect();
+            parts.push(Part::acted_on(entries, |left: Range<usize>| {
+                format!(
+                    "{} more removed or skipped tests are left out here.\n",
+                    left.len()
+                )
+            }));
+        }
+    }
+    let planned = issue.plan.as_ref().and_then(|p| p.bug_test.as_ref());
+    match report.and_then(|t| t.bug.as_ref()) {
+        Some(run) => {
+            let word = |o: RunOutcome| match o {
+                RunOutcome::Passed => "PASSED",
+                RunOutcome::Failed => "FAILED",
+                RunOutcome::NotRun => "was not run",
+                RunOutcome::Unknown => "ended in a way this build does not know",
+            };
+            let commit = |c: &str| {
+                if c.is_empty() {
+                    "(not known)".to_string()
+                } else {
+                    c.to_string()
+                }
+            };
+            let verdict = if run.shows_bug() {
+                "It shows the bug."
+            } else if run.at_base.outcome == RunOutcome::Passed {
+                "It does not show the bug: it passes at the merge base."
+            } else {
+                "It does not show the bug."
+            };
+            let output = |at: &str, r: &crate::tests_changed::TestRun| {
+                let what = match r.outcome {
+                    RunOutcome::NotRun => format!("Why it was not run at {at}:"),
+                    _ => format!("The last lines it printed at {at}:"),
+                };
+                if r.tail.trim().is_empty() {
+                    format!("{what} none.\n")
+                } else {
+                    format!("{what}\n    {}\n", indented(r.tail.trim_end(), 4))
+                }
+            };
+            parts.push(Part::Whole(format!(
+                "The bug test `{}` {} at the merge base {} and {} at the head {}. {verdict}\n{}{}",
+                run.command,
+                word(run.at_base.outcome),
+                commit(&run.base),
+                word(run.at_head.outcome),
+                commit(&run.head),
+                output("the merge base", &run.at_base),
+                output("the head", &run.at_head),
+            )));
+        }
+        None if planned.is_some() => parts.push(Part::Whole(
+            "The plan's bug test was not run for this round.\n".into(),
+        )),
+        None => {}
+    }
     parts
 }
 
@@ -2169,6 +2280,7 @@ pub(crate) mod tests {
             states: Vec::new(),
             outcome: None,
             ran_as: None,
+            tests: None,
         }];
         let numbered = "The plan's checks, numbered as --failed takes them:\n\
                         1. a lamp with no oil is refused (shown by: the dry lamp test)\n\
@@ -2386,6 +2498,7 @@ pub(crate) mod tests {
             replies: Vec::new(),
             outcome: None,
             ran_as: None,
+            tests: None,
         }
     }
 
@@ -2632,6 +2745,7 @@ pub(crate) mod tests {
             states: Vec::new(),
             outcome: None,
             ran_as: None,
+            tests: None,
         }];
         // The running author hears the points numbered, once, and how to reply.
         let told = fixes(&issue, &watch, &points);

@@ -1924,6 +1924,7 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             pull: Some("57".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         },
         Event::ReviewFinished {
             issue: issue.clone(),

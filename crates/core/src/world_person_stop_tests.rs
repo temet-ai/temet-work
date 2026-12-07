@@ -38,6 +38,7 @@ fn pull_ready() -> Event {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     }
 }
 

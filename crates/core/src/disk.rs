@@ -105,6 +105,9 @@ impl World {
                 Some(self.reader_place(self.issues.get(issue)?, Role::Reviewer).0)
             }
             Effect::Prepare { folder, .. } => folder_machine(folder),
+            Effect::RunBugTest { issue, .. } => {
+                folder_machine(self.issues.get(issue)?.folder.as_ref()?)
+            }
             Effect::Investigate { group } => {
                 Some(self.investigator_place(self.groups.get(group)?).0)
             }

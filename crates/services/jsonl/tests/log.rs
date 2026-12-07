@@ -293,6 +293,7 @@ fn pull_requests_by_repository_survive_the_log() {
         pull: None,
         pulls: [(ProjectId::new("ui"), "12".to_string())].into(),
         replies: Vec::new(),
+        tests: None,
     };
     log.append(0, &event).expect("append");
     drop(log);

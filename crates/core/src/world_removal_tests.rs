@@ -106,6 +106,7 @@ fn ready(key: &str) -> Event {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     }
 }
 

@@ -95,6 +95,7 @@ impl World {
             | E::PlanWritten { issue: i, .. }
             | E::Refined { issue: i, .. }
             | E::PullRequestReady { issue: i, .. }
+            | E::BugTestRan { issue: i, .. }
             | E::Told { issue: i, .. }
             | E::MessageHeard { issue: i, .. }
             | E::MessageNotHeard { issue: i, .. }

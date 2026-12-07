@@ -106,6 +106,7 @@ impl Run {
                 checks: vec![Check::new("the clock strikes thirteen", "listening")],
                 repos: Vec::new(),
                 settings: BTreeMap::new(),
+                bug_test: None,
             },
         };
         let events = run
@@ -150,6 +151,7 @@ impl Run {
             pull: Some("7".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         self.w.issues[&watch44()].round
     }

@@ -86,6 +86,7 @@ fn blocked(w: &mut World, issue: &IssueId, round: u8) -> Vec<Effect> {
         pull: Some("1".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     w.apply(&Event::ReviewFinished {
         issue: issue.clone(),
@@ -485,6 +486,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             }],
             repos: Vec::new(),
             settings: [("model".to_string(), text("opus"))].into(),
+            bug_test: None,
         },
     };
     // The author runs alpha, its group's agent's runtime, so opus is alpha's.
@@ -1260,6 +1262,7 @@ fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_the
         pull: Some("1".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     assert_eq!(
         review,
@@ -1548,6 +1551,7 @@ fn a_setting_is_refused_at_a_level_that_never_reads_it() {
             }],
             repos: Vec::new(),
             settings: [("sync_every".to_string(), Value::Number(5))].into(),
+            bug_test: None,
         },
     };
     assert_eq!(
@@ -1811,6 +1815,7 @@ fn plan_with(settings: &[(&str, &str)]) -> Command {
                 .iter()
                 .map(|(k, v)| (k.to_string(), Value::Text(v.to_string())))
                 .collect(),
+            bug_test: None,
         },
     }
 }

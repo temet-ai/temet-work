@@ -114,6 +114,7 @@ fn a_short_machine_starts_no_reviewer_or_arbiter_but_tells_the_reviewer_that_run
         pull: Some("57".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     };
     assert_eq!(w.apply(&ready), vec![], "no reviewer starts");
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });

@@ -205,6 +205,7 @@ impl Run {
             pull: Some(format!("7{}", issue.key)),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         };
         let verdict = |round: u8, approve: bool| Event::ReviewFinished {
             issue: issue.clone(),

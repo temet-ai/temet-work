@@ -2258,6 +2258,7 @@ mod tests {
                 checks: Vec::new(),
                 repos: Vec::new(),
                 settings: Default::default(),
+                bug_test: None,
             },
         };
         let set = Command::Set {

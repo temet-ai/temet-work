@@ -479,6 +479,7 @@ mod tests {
                 count: 2,
             }],
             messages: Vec::new(),
+            tests: None,
         };
         issue.plan = None;
         let _ = world;
@@ -535,6 +536,7 @@ mod tests {
                     states: vec![],
                     outcome: Some(Outcome::BorneOut),
                     ran_as: Some("vimes".into()),
+                    tests: None,
                 }),
             ),
             (

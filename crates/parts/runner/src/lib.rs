@@ -28,6 +28,7 @@ use temet_work_core::model::{Account, AgentState, DiskReading, FolderKind, Readi
 use temet_work_core::records::TEXT_BYTES;
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
+use temet_work_core::tests_changed::BugRun;
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
@@ -35,6 +36,7 @@ use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, Wor
 pub use temet_work_core::launch::Program;
 pub use temet_work_core::work::Wake;
 
+pub mod bug_test;
 pub mod corpus;
 pub mod deliver;
 pub mod disk;
@@ -659,6 +661,17 @@ enum Called {
     },
     /// A work folder's preparation for an issue.
     Prepared(Prepared),
+    /// A run of a plan's bug test: what its program printed, or why it could
+    /// not run.
+    BugTested(BugTested),
+    /// The folder of a bug test whose program ended badly, put back: what the
+    /// program that puts it back printed, or why it could not run, with why
+    /// the test's own program ended badly.
+    BugRestored {
+        tested: BugTested,
+        why: String,
+        result: Result<String, RunnerError>,
+    },
     /// What the program that lists a config folder's instruction files
     /// printed, or why it could not run.
     Config {
@@ -731,6 +744,26 @@ struct Prepared {
     machine: MachineId,
     path: String,
     result: Result<Option<prepare::Said>, RunnerError>,
+}
+
+/// A run of a plan's bug test for review round `round` of `issue`, in the
+/// work folder at `path` on `machine`, that came back.
+#[derive(Clone)]
+struct BugTested {
+    issue: IssueId,
+    round: u8,
+    command: String,
+    /// The merge base and head it was asked to run at; the base is empty when
+    /// the program finds it.
+    base: String,
+    head: String,
+    runner: usize,
+    machine: MachineId,
+    path: String,
+    /// The person's checkout the folder is a worktree of, whose lock a fetch
+    /// holds.
+    checkout: Option<String>,
+    result: Result<String, RunnerError>,
 }
 
 /// A stop of an agent's terminal that came back.
@@ -928,6 +961,12 @@ pub struct Runners {
     /// The work folders whose preparation is running. A folder is prepared
     /// once at a time: the loop asks again after every batch.
     preparing: BTreeSet<FolderId>,
+    /// The bug tests running, by issue and review round: each runs once at a
+    /// time, however often the loop asks.
+    bug_tests: BTreeSet<(IssueId, u8)>,
+    /// How long one run of a bug test may take; [`bug_test::LIMIT`] when not
+    /// set.
+    bug_test_limit: Option<Duration>,
     /// The last preparation of each folder for each issue that failed, or
     /// found a main folder not clean on its default branch. That folder is
     /// prepared for that issue again after its growing retry delay;
@@ -1047,6 +1086,14 @@ impl Runners {
     #[must_use]
     pub fn zone(mut self, zone: jiff::tz::TimeZone) -> Self {
         self.zone = Zone(zone);
+        self
+    }
+
+    /// Gives each run of a plan's bug test `limit` in place of
+    /// [`bug_test::LIMIT`]: tests give a short one.
+    #[must_use]
+    pub fn bug_test_limit(mut self, limit: Duration) -> Self {
+        self.bug_test_limit = Some(limit);
         self
     }
 
@@ -3197,6 +3244,190 @@ impl Runners {
         Outcome::later(work)
     }
 
+    /// Runs the plan's bug test of `issue` for review round `round`
+    /// ([`Effect::RunBugTest`]) in its first work folder, on that folder's
+    /// machine, in work, at the merge base and the head the round's ready read
+    /// ([`bug_test::run`]). Where it cannot run, as with no work folder or in
+    /// the person's own checkout, it is reported not run at once, so the round
+    /// starts. A round no longer waiting, or one whose run is running, is left.
+    fn run_bug_test(&mut self, world: &World, issue: &IssueId, round: u8) -> Outcome {
+        let Some(i) = world.issues.get(issue) else {
+            return Outcome::done();
+        };
+        let (Some(command), Some(tests)) = (
+            i.plan.as_ref().and_then(|p| p.bug_test.clone()),
+            i.tests.as_ref().filter(|t| t.round == round),
+        ) else {
+            return Outcome::done();
+        };
+        if self.bug_tests.contains(&(issue.clone(), round)) {
+            return Outcome::done();
+        }
+        let base = tests.base.clone().unwrap_or_default();
+        let head = tests.head.clone().unwrap_or_default();
+        let not_run = |why: &str| {
+            eprintln!("bug test not run: {issue} round {round}: {why}");
+            Outcome::Done {
+                events: vec![Event::BugTestRan {
+                    issue: issue.clone(),
+                    round,
+                    run: BugRun::not_run(&command, &base, &head, why),
+                }],
+                effects: Vec::new(),
+            }
+        };
+        let Some(f) = i.folder.as_ref().and_then(|f| world.folders.get(f)) else {
+            return not_run("the issue holds no work folder");
+        };
+        let checkout = match &f.kind {
+            FolderKind::Main => {
+                return not_run(
+                    "the work folder is the person's own checkout; the bug test runs only in                      worktrees and clones",
+                );
+            }
+            FolderKind::Worktree { checkout } => Some(checkout.clone()),
+            FolderKind::Clone => None,
+        };
+        if head.is_empty() {
+            return not_run(
+                "no head of the first repository's pull request was read for this round",
+            );
+        }
+        let runner = match self.pick(world, &Scope::Task(issue.clone()), Role::Author) {
+            Ok(r) => r,
+            Err(e) => return not_run(&e),
+        };
+        let limit = self.bug_test_limit.unwrap_or(bug_test::LIMIT);
+        let program = bug_test::run(
+            &f.path,
+            &head,
+            (!base.is_empty()).then_some(base.as_str()),
+            &command,
+            limit,
+        );
+        self.bug_tests.insert((issue.clone(), round));
+        let machine = f.machine.clone();
+        let done = BugTested {
+            issue: issue.clone(),
+            round,
+            command,
+            base,
+            head,
+            runner,
+            machine: machine.clone(),
+            path: f.path.clone(),
+            checkout: checkout.clone(),
+            result: Ok(String::new()),
+        };
+        let lost = done.clone();
+        let work = self.git_work(
+            runner,
+            &machine,
+            checkout.as_deref(),
+            move |held, on| {
+                Called::BugTested(BugTested {
+                    result: held.exec_within(on, &program, bug_test::WITHIN),
+                    ..done
+                })
+            },
+            move |e| {
+                Called::BugTested(BugTested {
+                    result: Err(e),
+                    ..lost
+                })
+            },
+        );
+        Outcome::later(work)
+    }
+
+    /// Takes in a bug test's run that came back: reported with what it found.
+    /// One whose program ended badly, as at its runner's time limit, may have
+    /// left the folder at the merge base: the folder is put back first
+    /// ([`bug_test::restore`]), and it is reported not run once that is done.
+    fn after_bug_test(&mut self, tested: BugTested) -> Outcome {
+        let said = tested.result.as_deref().ok().and_then(bug_test::said);
+        let Some(said) = said else {
+            let why = match &tested.result {
+                Ok(_) => "its program printed no result".to_string(),
+                Err(e) => format!("its program could not run to its end: {e}"),
+            };
+            let program = bug_test::restore(&tested.path);
+            let (done, lost) = (tested.clone(), tested.clone());
+            let (why_done, why_lost) = (why.clone(), why);
+            let work = self.git_work(
+                tested.runner,
+                &tested.machine,
+                tested.checkout.as_deref(),
+                move |held, on| Called::BugRestored {
+                    tested: done,
+                    why: why_done,
+                    result: held.exec_within(on, &program, bug_test::WITHIN),
+                },
+                move |e| Called::BugRestored {
+                    tested: lost,
+                    why: why_lost,
+                    result: Err(e),
+                },
+            );
+            return Outcome::later(work);
+        };
+        self.bug_tests.remove(&(tested.issue.clone(), tested.round));
+        let run = said.bug_run(&tested.command, &tested.base, &tested.head);
+        eprintln!(
+            "bug test ran: {} round {} in {}{}: {}",
+            tested.issue,
+            tested.round,
+            tested.path,
+            place(&tested.machine),
+            if run.shows_bug() {
+                "it shows the bug"
+            } else {
+                "it does not show the bug"
+            }
+        );
+        Outcome::Done {
+            events: vec![Event::BugTestRan {
+                issue: tested.issue,
+                round: tested.round,
+                run,
+            }],
+            effects: Vec::new(),
+        }
+    }
+
+    /// Takes in the putting back of a bug test's folder after its program
+    /// ended badly for `why`: the test is reported not run, saying whether the
+    /// folder is back on its branch.
+    fn after_bug_restore(
+        &mut self,
+        tested: BugTested,
+        why: &str,
+        result: Result<String, RunnerError>,
+    ) -> Outcome {
+        self.bug_tests.remove(&(tested.issue.clone(), tested.round));
+        let back = match result {
+            Ok(out) => bug_test::said_back(&out)
+                .unwrap_or_else(|| Err("the program that puts it back printed no result".into())),
+            Err(e) => Err(e.to_string()),
+        };
+        let why = match back {
+            Ok(()) => format!("{why}; the work folder is back on its branch"),
+            Err(e) => format!("{why}; the work folder was not put back on its branch: {e}"),
+        };
+        eprintln!(
+            "bug test not run: {} round {}: {why}",
+            tested.issue, tested.round
+        );
+        Outcome::Done {
+            events: vec![Event::BugTestRan {
+                issue: tested.issue.clone(),
+                round: tested.round,
+                run: BugRun::not_run(&tested.command, &tested.base, &tested.head, &why),
+            }],
+            effects: Vec::new(),
+        }
+    }
+
     /// Reads the config half of a manifest ([`Effect::ReadConfig`]): the files
     /// `rules` take in `dir` on `machine`, in work, with the runner that runs
     /// the project's git programs. A read that cannot start, or fails, still
@@ -4360,6 +4591,12 @@ impl Part for Runners {
                 Outcome::done()
             }
             Called::Prepared(prepared) => self.after_prepare(prepared, now_ms),
+            Called::BugTested(tested) => self.after_bug_test(tested),
+            Called::BugRestored {
+                tested,
+                why,
+                result,
+            } => self.after_bug_restore(tested, &why, result),
             Called::Config {
                 subject,
                 project,
@@ -4414,6 +4651,7 @@ impl Part for Runners {
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
         match effect {
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
+            Effect::RunBugTest { issue, round } => self.run_bug_test(world, issue, *round),
             Effect::SwitchBack { machine, path } => self.switch_back(world, machine, path, now_ms),
             Effect::RemoveWorktree {
                 folder,
@@ -5117,6 +5355,7 @@ mod tests {
             pull: Some(number.into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         }
     }
 
@@ -5338,6 +5577,7 @@ mod tests {
                 pull: Some(format!("5{key}")),
                 pulls: Default::default(),
                 replies: Vec::new(),
+                tests: None,
             });
             let launch = w
                 .launch(

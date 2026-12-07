@@ -319,6 +319,7 @@ fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
         pull: None,
         pulls: [(ProjectId::new("ankh"), "57".to_string())].into(),
         replies: vec![],
+        tests: None,
     }]);
     let (mut made, _) = made(events);
     let moved = made.pop().expect("the move");

@@ -188,6 +188,7 @@ fn pull_ready(pulls: &[(&str, &str)], replies: &[&str]) -> Event {
         pull: None,
         pulls: pulls.iter().map(|(r, n)| (pid(r), n.to_string())).collect(),
         replies: replies.iter().map(ToString::to_string).collect(),
+        tests: None,
     }
 }
 
@@ -608,6 +609,7 @@ fn guild_in_review() -> Logged {
         pull: None,
         pulls: [(pid("ui"), "3".into()), (pid("api"), "4".into())].into(),
         replies: vec![],
+        tests: None,
     });
     assert_eq!(l.w.issues[&gld()].stage, Stage::InReview { round: 1 });
     l

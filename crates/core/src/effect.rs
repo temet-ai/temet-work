@@ -76,6 +76,16 @@ pub enum Effect {
         /// The round, from 1.
         round: u8,
     },
+    /// Run the plan's bug test of the issue at the merge base and at the head
+    /// of review round `round`'s change, in the issue's first work folder, and
+    /// report it with [`crate::Event::BugTestRan`]. The round's review waits
+    /// for it ([`crate::World::bug_test_due`]).
+    RunBugTest {
+        /// The issue.
+        issue: IssueId,
+        /// The round, from 1.
+        round: u8,
+    },
     /// Merge the issue's pull request.
     Merge {
         /// The issue.
@@ -267,6 +277,7 @@ impl Effect {
             }
             Self::RequestFix { issue, .. } => format!("send the fixes for {issue} to its author"),
             Self::StartReview { issue, round } => format!("start review round {round} of {issue}"),
+            Self::RunBugTest { issue, .. } => format!("run the bug test of {issue}"),
             Self::Merge { issue } => format!("merge {issue}"),
             Self::Close { issue } => format!("close {issue} in its tracker"),
             Self::ReadIssue { issue } => format!("read {issue} from its tracker"),

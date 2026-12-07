@@ -489,6 +489,7 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
             proven_by: "listening at midnight".into(),
             state: None,
         }],
+        bug_test: None,
     };
     run(
         &mut host,
@@ -564,6 +565,7 @@ fn an_issues_author_runs_through_the_example_runtime() {
             proven_by: "listening at midnight".into(),
             state: None,
         }],
+        bug_test: None,
     };
     let request = from(&starts, Some("refiner-1"), Command::Plan { issue, plan });
     match answer(&mut host, 1, &request, &Peer::Person).expect("answer") {
@@ -764,6 +766,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
                 proven_by: "listening at midnight".into(),
                 state: None,
             }],
+            bug_test: None,
         },
     };
 
@@ -1354,6 +1357,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
             proven_by: "listening at midnight".into(),
             state: None,
         }],
+        bug_test: None,
     };
     run(
         &mut host,
@@ -1662,6 +1666,7 @@ mod settings_commands {
                     proven_by: "listening at midnight".into(),
                     state: None,
                 }],
+                bug_test: None,
             },
         };
         done(refiner(&mut host, plan));
@@ -2535,6 +2540,7 @@ agent = "clerk"
                         proven_by: "looking".into(),
                         state: None,
                     }],
+                    bug_test: None,
                 },
             },
         ));
@@ -4833,6 +4839,7 @@ fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
             proven_by: "listening at midnight".into(),
             state: None,
         }],
+        bug_test: None,
     };
     run(
         "refiner-1",

@@ -109,6 +109,12 @@ pub struct Plan {
     /// hard one: task-level, recorded as set by the refiner.
     #[serde(default)]
     pub settings: std::collections::BTreeMap<String, crate::settings::Value>,
+    /// The shell command that runs only the test that shows the bug a fix
+    /// fixes, in the first repository's work folder: run at the merge base and
+    /// at the head before each review round ([`crate::World::bug_test_due`]).
+    /// None for a plan that names none, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bug_test: Option<String>,
 }
 
 /// An issue as the loop sees it.
@@ -241,6 +247,11 @@ pub struct Issue {
     /// first ([`crate::Event::MessageSent`]). A message moves no stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<Message>,
+    /// What the change of its latest review round does to its tests: those it
+    /// removes or skips, and the plan's bug test run at the merge base and the
+    /// head. None before a ready or a pushed head gives one, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<crate::tests_changed::TestReport>,
 }
 
 impl Issue {
@@ -330,6 +341,11 @@ pub struct Review {
     /// round from an older build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran_as: Option<String>,
+    /// What the round's change did to its tests, as the reviewer was told:
+    /// a copy of the issue's report for this round. None when there was none,
+    /// and for a round from an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<crate::tests_changed::TestReport>,
 }
 
 /// What came of a review verdict or an arbiter's ruling once its issue settled

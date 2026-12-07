@@ -163,6 +163,16 @@ impl World {
         if self.stopped_issues.contains_key(&issue.id) {
             return None;
         }
+        // The plan's bug test builds and runs in the first work folder: the
+        // slot is on its machine, and with no folder there is nothing to hold,
+        // so the run reports at once that it could not run.
+        if self.bug_test_due(issue).is_some() {
+            return issue
+                .folder
+                .as_ref()
+                .and_then(|f| self.folders.get(f))
+                .map(|f| f.machine.clone());
+        }
         match issue.stage {
             Stage::Working | Stage::Fixing { .. } => issue
                 .folder
@@ -285,6 +295,7 @@ impl World {
                 role: Role::Author | Role::Reviewer,
                 ..
             } => issue,
+            Effect::RunBugTest { issue, .. } => issue,
             _ => return false,
         };
         self.issues

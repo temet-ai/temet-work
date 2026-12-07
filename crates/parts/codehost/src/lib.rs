@@ -17,12 +17,14 @@ use std::time::Duration;
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
 use temet_work_core::settings::Scope;
+use temet_work_core::tests_changed::{ReadyTests, TestChange};
 use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
 pub mod channel;
 pub mod copy;
 pub mod read;
 pub mod share;
+pub mod tests_diff;
 pub mod wire;
 
 use copy::{Copies, Point};
@@ -985,7 +987,12 @@ struct Touched {
     name: String,
     number: String,
     head: String,
+    /// Where its branch left the default branch.
+    base: String,
     files: Vec<(String, read::Touch)>,
+    /// The tests its change removes or skips and the assertions it removes;
+    /// read at the ready check only, empty at the merge.
+    tests: Vec<TestChange>,
 }
 
 /// What reading the change of each pull request an author named ready found,
@@ -1050,7 +1057,13 @@ fn read_touched(
 ) -> Result<Vec<Touched>, String> {
     wanted
         .into_iter()
-        .map(|(route, project, number)| touched_by(copies, &route, project, number))
+        .map(|(route, project, number)| {
+            let mut touched = touched_by(copies, &route, project, number)?;
+            let repo = repo_of(&route, &touched.project)?;
+            let diff = read::test_diff(Arc::clone(copies), &repo, &touched.base, &touched.head)?;
+            touched.tests = tests_diff::test_changes(&touched.project, &diff);
+            Ok(touched)
+        })
         .collect()
 }
 
@@ -1070,13 +1083,16 @@ fn touched_by(
         number: number.clone(),
         head: route.0.pull_ref(&number),
     };
-    let read::TouchedAt { head, files } = read::touched(Arc::clone(copies), pull, CONFIG_FOLDER)?;
+    let read::TouchedAt { head, base, files } =
+        read::touched(Arc::clone(copies), pull, CONFIG_FOLDER)?;
     Ok(Touched {
         project,
         name,
         number,
         head,
+        base,
         files,
+        tests: Vec::new(),
     })
 }
 
@@ -2559,6 +2575,7 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
     let Event::PullRequestReady { issue, .. } = &event else {
         return Outcome::done();
     };
+    let issue = issue.clone();
     let found = match found {
         Ok(found) => found,
         Err(e) => {
@@ -2572,8 +2589,9 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
     if !touching.is_empty() {
         return Outcome::Failed(config_refusal(&touching));
     }
+    let event = with_tests(world, event, &found);
     // The issue may have moved on while the change was read.
-    match world.issues.get(issue).map(|i| i.stage) {
+    match world.issues.get(&issue).map(|i| i.stage) {
         Some(Stage::Working | Stage::Fixing { .. }) => Outcome::Done {
             events: vec![event],
             effects: Vec::new(),
@@ -2583,6 +2601,55 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
             temet_work_core::text::stage(now)
         )),
         None => Outcome::Failed(format!("there is no issue {issue}")),
+    }
+}
+
+/// `event`, a ready, with what its pull requests' changes do to their tests
+/// ([`ReadyTests`]): the tests each removes or skips, in the order the issue's
+/// repositories merge, and the merge base and head of the first repository's,
+/// which the plan's bug test runs at. A ready whose first repository has no
+/// open pull request read names no commits.
+fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
+    let Event::PullRequestReady {
+        issue,
+        pull,
+        pulls,
+        replies,
+        ..
+    } = event
+    else {
+        return event;
+    };
+    let repos = world
+        .issues
+        .get(&issue)
+        .map(|i| world.repos_of(i))
+        .unwrap_or_default();
+    let place = |t: &&Touched| {
+        repos
+            .iter()
+            .position(|r| *r == t.project)
+            .unwrap_or(usize::MAX)
+    };
+    let mut ordered: Vec<&Touched> = found.iter().collect();
+    ordered.sort_by_key(place);
+    let first = ordered
+        .first()
+        .filter(|t| repos.first() == Some(&t.project));
+    let tests = ReadyTests {
+        changes: ordered
+            .iter()
+            .flat_map(|t| t.tests.iter().cloned())
+            .collect(),
+        base: first.map(|t| t.base.clone()).unwrap_or_default(),
+        head: first.map(|t| t.head.clone()).unwrap_or_default(),
+    };
+    Event::PullRequestReady {
+        issue,
+        pull,
+        pulls,
+        replies,
+        tests: Some(tests),
     }
 }
 
@@ -3638,6 +3705,7 @@ mod tests {
             pull: None,
             pulls: [(ProjectId::new("watch"), "58".to_string())].into(),
             replies: Vec::new(),
+            tests: None,
         });
         let read = due_here(&mut part, &w, 0);
         assert!(

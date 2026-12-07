@@ -112,6 +112,7 @@ fn to_merging() -> [Event; 3] {
             pull: None,
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         },
         Event::ReviewFinished {
             issue: issue("3"),

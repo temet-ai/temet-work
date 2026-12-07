@@ -72,6 +72,7 @@ fn in_review() -> World {
         pull: Some("51".into()),
         pulls: BTreeMap::new(),
         replies: Vec::new(),
+        tests: None,
     });
     events.push(Event::PullHead {
         issue: ankh("1"),

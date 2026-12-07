@@ -225,7 +225,7 @@ echo done
 /// `sh -c` with the prelude and `body`, given `args` as `$1`, `$2`... A git
 /// command that would ask for a password fails instead: there is no one to
 /// type it.
-fn script(body: &str, args: &[&str], git: bool) -> Program {
+pub(crate) fn script(body: &str, args: &[&str], git: bool) -> Program {
     let mut argv = vec![
         "sh".to_string(),
         "-c".to_string(),

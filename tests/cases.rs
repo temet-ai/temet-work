@@ -192,6 +192,7 @@ impl Run {
             pull: None,
             pulls: BTreeMap::from([(ProjectId::new(project), "7".to_string())]),
             replies: vec![],
+            tests: None,
         });
         self.apply(Event::Told {
             issue: self.issue.clone(),
@@ -423,6 +424,7 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
         pull: None,
         pulls: BTreeMap::from([(ProjectId::new("ledger"), "7".to_string())]),
         replies: vec![],
+        tests: None,
     });
     rest.apply(Event::Told {
         issue: rest.issue.clone(),
