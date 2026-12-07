@@ -16,6 +16,7 @@ runner = ["dep:runner"]
 [dependencies]
 runner = { workspace = true, optional = true }
 serde_json.workspace = true
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

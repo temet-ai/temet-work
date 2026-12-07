@@ -501,6 +501,17 @@ made them, every batch queued since its last commit in one, and only when the co
 does it publish each batch's view, send its replies and start its work. No reply leaves and no
 work runs before the events behind it are kept.
 
+A pass that took only requests that change nothing (`Command::changes`), or nothing, while the
+host holds nothing for a batch (`Host::settled`) and no part is due, is not flushed: its replies
+go to the writer behind the batches before them, and its view is built if one is owed. The
+comparison with the copy reads only the count of events, the counters, the time of the last
+event and the client leases while the events since the last whole comparison were only a
+client's lease, record and text writes (`Snapshot::diff_client_writes`), and the whole world
+after any other event and at least every 5 s (`WHOLE_DIFF_EVERY_MS`). Every ten minutes the
+loop prints how many times it flushed and how long that took, how many comparisons were whole
+and how many narrow, how many passes it did not flush, how many times it built the view and
+the requests it answered by command, each with the time taken.
+
 A commit that fails keeps none of its batches. The writer answers each of their requests with
 the store's reason, settles their work as lost without starting it (a command waiting on that
 work, such as a person's refine waiting on the tracker, is answered with the same reason), and

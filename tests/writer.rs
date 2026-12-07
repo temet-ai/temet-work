@@ -227,7 +227,6 @@ fn queued_batches_go_in_one_commit() {
         daemon.until(held);
     }
     let _status = daemon.send(Command::Status);
-    daemon.until(false);
     fake.release();
     for reply in &replies {
         done(reply);

@@ -881,6 +881,44 @@ impl Snapshot {
         self.0.with_held_out(id, read);
     }
 
+    /// [`Snapshot::diff`] of only the objects a client's lease, record or text
+    /// write changes: the count of events applied, the counters, the time of the
+    /// last event and the client leases.
+    pub fn diff_client_writes(&mut self, now: &World) -> Changes {
+        let mut c = Changes::default();
+        let old = &mut self.0;
+        single(
+            &mut c,
+            ObjectKey::Applied,
+            &mut old.applied,
+            &now.applied,
+            Object::Applied,
+        );
+        single(
+            &mut c,
+            ObjectKey::Counters,
+            &mut old.counters,
+            &now.counters,
+            Object::Counters,
+        );
+        let (old_as_of, _) = old.activity.parts_mut();
+        single(
+            &mut c,
+            ObjectKey::AsOf,
+            old_as_of,
+            &now.activity.as_of_ms(),
+            Object::AsOf,
+        );
+        walk(
+            &mut c,
+            &mut old.client_leases,
+            &now.client_leases,
+            |(p, kind, key)| ObjectKey::Lease(p.clone(), kind.clone(), key.clone()),
+            |v| Object::Lease(v.clone()),
+        );
+        c
+    }
+
     /// What changed in `now` since this copy was taken, or last brought up to
     /// date; the copy is brought up to date with it. It compares each object
     /// with its copy and clones only those that differ.

@@ -173,6 +173,10 @@ pub struct Daemon {
     load: Load,
     /// When [`Daemon::load`] began counting, on the view's clock.
     load_since: Option<u64>,
+    /// Whether the last pass took only requests that change nothing, or nothing.
+    quiet: bool,
+    /// When a part asked to be called next, as the last flush said.
+    due_ms: Option<u64>,
     /// The problems last printed.
     shown: BTreeMap<String, String>,
     /// Starts work under the limit on blocking work: the writer's, and the
@@ -248,11 +252,14 @@ impl Spent {
 struct Load {
     views: Spent,
     requests: BTreeMap<&'static str, Spent>,
+    flushes: Spent,
+    skipped: u64,
+    diffs: temet_work_core::host::Diffs,
 }
 
 impl Load {
-    /// One log line of what the loop spent its time on over the last `over_ms`,
-    /// requests by the time they took, most first.
+    /// One log line of what the loop spent its time on over the last `over_ms`:
+    /// its flushes and their comparisons, the view, and requests by time taken.
     fn line(&self, over_ms: u64) -> String {
         let ms = |s: &Spent| s.micros / 1000;
         let mut requests: Vec<(&&str, &Spent)> = self.requests.iter().collect();
@@ -262,8 +269,15 @@ impl Load {
             .map(|(name, s)| format!("{name} {} in {} ms", s.times, ms(s)))
             .collect();
         format!(
-            "load over {} s: the view built {} times in {} ms; requests on the loop: {}",
+            "load over {} s: flushed {} times in {} ms ({} whole and {} narrow comparisons), {} \
+             passes of reads only not flushed; the view built {} times in {} ms; requests on the \
+             loop: {}",
             over_ms / 1000,
+            self.flushes.times,
+            ms(&self.flushes),
+            self.diffs.whole,
+            self.diffs.narrow,
+            self.skipped,
             self.views.times,
             ms(&self.views),
             if each.is_empty() {
@@ -322,6 +336,8 @@ impl Daemon {
             view_every_ms: VIEW_EVERY_MS,
             load: Load::default(),
             load_since: None,
+            quiet: false,
+            due_ms: None,
             shown: BTreeMap::new(),
             starter,
             keep,
@@ -645,22 +661,41 @@ impl Daemon {
             if let Some(shared) = &mut self.shared {
                 shared.check_pause(&mut self.host);
             }
-            #[cfg_attr(not(feature = "store"), allow(unused_mut))]
-            let Flushed {
-                jobs,
-                next_ms,
-                mut batch,
-            } = self.host.flush((self.clock)())?;
-            #[cfg(feature = "store")]
-            if let Some(shared) = &mut self.shared {
-                shared.want(self.host.world());
-                shared.stamp(&mut batch.facts);
-            }
-            let view = self.view_line();
-            self.send(to_writer, batch, replies, jobs, view);
-            self.print_problems();
-            self.report_load();
-            self.score_experiments((self.clock)());
+            let next_ms = if self.reads_only() {
+                self.load.skipped += 1;
+                let view = self.view_line();
+                self.send(
+                    to_writer,
+                    temet_work_core::Batch::default(),
+                    replies,
+                    Vec::new(),
+                    view,
+                );
+                self.print_problems();
+                self.report_load();
+                self.due_ms
+            } else {
+                let started = std::time::Instant::now();
+                #[cfg_attr(not(feature = "store"), allow(unused_mut))]
+                let Flushed {
+                    jobs,
+                    next_ms,
+                    mut batch,
+                } = self.host.flush((self.clock)())?;
+                self.load.flushes.count(started);
+                self.due_ms = next_ms;
+                #[cfg(feature = "store")]
+                if let Some(shared) = &mut self.shared {
+                    shared.want(self.host.world());
+                    shared.stamp(&mut batch.facts);
+                }
+                let view = self.view_line();
+                self.send(to_writer, batch, replies, jobs, view);
+                self.print_problems();
+                self.report_load();
+                self.score_experiments((self.clock)());
+                next_ms
+            };
             let wanted = self.host.wanted_rows();
             if !wanted.is_empty() {
                 for id in wanted {
@@ -712,6 +747,9 @@ impl Daemon {
                 }
             }
             let now = (self.clock)();
+            self.quiet = batch
+                .iter()
+                .all(|input| matches!(input, Input::Request(p) if !p.request.command.changes()));
             for input in batch {
                 match input {
                     Input::CommitFailed { generation, why } => {
@@ -1144,6 +1182,12 @@ impl Daemon {
         line
     }
 
+    /// Whether this pass needs no flush: the last took only requests that change
+    /// nothing, or nothing, the host holds nothing for a batch and no part is due.
+    fn reads_only(&self) -> bool {
+        self.quiet && self.host.settled() && self.due_ms.is_none_or(|at| (self.clock)() < at)
+    }
+
     /// Prints [`Load::line`] once each [`LOAD_EVERY_MS`], and starts counting again.
     fn report_load(&mut self) {
         let now = (self.view_clock)();
@@ -1151,6 +1195,7 @@ impl Daemon {
         if now.saturating_sub(since) < LOAD_EVERY_MS {
             return;
         }
+        self.load.diffs = self.host.take_diffs();
         eprintln!("{}", self.load.line(now - since));
         self.load = Load::default();
         self.load_since = Some(now);
@@ -1332,9 +1377,20 @@ agent = "clerk"
         for name in ["view", "view", "status"] {
             d.load.requests.entry(name).or_default().count(started);
         }
+        d.load.flushes.count(started);
+        d.load.skipped = 4;
+        d.load.diffs = temet_work_core::host::Diffs {
+            whole: 1,
+            narrow: 2,
+        };
         let line = d.load.line(600_000);
         assert!(
-            line.starts_with("load over 600 s: the view built 1 times in "),
+            line.starts_with("load over 600 s: flushed 1 times in "),
+            "{line}"
+        );
+        assert!(
+            line.contains("(1 whole and 2 narrow comparisons), 4 passes of reads only")
+                && line.contains("the view built 1 times in "),
             "{line}"
         );
         assert!(
