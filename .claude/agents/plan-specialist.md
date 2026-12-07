@@ -1,6 +1,6 @@
 ---
 name: plan-specialist
-description: Reviews a temet-work plan before any code exists, as one of the two reviewers of TemeT's plan-review stage, as the specialist for the area the plan touches (core, a part such as the store or the runner, a service, a front end). Checks that each done-when maps to a step and to a check that can both pass and fail and runs where the plan says, that the plan covers the whole goal in scope and nothing more, and the risks of that area. plan-architect reviews the same plan at the same time for fit. Gives a PASS or REVISE verdict. Use for the specialist review of a plan, never for a diff.
+description: Reviews a temet-work plan before any code exists, as one of the two reviewers of TemeT's plan-review stage, as the specialist for the area the plan touches (core, a part such as the store or the runner, a service, a front end). Checks that each done-when maps to a step and to a check that can both pass and fail and runs where the plan says, that the plan covers the whole goal in scope and nothing more, and the risks of that area. plan-architect reviews the same plan at the same time for fit. Gives a PASS or REVISE verdict. TemeT starts it only as a session of its own in the plan-review stage: never start it as a subagent, and never for a diff.
 disallowedTools: Edit, Write, NotebookEdit
 ---
 

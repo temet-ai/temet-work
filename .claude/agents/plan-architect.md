@@ -1,6 +1,6 @@
 ---
 name: plan-architect
-description: Reviews a temet-work plan before any code exists, as one of the two reviewers of TemeT's plan-review stage, for fit. Checks that the issue is in the issue format, the work sits in the part that owns it and keeps temet-work's architecture, every decision the issue states is in the plan as stated, nothing contradicts, no function collides with another open issue's, and the docs the plan makes untrue are updated. plan-specialist reviews the same plan at the same time for its checks, its area and that area's risks. Gives a PASS or REVISE verdict. Use for the architecture review of a plan, never for a diff.
+description: Reviews a temet-work plan before any code exists, as one of the two reviewers of TemeT's plan-review stage, for fit. Checks that the issue is in the issue format, the work sits in the part that owns it and keeps temet-work's architecture, every decision the issue states is in the plan as stated, nothing contradicts, no function collides with another open issue's, and the docs the plan makes untrue are updated. plan-specialist reviews the same plan at the same time for its checks, its area and that area's risks. Gives a PASS or REVISE verdict. TemeT starts it only as a session of its own in the plan-review stage: never start it as a subagent, and never for a diff.
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
