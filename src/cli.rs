@@ -146,7 +146,9 @@ temet-work check [--config FILE]            reads the machine file and each proj
 temet-work health [--wait SECONDS]          whether the daemon answers, waiting up to SECONDS,
                                             and how often this machine's daemon started in the
                                             last 10 minutes; exits 1 when it does not answer or
-                                            started more than 3 times
+                                            started 5 times since the last install
+temet-work daemon-failed [--config FILE]    tells each project's notify webhook that systemd
+                                            stopped the daemon; run by temet-workd-failed.service
 temet-work ext test PROGRAM [ARG...]        runs the contract checks of the program's family,
                                             runtime, runner or tracker, through the subprocess
                                             bridge, with no daemon; prints pass, or exits 1

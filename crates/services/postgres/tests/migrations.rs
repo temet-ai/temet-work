@@ -7,7 +7,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::Db;
-use postgres::store::migrate::{MIGRATIONS, Migration, checksum, migrate_with, ready, ready_with};
+use postgres::store::migrate::{
+    MIGRATIONS, Migration, checksum, migrate_waiting, migrate_with, ready, ready_with,
+};
 use postgres::store::testdb::{admin, template};
 use sqlx::Connection;
 use sqlx::postgres::PgConnection;
@@ -195,6 +197,37 @@ fn a_migration_waiting_on_a_lock_gives_up_after_a_second() {
         .rt
         .block_on(migrate_with(&db.options(), WITH_WAITS))
         .expect("it applies");
+    assert_eq!(applied, [WAITS.file]);
+}
+
+#[test]
+fn a_migrate_gives_up_when_another_holds_the_migrations_lock() {
+    let db = Db::new();
+    let mut holder = db.conn();
+    db.rt
+        .block_on(
+            sqlx::raw_sql("SELECT pg_advisory_lock(hashtext('temet_work_migrations'))")
+                .execute(&mut holder),
+        )
+        .expect("another process holds the lock");
+    let started = Instant::now();
+    let err = db
+        .rt
+        .block_on(migrate_waiting(
+            &db.options(),
+            WITH_WAITS,
+            Duration::from_secs(1),
+        ))
+        .expect_err("it gave up")
+        .to_string();
+    let took = started.elapsed();
+    assert!(err.contains("held the migrations lock"), "{err}");
+    assert!(took < Duration::from_secs(3), "it gave up after {took:?}");
+    let _ = db.rt.block_on(holder.close());
+    let applied = db
+        .rt
+        .block_on(migrate_with(&db.options(), WITH_WAITS))
+        .expect("it applies once the lock is free");
     assert_eq!(applied, [WAITS.file]);
 }
 

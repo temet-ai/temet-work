@@ -1,12 +1,13 @@
-//! The daemon's start records: one line for each time it started and one for
-//! each time it stopped with an error, which the daemon appends to a file on its
-//! own machine before it opens the database. This module reads and counts them.
+//! The daemon's start records: a line for each start, each failed start and each
+//! install, which the daemon and `scripts/install-daemon` append to a file on the
+//! daemon's machine. This module reads and counts them.
 
-/// How far back a reading of the starts looks.
+/// How far back a reading of the starts looks; the systemd unit's `StartLimitIntervalSec`.
 pub const WINDOW_MS: u64 = 10 * 60_000;
 
-/// The most starts in [`WINDOW_MS`] before a daemon counts as restarting over and over.
-pub const BUDGET: usize = 3;
+/// The starts in [`WINDOW_MS`] at which the daemon counts as restarting over and over;
+/// the systemd unit's `StartLimitBurst`, after which systemd stops starting it.
+pub const BUDGET: usize = 5;
 
 /// The most characters a failure's reason keeps.
 const WHY_CHARS: usize = 300;
@@ -18,13 +19,17 @@ pub enum Mark {
     Started { at_ms: u64, build: String },
     /// The daemon stopped at `at_ms` with the error `why`.
     Failed { at_ms: u64, why: String },
+    /// A new build was installed at `at_ms`, just before the service was restarted.
+    Installed { at_ms: u64 },
 }
 
 impl Mark {
     /// When it happened, in milliseconds since 1970.
     pub fn at_ms(&self) -> u64 {
         match self {
-            Self::Started { at_ms, .. } | Self::Failed { at_ms, .. } => *at_ms,
+            Self::Started { at_ms, .. }
+            | Self::Failed { at_ms, .. }
+            | Self::Installed { at_ms } => *at_ms,
         }
     }
 
@@ -41,6 +46,7 @@ impl Mark {
         match self {
             Self::Started { at_ms, build } => format!("{at_ms}\tstarted\t{}\n", one_line(build)),
             Self::Failed { at_ms, why } => format!("{at_ms}\tfailed\t{}\n", one_line(why)),
+            Self::Installed { at_ms } => format!("{at_ms}\tinstalled\t\n"),
         }
     }
 
@@ -53,20 +59,24 @@ impl Mark {
         match what {
             "started" => Some(Self::Started { at_ms, build: rest }),
             "failed" => Some(Self::Failed { at_ms, why: rest }),
+            "installed" => Some(Self::Installed { at_ms }),
             _ => None,
         }
     }
 }
 
-/// What the start records say about the last [`WINDOW_MS`] before a moment.
+/// What the start records say about the last [`WINDOW_MS`] before a moment, from the
+/// last install in it on, as systemd counts after the install's `reset-failed`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Restarts {
-    /// The starts in the window.
+    /// The starts counted.
     pub starts: usize,
-    /// The failures in the window.
+    /// The failures counted.
     pub failures: usize,
-    /// The newest failure in the window, with when it was.
+    /// The newest failure counted, with when it was.
     pub last_failure: Option<(u64, String)>,
+    /// When the newest start counted was.
+    pub last_start_ms: Option<u64>,
 }
 
 impl Restarts {
@@ -79,7 +89,11 @@ impl Restarts {
                 continue;
             }
             match mark {
-                Mark::Started { .. } => out.starts += 1,
+                Mark::Installed { .. } => out = Self::default(),
+                Mark::Started { at_ms, .. } => {
+                    out.starts += 1;
+                    out.last_start_ms = out.last_start_ms.max(Some(at_ms));
+                }
                 Mark::Failed { at_ms, why } => {
                     out.failures += 1;
                     if out.last_failure.as_ref().is_none_or(|(at, _)| *at <= at_ms) {
@@ -91,15 +105,15 @@ impl Restarts {
         out
     }
 
-    /// Whether the daemon started more often than [`BUDGET`] in the window.
+    /// Whether the daemon started [`BUDGET`] times or more, as many as systemd allows.
     pub fn over(&self) -> bool {
-        self.starts > BUDGET
+        self.starts >= BUDGET
     }
 
     /// One sentence saying how often it started and why it last stopped.
     pub fn text(&self) -> String {
         let mut line = format!(
-            "temet-workd started {} time{} in the last {} minutes (budget {BUDGET})",
+            "temet-workd started {} time{} in the last {} minutes (systemd stops it at {BUDGET})",
             self.starts,
             if self.starts == 1 { "" } else { "s" },
             WINDOW_MS / 60_000
@@ -146,6 +160,7 @@ mod tests {
                 at_ms: 6,
                 why: "the database lacks the migration 0042_clacks.sql".into(),
             },
+            Mark::Installed { at_ms: 7 },
         ];
         for mark in marks {
             assert_eq!(Mark::parse(&mark.line()), Some(mark));
@@ -220,8 +235,30 @@ mod tests {
         assert!(!restarts.over());
         assert_eq!(
             restarts.text(),
-            "temet-workd started 1 time in the last 10 minutes (budget 3)"
+            "temet-workd started 1 time in the last 10 minutes (systemd stops it at 5)"
         );
+    }
+
+    #[test]
+    fn only_starts_after_the_last_install_count_and_the_installs_own_start_is_one() {
+        let now = 100 * MIN;
+        let started = |at_ms| Mark::Started {
+            at_ms,
+            build: "abc".into(),
+        };
+        let mut marks: Vec<Mark> = (0..4).map(|i| started(now - 5 * MIN + i * 1_000)).collect();
+        marks.push(Mark::Installed {
+            at_ms: now - 2 * MIN,
+        });
+        marks.push(started(now - 2 * MIN + 500));
+        let restarts = Restarts::of(&file(&marks), now);
+        assert_eq!(restarts.starts, 1);
+        assert_eq!(restarts.last_start_ms, Some(now - 2 * MIN + 500));
+        assert!(!restarts.over());
+        for i in 1..BUDGET as u64 {
+            marks.push(started(now - MIN + i * 1_000));
+        }
+        assert!(Restarts::of(&file(&marks), now).over());
     }
 
     #[test]

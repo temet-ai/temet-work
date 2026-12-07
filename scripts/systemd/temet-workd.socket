@@ -1,0 +1,9 @@
+[Unit]
+Description=temet-work daemon's socket
+
+[Socket]
+ListenStream=%t/temet-work/daemon.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

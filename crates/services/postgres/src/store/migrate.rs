@@ -207,19 +207,46 @@ pub async fn applied(options: &PgConnectOptions) -> Result<Vec<(String, String)>
         .map_err(failed("reading the ledger"))
 }
 
+/// How long a migrate waits for another process's migrations lock before it gives up.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Applies the migrations of `list` the database lacks: [`migrate`] with
 /// another list, for tests.
 pub async fn migrate_with(
     options: &PgConnectOptions,
     list: &'static [Migration],
 ) -> Result<Vec<&'static str>, MigrateError> {
+    migrate_waiting(options, list, LOCK_WAIT).await
+}
+
+/// [`migrate_with`], giving up when another process holds the migrations lock for `wait`.
+pub async fn migrate_waiting(
+    options: &PgConnectOptions,
+    list: &'static [Migration],
+    wait: std::time::Duration,
+) -> Result<Vec<&'static str>, MigrateError> {
     let mut conn = PgConnection::connect_with(options)
         .await
         .map_err(failed("connecting"))?;
-    sqlx::query("SELECT pg_advisory_lock(hashtext('temet_work_migrations'))")
-        .execute(&mut conn)
-        .await
-        .map_err(failed("waiting for another migrate"))?;
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let took: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext('temet_work_migrations'))")
+                .fetch_one(&mut conn)
+                .await
+                .map_err(failed("taking the migrations lock"))?;
+        if took {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(MigrateError(format!(
+                "another process has held the migrations lock for {} s; it may be stuck \
+                 applying one: see pg_locks for the advisory lock and stop that session",
+                wait.as_secs()
+            )));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     let result = apply(&mut conn, list).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('temet_work_migrations'))")
         .execute(&mut conn)

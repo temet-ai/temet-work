@@ -2106,47 +2106,31 @@ stopped, can crash or can be restarting, and the next request still finds the so
 no daemon is running, that request starts one. The request waits in the socket's queue
 until the daemon has read its log, then gets its answer.
 
-```ini
-# ~/.config/systemd/user/temet-workd.socket
-[Unit]
-Description=temet-work daemon's socket
+The units are in `scripts/systemd`: `temet-workd.socket`, `temet-workd.service` and
+`temet-workd-failed.service`. `scripts/install-daemon` copies them to
+`~/.config/systemd/user`, keeping a unit it replaces as `NAME.bak`, and enables the socket and
+the service.
 
-[Socket]
-ListenStream=%t/temet-work/daemon.sock
-SocketMode=0600
+The service restarts the daemon when it stops, after 5 s and then after a longer wait each
+time, up to 2 minutes (`RestartSec`, `RestartSteps`, `RestartMaxDelaySec`). After 5 starts in
+10 minutes (`StartLimitBurst`, `StartLimitIntervalSec`) systemd stops starting it, the unit
+shows in `systemctl --user --failed`, and `OnFailure` runs `temet-workd-failed.service`. That
+runs `temet-work daemon-failed`, which posts one message to each distinct `notify` address the
+machine file's projects name ("Notices to a webhook"), saying the daemon stopped, how often it
+started and why its last start failed.
 
-[Install]
-WantedBy=sockets.target
-```
-
-```ini
-# ~/.config/systemd/user/temet-workd.service
-[Unit]
-Description=temet-work daemon
-Requires=temet-workd.socket
-After=temet-workd.socket
-
-StartLimitIntervalSec=600
-StartLimitBurst=5
-
-[Service]
-ExecStart=%h/.local/bin/temet-workd
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-```
-
-`StartLimitBurst` stops the service after 5 starts in 10 minutes, so a daemon that cannot
-start leaves a failed unit in `systemctl --user --failed` instead of starting again every 5
-seconds. Each start and each failed start is a line in `starts`, beside the event log
-(`~/.local/state/temet-work/starts`), and `temet-work health` reads it: it exits 1 when the
-daemon started more than 3 times in the last 10 minutes, and names why the last start failed.
+Each start and each failed start is a line in `starts`, beside the event log
+(`~/.local/state/temet-work/starts`). `temet-work health` reads it and exits 1 when the daemon
+started 5 times in the last 10 minutes, the same number at which systemd stops it, and names
+why the last start failed. It counts only the starts after the last install:
+`scripts/install-daemon` adds an `installed` line and runs `systemctl --user reset-failed`, which
+restarts systemd's own count too, so the install's restart is the first start of both counts.
 
 `scripts/install-daemon` builds and installs `temet-work` and `temet-workd`, applies the
-migrations, restarts the service, and waits up to a minute for `temet-work health` to pass. It
-exits 1 with the service's last log lines when the daemon is not up and healthy by then.
+migrations, installs the units, restarts the service, and waits up to a minute for
+`temet-work health` to pass. It exits 1 with the service's last log lines when the daemon is not
+up and healthy by then. A migrate, the daemon's own at its start included, waits at most 60 s
+for another process that holds the migrations lock, then stops and says so.
 
 `systemctl --user enable --now temet-workd.socket temet-workd.service` turns both on. The
 service stays enabled so the daemon's rounds run from login, not only after the first

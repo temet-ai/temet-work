@@ -27,6 +27,7 @@ fn main() -> ExitCode {
         Some("corpus-folder") => return corpus_folder(&args[1..]),
         Some("check") => return check(&args[1..]),
         Some("health") => return health(&args[1..]),
+        Some("daemon-failed") => return daemon_failed(&args[1..]),
         Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
@@ -204,6 +205,51 @@ fn health(args: &[String]) -> ExitCode {
     }
     let code = output(&lines.join("\n"));
     if over { ExitCode::from(1) } else { code }
+}
+
+/// `temet-work daemon-failed [--config FILE]`: tells each project's notify webhook that
+/// systemd stopped the daemon, with its start records; run by `temet-workd-failed.service`.
+fn daemon_failed(args: &[String]) -> ExitCode {
+    let path = match args {
+        [] => temet_work::config::default_config(),
+        [flag, file] if flag == "--config" => std::path::PathBuf::from(file),
+        _ => {
+            eprintln!("usage: temet-work daemon-failed [--config FILE]");
+            return ExitCode::from(2);
+        }
+    };
+    let host = std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this machine".into());
+    let records = temet_work::starts::default_path();
+    let restarts = temet_work::starts::read(&records, temet_work::daemon::now_ms());
+    let text = temet_work::starts::stopped_text(&host, restarts.as_ref());
+    eprintln!("{text}");
+    #[cfg(feature = "notify-webhook")]
+    {
+        let told = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|config| temet_work::starts::tell(&config, &text));
+        match told {
+            Ok(n) => output(&format!(
+                "told {n} notify address{}",
+                if n == 1 { "" } else { "es" }
+            )),
+            Err(why) => {
+                eprintln!("could not tell the notify webhooks: {why}");
+                ExitCode::from(1)
+            }
+        }
+    }
+    #[cfg(not(feature = "notify-webhook"))]
+    {
+        let _ = path;
+        eprintln!("this build has no notify webhooks to tell");
+        ExitCode::from(1)
+    }
 }
 
 /// `temet-work web-token [--new]`: makes the status page's token file and

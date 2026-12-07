@@ -32,3 +32,29 @@ fn appended_marks_are_read_back_and_counted() {
         Some((950, "the clacks are down".into()))
     );
 }
+
+#[test]
+fn the_shipped_unit_stops_where_health_fails_and_tells_the_webhooks() {
+    use temet_work_core::starts::{BUDGET, WINDOW_MS};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/systemd");
+    let unit = std::fs::read_to_string(dir.join("temet-workd.service")).expect("the unit");
+    let value = |key: &str| {
+        unit.lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")))
+            .unwrap_or_else(|| panic!("{key} in the unit"))
+            .to_string()
+    };
+    assert_eq!(value("StartLimitBurst"), BUDGET.to_string());
+    assert_eq!(
+        value("StartLimitIntervalSec"),
+        (WINDOW_MS / 1_000).to_string()
+    );
+    assert_eq!(value("OnFailure"), "temet-workd-failed.service");
+    assert!(value("RestartMaxDelaySec").parse::<u64>().is_ok());
+    let failed =
+        std::fs::read_to_string(dir.join("temet-workd-failed.service")).expect("the failure unit");
+    assert!(
+        failed.contains("ExecStart=%h/.local/bin/temet-work daemon-failed"),
+        "{failed}"
+    );
+}

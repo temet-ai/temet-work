@@ -1,21 +1,39 @@
 #!/bin/sh
 # Builds temet-work and temet-workd in release, installs them as PREFIX/bin/temet-work and
-# PREFIX/bin/temet-workd, applies the database's migrations, restarts the daemon's service, and
-# waits up to a minute for `temet-work health` to pass. Exits 1, with the service's last log
-# lines, when the daemon is not up and healthy by then.
+# PREFIX/bin/temet-workd, applies the database's migrations, installs the systemd user units
+# from scripts/systemd (keeping a unit it replaces as NAME.bak), marks the install in the start
+# records, restarts the daemon's service, and waits up to a minute for `temet-work health`.
+# Exits 1, with the service's last log lines, when the daemon is not up and healthy by then.
 #   scripts/install-daemon [PREFIX]     PREFIX is ~/.local when left out
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=${1:-$HOME/.local}
 cargo install --path "$root" --locked --root "$prefix"
 "$prefix/bin/temet-workd" migrate
-if [ "$(uname -s)" = Linux ] && systemctl --user cat temet-workd.service >/dev/null 2>&1; then
+state=${XDG_STATE_HOME:-$HOME/.local/state}/temet-work
+mkdir -p "$state"
+restarted=
+if [ "$(uname -s)" = Linux ] && command -v systemctl >/dev/null 2>&1; then
+  units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+  mkdir -p "$units"
+  for unit in "$root"/scripts/systemd/*; do
+    name=$(basename "$unit")
+    if ! cmp -s "$unit" "$units/$name"; then
+      [ -e "$units/$name" ] && cp "$units/$name" "$units/$name.bak"
+      cp "$unit" "$units/$name"
+      echo "installed $units/$name"
+    fi
+  done
+  systemctl --user daemon-reload
+  systemctl --user enable temet-workd.socket temet-workd.service
+  printf '%s\tinstalled\t\n' "$(($(date +%s) * 1000))" >> "$state/starts"
   systemctl --user reset-failed temet-workd.service 2>/dev/null || true
+  systemctl --user start temet-workd.socket
   systemctl --user restart temet-workd.service
   restarted=systemd
 else
-  echo "install-daemon: no temet-workd.service for this user; restart the daemon yourself, then this waits for it" >&2
-  restarted=
+  printf '%s\tinstalled\t\n' "$(($(date +%s) * 1000))" >> "$state/starts"
+  echo "install-daemon: no systemd here; restart the daemon yourself, then this waits for it" >&2
 fi
 if "$prefix/bin/temet-work" health --wait 60; then
   echo "installed temet-workd $("$prefix/bin/temet-workd" --build), up and healthy"
