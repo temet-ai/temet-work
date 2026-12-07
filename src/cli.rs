@@ -28,6 +28,8 @@ temet-work thread ISSUE [--after N]         the issue's recorded activity (also:
 temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus] [--since YYYY-MM-DD]
                                             issues and steps scored from what happened to them
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
+temet-work cases build PROJECT              a person's: turns PROJECT's merged issues into eval cases
+temet-work cases PROJECT [--holdout] [--case KEY]  a person's: the eval cases, kept or refused with why
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work screen AGENT                     what an agent's terminal shows now
 temet-work change ISSUE [PROJECT] [--by-commit]
@@ -724,6 +726,22 @@ pub fn request_in_session(
             },
             other => return Err(format!("experiment takes start, not {other}\n\n{USAGE}")),
         },
+        "cases" => {
+            let (rest, case) = take(args, "--case")?;
+            let holdout = rest.iter().any(|a| a == "--holdout");
+            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--holdout").collect();
+            match rest.get(1).map(|s| s.as_str()) {
+                Some("build") => Command::BuildCases {
+                    project: ProjectId::new(rest.get(2).ok_or("missing PROJECT")?.as_str()),
+                },
+                Some(p) => Command::Cases {
+                    project: ProjectId::new(p),
+                    holdout,
+                    case,
+                },
+                None => return Err("missing PROJECT".into()),
+            }
+        }
         "closed" => Command::Closed {
             group: GroupId::new(arg(1, "GROUP")?),
         },

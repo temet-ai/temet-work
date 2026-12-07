@@ -1555,6 +1555,27 @@ impl Host {
             }
             return ("host", Outcome::done());
         }
+        if let Effect::KeepCaseBody {
+            project,
+            key,
+            diff,
+            text,
+        } = effect
+        {
+            let at = crate::ObjectKey::CaseBody(project.clone(), key.clone());
+            let held = match self.record_changes.put.get(&at) {
+                Some(crate::Object::CaseBody(b)) => b.clone(),
+                _ => crate::cases::CaseBody::default(),
+            };
+            self.record_put(
+                at,
+                crate::Object::CaseBody(crate::cases::CaseBody {
+                    diff: diff.clone().or(held.diff),
+                    text: text.clone().or(held.text),
+                }),
+            );
+            return ("host", Outcome::done());
+        }
         for part in &mut self.parts {
             match part.carry_out(effect, &self.world, now_ms) {
                 Outcome::NotMine => {}

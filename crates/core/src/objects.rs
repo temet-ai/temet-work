@@ -111,6 +111,14 @@ pub enum ObjectKey {
     /// A project's client lease, by its project, kind and key
     /// ([`World::client_leases`]).
     Lease(crate::ids::ProjectId, String, String),
+    /// A project whose eval cases a person asked for ([`World::case_projects`]).
+    CaseProject(ProjectId),
+    /// An eval case without its diff and text, by project and key
+    /// ([`World::cases`]).
+    Case(ProjectId, String),
+    /// An eval case's diff and text, which the store alone keeps: the host
+    /// puts it ([`crate::Effect::KeepCaseBody`]), and the world holds none.
+    CaseBody(ProjectId, String),
 }
 
 /// An object's value, of the kind its key names.
@@ -209,6 +217,12 @@ pub enum Object {
     Text(crate::records::Text),
     /// [`ObjectKey::Lease`].
     Lease(crate::model::ClientLease),
+    /// [`ObjectKey::CaseProject`].
+    CaseProject(crate::cases::CaseProject),
+    /// [`ObjectKey::Case`].
+    Case(crate::cases::Case),
+    /// [`ObjectKey::CaseBody`].
+    CaseBody(crate::cases::CaseBody),
 }
 
 /// What a batch changed: each object it changed or added, with its new value,
@@ -397,6 +411,12 @@ impl Loaded {
                         ..t.clone()
                     })
                 }
+                (Object::CaseBody(b), Some(Object::CaseBody(k))) => {
+                    Object::CaseBody(crate::cases::CaseBody {
+                        diff: b.diff.clone().or_else(|| k.diff.clone()),
+                        text: b.text.clone().or_else(|| k.text.clone()),
+                    })
+                }
                 _ => value.clone(),
             };
             self.objects.insert(key.clone(), kept);
@@ -519,6 +539,8 @@ impl World {
             links_made: _,
             held_out: _,
             counters: _,
+            case_projects: _,
+            cases: _,
         } = self;
         let mut o = BTreeMap::new();
         o.insert(ObjectKey::Log, Object::Log(self.log.clone()));
@@ -655,6 +677,18 @@ impl World {
             (
                 ObjectKey::Lease(p.clone(), kind.clone(), key.clone()),
                 Object::Lease(v.clone()),
+            )
+        });
+        each(&self.case_projects, &mut o, |p, v| {
+            (
+                ObjectKey::CaseProject(p.clone()),
+                Object::CaseProject(v.clone()),
+            )
+        });
+        each(&self.cases, &mut o, |(p, k), v| {
+            (
+                ObjectKey::Case(p.clone(), k.clone()),
+                Object::Case(v.clone()),
             )
         });
         Loaded {
@@ -796,6 +830,12 @@ impl World {
                 }
                 (ObjectKey::Lease(p, kind, key), Object::Lease(v)) => {
                     w.client_leases.insert((p, kind, key), v);
+                }
+                (ObjectKey::CaseProject(p), Object::CaseProject(v)) => {
+                    w.case_projects.insert(p, v);
+                }
+                (ObjectKey::Case(p, k), Object::Case(v)) => {
+                    w.cases.insert((p, k), v);
                 }
                 _ => {}
             }
@@ -1095,6 +1135,20 @@ impl Snapshot {
             &now.client_leases,
             |(p, kind, key)| ObjectKey::Lease(p.clone(), kind.clone(), key.clone()),
             |v| Object::Lease(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.case_projects,
+            &now.case_projects,
+            |p| ObjectKey::CaseProject(p.clone()),
+            |v| Object::CaseProject(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.cases,
+            &now.cases,
+            |(p, k)| ObjectKey::Case(p.clone(), k.clone()),
+            |v| Object::Case(v.clone()),
         );
         c
     }

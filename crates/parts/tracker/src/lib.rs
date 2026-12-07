@@ -17,6 +17,7 @@ use temet_work_core::settings::Scope;
 use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream, Work, World};
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
+pub use temet_work_core::cases::TextFrom;
 
 /// An issue as a tracker reports it.
 #[derive(
@@ -146,6 +147,24 @@ pub trait Tracker: Send + Sync {
     fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
         let _ = (project, key);
         Box::pin(async move { Err(no_single_read(self.id())) })
+    }
+
+    /// Issue `key`'s text as it stood at `at_ms` (0 when not known): [`TextFrom::Merge`]
+    /// from the edit history, else [`TextFrom::Now`]; this default reads the text now
+    /// through [`Tracker::issue`]. An error, `NotFound` among them, when it cannot be read.
+    fn issue_text_at<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        at_ms: u64,
+    ) -> Call<'a, (String, TextFrom)> {
+        let _ = at_ms;
+        Box::pin(async move {
+            match self.issue(project, key).await? {
+                Some(read) => Ok((read.body, TextFrom::Now)),
+                None => Err(TrackerError::NotFound(format!("issue {key} of {project}"))),
+            }
+        })
     }
 
     /// Adds a comment to an issue.
@@ -917,6 +936,8 @@ pub struct Trackers {
     /// The issues whose close failed and whose tracker did not show them
     /// closed, until a close succeeds. Each next sync asks for them again.
     failed_closes: BTreeSet<IssueId>,
+    /// The cases whose issue text is being read, by project and key.
+    reading_cases: BTreeSet<(ProjectId, String)>,
 }
 
 /// What a project's channel is followed on: the tracker service, the
@@ -1064,6 +1085,11 @@ enum Called {
         tracker_id: &'static str,
         name: String,
         result: Result<(), TrackerError>,
+    },
+    CaseText {
+        project: ProjectId,
+        key: String,
+        read: Result<(String, TextFrom), String>,
     },
 }
 
@@ -1806,6 +1832,14 @@ impl Part for Trackers {
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
+        if let Effect::ReadCaseText {
+            project,
+            key,
+            at_ms,
+        } = effect
+        {
+            return self.read_case_text(world, project, key, *at_ms);
+        }
         let source = match effect {
             Effect::Close { issue }
             | Effect::ReadIssue { issue }
@@ -2008,6 +2042,57 @@ impl Part for Trackers {
 }
 
 impl Trackers {
+    /// Reads case `key`'s issue text as it stood at `at_ms` from `project`'s tracker,
+    /// away from the loop. A read of the same case already running gives nothing; a
+    /// project with no tracker to read gives the case's text as unread, with why.
+    fn read_case_text(
+        &mut self,
+        world: &World,
+        project: &ProjectId,
+        key: &str,
+        at_ms: u64,
+    ) -> Outcome {
+        let reading = (project.clone(), key.to_string());
+        if self.reading_cases.contains(&reading) {
+            return Outcome::done();
+        }
+        let unread = |why: String| Outcome::Done {
+            events: vec![Event::CaseText {
+                project: project.clone(),
+                key: key.to_string(),
+                from: Err(why),
+            }],
+            effects: Vec::new(),
+        };
+        let Some((_, tracker_id, name)) =
+            sources(world).into_iter().find(|(id, _, _)| id == project)
+        else {
+            return unread(format!("{project} has no tracker configured"));
+        };
+        let Some(adapter) = self.adapter(&tracker_id) else {
+            return unread(format!("no tracker \"{tracker_id}\" in this build"));
+        };
+        let tracker = Arc::clone(&adapter.tracker);
+        let blocks = tracker.blocks();
+        self.reading_cases.insert(reading.clone());
+        let (project, key) = reading.clone();
+        Outcome::later(work(
+            blocks,
+            async move {
+                let read = tracker
+                    .issue_text_at(&name, &key, at_ms)
+                    .await
+                    .map_err(|e| format!("reading issue {key} of {name}: {e}"));
+                Called::CaseText { project, key, read }
+            },
+            move |why| Called::CaseText {
+                project: reading.0,
+                key: reading.1,
+                read: Err(why),
+            },
+        ))
+    }
+
     /// Takes in what a sync read: with nothing to write or check, its changes
     /// now; otherwise the work that writes and checks what the read shows,
     /// decided against the world as it is when the read comes back.
@@ -2309,6 +2394,25 @@ impl Trackers {
                     issue.key
                 )),
             },
+            Called::CaseText { project, key, read } => {
+                self.reading_cases.remove(&(project.clone(), key.clone()));
+                let (from, effects) = match read {
+                    Ok((text, from)) => (
+                        Ok(from),
+                        vec![Effect::KeepCaseBody {
+                            project: project.clone(),
+                            key: key.clone(),
+                            diff: None,
+                            text: Some(text),
+                        }],
+                    ),
+                    Err(why) => (Err(why), Vec::new()),
+                };
+                Outcome::Done {
+                    events: vec![Event::CaseText { project, key, from }],
+                    effects,
+                }
+            }
         }
     }
 }
@@ -3037,6 +3141,93 @@ mod tests {
             carry_out_here(&mut part, &read("2"), &known, 0),
             Outcome::done()
         );
+    }
+
+    /// Asks for case `key` of ankh's issue text at a merge time.
+    fn case_text(key: &str) -> Effect {
+        Effect::ReadCaseText {
+            project: ProjectId::new("ankh"),
+            key: key.into(),
+            at_ms: 1_000,
+        }
+    }
+
+    #[test]
+    fn a_cases_text_goes_to_the_store_and_its_event_says_where_it_came_from() {
+        let w = configured();
+        let mut tracker = fake();
+        tracker.issues[0].1.body = "Wind the clock so it strikes.".into();
+        let mut part = Trackers::default();
+        part.add(Box::new(tracker));
+        assert_eq!(
+            carry_out_here(&mut part, &case_text("1"), &w, 0),
+            Outcome::Done {
+                events: vec![Event::CaseText {
+                    project: ProjectId::new("ankh"),
+                    key: "1".into(),
+                    from: Ok(TextFrom::Now),
+                }],
+                effects: vec![Effect::KeepCaseBody {
+                    project: ProjectId::new("ankh"),
+                    key: "1".into(),
+                    diff: None,
+                    text: Some("Wind the clock so it strikes.".into()),
+                }],
+            },
+            "the fake keeps no history, so the text is the one it has now"
+        );
+        match carry_out_here(&mut part, &case_text("404"), &w, 0) {
+            Outcome::Done { events, effects } => {
+                assert_eq!(effects, vec![]);
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [Event::CaseText { key, from: Err(why), .. }]
+                            if key == "404" && why.contains("issue 404 of ankh/morpork")
+                    ),
+                    "{events:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let elsewhere = Effect::ReadCaseText {
+            project: ProjectId::new("klatch"),
+            key: "1".into(),
+            at_ms: 0,
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &elsewhere, &w, 0),
+            Outcome::Done {
+                events: vec![Event::CaseText {
+                    project: ProjectId::new("klatch"),
+                    key: "1".into(),
+                    from: Err("klatch has no tracker configured".into()),
+                }],
+                effects: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn a_cases_text_being_read_is_not_read_again_until_the_read_ends() {
+        let w = configured();
+        let mut part = Trackers::default();
+        part.add(Box::new(fake()));
+        let first = part.carry_out(&case_text("1"), &w, 0);
+        assert!(matches!(first, Outcome::Later { .. }), "{first:?}");
+        assert_eq!(part.carry_out(&case_text("1"), &w, 0), Outcome::done());
+        let Outcome::Later { work, .. } = first else {
+            unreachable!()
+        };
+        let read = settle(&mut part, work.wait(), &w);
+        assert!(
+            matches!(&read, Outcome::Done { events, .. } if events.len() == 1),
+            "{read:?}"
+        );
+        assert!(matches!(
+            part.carry_out(&case_text("1"), &w, 0),
+            Outcome::Later { .. }
+        ));
     }
 
     fn refusing_close(closed: bool) -> FakeTracker {

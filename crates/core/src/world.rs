@@ -283,6 +283,12 @@ pub struct World {
     /// issue it waits for), from [`Event::DependencyLinked`]. Built from the events
     /// this daemon applied and not kept.
     pub links_made: BTreeMap<(IssueId, IssueId), u64>,
+    /// The projects whose eval cases a person asked for
+    /// ([`crate::cases::CaseProject`]).
+    pub case_projects: BTreeMap<ProjectId, crate::cases::CaseProject>,
+    /// The eval cases, by project and key, without their diffs and texts,
+    /// which the store alone keeps ([`crate::cases::Case`]).
+    pub cases: BTreeMap<(ProjectId, String), crate::cases::Case>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -538,6 +544,7 @@ impl World {
     fn change(&mut self, event: &Event) -> Vec<Effect> {
         self.applied += 1;
         let due_before = self.switch_backs_due();
+        let done_before = self.done_in_case_projects();
         let mut out = Vec::new();
         match event {
             Event::FolderAdded {
@@ -1072,6 +1079,12 @@ impl World {
             | Event::LeaseLapsed { lease } => {
                 self.keep_lease(lease);
             }
+            Event::CasesAsked { .. }
+            | Event::CasesListed { .. }
+            | Event::CaseFound { .. }
+            | Event::CaseRefused { .. }
+            | Event::CaseText { .. }
+            | Event::CaseRan { .. } => self.apply_case(event),
             Event::NoteWritten { note } => {
                 if !self.notes.contains_key(&note.id) {
                     let mut kept = note.clone();
@@ -2163,7 +2176,33 @@ impl World {
         out.extend(placed.into_iter().filter(|e| {
             !self.waits_for_disk(e) && !self.waits_for_limit(e) && !self.waits_for_outage(e)
         }));
+        let done_after = self.done_in_case_projects();
+        for (project, n) in done_after {
+            if done_before.get(&project).is_some_and(|before| n > *before)
+                && let Some(p) = self.case_projects.get_mut(&project)
+            {
+                p.listed_ms = None;
+            }
+        }
+        self.settle_case_slots();
         out
+    }
+
+    /// How many issues are done in each project with eval cases, read from that
+    /// project's own range of the issues.
+    fn done_in_case_projects(&self) -> BTreeMap<ProjectId, usize> {
+        self.case_projects
+            .keys()
+            .map(|project| {
+                let done = self
+                    .issues
+                    .range(IssueId::new(project.0.as_str(), "")..)
+                    .take_while(|(id, _)| &id.project == project)
+                    .filter(|(_, i)| i.stage == Stage::Done)
+                    .count();
+                (project.clone(), done)
+            })
+            .collect()
     }
 
     /// Takes out each folder, group and project the configuration no longer lists
@@ -2556,6 +2595,7 @@ impl World {
         out.start.extend(self.briefs_again());
         out.start.extend(self.deliveries_again());
         out.start.extend(self.missing_investigators());
+        out.start.extend(self.missing_cases());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
             if let Some(round) = self.bug_test_due(i)
                 && !self.stopped_issues.contains_key(&i.id)

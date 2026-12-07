@@ -560,6 +560,25 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<String>,
     },
+    /// A person's: builds a project's eval cases ([`crate::cases`]): lists its
+    /// merged issues again and tries every unfinished case in a new pass.
+    BuildCases {
+        /// The project.
+        project: ProjectId,
+    },
+    /// A person's: a project's eval cases, as the store holds them. Holdout cases are
+    /// counted but listed only with `holdout`; `case` prints one whole. Refused to every
+    /// agent and to any request without the person token.
+    Cases {
+        /// The project.
+        project: ProjectId,
+        /// Whether to list the holdout too.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        holdout: bool,
+        /// One case to print whole, by key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        case: Option<String>,
+    },
     /// The decisions made on an issue, done or open, oldest first.
     Decisions {
         /// The issue.
@@ -841,6 +860,8 @@ impl Command {
             | Self::GiveLease { .. }
             | Self::Leases { .. }
             | Self::Scores { .. }
+            | Self::BuildCases { .. }
+            | Self::Cases { .. }
             | Self::Stop { .. } => None,
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
@@ -1752,6 +1773,22 @@ impl World {
                 return Ok(None);
             }
             Command::Experiments => return Ok(None),
+            Command::Cases { project, .. } => {
+                self.case_project(project)?;
+                return Ok(None);
+            }
+            Command::BuildCases { project } => {
+                if let Some(by) = by {
+                    return Err(format!(
+                        "cases build is a person's: {by} is an agent, and no agent builds eval \
+                         cases"
+                    ));
+                }
+                self.case_project(project)?;
+                Event::CasesAsked {
+                    project: project.clone(),
+                }
+            }
             Command::Notes {
                 issue,
                 kind,
@@ -2433,6 +2470,18 @@ impl World {
             }
         };
         Ok(Some(event))
+    }
+
+    /// Refuses `cases` and `cases build` for a project the daemon does not
+    /// work.
+    fn case_project(&self, project: &ProjectId) -> Result<(), String> {
+        if self.projects.contains_key(project) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{project} is not a project this daemon works; its eval cases cannot be built"
+            ))
+        }
     }
 }
 
@@ -4571,7 +4620,7 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, variant, permission, review_rounds, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, trial_issues, investigate, setup, brief, \
+                 compact_at, subagent_model, fresh_at, trial_issues, case_test, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
                  keep_writes:"
             ),

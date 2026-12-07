@@ -287,6 +287,50 @@ issue's answers go once the daemon commits an event on it, a search's once it co
 note, and all of them when a prune lets something go. They are not written anywhere. When a
 done issue is reopened, its rows are read back into memory before it is worked again.
 
+### Eval cases
+
+A person's `temet-work cases build PROJECT` (`docs/commands.md`, "Eval cases") makes the daemon
+read, write and run the following, for that project alone and only after a person asked:
+
+- From GitHub's GraphQL API, with the token above: every closed issue of the repository, with
+  each close and what closed it: a pull request's number, whether it merged, when, and the
+  branch it merged into, or a commit and the pull requests it belongs to; and every merged
+  pull request, with the issues it says it closes and whether each is closed, since an issue
+  closed through the API once its pull request merged has a close that names no closer. Then,
+  for each case,
+  the pull request's head, merge commit and merge time, through the REST read of one pull
+  request the daemon already makes.
+- From the tracker (GitHub's GraphQL API): the issue's body and the full text of each of up to
+  100 edits of it, with when each was made, to find the text as it stood at the merge. Only
+  that one version is kept.
+- Through `git` in the project's shared copy: a fetch of the default branch and of the pull
+  request's ref (`refs/pull/N/head` on GitHub), and the diff from the base to the head.
+- On the machine of the project's first work folder: a git worktree of that folder's checkout,
+  `cases-PROJECT` beside the project's worktrees, which the daemon keeps between cases and
+  never removes. In it the daemon fetches the same refs, checks out each case's head and base,
+  and runs the project's `case_test` command at both, with `TEMET_WORK_CASE_TESTS` holding the
+  case's test paths. The command runs as the person's user, with the daemon's environment, and
+  may build and run anything the repository's tests do. A run's last 30 lines, at most 4 KiB
+  each, are kept.
+
+The database keeps two tables for them. `temet_work.case_projects` holds each such project
+(`project`) and its build's state as JSON (`body`: how many builds were asked for, when it was
+last listed), with the batch columns `updated_at`, `position` and `seq`.
+`temet_work.cases` holds one row per case (`project`, `key`): `body`, the case as JSON (its
+side, the pull request's number and ref, the head, merge, base and start-base commits, its
+test paths, the test command, both runs' outcomes and last lines, whether and why it was
+refused, the build slot it holds, its tries and its set version); `diff`, the merged diff,
+at most 16 MB; `text`, the issue's text at its start or at the merge, unless the daemon
+already keeps it among the step texts, which `body` then names by its key; and the same batch
+columns. The rows stay until the database is removed; nothing prunes them. Case events
+(`CasesAsked`, `CasesListed`, `CaseFound`, `CaseRefused`, `CaseText`, `CaseRan`) go in the
+events table on the project's stream and hold no diff and no text.
+
+Only a person reads them, with `temet-work cases`. No case is in the view, a `watch` line, a
+record, a text, `timeline` (which prints an event's kind and not its body), the MCP server or
+the `temet_work_read` views, and no agent's brief or message holds one. A request that names
+an agent, carries an agent's secret or carries no person token is refused both commands.
+
 ## Where it writes files
 
 | Where | What | Moved by |

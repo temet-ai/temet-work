@@ -5,8 +5,8 @@
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::codehost::{
-    Call, Channel, CheckRun, Checks, CodeHost, CodeHostError, Heard, Pull, PullOfCommit, PullState,
-    RunState, Wake,
+    Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, Heard, MergedPull, Pull,
+    PullOfCommit, PullState, RunState, Wake,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -47,6 +47,10 @@ impl Calls {
             Err(e) if e.status == Some(422) => Ok(None),
             Err(e) => Err(error(e)),
         }
+    }
+
+    async fn graphql(&self, query: &str, variables: &Value) -> Result<Value, CodeHostError> {
+        self.0.graphql(query, variables).await.map_err(error)
     }
 
     /// The whole log of the Actions job `job` of `repo`, as text.
@@ -331,6 +335,153 @@ fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
             .to_string(),
         runs: None,
     })
+}
+
+/// The most pages of closed issues [`CodeHost::merged_closers`] reads, 100
+/// issues each.
+const MOST_CLOSED_PAGES: usize = 100;
+
+/// The closed issues of a repository, a page at a time, each with what closed
+/// it each time it was closed, and the repository's default branch.
+pub const CLOSERS_QUERY: &str = "query($owner: String!, $name: String!, $cursor: String, \
+$since: DateTime) { repository(owner: $owner, name: $name) { defaultBranchRef { name } \
+issues(states: CLOSED, first: 100, after: $cursor, filterBy: {since: $since}) { \
+pageInfo { hasNextPage endCursor } nodes { number \
+timelineItems(itemTypes: CLOSED_EVENT, first: 100) { nodes { ... on ClosedEvent { \
+closer { __typename ... on PullRequest { number merged mergedAt baseRefName } \
+... on Commit { associatedPullRequests(first: 5) { nodes { number merged mergedAt \
+baseRefName } } } } } } } } } } }";
+
+/// The merged pull requests of a repository, most recently changed first, a page at a
+/// time, each with the issues it says it closes.
+pub const REFERENCES_QUERY: &str = "query($owner: String!, $name: String!, $cursor: String) { \
+repository(owner: $owner, name: $name) { nameWithOwner defaultBranchRef { name } \
+pullRequests(states: MERGED, first: 100, after: $cursor, \
+orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } \
+nodes { number mergedAt updatedAt baseRefName \
+closingIssuesReferences(first: 25) { nodes { number state repository { nameWithOwner } } } } } } }";
+
+/// One answer to [`REFERENCES_QUERY`]: each merged pull request into the default branch
+/// with each closed issue of the same repository it closes; the cursor of the next page,
+/// if there is one; and when the page's last pull request last changed.
+pub fn references_page(
+    answer: &Value,
+) -> Result<(Vec<Closer>, Option<String>, u64), CodeHostError> {
+    let repo = &answer["data"]["repository"];
+    if repo.is_null() {
+        let why = answer["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("GitHub's answer has no repository")
+            .to_string();
+        return Err(CodeHostError::Other(why));
+    }
+    let own = repo["nameWithOwner"].as_str().unwrap_or_default();
+    let default = repo["defaultBranchRef"]["name"]
+        .as_str()
+        .unwrap_or_default();
+    let pulls = &repo["pullRequests"];
+    let mut out = Vec::new();
+    let mut oldest = u64::MAX;
+    for p in pulls["nodes"].as_array().into_iter().flatten() {
+        oldest = oldest.min(millis_of(&p["updatedAt"]));
+        let (Some(pull), true) = (
+            p["number"].as_u64(),
+            !default.is_empty() && p["baseRefName"].as_str() == Some(default),
+        ) else {
+            continue;
+        };
+        for issue in p["closingIssuesReferences"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let same = issue["repository"]["nameWithOwner"]
+                .as_str()
+                .is_none_or(|r| r.eq_ignore_ascii_case(own));
+            if let (true, true, Some(n)) =
+                (same, issue["state"] == "CLOSED", issue["number"].as_u64())
+            {
+                out.push(Closer {
+                    issue: n.to_string(),
+                    pull: pull.to_string(),
+                    merged_ms: millis_of(&p["mergedAt"]),
+                });
+            }
+        }
+    }
+    let next = (pulls["pageInfo"]["hasNextPage"] == true)
+        .then(|| pulls["pageInfo"]["endCursor"].as_str().map(str::to_string))
+        .flatten();
+    Ok((out, next, if oldest == u64::MAX { 0 } else { oldest }))
+}
+
+/// A time as GitHub writes it, in milliseconds since 1970; 0 when it is
+/// missing or unreadable.
+fn millis_of(time: &Value) -> u64 {
+    time.as_str()
+        .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+        .and_then(|t| u64::try_from(t.as_millisecond()).ok())
+        .unwrap_or(0)
+}
+
+/// One answer to [`CLOSERS_QUERY`]: each merged pull request into the default branch
+/// that closed an issue, by every close the issue had, and the cursor of the next page,
+/// if there is one. An answer with no repository is an error.
+pub fn closers_page(answer: &Value) -> Result<(Vec<Closer>, Option<String>), CodeHostError> {
+    let repo = &answer["data"]["repository"];
+    if repo.is_null() {
+        let why = answer["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("GitHub's answer has no repository")
+            .to_string();
+        return Err(if answer["errors"][0]["type"] == "NOT_FOUND" {
+            CodeHostError::NotFound(why)
+        } else {
+            CodeHostError::Other(why)
+        });
+    }
+    let default = repo["defaultBranchRef"]["name"]
+        .as_str()
+        .unwrap_or_default();
+    let issues = &repo["issues"];
+    let mut out = Vec::new();
+    for issue in issues["nodes"].as_array().into_iter().flatten() {
+        let Some(n) = issue["number"].as_u64() else {
+            continue;
+        };
+        for closed in issue["timelineItems"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let closer = &closed["closer"];
+            let pulls: Vec<&Value> = match closer["__typename"].as_str() {
+                Some("PullRequest") => vec![closer],
+                Some("Commit") => closer["associatedPullRequests"]["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for p in pulls {
+                let merged_in = p["merged"] == true
+                    && !default.is_empty()
+                    && p["baseRefName"].as_str() == Some(default);
+                if let (true, Some(pull)) = (merged_in, p["number"].as_u64()) {
+                    out.push(Closer {
+                        issue: n.to_string(),
+                        pull: pull.to_string(),
+                        merged_ms: millis_of(&p["mergedAt"]),
+                    });
+                }
+            }
+        }
+    }
+    let next = (issues["pageInfo"]["hasNextPage"] == true)
+        .then(|| issues["pageInfo"]["endCursor"].as_str().map(str::to_string))
+        .flatten();
+    Ok((out, next))
 }
 
 /// The head commit of the pull request `p`.
@@ -651,6 +802,78 @@ impl CodeHost for GitHub {
 
     fn logs<'a>(&'a self, repo: &'a str, runs: Vec<CheckRun>) -> Call<'a, Vec<CheckRun>> {
         Box::pin(self.with_logs(repo, runs))
+    }
+
+    fn merged_closers<'a>(&'a self, repo: &'a str, since_ms: Option<u64>) -> Call<'a, Vec<Closer>> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let (owner, name) = repo.split_once('/').ok_or_else(|| {
+                CodeHostError::NotFound(format!("{repo} is not a repository as owner/name"))
+            })?;
+            let since = since_ms.map(crate::rest::iso);
+            let mut seen = std::collections::BTreeSet::new();
+            let mut out = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..MOST_CLOSED_PAGES {
+                let answer = api
+                    .graphql(
+                        CLOSERS_QUERY,
+                        &json!({"owner": owner, "name": name, "cursor": cursor, "since": since}),
+                    )
+                    .await?;
+                let (page, next) = closers_page(&answer)?;
+                for c in page {
+                    if seen.insert((c.issue.clone(), c.pull.clone())) {
+                        out.push(c);
+                    }
+                }
+                match next {
+                    Some(n) => cursor = Some(n),
+                    None => break,
+                }
+            }
+            let mut cursor: Option<String> = None;
+            for _ in 0..MOST_CLOSED_PAGES {
+                let answer = api
+                    .graphql(
+                        REFERENCES_QUERY,
+                        &json!({"owner": owner, "name": name, "cursor": cursor}),
+                    )
+                    .await?;
+                let (page, next, oldest) = references_page(&answer)?;
+                for c in page {
+                    if seen.insert((c.issue.clone(), c.pull.clone())) {
+                        out.push(c);
+                    }
+                }
+                match next {
+                    Some(n) if since_ms.is_none_or(|s| oldest >= s) => cursor = Some(n),
+                    _ => break,
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn merged_pull<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, MergedPull> {
+        Box::pin(async move {
+            let p = self
+                .api()?
+                .get(&format!("/repos/{repo}/pulls/{number}"))
+                .await?;
+            let merge = p
+                .get("merge_commit_sha")
+                .and_then(Value::as_str)
+                .filter(|_| p.get("merged").and_then(Value::as_bool) == Some(true))
+                .ok_or_else(|| {
+                    CodeHostError::Other(format!("pull request {number} has not merged"))
+                })?;
+            Ok(MergedPull {
+                head: head_of(&p)?.to_string(),
+                merge: merge.to_string(),
+                merged_ms: millis_of(&p["merged_at"]),
+            })
+        })
     }
 
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks> {
@@ -1233,5 +1456,82 @@ mod tests {
                     .is_err_and(|e| e.to_string().contains("TEMET_WORK_SANDBOX"))
             );
         }
+    }
+
+    use crate::fixture::{WATCH, WATCH_CLOSERS, WATCH_UNMERGED, closers_key};
+
+    #[test]
+    fn lists_every_merged_pull_request_that_closed_an_issue_on_every_page() {
+        let fake = Fake::new();
+        let closers = wait(fake.github().merged_closers(WATCH, None)).expect("listed");
+        let pairs: Vec<(&str, &str)> = closers
+            .iter()
+            .map(|c| (c.issue.as_str(), c.pull.as_str()))
+            .collect();
+        assert_eq!(pairs, WATCH_CLOSERS);
+        assert_eq!(
+            closers[0].merged_ms, 1_795_168_800_000,
+            "2026-11-20T10:00:00Z"
+        );
+        let asked: Vec<Value> = fake
+            .seen()
+            .into_iter()
+            .filter(|s| s.path == "/graphql")
+            .map(|s| s.body["variables"].clone())
+            .collect();
+        assert_eq!(
+            asked.len(),
+            3,
+            "one query per page of closed issues, then of merged pull requests: {asked:?}"
+        );
+        assert_eq!(asked[0]["cursor"], Value::Null);
+        assert_eq!(asked[1]["cursor"], "Y3Vyc29yOnYyOpHOAAAAFQ==");
+        assert_eq!(asked[0]["since"], Value::Null);
+    }
+
+    #[test]
+    fn a_listing_since_a_time_asks_for_issues_changed_since_then() {
+        let fake = Fake::new();
+        wait(fake.github().merged_closers(WATCH, Some(1_795_168_800_000))).expect("listed");
+        let since = fake
+            .seen()
+            .into_iter()
+            .find(|s| s.path == "/graphql")
+            .map(|s| s.body["variables"]["since"].clone());
+        assert_eq!(since, Some(json!("2026-11-20T10:00:00Z")));
+    }
+
+    #[test]
+    fn a_listing_of_a_repository_github_does_not_resolve_is_not_found() {
+        let fake = Fake::new();
+        fake.reply(
+            &closers_key("ankh-morpork/guild", None),
+            Reply::Json(
+                200,
+                json!({ "data": { "repository": null }, "errors": [{
+                    "type": "NOT_FOUND",
+                    "message": "Could not resolve to a Repository with the name 'ankh-morpork/guild'.",
+                }] }),
+            ),
+        );
+        assert!(matches!(
+            wait(fake.github().merged_closers("ankh-morpork/guild", None)),
+            Err(CodeHostError::NotFound(why)) if why.contains("Could not resolve")
+        ));
+    }
+
+    #[test]
+    fn a_merged_pull_request_gives_its_head_merge_and_time_and_an_unmerged_one_an_error() {
+        let fake = Fake::new();
+        let gh = fake.github();
+        let merged = wait(gh.merged_pull(WATCH, "61")).expect("merged");
+        assert_eq!(merged.head, format!("{:b>40}", 61));
+        assert_eq!(merged.merge, format!("{:a>40}", 61));
+        assert_eq!(merged.merged_ms, 1_795_625_100_000, "2026-11-25T16:45:00Z");
+        assert!(
+            wait(gh.merged_pull(WATCH, WATCH_UNMERGED))
+                .is_err_and(|e| e.to_string().contains("has not merged"))
+        );
+        assert!(wait(gh.merged_pull(WATCH, "999999999")).is_err());
     }
 }

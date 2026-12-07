@@ -1,0 +1,26 @@
+{
+  "data": {
+    "repository": {
+      "issue": {
+        "body": "Wind the clock in the Watch House.\nDone when it strikes thirteen.",
+        "userContentEdits": {
+          "totalCount": 3,
+          "nodes": [
+            {
+              "editedAt": "2026-12-05T19:01:08Z",
+              "diff": "Wind the clock in the Watch House.\nDone when it strikes thirteen."
+            },
+            {
+              "editedAt": "2026-12-05T10:00:51Z",
+              "diff": "Wind the clock in the Watch House.\nDone when it strikes twelve."
+            },
+            {
+              "editedAt": "2026-12-05T09:46:59Z",
+              "diff": "Wind the clock."
+            }
+          ]
+        }
+      }
+    }
+  }
+}

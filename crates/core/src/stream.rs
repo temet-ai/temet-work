@@ -144,6 +144,12 @@ impl World {
             E::LeaseTaken { lease } | E::LeaseGiven { lease } | E::LeaseLapsed { lease } => {
                 project(&lease.project)
             }
+            E::CasesAsked { project: p }
+            | E::CasesListed { project: p, .. }
+            | E::CaseFound { project: p, .. }
+            | E::CaseRefused { project: p, .. }
+            | E::CaseText { project: p, .. }
+            | E::CaseRan { project: p, .. } => project(p),
             E::DecisionOverturned { decision, .. } => self
                 .decisions
                 .get(decision)

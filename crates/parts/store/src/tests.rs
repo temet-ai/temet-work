@@ -669,6 +669,250 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     check(again.as_ref(), "after the store is opened again")
 }
 
+/// A project's eval cases read back through `cases` and `case` with their issue's plan,
+/// rounds, rulings and notes; a load restores each case's state and slot; a diff or text
+/// put alone keeps the other; and all of it holds when the store is opened again.
+pub fn cases(harness: &mut dyn Harness) -> Result<(), String> {
+    use temet_work_core::cases::{Case, CaseBody, CaseProject, CaseState};
+    use temet_work_core::ids::DecisionId;
+    use temet_work_core::model::{Decision, DecisionKind};
+    use temet_work_core::records::Text;
+
+    let store = harness.empty();
+    let from_ms = 1_700_000_000_000;
+    let (history, _) = crate::history::import_batches(&done_history(from_ms), Default::default());
+    block_on(store.import(history)).map_err(|e| format!("an import failed: {e}"))?;
+
+    let ankh = ankh();
+    let sto_lat = MachineId::new("sto-lat");
+    let diff = "+ the bell in the Tower of Art rings at dusk\n".repeat(1_000);
+    let text = "Find who rang the bell on Treacle Mine Road.";
+    let canary_text = "The issue as it stood when the work began.";
+    let case_of = |key: &str| Case::listed(&ankh, key, Some("57".into()), from_ms);
+    let found = Case {
+        state: CaseState::Found,
+        slot: Some(sto_lat.clone()),
+        base: Some("abc".into()),
+        head: Some("def".into()),
+        tests: vec!["tests/bell.rs".into()],
+        ..case_of("12")
+    };
+    let canary = Case {
+        canary_of: Some("12".into()),
+        text_key: Some("case/12/text".into()),
+        ..case_of("canary-1")
+    };
+    let body = |diff: Option<&str>, text: Option<&str>| {
+        Object::CaseBody(CaseBody {
+            diff: diff.map(str::to_string),
+            text: text.map(str::to_string),
+        })
+    };
+    let note = |n: u64, stage: &str| Note {
+        id: format!("6f1c1b9e-0000-4000-8000-00000000000{n}"),
+        issue: twelve(),
+        kind: NoteKind::Finding,
+        by: Some(AgentId::new("reviewer-1")),
+        stage: Some(stage.into()),
+        round: Some(1),
+        step: None,
+        session: None,
+        heads: Default::default(),
+        replaces: None,
+        at: 900 + n,
+        at_ms: from_ms,
+        text: format!("note {n} from {stage}"),
+    };
+    let decision = |id: u64, kind: DecisionKind| Decision {
+        id: DecisionId(id),
+        issue: twelve(),
+        by: AgentId::new("arbiter-1"),
+        kind,
+        question: "merge?".into(),
+        options: vec!["merge".into(), "fix first".into()],
+        chosen: 0,
+        reason: "the bell is found".into(),
+        overturned_to: None,
+        overturn_reason: String::new(),
+        cost: None,
+        point: None,
+        outcome: None,
+        ran_as: None,
+    };
+    let review_note = note(1, "review");
+    let ruling = decision(901, DecisionKind::Ruling { approve: true });
+    let mut first = Batch::default();
+    let put = &mut first.changes.put;
+    put.insert(
+        ObjectKey::CaseProject(ankh.clone()),
+        Object::CaseProject(CaseProject {
+            pass: 1,
+            listed_ms: Some(from_ms),
+            since_ms: None,
+        }),
+    );
+    put.insert(
+        ObjectKey::Case(ankh.clone(), "12".into()),
+        Object::Case(found.clone()),
+    );
+    put.insert(
+        ObjectKey::CaseBody(ankh.clone(), "12".into()),
+        body(Some(&diff), None),
+    );
+    put.insert(
+        ObjectKey::Case(ankh.clone(), "canary-1".into()),
+        Object::Case(canary.clone()),
+    );
+    put.insert(
+        ObjectKey::Text(ankh.clone(), "case/12/text".into()),
+        Object::Text(Text {
+            project: ankh.clone(),
+            key: "case/12/text".into(),
+            version: 1,
+            at_ms: from_ms,
+            text: Some(canary_text.into()),
+        }),
+    );
+    put.insert(
+        ObjectKey::CaseBody(ankh.clone(), "13".into()),
+        body(None, Some("thirteen")),
+    );
+    put.insert(
+        ObjectKey::Note(review_note.id.clone()),
+        Object::Note(review_note.clone()),
+    );
+    let other = note(2, "implement");
+    put.insert(ObjectKey::Note(other.id.clone()), Object::Note(other));
+    put.insert(
+        ObjectKey::Decision(ruling.id),
+        Object::Decision(ruling.clone()),
+    );
+    let choice = decision(902, DecisionKind::Choice);
+    put.insert(ObjectKey::Decision(choice.id), Object::Decision(choice));
+    block_on(store.commit(vec![first])).map_err(|e| format!("a commit failed: {e}"))?;
+
+    let mut second = Batch::default();
+    let put = &mut second.changes.put;
+    put.insert(
+        ObjectKey::CaseBody(ankh.clone(), "12".into()),
+        body(None, Some(text)),
+    );
+    put.insert(
+        ObjectKey::Case(ankh.clone(), "13".into()),
+        Object::Case(case_of("13")),
+    );
+    put.insert(
+        ObjectKey::CaseBody(ankh.clone(), "13".into()),
+        body(Some("thirteen's diff"), None),
+    );
+    put.insert(
+        ObjectKey::Case(ankh.clone(), "14".into()),
+        Object::Case(case_of("14")),
+    );
+    put.insert(
+        ObjectKey::CaseBody(ankh.clone(), "14".into()),
+        body(Some("fourteen's diff"), None),
+    );
+    let mut third = Batch::default();
+    third.changes.put.insert(
+        ObjectKey::CaseBody(ankh.clone(), "14".into()),
+        body(None, Some("fourteen")),
+    );
+    block_on(store.commit(vec![second, third]))
+        .map_err(|e| format!("a second commit failed: {e}"))?;
+
+    let check = |store: &dyn Store, when: &str| -> Result<(), String> {
+        let rows = block_on(store.cases(ankh.clone())).map_err(|e| format!("cases {when}: {e}"))?;
+        let seen: Vec<(&str, bool, bool, bool)> = rows
+            .iter()
+            .map(|r| (r.case.key.as_str(), r.has_diff, r.has_text, r.review))
+            .collect();
+        ensure(
+            seen == [
+                ("12", true, true, true),
+                ("13", true, true, false),
+                ("14", true, true, false),
+                ("canary-1", false, true, true),
+            ],
+            &format!("the cases read back {when} as {seen:?}"),
+        )?;
+        ensure(
+            rows[0].case == found,
+            &format!("case 12 is not read back as put {when}"),
+        )?;
+        let none = block_on(store.cases(ProjectId::new("lancre")))
+            .map_err(|e| format!("cases {when}: {e}"))?;
+        ensure(
+            none.is_empty(),
+            &format!("another project's cases read {when}"),
+        )?;
+
+        let whole = block_on(store.case(ankh.clone(), "12".into()))
+            .map_err(|e| format!("case {when}: {e}"))?
+            .ok_or_else(|| format!("case 12 is not read {when}"))?;
+        ensure(
+            whole.case == found
+                && whole.diff.as_deref() == Some(diff.as_str())
+                && whole.text.as_deref() == Some(text),
+            &format!("case 12 is not read whole with its diff and later text {when}"),
+        )?;
+        ensure(
+            whole.plan.is_some()
+                && whole.rounds.len() == 1
+                && whole.rounds[0].points == ["say which tower rang it"],
+            &format!("case 12's done issue's plan and round are not read {when}"),
+        )?;
+        ensure(
+            whole.rulings == [ruling.clone()] && whole.notes == [review_note.clone()],
+            &format!(
+                "case 12's rulings and review notes {when}: {:?} {:?}",
+                whole.rulings, whole.notes
+            ),
+        )?;
+        let copy = block_on(store.case(ankh.clone(), "canary-1".into()))
+            .map_err(|e| format!("case {when}: {e}"))?
+            .ok_or_else(|| format!("the canary is not read {when}"))?;
+        ensure(
+            copy.diff.is_none()
+                && copy.text.as_deref() == Some(canary_text)
+                && copy.plan.is_some()
+                && copy.notes == [review_note.clone()],
+            &format!("the canary is not read with its text and its source's issue {when}"),
+        )?;
+        let fourteen = block_on(store.case(ankh.clone(), "14".into()))
+            .map_err(|e| format!("case {when}: {e}"))?
+            .ok_or_else(|| format!("case 14 is not read {when}"))?;
+        ensure(
+            fourteen.diff.as_deref() == Some("fourteen's diff")
+                && fourteen.text.as_deref() == Some("fourteen")
+                && fourteen.plan.is_none()
+                && fourteen.rounds.is_empty(),
+            &format!("case 14's diff and text, put in one commit, are not both kept {when}"),
+        )?;
+        let missing = block_on(store.case(ankh.clone(), "99".into()))
+            .map_err(|e| format!("case {when}: {e}"))?;
+        ensure(
+            missing.is_none(),
+            &format!("a case never kept is read {when}"),
+        )?;
+
+        let world = loaded(store)?;
+        let twelve_case = world.cases.get(&(ankh.clone(), "12".into()));
+        ensure(
+            twelve_case
+                .is_some_and(|c| c.state == CaseState::Found && c.slot == Some(sto_lat.clone()))
+                && world.cases.len() == 4
+                && world.case_projects.get(&ankh).map(|p| p.pass) == Some(1),
+            &format!("the loaded world's cases are not the ones written {when}"),
+        )?;
+        Ok(())
+    };
+    check(store.as_ref(), "after the commits")?;
+    drop(store);
+    let again = harness.again();
+    check(again.as_ref(), "after the store is opened again")
+}
+
 /// The events of [`batches`], then the agents ending, a write failing and the
 /// issue closed in its tracker, a second apart from `from_ms`: a done issue
 /// with a plan, a review round and its agents' state changes.

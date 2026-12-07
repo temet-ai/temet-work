@@ -13,12 +13,19 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 1;
+pub const MINOR: u32 = 2;
 
-/// The trait methods no request names: the service's id, its channel, whether
-/// its calls block this process's threads, and the clone address for the
-/// daemon's loop, which a bridge answers with `clone_address`.
-pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks", "clone_address_now"];
+/// The trait methods no request names: the id, the channel, whether calls block, the
+/// clone address for the loop, and the eval-case reads, which a bridge answers
+/// [`crate::NOT_OFFERED`].
+pub const IN_PROCESS: &[&str] = &[
+    "id",
+    "channel",
+    "blocks",
+    "clone_address_now",
+    "merged_closers",
+    "merged_pull",
+];
 
 /// A call to a code host, by its method's name.
 #[derive(

@@ -756,6 +756,31 @@ async fn read_history(
                 .map_err(err)?;
             text::decisions_page(issue, &page.rows, page.next)
         }
+        Command::Cases {
+            project,
+            holdout,
+            case: None,
+        } => {
+            let rows = store.cases(project.clone()).await.map_err(err)?;
+            temet_work_core::cases::list_text(project, &rows, *holdout)
+        }
+        Command::Cases {
+            project,
+            holdout,
+            case: Some(key),
+        } => match store
+            .case(project.clone(), key.clone())
+            .await
+            .map_err(err)?
+        {
+            Some(whole) if whole.case.side == temet_work_core::cases::Side::Holdout && !holdout => {
+                return Err(format!(
+                    "case {key} of {project} is in the holdout: add --holdout to print it"
+                ));
+            }
+            Some(whole) => temet_work_core::cases::case_text(&whole),
+            None => return Err(format!("{project} has no case {key}")),
+        },
         _ => return Ok(None),
     }))
 }

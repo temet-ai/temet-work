@@ -725,7 +725,8 @@
     "blocks",
     "kept",
     "seed",
-    "links"
+    "links",
+    "issue_text_at"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -734,5 +735,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.3"
+  "version": "1.4"
 }

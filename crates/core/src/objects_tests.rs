@@ -120,6 +120,7 @@ fn logs() -> Vec<Vec<Event>> {
     vec![
         experimented,
         limited,
+        cased(),
         refining().log,
         ready().log,
         working(&["w1", "w2"]).log,
@@ -132,6 +133,83 @@ fn logs() -> Vec<Vec<Event>> {
         moved.log,
         stopped,
     ]
+}
+
+/// An issue in review beside project watch's eval cases: one kept with its canary, one
+/// not run once, and one found whose run holds a build slot.
+fn cased() -> Vec<Event> {
+    use crate::cases::{Found, Listed, TextFrom};
+    use crate::tests_changed::{BugRun, RunOutcome, TestRun};
+    let watch = crate::ids::ProjectId::new("watch");
+    let found = |key: &str| Event::CaseFound {
+        project: watch.clone(),
+        key: key.into(),
+        found: Found {
+            pull: format!("1{key}"),
+            pull_ref: format!("refs/pull/1{key}/head"),
+            head: format!("head-{key}"),
+            merge: format!("merge-{key}"),
+            base: format!("base-{key}"),
+            tests: vec!["tests/check.sh".into()],
+            merged_ms: 0,
+        },
+    };
+    let ran = |key: &str, base: RunOutcome, head: RunOutcome| Event::CaseRan {
+        project: watch.clone(),
+        key: key.into(),
+        run: BugRun {
+            command: "sh tests/check.sh".into(),
+            base: format!("base-{key}"),
+            head: format!("head-{key}"),
+            at_base: TestRun {
+                outcome: base,
+                tail: "the base said so".into(),
+            },
+            at_head: TestRun {
+                outcome: head,
+                tail: "the head said so".into(),
+            },
+        },
+    };
+    let text = |key: &str| Event::CaseText {
+        project: watch.clone(),
+        key: key.into(),
+        from: Ok(TextFrom::Merge),
+    };
+    let mut log = in_review().log;
+    log.extend([
+        Event::SettingSet {
+            scope: crate::settings::Scope::Project(watch.clone()),
+            role: None,
+            key: crate::cases::CASE_TEST.into(),
+            value: crate::settings::Value::Text("sh tests/check.sh".into()),
+            by: "person".into(),
+        },
+        Event::CasesAsked {
+            project: watch.clone(),
+        },
+        Event::CasesListed {
+            project: watch.clone(),
+            at_ms: 1_000,
+            listed: ["1", "2", "3"]
+                .iter()
+                .enumerate()
+                .map(|(n, k)| Listed {
+                    key: (*k).to_string(),
+                    pulls: vec![format!("1{k}")],
+                    merged_ms: 10 + n as u64,
+                })
+                .collect(),
+        },
+        found("1"),
+        text("1"),
+        ran("1", RunOutcome::Failed, RunOutcome::Passed),
+        found("2"),
+        text("2"),
+        ran("2", RunOutcome::NotRun, RunOutcome::NotRun),
+        found("3"),
+    ]);
+    log
 }
 
 /// Each event of `log` with a time a second after the one before.
@@ -328,6 +406,21 @@ fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {
     assert!(again.issues[&twelve()].plan.is_none());
     assert!(again.issues[&twelve()].reviews.is_empty());
     assert!(again.held_out.is_empty());
+}
+
+#[test]
+fn the_cases_log_holds_a_canary_a_try_and_a_held_slot() {
+    let (w, _) = World::default().replay_at(timed(&cased()));
+    let cases: Vec<_> = w.cases.values().collect();
+    assert!(cases.iter().any(|c| c.canary_of.is_some()), "{cases:?}");
+    assert!(
+        cases.iter().any(|c| c.key == "2" && c.tried.is_some()),
+        "{cases:?}"
+    );
+    assert!(
+        cases.iter().any(|c| c.key == "3" && c.slot.is_some()),
+        "{cases:?}"
+    );
 }
 
 #[test]

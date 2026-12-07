@@ -122,6 +122,10 @@ impl World {
                 self.decides(&Stream::Project(project.clone()))
             }
             Effect::ReadIssue { issue } => self.writes(&Stream::Project(issue.project.clone())),
+            Effect::ListCases { project, .. }
+            | Effect::FindCase { project, .. }
+            | Effect::ReadCaseText { project, .. }
+            | Effect::RunCase { project, .. } => self.writes(&Stream::Project(project.clone())),
             Effect::SwitchBack { machine, path } => self.decides(
                 &self
                     .folders
@@ -137,6 +141,7 @@ impl World {
             | Effect::ReadConfig { .. }
             | Effect::ReadWork { .. }
             | Effect::KeepTexts { .. }
+            | Effect::KeepCaseBody { .. }
             | Effect::ReleaseFolder { .. }
             | Effect::Notify { .. }
             | Effect::Noted { .. } => true,
@@ -225,7 +230,10 @@ impl World {
             | ObjectKey::ProjectFile(p)
             | ObjectKey::Milestones(p)
             | ObjectKey::Channel(p)
-            | ObjectKey::Lease(p, _, _) => project(p),
+            | ObjectKey::Lease(p, _, _)
+            | ObjectKey::CaseProject(p)
+            | ObjectKey::Case(p, _)
+            | ObjectKey::CaseBody(p, _) => project(p),
             ObjectKey::Issue(i)
             | ObjectKey::Plan(i)
             | ObjectKey::Round(i, _)

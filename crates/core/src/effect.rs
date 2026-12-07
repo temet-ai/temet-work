@@ -257,6 +257,57 @@ pub enum Effect {
         /// The texts, by key.
         texts: crate::corpus::Texts,
     },
+    /// List the issues of a project that merged pull requests closed, since
+    /// `since_ms` when given, and report them with
+    /// [`crate::Event::CasesListed`].
+    ListCases {
+        /// The project.
+        project: ProjectId,
+        /// List only issues changed since this, in milliseconds since 1970.
+        since_ms: Option<u64>,
+    },
+    /// Read a case's merged pull request, its commits, diff and test files, and report
+    /// [`crate::Event::CaseFound`] with [`Effect::KeepCaseBody`] for the diff, or
+    /// [`crate::Event::CaseRefused`].
+    FindCase {
+        /// The project.
+        project: ProjectId,
+        /// The case's key: the issue's.
+        key: String,
+        /// The pull request the listing or the daemon named.
+        pull: Option<String>,
+    },
+    /// Read a case's issue text as it stood at `at_ms`, and report
+    /// [`crate::Event::CaseText`] with [`Effect::KeepCaseBody`] for the text.
+    ReadCaseText {
+        /// The project.
+        project: ProjectId,
+        /// The case's key.
+        key: String,
+        /// When its pull request merged, in milliseconds since 1970; 0 when not
+        /// known.
+        at_ms: u64,
+    },
+    /// Run a case's tests at its base and at its head in the project's case
+    /// worktree, and report [`crate::Event::CaseRan`].
+    RunCase {
+        /// The project.
+        project: ProjectId,
+        /// The case's key.
+        key: String,
+    },
+    /// Keep a case's diff or text in the store: the host puts it with the next
+    /// batch. Neither is ever in an event or the world.
+    KeepCaseBody {
+        /// The project.
+        project: ProjectId,
+        /// The case's key.
+        key: String,
+        /// The merged diff, when read.
+        diff: Option<String>,
+        /// The issue's text, when read.
+        text: Option<String>,
+    },
 }
 
 impl Effect {
@@ -302,6 +353,13 @@ impl Effect {
                 format!("read the work files of {}", subject.name())
             }
             Self::KeepTexts { texts, .. } => format!("keep {} texts", texts.0.len()),
+            Self::ListCases { project, .. } => format!("list the merged issues of {project}"),
+            Self::FindCase { project, key, .. } => format!("read case {key} of {project}"),
+            Self::ReadCaseText { project, key, .. } => {
+                format!("read the text of case {key} of {project}")
+            }
+            Self::RunCase { project, key } => format!("run the tests of case {key} of {project}"),
+            Self::KeepCaseBody { project, key, .. } => format!("keep case {key} of {project}"),
             Self::CheckReady { event } => match event.as_ref() {
                 crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
                 _ => "check a pull request is ready".to_string(),
@@ -318,6 +376,7 @@ impl Effect {
                 | Self::Notify { .. }
                 | Self::Noted { .. }
                 | Self::KeepTexts { .. }
+                | Self::KeepCaseBody { .. }
                 | Self::ReadCorpus { .. }
                 | Self::ReadConfig { .. }
                 | Self::ReadWork { .. }

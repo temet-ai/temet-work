@@ -1057,6 +1057,62 @@ pub enum Event {
         /// The lease, with no holder and when it lapsed.
         lease: crate::model::ClientLease,
     },
+    /// A person asked for a project's eval cases (`temet-work cases build`):
+    /// the project is listed again and every unfinished case is tried in a
+    /// new pass ([`crate::cases`]).
+    CasesAsked {
+        /// The project.
+        project: ProjectId,
+    },
+    /// The code host listed the issues of a project that merged pull
+    /// requests closed; each one not held yet becomes a case, and so does
+    /// each done issue the daemon holds with a merged pull request.
+    CasesListed {
+        /// The project.
+        project: ProjectId,
+        /// When it was listed, in milliseconds since 1970.
+        at_ms: u64,
+        /// The issues listed.
+        listed: Vec<crate::cases::Listed>,
+    },
+    /// A case's pull request, commits and test files were read. Its diff is
+    /// kept in the store alone, never in the event.
+    CaseFound {
+        /// The project.
+        project: ProjectId,
+        /// The case's key.
+        key: String,
+        /// What was found.
+        found: crate::cases::Found,
+    },
+    /// A case was refused before any run, or could not be read now.
+    CaseRefused {
+        /// The project.
+        project: ProjectId,
+        /// The case's key.
+        key: String,
+        /// Why.
+        refusal: crate::cases::Refusal,
+    },
+    /// A case's issue text was read, or could not be. The text is kept in the
+    /// store alone, never in the event.
+    CaseText {
+        /// The project.
+        project: ProjectId,
+        /// The case's key.
+        key: String,
+        /// Where it came from, or why it could not be read.
+        from: Result<crate::cases::TextFrom, String>,
+    },
+    /// A case's tests ran, or could not, at its base and at its head.
+    CaseRan {
+        /// The project.
+        project: ProjectId,
+        /// The case's key.
+        key: String,
+        /// The two runs.
+        run: crate::tests_changed::BugRun,
+    },
 }
 
 /// Names each kind of event, and gives [`Event::KINDS`] and [`Event::kind`]
@@ -1182,6 +1238,12 @@ kinds!(
     LeaseTaken,
     LeaseGiven,
     LeaseLapsed,
+    CasesAsked,
+    CasesListed,
+    CaseFound,
+    CaseRefused,
+    CaseText,
+    CaseRan,
 );
 
 fn is_zero(n: &u64) -> bool {

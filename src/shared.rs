@@ -316,6 +316,7 @@ impl Shared {
                 | Command::Scores { .. }
                 | Command::Experiments
                 | Command::Decisions { .. }
+                | Command::Cases { .. }
                 | Command::Workflow { .. }
                 | Command::Steps { .. }
         );
@@ -332,6 +333,16 @@ impl Shared {
                 let holder = self.claims.others.get(&on).map_or("another daemon", |d| d);
                 return Some(format!(
                     "{issue} is worked by {holder}, which holds its claim: send this to that \
+                     daemon"
+                ));
+            }
+        }
+        if let Command::BuildCases { project } = command {
+            let on = Stream::Project(project.clone());
+            if !world.writes(&on) {
+                let holder = self.claims.others.get(&on).map_or("another daemon", |d| d);
+                return Some(format!(
+                    "{project} is worked by {holder}, which holds its claim: send this to that \
                      daemon"
                 ));
             }

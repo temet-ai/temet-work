@@ -1575,7 +1575,7 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
             &["project", "area", "global"]
         } else if ["runtime", "model", "effort"].contains(&spec.key) {
             &["task"]
-        } else if ["webhook_channel", "setup", "brief", "notify"].contains(&spec.key) {
+        } else if ["webhook_channel", "setup", "brief", "notify", "case_test"].contains(&spec.key) {
             &["project"]
         } else if ["keep_agent_changes", "keep_writes"].contains(&spec.key) {
             &["global"]

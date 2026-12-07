@@ -207,6 +207,19 @@ fn a_test_that_fails_at_the_merge_base_and_passes_at_the_head_shows_the_bug() {
 }
 
 #[test]
+fn a_command_that_is_not_there_is_not_run_rather_than_failed() {
+    let r = repos("missing");
+    let run = bug_run(
+        &mut part(Local::new(&r.root)),
+        &clone_world(&r, "scripts/no-such-check-of-vimes"),
+    );
+    assert_eq!(run.at_base.outcome, RunOutcome::NotRun, "{run:?}");
+    assert_eq!(run.at_head.outcome, RunOutcome::NotRun, "{run:?}");
+    assert!(run.at_head.tail.contains("exit 127"), "{run:?}");
+    assert!(back_on_its_branch(&r));
+}
+
+#[test]
 fn a_test_that_passes_at_both_does_not_show_the_bug() {
     let r = repos("passes");
     let run = bug_run(

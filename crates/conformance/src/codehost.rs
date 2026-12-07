@@ -2,6 +2,19 @@
 //! repository, and a code host outside it through its bridge.
 
 use ::codehost::{Blocked, BlockingCodeHost, CodeHost, PullState, RunState};
+
+/// What the harness of a code host that says which pull request closed an
+/// issue supplies, for eval cases.
+#[derive(Clone, Debug)]
+pub struct Closed {
+    /// A repository with closed issues.
+    pub repo: String,
+    /// Each issue a merged pull request into its default branch closed, as
+    /// (issue, pull request): the listing gives each of them.
+    pub closers: Vec<(String, String)>,
+    /// A pull request that closed an issue and never merged.
+    pub unmerged: String,
+}
 use temet_work_core::work::block_on;
 
 /// What a code host's tests supply.
@@ -20,6 +33,12 @@ pub trait Harness {
     /// The commit the merge of pull request [`Harness::pull`] made on the
     /// default branch, when it has merged; none when it has not.
     fn merge_commit(&self) -> Option<String>;
+
+    /// Closed issues to list, for a code host that says which pull request
+    /// closed an issue; none for one that does not.
+    fn closed(&self) -> Option<Closed> {
+        None
+    }
 }
 
 /// A commit no repository has.
@@ -147,6 +166,9 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
         matches!(block_on(host.pull_of_commit(&repo, NO_COMMIT)), Ok(None)),
         "a commit no pull request made gives none",
     )?;
+    if let Some(closed) = harness.closed() {
+        check_closed(host, &closed)?;
+    }
     if let Some(n) = harness.mergeable() {
         block_on(host.merge(&repo, &n, "squash", None)).map_err(|e| format!("merge: {e}"))?;
         let after =
@@ -163,4 +185,37 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+/// The listing of the merged pull requests that closed an issue, and the read
+/// of each of them.
+fn check_closed(host: &dyn CodeHost, closed: &Closed) -> Result<(), String> {
+    let listed = block_on(host.merged_closers(&closed.repo, None))
+        .map_err(|e| format!("merged closers: {e}"))?;
+    for (issue, pull) in &closed.closers {
+        ensure(
+            listed.iter().any(|c| &c.issue == issue && &c.pull == pull),
+            "each issue a merged pull request closed is listed with it, on every page",
+        )?;
+    }
+    ensure(
+        listed.iter().all(|c| c.pull != closed.unmerged),
+        "a pull request that never merged is not listed",
+    )?;
+    for c in &listed {
+        let merged = block_on(host.merged_pull(&closed.repo, &c.pull))
+            .map_err(|e| format!("merged pull {}: {e}", c.pull))?;
+        ensure(
+            !merged.head.is_empty() && !merged.merge.is_empty() && merged.merged_ms > 0,
+            "a listed pull request reads as merged, with its head, its merge commit and when",
+        )?;
+        ensure(
+            merged.merged_ms == c.merged_ms,
+            "a listed pull request merged when the listing says",
+        )?;
+    }
+    ensure(
+        block_on(host.merged_pull(&closed.repo, &closed.unmerged)).is_err(),
+        "a pull request that has not merged is an error",
+    )
 }

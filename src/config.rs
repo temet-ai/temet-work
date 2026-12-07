@@ -430,6 +430,8 @@ pub struct ProjectConf {
     pub webhook_channel: Option<String>,
     /// Where its notices go: `env:NAME` or `file:PATH`.
     pub notify: Option<String>,
+    /// The command that runs its eval cases' tests.
+    pub case_test: Option<String>,
     /// Its checkouts on other machines.
     pub checkouts: Vec<CheckoutConf>,
     /// This machine's settings for it.
@@ -1178,6 +1180,7 @@ impl Config {
                 "authors",
                 "webhook_channel",
                 "notify",
+                "case_test",
                 "settings",
                 "checkout",
             ],
@@ -1238,6 +1241,10 @@ impl Config {
             notify: p
                 .get("notify")
                 .map(|v| word(v, &format!("{at} notify")))
+                .transpose()?,
+            case_test: p
+                .get("case_test")
+                .map(|v| word(v, &format!("{at} case_test")))
                 .transpose()?,
             checkouts,
             settings: p.get("settings").and_then(toml::Value::as_table).cloned(),
@@ -1707,6 +1714,12 @@ impl Config {
                 out.insert(
                     (scope.clone(), None, "notify".into()),
                     value_of("notify", &toml::Value::String(reference.clone()))?,
+                );
+            }
+            if let Some(command) = &p.case_test {
+                out.insert(
+                    (scope.clone(), None, "case_test".into()),
+                    value_of("case_test", &toml::Value::String(command.clone()))?,
                 );
             }
         }

@@ -2,11 +2,13 @@
 //! fake, with the code hosts it must reject, GitHub on its fake REST API, and
 //! GitLab on recorded `glab` output.
 
-use ::codehost::{CheckRun, Checks, FakeCodeHost, Pull, PullOfCommit, PullState, RunState};
-use github::fixture::Pulls;
+use ::codehost::{
+    CheckRun, Checks, Closer, FakeCodeHost, MergedPull, Pull, PullOfCommit, PullState, RunState,
+};
+use github::fixture::{Pulls, WATCH, WATCH_CLOSERS, WATCH_UNMERGED};
 use gitlab::codehost::GitLab;
 use gitlab::fixture::{REPO, Recorded};
-use temet_work_conformance::codehost::{Harness, NO_COMMIT, check, check_blocking};
+use temet_work_conformance::codehost::{Closed, Harness, NO_COMMIT, check, check_blocking};
 
 /// A repository, a pull request to read, one the contract may merge, and the
 /// commit the first one's merge made.
@@ -152,6 +154,38 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
     );
 }
 
+/// A harness that also names closed issues to list.
+struct WithClosed(On, Closed);
+
+impl Harness for WithClosed {
+    fn repo(&self) -> String {
+        self.0.repo()
+    }
+    fn pull(&self) -> String {
+        self.0.pull()
+    }
+    fn mergeable(&self) -> Option<String> {
+        self.0.mergeable()
+    }
+    fn merge_commit(&self) -> Option<String> {
+        self.0.merge_commit()
+    }
+    fn closed(&self) -> Option<Closed> {
+        Some(self.1.clone())
+    }
+}
+
+fn closed(repo: &str, closers: &[(&str, &str)], unmerged: &str) -> Closed {
+    Closed {
+        repo: repo.into(),
+        closers: closers
+            .iter()
+            .map(|(i, p)| ((*i).to_string(), (*p).to_string()))
+            .collect(),
+        unmerged: unmerged.into(),
+    }
+}
+
 #[test]
 fn github_passes_the_code_host_contract_on_recorded_answers() {
     let gh: github::codehost::GitHub = Pulls::new().github();
@@ -162,6 +196,57 @@ fn github_passes_the_code_host_contract_on_recorded_answers() {
         merge_commit: Some("eb7f7a2ed029b4426d58361d4b10e4d3fff86aca"),
     };
     assert_eq!(check(&gh, &radar), Ok(()));
+    let with_closed = WithClosed(radar, closed(WATCH, &WATCH_CLOSERS, WATCH_UNMERGED));
+    assert_eq!(check(&gh, &with_closed), Ok(()));
+}
+
+#[test]
+fn a_code_host_that_misses_a_closer_or_lists_an_unmerged_one_fails_the_contract() {
+    let mut host = fake();
+    for (_, p) in &mut host.pulls {
+        p.branch = format!("ankh-{}", p.number);
+    }
+    host.clones
+        .insert("city/ankh".into(), "/srv/git/city/ankh.git".into());
+    let closer = |pull: &str| Closer {
+        issue: "12".into(),
+        pull: pull.into(),
+        merged_ms: 1_795_168_800_000,
+    };
+    host.closers
+        .lock()
+        .expect("closers")
+        .insert("city/ankh".into(), Ok(vec![closer("57")]));
+    host.merged_pulls.lock().expect("merged").insert(
+        ("city/ankh".into(), "57".into()),
+        Ok(MergedPull {
+            head: "b".repeat(40),
+            merge: "a".repeat(40),
+            merged_ms: 1_795_168_800_000,
+        }),
+    );
+    let harness = |closers: &[(&str, &str)]| {
+        WithClosed(
+            On {
+                mergeable: None,
+                ..WRITABLE
+            },
+            closed("city/ankh", closers, "59"),
+        )
+    };
+    assert_eq!(check_blocking(&mut host, &harness(&[("12", "57")])), Ok(()));
+    assert_eq!(
+        check_blocking(&mut host, &harness(&[("12", "57"), ("21", "61")])),
+        Err("each issue a merged pull request closed is listed with it, on every page".into())
+    );
+    host.closers
+        .lock()
+        .expect("closers")
+        .insert("city/ankh".into(), Ok(vec![closer("57"), closer("59")]));
+    assert_eq!(
+        check_blocking(&mut host, &harness(&[("12", "57")])),
+        Err("a pull request that never merged is not listed".into())
+    );
 }
 
 #[test]

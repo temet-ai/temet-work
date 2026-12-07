@@ -10,7 +10,7 @@ use sqlx::Connection;
 use sqlx::postgres::PgConnection;
 use store::Store;
 use store::core::Stream;
-use store::tests::{Harness, experiments, history, kept, notes, records, shared};
+use store::tests::{Harness, cases, experiments, history, kept, notes, records, shared};
 
 struct Server {
     rt: tokio::runtime::Runtime,
@@ -146,4 +146,9 @@ fn postgres_keeps_experiments_and_loads_an_experiments_decision_on_a_done_issue(
 #[test]
 fn postgres_reads_one_kind_of_records_from_a_prefix_and_keeps_them_and_texts_over_a_restart() {
     assert_eq!(records(&mut Server::new()), Ok(()));
+}
+
+#[test]
+fn postgres_keeps_eval_cases_with_their_diffs_and_texts_apart_from_the_load() {
+    assert_eq!(cases(&mut Server::new()), Ok(()));
 }

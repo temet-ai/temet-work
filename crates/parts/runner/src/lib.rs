@@ -25,6 +25,7 @@ pub use temet_work_core::launch::Program;
 pub use temet_work_core::work::Wake;
 
 pub mod bug_test;
+mod case;
 pub mod corpus;
 pub mod deliver;
 pub mod disk;
@@ -616,6 +617,17 @@ enum Called {
         why: String,
         result: Result<String, RunnerError>,
     },
+    /// A run of an eval case's tests: what its program printed, or why it
+    /// could not run.
+    CaseTested(case::CaseTested),
+    /// The case worktree of a case whose program ended badly, put back: what
+    /// the program that puts it back printed, or why it could not run, with
+    /// why the case's own program ended badly.
+    CaseRestored {
+        tested: case::CaseTested,
+        why: String,
+        result: Result<String, RunnerError>,
+    },
     /// What the program that lists a config folder's instruction files
     /// printed, or why it could not run.
     Config {
@@ -880,9 +892,12 @@ pub struct Runners {
     /// The bug tests running, by issue and review round: each runs once at a
     /// time, however often the loop asks.
     bug_tests: BTreeSet<(IssueId, u8)>,
-    /// How long one run of a bug test may take; [`bug_test::LIMIT`] when not
-    /// set.
+    /// How long one run of a bug test or a case's tests may take;
+    /// [`bug_test::LIMIT`] when not set.
     bug_test_limit: Option<Duration>,
+    /// The eval cases whose run is running, by project and key: each runs
+    /// once at a time, however often the loop asks ([`Effect::RunCase`]).
+    cases: BTreeSet<(ProjectId, String)>,
     /// The last preparation of each folder for each issue that failed, or found a
     /// main folder not clean on its default branch.
     unprepared: BTreeMap<(FolderId, IssueId), Failure>,
@@ -995,8 +1010,8 @@ impl Runners {
         self
     }
 
-    /// Gives each run of a plan's bug test `limit` in place of
-    /// [`bug_test::LIMIT`]: tests give a short one.
+    /// Gives each run of a plan's bug test, and of an eval case's tests,
+    /// `limit` in place of [`bug_test::LIMIT`].
     #[must_use]
     pub fn bug_test_limit(mut self, limit: Duration) -> Self {
         self.bug_test_limit = Some(limit);
@@ -4395,6 +4410,12 @@ impl Part for Runners {
                 why,
                 result,
             } => self.after_bug_restore(tested, &why, result),
+            Called::CaseTested(tested) => self.after_case(tested),
+            Called::CaseRestored {
+                tested,
+                why,
+                result,
+            } => self.after_case_restore(tested, &why, result),
             Called::Config {
                 subject,
                 project,
@@ -4470,6 +4491,7 @@ impl Part for Runners {
         match effect {
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
             Effect::RunBugTest { issue, round } => self.run_bug_test(world, issue, *round),
+            Effect::RunCase { project, key } => self.run_case(world, project, key),
             Effect::SwitchBack { machine, path } => self.switch_back(world, machine, path, now_ms),
             Effect::RemoveWorktree {
                 folder,

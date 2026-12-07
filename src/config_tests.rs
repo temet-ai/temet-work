@@ -383,7 +383,7 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
         };
         let key = files::home(spec.key);
         let machine = match spec.key {
-            "webhook_channel" | "notify" => Config::parse(&ROTA.replace(
+            "webhook_channel" | "notify" | "case_test" => Config::parse(&ROTA.replace(
                 "authors = 2\n",
                 &format!("authors = 2\n{} = {value}\n", spec.key),
             )),

@@ -80,14 +80,14 @@ pub fn listen_as(path: &Path, build: &str, person: &Path) -> Result<Receiver<Pen
     Ok(listen_on_as(bind(path)?, build, None, person))
 }
 
-/// Whether `request` proved it came from the person: a request that changes something
-/// is [`Peer::Person`] when its person token matches the file at `person`, read now,
-/// and otherwise [`Peer::Unproven`], with why. A request that only reads reads no file.
+/// Whether `request` proved it came from the person: a request that changes something, or
+/// that only a person may send, is [`Peer::Person`] when its person token matches the file
+/// at `person`, read now, and otherwise [`Peer::Unproven`], with why. Other reads read no file.
 pub fn peer_of(request: &Request, person: &Path) -> Peer {
     let Some(token) = request.person.as_deref().filter(|t| !t.is_empty()) else {
         return Peer::NONE;
     };
-    if !request.command.changes() {
+    if !request.command.changes() && !request.command.person_only() {
         return Peer::NONE;
     }
     let why = match crate::token::read_as(person, crate::token::Kind::Person) {
@@ -1445,6 +1445,30 @@ fn answer_here(
             temet_work_core::Command::Experiments => Reply::Done {
                 text: temet_work_core::text::experiments_page(host.world(), None),
             },
+            temet_work_core::Command::Cases {
+                project,
+                holdout,
+                case,
+            } => match case {
+                Some(_) => Reply::Done {
+                    text: "this daemon keeps no store, so it holds no case's diff or text\n".into(),
+                },
+                None => {
+                    let rows: Vec<temet_work_core::cases::CaseRow> = host
+                        .world()
+                        .cases_of(project)
+                        .map(|c| temet_work_core::cases::CaseRow {
+                            case: c.clone(),
+                            has_diff: false,
+                            has_text: false,
+                            review: false,
+                        })
+                        .collect();
+                    Reply::Done {
+                        text: temet_work_core::cases::list_text(project, &rows, *holdout),
+                    }
+                }
+            },
             temet_work_core::Command::SetWorkflow { issue, at_ms, .. } => Reply::Done {
                 text: match host.world().set_workflow(None, &request.command) {
                     Ok(set) => temet_work_core::workflow::unchanged(issue, *at_ms, &set),
@@ -1555,6 +1579,17 @@ fn answer_here(
                 temet_work_core::Command::Resume => {
                     return Ok(Reply::Done {
                         text: "resumed: work starts again".into(),
+                    });
+                }
+                temet_work_core::Command::BuildCases { project } => {
+                    let w = host.world();
+                    return Ok(Reply::Done {
+                        text: format!(
+                            "building the cases of {project}: {} held, set version {}; \
+                             temet-work cases {project} shows where they stand",
+                            w.cases_of(project).count(),
+                            w.case_version(project)
+                        ),
                     });
                 }
                 temet_work_core::Command::Move { issue, .. } => {

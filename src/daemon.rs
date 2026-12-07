@@ -958,7 +958,8 @@ impl Daemon {
             }
             Command::Notes { issue: None, .. }
             | Command::Timeline { .. }
-            | Command::Decisions { .. } => self.history_answer(command, text),
+            | Command::Decisions { .. }
+            | Command::Cases { .. } => self.history_answer(command, text),
             Command::Scores { by, since } => self.scores_answer(*by, since.as_deref(), text),
             Command::Experiments => self.experiments_answer(text),
             Command::Issue { issue }

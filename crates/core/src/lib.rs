@@ -6,6 +6,7 @@ pub mod accounts;
 pub mod activity;
 mod assign;
 pub mod brief;
+pub mod cases;
 pub mod claims;
 pub mod command;
 pub mod corpus;

@@ -338,6 +338,13 @@ pub const KEYS: &[Key] = &[
         "notify",
         "where the project's notices go: env:NAME or file:PATH, the variable or file that holds the webhook's address; none are sent when left out",
     ),
+    setting(
+        Machine,
+        "project",
+        "case_test",
+        "case_test",
+        "the command that runs an eval case's tests, a program there at every commit such as an absolute path; every case is refused for implement when left out",
+    ),
     key(
         Machine,
         "project",

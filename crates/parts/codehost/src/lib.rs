@@ -174,6 +174,44 @@ impl fmt::Display for CodeHostError {
 
 impl std::error::Error for CodeHostError {}
 
+/// What a code host that cannot say which pull request closed an issue
+/// answers [`CodeHost::merged_closers`] and [`CodeHost::merged_pull`] with, as
+/// [`CodeHostError::Other`].
+pub const NOT_OFFERED: &str = "this code host does not say which pull request closed an issue";
+
+/// The error a code host that does not offer a read gives.
+fn not_offered() -> CodeHostError {
+    CodeHostError::Other(NOT_OFFERED.to_string())
+}
+
+/// Whether `e` is [`NOT_OFFERED`].
+pub fn is_not_offered(e: &CodeHostError) -> bool {
+    matches!(e, CodeHostError::Other(why) if why == NOT_OFFERED)
+}
+
+/// A merged pull request that closed an issue, as
+/// [`CodeHost::merged_closers`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closer {
+    /// The issue's key in the project's tracker: its number on GitHub.
+    pub issue: String,
+    /// The pull request's number.
+    pub pull: String,
+    /// When it merged, in milliseconds since 1970.
+    pub merged_ms: u64,
+}
+
+/// A merged pull request, as [`CodeHost::merged_pull`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedPull {
+    /// The commit at its head when it merged.
+    pub head: String,
+    /// The commit that merged it into the default branch.
+    pub merge: String,
+    /// When it merged, in milliseconds since 1970.
+    pub merged_ms: u64,
+}
+
 /// What a call to a code host comes back as: a future of its answer. The part
 /// runs it on the daemon's runtime, or, for a service whose calls block
 /// ([`CodeHost::blocks`]), on a thread of the daemon's pool.
@@ -257,6 +295,22 @@ pub trait CodeHost: Send + Sync {
         Box::pin(std::future::ready(Ok(runs)))
     }
 
+    /// Each merged pull request into the default branch that closed an issue of the
+    /// repository, one entry per pull request and issue; with `since_ms`, only issues
+    /// changed since then. A code host that cannot say answers [`NOT_OFFERED`].
+    fn merged_closers<'a>(&'a self, repo: &'a str, since_ms: Option<u64>) -> Call<'a, Vec<Closer>> {
+        let _ = (repo, since_ms);
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
+    /// The merged pull request `number`: its head, the commit that merged it,
+    /// and when; an error when it has not merged. A code host that cannot say
+    /// answers [`NOT_OFFERED`].
+    fn merged_pull<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, MergedPull> {
+        let _ = (repo, number);
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
     /// Where the service hears, without asking, that a repository's pull
     /// requests or their CI changed ([`channel`]); none for a service that has
     /// no such channel. The part asks for it once, when the service is added.
@@ -325,6 +379,22 @@ pub trait BlockingCodeHost: Send {
         Ok(runs)
     }
 
+    /// See [`CodeHost::merged_closers`].
+    fn merged_closers(
+        &mut self,
+        repo: &str,
+        since_ms: Option<u64>,
+    ) -> Result<Vec<Closer>, CodeHostError> {
+        let _ = (repo, since_ms);
+        Err(not_offered())
+    }
+
+    /// See [`CodeHost::merged_pull`].
+    fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
+        let _ = (repo, number);
+        Err(not_offered())
+    }
+
     /// See [`CodeHost::channel`].
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         None
@@ -375,6 +445,16 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).logs(repo, runs)
     }
+    fn merged_closers(
+        &mut self,
+        repo: &str,
+        since_ms: Option<u64>,
+    ) -> Result<Vec<Closer>, CodeHostError> {
+        (**self).merged_closers(repo, since_ms)
+    }
+    fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
+        (**self).merged_pull(repo, number)
+    }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
     }
@@ -423,6 +503,16 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).logs(repo, runs)
+    }
+    fn merged_closers(
+        &mut self,
+        repo: &str,
+        since_ms: Option<u64>,
+    ) -> Result<Vec<Closer>, CodeHostError> {
+        (**self).merged_closers(repo, since_ms)
+    }
+    fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
+        (**self).merged_pull(repo, number)
     }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
@@ -524,6 +614,14 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.logs(repo, runs)) })
     }
 
+    fn merged_closers<'a>(&'a self, repo: &'a str, since_ms: Option<u64>) -> Call<'a, Vec<Closer>> {
+        Box::pin(async move { self.now(|h| h.merged_closers(repo, since_ms)) })
+    }
+
+    fn merged_pull<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, MergedPull> {
+        Box::pin(async move { self.now(|h| h.merged_pull(repo, number)) })
+    }
+
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         self.channel.clone()
     }
@@ -580,11 +678,29 @@ pub struct FakeCodeHost {
     pub commit_pulls: CommitPulls,
     /// Each `pull_of_commit` asked of it, as (repo, commit), in order.
     pub commits_asked: Arc<Mutex<Vec<(String, String)>>>,
+    /// What `merged_closers` answers for each repository; one not named here
+    /// answers [`NOT_OFFERED`]. Shared with the test that holds the fake.
+    pub closers: Closers,
+    /// Each `merged_closers` asked of it, as (repo, since), in order.
+    pub closers_asked: ClosersAsked,
+    /// What `merged_pull` answers for each (repo, number); one not named here
+    /// is not found in a repository named in `closers`, and answers
+    /// [`NOT_OFFERED`] in any other. Shared, as `closers` is.
+    pub merged_pulls: MergedPulls,
 }
 
 /// What a [`FakeCodeHost`] answers when asked which pull request made a
 /// commit, by the commit's id.
 pub type CommitPulls = Arc<Mutex<BTreeMap<String, Result<Option<PullOfCommit>, CodeHostError>>>>;
+
+/// The `merged_closers` a [`FakeCodeHost`] was asked for, as (repo, since).
+pub type ClosersAsked = Arc<Mutex<Vec<(String, Option<u64>)>>>;
+
+/// What a [`FakeCodeHost`]'s `merged_closers` answers, by repository.
+pub type Closers = Arc<Mutex<BTreeMap<String, Result<Vec<Closer>, CodeHostError>>>>;
+
+/// What a [`FakeCodeHost`]'s `merged_pull` answers, by (repo, number).
+pub type MergedPulls = Arc<Mutex<BTreeMap<(String, String), Result<MergedPull, CodeHostError>>>>;
 
 /// What a [`FakeCodeHost`]'s pull requests read as from now on, by (repo,
 /// number).
@@ -643,6 +759,9 @@ impl FakeCodeHost {
             logs_asked: Arc::default(),
             commit_pulls: Arc::default(),
             commits_asked: Arc::default(),
+            closers: Arc::default(),
+            closers_asked: Arc::default(),
+            merged_pulls: Arc::default(),
         }
     }
 }
@@ -802,6 +921,44 @@ impl BlockingCodeHost for FakeCodeHost {
             .unwrap_or_default())
     }
 
+    fn merged_closers(
+        &mut self,
+        repo: &str,
+        since_ms: Option<u64>,
+    ) -> Result<Vec<Closer>, CodeHostError> {
+        self.closers_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.to_string(), since_ms));
+        self.closers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(repo)
+            .cloned()
+            .unwrap_or_else(|| Err(not_offered()))
+    }
+
+    fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
+        let answer = self
+            .merged_pulls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(repo.to_string(), number.to_string()))
+            .cloned();
+        let offered = self
+            .closers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(repo);
+        match answer {
+            Some(answer) => answer,
+            None if offered => Err(CodeHostError::NotFound(format!(
+                "{repo} pull request {number}"
+            ))),
+            None => Err(not_offered()),
+        }
+    }
+
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         self.logs_asked
             .lock()
@@ -933,6 +1090,78 @@ pub struct CodeHosts {
     /// The read of each project's own file at its default branch's head, by
     /// project.
     files: BTreeMap<ProjectId, Watched>,
+    /// The projects whose merged issues are being listed for their cases.
+    listing: BTreeSet<ProjectId>,
+    /// When each project's last listing of its merged issues failed, on the
+    /// daemon's clock: it is not asked again before [`LIST_RETRY_AFTER`].
+    list_failed: BTreeMap<ProjectId, u64>,
+    /// The cases being read, by project and key.
+    finding: BTreeSet<(ProjectId, String)>,
+}
+
+/// How long after a failed listing of a project's merged issues the next one
+/// may start.
+pub const LIST_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// What listing a project's merged issues for its cases found, and when the
+/// listing started.
+struct CasesRead {
+    project: ProjectId,
+    at_ms: u64,
+    closers: Result<Vec<Closer>, CodeHostError>,
+}
+
+/// What reading a case's merged pull request from the code host found.
+struct CasePulled {
+    project: ProjectId,
+    key: String,
+    pull: String,
+    /// Its repository, as the copy reads it, and the ref of its head.
+    at: Result<read::Pull, String>,
+    merged: Result<MergedPull, CodeHostError>,
+}
+
+/// What reading a case's change from the copy found.
+struct CaseRead {
+    project: ProjectId,
+    key: String,
+    found: Result<temet_work_core::cases::Found, temet_work_core::cases::Refusal>,
+    diff: String,
+}
+
+/// The issues `closers` lists, each with its merged pull requests, once each
+/// and in order, and when the last of them merged.
+fn by_issue(closers: Vec<Closer>) -> Vec<temet_work_core::cases::Listed> {
+    let mut by_issue: BTreeMap<String, (BTreeSet<String>, u64)> = BTreeMap::new();
+    for c in closers {
+        let (pulls, merged_ms) = by_issue.entry(c.issue).or_default();
+        pulls.insert(c.pull);
+        *merged_ms = (*merged_ms).max(c.merged_ms);
+    }
+    by_issue
+        .into_iter()
+        .map(|(key, (pulls, merged_ms))| temet_work_core::cases::Listed {
+            key,
+            pulls: pulls.into_iter().collect(),
+            merged_ms,
+        })
+        .collect()
+}
+
+/// `refusal` of case `key` of `project`, reported.
+fn case_refused(
+    project: &ProjectId,
+    key: &str,
+    refusal: temet_work_core::cases::Refusal,
+) -> Outcome {
+    Outcome::Done {
+        events: vec![Event::CaseRefused {
+            project: project.clone(),
+            key: key.to_string(),
+            refusal,
+        }],
+        effects: Vec::new(),
+    }
 }
 
 /// The read of one project's own file (`.temet-work/config.toml`) and its
@@ -2731,6 +2960,254 @@ impl CodeHosts {
     }
 }
 
+/// Eval cases ([`temet_work_core::cases`]): listing a project's merged issues,
+/// and reading a case's merged pull request and its change.
+impl CodeHosts {
+    /// Lists the merged issues of `project` for its cases, away from the loop.
+    /// One already being listed, or one whose last listing failed less than
+    /// [`LIST_RETRY_AFTER`] ago, starts nothing.
+    fn list_cases(
+        &mut self,
+        world: &World,
+        project: &ProjectId,
+        since_ms: Option<u64>,
+        now_ms: u64,
+    ) -> Outcome {
+        if self.listing.contains(project) {
+            return Outcome::done();
+        }
+        if self
+            .list_failed
+            .get(project)
+            .is_some_and(|at| now_ms < at.saturating_add(millis(LIST_RETRY_AFTER)))
+        {
+            return Outcome::done();
+        }
+        let (host, _, name) = match self.host_for(world, project) {
+            Ok(route) => route,
+            Err(e) => {
+                self.list_failed.insert(project.clone(), now_ms);
+                return Outcome::Failed(format!(
+                    "the merged issues of {project} were not listed: {e}"
+                ));
+            }
+        };
+        self.listing.insert(project.clone());
+        let (project, lost) = (project.clone(), project.clone());
+        Outcome::later(work(
+            host.blocks(),
+            async move {
+                let closers = host.merged_closers(&name, since_ms).await;
+                CasesRead {
+                    project,
+                    at_ms: now_ms,
+                    closers,
+                }
+            },
+            move |why| CasesRead {
+                project: lost,
+                at_ms: now_ms,
+                closers: Err(CodeHostError::Other(why)),
+            },
+        ))
+    }
+
+    /// Takes in a listing: the issues it found, grouped by issue; none from a code host
+    /// that cannot say. A listing that failed is not asked for again before
+    /// [`LIST_RETRY_AFTER`].
+    fn cases_read(&mut self, read: CasesRead, now_ms: u64) -> Outcome {
+        let CasesRead {
+            project,
+            at_ms,
+            closers,
+        } = read;
+        self.listing.remove(&project);
+        let listed = match closers {
+            Ok(closers) => by_issue(closers),
+            Err(e) if is_not_offered(&e) => Vec::new(),
+            Err(e) => {
+                self.list_failed.insert(project.clone(), now_ms);
+                return Outcome::Failed(format!(
+                    "the merged issues of {project} were not listed: {e}"
+                ));
+            }
+        };
+        self.list_failed.remove(&project);
+        Outcome::Done {
+            events: vec![Event::CasesListed {
+                project,
+                at_ms,
+                listed,
+            }],
+            effects: Vec::new(),
+        }
+    }
+
+    /// Reads case `key` of `project`: its merged pull request `pull` from the code host,
+    /// then its change from the shared copy, away from the loop. A case with no pull
+    /// request is refused at once; one already being read starts nothing.
+    fn find_case(
+        &mut self,
+        world: &World,
+        project: &ProjectId,
+        key: &str,
+        pull: Option<&str>,
+    ) -> Outcome {
+        use temet_work_core::cases::Refusal;
+        let Some(pull) = pull else {
+            return case_refused(project, key, Refusal::NoMergedPull);
+        };
+        let wanted = (project.clone(), key.to_string());
+        if self.finding.contains(&wanted) {
+            return Outcome::done();
+        }
+        let route = match self.host_for(world, project) {
+            Ok(route) => route,
+            Err(why) => return case_refused(project, key, Refusal::Unreadable { why }),
+        };
+        self.finding.insert(wanted);
+        let host = Arc::clone(&route.0);
+        let (project, key, pull) = (project.clone(), key.to_string(), pull.to_string());
+        let (lost_project, lost_key, lost_pull) = (project.clone(), key.clone(), pull.clone());
+        Outcome::later(work(
+            host.blocks(),
+            async move {
+                let merged = route.0.merged_pull(&route.2, &pull).await;
+                let at = repo_of(&route, &project).map(|repo| read::Pull {
+                    repo,
+                    head: route.0.pull_ref(&pull),
+                    number: pull.clone(),
+                });
+                CasePulled {
+                    project,
+                    key,
+                    pull,
+                    at,
+                    merged,
+                }
+            },
+            move |why| CasePulled {
+                project: lost_project,
+                key: lost_key,
+                pull: lost_pull,
+                at: Err(why.clone()),
+                merged: Err(CodeHostError::Other(why)),
+            },
+        ))
+    }
+
+    /// Takes in what the code host said of a case's pull request, and reads
+    /// its change from the shared copy next.
+    fn case_pulled(&mut self, pulled: CasePulled) -> Outcome {
+        use temet_work_core::cases::Refusal;
+        let CasePulled {
+            project,
+            key,
+            pull,
+            at,
+            merged,
+        } = pulled;
+        let refused = |this: &mut Self, refusal| {
+            this.finding.remove(&(project.clone(), key.clone()));
+            case_refused(&project, &key, refusal)
+        };
+        let merged = match merged {
+            Ok(merged) => merged,
+            Err(e) if is_not_offered(&e) => {
+                return refused(
+                    self,
+                    Refusal::NotOffered {
+                        what: NOT_OFFERED.to_string(),
+                    },
+                );
+            }
+            Err(e) => {
+                return refused(
+                    self,
+                    Refusal::Unreadable {
+                        why: format!("pull request {pull}: {e}"),
+                    },
+                );
+            }
+        };
+        let at = match at {
+            Ok(at) => at,
+            Err(why) => return refused(self, Refusal::Unreadable { why }),
+        };
+        let copies = match self.shared_copies() {
+            Ok(copies) => copies,
+            Err(why) => return refused(self, Refusal::Unreadable { why }),
+        };
+        let (lost_project, lost_key) = (project.clone(), key.clone());
+        Outcome::later(Work::blocking_or(
+            move || {
+                let read = read::merged_change(
+                    &copies,
+                    &at,
+                    &merged.head,
+                    &merged.merge,
+                    temet_work_core::cases::DIFF_BYTES,
+                );
+                let (found, diff) = match read {
+                    Ok(change) => (
+                        Ok(temet_work_core::cases::Found {
+                            pull,
+                            pull_ref: at.head.clone(),
+                            head: change.head,
+                            merge: merged.merge,
+                            base: change.base,
+                            tests: change.tests,
+                            merged_ms: merged.merged_ms,
+                        }),
+                        change.diff,
+                    ),
+                    Err(refusal) => (Err(refusal), String::new()),
+                };
+                CaseRead {
+                    project,
+                    key,
+                    found,
+                    diff,
+                }
+            },
+            move |why| CaseRead {
+                project: lost_project,
+                key: lost_key,
+                found: Err(Refusal::Unreadable { why }),
+                diff: String::new(),
+            },
+        ))
+    }
+
+    /// Takes in a case's change: what was found, with its diff for the store
+    /// to keep, or why it is refused.
+    fn case_read(&mut self, read: CaseRead) -> Outcome {
+        let CaseRead {
+            project,
+            key,
+            found,
+            diff,
+        } = read;
+        self.finding.remove(&(project.clone(), key.clone()));
+        match found {
+            Ok(found) => Outcome::Done {
+                events: vec![Event::CaseFound {
+                    project: project.clone(),
+                    key: key.clone(),
+                    found,
+                }],
+                effects: vec![Effect::KeepCaseBody {
+                    project,
+                    key,
+                    diff: Some(diff),
+                    text: None,
+                }],
+            },
+            Err(refusal) => case_refused(&project, &key, refusal),
+        }
+    }
+}
+
 /// Takes in what reading a ready's pull requests found: the event it leads
 /// to, when none changes a file under `.temet-work/` and the issue is still
 /// being worked on; else why it is refused.
@@ -3145,6 +3622,18 @@ impl Part for CodeHosts {
             Ok(read) => return work_read(world, *read),
             Err(note) => note,
         };
+        let note = match note.downcast::<CasesRead>() {
+            Ok(read) => return self.cases_read(*read, now_ms),
+            Err(note) => note,
+        };
+        let note = match note.downcast::<CasePulled>() {
+            Ok(pulled) => return self.case_pulled(*pulled),
+            Err(note) => note,
+        };
+        let note = match note.downcast::<CaseRead>() {
+            Ok(read) => return self.case_read(*read),
+            Err(note) => note,
+        };
         match note.downcast::<ReadyChecked>() {
             Ok(checked) => ready_checked(world, *checked),
             Err(_) => Outcome::done(),
@@ -3163,6 +3652,12 @@ impl Part for CodeHosts {
         } = effect
         {
             return self.read_work(world, subject, project, commit, rules);
+        }
+        if let Effect::ListCases { project, since_ms } = effect {
+            return self.list_cases(world, project, *since_ms, now_ms);
+        }
+        if let Effect::FindCase { project, key, pull } = effect {
+            return self.find_case(world, project, key, pull.as_deref());
         }
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;
@@ -5169,3 +5664,7 @@ mod channel_tests;
 #[cfg(test)]
 #[path = "landed_tests.rs"]
 mod landed_tests;
+
+#[cfg(test)]
+#[path = "cases_tests.rs"]
+mod cases_tests;

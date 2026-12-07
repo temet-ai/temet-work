@@ -232,6 +232,33 @@ WITH wanted AS (
         kind, body ->> 'stage', n, body ->> 'session', now(), body, position, seq
     FROM puts WHERE tbl = 'notes'
     ON CONFLICT (id) DO NOTHING
+), put_case_projects AS (
+    INSERT INTO temet_work.case_projects (project, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'case_projects'
+    ON CONFLICT (project) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
+), case_rows AS (
+    -- A case's body ('cases') and its diff and text ('case_bodies') are put apart, in
+    -- either order and in one commit or two, and kept in one row: one insert writes both,
+    -- since one statement may write a row once. Each names its case in its body.
+    SELECT coalesce(m.project, b.project) AS project, coalesce(m.key, b.key) AS key,
+        m.body, b.diff, b.text, coalesce(m.position, b.position) AS position,
+        coalesce(m.seq, b.seq) AS seq
+    FROM (SELECT body ->> 'project' AS project, body ->> 'key' AS key, body, position, seq
+        FROM puts WHERE tbl = 'cases') m
+    FULL JOIN (SELECT body ->> 'project' AS project, body ->> 'key' AS key,
+            body ->> 'diff' AS diff, body ->> 'text' AS text, position, seq
+        FROM puts WHERE tbl = 'case_bodies') b
+        ON b.project = m.project AND b.key = m.key
+), put_cases AS (
+    -- A row put again without its body, diff or text keeps the one it has.
+    INSERT INTO temet_work.cases (project, key, body, diff, text, updated_at, position, seq)
+    SELECT project, key, body, diff, text, now(), position, seq FROM case_rows
+    ON CONFLICT (project, key) DO UPDATE SET
+        body = coalesce(excluded.body, temet_work.cases.body),
+        diff = coalesce(excluded.diff, temet_work.cases.diff),
+        text = coalesce(excluded.text, temet_work.cases.text),
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
 ), del_facts AS (
     DELETE FROM temet_work.facts t USING dels d
     WHERE d.tbl = 'facts' AND t.kind = d.kind AND t.key = d.key
@@ -280,6 +307,18 @@ WITH wanted AS (
 ), del_leases AS (
     DELETE FROM temet_work.leases t USING dels d
     WHERE d.tbl = 'leases' AND t.kind = d.kind AND t.project || '#' || t.key = d.key
+), del_case_projects AS (
+    DELETE FROM temet_work.case_projects t USING dels d
+    WHERE d.tbl = 'case_projects' AND t.project = d.key
+), del_cases AS (
+    -- A case's row is named `project#key`; a project id holds no `#`.
+    DELETE FROM temet_work.cases t USING dels d
+    WHERE d.tbl = 'cases' AND t.project || '#' || t.key = d.key
+), del_case_bodies AS (
+    -- A case's diff and text removed leave its body.
+    UPDATE temet_work.cases t SET diff = NULL, text = NULL, updated_at = now()
+    FROM dels d
+    WHERE d.tbl = 'case_bodies' AND t.project || '#' || t.key = d.key
 )
 SELECT
     (SELECT ok FROM ok) AS ok,

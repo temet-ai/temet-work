@@ -48,6 +48,11 @@ pub const DECISIONS: &str = include_str!("../../sql/decisions.sql");
 pub const RECORDS: &str = include_str!("../../sql/records.sql");
 /// One client text, whole.
 pub const TEXT: &str = include_str!("../../sql/text.sql");
+/// One project's eval cases, each without its diff and text.
+pub const CASES: &str = include_str!("../../sql/cases.sql");
+/// One eval case, whole, with its issue's plan, rounds, rulings and review
+/// notes.
+pub const CASE: &str = include_str!("../../sql/case.sql");
 
 /// Each statement by its file's name.
 pub const ALL: &[(&str, &str)] = &[
@@ -57,6 +62,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("decisions", DECISIONS),
     ("records", RECORDS),
     ("text", TEXT),
+    ("cases", CASES),
+    ("case", CASE),
     ("issue", ISSUE),
     ("prune_agent_changes", PRUNE_AGENT_CHANGES),
     ("prune_writes", PRUNE_WRITES),

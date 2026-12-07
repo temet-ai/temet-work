@@ -17,7 +17,7 @@ pub const WITHIN: Duration = crate::prepare::WITHIN;
 
 /// The shell functions both programs use, after `prepare::PRELUDE`: `notrun`,
 /// `lock`, `restore` and `unlock`.
-const COMMON: &str = r#"notrun() {
+pub(crate) const COMMON: &str = r#"notrun() {
 	printf 'notrun %s\n' "$1"
 	exit 0
 }
@@ -59,15 +59,19 @@ restore() {
 }
 "#;
 
-/// Runs the bug test `$4` in the folder `$1` at the merge base `$3` (found from
-/// the default branch when empty) and at the head `$2`, each run given `$5`
-/// seconds.
-const RUN: &str = r#"head=$2
+/// Names the arguments of a bug test's run: the head `$2`, the merge base `$3`
+/// (found from the default branch when empty), the test `$4` and the seconds
+/// `$5` each run is given.
+const START: &str = r#"head=$2
 base=$3
 command=$4
 limit=$5
 echo "running the bug test in $path" >&2
-# Only a run that holds the lock touches the folder on its way out.
+"#;
+
+/// Takes the lock, with a trap that puts the folder back and unlocks on the
+/// way out, and puts back a folder an earlier run left at the merge base.
+pub(crate) const HOLD: &str = r#"# Only a run that holds the lock touches the folder on its way out.
 finish() {
 	if [ -n "$locked" ]; then
 		restore
@@ -80,7 +84,11 @@ lock
 # A run killed part way left the folder at the merge base: put it back first.
 restore
 [ "$back" = yes ] || notrun "the folder is left at the merge base by an earlier run and could not be put back: $back"
-changed=$(git status --porcelain 2>&1) || notrun "git status failed in $path"
+"#;
+
+/// Runs the test `$command` in the folder `$path` at the merge base `$base`
+/// and at the head `$head`, each run given `$limit` seconds, after [`HOLD`].
+pub(crate) const RUN: &str = r#"changed=$(git status --porcelain 2>&1) || notrun "git status failed in $path"
 [ -z "$changed" ] || notrun "$path has uncommitted or untracked files; the bug test runs only in a clean folder"
 now=$(git rev-parse HEAD 2>/dev/null) || notrun "$path has no commit checked out"
 [ "$now" = "$head" ] || notrun "$path is at $now, not at the head $head the ready read"
@@ -129,20 +137,40 @@ attempt() {
 	}
 	sh -c "$command" >"$log" 2>&1 </dev/null &
 	pid=$!
+	# The watcher is never waited for, since a signal sent before its subshell is
+	# ready can be lost: its sleep is ended by the pid it writes, and a done file
+	# stops it when it wakes.
 	(
-		trap 'kill $nap 2>/dev/null; exit 0' TERM
 		sleep "$limit" &
-		nap=$!
-		wait $nap
+		echo $! >"$log.nap"
+		wait $!
+		if [ -f "$log.done" ]; then
+			rm -f "$log.done" "$log.nap"
+			exit 0
+		fi
 		: >"$log.late"
 		pkill -TERM -P "$pid" 2>/dev/null
 		kill -TERM "$pid" 2>/dev/null
 	) >/dev/null 2>&1 &
 	watch=$!
-	if wait "$pid"; then outcome=passed; else outcome=failed; fi
-	kill -TERM "$watch" 2>/dev/null
-	wait "$watch" 2>/dev/null
+	wait "$pid"
+	code=$?
+	: >"$log.done"
+	nap=$(cat "$log.nap" 2>/dev/null)
+	[ -n "$nap" ] && kill -TERM "$nap" 2>/dev/null
+	kill -0 "$watch" 2>/dev/null || rm -f "$log.done" "$log.nap"
+	case $code in
+	0) outcome=passed ;;
+	# The shell found no such command, or could not run it: the test never
+	# ran, which says nothing about the change.
+	126 | 127)
+		outcome=notrun
+		printf 'the command could not be run (exit %s): it is not at this commit, or not a program\n' "$code" >>"$log"
+		;;
+	*) outcome=failed ;;
+	esac
 	if [ -f "$log.late" ]; then
+		rm -f "$log.done" "$log.nap"
 		outcome=notrun
 		printf 'it ran over its limit of %s s and was ended\n' "$limit" >>"$log"
 		rm -f "$log.late"
@@ -181,7 +209,7 @@ if [ "$back" = yes ]; then echo "@@back yes"; else echo "@@back no $back"; fi
 pub fn run(path: &str, head: &str, base: Option<&str>, command: &str, limit: Duration) -> Program {
     let limit = format!("{:.3}", limit.as_secs_f64());
     crate::prepare::script(
-        &format!("{COMMON}{RUN}"),
+        &format!("{COMMON}{START}{HOLD}{RUN}"),
         &[path, head, base.unwrap_or(""), command, &limit],
         true,
     )
