@@ -167,7 +167,7 @@ pub struct Issue {
     /// a commit pushed during the review passed its checks.
     pub told: bool,
     /// Whether it is being fixed for CI or a merge, not for a review: the next
-    /// review keeps its round, so CI failures do not use up review rounds.
+    /// review keeps its round.
     pub fix_keeps_round: bool,
     /// Its latest review round; 0 before its first review.
     pub round: u8,
@@ -202,8 +202,8 @@ pub struct Issue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
     /// How many times it went back to its author because the change failed: a
-    /// review's block, a failed CI run, an arbiter's ruling or a person's
-    /// overturn of an approval.
+    /// block, a failed CI run, an arbiter's ruling or an overturned approval. A
+    /// conflict, a closed pull request and a refused merge send it back uncounted.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub send_backs: u8,
     /// The steps up its author took because it kept going back to be fixed,
@@ -650,8 +650,8 @@ pub struct Agent {
     #[serde(default)]
     pub briefed: bool,
     /// Whether a person took it off `issue` (`temet-work unassign`, or an
-    /// assign of another agent in its place). Its step commands are refused,
-    /// nothing waits on it, and it is stopped.
+    /// assign of another agent). Its step commands are refused, nothing waits on
+    /// it, and no fresh agent of its role starts on the issue until it has ended.
     #[serde(default)]
     pub unassigned: bool,
     /// The id its runtime knows its session by, when the runtime was given one
@@ -789,8 +789,8 @@ pub struct AgentAccount {
 }
 
 /// An account the machine file declares (`[[account]]`): a sign-in of one
-/// runtime, kept in its own config folder on one machine. temet-work stores no
-/// token, and names the folder in the runtime's own variable.
+/// runtime, kept in its own config folder on one machine. temet-work reads,
+/// copies and stores no token, and names the folder in the runtime's own variable.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccountFolder {
     /// The runtime it is a sign-in of, by its id in this build.
@@ -816,9 +816,9 @@ pub struct DiskReading {
     pub read_ms: u64,
 }
 
-/// Where a runtime's sign-in lives: one runtime on one machine, and, for an
-/// account the machine file declares ([`AccountFolder`]), that account's name.
-/// Every agent started under the same account shares its usage limits.
+/// Where a runtime's sign-in lives: one runtime on one machine, and the name of an
+/// account the machine file declares ([`AccountFolder`]), none for the daemon's own
+/// sign-in. Agents under the same account share its usage limits.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]

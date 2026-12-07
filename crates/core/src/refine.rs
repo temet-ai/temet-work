@@ -19,8 +19,8 @@ pub fn title(text: &str) -> String {
 
 impl World {
     /// The event a `refine` from `by` becomes, or why it is refused; none when it
-    /// changes nothing and sends nothing. Only a person refines, and a send is
-    /// refused for the reasons [`Self::may_send`] gives.
+    /// changes nothing. Only a person refines; an empty title, a check with an empty
+    /// done_when and a send [`Self::may_send`] refuses are refused.
     pub(crate) fn refined(
         &self,
         by: Option<&AgentId>,

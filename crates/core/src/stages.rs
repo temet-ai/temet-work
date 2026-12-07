@@ -149,9 +149,9 @@ impl World {
             .collect()
     }
 
-    /// The runtime, model and effort an agent of `role` that `group` starts on
-    /// `issue` runs: a person's value for the issue, else the escalation ladder
-    /// ([`crate::escalate`]), else a plan's value, else the group's agent.
+    /// What an agent of `role` that `group` starts on `issue` runs: a person's value,
+    /// else the ladder ([`crate::escalate`]), else a plan's, else an experiment variant's,
+    /// else the group's agent. A ladder step that switched the agent outranks the middle two.
     pub fn chosen(&self, group: &GroupId, role: Role, issue: Option<&IssueId>) -> Chosen {
         let step = issue
             .and_then(|id| self.issues.get(id))

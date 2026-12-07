@@ -8,15 +8,14 @@ use crate::event::Event;
 use crate::model::{Account, AgentState, Limit, Role, Step};
 use crate::world::World;
 
-/// How long after a limit's reset agents start on its account again, and the
-/// errored agent is sent `continue`: a reset is read to the minute, and a
-/// `continue` sent at the reset itself can meet the same error again.
+/// How long after a limit's reset, in milliseconds, agents start on its account
+/// again and the errored agent is sent `continue`.
 pub const RESET_GRACE_MS: u64 = 60_000;
 
 impl World {
-    /// Records the limit `event` names for its agent's account, when its turn
-    /// ended on a limit error with a reset it was not continued after. The
-    /// account opens [`RESET_GRACE_MS`] after the later of the reset and `at_ms`.
+    /// Records the limit `event` names for its agent's account, unless the agent was
+    /// continued after that reset or a recorded limit opens later. The account opens
+    /// [`RESET_GRACE_MS`] after the later of the reset and `at_ms`, when the error was logged.
     pub(crate) fn record_limit(&mut self, at_ms: Option<u64>, event: &Event) {
         if let Event::UsageRead { account, window } = event {
             self.record_full(at_ms, account, window);
@@ -60,9 +59,9 @@ impl World {
         );
     }
 
-    /// The account an effect would start an agent on: its runtime on its
-    /// machine, under the account [`World::account_pick`] picks. `None` for an
-    /// effect that starts no agent, and for a start whose runtime is not known.
+    /// The account an effect would start an agent on ([`World::account_pick`]): the first
+    /// listed one when every one is limited, and a lost agent's own for a resume of it.
+    /// `None` for an effect that starts no agent, or a start whose runtime is not known.
     pub fn account_of_start(&self, effect: &Effect) -> Option<Account> {
         let (group, role, issue, folder) = match effect {
             Effect::StartAgent {

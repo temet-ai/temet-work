@@ -664,7 +664,7 @@ const COMPACT_LEAST: u64 = 100_000;
 const COMPACT_MOST: u64 = 1_000_000;
 
 /// Refuses a `notify` value that is not `env:NAME` or `file:PATH`. The message
-/// never repeats the value, since a literal address carries its key.
+/// never repeats the value.
 fn check_reference(value: &str) -> Result<(), String> {
     let named = |rest: Option<&str>| rest.is_some_and(|r| !r.trim().is_empty());
     if named(value.strip_prefix("env:")) || named(value.strip_prefix("file:")) {
@@ -717,8 +717,8 @@ fn per_role(key: &str) -> bool {
     spec(key).is_ok_and(|s| s.per_role)
 }
 
-/// Refuses a role for `key` when it is not read per role, since such a value
-/// would have no effect. `named` is what the caller gave the role with.
+/// Refuses a role for `key` when it is not read per role. `named` is what the
+/// caller gave the role with.
 pub fn check_role(key: &str, named: &str) -> Result<(), String> {
     if spec(key)?.per_role {
         return Ok(());
@@ -731,8 +731,7 @@ pub fn check_role(key: &str, named: &str) -> Result<(), String> {
     ))
 }
 
-/// Refuses `key` at a level that never reads it, since such a value would have
-/// no effect.
+/// Refuses `key` at a level that never reads it.
 pub fn check_level(key: &str, level: Level) -> Result<(), String> {
     let spec = spec(key)?;
     if spec.levels.contains(&level) {
@@ -1047,9 +1046,9 @@ impl World {
         out
     }
 
-    /// The setting `key` over `scope`'s chain for `role`, and which level set
-    /// it: the role's own value before the one for every role, the nearer level
-    /// first, and the build's own value last.
+    /// The setting `key` over `scope`'s chain for `role` (none: the values for every
+    /// role only), and which level set it: the role's own value before the one for
+    /// every role, the nearer level first, and the build's own value last.
     pub fn resolve(&self, scope: &Scope, role: Option<Role>, key: &str) -> Option<Resolved> {
         let role = role.filter(|_| per_role(key));
         let keys = self.keys_read(scope, role, key);

@@ -4,9 +4,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// The daemon's socket: `TEMET_WORK_SOCKET`, else
-/// `$XDG_RUNTIME_DIR/temet-work/daemon.sock`, else
-/// `$HOME/.local/state/temet-work/daemon.sock`, an empty value counting as unset.
+/// The daemon's socket: `TEMET_WORK_SOCKET`, else `$XDG_RUNTIME_DIR/temet-work/daemon.sock`,
+/// else `$HOME/.local/state/temet-work/daemon.sock`, an empty value counting as unset.
+/// Never the shared temp folder, where another user could make the path first.
 pub fn path(
     socket: Option<OsString>,
     runtime_dir: Option<OsString>,

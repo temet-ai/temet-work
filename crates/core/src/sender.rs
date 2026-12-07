@@ -1,6 +1,6 @@
 //! Who sent a request, and whether the daemon takes the sender at its word: an
-//! agent by its secret ([`SECRET_VAR`](crate::launch::SECRET_VAR)), and a person
-//! by the person token ([`PERSON_VAR`]).
+//! agent by its secret ([`SECRET_VAR`](crate::launch::SECRET_VAR)), of which the log
+//! keeps and the core compares only the SHA-256 digest, and a person by [`PERSON_VAR`].
 
 use serde::{Deserialize, Serialize};
 
@@ -68,9 +68,9 @@ impl World {
             .find(|a| a.secret_digest.as_ref() == Some(digest))
     }
 
-    /// Why the daemon does not take `sender` at its word for `command`. A
-    /// request that names a live agent needs its secret; one that names no agent
-    /// and changes something needs the person token ([`Peer::Person`]).
+    /// Why the daemon does not take `sender` at its word for `command`. A request
+    /// naming a live agent needs its secret; one naming no agent that changes something
+    /// needs the person token ([`Peer::Person`]) and is refused if it carries a secret.
     pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
         let Some(by) = &sender.by else {

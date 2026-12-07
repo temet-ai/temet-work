@@ -1,6 +1,6 @@
-//! A client's records and texts, kept by the daemon as one copy: a record is a
-//! JSON body under a project, a kind and a key, and a text a long text under a
-//! project and a key. Every write is a compare-and-set on the version read.
+//! A client's records and texts, kept by the daemon as one copy; project `""` is the
+//! machine's own, on the global stream. Each write names the version it read, 0 for
+//! none. The world keeps each version and time, never the body.
 
 use serde::{Deserialize, Serialize};
 
@@ -413,9 +413,9 @@ pub fn news(event: &Event) -> Option<Reply> {
 }
 
 impl crate::Host {
-    /// Answers `set_record`, `remove_record` and `keep_text` from `by`, or
-    /// none for another command. A write that is kept holds its body for the
-    /// next batch ([`crate::Host::take_batch`]), which puts it in the store.
+    /// Answers `set_record`, `remove_record` and `keep_text` from `by`, or none for
+    /// another command; a kept write's body goes to the store with the next batch.
+    /// The error stops the daemon: an event could not be logged.
     pub fn record_command(
         &mut self,
         now_ms: u64,

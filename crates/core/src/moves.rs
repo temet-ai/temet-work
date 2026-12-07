@@ -11,8 +11,8 @@ use crate::world::World;
 
 impl World {
     /// Why a person may not move `issue` to `to`; `Ok` when the move is taken.
-    /// Only two moves are taken, both backwards while no pull request has
-    /// merged: to new from refining or later, and to ready from working or later.
+    /// While no pull request has merged it may go to new from refining through the
+    /// arbiter, or to ready from working through the arbiter; any other is refused.
     pub fn may_move(&self, issue: &Issue, to: StageWord) -> Result<(), String> {
         let id = &issue.id;
         let at = text::stage(issue.stage);

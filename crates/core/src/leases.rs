@@ -395,9 +395,9 @@ impl World {
 }
 
 impl crate::Host {
-    /// The daemon's answer to a lease command from `by` (`take_lease`,
-    /// `renew_lease`, `give_lease` and `leases`), or none for another command.
-    /// Each lease whose term passed is ended first.
+    /// The daemon's answer to a lease command from `by`, or none for another
+    /// command; each lease whose term passed is ended first. The error stops the
+    /// daemon: an event could not be logged.
     pub fn lease_command(
         &mut self,
         now_ms: u64,

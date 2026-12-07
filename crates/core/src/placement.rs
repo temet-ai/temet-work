@@ -286,9 +286,9 @@ impl World {
         Some(spare.unwrap_or(any))
     }
 
-    /// The machine `issue` wants a build slot on now, by its stage: the machine
-    /// of its first work folder while its author works or fixes, and the one
-    /// its reviewer runs on while it is in review and not yet approved.
+    /// The machine `issue` wants a build slot on: its first folder's while its author
+    /// works or fixes, its reviewer's while in review. None at other stages, once
+    /// approved, and while a person has stopped one of its agents.
     pub fn slot_wanted(&self, issue: &Issue) -> Option<MachineId> {
         if self.stopped_issues.contains_key(&issue.id) {
             return None;

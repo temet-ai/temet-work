@@ -17,7 +17,9 @@ pub const DONE_FOR_MS: u64 = 14 * DAY_MS;
 /// A day, in milliseconds.
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The page's data.
+/// The page's data. It holds no agent, role, model, folder, path, secret, brief,
+/// plan, check, review point, issue text or setting; a problem is placed by its
+/// key alone ([`subject`]) and its text is never read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicView {
     /// The time the view is counted to, in milliseconds since 1970: the last

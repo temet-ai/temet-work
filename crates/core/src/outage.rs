@@ -1,5 +1,5 @@
 //! Account failures inferred from completed turns. Recovery admits one named
-//! issue and role, so daemons sharing an account cannot each start a probe.
+//! issue and role, and no other daemon sharing the account starts a probe.
 
 use std::collections::{BTreeMap, BTreeSet};
 
