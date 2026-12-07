@@ -176,7 +176,6 @@ fn gitlab_passes_the_tracker_contract_on_recorded_output() {
         let mut glab = GitLab::with(Box::new(gitlab::fixture::Issues::new()));
         assert_eq!(check_blocking(&mut glab, &harness), Ok(()), "{harness:?}");
     }
-    // The writes go as `glab api` with `--raw-field`, so no text is read as a file.
     let recorded = gitlab::fixture::Issues::new();
     let mut glab = GitLab::with(Box::new(recorded.clone()));
     let writable = On {

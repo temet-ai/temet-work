@@ -118,10 +118,9 @@ pub fn check(runtime: &dyn Harness) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks effort as [`check`] checks the model (decision 124): each effort
-/// the runtime takes reaches the program, beside the model, in an argument
-/// the program without it lacks; a runtime that takes none starts the same
-/// program with an effort as without one, so none is passed on.
+/// Checks effort as [`check`] checks the model: each effort the runtime takes reaches
+/// the program beside the model, and a runtime that takes none starts the same
+/// program with an effort as without one.
 fn effort(runtime: &dyn Harness, with_model: &Program) -> Result<(), String> {
     let named = |effort: &str| Brief {
         effort: Some(effort.into()),

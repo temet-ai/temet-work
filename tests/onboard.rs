@@ -1,6 +1,6 @@
-//! `temet-work add` and `temet-work new` on fixture repositories, against a
-//! fake code host: a Rust project with Cargo.lock and a GitHub workflow, a
-//! Python one with uv.lock and a workflow, and one with neither (#271).
+//! `temet-work add` and `temet-work new` on fixture repositories, against a fake code
+//! host: a Rust project with Cargo.lock and a GitHub workflow, a Python one with
+//! uv.lock and a workflow, and one with neither.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -10,11 +10,8 @@ use temet_work::onboard::{self, Added, Ask, Host};
 use temet_work_core::files::{self, AddAnswers, Question};
 use temet_work_core::model::Step;
 
-/// A fresh folder for one test.
-/// A test's own folder, removed when the test ends. Its git repositories live
-/// on tmpfs (`/dev/shm`) where the machine has it: on a disk other tests are
-/// writing to, as on CI, each git command can wait seconds, and the suite's
-/// time with it.
+/// A test's own folder, removed when the test ends, on tmpfs (`/dev/shm`) where the
+/// machine has it.
 struct Folder(PathBuf);
 
 impl std::ops::Deref for Folder {
@@ -69,12 +66,10 @@ fn address(name: &str) -> String {
     format!("https://github.com/{name}.git")
 }
 
-/// A repository `ankh-morpork/<repo>` whose default branch, main, holds
-/// `files`, as a bare origin and the person's checkout of it. The checkout's
-/// origin is the code host's address, which its own git config sends to the
-/// bare one.
+/// A repository `ankh-morpork/<repo>` whose default branch, main, holds `files`, as a
+/// bare origin and the person's checkout of it, whose code host address its git
+/// config sends to the bare one.
 fn fixture(dir: &Path, repo: &str, files: &[(&str, &str)]) -> PathBuf {
-    // Four git programs in all: each one costs a few milliseconds.
     let seed = dir.join(format!("{repo}-seed"));
     git(
         dir,
@@ -118,8 +113,6 @@ fn fixture(dir: &Path, repo: &str, files: &[(&str, &str)]) -> PathBuf {
             checkout.to_str().unwrap(),
         ],
     );
-    // The person's identity, the code host's address as origin, and the
-    // address sent to the bare repository, written straight into its config.
     let config = checkout.join(".git/config");
     let text = std::fs::read_to_string(&config).unwrap().replace(
         &format!("url = {}", bare.display()),
@@ -258,7 +251,6 @@ fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file(
             onboard::BRANCH.to_string()
         )]
     );
-    // The branch holds the file, and the person's checkout is as it was.
     let bare = dir.join("rota.git");
     let shown = Command::new("git")
         .arg("-C")
@@ -271,7 +263,6 @@ fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file(
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&shown.stdout), file);
     assert!(!rota.join(".temet-work").exists());
-    // The machine file lists it, in the group named.
     let machine = std::fs::read_to_string(dir.join("config.toml")).unwrap();
     assert_eq!(machine, added.machine_file);
     let config = temet_work::config::Config::parse(&machine).expect("reads");
@@ -324,7 +315,6 @@ fn a_python_project_with_uv_lock_gets_uv_sync_as_its_setup() {
     let file = added.project_file.expect("proposed");
     assert!(file.contains("setup = \"uv sync\"  # "), "{file}");
     assert!(added.machine_file.contains("authors = \"main\"  # "));
-    // --print writes nothing.
     assert!(host.opened.borrow().is_empty());
     assert_eq!(
         std::fs::read_to_string(dir.join("config.toml")).unwrap(),
@@ -338,9 +328,6 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
     let clocks = fixture(&dir, "clocks", &[("notes.txt", "tick\n")]);
     let says = onboard::read_folder(&clocks).expect("reads");
     assert!(!says.ci && says.setup.is_none() && !says.has_file);
-    // add against the fake code host gives it a project file that says no CI
-    // and names no setup. It prints what it would write, as add --print does:
-    // the rust project's test shows the pull request that adds it.
     let host = Fake {
         dir: dir.clone(),
         ..Fake::default()
@@ -357,7 +344,6 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
     assert!(file.contains("# setup = "), "setup is left out: {file}");
     let read = files::parse_project(&file).expect("reads");
     assert!(read.settings.iter().all(|(_, k, _)| k != "setup"), "{file}");
-    // Every lock file the issue names gives its setup.
     for (lock, setup) in [
         ("poetry.lock", Some("poetry install")),
         ("pnpm-lock.yaml", Some("pnpm install --frozen-lockfile")),
@@ -376,7 +362,6 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
 
 #[test]
 fn without_a_terminal_add_refuses_naming_the_flags_it_lacks() {
-    // Refused before the repository is read: a folder needs no git here.
     let dir = folder("flags");
     let rota = dir.join("rota");
     std::fs::create_dir_all(&rota).unwrap();
@@ -598,10 +583,8 @@ fn the_windows_add_project_writes_what_temet_work_add_writes_for_the_same_answer
     std::fs::write(&machine, MACHINE).unwrap();
     temet_work::config::set_machine_file(machine.clone());
     let a = answers(&rota, &["--authors", "3", "--group", "night"]);
-    // What `temet-work add --print` prints for these answers...
     let printed = onboard::add(a.clone(), &machine, MACHINE, &host, None, true).expect("printed");
     assert!(onboard::printed(&printed, true).contains(&printed.machine_file));
-    // ...is what the window's command writes, run as the daemon runs it.
     let said = onboard::answer(
         &temet_work_core::Command::AddProject {
             answers: a,
@@ -616,7 +599,6 @@ fn the_windows_add_project_writes_what_temet_work_add_writes_for_the_same_answer
         printed.machine_file
     );
     assert_eq!(host.opened.borrow().len(), 1, "one pull request");
-    // The project file that pull request adds is the one add printed.
     let shown = Command::new("git")
         .arg("-C")
         .arg(dir.join("rota.git"))
@@ -655,14 +637,11 @@ fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written() {
         "--model",
         "sonnet",
     ];
-    // A new agent on a runtime that takes an effort needs one, as the other
-    // answers: without a terminal its flag is named.
     let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("no effort");
     assert!(
         why.ends_with("there is no terminal to ask at, so give the flag: --effort"),
         "{why}"
     );
-    // One the runtime does not take is refused by the build's own check.
     let flags = [&flags[..], &["--effort", "minimal"]].concat();
     let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("not claude's");
     assert!(
@@ -674,7 +653,6 @@ fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written() {
         MACHINE
     );
     assert!(host.opened.borrow().is_empty());
-    // A runtime that takes no effort is not asked one.
     let gemini = [
         "--authors",
         "1",
@@ -769,7 +747,6 @@ fn given_a_repository_and_no_path_add_asks_for_the_checkout_or_refuses_naming_pa
     };
     let added =
         onboard::add(repo(), &machine, MACHINE, &host, Some(&mut ask), true).expect("printed");
-    // Asked for the checkout, with its key's comment, and nothing else.
     assert_eq!(
         ask.asked,
         [(

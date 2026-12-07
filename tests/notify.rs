@@ -1,8 +1,6 @@
-//! Notices to a webhook, end to end: a host with the notify part and the
-//! webhook service, a fake tracker and code host, and a local HTTP listener.
-//! An issue taken from new to done posts one message for each stage change the
-//! log holds, a restart posts nothing for what was applied before it, and a
-//! listener that refuses gives the problem line while the loop goes on.
+//! Notices to a webhook, end to end with a local HTTP listener: one message for each
+//! stage change, nothing again after a restart, and a problem line while the loop
+//! goes on when the listener refuses.
 
 #![cfg(all(
     feature = "notify-webhook",
@@ -133,9 +131,9 @@ fn twelve() -> IssueId {
     IssueId::new("watch", "12")
 }
 
-/// The parts: a fake tracker that lists watch#12, a fake code host with its
-/// pull request 57 open and passing, and the notify part posting through the
-/// webhook service, whose variables are `vars`, trying again at once.
+/// The parts: a fake tracker that lists watch#12, a fake code host with its pull
+/// request 57 open and passing, and the notify part posting through the webhook
+/// service with the variables `vars`.
 fn parts(vars: &BTreeMap<String, String>) -> Vec<Box<dyn Part>> {
     let mut trackers = Trackers::default();
     let mut tracker = FakeTracker::default();
@@ -336,7 +334,6 @@ fn an_issue_from_new_to_done_posts_one_message_per_stage_change_and_a_restart_no
     let before_restart = listener.requests().len();
     commit(h, keep);
 
-    // A second host on the same log posts nothing for what it starts from.
     let (mut h, keep) = temet_work::start(&path, parts(&vars)).expect("a host again");
     h.advance(6_000).expect("advanced");
     h.advance(7_000).expect("advanced");
@@ -519,7 +516,6 @@ fn a_listener_that_refuses_gives_the_problem_line_while_the_issue_moves_on() {
         !line.contains(&refusing),
         "the line names the address: {line}"
     );
-    // The loop goes on: the review finishes and the issue moves.
     h.handle(2_000, reviewed(1, false)).expect("reviewed");
     h.advance(2_000).expect("advanced");
     assert_eq!(stage(&h), Stage::Fixing { round: 1 });
@@ -542,8 +538,6 @@ fn a_listener_that_answers_500_twice_takes_the_third_attempt_in_order() {
     h.advance(2_000).expect("the second attempt");
     h.advance(3_000).expect("the third attempt");
     h.advance(3_000).expect("the next message");
-    // Problem lines, such as an agent no part in this build starts, go too:
-    // only the stage changes are counted here.
     let lines: Vec<String> = listener
         .requests()
         .iter()

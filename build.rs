@@ -1,9 +1,5 @@
 //! Gives the binaries a build id: the full hash of the checkout's commit, with
 //! `-dirty` when a file the binaries are built from differs from that commit.
-//! The daemon's socket answers with it, and a relay to another machine passes
-//! it on, so two checkouts of one commit give the same id: a short hash can be
-//! longer in one clone, and a changed file the build never reads, such as
-//! `.temet/flow.toml`, is no reason to refuse a client.
 
 /// What the binaries are built from: a change here makes the build dirty and
 /// runs this script again.
@@ -39,8 +35,6 @@ fn main() {
         None => "unknown".to_string(),
     };
     println!("cargo:rustc-env=TEMET_WORK_BUILD={id}");
-    // Without a rerun-if line, cargo reruns this when any file in the package
-    // changes; a commit that changes no file moves a ref, which is caught below.
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs");
     println!("cargo:rerun-if-changed=.git/packed-refs");

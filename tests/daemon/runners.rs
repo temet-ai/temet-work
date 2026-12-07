@@ -1,9 +1,6 @@
-//! Agents on two runners at once: the fake runner, as `herdr`, the build's
-//! default, and the tmux runner over tmux emulated in memory. A `runner =
-//! "tmux"` setting, globally in the machine file, for a project, or a person's
-//! for one issue, starts that scope's agents in tmux sessions; each runner
-//! moves and reaches only the agents it holds; and an agent whose tmux screen
-//! cannot be read shows `unknown` in `status`, never `working`.
+//! Agents on two runners at once, the fake runner as `herdr` and tmux emulated in
+//! memory: a `runner = "tmux"` setting starts its scope's agents in tmux, and each
+//! runner reaches only the agents it holds.
 
 use std::sync::Arc;
 
@@ -193,7 +190,6 @@ fn two_issues_run_at_once_one_on_herdr_and_one_on_tmux() {
     let state = |t: &Two, a: &AgentId| t.host.world().agents[a].state.clone();
     let t1 = TerminalId("t1".into());
 
-    // Each runner moves only its own agent.
     t.emulated
         .set_screen("refiner-2-1", "✢ Thinking… (2s)\n  esc to interrupt\n");
     t.tmux.poll_now();
@@ -215,7 +211,6 @@ fn two_issues_run_at_once_one_on_herdr_and_one_on_tmux() {
     t.herdr.unblock(&t1);
     t.host.advance(3_000).expect("poll");
 
-    // Both have worked and sit idle: each is reminded through its own runner.
     let at = 3_000 + 10 * 60_000;
     t.tmux.poll_now();
     t.host.advance(at).expect("reminders");

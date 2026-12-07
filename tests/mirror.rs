@@ -47,7 +47,6 @@ fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
         serde_json::to_string(&reply).expect("json"),
         r#"{"reply":"write","id":"omit-1796201000000-4211","state":"pending"}"#
     );
-    // Sent again before the part ran: still one write.
     assert!(matches!(
         ask(&mut host, 2_001, kettle()),
         Reply::Write {

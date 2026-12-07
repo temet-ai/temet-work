@@ -1,10 +1,5 @@
 //! What the code and `docs/settings.md` say about each setting agrees with its
-//! `Spec`:
-//!
-//! - a reader passes a role only for a setting read per role, and no role only
-//!   for one that is the same for every role;
-//! - the table of settings says which take a role, and the levels each is read
-//!   at.
+//! `Spec`: which settings are read per role, and the levels each is read at.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -30,10 +25,8 @@ const READERS: [(&str, bool); 11] = [
 /// Where the readers are written, so they pass a key on.
 const RESOLVER: &str = "crates/core/src/settings.rs";
 
-/// The settings read without a reader, each with the file and the words that
-/// read it: an agent's runtime, model and effort, the issue's own over its
-/// group's agent's for the role (`World::chosen`), and a role's brief text
-/// from the project's file (`World::brief_notes`). Each is read for a role.
+/// The settings read without a reader, each read for a role, with the file and the
+/// words that read it.
 const READ_ELSEWHERE: [(&str, &str, &str); 6] = [
     ("runtime", "crates/core/src/stages.rs", "task(\"runtime\")"),
     ("model", "crates/core/src/stages.rs", "task(\"model\")"),
@@ -62,8 +55,6 @@ fn root() -> &'static Path {
 /// Every `.rs` file of the root package's and each crate's `src`, tests left out,
 /// by its path in the repository.
 fn sources() -> Vec<(String, String)> {
-    // A crate is a folder with a Cargo.toml: crates/core, or one in crates/parts
-    // or crates/services.
     let folders = |dir: PathBuf| -> Vec<PathBuf> {
         std::fs::read_dir(dir)
             .expect("a folder of crates")
@@ -104,7 +95,6 @@ fn sources() -> Vec<(String, String)> {
 /// numbers stay. rustfmt closes a module with a brace at its own indentation.
 fn without_tests(text: &str) -> String {
     let mut out = Vec::new();
-    // The line that closes the test module being left out.
     let mut closes: Option<String> = None;
     let mut test_only = false;
     for line in text.lines() {
@@ -181,7 +171,6 @@ fn readers_match_per_role() {
     }
     for (file, text) in sources {
         for (name, takes_role) in READERS {
-            // The resolver asks for the global runtime itself, for every role.
             if file == RESOLVER && name == "resolve" {
                 continue;
             }
@@ -225,7 +214,6 @@ fn readers_match_per_role() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    // A setting the scan saw no reader of is one it checked nothing about.
     let unread: Vec<&str> = specs()
         .map(|s| s.key)
         .filter(|k| !read.contains(k))
@@ -261,7 +249,6 @@ fn docs_settings_table_matches_specs() {
     let (per_role, read_at) = (column("Per role"), column("Read at"));
     let mut listed = Vec::new();
     for row in rows.skip(1) {
-        // The keys are what is between backticks in the first cell.
         for key in row[0].split('`').skip(1).step_by(2) {
             let spec = spec(key).expect("the table names settings only");
             let want = if spec.per_role { "yes" } else { "no" };

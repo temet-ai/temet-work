@@ -1,7 +1,5 @@
-//! A daemon's start in the test's own process, as `temet-workd --once` runs
-//! it ([`temet_work::starting`]), on an event log in the test's folder: for
-//! tests of what a start does with its machine file and what it loads, which
-//! need neither a process nor a database of their own.
+//! A daemon's start in the test's own process, as `temet-workd --once` runs it
+//! ([`temet_work::starting`]), on an event log in the test's folder.
 
 #![allow(dead_code)]
 
@@ -17,12 +15,10 @@ pub fn written(dir: &Path, events: &[Event]) {
     }
 }
 
-/// One round of a daemon in this process, as `temet-workd --once` runs it,
-/// on the event log in `dir` and the machine file `config`, held when `hold`:
-/// what `status` prints after it and the settings it names as replaced, or
-/// why the start was refused.
+/// One round of a daemon in this process on the event log in `dir` and the machine
+/// file `config`, held when `hold`: what `status` prints after it and the settings it
+/// names as replaced, or why the start was refused.
 pub fn round_here(dir: &Path, config: &str, hold: bool) -> Result<(String, Vec<String>), String> {
-    // The parts' services are made in the runtime and run on it, as in the daemon.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

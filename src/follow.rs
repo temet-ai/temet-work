@@ -33,8 +33,6 @@ impl Reader {
                 Ok(page)
             }
             Err(e) => {
-                // A follower whose task died may never work again. A new one
-                // reads from the last successful page, including after an empty page.
                 self.follower = None;
                 Err(e.to_string())
             }

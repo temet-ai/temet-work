@@ -1,10 +1,6 @@
-//! The answers to history reads the store gave (`notes` of a done issue or a
-//! search, `timeline` and `decisions`), kept so a repeat sends no statement.
-//! The cache holds at most [`CAP_BYTES`] of answers and lets the least recently
-//! read go first. An issue's answers are dropped once a commit holds an event
-//! on its stream, a search's once a commit holds a note, and every answer once
-//! a prune lets something go. Followed commits invalidate the same issue and
-//! search answers as local commits, including a read still in flight.
+//! The answers to history reads the store gave, kept so a repeat sends no statement:
+//! at most [`CAP_BYTES`], least recently read going first, and dropped once a commit
+//! changes what they rest on.
 
 use std::collections::BTreeMap;
 
@@ -230,7 +226,6 @@ mod tests {
             let c = notes_of(k);
             cache.put(key(&c), About::of(&c).expect("a read"), text.into(), drops);
         }
-        // Reading 1 makes 2 the least recently read.
         assert_eq!(cache.get(&key(&notes_of("1"))).as_deref(), Some("aaaa"));
         let c = notes_of("3");
         cache.put(
@@ -243,7 +238,6 @@ mod tests {
         assert!(cache.get(&key(&notes_of("1"))).is_some());
         assert!(cache.get(&key(&notes_of("3"))).is_some());
         assert_eq!(cache.used(), 8);
-        // An answer larger than the whole cache is not kept.
         cache.put("big".into(), About::Search, "x".repeat(11), drops);
         assert_eq!(cache.get("big"), None);
     }

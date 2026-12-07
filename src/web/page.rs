@@ -1,9 +1,6 @@
-//! The status page's HTML, made from the public view alone.
-//!
-//! Every text goes through [`escape`], and an address is a link only when it
-//! is an `http` or `https` one ([`link`]). Each time is written in UTC with
-//! its instant in a `<time datetime>`, which the page's script rewrites in the
-//! reader's own time zone.
+//! The status page's HTML, made from the public view alone. Every text goes through
+//! [`escape`], an address is a link only when it is an `http` or `https` one
+//! ([`link`]), and each time is written in UTC in a `<time datetime>`.
 
 use std::fmt::Write as _;
 
@@ -63,8 +60,7 @@ pub fn page(view: Option<&PublicView>) -> String {
     )
 }
 
-/// Days since 1970 as a civil date (Howard Hinnant's algorithm), and the
-/// seconds into that day.
+/// Days since 1970 as a civil date, and the seconds into that day.
 fn civil(ms: u64) -> (u64, u64, u64, u64) {
     let secs = ms / 1000;
     let (days, rest) = (secs / 86_400, secs % 86_400);

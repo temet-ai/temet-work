@@ -34,10 +34,9 @@ pub trait Harness {
     fn settle(&mut self, runner: &dyn Runner);
 }
 
-/// What the contract drives a runner on this machine with when the runner
-/// says nothing of its own: `cat` as the echo program, no prompt program, no
-/// other machine, and `settle` to read what was just done. A runner from
-/// outside the repository is checked through its bridge with this.
+/// What the contract drives a runner on this machine with when the runner says
+/// nothing of its own: `cat` as the echo program, no prompt program, no other
+/// machine, and `settle` to read what was just done.
 pub struct Plain<S: FnMut()> {
     /// The folder the terminals start in.
     pub folder: std::path::PathBuf,

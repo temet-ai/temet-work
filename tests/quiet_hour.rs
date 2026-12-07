@@ -1,12 +1,6 @@
-//! An hour in which nothing changes on GitHub costs only conditional checks: the
-//! tracker and code-host parts, on GitHub's two services, against a fake of its
-//! REST API that answers an unchanged read 304, on a clock the test moves. With
-//! the project's webhook channel connected (a fake of smee on a local socket),
-//! it costs nothing, and each delivery wakes only the read it names: an
-//! agent's `ci` ask is answered from the checks the part's own read holds, a
-//! merge that waits on the main pipeline reads it again only when a delivery
-//! says it changed, and a channel that keeps dropping reads at most once each
-//! `ci_every` and `sync_every` for its connects.
+//! An hour in which nothing changes on GitHub costs only conditional checks against
+//! a fake of its REST API, and nothing with the webhook channel connected, where each
+//! delivery wakes only the read it names.
 
 #![cfg(all(feature = "tracker-github", feature = "codehost-github"))]
 
@@ -176,8 +170,6 @@ fn an_hour_with_nothing_changed_makes_no_full_read_after_the_first() {
         repo: Some("ankh-morpork/watch".into()),
     });
     let twelve = IssueId::new("watch", "12");
-    // An hour on the default `sync_every` of a minute and `ci_every` of 30 s,
-    // asked every 5 s: a step both divide, so each read falls due on one.
     for second in (0..=3600).step_by(5) {
         let at = second * 1000;
         now.store(at, Ordering::SeqCst);
@@ -375,9 +367,6 @@ impl Rig {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
         }
-        // One API and one set of channels for both services, as the daemon has.
-        // A dropped channel tries again after 1 ms, then at most every 4 ms: a
-        // test that drops it before each of many steps waits that each time.
         let github = github::GitHub::with(
             api(&base),
             Some(
@@ -487,7 +476,6 @@ impl Rig {
 #[test]
 fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     let mut rig = Rig::new();
-    // Every 5 s, a step `sync_every` and `ci_every` both divide.
     for second in (5..=3600).step_by(5) {
         rig.due(second * 1000);
     }
@@ -528,7 +516,6 @@ fn a_check_run_delivery_makes_one_read_of_its_pull_request() {
         !r.since(0).is_empty()
     });
     rig.due(2_000);
-    // CI was reported for the round, so the pull request is read alone.
     assert_eq!(rig.since(0), [("/pulls/57".into(), true, 304)]);
 }
 
@@ -571,8 +558,6 @@ fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
         "the pull request every 30 s and the sync every minute"
     );
     rig.say.send(Say::Open).expect("say");
-    // Each part takes the reconnect in from its own service, so one may see it
-    // a batch before the other.
     rig.until(61_000, |r| {
         r.connected() == Some(Channel::Connected) && r.since(60_000).len() >= 4
     });
@@ -607,8 +592,6 @@ fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_ever
         rig.due(second * 1000);
     }
     assert_eq!(rig.since(1_000), [], "nothing until ci_every later");
-    // GitHub works out whether it conflicts after the push, and sends nothing
-    // when it has: the second read is what finds it.
     rig.due(31_000);
     assert_eq!(rig.since(1_000), [("/pulls/57".into(), true, 304)]);
     for second in 32..=600 {
@@ -640,8 +623,6 @@ fn a_ci_ask_is_answered_from_the_checks_the_review_read_holds() {
         [],
         "no request: the review read holds the checks"
     );
-    // A delivery that names the pull request lets them go: the next ask reads
-    // GitHub, and what it reads is unchanged.
     let body = serde_json::json!({
         "action": "rerequested",
         "check_run": { "pull_requests": [{ "number": 57 }] },
@@ -686,8 +667,6 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
             .to_string(),
         );
     }
-    // An issue of the city, which merges into watch and then into clacks; clacks
-    // waits on watch's main pipeline.
     rig.w.apply(&Event::ProjectAdded {
         project: ProjectId::new("clacks"),
         tracker: String::new(),
@@ -711,7 +690,6 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
         order: 1,
         closed: false,
     });
-    // Issue 12 is done with its review, so only the merge reads anything.
     rig.w.issues.get_mut(&twelve).expect("issue 12").stage = Stage::Done;
     let i = rig.w.issues.get_mut(&city).expect("the city's issue");
     i.stage = Stage::Merging;
@@ -726,7 +704,6 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
     .into();
     i.merged.insert(ProjectId::new("watch"));
     let merge = Effect::Merge { issue: city };
-    // The loop offers the merge after every batch.
     let offer = |rig: &mut Rig, at: u64| {
         rig.due(at);
         let outcome = carry_out_here(&mut rig.code_hosts, &merge, &rig.w, at);
@@ -735,7 +712,6 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
             "{outcome:?}"
         );
     };
-    // Every 5 s, a step `sync_every` and `ci_every` both divide.
     for second in (5..=3600).step_by(5) {
         offer(&mut rig, second * 1000);
     }
@@ -751,15 +727,11 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
         ],
         "read once in the hour: it runs, and the channel is connected"
     );
-    // CI on the default branch changed: the next offer reads it again.
     let body = serde_json::json!({
         "action": "completed",
         "workflow_run": { "head_branch": "main", "pull_requests": [] },
         "repository": repository(),
     });
-    // Offered after each wake until the delivery's read is made. Counting one
-    // wake per service is not enough: a wake left from the connect may be
-    // taken for one, and the offers made before the code host saw the delivery.
     let delivered = |rig: &mut Rig, at: u64| {
         rig.say
             .send(Say::Data(delivery("workflow_run", &body, SECRET)))
@@ -788,10 +760,6 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
         ]
     );
 
-    // Main is read again at once on a delivery; then the channel drops and is
-    // back within ci_every of that read, so no timed read falls in the gap. The
-    // delivery saying main's pipeline finished may have come in it, so the
-    // reconnect reads main again, once.
     delivered(&mut rig, 3_701_000);
     rig.say.send(Say::Drop).expect("say");
     rig.until(3_702_000, |r| r.connected() == Some(Channel::Lost));
@@ -816,8 +784,6 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
 fn a_channel_that_keeps_dropping_reads_at_most_once_each_ci_every_and_sync_every() {
     let mut rig = Rig::new();
     rig.say.send(Say::Flap).expect("say");
-    // Two minutes on the test's clock, five seconds a step, with the channel
-    // connecting and dropping again before each.
     for step in 1..=24 {
         let before = rig.taken.load(Ordering::SeqCst);
         while rig.taken.load(Ordering::SeqCst) <= before {
@@ -832,8 +798,6 @@ fn a_channel_that_keeps_dropping_reads_at_most_once_each_ci_every_and_sync_every
         rig.taken.load(Ordering::SeqCst) > 24,
         "it connected again before each step"
     );
-    // On the timer while it is down and once for a connect, each at most once
-    // per `ci_every` (30 s) and `sync_every` (a minute).
     assert!(count("/pulls/57") <= 9, "{:?}", rig.since(0));
     assert!(
         count("/issues?state=open&per_page=100") <= 5,

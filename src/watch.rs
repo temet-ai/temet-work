@@ -1,24 +1,12 @@
 //! Word that a file was saved, pushed by the kernel (inotify on Linux, kqueue on
-//! macOS), so the daemon reads its configuration again when it changes and never
-//! on a timer.
-//!
-//! The file's folder is watched: an editor that saves by writing a new file and
-//! renaming it over the old one replaces the file, and a watch on the file
-//! alone would end with it. On macOS the file is watched as well, because
-//! kqueue tells of a write to a folder's files only through the files
-//! themselves. A file that is a link is followed to where it points, and that
-//! folder is watched too. The watch says once that it is in place, so a save
-//! made before then is read too.
+//! macOS). The file's folder is watched, and on macOS the file too; a file that is a
+//! link is followed to where it points, and that folder is watched as well.
 
 use std::path::{Path, PathBuf};
 
-/// Calls `heard` from a thread of its own: with `Ok` once the watch is in place,
-/// so a save made before it is not missed, and again each time `file` is
-/// written and closed, a file is renamed into its place, or the kernel dropped
-/// events it could not queue; with `Err` once, saying why, when the watch
-/// stops, after which it is not called again. It stops too when `heard`
-/// returns false. An editor's save may call it more than once; the caller reads
-/// the file and keeps what it already had when the text is the same.
+/// Calls `heard` from a thread of its own: with `Ok` once the watch is in place and
+/// again each time `file` may have been saved, and with `Err` once, saying why, when
+/// the watch stops. It stops too when `heard` returns false.
 #[cfg(target_os = "linux")]
 pub fn watch(
     file: &Path,
@@ -49,9 +37,7 @@ pub fn watch(
             let mut reader = inotify::Reader::new(&fd, &mut buf);
             loop {
                 let hit = match reader.next() {
-                    // Events were lost: one of them may have been a save.
                     Ok(event) if event.events().contains(ReadFlags::QUEUE_OVERFLOW) => true,
-                    // The folder went, and its watch with it.
                     Ok(event) if event.events().contains(ReadFlags::IGNORED) => {
                         watched.retain(|(wd, _)| *wd != event.wd());
                         if watched.is_empty() {
@@ -83,15 +69,9 @@ pub fn watch(
     Ok(())
 }
 
-/// [`watch`] on macOS, through kqueue. kqueue tells of a change to a folder or
-/// to an open file, not of a file closed after writing, so the watch holds the
-/// file's folder (and the folder of the file a link points at) and the file
-/// itself. A change in a folder that puts another file at the path, as a rename
-/// over it does, is a save, and the new file is held from then on; a write to
-/// the file held is a save too. A save is told once its writes have stopped for
-/// [`QUIET`]. A rename over the file is always read whole. A writer that saves in
-/// place and pauses longer than [`QUIET`] between writes is read part written,
-/// and the caller applies what it read; the next write puts the rest back.
+/// [`watch`] on macOS, through kqueue: it holds the file's folder and the file itself,
+/// and tells of a save once its writes have stopped for `QUIET`. A rename over the
+/// file is a save, and the new file is held from then on.
 #[cfg(target_os = "macos")]
 pub fn watch(
     file: &Path,
@@ -175,7 +155,6 @@ pub fn watch(
                 0,
             );
             let mut events = [none; 16];
-            // Whether a save waits to be told, once the writes stop.
             let mut saved = false;
             loop {
                 let wait = saved.then(|| nix::libc::timespec {
@@ -191,7 +170,6 @@ pub fn watch(
                     }
                 };
                 if n == 0 {
-                    // Quiet for QUIET since the last write.
                     saved = false;
                     if !heard(Ok(())) {
                         return;
@@ -201,7 +179,6 @@ pub fn watch(
                 for event in &events[..n] {
                     let fd = i32::try_from(event.ident()).unwrap_or(-1);
                     if let Some(i) = folders.iter().position(|f| f.as_raw_fd() == fd) {
-                        // The folder went, and its watch with it.
                         if event
                             .fflags()
                             .intersects(FilterFlag::NOTE_DELETE | FilterFlag::NOTE_REVOKE)
@@ -216,7 +193,6 @@ pub fn watch(
                     heard(Err("its folder was removed or moved".into()));
                     return;
                 }
-                // Another file in its place, as a rename over it puts one.
                 let now = at(&file);
                 if now != current.as_ref().map(|(_, id)| *id) {
                     current = held(&queue, &file);
@@ -304,7 +280,6 @@ mod tests {
         std::fs::write(dir.join("other.toml"), "x").expect("write");
         let new = dir.join(".config.toml.swp");
         std::fs::write(&new, "b").expect("write");
-        // The two writes above name other files.
         assert!(saves.recv_timeout(Duration::from_millis(50)).is_err());
         std::fs::rename(&new, &file).expect("rename");
         assert_eq!(saves.recv_timeout(WAIT), Ok(Ok(())), "heard the rename");

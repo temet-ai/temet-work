@@ -268,7 +268,6 @@ fn folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing() {
             ("rota@mac/1", &there, true),
         ]
     );
-    // The world holds the flag, logged once; the same file again logs nothing.
     let w = world_of(&text);
     assert!(w.folders.values().all(|f| f.clones));
     let events = config.events(&world());
@@ -279,14 +278,12 @@ fn folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing() {
             .count(),
         4
     );
-    // A path given instead turns it off.
     let given = Config::parse(ROTA).expect("parse");
     let (w, _) = world().replay_onto(&config.events(&world()));
     assert!(given.events(&w).contains(&Event::FolderClones {
         folder: FolderId::new("rota/1"),
         clones: false,
     }));
-    // A checkout given by path is not cloned.
     assert!(
         Config::parse(ROTA)
             .expect("parse")
@@ -336,7 +333,7 @@ fn a_folders_in_that_is_not_a_whole_path_is_refused() {
     );
 }
 
-/// The machine file as this machine had it before #271, in its parts.
+/// The machine file in the old shape, in its parts.
 const OLD: &str = r#"
 [[project]]
 id = "temet-work"
@@ -381,20 +378,17 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
             settings::Kind::Flag => "true".to_string(),
             settings::Kind::Count(min) => (min + 1).to_string(),
             settings::Kind::OneOf(words) => format!("\"{}\"", words[0]),
-            // A notice's address is named by a variable or a file.
             settings::Kind::Text if spec.key == "notify" => "\"env:HOOK\"".to_string(),
             settings::Kind::Text => "\"x\"".to_string(),
         };
         let key = files::home(spec.key);
         let machine = match spec.key {
-            // The project-level only key of the machine file lives on [[project]].
             "webhook_channel" | "notify" => Config::parse(&ROTA.replace(
                 "authors = 2\n",
                 &format!("authors = 2\n{} = {value}\n", spec.key),
             )),
             k => Config::parse(&rota(&format!("{k} = {value}"))),
         };
-        // The project file holds it in the table its key names.
         let project = match key {
             Some(k) if k.file == File::Project && k.table == "briefs" => {
                 files::parse_project(&format!("[briefs]\nreviewer = {value}\n"))
@@ -402,8 +396,6 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
             Some(k) if k.file == File::Project => {
                 files::parse_project(&format!("[{}]\n{} = {value}\n", k.table, k.name))
             }
-            // A machine key, written in a table of the project file that takes
-            // settings.
             _ => files::parse_project(&format!("[checks]\n{} = {value}\n", spec.key)),
         };
         match key.map(|k| k.file) {
@@ -417,7 +409,6 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
                 let why = project.expect_err(spec.key);
                 assert!(why.contains("machine file"), "{}: {why}", spec.key);
             }
-            // runtime, model and effort: an [[agent]]'s, in neither file's settings.
             None => {
                 let why = machine.expect_err(spec.key);
                 assert!(why.contains("[[agent]]"), "{}: {why}", spec.key);
@@ -528,7 +519,6 @@ fn two_groups_that_do_one_stage_for_one_project_and_milestone_are_refused() {
         why.contains("groups watch and planning both refine rota's Clocks issues"),
         "{why}"
     );
-    // Other milestones, or other stages, are no overlap.
     let apart = text.replace(
         "does = [\"refine\"]",
         "milestones = [\"Bells\"]\ndoes = [\"refine\"]",
@@ -574,8 +564,6 @@ fn an_effort_or_model_the_agents_runtime_does_not_take_is_refused_naming_what_it
         let why = config.check_build(&world).expect_err(said);
         assert!(why.contains(said), "{said}: {why}");
     }
-    // A model and an effort its runtime does not take are both named in the
-    // one run, not the effort a run later.
     let config = Config::parse(&agent("codex", "opus", Some("max"))).expect("well formed");
     assert_eq!(
         config.build_refused(&world),
@@ -638,7 +626,6 @@ fn no_two_authors_share_a_path() {
     two("/home/vimes/src/klatch")
         .check_paths(root)
         .expect("apart");
-    // On another machine a path may repeat one of this machine's.
     let remote = ROTA.replace(
         "authors = 2\n",
         "authors = 2\n\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/home/vimes/src/rota\"\n",
@@ -651,7 +638,6 @@ fn no_two_authors_share_a_path() {
 
 #[test]
 fn every_key_a_file_writes_carries_the_tables_comment() {
-    // The project entry `temet-work add` writes, and a group and an agent.
     let text = [
         files::write_machine_project(&files::MachineProject {
             id: "rota".into(),
@@ -691,7 +677,6 @@ fn the_files_settings_are_this_machines_and_an_old_files_model_is_unset() {
         "{ROTA}\n[settings]\nremind_after = 5\n\n[settings.reviewer]\npermission = \"plan\"\n"
     );
     let config = Config::parse(&text).expect("parse");
-    // An older file's group model, set by the file at the project level.
     let old = Event::SettingSet {
         scope: Scope::Project(ProjectId::new("rota")),
         role: None,
@@ -790,7 +775,6 @@ fn a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_awa
         "{ROTA}{RUNNER}\n[[machine]]\nid = \"local\"\ndisk_free_min = 20\n\n\
          [[machine]]\nid = \"local-spare\"\n"
     );
-    // A machine no checkout is on is refused, naming the ones there are.
     let why = apply(&mut host, path, &text, 0).expect_err("refused");
     assert!(
         why.contains("[[machine]] local-spare: no checkout is on a machine of that name; a [[machine]] is local"),
@@ -855,7 +839,6 @@ fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
         host.world().slots,
         BTreeMap::from([(MachineId::new(LOCAL), 2), (MachineId::new("mac"), 1)])
     );
-    // The same file again gives no slot event.
     assert!(
         !Config::parse(&text)
             .expect("parsed")
@@ -863,7 +846,6 @@ fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
             .iter()
             .any(|e| matches!(e, Event::MachineSet { .. }))
     );
-    // A file whose mac table gives no slots takes mac's away.
     let fewer = format!("{rota}{RUNNER}\n[[machine]]\nid = \"local\"\nslots = 2\n");
     assert_eq!(
         Config::parse(&fewer).expect("parsed").events(host.world())[..1],
@@ -882,7 +864,6 @@ fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
 #[test]
 fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_and_zero() {
     let checkout = "\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/src/rota\"\n";
-    // The checkout belongs to the project, so it comes before the agent.
     let rota = ROTA.replacen("\n[[agent]]", &format!("{checkout}\n[[agent]]"), 1);
     let parsed = Config::parse(&format!(
         "{rota}\n[[machine]]\nid = \"mac\"\ndisk_free_min = 50\n\n[[machine]]\nid = \"local\"\n"
@@ -976,7 +957,6 @@ fn apply_refuses_a_file_that_leaves_the_build_unable_to_start_and_applies_none_o
 
 #[test]
 fn a_folder_of_an_older_log_the_file_no_longer_lists_leaves_once_its_issue_finishes() {
-    // An older log's hand-made clone, held by an issue being worked.
     let (mut w, _) = world().replay_onto(&Config::parse(ROTA).expect("parse").events(&world()));
     w.apply(&Event::FolderAdded {
         folder: FolderId::new("rota-1"),
@@ -1063,7 +1043,6 @@ fn an_agents_escalate_to_reaches_each_role_it_runs_with_the_ladder_behind_it() {
         ),
         ("wide", "codex", true)
     );
-    // A change of the ladder alone changes the group.
     let none = Config::parse(ROTA).expect("parse");
     assert!(
         none.events(&w)
@@ -1103,8 +1082,6 @@ fn an_escalate_to_that_names_no_agent_or_comes_back_on_itself_is_refused() {
 #[test]
 fn an_agent_on_a_ladder_is_held_to_its_runtime_and_the_effort_cap_to_an_effort_a_runtime_takes() {
     let mut world = runtimes();
-    // A permission the agent a role escalates to cannot take is refused: here
-    // gemini takes auto only, and claude plan too.
     if let Some(gemini) = world
         .catalog
         .get_mut("runtime")
@@ -1129,7 +1106,6 @@ fn an_agent_on_a_ladder_is_held_to_its_runtime_and_the_effort_cap_to_an_effort_a
         "{why}"
     );
     assert!(!why.contains("claude"), "{why}");
-    // The cap is an effort some runtime takes.
     let cap = |value: &str| format!("{ROTA}\n[settings]\neffort_cap = \"{value}\"\n");
     let why = Config::parse(&cap("hihg"))
         .expect("parse")
@@ -1183,7 +1159,6 @@ fn accounts_are_read_on_this_machine_by_default_and_become_events_once() {
         world.account_folders.keys().collect::<Vec<_>>(),
         ["home", "night", "work"]
     );
-    // An account the file no longer declares is removed; one changed is set.
     let fewer = Config::parse(
         &with_accounts("").replace("/home/vimes/.claude-home", "/home/vimes/.claude-second"),
     )
@@ -1334,7 +1309,6 @@ fn variants_are_read_with_their_pieces_and_become_events_once() {
     let world = world_of(&with_variants(""));
     assert_eq!(world.variants.keys().collect::<Vec<_>>(), ["lamp"]);
 
-    // One the file no longer declares is removed.
     let none = Config::parse(ROTA).expect("parsed");
     assert_eq!(
         none.events(&world)[..1],
@@ -1379,7 +1353,6 @@ fn a_config_piece_under_a_session_folder_is_refused() {
             assert!(why.contains(s), "{why}");
         }
     };
-    // The refusal names the variant, the piece and the reason.
     refused(
         "\n[[variant.piece]]\nin = \"config\"\npath = \"projects/k/memory/MEMORY.md\"\ndo = \"add\"\ntext = \"x\"\n",
         &["variant lamp", "piece 4", "session folder", "transcripts"],
@@ -1388,7 +1361,6 @@ fn a_config_piece_under_a_session_folder_is_refused() {
         "\n[[variant.piece]]\nin = \"config\"\npath = \"sessions/x\"\ndo = \"withhold\"\n",
         &["variant lamp", "sessions"],
     );
-    // A work piece at projects/x names a path in the work folder.
     Config::parse(&with_variants(
         "\n[[variant.piece]]\nin = \"work\"\npath = \"projects/x\"\ndo = \"add\"\ntext = \"x\"\n",
     ))

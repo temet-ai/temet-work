@@ -1,12 +1,6 @@
-//! `temet-work check`: reads the machine file and each project's own file at
-//! the head of its default branch and, starting nothing, prints each project
-//! with its checkouts, authors and setup, each agent with the program and
-//! arguments it would start, and each group with its stages, milestones and
-//! agents. It names every value that is not true of this machine: a checkout
-//! that is missing or not a checkout of the project's repository, a runtime
-//! whose program does not run here, an effort or permission its runtime does
-//! not take. The daemon refuses the same values at start and on each save of
-//! the file ([`untrue`]).
+//! `temet-work check`: reads the machine file and each project's own file and,
+//! starting nothing, prints each project, agent and group, naming every value that
+//! is not true of this machine ([`untrue`]).
 
 use std::path::Path;
 use std::process::Command;
@@ -71,7 +65,6 @@ impl Here for Local {
         {
             return Err("is not the top of a git checkout".into());
         }
-        // The address as configured, before any `insteadOf` rewrites it.
         git(path, &["config", "--get", "remote.origin.url"])
             .map_err(|_| "has no remote origin".into())
     }
@@ -92,7 +85,6 @@ impl Here for Local {
     }
 
     fn project_file(&self, path: &Path) -> Result<(String, Option<String>), String> {
-        // A fetch that fails, as offline, leaves what the checkout last fetched.
         let _ = git(path, &["fetch", "--quiet", "origin"]);
         if git(
             path,
@@ -169,10 +161,8 @@ fn line(p: &Program) -> String {
         .join(" ")
 }
 
-/// Whether the daemon holds its machine file to this machine at start and on
-/// each save: not under `TEMET_WORK_SANDBOX`, where tests start daemons on
-/// made-up checkouts and start no third-party program (`.cargo/config.toml`),
-/// unless [`CHECK_HERE`] asks for it. `temet-work check` always does.
+/// Whether the daemon holds its machine file to this machine at start and on each
+/// save: not under `TEMET_WORK_SANDBOX`, unless [`CHECK_HERE`] asks for it.
 pub fn checks_here() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     !set("TEMET_WORK_SANDBOX") || set(CHECK_HERE)
@@ -192,8 +182,6 @@ pub fn untrue(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for p in &config.projects {
-        // A checkout the daemon clones may be missing; once there, it is held
-        // to the project's repository like any other.
         if p.clones && !here.exists(Path::new(&p.path)) {
             continue;
         }
@@ -253,7 +241,6 @@ pub fn check(
         }
     };
     let root = config::worktrees_of(world);
-    // Every value that is not true, not only the first.
     r.untrue.extend(config.paths_refused(&root));
     r.untrue.extend(config.build_refused(world));
     let permission = config
@@ -272,7 +259,6 @@ pub fn check(
                 .iter()
                 .map(|c| (c.machine.clone(), &c.path, c.authors, c.clones)),
         );
-        // Only this machine's checkout can be looked at from here.
         let missing = p.clones && !here.exists(Path::new(&p.path));
         for (n, (machine, path, authors, clones)) in places.into_iter().enumerate() {
             let how = match authors {
@@ -614,7 +600,6 @@ agents = { reviewer = "wide" }
             "{}",
             r.text
         );
-        // Once there, it is held to the project's repository like any other.
         let other = Fake {
             checkouts: [("/home/vimes/src/rota", "https://github.com/klatch/rota")].into(),
             programs: vec!["claude", "gemini"],

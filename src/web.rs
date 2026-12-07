@@ -1,27 +1,6 @@
-//! The read-only status page (`docs/commands.md`, "The status page"): what the
-//! people who filed the issues want to know, served over HTTP from inside the
-//! daemon when the machine file sets `web = "ADDRESS:PORT"`.
-//!
-//! The listener is handed the receiver of the daemon's public view
-//! ([`temet_work_core::PublicView`]) and the page's own token, and nothing
-//! else: it holds no sender to the loop's inbox, so no request to it can reach
-//! the loop. It reads only a request's first line and headers, never a body,
-//! and answers a GET or HEAD of the page, its script, style and typeface, the
-//! projection as JSON, and the page as a server-sent event stream that sends
-//! the page's body again each time it changes.
-//!
-//! The token is its own file ([`token_path`]), made by `temet-work web-token`,
-//! and read again for each request, so a token made anew with `--new` counts
-//! at once and the old one is refused from then on: an event stream opened
-//! with the old one ends at its next wake.
-//! A request carries it as `Authorization: Bearer TOKEN`, or once as
-//! `?token=TOKEN`, which is answered with a cookie that holds it and a
-//! redirect to the same address without it. Any request without it gets 401,
-//! a method other than GET or HEAD 405, and any other path, or a query other
-//! than the token, 404.
-//!
-//! Every text on the page goes through [`escape`], and an address is a link
-//! only when it is an `http` or `https` one ([`link`]).
+//! The read-only status page, served over HTTP from inside the daemon when the
+//! machine file sets `web = "ADDRESS:PORT"`, from the daemon's public view
+//! ([`temet_work_core::PublicView`]) to requests that carry the page's token.
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -148,8 +127,6 @@ pub fn make_token(path: &Path, new: bool) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    // Written beside it and renamed over it, so the file is never there with
-    // another mode or half a token.
     let fresh = path.with_extension("new");
     let _ = std::fs::remove_file(&fresh);
     let written = std::fs::OpenOptions::new()
@@ -211,7 +188,6 @@ pub fn serve(listener: TcpListener, serving: Serving, views: Views) -> std::io::
         .name("web".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                // A connection past the limit is closed unanswered.
                 if open.fetch_add(1, Ordering::SeqCst) >= serving.connections {
                     open.fetch_sub(1, Ordering::SeqCst);
                     continue;
@@ -222,9 +198,6 @@ pub fn serve(listener: TcpListener, serving: Serving, views: Views) -> std::io::
                     std::thread::Builder::new()
                         .name("web-client".into())
                         .spawn(move || {
-                            // A second handle keeps the connection open until
-                            // its place is freed, so a client that saw it close
-                            // and comes back at once finds the place free.
                             let held = stream.try_clone();
                             answer(stream, &serving, views);
                             done.fetch_sub(1, Ordering::SeqCst);
@@ -336,10 +309,7 @@ fn respond(
 fn answer(mut stream: TcpStream, serving: &Serving, views: Views) {
     let _ = stream.set_write_timeout(Some(WRITE_WITHIN));
     let head = head(&mut stream, serving.head_within);
-    // The file is read for each request: a token made anew counts at once. A
-    // file that cannot be read, or is open to others, lets nobody in.
     let token = read_token(&serving.token).unwrap_or_default();
-    // The token alone is the one query the page takes.
     let from_query = head
         .query
         .strip_prefix("token=")
@@ -381,8 +351,6 @@ fn answer(mut stream: TcpStream, serving: &Serving, views: Views) {
         return;
     }
     if from_query.is_some() {
-        // The token goes into a cookie the page's script cannot read, and out
-        // of the address, so it is not left in the history.
         let extra = format!(
             "Location: {}\r\nSet-Cookie: {COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/\r\n",
             head.path
@@ -438,16 +406,9 @@ fn answer(mut stream: TcpStream, serving: &Serving, views: Views) {
     }
 }
 
-/// Sends the page's body now, and again each time the view changes it, until
-/// the connection goes. A body the same as the last one sent is not sent
-/// again, and a follower that reads slowly misses the views built meanwhile
-/// and gets the latest. When [`Serving::keepalive`] has passed since the
-/// stream last sent anything, however many views that left the body the same
-/// came meanwhile, it sends a keepalive event, so a dead connection is
-/// found by its failed write and the page's script sees a silent one, and it
-/// ends when the client has gone or `token`, the token it was opened with, is
-/// no longer the page's. Each view is sent as at the time it is sent, so an
-/// issue done more than fourteen days ago leaves an idle page too.
+/// Sends the page's body now, and again each time the view changes it, with a
+/// keepalive event after [`Serving::keepalive`] of silence, until the client goes or
+/// `token`, the token it was opened with, is no longer the page's.
 fn stream_page(
     mut stream: TcpStream,
     serving: &Serving,
@@ -463,9 +424,6 @@ fn stream_page(
     }
     let alive = format!("event: alive\ndata: {}\n\n", serving.keepalive.as_millis());
     let mut last = String::new();
-    // When the stream was last written to: a keepalive goes once
-    // `serving.keepalive` has passed since then, however often a view that
-    // leaves the body the same has woken the stream meanwhile.
     let mut written = Instant::now();
     loop {
         if closed(&stream) || !read_token(&serving.token).is_ok_and(|t| same(&t, token)) {

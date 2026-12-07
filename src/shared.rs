@@ -1,7 +1,6 @@
-//! The loop's side of a store shared with other daemons: the claims it
-//! decides under ([`crate::claimer`] takes them), the pause once its
-//! renewals have stopped, the events other daemons commit, applied once
-//! each, and the refusal of a command about what another daemon holds.
+//! The loop's side of a store shared with other daemons: the claims it decides under
+//! ([`crate::claimer`]), the events other daemons commit, applied once each, and the
+//! refusal of a command about what another daemon holds.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -95,7 +94,6 @@ impl Shared {
         facts.push(Fact {
             kind: FOLLOWED.into(),
             key: self.claims.daemon.clone(),
-            // JSON, as the store keeps every fact's body.
             body: Some(
                 serde_json::json!({
                     "xid": self.followed_to.xid,
@@ -106,12 +104,9 @@ impl Shared {
         });
     }
 
-    /// Keeps, of `page`, read from where the reader stood at this daemon's
-    /// last commit, each sync another daemon committed before this load of
-    /// an issue this daemon writes. A project's claimant writes its issues'
-    /// syncs, and the issue's holder writes the rows they change once it has
-    /// followed them; one committed while the holder was stopped is in no row
-    /// the load gave it, and the load's reader starts after it.
+    /// Keeps, of `page`, read from where the reader stood at this daemon's last commit,
+    /// each sync another daemon committed before this load of an issue this daemon
+    /// writes.
     pub fn missed(&mut self, world: &World, page: Page) {
         for f in page.events {
             let loaded = self.seqs.get(&f.stream).copied().unwrap_or_default();
@@ -131,8 +126,6 @@ impl Shared {
     /// committed, as the loop applies another daemon's events; their rows go
     /// in the next commit.
     pub fn catch_up(&mut self, host: &mut Host) {
-        // A sync holds the whole of what the tracker says of its issue, so the
-        // last one of each issue is all its rows need.
         let mut last = BTreeMap::new();
         for f in std::mem::take(&mut self.missed) {
             if let Event::IssueSynced { issue, .. } = &f.event {
@@ -185,10 +178,8 @@ impl Shared {
         }
     }
 
-    /// Drops at once the claim a commit refused for `why` names, when another
-    /// daemon now holds it, as the claimer's next turn would: the daemon then
-    /// writes nothing more of that stream instead of sending the refused rows
-    /// again until that turn. Whether `why` named one.
+    /// Drops at once the claim that `why`, a commit's refusal, names when another
+    /// daemon now holds it, and says whether `why` named one.
     pub fn refused(&mut self, host: &mut Host, why: &str) -> bool {
         let Some(on) = store::contract::refused_on(why) else {
             return false;
@@ -219,16 +210,9 @@ impl Shared {
         host.set_claims(Some(self.claims.clone()));
     }
 
-    /// Applies each event of `page` another daemon committed, once: one this
-    /// daemon committed, or one the load or an earlier page held, is passed
-    /// over. An event this build cannot read pauses its project's work, or
-    /// every project's for one under none, until the daemon is upgraded.
-    ///
-    /// A stream another daemon wrote is that daemon's until the claimer says
-    /// otherwise, so this daemon writes none of its rows meanwhile.
-    ///
-    /// Gives the events it applied, so a follower of the view hears them as
-    /// it hears this daemon's own ([`crate::daemon::tell`]).
+    /// Applies once each event of `page` another daemon committed, and gives the
+    /// events it applied. An event this build cannot read pauses its project's work
+    /// until the daemon is upgraded.
     pub fn followed(&mut self, host: &mut Host, page: Page) -> Vec<Event> {
         self.followed_to = self.followed_to.max(page.next);
         let mut learned = false;
@@ -292,13 +276,9 @@ impl Shared {
         }
     }
 
-    /// Takes the numbers a load after a failed commit gives, in place of what
-    /// it held: the world is the load's, so an event it already holds is not
-    /// applied again, and a database restored to lower numbers is not
-    /// expected at the higher ones.
+    /// Takes the numbers a load after a failed commit gives, in place of what it held.
     pub fn loaded(&mut self, after: &AfterLoad) {
         self.seqs.clone_from(&after.seqs);
-        // The commit that failed may have carried the last stamp.
         self.stamped = None;
     }
 
@@ -314,18 +294,13 @@ impl Shared {
         });
     }
 
-    /// Why `command` from `sender` is refused here: it changes an issue
-    /// another daemon holds, or what only the holder of the global stream
-    /// changes. None for a sender the command is not for, such as a person's
-    /// command without the person token: the loop's own check refuses it
-    /// ([`World::admit`]) without naming any daemon.
+    /// Why `command` from `sender` is refused here: it changes an issue another daemon
+    /// holds, or what only the holder of the global stream changes. None for a sender
+    /// the command is not for, which [`World::admit`] refuses.
     pub fn refusal(&self, world: &World, sender: &Sender, command: &Command) -> Option<String> {
         if world.admit(sender, command).is_err() {
             return None;
         }
-        // A step is refused by the loop itself unless this daemon decides for
-        // its issue, with the holder named ([`World::not_deciding`]): the one
-        // test that also lapses its steps.
         let reads = matches!(
             command,
             Command::StartStep { .. }
@@ -347,7 +322,6 @@ impl Shared {
         if reads {
             return None;
         }
-        // A stop is about its agent's issue.
         let stopped = match command {
             Command::Stop { agent } => world.agents.get(agent).and_then(|a| a.issue.as_ref()),
             _ => None,
@@ -388,12 +362,9 @@ impl Shared {
     }
 }
 
-/// Whether the world passes over `event` when it follows it: a workflow set
-/// older than the one kept, or a step, an import of an issue's steps, a
-/// client's record or text, at a lower version than the world keeps, which no
-/// follower of the view hears.
-/// One that waits for its issue's rows is not yet in the world, and is
-/// heard: it applies once they are read, as nothing newer is kept.
+/// Whether the world passes over `event` when it follows it: a workflow set, step,
+/// step import, record or text older than the one the world keeps. One that waits for
+/// its issue's rows is not passed over.
 fn ignored(world: &World, event: &Event) -> bool {
     match event {
         Event::WorkflowSet { workflow } => world

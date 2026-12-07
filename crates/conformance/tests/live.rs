@@ -1,26 +1,6 @@
-//! Each family's contract against the real services: GitHub as tracker and as
-//! code host, Jira, GitLab and herdr-core. tmux's live run is beside its
-//! recorded one in `tests/runner.rs`. They reach the network or start real
-//! terminals, so they run only with the `live` feature and the sandbox off:
-//!
-//! ```sh
-//! TEMET_WORK_SANDBOX= cargo nextest run -p temet-work-conformance --features live --run-ignored only
-//! ```
-//!
-//! Add `-E 'test(herdr)'` (or `github`, `jira`, `gitlab`, `tmux`) for one
-//! service. What each needs:
-//!
-//! - GitHub reads the public repository temet-ai/radar through its REST API,
-//!   with `GITHUB_TOKEN` if set. It never writes.
-//! - Jira reads the project `JIRA_CONTRACT_PROJECT` names, signed in with
-//!   `JIRA_URL`, `JIRA_USER` and `JIRA_TOKEN`. It never writes.
-//! - GitLab reads a public merge request through `glab`, which must be signed
-//!   in, and the issues and milestones of the project `GITLAB_CONTRACT_PROJECT`
-//!   names by its full path, which needs open issues and an active milestone.
-//!   It never writes.
-//! - herdr starts terminals labelled `owner=temet-work` on the local
-//!   herdr-core and removes them again; `TEMET_WORK_CONTRACT_MACHINE` names a
-//!   machine added to the core (`hc machine add`) to start one there too.
+//! Each family's contract against the real services: GitHub, Jira, GitLab and
+//! herdr-core. Run with `TEMET_WORK_SANDBOX= cargo nextest run -p
+//! temet-work-conformance --features live --run-ignored only`.
 
 #![cfg(feature = "live")]
 
@@ -102,8 +82,6 @@ fn jira_passes_the_tracker_contract() {
 #[test]
 #[ignore = "reaches GitLab: run with --features live --run-ignored only and TEMET_WORK_SANDBOX unset"]
 fn gitlab_passes_the_code_host_contract() {
-    // A public project, a merged merge request in it (its iid) and its merge
-    // commit.
     let mut glab = gitlab::codehost::GitLab::default();
     assert_eq!(
         codehost::check_blocking(
@@ -143,14 +121,10 @@ impl runner::Harness for OnHerdr {
     }
 
     fn prompt_program(&self) -> Option<Vec<String>> {
-        // A prompt needs an agent that reports `blocked`; a plain program
-        // reports no status. The fake covers this step.
         None
     }
 
     fn machine(&self) -> Option<String> {
-        // A machine added to this core (`hc machine add`); the run on another
-        // machine happens only when the variable names one.
         std::env::var("TEMET_WORK_CONTRACT_MACHINE")
             .ok()
             .filter(|m| !m.is_empty())

@@ -1,14 +1,6 @@
 //! `temet-work mcp`: the daemon's commands as MCP tools over standard input and
-//! output, so an agent uses temet-work the way a person does: it reads the same
-//! views and runs the same commands, through the same socket as the command line.
-//!
-//! The server has two levels. At `read`, the default, it offers the views:
-//! `status`, `issue`, `closed`, `screen` and `settings`, and the reads of code and CI:
-//! `change`, `show`, `search` and `ci`. At `act` it also offers the commands
-//! that move work, record choices and change settings: `plan`, `ready`, `review`,
-//! `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`, `move`,
-//! `stop`, `start`, `file`, `investigated`, `set` and `unset`. A tool above the
-//! server's level is not listed, and calling it is refused.
+//! output, through the same socket as the command line. At `read`, the default, it
+//! offers the views and reads of code; at `act` also the commands that change things.
 
 use serde_json::{Value, json};
 use temet_work_core::ids::{AgentId, DecisionId, IssueId, ProjectId, RuleId};
@@ -651,8 +643,6 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 .ok_or("approve is missing")?,
             reason: text(args, "reason")?,
         },
-        // A field left out is sent empty, and a cost left out as none: the
-        // daemon refuses the choice with the reason, as it does the command line's.
         "choose" => {
             let given = |key: &str| {
                 args.get(key)
@@ -682,8 +672,6 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 cost: args.get("cost").and_then(Value::as_str).map(String::from),
             }
         }
-        // A field left out is sent empty: the daemon refuses the message with
-        // the reason, as it does the command line's.
         "tell" => {
             let given = |key: &str| {
                 args.get(key)
@@ -799,10 +787,8 @@ fn tool_text(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
-/// Answers one message. `by` is the agent the server runs for and `secret` the
-/// secret it was started with, and `person` the person token it was given, for
-/// a server a person runs; `send` passes a request to the daemon. A
-/// notification gets no answer.
+/// Answers one message, for the agent `by` with `secret`, or a person with `person`;
+/// `send` passes a request to the daemon. A notification gets no answer.
 pub fn handle(
     msg: &Value,
     level: Level,
@@ -875,9 +861,7 @@ pub fn handle(
                 match reply {
                     Ok(Reply::Done { text }) => tool_text(text, false),
                     Ok(Reply::Refused { why }) => tool_text(format!("refused: {why}"), true),
-                    // No tool asks for the view; a reply that holds one is shown as it is.
                     Ok(Reply::View { view }) => tool_text(json!(view).to_string(), false),
-                    // Nor for a repository's state or a write; shown the same way.
                     Ok(
                         reply @ (Reply::Repo { .. }
                         | Reply::Write { .. }
@@ -1123,7 +1107,6 @@ mod tests {
                 }
             }]
         );
-        // A number that is not a whole number is refused before it is sent.
         let mut sent = Vec::new();
         let answer = call(
             Level::Act,

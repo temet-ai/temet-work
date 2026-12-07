@@ -1,12 +1,6 @@
-//! Whether a change to a family's schema is major or minor, and whether a new
-//! schema may be written over the committed one at the version it declares.
-//!
-//! A change is major when it removes or renames a method or a field, makes a
-//! field required that was not, or changes a field's type (its JSON type, a
-//! constant, or the values an enumeration allows). Adding a method or an
-//! optional field, or a value to an enumeration, is minor, and so is any other
-//! difference, such as a changed description. A type renamed with no change to
-//! its fields is no change, because each `$ref` is followed to what it names.
+//! Whether a change to a family's schema is major or minor: major when it removes or
+//! renames a method or field, makes a field required, or changes a field's type, and
+//! minor otherwise. Each `$ref` is followed to what it names.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,10 +53,9 @@ pub fn version(doc: &Value) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
-/// Whether `new` may be written in place of `old`, the latest committed
-/// document of its family (none for the first): a major change needs a higher
-/// major version, any other change a higher minor one or a higher major.
-/// The error names what changed and what to raise.
+/// Whether `new` may be written in place of `old`, the latest committed document of
+/// its family: a major change needs a higher major version, any other change a higher
+/// minor one. The error names what changed and what to raise.
 pub fn may_write(old: Option<&Value>, new: &Value) -> Result<(), String> {
     let Some(old) = old else { return Ok(()) };
     let family = new["family"].as_str().unwrap_or("the family");
@@ -94,7 +87,6 @@ pub fn may_write(old: Option<&Value>, new: &Value) -> Result<(), String> {
 /// `node`, with a `$ref` into the document's `$defs` followed.
 fn resolve<'a>(doc: &'a Value, node: &'a Value) -> &'a Value {
     let mut node = node;
-    // A definition names another at most a few times; the bound stops a loop.
     for _ in 0..8 {
         let Some(name) = node["$ref"]
             .as_str()
@@ -156,8 +148,6 @@ impl<'a> Walk<'a> {
         {
             return;
         }
-        // Two nodes that read the same can still name definitions that differ,
-        // so each is walked to its end.
         let (old, new) = (resolve(self.old, old), resolve(self.new, new));
         for word in ["type", "format", "const"] {
             if old.get(word) != new.get(word) {
@@ -175,8 +165,6 @@ impl<'a> Walk<'a> {
             }
         }
         self.properties(old, new, at);
-        // A tuple, such as an environment variable's (name, value): each
-        // place in turn, and a changed length is a changed type.
         if let (Some(o), Some(n)) = (old["prefixItems"].as_array(), new["prefixItems"].as_array()) {
             if o.len() != n.len() {
                 self.reasons.push(format!(

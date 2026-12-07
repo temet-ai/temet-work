@@ -1,14 +1,6 @@
 //! `temet-work add` and `temet-work new`: a project's two files, from what the
-//! repository says and what a person answers (#271). `add` reads the repository:
-//! its code host and tracker from its remote, whether it has CI, and a setup
-//! command from its lock file. It asks only for what the repository does not
-//! say ([`files::QUESTIONS`]): where its checkout is when given a repository,
-//! how many authors, and which group takes its issues. Each answer is also a
-//! flag, so it runs without a terminal and there refuses, naming the flags it
-//! lacks. It opens a pull request adding `.temet-work/config.toml` when the
-//! default branch has none, and writes the project's entry into the machine
-//! file. `new` creates the repository first, with that file as its first
-//! commit. The daemon runs the same code for the window's Add project.
+//! repository says and what a person answers ([`files::QUESTIONS`]). `new` creates
+//! the repository first, with the project file as its first commit.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -238,7 +230,6 @@ fn default_branch(path: &Path) -> Result<String, String> {
 /// What the checkout at `path` says of its repository, read at the head of its
 /// default branch.
 pub fn read_folder(path: &Path) -> Result<RepoSays, String> {
-    // The address as configured, before any `insteadOf` rewrites it.
     let url = git(path, &["config", "--get", "remote.origin.url"])
         .map_err(|_| format!("{} is not a git checkout with an origin", path.display()))?;
     let repo = repo_of(&url).ok_or_else(|| {
@@ -379,9 +370,6 @@ fn missing(a: &AddAnswers, says: &RepoSays, machine: &Config) -> Vec<&'static st
                             out.push(flag);
                         }
                     }
-                    // A new agent needs an effort when its runtime takes one,
-                    // or when its runtime is not given yet, as check_agent
-                    // refuses one without.
                     if a.effort.is_none() && a.runtime.as_deref().is_none_or(takes_effort) {
                         out.push("effort");
                     }
@@ -465,8 +453,6 @@ fn complete(
             "agent" => a.agent = Some(answer),
             "runtime" => a.runtime = Some(answer),
             "model" => a.model = Some(answer),
-            // An effort the runtime does not take, such as none, is refused
-            // with the efforts it takes (check_agent).
             "effort" => a.effort = Some(answer),
             _ => {}
         }
@@ -571,8 +557,6 @@ fn machine_with(
     let read = Config::parse(&text).map_err(refused)?;
     read.check_paths(&crate::config::default_worktrees())
         .map_err(refused)?;
-    // What the daemon's start checks against this build: an agent's runtime,
-    // model and effort.
     read.check_build(&build()).map_err(refused)?;
     Ok(text)
 }
@@ -645,7 +629,6 @@ fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 /// Proposes `text` as the project file of the checkout at `path`, on a
 /// branch of its own pushed to origin, in a pull request; returns its address.
 fn propose(host: &dyn Host, repo: &str, path: &Path, text: &str) -> Result<String, String> {
-    // The read before fetched and named the default branch.
     let base = git(
         path,
         &[
@@ -656,8 +639,6 @@ fn propose(host: &dyn Host, repo: &str, path: &Path, text: &str) -> Result<Strin
         ],
     )
     .or_else(|_| default_branch(path))?;
-    // Inside the checkout's own git folder: out of the person's file tree, and
-    // writable only by whoever owns the checkout.
     let common = git(
         path,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -693,9 +674,8 @@ fn propose(host: &dyn Host, repo: &str, path: &Path, text: &str) -> Result<Strin
 }
 
 /// `temet-work add`: the project `a.source` names into the machine file at
-/// `machine_path`, holding `machine`, with a pull request adding its project
-/// file when its default branch has none. With `print`, writes nothing and
-/// returns both files.
+/// `machine_path`, with a pull request adding its project file when its default
+/// branch has none. With `print`, writes nothing and returns both files.
 pub fn add(
     a: AddAnswers,
     machine_path: &Path,
@@ -705,8 +685,6 @@ pub fn add(
     print: bool,
 ) -> Result<Added, String> {
     let config = Config::parse(machine).map_err(|e| format!("{}: {e}", machine_path.display()))?;
-    // What is missing is known before the repository is read: whether it was
-    // given as a folder, which is its checkout.
     let given = RepoSays {
         path: Path::new(&a.source).is_dir().then(|| a.source.clone()),
         ..RepoSays::default()
@@ -726,13 +704,10 @@ pub fn add(
         .or_else(|| says.path.clone())
         .unwrap_or_default();
     let mut said = Vec::new();
-    // A repository with no checkout here is cloned where the answer says.
     let mut says = says;
     if !Path::new(&path).is_dir() {
         let address = host.address(&says.repo);
         if print {
-            // Writes nothing where the person works: reads the default branch
-            // from a shallow copy beside the machine file, then removes it.
             says = read_shallow(&address, &says.repo, machine_path)?;
         } else {
             run("git", &["clone", "--quiet", &address, &path], None)?;
@@ -873,16 +848,12 @@ pub fn printed(added: &Added, print: bool) -> String {
     )
 }
 
-/// The daemon's answer to the window's `read_repo` and `add_project`, through
-/// `host`: what a repository says, as JSON, or what `add` did, as
-/// [`printed`] gives it, to the machine file the daemon reads
-/// ([`crate::config::machine_file`]). The window asks no question at a
-/// terminal: its screens have asked them.
+/// The daemon's answer to the window's `read_repo` and `add_project`, through `host`:
+/// what a repository says, as JSON, or what `add` did to the machine file the daemon
+/// reads, as [`printed`] gives it.
 pub fn answer(command: &temet_work_core::Command, host: &dyn Host) -> Result<String, String> {
     match command {
         temet_work_core::Command::ReadRepo { source, path } => {
-            // With the machine file's groups and agents, so the window asks
-            // what add asks: a runtime, model and effort for a new agent only.
             let machine = crate::config::machine_file();
             let listed = std::fs::read_to_string(&machine)
                 .ok()

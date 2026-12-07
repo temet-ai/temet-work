@@ -1,8 +1,6 @@
-//! An account's usage limit, through the daemon on the fake runner: once an
-//! agent's turn ends on a limit error with a reset time, no agent of that
-//! runtime starts on that machine before the reset, the issue that waits
-//! starts at the first round after it, `status` lists the limit, and a daemon
-//! started again during the limit from what the store keeps holds it too.
+//! An account's usage limit, through the daemon on the fake runner: after a limit
+//! error with a reset time, no agent of that runtime starts on that machine before
+//! the reset, `status` lists the limit, and a restarted daemon holds it too.
 
 use runner::TerminalId;
 use temet_work_core::Event;
@@ -86,7 +84,6 @@ fn limited_at_16_45() -> (Host, Titled, FakeRunner) {
     let fake = fake_runner();
     let mut host = limited_host(world(), &tracker, &fake);
     host.advance(nov27(16, 30, 0)).expect("advance");
-    // The group also investigates, and its queue is short.
     assert_eq!(fake_starts(host.logged()), ["refiner-1", "investigator-1"]);
     fake.clone().end_in_error(&TerminalId("t1".into()), LIMIT);
     host.advance(nov27(16, 40, 0)).expect("advance");
@@ -136,8 +133,6 @@ fn no_agent_of_a_limited_runtime_starts_before_the_reset() {
     let view = temet_work_core::view::View::new(host.world(), host.problems());
     assert_eq!(view.accounts.limits.len(), 1, "{:?}", view.accounts.limits);
 
-    // The first round after the reset ends the limit and starts the refiner
-    // ankh#2 waited for, in the same batch.
     let before = host.logged().len();
     host.advance(nov27(17, 41, 0)).expect("advance");
     let batch = &host.logged()[before..];
@@ -160,7 +155,6 @@ fn no_agent_of_a_limited_runtime_starts_before_the_reset() {
 #[test]
 fn a_daemon_started_again_during_a_limit_keeps_it() {
     let (host, tracker, fake) = limited_at_16_45();
-    // The objects a store keeps, as the daemon starts from them.
     let mut again = limited_host(restarted(&host), &tracker, &fake);
     let (account, limit) = the_limit();
     assert_eq!(again.world().limits.get(&account), Some(&limit));
@@ -174,8 +168,6 @@ fn a_daemon_started_again_during_a_limit_keeps_it() {
     assert!(again.world().limits.is_empty());
     assert_eq!(fake_starts(again.logged()).len(), 1, "ankh#2's refiner");
 
-    // The log replays to the same limits as the daemon held, during the limit
-    // and after it.
     assert_eq!(replayed(&host).limits, host.world().limits);
 }
 
@@ -227,7 +219,6 @@ fn a_window_read_at_100_holds_back_a_start_until_a_minute_after_its_reset() {
         .expect("fake")
         .issues
         .push(tracked("city/ankh", "1", 1));
-    // The account's reader says its five hours are used up until 17:40.
     let full = format!(
         "{{\"window_mins\":300,\"used_percent\":100,\"resets_at_s\":{},\"seen_ms\":{},\
          \"confirmed_ms\":{},\"source\":\"statusline\"}}\n",
@@ -275,7 +266,6 @@ fn a_window_read_at_100_holds_back_a_start_until_a_minute_after_its_reset() {
         let shown = if at < nov27(17, 40, 0) {
             "  fake local: held until 17:40; 5h 100% until 17:40"
         } else {
-            // The window has reset; starts wait the minute after it.
             "  fake local: held until 17:40; 5h reset"
         };
         assert!(text.contains(shown), "{text}");
@@ -287,7 +277,6 @@ fn a_window_read_at_100_holds_back_a_start_until_a_minute_after_its_reset() {
         ["refiner-1", "investigator-1", "refiner-2"],
         "ankh#2's refiner starts in the first round after the reset"
     );
-    // The same figures read again log nothing and hold nothing again.
     let read = host
         .logged()
         .iter()
@@ -334,7 +323,6 @@ fn a_status_asked_after_a_quiet_stretch_past_the_reset_shows_reset() {
         status(&mut host, nov27(16, 31, 0)).contains("  fake local: 5h 42% until 17:40\n"),
         "before the reset"
     );
-    // Nothing happens until well past the reset: no batch runs.
     let text = status(&mut host, nov27(18, 30, 0));
     assert!(text.contains("  fake local: 5h reset\n"), "{text}");
 }

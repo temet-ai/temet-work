@@ -1,19 +1,6 @@
-//! The machine file, `~/.config/temet-work/config.toml`: what is true of this
-//! machine (`docs/configuration.md`). Where each project's checkout is and how
-//! many authors work in it, the agents that can run here, the groups that divide
-//! the work and the areas, and this machine's settings of how agents are run.
-//! What is true of a project on any machine is in its own repository, in
-//! `.temet-work/config.toml`, which the code-host part reads
-//! ([`temet_work_core::files`]). Every key of both files, with what it does, is in
-//! [`temet_work_core::files::KEYS`].
-//!
-//! The file is read at start and again each time it is saved ([`prepare`]), and
-//! becomes events, so the log records when a project, folder or group was added,
-//! changed or removed; one the file no longer lists leaves once its work is done.
-//! Settings become `SettingSet` events recorded as made by the file, and a value
-//! the file no longer gives is unset again, unless a person or an agent has set
-//! it since. A file in the shape before #271 stops the start with one message
-//! naming each old key and what replaced it (decision 123).
+//! The machine file, `~/.config/temet-work/config.toml`: what is true of this machine
+//! (`docs/configuration.md`). It is read at start and on each save ([`prepare`]) and
+//! becomes events. Every key is in [`temet_work_core::files::KEYS`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -176,10 +163,9 @@ impl Config {
         Ok(out)
     }
 
-    /// Reads the `[[account]]` tables, refusing an unknown key, a duplicate
-    /// or unusable id, a machine that is neither `local` nor a checkout's, a
-    /// folder that is not a whole path, and two accounts in one folder on one
-    /// machine, since one sign-in lives in one folder only.
+    /// Reads the `[[account]]` tables, refusing an unknown key, a duplicate or unusable
+    /// id, a machine that is neither `local` nor a checkout's, a folder that is not a
+    /// whole path, and two accounts in one folder on one machine.
     fn accounts(table: &toml::Table, projects: &[ProjectConf]) -> Result<Vec<AccountConf>, String> {
         let mut known: Vec<&str> = vec![LOCAL];
         for c in projects.iter().flat_map(|p| &p.checkouts) {
@@ -238,13 +224,9 @@ impl Config {
         Ok(out)
     }
 
-    /// Reads the `[[variant]]` tables, each with its `[[variant.piece]]` tables
-    /// ([`temet_work_core::variants`]): an unknown key, a duplicate or unusable
-    /// id, a piece with both `text` and `from`, a `from` that is not a whole
-    /// path or cannot be read, and what [`Variant::check`] refuses (a path in a
-    /// session folder or naming a sign-in, one that climbs out with `..`, a
-    /// passage that is not one, text over 100 KiB), each naming the variant
-    /// and the piece.
+    /// Reads the `[[variant]]` tables with their `[[variant.piece]]` tables, refusing an
+    /// unknown key, a bad id, a piece with both `text` and `from`, an unreadable `from`,
+    /// and what [`Variant::check`] refuses, each naming the variant and the piece.
     fn variants(table: &toml::Table) -> Result<Vec<Variant>, String> {
         let mut out: Vec<Variant> = Vec::new();
         for v in entries(table, "variant")? {
@@ -342,10 +324,8 @@ impl Config {
         out
     }
 
-    /// The events that bring the world's accounts in line with the file: one
-    /// for each account that is new or changed, and one for each the world
-    /// holds that the file no longer declares. An agent already running keeps
-    /// the account and folder it started with.
+    /// The events that bring the world's accounts in line with the file: one for each
+    /// account that is new or changed, and one for each the file no longer declares.
     fn account_events(&self, world: &World) -> Vec<Event> {
         let mut out: Vec<Event> = world
             .account_folders
@@ -398,10 +378,9 @@ impl Config {
             .collect()
     }
 
-    /// The events that bring the world's build slots in line with the file:
-    /// one for each machine whose slots the file sets otherwise, and one with
-    /// none for each machine the world holds slots for and the file no longer
-    /// gives any.
+    /// The events that bring the world's build slots in line with the file: one for
+    /// each machine whose slots the file changes, and one with none for each machine
+    /// the file no longer gives any.
     fn slot_events(&self, world: &World) -> Vec<Event> {
         let given: BTreeMap<MachineId, usize> = self
             .machines
@@ -606,7 +585,7 @@ pub fn worktrees_of(world: &World) -> PathBuf {
     world.worktrees.clone().unwrap_or_else(default_worktrees)
 }
 
-/// The keys a file in the shape before #271 holds, each with what replaced it.
+/// The keys a file in the old shape holds, each with what replaced it.
 /// Empty for a file in the new shape.
 pub fn old_shape(table: &toml::Table) -> Vec<String> {
     let mut out = Vec::new();
@@ -642,8 +621,6 @@ pub fn old_shape(table: &toml::Table) -> Vec<String> {
                 "[[project]] {id} name: repo = \"{host}:{name}\", the code host and its name for \
                  the repository, and path, the person's own checkout"
             )),
-            // The old docs' Jira and GitLab examples: name for the tracker, repo
-            // for the code host's name.
             (Some(_), Some(repo)) if !repo.contains(':') => out.push(format!(
                 "[[project]] {id} name and repo = \"{repo}\": repo = \"{host}:{repo}\", the code \
                  host and its name together; the tracker's name for the project is \
@@ -680,8 +657,6 @@ pub fn old_shape(table: &toml::Table) -> Vec<String> {
             }
         }
     }
-    // Settings tables that held what an [[agent]] or a project's own file
-    // holds now: [settings], a project's, an area's and a milestone's.
     let mut tables: Vec<(String, &toml::Table)> = Vec::new();
     if let Some(t) = table.get("settings").and_then(toml::Value::as_table) {
         tables.push(("[settings]".into(), t));
@@ -889,10 +864,9 @@ fn needed(entry: &toml::Table, table: &str, key: &str, at: &str) -> Result<Strin
         .and_then(|v| word(v, &format!("{at} {key}")))
 }
 
-/// The checkout a `[[project]]` or `[[project.checkout]]` `entry` of project
-/// `id` names, and whether the daemon clones it when it is missing: its
-/// `path`, which must exist, or `<folders_in>/<id>`, which the daemon clones.
-/// Exactly one of the two is given; `folders_in` is a whole path.
+/// The checkout a `[[project]]` or `[[project.checkout]]` `entry` of project `id`
+/// names, and whether the daemon clones it: its `path`, which must exist, or
+/// `<folders_in>/<id>`, which the daemon clones. Exactly one of the two is given.
 fn checkout_path(entry: &toml::Table, id: &str, at: &str) -> Result<(String, bool), String> {
     match (entry.get("path"), entry.get("folders_in")) {
         (Some(path), None) => Ok((word(path, &format!("{at} path"))?, false)),
@@ -922,10 +896,9 @@ fn checkout_path(entry: &toml::Table, id: &str, at: &str) -> Result<(String, boo
     }
 }
 
-/// Reads the settings table `table` of the file at `scope`: scalars are the
-/// settings for every role, a table named for a role holds that role's. A
-/// setting whose home is the project file, or that no file holds, is refused
-/// naming where it belongs.
+/// Reads the settings table `table` of the file at `scope`: scalars are the settings
+/// for every role, a table named for a role holds that role's. A setting that belongs
+/// in another file is refused naming where it belongs.
 fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result<(), String> {
     let mut read = |role: Option<Role>, key: &str, value: &toml::Value| {
         let at = table_name(scope, role);
@@ -943,8 +916,6 @@ fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result
         Ok::<(), String>(())
     };
     for (key, value) in table {
-        // `account.codex = [...]` unquoted is TOML's table `account`; it
-        // means the key `account.codex`, as the quoted form does.
         if let (accounts::ACCOUNT, toml::Value::Table(inner)) = (key.as_str(), value) {
             for (runtime, value) in inner {
                 read(None, &format!("{key}.{runtime}"), value)?;
@@ -1008,7 +979,6 @@ fn value_of(key: &str, value: &toml::Value) -> Result<Value, String> {
             Value::Number(u64::try_from(*n).map_err(|_| format!("{key} cannot be {n}"))?)
         }
         toml::Value::String(t) => Value::Text(t.clone()),
-        // A list of account names, kept as one value with commas between.
         toml::Value::Array(items) if key.split('.').next() == Some(accounts::ACCOUNT) => {
             let names = items
                 .iter()
@@ -1388,9 +1358,6 @@ impl Config {
     fn check(&self) -> Result<(), String> {
         let mut projects = BTreeSet::new();
         for p in &self.projects {
-            // Its worktrees are `<worktrees>/<id>/<n>`: an id with a slash,
-            // `..` or a leading `/` would put them, and their removal,
-            // outside that folder.
             if !plain_name(&p.id) {
                 return Err(format!(
                     "project id \"{}\" is not a plain name: it names the folder of its worktrees, \
@@ -1494,8 +1461,6 @@ impl Config {
                     g.id
                 ));
             }
-            // An unknown agent is named with the roles it would run as: its own
-            // role in agents, or every role agent stands for.
             let mut runs: BTreeMap<&str, Vec<String>> = BTreeMap::new();
             for step in &g.does {
                 let role = step.role();
@@ -1826,10 +1791,9 @@ impl Config {
         Ok(ladder)
     }
 
-    /// Why this build cannot run with the file: a setting that names a runner
-    /// it lacks, an agent whose runtime it lacks, or a model, effort or
-    /// permission an agent's runtime does not take (its harness says which).
-    /// Every reason, one after another.
+    /// Every reason this build cannot run with the file: a setting that names a runner
+    /// it lacks, an agent whose runtime it lacks, or a model, effort or permission an
+    /// agent's runtime does not take.
     pub fn check_build(&self, world: &World) -> Result<(), String> {
         let all = self.build_refused(world);
         if all.is_empty() {
@@ -1845,8 +1809,6 @@ impl Config {
             Ok(w) => w,
             Err(e) => return vec![e],
         };
-        // A setting may name an account the file declares and the world has
-        // not taken in yet.
         let mut world = world.clone();
         for e in self.account_events(&world) {
             world.apply(&e);
@@ -1906,22 +1868,13 @@ impl Config {
         out
     }
 
-    /// The events that bring `world` in line with this file: one for each
-    /// project, folder or group that is new or changed, or that `world` holds
-    /// and the file no longer lists. The removals come first: a group, then a
-    /// folder, then a project, each in the order the world holds them. One
-    /// already leaving is not removed again, and one leaving that the file lists
-    /// again is added again.
+    /// The events that bring `world` in line with this file: one for each project,
+    /// folder or group that is new, changed, or no longer listed. The removals come
+    /// first: groups, then folders, then projects.
     pub fn events(&self, world: &World) -> Vec<Event> {
-        // The machines' build slots come before anything that could place an
-        // author, so a value changed while the daemon was stopped holds from
-        // the first placement.
         let mut out = self.slot_events(world);
-        // The accounts before the settings that name them.
         out.extend(self.account_events(world));
         out.extend(self.variant_events(world));
-        // First, so an issue in the loop of a project removed is never out of
-        // its group's scope while the group's new list leaves the project out.
         let groups: BTreeSet<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();
         for g in world.groups.values() {
             if !g.leaving && !groups.contains(g.id.0.as_str()) {
@@ -1949,8 +1902,6 @@ impl Config {
         }
         for p in &self.projects {
             let id = ProjectId::new(&p.id);
-            // A project in an area whose tracker holds its issues has none of
-            // its own; else its code host's tracker, until its own file names one.
             let area_tracks = self
                 .areas
                 .iter()
@@ -2016,7 +1967,6 @@ impl Config {
                     kind: f.kind.clone(),
                 });
             }
-            // A new folder starts as one whose checkout must exist.
             let clones = world.folders.get(&id).is_some_and(|w| w.clones);
             if clones != f.clones {
                 out.push(Event::FolderClones {
@@ -2025,11 +1975,9 @@ impl Config {
                 });
             }
         }
-        // Before the groups, so what a group takes on already has its settings.
         if let Ok(wanted) = self.wanted() {
             for (key, value) in &wanted {
                 let current = world.settings.get(key);
-                // Not over a value a person or an agent has set since.
                 if current.is_none_or(|e| e.by == FILE && &e.value != value) {
                     out.push(Event::SettingSet {
                         scope: key.0.clone(),
@@ -2040,9 +1988,6 @@ impl Config {
                     });
                 }
             }
-            // A project the world holds and the file no longer lists keeps the
-            // file's settings for it and its milestones while its issues in the
-            // loop finish; they go with it (`World::drop_left`).
             let unlisted = |p: &ProjectId| {
                 world.projects.contains_key(p) && !self.projects.iter().any(|c| c.id == p.0)
             };
@@ -2158,9 +2103,8 @@ pub fn agent_refused(a: &AgentConf, runtimes: &settings::Choice) -> Vec<String> 
     out
 }
 
-/// The runtime, model and effort settings a person or an older file set before
-/// #271 anywhere but one issue, which the groups' agents replace and which are
-/// no longer read: each with where it is. The daemon names them once at start.
+/// The runtime, model and effort settings set anywhere but one issue, which the
+/// groups' agents replace and which are no longer read, each with where it is.
 pub fn replaced(world: &World) -> Vec<String> {
     world
         .settings
@@ -2184,12 +2128,9 @@ pub struct Prepared {
     events: Vec<Event>,
 }
 
-/// The machine file `text`, the file at `path`, checked whole against `world`:
-/// the daemon's start and each save of the file. It is refused when it does not
-/// parse, is in the old shape, has two authors share a path, names what this
-/// build lacks ([`Config::check_build`]), or leaves a world that cannot start
-/// ([`World::unready`]). Nothing is applied here, so a file refused changes
-/// nothing.
+/// The machine file `text` at `path`, checked whole against `world` without applying
+/// it. Refused when it does not parse, is in the old shape, has two authors share a
+/// path, names what this build lacks, or leaves a world that cannot start.
 pub fn prepare(world: &World, path: &Path, text: &str) -> Result<Prepared, String> {
     let at = |e: String| format!("{}: {e}", path.display());
     let config = Config::parse(text).map_err(at)?;

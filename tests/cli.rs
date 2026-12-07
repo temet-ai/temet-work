@@ -10,8 +10,6 @@ fn temet_work(args: &[&str]) -> Command {
     command
         .args(args)
         .env("TEMET_WORK_SOCKET", socket)
-        // A daemon the caller's shell names, such as another machine's over
-        // SSH, is never this test's.
         .env_remove("TEMET_WORK_DAEMON")
         .env_remove("TEMET_WORK_AGENT_TOKEN")
         .env_remove("WAYLAND_DISPLAY")
@@ -107,7 +105,6 @@ fn alone_it_lists_the_commands_to_an_agent_and_without_a_desktop() {
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, usage);
     }
-    // A stand-in started at once marks `ran` within a few milliseconds.
     std::thread::sleep(std::time::Duration::from_millis(30));
     let ran = opened.with_file_name("ran");
     assert!(!ran.exists(), "a window was opened");
@@ -198,7 +195,6 @@ fn help_lists_the_reads_and_a_read_it_cannot_send_exits_2() {
             "{form} in:\n{text}"
         );
     }
-    // Not understood, and understood with no daemon to answer: both exit 2.
     for args in [
         &["show"][..],
         &["ci", "watch"][..],
@@ -209,10 +205,8 @@ fn help_lists_the_reads_and_a_read_it_cannot_send_exits_2() {
     }
 }
 
-/// `temet-work ext test` on an example extension in `tests/ext/`, with the
-/// daemon's socket pointing at nothing and no folder on `PATH` that holds
-/// herdr-core's `hc`: a check that needed a daemon or a terminal service would
-/// fail.
+/// `temet-work ext test` on an example extension in `tests/ext/`, with the daemon's
+/// socket pointing at nothing and no `hc` on `PATH`.
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
@@ -342,8 +336,6 @@ fn ext_test_passes_the_example_tracker() {
         said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.2"),
         "{said}"
     );
-    // With its token in a variable cargo sets for this test: clacks answers
-    // only when the token reached it with each call.
     let out = ext_test_with(
         &["--project", "night-watch", "--secret", "env:CARGO_PKG_NAME"],
         "tracker/clacks",

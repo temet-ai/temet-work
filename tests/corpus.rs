@@ -1,7 +1,6 @@
-//! A session that runs a corpus variant (#393), end to end on this machine with
-//! a fake `claude`: the variant replaces the project's AGENTS.md, an author
-//! commits, and neither the branch nor the work folder nor the account's folder
-//! shows it.
+//! A session that runs a corpus variant, end to end on this machine with a fake
+//! `claude`: the variant replaces the project's AGENTS.md, an author commits, and
+//! neither the branch nor the work folder nor the account's folder shows it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -104,7 +103,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&home).expect("home");
 
-    // The account: a sign-in, its settings, a rules file and a session folder.
     write(&account.join(".credentials.json"), "{\"token\":\"spent\"}");
     write(&account.join(".claude.json"), "{\"userID\":\"vimes\"}");
     write(&account.join("settings.json"), "{\"model\":\"opus\"}");
@@ -112,8 +110,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
     std::fs::create_dir_all(account.join("projects")).expect("projects");
     let before_files = files(&account);
 
-    // A fake `claude` that says the folder it is run in is signed in, and the
-    // test's own `temet-work`, which `before` runs by name.
     write(
         &bin.join("claude"),
         "#!/bin/sh\nprintf '{\"loggedIn\":true,\"configDirectory\":\"%s\"}' \"$CLAUDE_CONFIG_DIR\"\n",
@@ -127,7 +123,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         .expect("link");
     let path = format!("{}:/usr/bin:/bin", bin.display());
 
-    // A seed repository, its bare origin and a worktree of it.
     let seed = dir.join("seed");
     std::fs::create_dir_all(&seed).expect("seed");
     git(&seed, &["init", "-q", "-b", "main"]);
@@ -142,8 +137,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
     let base = git(&worktree, &["rev-parse", "HEAD"]).trim().to_string();
     assert!(origin.is_dir());
 
-    // The author's launch, under the account, running a variant that replaces
-    // the project's AGENTS.md text.
     let dest = variants.join("author-1");
     let launch: Launch = serde_json::from_value(serde_json::json!({
         "agent": "author-1",
@@ -183,7 +176,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         panic!("not a run");
     };
 
-    // The program runs under the variant's folder, and reads its sign-in in the account's.
     let account_text = account.to_string_lossy().into_owned();
     assert_eq!(
         var(&program, "CLAUDE_SECURESTORAGE_CONFIG_DIR"),
@@ -194,7 +186,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         [dest.to_string_lossy().as_ref()]
     );
 
-    // `before` builds the folder, proves its sign-in and trusts the worktree.
     let built = run(&before.expect("a build"), &path, &home, &dir);
     assert!(
         built.status.success(),
@@ -202,7 +193,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         String::from_utf8_lossy(&built.stderr)
     );
 
-    // An author works in the worktree under the program's environment and commits.
     let commit = Command::new("sh")
         .arg("-c")
         .arg("echo 'fn tock() {}' > tock.rs && git add -A && git -c user.name=Vimes -c user.email=v@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m work")
@@ -233,8 +223,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
     );
     assert!(git(&worktree, &["status", "--porcelain"]).trim().is_empty());
 
-    // The variant's settings leave the worktree's AGENTS.md out, and its rules
-    // folder holds the replacement.
     let settings: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dest.join("settings.json")).expect("settings"),
     )
@@ -255,7 +243,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         std::fs::read_to_string(dest.join("rules/temet-variant/AGENTS.md.md")).expect("rule"),
         "Marker sentence."
     );
-    // The trust step wrote into the variant's copy, not the account's.
     let trusted = std::fs::read_to_string(dest.join(".claude.json")).expect("trusted");
     assert!(trusted.contains("hasTrustDialogAccepted"), "{trusted}");
     assert!(
@@ -263,7 +250,6 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         "no sign-in copied"
     );
 
-    // Every file in the account's folder is as it was.
     assert_eq!(files(&account), before_files);
     let _ = std::fs::remove_dir_all(&dir);
 }

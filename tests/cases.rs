@@ -1,14 +1,5 @@
-//! The five cases of #271, each set up from its two files, given as text: the
-//! machine file and each project's `.temet-work/config.toml`.
-//!
-//! 1. temet-work itself: Rust, GitHub issues and CI, no setup; a merged change
-//!    is done.
-//! 2. A Python project with its own CI and `setup = "uv sync"`: the setup runs
-//!    in each worktree before its author, and nothing runs after a merge.
-//! 3. A project worked in its main folder.
-//! 4. A group that only refines and plans, and a group that only researches.
-//! 5. Agents on claude, codex, gemini and opencode with OpenRouter, each with
-//!    its model, and its effort where the runtime takes one.
+//! Five kinds of project, each set up from its two files given as text: the machine
+//! file and the project's `.temet-work/config.toml`.
 
 #![cfg(all(
     feature = "harness-claude",
@@ -194,7 +185,6 @@ impl Run {
             replies: vec![],
             tests: None,
         });
-        // CI passes, which starts the reviewer.
         self.apply(Event::ChecksFinished {
             issue: self.issue.clone(),
             passed: true,
@@ -301,7 +291,6 @@ agents = { refiner = "opus", reviewer = "opus", arbiter = "opus" }
         [Role::Refiner, Role::Author, Role::Reviewer],
         "one group does every stage it names"
     );
-    // A merged change is done: the close and the folder let go, nothing run.
     assert!(
         after
             .iter()
@@ -354,12 +343,9 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
             ..Plan::default()
         },
     });
-    // The worktree is prepared first, and no author starts before it is.
     let prepares = run.prepares();
     assert_eq!(prepares.len(), 1, "{prepares:?}");
     assert!(!run.started.contains(&Role::Author));
-    // The runner part prepares it with git and then the project's setup, in
-    // the worktree, before it reports it prepared.
     let fake = runner::fake::FakeRunner::named("herdr").prints("-c", "done\n");
     let mut part = runner::Runners::default();
     part.add(Box::new(fake.clone()));
@@ -384,7 +370,6 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
     };
     assert!(git[2].contains("worktree add --detach"), "{git:?}");
     assert_eq!(setup[4..], ["/srv/worktrees/ledger/1", "uv sync"]);
-    // The setup the project file names is what runs in the worktree.
     let Effect::Prepare { folder, issue } = prepares[0].clone() else {
         unreachable!()
     };
@@ -412,7 +397,6 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
         run.started.contains(&Role::Author),
         "the author starts once it is set up"
     );
-    // On to the merge, after which nothing runs.
     let mut rest = Run {
         w: run.w.clone(),
         issue: run.issue.clone(),
@@ -468,14 +452,12 @@ fn case_3_a_project_worked_in_its_main_folder_switches_back_after_its_merge() {
     let main = &run.w.folders[&temet_work_core::ids::FolderId::new("ledger/main")];
     assert_eq!(main.kind, FolderKind::Main);
     assert_eq!(main.path, "/home/vimes/src/ledger");
-    // Its author still runs: the branch is not switched under it.
     assert!(
         after
             .iter()
             .all(|e| matches!(e, Effect::Close { .. } | Effect::ReleaseFolder { .. })),
         "{after:?}"
     );
-    // Once its end is reported, the switch back is the only command.
     let author = run
         .w
         .agents
@@ -535,7 +517,6 @@ queue_low = 3
 agent = "wide"
 "#;
     let w = world(machine, &[("rota", "[checks]\nci = true\n", &[])]);
-    // The research group finds the queue short and starts an investigator.
     let events = w.investigation_events(0, true);
     assert!(
         events.iter().all(
@@ -555,8 +536,6 @@ agent = "wide"
             ..Plan::default()
         },
     });
-    // The refine-only group started a refiner, the research group an
-    // investigator, and the planned issue waits: no group authors it.
     assert_eq!(run.started, [Role::Refiner, Role::Investigator]);
     assert_eq!(run.stage(), Stage::Ready);
     let i = &run.w.issues[&run.issue];
@@ -660,7 +639,6 @@ agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "wide
         arbiter.contains("openrouter/google/gemini-2.5-pro#high"),
         "{arbiter}"
     );
-    // A plan's plain model for the codex author is refused: opus is claude's.
     run.apply(Event::AgentStarted {
         effort: None,
         brief: None,

@@ -1,9 +1,6 @@
-//! The read-only status page: the daemon's loop and the page's listener on
-//! 127.0.0.1, asked over raw TCP. The page answers only with its own token,
-//! runs no command however one is put to it, changes when the view changes,
-//! shows only what the public view holds, and escapes what the filers of
-//! issues wrote. The daemon serves it only when `web` is set, and does not
-//! start without the page's token file.
+//! The read-only status page on 127.0.0.1, asked over raw TCP: it answers only with
+//! its own token, runs no command, changes when the view changes, and shows only what
+//! the public view holds, escaped.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,7 +27,7 @@ use temet_work_core::{Command, Due, Event, Host, Part, Verdict, Wake, World};
 /// The page's token in these tests.
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// A token from another file, as the TCP transport's (#75) would be.
+/// A token from another file, as the TCP transport's would be.
 const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 /// The projection an older daemon sent, from the core's fixtures.
@@ -135,10 +132,8 @@ fn start(name: &str) -> Running {
     start_with(web::Serving::new(token_file(name)))
 }
 
-/// Starts the loop over [`world`], on `serving`'s clock, and the page's
-/// listener on 127.0.0.1:0 as `serving` says. The listener is built from the
-/// loop's public view receiver and `serving` alone: it is handed nothing that
-/// sends to the loop.
+/// Starts the loop over [`world`], on `serving`'s clock, and the page's listener on
+/// 127.0.0.1:0, built from the loop's public view receiver and `serving` alone.
 fn start_with(serving: web::Serving) -> Running {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let wake = Arc::new(Mutex::new(Wake::none()));
@@ -168,14 +163,12 @@ fn start_with(serving: web::Serving) -> Running {
         store,
         full,
     };
-    // The loop's first batch publishes the first view.
     running.news(Event::Resumed);
     let began = Instant::now();
     while view_with(&running, &token).projects.is_empty() {
         assert!(began.elapsed() < Duration::from_secs(5), "no first view");
         std::thread::sleep(Duration::from_millis(1));
     }
-    // The full view goes out once its batch is kept, after the public one.
     while running.full.borrow().is_none() {
         assert!(
             began.elapsed() < Duration::from_secs(5),
@@ -524,7 +517,6 @@ fn commands() -> Vec<Command> {
         Command::Repo {
             repo: "ankh-morpork/watch".into(),
         },
-        // A write a person would fear from the page: merging a pull request.
         Command::Write {
             repo: "ankh-morpork/watch".into(),
             id: "w-1".into(),
@@ -723,7 +715,6 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     let before = view(&r);
     assert!(!before.held);
     assert_eq!(stage_of(&before, "2"), StageWord::Working);
-    // What the loop has applied, and its full view, before the requests.
     let applied = r.applied();
     let mut full = r.full.clone();
     full.mark_unchanged();
@@ -739,12 +730,9 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     ];
     let auth = format!("Authorization: Bearer {TOKEN}");
     let mut tries = Vec::new();
-    // Every command in every form, each on the next path in turn: with more
-    // commands than paths, every path is tried in every form too.
     for (n, command) in all.iter().enumerate() {
         let request = temet_work_core::Request::new(None, command.clone());
         let line = serde_json::to_string(&request).expect("json");
-        // The JSON line the socket takes, as the first line of a stream.
         tries.push(format!("{line}\n{auth}\r\n\r\n"));
         let path = paths[n % paths.len()];
         tries.push(format!(
@@ -761,7 +749,6 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
         ));
     }
     assert!(all.len() >= paths.len(), "every path is tried");
-    // Sent from a few threads at once.
     std::thread::scope(|scope| {
         for share in tries.chunks(tries.len().div_ceil(8)) {
             scope.spawn(move || {
@@ -776,15 +763,11 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
             });
         }
     });
-    // Nothing reached the loop: it applied no event and its full view did
-    // not change.
     assert!(
         !full.has_changed().expect("the loop runs"),
         "the loop's view changed"
     );
     assert_eq!(r.applied(), applied);
-    // And nothing is still on its way: an event sent now is applied, and is
-    // the one event applied since.
     let mark = Event::SettingSet {
         scope: temet_work_core::settings::Scope::Global,
         role: None,
@@ -803,8 +786,6 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     }
     let since = r.applied()[applied.len()..].to_vec();
     assert_eq!(since, [mark], "only the mark was applied");
-    // So the daemon is not held, no stage moved, and the issue a refine would
-    // have retitled keeps its title.
     let after = view(&r);
     assert!(!after.held, "the daemon is not held");
     assert_eq!(stage_of(&after, "2"), StageWord::Working);
@@ -927,14 +908,11 @@ fn a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams() {
     assert_eq!(get(r.at, "/view.json", Some(&old)).status, 200);
     let mut stream = Stream::open_with(r.at, &old);
     stream.next(Duration::from_secs(5)).expect("the page");
-    // As `temet-work web-token --new` replaces it (its own test runs it).
     web::make_token(&file, true).expect("a new token");
     let new = web::read_token(&file).expect("the new token");
     assert_ne!(new, old);
-    // The running page takes the new token and refuses the old, at once.
     assert_eq!(get(r.at, "/view.json", Some(&old)).status, 401);
     assert_eq!(get(r.at, "/view.json", Some(&new)).status, 200);
-    // The stream opened with the old token ends at its next wake.
     let began = Instant::now();
     while stream.next_event(Duration::from_secs(2)).is_some() {
         assert!(began.elapsed() < Duration::from_secs(2), "the stream ends");
@@ -955,17 +933,13 @@ fn a_follower_that_left_frees_its_place_at_the_next_keepalive() {
     {
         let mut first = Stream::open(r.at);
         first.next(Duration::from_secs(5)).expect("the page");
-        // With nothing changed, a follower is sent a keepalive, named so the
-        // page's script can tell a quiet stream from a dead one.
         let (name, data) = first
             .next_event(Duration::from_secs(2))
             .expect("a keepalive");
         assert_eq!((name.as_str(), data.as_str()), ("alive", "20"));
         let mut second = Stream::open(r.at);
         second.next(Duration::from_secs(5)).expect("the page");
-        // Both places are taken: a request now is closed unanswered.
         assert_eq!(get(r.at, "/view.json", Some(TOKEN)).status, 0);
-        // Both followers go without a word, and the view does not change.
     }
     assert!(
         answers_within(r.at, Duration::from_secs(1)),
@@ -996,8 +970,6 @@ fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepa
     .expect("serving");
     let mut stream = Stream::open(at);
     stream.next(Duration::from_secs(5)).expect("the page");
-    // A daemon logging events less than a keepalive apart: each view differs
-    // from the last only in its time, which the body does not show.
     let busy = std::thread::spawn(move || {
         for n in 1..=60 {
             let mut view = base.clone();
@@ -1021,7 +993,6 @@ fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepa
     }
     busy.join().expect("the views");
     assert_eq!(pages, 0, "the body did not change");
-    // One each 5 ms with nothing else sent: 12 in 60 ms.
     assert!(alive >= 4, "{alive} keepalives in 60 ms");
 }
 
@@ -1037,7 +1008,6 @@ fn a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline() {
         .expect("timeout");
     let mut writer = slow.try_clone().expect("a writer");
     let began = Instant::now();
-    // A byte each 5 ms, far inside any wait for one read: 1 s of head.
     std::thread::spawn(move || {
         for b in format!("GET / HTTP/1.1\r\nX-Slow: {}", "a".repeat(200)).bytes() {
             if writer.write_all(&[b]).is_err() {
@@ -1053,8 +1023,6 @@ fn a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline() {
         "cut off after {:?}",
         began.elapsed()
     );
-    // It is refused: answered 401, or, when a byte it sent after the close
-    // reached the closed socket first, reset, which drops the 401 unread.
     let answer = String::from_utf8_lossy(&answer);
     match read {
         Ok(_) => assert!(answer.starts_with("HTTP/1.1 401"), "{answer}"),
@@ -1098,7 +1066,6 @@ fn an_issue_done_15_days_ago_leaves_an_idle_page() {
     let mut stream = Stream::open(r.at);
     let first = stream.next(Duration::from_secs(5)).expect("the page");
     assert!(first.contains("Ring the bells"), "{first}");
-    // Fifteen days on, with no event since, the page leaves it out.
     NOW.store(1_795_000_000_000 + 3_600_000 + 15 * DAY, Ordering::SeqCst);
     assert_eq!(view(&r).projects[0].done, []);
     let later = stream
@@ -1213,8 +1180,6 @@ fn neither_a_private_field_nor_a_folders_path_reaches_the_json_or_the_page() {
         checkout: "/home/vimes/watch".into(),
         path: PATH.into(),
     };
-    // The keys of problems as the host lists them; their texts never reach
-    // the projection.
     let problems: Vec<String> = vec![
         "run author-2".into(),
         remove.describe(),
@@ -1227,7 +1192,6 @@ fn neither_a_private_field_nor_a_folders_path_reaches_the_json_or_the_page() {
     for (what, text) in [("the JSON", &json), ("the page", &page)] {
         assert!(!text.contains(MARK), "{what}: {text}");
         assert!(!text.contains(PATH), "{what}: {text}");
-        // The decision is there, with the folder in place of its path.
         assert!(
             text.contains("Is the clock wound in folder yard-1?"),
             "{what}: {text}"
@@ -1237,7 +1201,6 @@ fn neither_a_private_field_nor_a_folders_path_reaches_the_json_or_the_page() {
             "{what}: {text}"
         );
     }
-    // The worktree's problem is the project's, not the daemon's.
     assert_eq!(view.daemon_problems, 2, "tracker and config");
     assert!(
         view.projects[0]
@@ -1257,10 +1220,6 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
         .next(Duration::from_secs(5))
         .expect("the page at once");
     assert!(first.contains("stage-working"), "{first}");
-    // An event that changes nothing on the page sends nothing: a setting
-    // changes the loop's full view and not the page. Once the full view has
-    // changed, that batch is published, so the next page the stream sends
-    // must be the one after the move below.
     let mut full = r.full.clone();
     full.mark_unchanged();
     r.news(Event::SettingSet {
@@ -1295,7 +1254,6 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
         "the page after the move, with no page sent for the setting: {second}"
     );
     assert!(second.contains("watch#41"), "{second}");
-    // A stream opened later is sent the page as it is now, first.
     let mut later = Stream::open(r.at);
     let now = later
         .next(Duration::from_secs(5))
@@ -1341,7 +1299,6 @@ fn the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests(
                     pull.number
                 );
             }
-            // No other issue's pull request is in its row.
             assert_eq!(
                 row.matches("<span class=\"pull\">").count(),
                 i.pulls.len(),
@@ -1351,7 +1308,6 @@ fn the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests(
         }
     }
     assert_eq!(rows.len(), open, "a row for each open issue and no more");
-    // Waiting on a person comes first.
     let waiting = page.find("Waiting on a person").expect("the section");
     let first_issue = page.find("Count the spoons").expect("an issue");
     assert!(waiting < first_issue);
@@ -1377,7 +1333,6 @@ fn open_rows(page: &str) -> std::collections::BTreeMap<String, &str> {
 
 #[test]
 fn each_issues_row_shows_its_stage_word_its_pull_requests_states_and_when_it_changed() {
-    // The word a person reads for each stage an open issue can be in.
     let words = [
         (StageWord::New, "new"),
         (StageWord::Refining, "refining"),
@@ -1388,8 +1343,6 @@ fn each_issues_row_shows_its_stage_word_its_pull_requests_states_and_when_it_cha
         (StageWord::Arbitration, "with arbiter"),
         (StageWord::Merging, "merging"),
     ];
-    // When each changed, as an instant and as the page writes it until its
-    // script writes the reader's own time; the first never changed.
     let changed = [
         None,
         Some(("2026-11-18T12:08:43Z", "2026-11-18 12:08 UTC")),
@@ -1415,10 +1368,7 @@ fn each_issues_row_shows_its_stage_word_its_pull_requests_states_and_when_it_cha
             url: None,
             title: format!("Polish badge {n}"),
             stage: *stage,
-            // 1 h 2 min 3 s apart, from the fixture's own time.
             updated_ms: (n > 0).then(|| 1_795_000_000_000 + n as u64 * 3_723_000),
-            // Each has one pull request merged and one open, but the first,
-            // which has only an open one.
             pulls: if n == 0 {
                 vec![pull(200, false)]
             } else {
@@ -1503,7 +1453,6 @@ fn the_pages_text_holds_only_the_projections_fields() {
     let view: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
     let mut allowed: BTreeSet<String> = BTreeSet::new();
     let mut allow = |text: &str| allowed.extend(words(&web::escape(text)));
-    // The page's own words.
     allow(
         "temet-work status not live yet Waiting on a person Held since · takes no new work \
          until a person resumes it Problem Problems details with the person running Approved, for to merge Overturned Decision Chosen \
@@ -1514,7 +1463,6 @@ fn the_pages_text_holds_only_the_projections_fields() {
     for word in StageWord::ALL {
         allow(&word.name().replace('_', " "));
     }
-    // The projection's fields.
     let utc = |t: u64| web::utc(t);
     if let Some(t) = view.held_since {
         allow(&utc(t));
@@ -1619,7 +1567,6 @@ fn nothing_the_filers_wrote_can_run_script_in_the_page() {
     let lower = page.to_lowercase();
     assert!(!lower.contains("href=\"javascript:"), "{page}");
     assert!(!lower.contains("href=\"data:"), "{page}");
-    // The page's one script is its own file.
     assert_eq!(page.matches("<script").count(), 1);
     assert!(page.contains("<script src=\"/page.js\" defer></script>"));
 }
@@ -1747,7 +1694,6 @@ fn listening(pid: u32) -> Vec<String> {
         .flat_map(|t| t.lines().skip(1).map(String::from).collect::<Vec<_>>())
         .filter_map(|line| {
             let cols: Vec<&str> = line.split_whitespace().collect();
-            // State 0A is LISTEN; the tenth column is the socket's inode.
             (cols.get(3) == Some(&"0A") && cols.get(9).is_some_and(|i| inodes.contains(*i)))
                 .then(|| cols[1].to_string())
         })
@@ -1771,13 +1717,10 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
     }
 }
 
-// It reads the daemon's open ports from `/proc`, which only Linux has.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_page_answers_status_with_its_database_over_tcp_and_the_page_refuses_the_tcp_token()
  {
-    // One database for both daemons, which start at once under names of
-    // their own.
     let db = Database::new();
     let quiet_dir = folder("ports");
     let mut quiet = daemon(db.url(), &quiet_dir, "daemon_host = \"quirm\"\n");
@@ -1787,7 +1730,6 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
     let made = web_token(&dir, &[]);
     assert!(made.status.success(), "{made:?}");
     let token = web::read_token(&file).expect("a token");
-    // The TCP transport's own token, which the page refuses.
     let tcp_file = dir.join("temet-work").join("token");
     temet_work::token::make(&tcp_file, false).expect("a TCP token");
     let tcp_token = temet_work::token::read(&tcp_file).expect("the TCP token");
@@ -1814,7 +1756,6 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
     let ports = listening(serving.id());
     let page = get(at, "/view.json", Some(&token));
     let refused = get(at, "/view.json", Some(&tcp_token));
-    // The command line reaches it over TCP with the token from its file.
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
         .arg("status")
         .env("TEMET_WORK_DAEMON", format!("tcp://{listen}"))
@@ -1837,7 +1778,6 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
         "the TCP transport's token is not the page's"
     );
     assert_eq!(status.status.code(), Some(0), "{status:?}");
-    // Status on a running daemon shows its database's figures.
     let text = String::from_utf8_lossy(&status.stdout);
     assert!(text.contains("Database\n  database round trip: "), "{text}");
     assert!(text.contains("  statements "), "{text}");

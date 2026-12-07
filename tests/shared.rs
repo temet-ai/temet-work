@@ -1,8 +1,6 @@
-//! Two daemons on one store (#312): each takes its share of the open issues
-//! and starts agents only for its own, each applies the other's events once,
-//! and their worlds agree; one whose renewals stop pauses, one that meets an
-//! event its build cannot read pauses that project, and a claim another
-//! daemon took over keeps the old holder's commits out.
+//! Two daemons on one store: each takes its share of the open issues and starts
+//! agents only for its own, each applies the other's events once, and their worlds
+//! agree.
 #![cfg(feature = "store")]
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -138,11 +136,9 @@ impl Daemon {
         let mut host = Host::new(world, vec![Box::new(stops.clone())]);
         host.rows_left_in_store();
         host.set_claims(Some(claims.clone()));
-        // The test turns the claimer itself, as the writer does.
         let last = Shared::last_followed(&claims.daemon, &after.facts);
         let mut shared = Shared::new(claimer, claims, after, host.world());
         let (claimer, _wants) = shared.take_claimer().expect("the claimer");
-        // As the start does: the syncs since its last commit, applied first.
         if let Some(from) = last {
             let page = block_on(store.events_after(from, vec!["IssueSynced".into()], 1_000))
                 .expect("a read");
@@ -209,11 +205,8 @@ impl Daemon {
     }
 }
 
-/// A world's objects, but for what counts the events in the order this
-/// daemon applied them: the count itself, the time of the last one, and the
-/// counts at which each agent and each issue started and each issue merged.
-/// Each daemon applies the other's events after its own, so these differ;
-/// each is written by one daemon only.
+/// A world's objects, without what counts the events in the order this daemon
+/// applied them, which differs between two daemons.
 fn comparable(world: &World) -> temet_work_core::Loaded {
     use temet_work_core::{Object, ObjectKey};
     let mut objects = world.objects();
@@ -266,7 +259,6 @@ fn two_daemons_each_work_their_own_issues_and_apply_each_others_events_once() {
     assert_eq!(vimes.starts(), ["start a refiner on watch#1"]);
     assert_eq!(carrot.starts(), ["start a refiner on watch#2"]);
 
-    // Each starts its refiner, commits, and reads the other's commit.
     let from = Cursor {
         xid: 2,
         position: 0,
@@ -288,12 +280,9 @@ fn two_daemons_each_work_their_own_issues_and_apply_each_others_events_once() {
         comparable(carrot.host.world()),
         "the two worlds agree"
     );
-    // A page read again applies nothing twice.
     let before = vimes.host.world().clone();
     vimes.follow(from);
     assert_eq!(vimes.host.world(), &before);
-    // Vimes writes the global rows carrot's event changed, as their holder,
-    // and no row of carrot's issue; the store holds each agent once.
     let batch = vimes.host.take_batch();
     assert!(
         batch.owners.iter().all(|s| *s == Stream::Global),
@@ -388,8 +377,6 @@ fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
         }]})],
         "the newer set is heard"
     );
-    // A set older than the one kept, as a daemon that took the claim before it
-    // followed the last holder's sets would commit.
     carrot.host.handle(NOW + 2, set(false, 20)).unwrap();
     carrot.commit().expect("carrot commits the older set");
     assert_eq!(heard(&mut vimes), Vec::<serde_json::Value>::new());
@@ -400,7 +387,6 @@ fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
 fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
-    // Vimes stops renewing; carrot watches its claims lapse for 30 s.
     fake.advance(store::LEASE_MS + 1);
     carrot.turn();
     CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
@@ -417,9 +403,6 @@ fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing()
         refused.contains("watch#1") || refused.contains("global"),
         "{refused}"
     );
-    // Each refusal drops the claim it names at once, as the loop does after a
-    // failed commit, so no stream is refused twice and the commits stop
-    // failing before the claimer's next turn.
     let mut lost = vec![store::contract::refused_on(&refused).expect("a stream")];
     assert!(vimes.shared.refused(&mut vimes.host, &refused));
     vimes
@@ -434,8 +417,6 @@ fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing()
         assert!(vimes.shared.refused(&mut vimes.host, &again));
     }
     assert!(!vimes.host.world().writes(&Stream::Issue(issue("1"))));
-    // Its refiner on the issue, which carrot works now, is stopped at its
-    // next round, and asked again each round until carrot writes its end.
     assert_eq!(vimes.stops.asked(), []);
     vimes.host.recover(NOW + 3).expect("a round");
     assert!(
@@ -464,14 +445,11 @@ fn a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there() {
     vimes.shared.check_pause(&mut vimes.host);
     vimes.host.recover(NOW + 2).expect("a round");
     assert_eq!(vimes.stops.asked(), [], "a pause keeps the claim");
-    // Carrot takes the claim over and starts its own refiner there.
     fake.advance(store::LEASE_MS + 1);
     carrot.turn();
     CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
     carrot.turn();
     assert!(carrot.shared.claims().issues.contains(&issue("1")));
-    // Its follower has brought vimes's events on the issue: a commit resting
-    // on fewer would be refused as stale.
     carrot.follow(Cursor::default());
     carrot
         .host
@@ -498,8 +476,6 @@ fn a_start_refused_for_its_machine_file_leaves_no_claim() {
     std::fs::create_dir_all(&dir).expect("a folder");
     let file = dir.join("config.toml");
     let text = "[[agent]]\nid = \"far\"\nruntime = \"nonesuch\"\nmodel = \"hex\"\n";
-    // The build's parts, which name the runtimes it has; their services are
-    // made in a runtime, as in the daemon.
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let _in = runtime.enter();
     let log = dir.join("events.jsonl");
@@ -550,7 +526,6 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
         .refusal(carrot.host.world(), &with, &request.command)
         .expect("refused");
     assert!(why.contains("vimes"), "{why}");
-    // A stop of an agent on that issue is refused the same way.
     vimes
         .host
         .handle(NOW + 1, refiner("refiner-vimes-1", "1"))
@@ -599,12 +574,9 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
         why.contains("vimes") && why.contains("global claim"),
         "{why}"
     );
-    // The loop answers a refusal without passing the command on
-    // (`src/daemon.rs`), so the store holds no setting until the holder sets it.
     let settings = |w: &World| w.settings.len();
     let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
     assert_eq!(settings(&loaded), 0);
-    // The holder takes the same command and writes it.
     assert_eq!(
         vimes
             .shared
@@ -619,14 +591,8 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
     assert_eq!(settings(&loaded), 1);
 }
 
-/// A done issue's plan, review round and notes are held out of a daemon's
-/// load and read back from the store to show the issue. Another daemon's
-/// reopen is applied here once its rows are read: the reopen drops the plan
-/// and rounds, here and in the store, its notes come back, and both worlds
-/// agree on it.
-/// The third issue of the store, synced into `fake` by a lone daemon and
-/// taken to done with a plan, a review round and `note`, which a load holds
-/// out.
+/// The third issue of the store, synced into `fake` by a lone daemon and taken to
+/// done with a plan, a review round and `note`, which a load holds out.
 fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
     use temet_work_core::event::Verdict;
     use temet_work_core::model::Plan;
@@ -664,9 +630,6 @@ fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
         path: format!("/srv/watch/{id}"),
         kind: Default::default(),
     };
-    // The first issue's plan makes room for the third to be refined; each
-    // has a folder to be built in, and the third is reviewed once before
-    // its tracker closes it.
     for e in [
         plan(issue("1")),
         folder("watch-1"),
@@ -753,8 +716,6 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
             && held_out.issues[&three].reviews.is_empty(),
         "held out at the load"
     );
-    // `temet-work issue` on the done issue shows its plan, its round and its
-    // note, read from the store's rows of it.
     let rows = block_on(carrot.store.issue(three.clone())).expect("a read");
     let mut shown = held_out.clone();
     shown.with_held_out(&three, rows);
@@ -768,9 +729,6 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
         xid: 3,
         position: 0,
     };
-    // Vimes, which holds the project, hears the reopen from its tracker. A
-    // reopen in the tracker starts the issue over: its plan and rounds go,
-    // here and in the store, and its notes stay.
     vimes.host.handle(NOW + 1, synced(false)).unwrap();
     vimes.read_rows();
     vimes.commit().expect("vimes commits the reopen");
@@ -812,9 +770,6 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         xid: 3,
         position: 0,
     };
-    // Vimes reopens the done issue, sets its workflow and starts a step in
-    // one batch; carrot holds the issue in brief, so all wait for its rows
-    // there.
     let workflow = IssueWorkflow {
         issue: three.clone(),
         stages: None,
@@ -924,7 +879,6 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
         position: 0,
     };
     vimes.follow(from);
-    // Closed in the tracker, which vimes reads as the project's claimant.
     vimes
         .host
         .handle(
@@ -949,8 +903,6 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
         [AgentId::new("refiner-carrot-1")],
         "carrot carries out what the close leads to for its refiner"
     );
-    // Carrot writes watch#2's row with what it heard, so a daemon that loads
-    // the store later has the sync though it was on the project's stream.
     let before = block_on(fake.load()).expect("a load");
     assert_ne!(
         World::from_loaded(before, Default::default()).issues[&issue("2")].title,
@@ -964,10 +916,8 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
     assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
 }
 
-/// A sync the project's claimant commits while the daemon holding the issue
-/// is stopped reaches that daemon when it starts again under its name: its
-/// load has the issue's row as it last wrote it, and its reader starts after
-/// the sync, so it applies the syncs committed since its last commit first.
+/// A sync the project's claimant commits while the daemon holding the issue is
+/// stopped reaches that daemon when it starts again under its name.
 #[test]
 fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again() {
     let fake = store();
@@ -977,7 +927,6 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
         .commit()
         .expect("carrot's first commit says where its reader stands");
     drop(carrot);
-    // Vimes knows watch#2 is carrot's, from its claimer, as it would.
     vimes.turn();
     vimes
         .host
@@ -1012,10 +961,8 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
 }
 
-/// A sync the daemon holding the issue followed is applied again when its
-/// next commit fails and it loads the store again, as `recover` does: the
-/// row the failed commit carried is not in the store, and its reader is past
-/// the sync.
+/// A sync the daemon holding the issue followed is applied again when its next
+/// commit fails and it loads the store again, as `recover` does.
 #[test]
 fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
     let fake = store();
@@ -1048,7 +995,6 @@ fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
         carrot.host.world().issues[&issue("2")].title,
         "Gaspode's lamp 2, mended"
     );
-    // Carrot's commit of the row fails; it loads the store again.
     let loaded = block_on(fake.load()).expect("a load");
     carrot.shared.loaded(&loaded.after);
     let last = Shared::last_followed("carrot", &loaded.after.facts).expect("a stamp");
@@ -1088,8 +1034,6 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
         open: vec![issue("1")],
         ..Wants::of(w)
     });
-    // Carrot loads and takes its share before vimes writes the first issue's
-    // stream, so its handle's load knows nothing of what vimes writes there.
     let handle = fake.daemon("carrot");
     let store: Arc<dyn Store> = Arc::new(handle.clone());
     let loaded = block_on(store.load()).expect("a load");
@@ -1112,15 +1056,12 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
     vimes
         .commit()
         .expect("vimes commits the first issue's workflow");
-    // Vimes stops renewing; carrot watches its claims lapse and takes them.
     fake.advance(store::LEASE_MS + 1);
     block_on(claimer.turn(&Wants::of(&world))).expect("a turn");
     CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
     let claims = block_on(claimer.turn(&Wants::of(&world))).expect("a turn");
     assert!(claims.issues.contains(&one), "{claims:?}");
 
-    // Carrot follows vimes's set before its loop starts, so the loop's first
-    // batch, the rows of the streams it took over, comes after it.
     let mut host = Host::new(world.clone(), Vec::new());
     host.rows_left_in_store();
     host.set_claims(Some(claims.clone()));
@@ -1128,7 +1069,6 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
     let page = block_on(store.events_after(shared.from(), Vec::new(), 1_000)).expect("a read");
     shared.followed(&mut host, page);
     assert_eq!(host.world().workflows.get(&one), Some(&set(10)));
-    // Carrot's own loop, with its follower and its writer, on that handle.
     let mut daemon = Loop::new(host, Keep::store(Arc::new(handle.clone())), now_ms);
     daemon.share(shared);
     let inbox = daemon.inbox();
@@ -1163,9 +1103,6 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
             workflows: vec![set(10)],
         }
     );
-    // Its commits on the stream, the rows it took over and then the set, rest
-    // on the number it followed, which the loop marks on each batch; the
-    // handle's load alone is behind it, and a stale commit would reload.
     let kept = send(Command::SetWorkflow {
         issue: one.clone(),
         stages: None,
