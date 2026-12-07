@@ -1,6 +1,6 @@
 //! The claims of a daemon that shares its store with other daemons: each turn it
-//! renews what it holds, takes over lapsed claims, the free global stream and its
-//! share of open issues, and sends what it holds to the loop, which pauses after [`PAUSE_AFTER_MS`].
+//! renews what it holds once [`RENEW_AFTER_MS`] have passed, takes over lapsed claims,
+//! the free global stream and its share of open issues, and sends what it holds to the loop.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -13,7 +13,11 @@ use temet_work_core::{Claims, Stream, World};
 
 /// How long, in milliseconds, after its last renewal that succeeded a daemon stops
 /// deciding, before its claims lapse.
-pub const PAUSE_AFTER_MS: u64 = 20_000;
+pub const PAUSE_AFTER_MS: u64 = 45_000;
+
+/// How long, in milliseconds, after its last renewal that succeeded the claimer renews
+/// again, on the writer's next turn.
+pub const RENEW_AFTER_MS: u64 = 25_000;
 
 /// How long, in milliseconds on its own clock, a daemon watches a lapsed claim,
 /// unchanged, before it takes it over.
@@ -99,9 +103,31 @@ impl Claimer {
     /// is free, and gives what the daemon holds now. Nothing waits on another
     /// daemon: a claim another statement holds is passed over.
     pub async fn turn(&mut self, wants: &Wants) -> Result<Claims, String> {
+        self.renew().await?;
+        self.take(wants).await
+    }
+
+    /// One turn of the writer's timer: [`Claimer::turn`], with the renewal only
+    /// once [`RENEW_AFTER_MS`] have passed since the last that succeeded.
+    pub async fn turn_when_due(&mut self, wants: &Wants) -> Result<Claims, String> {
+        let since = (self.clock)().saturating_sub(self.renewed.load(Ordering::SeqCst));
+        if since >= RENEW_AFTER_MS {
+            self.renew().await?;
+        }
+        self.take(wants).await
+    }
+
+    /// Renews what the daemon holds; it holds what was renewed.
+    async fn renew(&mut self) -> Result<(), String> {
         let kept = self.store.renew().await.map_err(|e| e.to_string())?;
         self.renewed.store((self.clock)(), Ordering::SeqCst);
         self.held = kept.into_iter().map(|c| c.on).collect();
+        Ok(())
+    }
+
+    /// Takes over what has lapsed long enough, takes what is free, and gives
+    /// what the daemon holds now.
+    async fn take(&mut self, wants: &Wants) -> Result<Claims, String> {
         let holders = self.store.claims().await.map_err(|e| e.to_string())?;
         self.take_over(&holders).await?;
         let listed: BTreeSet<&Stream> = holders
@@ -287,6 +313,37 @@ mod tests {
         assert!(taken.global && taken.issues.len() == 1);
         let after = block_on(vimes.turn(&wants(1))).unwrap();
         assert!(!after.global && after.issues.is_empty() && after.projects.is_empty());
+    }
+
+    #[test]
+    fn turns_renew_the_claims_only_once_renew_after_has_passed_and_still_take_new_ones() {
+        let fake = Fake::default();
+        let store = fake.daemon("vimes");
+        let mut vimes = Claimer::new(Arc::new(store.clone()), clock);
+        let first = block_on(vimes.turn(&wants(1))).unwrap();
+        let until = |s: &store::Fake| {
+            block_on(store::Store::claims(s))
+                .unwrap()
+                .held
+                .iter()
+                .find(|h| h.claim.on == Stream::Global)
+                .map(|h| h.claim.until_ms)
+        };
+        let renewed = until(&store);
+        for _ in 0..2 {
+            CLOCK.fetch_add(10_000, Ordering::SeqCst);
+            fake.advance(10_000);
+            let held = block_on(vimes.turn_when_due(&wants(2))).unwrap();
+            assert!(held.global && held.issues.len() == 2, "{held:?}");
+            assert_eq!(until(&store), renewed, "renewed before it was due");
+        }
+        CLOCK.fetch_add(10_000, Ordering::SeqCst);
+        fake.advance(10_000);
+        block_on(vimes.turn_when_due(&wants(2))).unwrap();
+        assert!(until(&store) > renewed, "not renewed once due");
+        assert!(first.global);
+        const { assert!(RENEW_AFTER_MS + 10_000 < PAUSE_AFTER_MS) };
+        const { assert!(PAUSE_AFTER_MS < store::LEASE_MS) };
     }
 
     #[test]

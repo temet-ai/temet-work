@@ -38,7 +38,8 @@ fn cache(
     history.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How often the writer renews the daemon's claims, between commits.
+/// How often the writer turns its claimer, between commits: it takes new
+/// claims each turn and renews the ones it holds every third.
 pub const RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many renewals pass between two samples of what the store's statements
@@ -341,7 +342,7 @@ impl Keep {
                     result,
                     10_000,
                     300_000,
-                    0,
+                    crate::claimer::RENEW_AFTER_MS,
                 )
                 .await;
             }
@@ -610,8 +611,8 @@ impl Writer {
         }
     }
 
-    /// A failed claim turn backs off. The loop still pauses after twenty
-    /// seconds without renewal, before another daemon can take its leases.
+    /// A failed claim turn backs off. The loop still pauses after
+    /// [`crate::claimer::PAUSE_AFTER_MS`] without renewal, before its claims lapse.
     async fn claim(&mut self, retry: &mut Retry) -> bool {
         #[cfg(feature = "store")]
         if let Some((claimer, wants)) = &mut self.claimer {
@@ -619,7 +620,7 @@ impl Writer {
                 return true;
             }
             let now = wants.borrow().clone();
-            let result = match claimer.turn(&now).await {
+            let result = match claimer.turn_when_due(&now).await {
                 Ok(claims) => {
                     let _ = self.starter.inbox.send(Input::Claims(claims)).await;
                     Ok(())
@@ -705,23 +706,13 @@ async fn read_history(
             after,
             ..
         } => {
+            let after = after_of(after.as_ref())?;
             let page = store
-                .notes(
-                    issue.clone(),
-                    kind_of(kind.as_ref())?,
-                    stage.clone(),
-                    after_of(after.as_ref())?,
-                )
+                .notes(issue.clone(), kind_of(kind.as_ref())?, stage.clone(), after)
                 .await
                 .map_err(err)?;
-            let mut again = format!("temet-work notes {issue}");
-            if let Some(k) = kind {
-                again.push_str(&format!(" --kind {k}"));
-            }
-            if let Some(s) = stage {
-                again.push_str(&format!(" --stage {s}"));
-            }
-            text::notes_page(&page.rows, &again, page.next)
+            let again = text::notes_command(issue, kind.as_ref(), stage.as_ref());
+            text::issue_notes_page(&page.rows, &again, page.next, after)
         }
         Command::Notes {
             issue: None,
@@ -812,5 +803,45 @@ mod retry_tests {
             retry.due(crate::daemon::now_ms()),
             "the next timer tick must renew even if it is slightly under ten seconds after completion"
         );
+    }
+
+    #[tokio::test]
+    async fn a_renewal_without_a_claimer_waits_renew_after_and_a_failure_retries_on_its_backoff() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut retry = Retry::default();
+        let renew_after = crate::claimer::RENEW_AFTER_MS;
+        let before = crate::daemon::now_ms();
+        report_retry(
+            &mut retry,
+            &tx,
+            "store-claims",
+            Ok(()),
+            10_000,
+            300_000,
+            renew_after,
+        )
+        .await;
+        assert!(retry.next_ms >= before + renew_after);
+        assert!(
+            !retry.due(before + 20_000),
+            "renewed again within a third turn"
+        );
+        report_retry(
+            &mut retry,
+            &tx,
+            "store-claims",
+            Err("the clacks are down".into()),
+            10_000,
+            300_000,
+            renew_after,
+        )
+        .await;
+        assert!(rx.recv().await.is_some());
+        let after = crate::daemon::now_ms();
+        assert!(
+            retry.next_ms <= after + 10_000,
+            "a failure waits its backoff"
+        );
+        assert!(retry.due(after + 10_000));
     }
 }

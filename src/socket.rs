@@ -1393,18 +1393,43 @@ fn answer_here(
                 issue: Some(issue),
                 kind,
                 stage,
+                after,
                 ..
             } => {
+                let after = match after.as_deref().map(str::parse::<u64>).transpose() {
+                    Ok(after) => after,
+                    Err(_) => {
+                        return Ok(Reply::Refused {
+                            why: format!(
+                                "--after takes the number the last page ended with, not {:?}",
+                                after.as_deref().unwrap_or_default()
+                            ),
+                        });
+                    }
+                };
+                let applied = host.world().applied;
+                let reloaded = after.filter(|a| *a > applied);
+                let after = after.filter(|_| reloaded.is_none());
                 let notes: Vec<temet_work_core::model::Note> = host
                     .world()
                     .notes_on(issue)
                     .into_iter()
+                    .filter(|n| after.is_none_or(|a| n.at > a))
                     .filter(|n| kind.as_ref().is_none_or(|k| n.kind.name() == k))
                     .filter(|n| stage.as_ref().is_none_or(|s| n.stage.as_ref() == Some(s)))
                     .cloned()
                     .collect();
+                let again =
+                    temet_work_core::text::notes_command(issue, kind.as_ref(), stage.as_ref());
+                let page = temet_work_core::text::issue_notes_page(&notes, &again, None, after);
                 Reply::Done {
-                    text: temet_work_core::text::notes_page(&notes, "", None),
+                    text: match reloaded {
+                        Some(a) => format!(
+                            "--after {a} is past this daemon's count of events ({applied}), as \
+                             after a reload, so every note on {issue} follows.\n{page}"
+                        ),
+                        None => page,
+                    },
                 }
             }
             temet_work_core::Command::Records { .. } | temet_work_core::Command::Text { .. } => {
@@ -2883,6 +2908,104 @@ mod tests {
                 .get(&temet_work_core::ids::ProjectId::new("watch")),
             Some(&"57".to_string())
         );
+    }
+
+    #[test]
+    fn an_open_issues_notes_after_the_last_read_are_only_the_new_ones() {
+        use temet_work_core::Command;
+        let mut host = Host::new(working(), Vec::new());
+        let write = |host: &mut Host, n: u8, text: &str| {
+            let note = Request::new(
+                None,
+                Command::Note {
+                    issue: watch_12(),
+                    id: format!("0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a{n:02x}"),
+                    kind: "finding".into(),
+                    text: text.into(),
+                    replaces: None,
+                    step: None,
+                },
+            );
+            let reply = answer(host, 1, &note, &Peer::Person).expect("logged");
+            assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+        };
+        let read = |host: &mut Host, after: Option<&str>| {
+            let notes = Request::new(
+                None,
+                Command::Notes {
+                    issue: Some(watch_12()),
+                    kind: None,
+                    stage: None,
+                    search: None,
+                    project: None,
+                    after: after.map(String::from),
+                },
+            );
+            match answer(host, 1, &notes, &Peer::Person).expect("answered") {
+                Reply::Done { text } => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        let resume = |text: &str| -> String {
+            let last = text.lines().last().unwrap_or_default();
+            let (_, n) = last.rsplit_once("--after ").expect(text);
+            assert!(
+                last.starts_with("Newer notes only: temet-work notes watch#12 --after"),
+                "{text}"
+            );
+            n.to_string()
+        };
+        write(&mut host, 1, "The clock is wound backwards");
+        write(&mut host, 2, "Nobby has the key");
+        let all = read(&mut host, None);
+        assert!(
+            all.contains("wound backwards") && all.contains("Nobby"),
+            "{all}"
+        );
+        let after = resume(&all);
+        write(&mut host, 3, "The bell rang at midnight");
+        let new = read(&mut host, Some(&after));
+        assert!(new.contains("bell rang"), "{new}");
+        assert!(
+            !new.contains("wound backwards") && !new.contains("Nobby"),
+            "{new}"
+        );
+        let after = resume(&new);
+        let none = read(&mut host, Some(&after));
+        assert_eq!(
+            none,
+            format!(
+                "no notes after {after}. Newer notes only: temet-work notes watch#12 --after \
+                 {after}\n"
+            )
+        );
+        let past = read(&mut host, Some("999999999"));
+        assert!(
+            past.starts_with("--after 999999999 is past this daemon's count of events"),
+            "{past}"
+        );
+        assert!(
+            past.contains("wound backwards") && past.contains("Nobby") && past.contains("bell"),
+            "{past}"
+        );
+        let refused = answer(
+            &mut host,
+            1,
+            &Request::new(
+                None,
+                Command::Notes {
+                    issue: Some(watch_12()),
+                    kind: None,
+                    stage: None,
+                    search: None,
+                    project: None,
+                    after: Some("yesterday".into()),
+                },
+            ),
+            &Peer::Person,
+        )
+        .expect("answered");
+        assert!(matches!(refused, Reply::Refused { .. }), "{refused:?}");
     }
 
     /// Runs git in `dir` with a fixed author and none of the person's hooks

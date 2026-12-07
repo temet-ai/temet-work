@@ -572,8 +572,11 @@ fn reading_thread(issue: &IssueId, role: Role) -> Vec<Part> {
     vec![Part::Whole(format!(
         "Read `temet-work thread {issue}` before continuing work. It shows this issue's recorded \
              activity; follow its next-page command when needed. Read `temet-work notes {issue}` \
-             for full findings, results, attempted approaches and handoffs. Continue from that work \
-             and record new findings and unfinished work with the note commands below.\n"
+             once for full findings, results, attempted approaches and handoffs. Its last line gives \
+             `--after N`; later, read only the notes written since with `temet-work notes {issue} \
+             --after N`, taking N from the last read's last line, instead of reading every note \
+             again. Continue from that work and record new findings and unfinished work with the \
+             note commands below.\n"
     ))]
 }
 
@@ -754,7 +757,9 @@ pub fn resume_message(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -
          now in place of {from}. Carry on from where you were: check what you had done (the \
          files, the branch, the pull request) before you go on. `temet-work issue {issue}` \
          prints the issue and its state again. Read `temet-work thread {issue}` and \
-         `temet-work notes {issue}` for activity and handoffs recorded since your last turn.",
+         `temet-work notes {issue} --after N`, with the N the last notes you read ended with, \
+         or `temet-work notes {issue}` when you have no N, for activity and handoffs recorded \
+         since your last turn.",
         role = role.name(),
     )
 }
@@ -768,7 +773,9 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
          in place of {from}. Carry on from where you were: check what you had done (the files, \
          the branch, the pull request) before you go on. `temet-work issue {issue}` prints the \
          issue and its state again. Read `temet-work thread {issue}` and \
-         `temet-work notes {issue}` for activity and handoffs recorded since your last turn.",
+         `temet-work notes {issue} --after N`, with the N the last notes you read ended with, \
+         or `temet-work notes {issue}` when you have no N, for activity and handoffs recorded \
+         since your last turn.",
         role = role.name(),
     )
 }

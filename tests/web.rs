@@ -143,7 +143,8 @@ fn start_with(serving: web::Serving) -> Running {
         wake: Arc::clone(&wake),
     };
     let host = Host::new(world(), vec![Box::new(part)]);
-    let daemon = Daemon::new(host, Keep::store(Arc::new(store.clone())), serving.clock);
+    let mut daemon = Daemon::new(host, Keep::store(Arc::new(store.clone())), serving.clock);
+    daemon.view_every(0);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let at = listener.local_addr().expect("address");
     let token = web::read_token(&serving.token).expect("the token file");

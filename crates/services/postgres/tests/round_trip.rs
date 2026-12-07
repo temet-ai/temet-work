@@ -351,6 +351,71 @@ fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
 }
 
 #[test]
+fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is() {
+    let db = Db::new();
+    let store = db.store("vimes");
+    let (made, _) = made(batches());
+    let mut again = store::Batch::default();
+    for batch in &made {
+        for key in &batch.changes.removed {
+            again.changes.put.remove(key);
+        }
+        again.changes.put.extend(batch.changes.put.clone());
+    }
+    assert!(!again.changes.put.is_empty(), "the fixture puts objects");
+    block_on(store.commit(made)).expect("a commit");
+    let pool = store.read_pool();
+    let versions = || -> Vec<String> {
+        let sql = "SELECT t || ' ' || xmin::text AS v FROM (
+                SELECT 'facts' AS t, xmin FROM temet_work.facts
+                UNION ALL SELECT 'issues', xmin FROM temet_work.issues
+                UNION ALL SELECT 'plans', xmin FROM temet_work.plans
+                UNION ALL SELECT 'rounds', xmin FROM temet_work.rounds
+                UNION ALL SELECT 'agents', xmin FROM temet_work.agents
+                UNION ALL SELECT 'projects', xmin FROM temet_work.projects
+                UNION ALL SELECT 'groups', xmin FROM temet_work.groups
+                UNION ALL SELECT 'folders', xmin FROM temet_work.folders
+            ) r ORDER BY v";
+        db.rt
+            .block_on(sqlx::query(sql).fetch_all(&pool))
+            .expect("row versions")
+            .iter()
+            .map(|r| r.get::<String, _>("v"))
+            .collect()
+    };
+    let before = versions();
+    assert!(
+        before.iter().any(|v| v.starts_with("facts "))
+            && before.iter().any(|v| v.starts_with("issues ")),
+        "{before:?}"
+    );
+    block_on(store.commit(vec![again.clone()])).expect("the same rows commit");
+    assert_eq!(
+        versions(),
+        before,
+        "a row put again unchanged was rewritten"
+    );
+    let (key, object) = again
+        .changes
+        .put
+        .iter()
+        .find(|(k, _)| matches!(k, ObjectKey::Issue(_)))
+        .map(|(k, o)| (k.clone(), o.clone()))
+        .expect("an issue");
+    let store::core::Object::Issue { mut issue, updated } = object else {
+        panic!("{object:?}");
+    };
+    issue.title = "Wind the clock backwards".into();
+    let mut changed = store::Batch::default();
+    changed
+        .changes
+        .put
+        .insert(key, store::core::Object::Issue { issue, updated });
+    block_on(store.commit(vec![changed])).expect("the change commits");
+    assert_ne!(versions(), before, "a changed issue was not written");
+}
+
+#[test]
 fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_query() {
     use store::core::model::IssueWorkflow;
     let db = Db::new();

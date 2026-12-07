@@ -780,6 +780,23 @@ pub struct DecisionPoint {
     pub passed: bool,
 }
 
+/// Whether `event` can change what [`View::new`] shows, leaving out the fields
+/// that follow the time (`as_of_ms` and each agent's recent series): false for a
+/// client's lease, record or text write, true for every other kind.
+#[must_use]
+pub fn shows(event: &crate::event::Event) -> bool {
+    use crate::event::Event;
+    !matches!(
+        event,
+        Event::LeaseTaken { .. }
+            | Event::LeaseGiven { .. }
+            | Event::LeaseLapsed { .. }
+            | Event::RecordSet { .. }
+            | Event::RecordRemoved { .. }
+            | Event::TextKept { .. }
+    )
+}
+
 impl View {
     /// The view of `world`, with what is wrong now.
     pub fn new(world: &World, problems: &BTreeMap<String, String>) -> Self {
@@ -2921,5 +2938,90 @@ mod tests {
             serde_json::json!(300)
         );
         assert!(json["issues"][0]["used"][1].get("cost_cents").is_none());
+    }
+
+    /// A client's lease, record and text writes, each of the kinds
+    /// [`shows`] leaves out.
+    fn client_writes() -> Vec<Event> {
+        let ankh = crate::ids::ProjectId::new("ankh");
+        let lease = |holder: Option<model::LeaseHolder>, epoch| model::ClientLease {
+            project: ankh.clone(),
+            kind: "drive".into(),
+            key: "vimes".into(),
+            holder,
+            epoch,
+            until_ms: 1_000,
+        };
+        let held = Some(model::LeaseHolder {
+            machine: MachineId::new("pseudopolis"),
+            pid: 12,
+        });
+        vec![
+            Event::LeaseTaken {
+                lease: lease(held, 1),
+            },
+            Event::LeaseGiven {
+                lease: lease(None, 1),
+            },
+            Event::LeaseLapsed {
+                lease: lease(None, 1),
+            },
+            Event::RecordSet {
+                record: crate::records::Record {
+                    project: ankh.clone(),
+                    kind: "summary".into(),
+                    key: "watch".into(),
+                    version: 1,
+                    at_ms: 1_000,
+                    body: Some(serde_json::json!({"open": 3})),
+                },
+            },
+            Event::RecordRemoved {
+                project: ankh.clone(),
+                kind: "summary".into(),
+                key: "watch".into(),
+                version: 1,
+                at_ms: 2_000,
+            },
+            Event::TextKept {
+                project: ankh,
+                key: "brief".into(),
+                version: 1,
+                at_ms: 3_000,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_clients_lease_record_or_text_write_changes_nothing_the_view_shows() {
+        let mut w = crate::text::stages::split();
+        let without_time = |w: &World| View {
+            as_of_ms: None,
+            ..View::new(w, &BTreeMap::new())
+        };
+        let before = without_time(&w);
+        for event in client_writes() {
+            assert!(!shows(&event), "{} is shown", event.kind());
+            w.apply_at(5_000, &event);
+            assert_eq!(
+                without_time(&w),
+                before,
+                "{} changed the view",
+                event.kind()
+            );
+        }
+        assert!(shows(&Event::Held));
+    }
+
+    #[test]
+    fn the_host_counts_only_the_events_the_view_shows() {
+        let mut host = Host::new(crate::text::stages::split(), Vec::new());
+        let shown = host.shown();
+        for event in client_writes() {
+            host.handle(5_000, event).expect("applied");
+        }
+        assert_eq!(host.shown(), shown);
+        host.handle(6_000, Event::Held).expect("applied");
+        assert_eq!(host.shown(), shown + 1);
     }
 }

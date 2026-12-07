@@ -432,6 +432,28 @@ impl crate::Host {
             Ok(event) => event,
             Err(why) => return Some(Ok(Reply::Refused { why })),
         };
+        let digest = match command {
+            Command::SetRecord { body, .. } => Some(body_digest(body)),
+            _ => None,
+        };
+        if let (Event::RecordSet { record }, Some(digest)) = (&event, digest) {
+            let at = (
+                record.project.clone(),
+                record.kind.clone(),
+                record.key.clone(),
+            );
+            if let Some(kept) = self.world().record(&at.0, &at.1, &at.2)
+                && self.record_bodies.get(&at) == Some(&(kept.version, digest))
+            {
+                return Some(Ok(Reply::Records {
+                    records: vec![Record {
+                        body: record.body.clone(),
+                        ..kept.clone()
+                    }],
+                    next: None,
+                }));
+            }
+        }
         let (reply, body) = match (&event, command) {
             (Event::RecordSet { record }, _) => (
                 Reply::Records {
@@ -490,8 +512,22 @@ impl crate::Host {
             }
             _ => return None,
         };
+        let set = match (&event, digest) {
+            (Event::RecordSet { record }, Some(digest)) => Some((
+                (
+                    record.project.clone(),
+                    record.kind.clone(),
+                    record.key.clone(),
+                ),
+                (record.version, digest),
+            )),
+            _ => None,
+        };
         if let Err(why) = self.handle(now_ms, event) {
             return Some(Err(why));
+        }
+        if let Some((at, kept)) = set {
+            self.record_bodies.insert(at, kept);
         }
         match body {
             Some((key, object)) => {
@@ -519,6 +555,17 @@ impl crate::Host {
         }
         Some(Ok(reply))
     }
+}
+
+/// A digest of a record's body as JSON, to tell a body set again from a new
+/// one ([`crate::Host::record_command`]).
+fn body_digest(body: &serde_json::Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    serde_json::to_string(body)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]

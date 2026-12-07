@@ -1631,7 +1631,11 @@ To send one command from your own shell the same way: `TEMET_WORK_DAEMON=ssh://h
 ## Reaching the daemon over TCP
 
 A client on another machine can reach the daemon over TCP instead of SSH, on a private
-network such as a tailnet:
+network such as a tailnet. Prefer it for a machine that sends many commands, such as a
+desktop whose app and TemeT ask the daemon several times a minute: over SSH each command
+starts its own `ssh` process and a `temet-work relay` on the daemon's machine, with its own
+connection and its own sign-in, while over TCP each command is one connection and two
+lines, with no process started on either side. To set it up:
 
 ```toml
 # ~/.config/temet-work/config.toml, on the daemon's machine
@@ -2061,9 +2065,10 @@ its tracker, and the others hear what it read. A command about an issue another 
 works, or a `set`, `hold` or `resume` on a daemon that does not hold the global stream, is
 refused with the other daemon's name: send it to that daemon's socket.
 
-A daemon whose claims have not been renewed for 20 s stops starting and merging, says why
-under Problems, and goes on after its next renewal. When a daemon stops, another takes over
-its claims once it has seen them lapsed for 30 s and starts its own agents on their issues.
+A daemon renews its claims every 30 s, each for 60 s. One whose claims have not been
+renewed for 45 s stops starting and merging, says why under Problems, and goes on after its
+next renewal. When a daemon stops, its claims lapse within 60 s, and another takes them over
+once it has seen them lapsed for 30 s and starts its own agents on their issues.
 The daemon that lost a claim stops the agents it ran on that issue as soon as it learns the
 claim moved: from a commit the store refused, from a renewal that no longer holds it, or, if
 it was not running, when it starts again. Until then its agents run beside the new holder's,

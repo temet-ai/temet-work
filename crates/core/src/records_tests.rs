@@ -340,6 +340,62 @@ fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder
 }
 
 #[test]
+fn the_same_body_set_again_logs_nothing_and_keeps_its_version() {
+    let mut host = Host::new(world(), Vec::new());
+    let mut versions = Vec::new();
+    let mut read = 0;
+    let summary = json!({"open": 12, "by": "Sam Vimes"});
+    for body in [
+        summary.clone(),
+        summary.clone(),
+        summary,
+        json!({"open": 13}),
+    ] {
+        let reply = host
+            .record_command(T0, None, &set("summary/watch", body.clone(), Some(read)))
+            .expect("a record command")
+            .expect("answered");
+        let Reply::Records { records, .. } = &reply else {
+            panic!("{reply:?}");
+        };
+        assert_eq!(records[0].body.as_ref(), Some(&body));
+        read = records[0].version;
+        versions.push(read);
+    }
+    assert_eq!(versions, [1, 1, 1, 2]);
+    let batch = host.flush(T0).expect("flushed").batch;
+    let sets = batch
+        .events
+        .iter()
+        .filter(|(_, e)| matches!(e, Event::RecordSet { .. }))
+        .count();
+    assert_eq!(sets, 2, "{:?}", batch.events);
+    let stale = host
+        .record_command(
+            T0,
+            None,
+            &set("summary/watch", json!({"open": 13}), Some(1)),
+        )
+        .expect("a record command")
+        .expect("answered");
+    assert!(matches!(stale, Reply::Refused { .. }), "{stale:?}");
+    let world = host.world().clone();
+    host.reload(world);
+    let after_reload = host
+        .record_command(
+            T0,
+            None,
+            &set("summary/watch", json!({"open": 13}), Some(2)),
+        )
+        .expect("a record command")
+        .expect("answered");
+    let Reply::Records { records, .. } = &after_reload else {
+        panic!("{after_reload:?}");
+    };
+    assert_eq!(records[0].version, 3, "a set after a reload is written");
+}
+
+#[test]
 fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
     let mut host = Host::new(world(), Vec::new());
     let body = json!({"milestones": ["Hogswatch"]});
