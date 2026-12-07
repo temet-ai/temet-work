@@ -4713,7 +4713,9 @@ impl Part for Runners {
                 self.deliver_to(world, &author.id.0)
             }
             // A reviewer still running hears of the next round, with the pull
-            // requests to review now; with none, a new one is started elsewhere.
+            // requests to review now, or, after a commit was pushed during the
+            // round, what changed since the head it last heard of; with none, a
+            // new one is started elsewhere.
             Effect::StartReview { issue, round } => {
                 let (Some(reviewer), Some(i)) = (
                     world.running(issue, Role::Reviewer),
@@ -4737,7 +4739,7 @@ impl Part for Runners {
                     .into_iter()
                     .cloned()
                     .collect();
-                let text = brief::next_round_hearing(i, *round, &world.pulled(i), &notes, &heard);
+                let text = brief::review_hearing(i, *round, &world.pulled(i), &notes, &heard);
                 self.outbox
                     .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
                 self.queue(Message {
@@ -4767,7 +4769,8 @@ impl Part for Runners {
                 issue,
                 message,
             } => {
-                let Some(m) = world.message(issue, *message) else {
+                let (Some(m), Some(i)) = (world.message(issue, *message), world.issues.get(issue))
+                else {
                     return Outcome::done();
                 };
                 if self.resuming.contains_key(&agent.0) {
@@ -4777,7 +4780,7 @@ impl Part for Runners {
                     id: 0,
                     agent: agent.0.clone(),
                     issue: Some(issue.clone()),
-                    text: brief::told(m),
+                    text: brief::told_on(i, m),
                     tells: false,
                     upto: 0,
                     briefs: false,

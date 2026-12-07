@@ -489,6 +489,8 @@ mod tests {
             }],
             messages: Vec::new(),
             tests: None,
+            revised_from: [(ankh.clone(), "c0ffee".to_string())].into(),
+            tells_from: 40,
         };
         issue.plan = None;
         let _ = world;

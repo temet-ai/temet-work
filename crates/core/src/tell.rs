@@ -43,14 +43,17 @@ impl World {
 
     /// Whether `issue`'s stage needs an agent of `role` now, so the loop starts
     /// one when none runs: a refiner while it is refining, an author while it is
-    /// worked on or fixed, a reviewer in review and an arbiter with the arbiter,
-    /// until the approval is in. In review the loop starts the reviewer once CI
-    /// has passed on the round's change ([`World::missing`]), and a message to
-    /// the reviewer waits for that one rather than resuming an earlier session.
+    /// worked on or fixed, or while it fixes in review what CI found on a commit
+    /// pushed during the review ([`Issue::fixing_in_review`]), a reviewer in
+    /// review and an arbiter with the arbiter, until the approval is in. In
+    /// review the loop starts the reviewer once CI has passed on the round's
+    /// change ([`World::missing`]), and a message to the reviewer waits for that
+    /// one rather than resuming an earlier session.
     pub fn needs(&self, issue: &Issue, role: Role) -> bool {
         match (issue.stage, role) {
             (Stage::Refining, Role::Refiner)
             | (Stage::Working | Stage::Fixing { .. }, Role::Author) => true,
+            (Stage::InReview { .. }, Role::Author) => issue.fixing_in_review(),
             (Stage::InReview { .. }, Role::Reviewer)
             | (Stage::Arbitration { .. }, Role::Arbiter) => !issue.review_ok,
             _ => false,
@@ -291,7 +294,7 @@ impl World {
         Some(crate::launch::Resume {
             from: last.id.clone(),
             session_id: last.session_id.clone()?,
-            message: crate::brief::called(role, issue, &unheard),
+            message: crate::brief::called(role, i, &unheard),
             messages: unheard.iter().map(|m| m.n).collect(),
         })
     }

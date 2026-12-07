@@ -311,11 +311,16 @@ fn a_new_commit_while_it_waits_sends_it_back_to_review_as_a_new_round() {
 }
 
 #[test]
-fn a_new_commit_changes_nothing_when_the_daemon_merges() {
+fn a_new_commit_while_the_daemon_merges_takes_the_approval_back_in_the_same_round() {
     let mut w = watch_12_merging_57();
     w.apply(&head_57("c0ffee"));
-    assert_eq!(w.apply(&head_57("deadbeef")), vec![]);
     assert_eq!(w.issues[&watch_12()].stage, Stage::Merging);
+    // The merge's read finds a commit the approval was not of: no merge is
+    // asked for, and the round judges the new head once CI has passed on it.
+    assert_eq!(w.apply(&head_57("deadbeef")), vec![]);
+    let i = &w.issues[&watch_12()];
+    assert_eq!(i.stage, Stage::InReview { round: 1 });
+    assert!(!i.review_ok && i.checks_ok.is_none(), "{i:?}");
 }
 
 #[test]

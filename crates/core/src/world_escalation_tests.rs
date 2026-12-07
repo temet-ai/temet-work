@@ -749,8 +749,8 @@ fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
 }
 
 /// ankh#44 worked on by author-1, with `starts` at 1 so an end that counted
-/// would give up, ready for round 1 with reviewer-1 running, and author-1's
-/// latest reading at `tokens` of context (none: no reading).
+/// would give up, ready for round 1, CI passed on it and reviewer-1 running,
+/// and author-1's latest reading at `tokens` of context (none: no reading).
 fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
     let mut run = worked(climber(), &[]);
     let author1 = AgentId::new("author-1");
@@ -767,6 +767,12 @@ fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
         pulls: Default::default(),
         replies: Vec::new(),
         tests: None,
+    });
+    // A reviewer starts once CI has passed on the round's change.
+    run.apply(Event::ChecksFinished {
+        issue: watch44(),
+        passed: true,
+        failing: Vec::new(),
     });
     run.apply(Event::AgentStarted {
         effort: None,

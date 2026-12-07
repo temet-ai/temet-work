@@ -500,10 +500,17 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
         return Vec::new();
     }
     let before_block = if role == Role::Reviewer {
-        "Before you block on something you are unsure of, ask the author or the refiner, so a \
-         block holds what is wrong and no misunderstanding.\n"
+        format!(
+            "Work your points through with the author before you block. Tell it each point and \
+             the fix you have in mind (temet-work tell {issue} author -), answer what it asks, \
+             and when it says it will change something later or in a new round, tell it to push \
+             the fix now, in this review. When the author has pushed and its checks pass you are \
+             told; judge the new head then, never waiting for a new round. Block only with the \
+             points still open after the author has answered each one, by pushing a fix or \
+             saying why not; approve when the change now meets them.\n"
+        )
     } else {
-        ""
+        String::new()
     };
     vec![Part::Whole(format!(
         "You are the {me} of {issue}. Its {others} are the other agents of this issue, one of \
@@ -759,16 +766,55 @@ pub fn told(message: &crate::model::Message) -> String {
     )
 }
 
+/// [`told`] as it reaches an agent of `issue` now: an author whose issue is in
+/// review hears too how it answers a reviewer's point that shows the work must
+/// change ([`in_review_author`]).
+pub fn told_on(issue: &Issue, message: &crate::model::Message) -> String {
+    let text = told(message);
+    if message.to == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
+        format!("{text}\n{}", in_review_author(&issue.id))
+    } else {
+        text
+    }
+}
+
+/// What an author whose issue is in review does when a reviewer's point shows
+/// the work must change: it changes it now and pushes it to the pull request,
+/// which the reviewer judges in this round once its checks pass, and runs no
+/// `ready`, which only starts a review.
+fn in_review_author(issue: &IssueId) -> String {
+    format!(
+        "{issue} is in review. When a reviewer's point shows the work must change, change it now: \
+         commit and push to the pull request, then tell the reviewer what changed, by point \
+         (temet-work tell {issue} reviewer -). Do not run temet-work ready: the issue is already \
+         in review, and its reviewer judges the head you push once its checks pass."
+    )
+}
+
 /// The first prompt of the session of `role`'s last agent on `issue`, resumed
 /// to hear `messages` from the issue's other agents while its stage needs no
-/// agent of that role ([`crate::World::call_resume`]).
-pub fn called(role: Role, issue: &IssueId, messages: &[&crate::model::Message]) -> String {
-    let mut text = format!(
-        "Your session has been started again so you can answer another agent of {issue}. You \
-         are its {role}, and its stage needs nothing more of you: answer what follows, then stop \
-         and wait. Your session ends once your turn is over and no other message waits for you.",
-        role = role.name(),
-    );
+/// agent of that role ([`crate::World::call_resume`]). An author resumed while
+/// its issue is in review hears how it answers a reviewer's point
+/// ([`in_review_author`]).
+pub fn called(role: Role, issue: &Issue, messages: &[&crate::model::Message]) -> String {
+    let id = &issue.id;
+    let mut text =
+        if role == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
+            format!(
+                "Your session has been started again so you can answer another agent of {id}. You \
+             are its author: answer what follows, then stop and wait. Your session ends once \
+             your turn is over and no other message waits for you. {}",
+                in_review_author(id)
+            )
+        } else {
+            format!(
+                "Your session has been started again so you can answer another agent of {id}. You \
+             are its {role}, and its stage needs nothing more of you: answer what follows, then \
+             stop and wait. Your session ends once your turn is over and no other message waits \
+             for you.",
+                role = role.name(),
+            )
+        };
     for m in messages {
         text.push_str("\n\n");
         text.push_str(&told(m));
@@ -814,9 +860,13 @@ fn role_parts(
     // the points its ready replies to.
     let mut fixes = Vec::new();
     if !issue.fix.is_empty() {
-        fixes.push(Part::Whole(
-            "Earlier work on it came back with these to fix first:\n".into(),
-        ));
+        fixes.push(Part::Whole(if issue.fixing_in_review() {
+            "It is in review, and CI failed on the commit pushed to it during the review. Fix \
+             these first:\n"
+                .into()
+        } else {
+            "Earlier work on it came back with these to fix first:\n".into()
+        }));
         fixes.push(list(id, &issue.fix, false, TO_FIX, &pointer));
         if let Some(block) = issue.block_to_answer() {
             fixes.push(Part::Whole(format!(
@@ -831,6 +881,12 @@ fn role_parts(
         format!(" {}", reply_flags(block.points.len()))
     });
     let (work, ready) = authors_work(id, held, pulls);
+    // Fixing in review: it pushes and tells the reviewer, and runs no ready.
+    let ready = if issue.fixing_in_review() {
+        push_in_review(id)
+    } else {
+        ready
+    };
     let to_review = to_review(id, pulls);
     match role {
         Role::Refiner => {
@@ -1552,6 +1608,18 @@ pub fn fixes_hearing(
         String::new()
     };
     let fix_these = || Part::Whole("Fix these, from the review or the checks:\n".into());
+    // CI failed on a commit pushed during the review: fixed in the review, with
+    // no ready.
+    if issue.fixing_in_review() {
+        return laid_out(vec![
+            Part::Whole(format!(
+                "CI failed on the commit pushed to {id} during its review. Fix these now, in this \
+                 review:\n"
+            )),
+            list(id, points, false, TO_FIX, &pointer),
+            Part::Command(push_in_review(id)),
+        ]);
+    }
     let Some(block) = issue.block_to_answer() else {
         return laid_out(vec![
             fix_these(),
@@ -1586,6 +1654,18 @@ pub fn fixes_hearing(
             Part::Command(run),
         ])
     }
+}
+
+/// How an author whose issue fixes in review what CI found on a commit pushed
+/// during the review ([`Issue::fixing_in_review`]) finishes: it pushes, tells
+/// the reviewer, and runs no `ready`.
+fn push_in_review(issue: &IssueId) -> String {
+    format!(
+        "Then commit and push to the pull request, and tell the reviewer what changed: \
+         temet-work tell {issue} reviewer -\n\
+         Do not run temet-work ready: {issue} is already in review, and its reviewer judges the \
+         head you push once its checks pass."
+    )
 }
 
 /// The review round `issue` is in, or its latest.
@@ -1828,6 +1908,83 @@ pub fn next_round_hearing(
         several(pulls),
     )));
     fit::laid_out(parts)
+}
+
+/// What a running reviewer of round `round` of `issue` hears once CI has passed
+/// on the change it is to judge: the round ([`next_round_hearing`]), or, after a
+/// commit was pushed during the round, what changed since the head it last
+/// heard of ([`revision_hearing`]).
+pub fn review_hearing(
+    issue: &Issue,
+    round: u8,
+    pulls: &[Pulled],
+    notes: &[(ProjectId, String)],
+    heard: &[Note],
+) -> String {
+    revision_hearing(issue, round, pulls, heard)
+        .unwrap_or_else(|| next_round_hearing(issue, round, pulls, notes, heard))
+}
+
+/// What a running reviewer hears once CI has passed on a commit pushed to the
+/// pull request during round `round` of `issue`: the new head in each
+/// repository whose head moved on, the head it last heard of there
+/// ([`Issue::revised_from`]), each by its first 12 characters, and how to give
+/// its verdict, with the notes `heard` that others wrote since its last
+/// message. None when no head moved on since it heard of the round.
+pub fn revision_hearing(
+    issue: &Issue,
+    round: u8,
+    pulls: &[Pulled],
+    heard: &[Note],
+) -> Option<String> {
+    let id = &issue.id;
+    let short = |c: &str| c.get(..12).unwrap_or(c).to_string();
+    let moved: Vec<(String, String, &ProjectId)> = issue
+        .revised_from
+        .iter()
+        .filter_map(|(repo, from)| Some((short(issue.heads.get(repo)?), short(from), repo)))
+        .collect();
+    let said = match moved.as_slice() {
+        [] => return None,
+        [(to, from, _)] if !several(pulls) => format!(
+            "The author pushed {to} during this review, and its checks passed: judge what changed \
+             since {from}, then give your verdict."
+        ),
+        [(to, from, repo)] => format!(
+            "The author pushed {to} to {repo} during this review, and its checks passed: judge \
+             what changed since {from}, then give your verdict."
+        ),
+        _ => {
+            let pushed: Vec<String> = moved
+                .iter()
+                .map(|(to, _, repo)| format!("{to} to {repo}"))
+                .collect();
+            let since: Vec<String> = moved
+                .iter()
+                .map(|(_, from, repo)| format!("{from} in {repo}"))
+                .collect();
+            format!(
+                "The author pushed {} during this review, and their checks passed: judge what \
+                 changed since {}, then give your verdict.",
+                pushed.join(" and "),
+                since.join(" and ")
+            )
+        }
+    };
+    let mut parts = vec![Part::Whole(format!(
+        "{said} {id} is still in review round {round}.\n\
+         temet-work change {id} --by-commit prints each commit of the change with its id: the \
+         commits after the one named are what changed. temet-work change {id} prints the change \
+         whole, and temet-work ci {id} CI's results for it.\n"
+    ))];
+    parts.extend(since_last(id, heard));
+    parts.push(Part::Command(how_to_judge(
+        issue,
+        round,
+        "<what is still wrong>",
+        several(pulls),
+    )));
+    Some(fit::laid_out(parts))
 }
 
 /// The notes `heard` on `issue` that others wrote since an agent's last
@@ -3278,11 +3435,165 @@ pub(crate) mod tests {
                 "{role:?} is not offered itself"
             );
             assert_eq!(
-                task.contains("Before you block on something you are unsure of, ask the author"),
+                task.contains("Work your points through with the author before you block."),
                 role == Role::Reviewer,
                 "{task}"
             );
         }
+    }
+
+    #[test]
+    fn a_reviewer_settles_its_points_with_the_author_inside_the_round() {
+        let task = write(
+            Role::Reviewer,
+            &lamp_issue(),
+            None,
+            &[],
+            Workplace::default(),
+            &[],
+            &[],
+        )
+        .task;
+        for said in [
+            "Work your points through with the author before you block. Tell it each point and \
+             the fix you have in mind (temet-work tell watch#31 author -), answer what it asks, \
+             and when it says it will change something later or in a new round, tell it to push \
+             the fix now, in this review.",
+            "When the author has pushed and its checks pass you are told; judge the new head \
+             then, never waiting for a new round.",
+            "Block only with the points still open after the author has answered each one, by \
+             pushing a fix or saying why not; approve when the change now meets them.",
+        ] {
+            assert!(task.contains(said), "{said:?} in:\n{task}");
+        }
+        assert!(
+            !task.contains("Before you block on something you are unsure of"),
+            "{task}"
+        );
+    }
+
+    /// watch#31 in review round 1, its pull request 57 at `head`.
+    fn lamp_in_review(head: &str) -> Issue {
+        let mut issue = lamp_issue();
+        issue.stage = Stage::InReview { round: 1 };
+        issue.round = 1;
+        issue.pulls.insert(ProjectId::new("watch"), "57".into());
+        issue.heads.insert(ProjectId::new("watch"), head.into());
+        issue
+    }
+
+    /// The text that tells an author in review how it answers a point.
+    const PUSH_NOW: &str = "When a reviewer's point shows the work must change, change it now: \
+        commit and push to the pull request, then tell the reviewer what changed, by point \
+        (temet-work tell watch#31 reviewer -). Do not run temet-work ready: the issue is already \
+        in review, and its reviewer judges the head you push once its checks pass.";
+
+    #[test]
+    fn an_author_told_or_resumed_while_its_issue_is_in_review_pushes_and_runs_no_ready() {
+        let issue = lamp_in_review("c0ffee");
+        let point = crate::model::Message {
+            n: 1,
+            issue: issue.id.clone(),
+            from: crate::ids::AgentId::new("reviewer-1"),
+            from_role: Role::Reviewer,
+            to: Role::Author,
+            text: "The rota skips Sam Vimes on Hogswatch night; take him from the list".into(),
+            at: 0,
+            heard_by: None,
+            not_heard: None,
+        };
+        let resumed = called(Role::Author, &issue, &[&point]);
+        assert!(resumed.contains(PUSH_NOW), "{resumed}");
+        assert!(resumed.contains(&told(&point)), "{resumed}");
+        assert!(!resumed.contains("needs nothing more of you"), "{resumed}");
+        let typed = told_on(&issue, &point);
+        assert!(
+            typed.starts_with(&told(&point)) && typed.contains(PUSH_NOW),
+            "{typed}"
+        );
+        // Being fixed, the author runs ready as before; a reviewer hears no such line.
+        let mut fixing = issue.clone();
+        fixing.stage = Stage::Fixing { round: 1 };
+        assert!(!told_on(&fixing, &point).contains(PUSH_NOW));
+        assert!(!called(Role::Author, &fixing, &[&point]).contains(PUSH_NOW));
+        let to_reviewer = crate::model::Message {
+            to: Role::Reviewer,
+            from_role: Role::Author,
+            ..point
+        };
+        assert_eq!(told_on(&issue, &to_reviewer), told(&to_reviewer));
+    }
+
+    #[test]
+    fn an_author_fixing_ci_on_a_commit_pushed_in_review_pushes_again_and_runs_no_ready() {
+        let mut issue = lamp_in_review("deadbeef");
+        issue.checks_ok = Some(false);
+        issue.fix = vec!["CI check rust failed".into()];
+        let repos = [ProjectId::new("watch")];
+        let text = fixes(&issue, &repos, &issue.fix);
+        for said in [
+            "CI failed on the commit pushed to watch#31 during its review. Fix these now, in \
+             this review:\n",
+            "- CI check rust failed",
+            "Then commit and push to the pull request, and tell the reviewer what changed: \
+             temet-work tell watch#31 reviewer -",
+            "Do not run temet-work ready: watch#31 is already in review",
+        ] {
+            assert!(text.contains(said), "{said:?} in:\n{text}");
+        }
+        assert!(!text.contains("run: temet-work ready"), "{text}");
+        // A fresh author started to fix it hears the same, with no ready to run.
+        let task = write(
+            Role::Author,
+            &issue,
+            Some("ankh-morpork/watch"),
+            &[],
+            Workplace::default(),
+            &[],
+            &[],
+        )
+        .task;
+        assert!(
+            task.contains("CI failed on the commit pushed to it during the review")
+                && task.contains("Do not run temet-work ready: watch#31 is already in review")
+                && !task.contains("run: temet-work ready"),
+            "{task}"
+        );
+        // Fixed after a send-back, the fix still ends with ready.
+        issue.stage = Stage::Fixing { round: 1 };
+        let text = fixes(&issue, &repos, &issue.fix);
+        assert!(
+            text.contains("Then push and run: temet-work ready watch#31"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_reviewer_told_of_a_commit_pushed_in_review_judges_what_changed_since_its_head() {
+        let mut issue = lamp_in_review("feedface0123456789abcdef");
+        issue
+            .revised_from
+            .insert(ProjectId::new("watch"), "c0ffee0123456789abcdef".into());
+        let text = review_hearing(&issue, 1, &[], &[], &[]);
+        assert!(
+            text.starts_with(
+                "The author pushed feedface0123 during this review, and its checks passed: judge \
+                 what changed since c0ffee012345, then give your verdict. watch#31 is still in \
+                 review round 1.\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("temet-work review watch#31 approve"),
+            "{text}"
+        );
+        assert!(!text.contains("this is review round"), "{text}");
+        // With no commit pushed since it heard of the round, it hears the round.
+        issue.revised_from.clear();
+        assert_eq!(
+            review_hearing(&issue, 1, &[], &[], &[]),
+            next_round_hearing(&issue, 1, &[], &[], &[])
+        );
     }
 
     #[test]

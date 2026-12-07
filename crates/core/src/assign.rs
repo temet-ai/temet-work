@@ -20,7 +20,8 @@ use crate::world::World;
 
 impl World {
     /// The role `issue`'s stage needs an agent of now: a refiner while it is
-    /// refining, an author while it is worked on or fixed, a reviewer while it
+    /// refining, an author while it is worked on or fixed, or fixes in review
+    /// what CI found on a commit pushed during the review, a reviewer while it
     /// is in review with CI passed on the round's change and no approval in, an
     /// arbiter while it is with the arbiter with no ruling in. None for any
     /// other stage, and none in review while CI has not passed, since code is
@@ -29,6 +30,10 @@ impl World {
         match issue.stage {
             Stage::Refining => Some(Role::Refiner),
             Stage::Working | Stage::Fixing { .. } => Some(Role::Author),
+            // CI failed on a commit pushed during the review: its author fixes
+            // it, whether or not a person's overturn waived the review, as
+            // [`World::missing`] starts one.
+            Stage::InReview { .. } if issue.fixing_in_review() => Some(Role::Author),
             Stage::InReview { .. } | Stage::Arbitration { .. } if issue.review_ok => None,
             Stage::InReview { .. } if issue.checks_ok != Some(true) => None,
             Stage::InReview { .. } => Some(Role::Reviewer),

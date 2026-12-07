@@ -2068,6 +2068,18 @@ impl World {
                             tests: None,
                         }
                     }
+                    // Already in review: a fix the reviewer's points ask for is
+                    // pushed to the pull request, and the reviewer judges it in
+                    // this round once its checks pass.
+                    now @ Stage::InReview { .. } => {
+                        return Err(format!(
+                            "{issue} is {}, not being worked on: push the fix to the pull \
+                             request and tell the reviewer what changed (temet-work tell \
+                             {issue} reviewer -); it judges the new head in this review once \
+                             its checks pass",
+                            stage(now)
+                        ));
+                    }
                     now => return refuse(issue, now, "being worked on"),
                 }
             }
@@ -2082,8 +2094,18 @@ impl World {
                     return refuse(issue, at(issue)?, "in review");
                 };
                 // A reviewer that has not heard of this round started its review on
-                // the one before: its verdict is about code that has since changed.
-                let heard = self.issues.get(issue).is_some_and(|i| i.told);
+                // the one before, and one not yet told of a commit pushed during
+                // the review judged the head before it: its verdict is about code
+                // that has since changed. While the author fixes what CI found
+                // on such a commit, the review waits for a head whose checks pass.
+                let heard = self
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.told && i.to_tell() == Some(Role::Reviewer));
+                let revised = self
+                    .issues
+                    .get(issue)
+                    .filter(|i| !i.revised_from.is_empty());
                 // A reviewer a person moved here judges once its brief, with the
                 // round and pull requests to review, has reached it.
                 if let Some(a) = by
@@ -2097,10 +2119,22 @@ impl World {
                     ));
                 }
                 if by.is_some() && !heard {
-                    return Err(format!(
-                        "review round {round} of {issue} started after your review began; \
-                         review the whole change again once its message reaches you"
-                    ));
+                    return Err(match revised {
+                        Some(i) if i.fixing_in_review() => format!(
+                            "CI failed on the commit pushed to {issue} during review round \
+                             {round}, and its author is fixing it; you are told once a head's \
+                             checks pass, and judge that head then"
+                        ),
+                        Some(_) => format!(
+                            "a commit was pushed to {issue} during review round {round}, after \
+                             you were last told of its head; you are told once its checks pass, \
+                             and judge what changed then"
+                        ),
+                        None => format!(
+                            "review round {round} of {issue} started after your review began; \
+                             review the whole change again once its message reaches you"
+                        ),
+                    });
                 }
                 let Judged { failed, open, kept } =
                     self.judged(issue, round, verdict, failed, open)?;

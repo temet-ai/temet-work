@@ -166,9 +166,10 @@ pub struct Issue {
     pub closed: std::collections::BTreeMap<ProjectId, ClosedPull>,
     /// What its author is to fix, while it is being fixed.
     pub fix: Vec<String>,
-    /// Whether the agent its stage needs has heard what to do: the author what
-    /// to fix, the reviewer that a new round is up. A new agent hears it in its
-    /// brief.
+    /// Whether the agent its stage needs ([`Self::to_tell`]) has heard what to
+    /// do: the author what to fix, the reviewer that a new round is up or that
+    /// a commit pushed during the review passed its checks. A new agent hears
+    /// it in its brief.
     pub told: bool,
     /// Whether it is being fixed for CI or a merge, not for a review: the next
     /// review keeps its round, so CI failures do not use up review rounds.
@@ -252,6 +253,24 @@ pub struct Issue {
     /// head. None before a ready or a pushed head gives one, and in older logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<crate::tests_changed::TestReport>,
+    /// The head its reviewer last heard of, in each repository where a commit
+    /// was pushed to the pull request during the review since: once CI has
+    /// passed on the new head, the reviewer is told to judge what changed since
+    /// it. Empty when no head changed in review after the reviewer heard of the
+    /// round or of the last such commit, and in older logs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub revised_from: std::collections::BTreeMap<ProjectId, String>,
+    /// When a head last changed in review, or CI last failed on one pushed
+    /// during the review: how many events the loop had applied by then. A
+    /// message to the agent the stage needs written before it was about an
+    /// older head, so its arrival does not count as told. 0 before any, and in
+    /// older logs.
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub tells_from: u64,
+}
+
+fn is_none_yet(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Issue {
@@ -423,6 +442,27 @@ impl Issue {
         self.reviews
             .last()
             .filter(|r| r.blocks() && r.replies.is_empty())
+    }
+
+    /// Whether CI failed on a commit pushed to its pull request during its
+    /// review: it stays in review, its author fixes it now, in this review, and
+    /// its reviewer waits for a head whose checks pass. CI failing on the
+    /// change a ready named sends it back to its author instead.
+    pub fn fixing_in_review(&self) -> bool {
+        matches!(self.stage, Stage::InReview { .. }) && self.checks_ok == Some(false)
+    }
+
+    /// The role whose agent its stage needs to hear what to do, which
+    /// [`Self::told`] says it has: the author what to fix, while it is being
+    /// fixed or fixes in review ([`Self::fixing_in_review`]); otherwise in review
+    /// the reviewer what to judge. None at any other stage.
+    pub fn to_tell(&self) -> Option<Role> {
+        match self.stage {
+            Stage::Fixing { .. } => Some(Role::Author),
+            Stage::InReview { .. } if self.fixing_in_review() => Some(Role::Author),
+            Stage::InReview { .. } => Some(Role::Reviewer),
+            _ => None,
+        }
     }
 
     /// The review round whose points the verdict on round `round` judges: the
