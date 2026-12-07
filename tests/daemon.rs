@@ -20,6 +20,9 @@ use tracker::{FakeTracker, TrackedIssue};
 
 mod short_dir;
 
+#[path = "common/mod.rs"]
+mod common;
+
 /// A folder of one test's own for its sockets: [`short_dir::ShortDir`].
 fn socket_folder() -> short_dir::ShortDir {
     short_dir::ShortDir::new()
@@ -290,49 +293,42 @@ fn host_running(
     )
 }
 
-/// [`host_running`], with `trackers` as the tracker part.
+/// [`host_running`], with `trackers` as the tracker part, and a code host with one
+/// open pull request, 57 of city/ankh, whose checks passed.
 fn host_on_trackers(
     world: World,
     runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
     trackers: tracker::Trackers,
-    mut runners: runner::Runners,
+    runners: runner::Runners,
     fake: FakeRunner,
 ) -> (Host, Starts) {
-    let starts = fake.starts();
-    runners.add(Box::new(fake));
-    let mut code_hosts = codehost::CodeHosts::default().every(0);
-    code_hosts.add(Box::new(FakeCodeHost {
-        pulls: vec![(
-            "city/ankh".into(),
-            Pull {
-                number: "57".into(),
-                state: PullState::Open,
-                checks: Some(Checks::Passed),
-                conflicting: false,
-                draft: false,
-                branch: String::new(),
-                head: String::new(),
-                runs: None,
-            },
-        )],
-        ..FakeCodeHost::default()
-    }));
-    let mut host = Host::new(
+    common::host::host_on_trackers(
         world,
-        vec![
-            Box::new(trackers),
-            Box::new(runners),
-            Box::new(runtimes),
-            Box::new(code_hosts),
-        ],
-    );
-    host.set_daemon_host(daemon_host.map(String::from));
-    for event in Config::parse(config).expect("config").events(host.world()) {
-        host.handle(0, event).expect("config event");
-    }
-    (host, starts)
+        runtimes,
+        config,
+        daemon_host,
+        trackers,
+        runners,
+        fake,
+        FakeCodeHost {
+            pulls: vec![(
+                "city/ankh".into(),
+                Pull {
+                    number: "57".into(),
+                    state: PullState::Open,
+                    checks: Some(Checks::Passed),
+                    conflicting: false,
+                    draft: false,
+                    branch: String::new(),
+                    head: String::new(),
+                    runs: None,
+                },
+            )],
+            ..FakeCodeHost::default()
+        },
+    )
 }
 
 #[test]

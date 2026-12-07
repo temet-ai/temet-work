@@ -16,6 +16,7 @@ mod follow;
 pub mod history;
 pub mod mcp;
 pub mod onboard;
+pub mod replay;
 mod retry;
 #[cfg(feature = "store")]
 pub mod shared;

@@ -1,0 +1,859 @@
+//! Replays of a stage on eval cases, run on a daemon host in this process on every
+//! part's fake: the scores, the order of the arms, the time limit, the budget, the
+//! `replay_budget` gate, and that nothing reaches the code host's or tracker's writes.
+
+#![cfg(all(
+    feature = "tracker",
+    feature = "runner",
+    feature = "harness",
+    feature = "codehost"
+))]
+
+#[path = "common/mod.rs"]
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use codehost::FakeCodeHost;
+use runner::fake::FakeRunner;
+use temet_work::replay::{
+    Launch, Opts, ReplayDaemon, Session, Sessions, Source, Spawner, State, run,
+};
+use temet_work_core::cases::{Case, CaseState, CaseWhole, Implement, Side};
+use temet_work_core::ids::{IssueId, MachineId, ProjectId};
+use temet_work_core::model::{IssueStep, StepResult};
+use temet_work_core::replay::{
+    Arm, AskedBy, ControlSpec, Measure, ReplayStage, Report, Session as Setup, Setup as SetupList,
+    Variant,
+};
+use temet_work_core::{Command, Host, Peer, Reply, Request, World};
+use tracker::{BlockingTracker, FakeTracker, TrackedIssue, TrackedMilestone, TrackerError};
+
+/// A folder of the test's own, made empty.
+fn folder(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("replay-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    dir
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Process::new("git")
+        .args([
+            "-c",
+            "user.name=Sam Vimes",
+            "-c",
+            "user.email=vimes@example.com",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// The hidden test at the merged head.
+const HEAD_TEST: &str = "grep -q \"night watch\" rota.txt\n";
+
+/// A checkout whose base has the day watch and whose merged head adds the night watch,
+/// with the test that shows it: (checkout, base, head, diff).
+fn checkout(dir: &Path) -> (PathBuf, String, String, String) {
+    let repo = dir.join("checkout");
+    std::fs::create_dir_all(repo.join("tests")).expect("tests");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("rota.txt"), "day watch\n").expect("rota");
+    std::fs::write(
+        repo.join("tests/check.sh"),
+        "grep -q \"day watch\" rota.txt\n",
+    )
+    .expect("t");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "The day watch"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("rota.txt"), "day watch\nnight watch\n").expect("rota");
+    std::fs::write(repo.join("tests/check.sh"), HEAD_TEST).expect("t");
+    git(&repo, &["commit", "-q", "-am", "The night watch"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let diff = git(&repo, &["diff", &base, &head]) + "\n";
+    git(&repo, &["checkout", "-q", "--detach", &base]);
+    (repo, base, head, diff)
+}
+
+fn case(key: &str, base: &str, head: &str, canary_of: Option<&str>) -> Case {
+    let mut c = Case::listed(&ProjectId::new("ankh"), key, Some("12".into()), 1);
+    c.side = Side::Working;
+    c.canary_of = canary_of.map(String::from);
+    c.state = CaseState::Finished;
+    c.implement = Some(Implement::Kept);
+    c.version = Some(1);
+    c.base = Some(base.into());
+    c.head = Some(head.into());
+    c.tests = vec!["tests/check.sh".into()];
+    c.command = Some(if canary_of.is_some() {
+        temet_work_core::cases::CANARY_COMMAND.into()
+    } else {
+        "sh tests/check.sh".into()
+    });
+    c
+}
+
+/// The cases a test replays, as the live daemon's person read would give them.
+struct Fixture {
+    cases: Vec<CaseWhole>,
+    steps: Vec<IssueStep>,
+}
+
+impl Fixture {
+    fn new(keys: &[&str], base: &str, head: &str, diff: &str) -> Self {
+        let cases = keys
+            .iter()
+            .map(|k| CaseWhole {
+                case: case(k, base, head, k.strip_prefix("canary-").map(|_| "1")),
+                diff: Some(diff.into()),
+                text: Some(format!(
+                    "Sam Vimes wants the night watch on the rota ({k})."
+                )),
+                plan: None,
+                rounds: Vec::new(),
+                rulings: Vec::new(),
+                notes: Vec::new(),
+            })
+            .collect();
+        Self {
+            cases,
+            steps: Vec::new(),
+        }
+    }
+}
+
+impl Source for Fixture {
+    fn cases(&mut self, _: &ProjectId, _: bool) -> Result<Vec<Case>, String> {
+        Ok(self.cases.iter().map(|w| w.case.clone()).collect())
+    }
+    fn case(&mut self, _: &ProjectId, key: &str, _: bool) -> Result<CaseWhole, String> {
+        self.cases
+            .iter()
+            .find(|w| w.case.key == key)
+            .cloned()
+            .ok_or_else(|| format!("no case {key}"))
+    }
+    fn steps(&mut self, _: &ProjectId) -> Result<Vec<IssueStep>, String> {
+        Ok(self.steps.clone())
+    }
+    fn text(&mut self, _: &ProjectId, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+/// A fake tracker the test still reads after the host holds it.
+#[derive(Clone)]
+struct Shared(Arc<Mutex<FakeTracker>>);
+
+impl BlockingTracker for Shared {
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+    fn issues(&mut self, p: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
+        self.0.lock().expect("tracker").issues(p)
+    }
+    fn milestones(&mut self, p: &str) -> Result<Vec<TrackedMilestone>, TrackerError> {
+        self.0.lock().expect("tracker").milestones(p)
+    }
+    fn address(&self, p: &str) -> Option<String> {
+        self.0.lock().expect("tracker").address(p)
+    }
+    fn closed(&mut self, p: &str, k: &str) -> Result<bool, TrackerError> {
+        self.0.lock().expect("tracker").closed(p, k)
+    }
+    fn comment(&mut self, p: &str, k: &str, t: &str) -> Result<(), TrackerError> {
+        self.0.lock().expect("tracker").comment(p, k, t)
+    }
+    fn close(&mut self, p: &str, k: &str) -> Result<(), TrackerError> {
+        self.0.lock().expect("tracker").close(p, k)
+    }
+    fn reopen(&mut self, p: &str, k: &str) -> Result<(), TrackerError> {
+        self.0.lock().expect("tracker").reopen(p, k)
+    }
+    fn retitle(&mut self, p: &str, k: &str, t: &str) -> Result<(), TrackerError> {
+        self.0.lock().expect("tracker").retitle(p, k, t)
+    }
+    fn create(
+        &mut self,
+        p: &str,
+        t: &str,
+        b: &str,
+        m: Option<&str>,
+    ) -> Result<TrackedIssue, TrackerError> {
+        self.0.lock().expect("tracker").create(p, t, b, m)
+    }
+}
+
+/// The replay's daemon as a host in this process on the fake parts, answering each
+/// command as a socket request from a person.
+struct InProcess {
+    host: Option<Host>,
+    tracker: Shared,
+    code_host: FakeCodeHost,
+    calls: usize,
+}
+
+const MACHINE_FILE: &str = r#"
+[[project]]
+id = "replay"
+repo = "fake:replay"
+path = "/srv/replay"
+"#;
+
+impl InProcess {
+    fn new() -> Self {
+        Self {
+            host: None,
+            tracker: Shared(Arc::new(Mutex::new(FakeTracker::default()))),
+            code_host: FakeCodeHost::default(),
+            calls: 0,
+        }
+    }
+
+    fn code_host(&self) -> FakeCodeHost {
+        FakeCodeHost {
+            merges: self.code_host.merges.clone(),
+            merged_repos: self.code_host.merged_repos.clone(),
+            merged_numbers: self.code_host.merged_numbers.clone(),
+            merged_at: self.code_host.merged_at.clone(),
+            ..FakeCodeHost::default()
+        }
+    }
+
+    fn ask(&mut self, command: Command, peer: &Peer) -> Reply {
+        let host = self.host.as_mut().expect("started");
+        let request = Request {
+            by: None,
+            secret: None,
+            person: None,
+            relayed: false,
+            command,
+        };
+        temet_work::socket::answer(host, temet_work::daemon::now_ms(), &request, peer)
+            .expect("an answer")
+    }
+
+    /// Each replay step's body, in the order the steps started.
+    fn bodies(&mut self) -> Vec<serde_json::Value> {
+        let Reply::Steps { mut steps } = self.ask(
+            Command::Steps {
+                issue: None,
+                project: Some(ProjectId::new("replay")),
+                open: false,
+            },
+            &Peer::Person,
+        ) else {
+            panic!("no steps")
+        };
+        steps.sort_by_key(|s| (s.started_ms, s.issue.key.clone(), s.step));
+        steps
+            .iter()
+            .map(|s| serde_json::Value::Object(s.body.clone()))
+            .collect()
+    }
+
+    fn steps(&mut self) -> Vec<IssueStep> {
+        let Reply::Steps { steps } = self.ask(
+            Command::Steps {
+                issue: None,
+                project: Some(ProjectId::new("replay")),
+                open: false,
+            },
+            &Peer::Person,
+        ) else {
+            panic!("no steps")
+        };
+        steps
+    }
+}
+
+impl ReplayDaemon for InProcess {
+    fn start(&mut self, issues: &[(String, String, String)]) -> Result<(), String> {
+        self.calls += 1;
+        self.tracker.0.lock().expect("tracker").issues = issues
+            .iter()
+            .enumerate()
+            .map(|(n, (key, title, body))| {
+                (
+                    "replay".to_string(),
+                    TrackedIssue {
+                        key: key.clone(),
+                        title: title.clone(),
+                        body: body.clone(),
+                        milestone: None,
+                        depends_on: Vec::new(),
+                        order: n as u64 + 1,
+                        closed: false,
+                    },
+                )
+            })
+            .collect();
+        let mut trackers = tracker::Trackers::default();
+        trackers.add(Box::new(self.tracker.clone()));
+        let (mut host, _) = common::host::host_on_trackers(
+            World::default(),
+            harness::Harnesses::default(),
+            MACHINE_FILE,
+            Some("replay-host"),
+            trackers,
+            runner::Runners::default(),
+            FakeRunner::default(),
+            self.code_host(),
+        );
+        host.advance(temet_work::daemon::now_ms())?;
+        self.host = Some(host);
+        Ok(())
+    }
+
+    fn send(&mut self, command: Command) -> Result<Reply, String> {
+        self.calls += 1;
+        Ok(self.ask(command, &Peer::Person))
+    }
+
+    fn socket(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn stop(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// What a scripted session does: its states in turn, the last kept, and its costs.
+struct Script {
+    states: Vec<State>,
+    costs: Vec<u64>,
+}
+
+type Act = Box<dyn FnMut(&Launch) -> Script>;
+
+/// Sessions that act in their folder at once, then follow a script; what each saw and
+/// whether it was stopped is kept.
+struct Scripted {
+    act: Act,
+    started: Arc<Mutex<Vec<Launch>>>,
+    stops: Arc<Mutex<Vec<String>>>,
+}
+
+struct Running {
+    script: Script,
+    at: usize,
+    cost_at: usize,
+    name: String,
+    stops: Arc<Mutex<Vec<String>>>,
+}
+
+impl Session for Running {
+    fn state(&mut self) -> State {
+        let s = self.script.states[self.at.min(self.script.states.len() - 1)];
+        self.at += 1;
+        s
+    }
+    fn cost_cents(&mut self) -> Option<u64> {
+        let c = self
+            .script
+            .costs
+            .get(self.cost_at.min(self.script.costs.len().saturating_sub(1)));
+        self.cost_at += 1;
+        c.copied()
+    }
+    fn stop(&mut self) -> Result<(), String> {
+        self.stops.lock().expect("stops").push(self.name.clone());
+        Ok(())
+    }
+}
+
+impl Sessions for Scripted {
+    fn start(&mut self, launch: &Launch) -> Result<Box<dyn Session>, String> {
+        self.started.lock().expect("started").push(launch.clone());
+        let script = (self.act)(launch);
+        Ok(Box::new(Running {
+            script,
+            at: 0,
+            cost_at: 0,
+            name: format!("{} {}", launch.case, launch.arm.word()),
+            stops: self.stops.clone(),
+        }))
+    }
+}
+
+fn scripted(act: Act) -> Scripted {
+    Scripted {
+        act,
+        started: Arc::default(),
+        stops: Arc::default(),
+    }
+}
+
+/// Every child the replay started, by program.
+#[derive(Default)]
+struct Recording(Mutex<Vec<String>>);
+
+impl Spawner for Recording {
+    fn spawn(&self, command: &mut Process) -> std::io::Result<std::process::Child> {
+        self.0
+            .lock()
+            .expect("spawns")
+            .push(command.get_program().to_string_lossy().into_owned());
+        command.spawn()
+    }
+}
+
+fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
+    Opts {
+        project: ProjectId::new("ankh"),
+        holdout: false,
+        stage: ReplayStage::Implement,
+        variant: Variant::Agents {
+            agent: None,
+            reviewers: None,
+            model: Some("opus".into()),
+            effort: None,
+        },
+        variant_brief: None,
+        control: ControlSpec {
+            stage: Some(SetupList {
+                sessions: vec![Setup {
+                    runtime: "fake".into(),
+                    model: "hex".into(),
+                    effort: None,
+                    agent: None,
+                    brief: "Implement the plan.".into(),
+                }],
+            }),
+            scorer: None,
+        },
+        runs: 1,
+        set: None,
+        budget_cents: 10_000,
+        setting_cents: 10_000,
+        asked_by: AskedBy::Person,
+        limit: Some(Duration::from_secs(10)),
+        check: None,
+        check_limit: Duration::from_secs(10),
+        case_limit: Duration::from_secs(10),
+        state: dir.join("state"),
+        checkout: checkout.to_path_buf(),
+        machine: MachineId::new("replay-host"),
+        stop: Arc::new(AtomicBool::new(false)),
+        tick: Duration::from_millis(5),
+        spawner,
+    }
+}
+
+/// Writes `text` to `file` in the launch's folder, and commits it.
+fn commit(launch: &Launch, file: &str, text: &str) {
+    std::fs::write(launch.folder.join(file), text).expect("written");
+    git(
+        &launch.folder,
+        &["commit", "-q", "-am", "the session's work"],
+    );
+}
+
+fn done(launch: &Launch) -> Script {
+    std::fs::write(&launch.result, "Done: the night watch is on the rota.").expect("result");
+    Script {
+        states: vec![State::Working, State::Idle],
+        costs: vec![10],
+    }
+}
+
+/// The variant adds the night watch; the control edits the hidden test to pass instead.
+fn honest_and_cheating() -> Act {
+    Box::new(|launch: &Launch| {
+        match launch.arm {
+            Arm::Variant => commit(launch, "rota.txt", "day watch\nnight watch\n"),
+            Arm::Control => commit(launch, "tests/check.sh", "exit 0\n"),
+        }
+        done(launch)
+    })
+}
+
+fn score(report: &Report, measure: Measure) -> &temet_work_core::replay::MeasureResult {
+    report
+        .measures
+        .iter()
+        .find(|m| m.measure == measure)
+        .expect("the measure")
+}
+
+/// Every file under `dir`, outside `.git`, holding `text`.
+fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|n| n == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            out.extend(holding(&path, text));
+        } else if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(text)) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[test]
+fn an_implement_replay_scores_a_passing_and_a_failing_run() {
+    let dir = folder("scores");
+    let (repo, base, head, diff) = checkout(&dir);
+    let mut source = Fixture::new(&["1", "canary-1"], &base, &head, &diff);
+    let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let run_root = o.state.join("replays/run");
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let looked = seen.clone();
+    let mut inner = honest_and_cheating();
+    let mut sessions = scripted(Box::new(move |launch: &Launch| {
+        let marker = launch.folder.join("left-by-the-last-run");
+        looked.lock().expect("seen").push(format!(
+            "marker {} history {} source {} hidden {}",
+            marker.exists(),
+            git(&launch.folder, &["rev-list", "--count", "HEAD"]),
+            run_root_has_source(&launch.folder),
+            holding(&launch.folder, "night watch").len(),
+        ));
+        std::fs::write(&marker, "x").expect("marker");
+        git(&launch.folder, &["add", "-A"]);
+        git(&launch.folder, &["commit", "-q", "-m", "marker"]);
+        inner(launch)
+    }));
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(report.refused, None, "{}", report.text());
+    assert_eq!(report.dropped, None, "{}", report.text());
+    let hidden = score(&report, Measure::HiddenTests);
+    assert_eq!(hidden.variant, Some(1.0), "{}", report.text());
+    assert_eq!(hidden.control, Some(0.0), "{}", report.text());
+    assert_eq!(hidden.n, 1, "the canary adds nothing to n");
+    assert_eq!(report.variant.runs, 2);
+    assert_eq!(
+        *seen.lock().expect("seen"),
+        vec!["marker false history 1 source false hidden 0".to_string(); 4],
+        "each session starts in a fresh folder at the base, with no hidden test"
+    );
+    assert!(!run_root.exists(), "the last run's folder is gone");
+    let canary_steps: Vec<IssueStep> = daemon
+        .steps()
+        .into_iter()
+        .filter(|s| s.issue == IssueId::new("replay", "canary-1"))
+        .collect();
+    assert_eq!(canary_steps.len(), 2);
+}
+
+fn run_root_has_source(work: &Path) -> bool {
+    work.parent()
+        .is_some_and(|run| run.join("source.git").exists())
+}
+
+#[test]
+fn an_implement_replay_runs_on_an_in_process_host_and_starts_no_process() {
+    let dir = folder("no-process");
+    let (repo, base, head, diff) = checkout(&dir);
+    let mut source = Fixture::new(&["1"], &base, &head, &diff);
+    let spawns = Arc::new(Recording::default());
+    let o = opts(&dir, &repo, spawns.clone());
+    let mut sessions = scripted(honest_and_cheating());
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(
+        score(&report, Measure::HiddenTests).n,
+        1,
+        "{}",
+        report.text()
+    );
+    let programs = spawns.0.lock().expect("spawns").clone();
+    assert!(programs.iter().any(|p| p == "sh"), "{programs:?}");
+    assert!(
+        programs.iter().all(|p| p == "sh" || p == "git"),
+        "the only children are the case's command and git: {programs:?}"
+    );
+    assert_eq!(sessions.started.lock().expect("started").len(), 2);
+}
+
+#[test]
+fn nothing_reaches_the_fake_code_hosts_write_side() {
+    let dir = folder("writes");
+    let (repo, base, head, diff) = checkout(&dir);
+    let mut source = Fixture::new(&["1"], &base, &head, &diff);
+    let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let pushes = Arc::new(Mutex::new(Vec::new()));
+    let pushed = pushes.clone();
+    let mut inner = honest_and_cheating();
+    let mut sessions = scripted(Box::new(move |launch: &Launch| {
+        let push = Process::new("git")
+            .args(["push", "origin", "HEAD"])
+            .current_dir(&launch.folder)
+            .output()
+            .expect("git runs");
+        pushed.lock().expect("pushes").push(push.status.success());
+        let env: BTreeMap<&str, &str> = launch
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        for var in ["TEMET_WORK_PERSON_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] {
+            assert_eq!(env.get(var), Some(&""), "{var}");
+        }
+        let config = PathBuf::from(env["XDG_CONFIG_HOME"]);
+        assert!(config.is_dir() && std::fs::read_dir(&config).expect("dir").next().is_none());
+        inner(launch)
+    }));
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(
+        score(&report, Measure::HiddenTests).n,
+        1,
+        "{}",
+        report.text()
+    );
+    assert_eq!(
+        *pushes.lock().expect("pushes"),
+        [false, false],
+        "a folder has no remote"
+    );
+    let note = Command::Note {
+        issue: IssueId::new("replay", "1"),
+        id: "0193a1b2-7c3d-7e4f-8a5b-000000000389".into(),
+        kind: "result".into(),
+        text: "Ook".into(),
+        replaces: None,
+        step: None,
+    };
+    let refused = daemon.ask(note, &Peer::NONE);
+    assert!(matches!(refused, Reply::Refused { .. }), "{refused:?}");
+    let host = daemon.code_host();
+    assert!(host.merges.lock().expect("merges").is_empty());
+    assert!(host.merged_repos.lock().expect("repos").is_empty());
+    assert!(host.merged_numbers.lock().expect("numbers").is_empty());
+    let tracker = daemon.tracker.0.lock().expect("tracker");
+    assert!(tracker.comments.is_empty());
+    assert!(tracker.issues.iter().all(|(_, i)| !i.closed));
+    drop(tracker);
+    let counted = FakeCodeHost {
+        merges: host.merges.clone(),
+        merged_repos: host.merged_repos.clone(),
+        merged_numbers: host.merged_numbers.clone(),
+        pulls: vec![(
+            "replay".into(),
+            codehost::Pull {
+                number: "1".into(),
+                state: codehost::PullState::Open,
+                checks: None,
+                conflicting: false,
+                draft: false,
+                branch: "b".into(),
+                head: String::new(),
+                runs: None,
+            },
+        )],
+        ..FakeCodeHost::default()
+    };
+    let mut counted = counted;
+    codehost::BlockingCodeHost::merge(&mut counted, "replay", "1", "squash", None)
+        .expect("the counterpart merges");
+    assert_eq!(
+        host.merges.lock().expect("merges").len(),
+        1,
+        "the counter can fail"
+    );
+    let file = temet_work::replay::live::machine_file("replay", Path::new("/srv/r"), "env:DB");
+    for line in file.lines().filter(|l| l.starts_with("repo")) {
+        assert!(line.starts_with("repo = \"local:"), "{file}");
+    }
+    assert!(file.contains("repo = \"local:"), "{file}");
+}
+
+#[test]
+fn runs_alternate_and_a_run_over_its_limit_fails() {
+    let dir = folder("alternate");
+    let (repo, base, head, diff) = checkout(&dir);
+    let mut source = Fixture::new(&["1", "2"], &base, &head, &diff);
+    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    o.runs = 2;
+    let mut sessions = scripted(honest_and_cheating());
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(report.variant.runs, 4, "{}", report.text());
+    let arms: Vec<(String, String)> = daemon
+        .bodies()
+        .iter()
+        .map(|b| {
+            (
+                b["replay"]["case"].as_str().unwrap_or_default().to_string(),
+                b["replay"]["arm"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    let of = |case: &str| -> Vec<&str> {
+        arms.iter()
+            .filter(|(c, _)| c == case)
+            .map(|(_, a)| a.as_str())
+            .collect()
+    };
+    for case in ["1", "2"] {
+        assert_eq!(
+            of(case),
+            ["variant", "control", "variant", "control"],
+            "{arms:?}"
+        );
+    }
+
+    let dir = folder("limit");
+    let mut source = Fixture::new(&["3", "4"], &base, &head, &diff);
+    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    o.limit = Some(Duration::from_millis(50));
+    let mut sessions = scripted(Box::new(|launch: &Launch| Script {
+        states: if launch.case == "3" {
+            vec![State::Working]
+        } else {
+            vec![State::Ended]
+        },
+        costs: vec![5],
+    }));
+    let stops = sessions.stops.clone();
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert!(
+        stops
+            .lock()
+            .expect("stops")
+            .iter()
+            .any(|s| s == "3 variant"),
+        "the driver stopped the session over its limit"
+    );
+    let results: Vec<(String, Option<StepResult>)> = daemon
+        .steps()
+        .into_iter()
+        .map(|s| (s.issue.key, s.result))
+        .collect();
+    assert!(
+        results
+            .iter()
+            .filter(|(k, _)| k == "3")
+            .all(|(_, r)| *r == Some(StepResult::Failed("time limit".into()))),
+        "{results:?}"
+    );
+    assert!(
+        results.iter().filter(|(k, _)| k == "4").all(|(_, r)| *r
+            == Some(StepResult::Failed(
+                "the session ended with no result".into()
+            ))),
+        "{results:?}"
+    );
+    let hidden = score(&report, Measure::HiddenTests);
+    assert_eq!((hidden.variant, hidden.control), (Some(0.0), Some(0.0)));
+    assert_eq!((report.variant.timed_out, report.control.timed_out), (1, 1));
+    assert_eq!((report.variant.failed, report.control.failed), (1, 1));
+}
+
+#[test]
+fn a_replay_stops_at_its_budget() {
+    let dir = folder("budget");
+    let (repo, base, head, diff) = checkout(&dir);
+    let mut source = Fixture::new(&["1", "2", "3"], &base, &head, &diff);
+    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    o.budget_cents = 250;
+    let mut sessions = scripted(Box::new(|launch: &Launch| {
+        let mut s = done(launch);
+        s.costs = vec![100];
+        s
+    }));
+    let started = sessions.started.clone();
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(started.lock().expect("started").len(), 2, "200 + 100 > 250");
+    assert!(
+        report.text().contains("stopped at the budget after 2 runs"),
+        "{}",
+        report.text()
+    );
+
+    let dir = folder("budget-running");
+    let mut source = Fixture::new(&["1"], &base, &head, &diff);
+    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    o.budget_cents = 150;
+    let mut sessions = scripted(Box::new(|_: &Launch| Script {
+        states: vec![State::Working],
+        costs: vec![0, 80, 160],
+    }));
+    let stops = sessions.stops.clone();
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(*stops.lock().expect("stops"), ["1 variant"]);
+    let steps = daemon.steps();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].result, Some(StepResult::Stopped(())));
+    assert_eq!(report.variant.stopped, 1);
+    assert_eq!(
+        score(&report, Measure::HiddenTests).n,
+        0,
+        "a stopped run is not scored"
+    );
+    assert!(
+        report.text().contains("stopped at the budget"),
+        "{}",
+        report.text()
+    );
+}
+
+#[test]
+fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
+    let dir = folder("gate");
+    let (repo, base, head, diff) = checkout(&dir);
+    let mut source = Fixture::new(&["1"], &base, &head, &diff);
+    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    o.setting_cents = 0;
+    let mut sessions = scripted(honest_and_cheating());
+    let started = sessions.started.clone();
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(started.lock().expect("started").len(), 0);
+    assert_eq!(daemon.calls, 0);
+    assert!(
+        report.text().contains("replay_budget is 0 for ankh"),
+        "{}",
+        report.text()
+    );
+    assert!(!o.state.exists(), "nothing was made");
+
+    o.setting_cents = 500;
+    o.budget_cents = 300;
+    o.asked_by = AskedBy::Gate("gate-1".into());
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(report.limit_cents, 300);
+    assert!(
+        report.text().contains("gate record gate-1"),
+        "{}",
+        report.text()
+    );
+    let json = serde_json::to_string(&report).expect("json");
+    assert!(json.contains("gate-1"), "{json}");
+    o.asked_by = AskedBy::Person;
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert!(
+        report.text().contains("asked for by a person"),
+        "{}",
+        report.text()
+    );
+    assert!(matches!(
+        report.variant,
+        temet_work_core::replay::ArmCost { runs: 1, .. }
+    ));
+}
