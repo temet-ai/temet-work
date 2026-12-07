@@ -92,6 +92,7 @@ fn start(at: &Path, config: &Path, text: &str) {
         .apply(&mut host, config, now_ms())
         .expect("applied");
     let mut daemon = Daemon::new(host, temet_work::Keep::nothing(), now_ms);
+    daemon.view_every(0);
     daemon.check_here(true);
     daemon
         .watch_config(config.to_path_buf(), text.to_string())

@@ -166,6 +166,9 @@ pub struct Daemon {
     /// The clock [`VIEW_EVERY_MS`] is measured on: one that only goes
     /// forward, apart from the loop's own, which a test may hold still.
     view_clock: fn() -> u64,
+    /// The least time between two builds of the view: [`VIEW_EVERY_MS`],
+    /// unless a test sets another ([`Daemon::view_every`]).
+    view_every_ms: u64,
     /// The problems last printed.
     shown: BTreeMap<String, String>,
     /// Starts work under the limit on blocking work: the writer's, and the
@@ -262,6 +265,7 @@ impl Daemon {
             view_owed: None,
             view_builds: 0,
             view_clock: steady_ms,
+            view_every_ms: VIEW_EVERY_MS,
             shown: BTreeMap::new(),
             starter,
             keep,
@@ -357,6 +361,12 @@ impl Daemon {
     pub fn share(&mut self, shared: crate::shared::Shared) {
         self.host.set_claims(Some(shared.claims().clone()));
         self.shared = Some(shared);
+    }
+
+    /// Sets the least time between two builds of the view, in milliseconds,
+    /// in place of [`VIEW_EVERY_MS`]: 0 for a test that follows each change.
+    pub fn view_every(&mut self, ms: u64) {
+        self.view_every_ms = ms;
     }
 
     /// Holds each save of the configuration to this machine, or not, whatever
@@ -1040,9 +1050,9 @@ impl Daemon {
         }
         let now = (self.view_clock)();
         if let Some(at) = self.view_built_ms
-            && now < at.saturating_add(VIEW_EVERY_MS)
+            && now < at.saturating_add(self.view_every_ms)
         {
-            self.view_owed = Some(at.saturating_add(VIEW_EVERY_MS));
+            self.view_owed = Some(at.saturating_add(self.view_every_ms));
             return None;
         }
         self.view_owed = None;
