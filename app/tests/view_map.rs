@@ -351,7 +351,7 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
 }
 
 #[test]
-fn each_card_has_its_open_decisions_and_names_no_agent() {
+fn each_card_has_its_open_decisions_and_its_live_agents() {
     let page = watch(&parse(CURRENT));
     let cards: Vec<_> = page
         .lanes
@@ -384,34 +384,35 @@ fn each_card_has_its_open_decisions_and_names_no_agent() {
                 "watch#2".to_string(),
                 Stage::Refining,
                 0,
-                vec![],
+                vec![("refiner-1".to_string(), Status::Idle)],
                 Some("11 min ago".to_string())
             ),
             (
                 "watch#3".to_string(),
                 Stage::Working,
                 1,
-                vec![],
+                vec![("author-2".to_string(), Status::Running)],
                 Some("10 min ago".to_string())
             ),
             (
                 "watch#4".to_string(),
                 Stage::InReview,
                 1,
-                vec![],
+                vec![("reviewer-3".to_string(), Status::Blocked)],
                 Some("9 min ago".to_string())
             ),
             (
                 "watch#5".to_string(),
                 Stage::Fixing,
                 0,
-                vec![],
+                vec![("author-4".to_string(), Status::Failed)],
                 Some("8 min ago".to_string())
             ),
         ],
         "a card counts every decision a person can still overturn, whatever its cost: watch#3's \
-         one, low to undo; watch#4's decision 2 is overturned, so one of its two is open. The \
-         agents are the left column's to show"
+         one, low to undo; watch#4's decision 2 is overturned, so one of its two is open. It \
+         names each live agent on its issue with the agent's state, so the board shows which \
+         issues are being worked on"
     );
 }
 

@@ -33,6 +33,7 @@ use crate::composites::decisions::decision_row::{
 };
 use crate::composites::issues::check_list::PlanCheck;
 use crate::composites::issues::issue_actions::IssueActionsAgent;
+use crate::composites::issues::issue_card::IssueCardAgent;
 use crate::composites::issues::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
 use crate::composites::issues::issue_table::IssueSummary;
 use crate::composites::issues::refine_dialog::RefineCheck;
@@ -461,6 +462,18 @@ fn running_on<'a>(view: &'a View, issue: &'a str) -> impl Iterator<Item = &'a Ag
     running(view).filter(move |a| a.issue.as_deref() == Some(issue))
 }
 
+/// The live agents on `issue` as its card names them, so the board shows which issues are
+/// being worked on.
+pub fn card_agents(view: &View, issue: &str) -> Vec<IssueCardAgent> {
+    running_on(view, issue)
+        .map(|a| IssueCardAgent {
+            id: s(a.id.0.clone()),
+            label: s(a.id.0.clone()),
+            status: agent_status(a.state).unwrap_or(Status::Idle),
+        })
+        .collect()
+}
+
 /// An agent as SideNav lists it: its id, the issue it is on, its state (idle when it is on no
 /// issue) and how long it has been in it at `now_ms`, whether a person stopped it, and on hover
 /// what it is doing and where it runs.
@@ -567,9 +580,9 @@ fn summary(view: &View, issue: &Issue, now_ms: u64) -> IssueSummary {
 }
 
 /// The facts the pane shows for an issue, the radar page's rows: Group, Waits for, Pull request
-/// with its checks, and Tracker. Its milestone, agents and last change each have one place of
-/// their own on the screen (the list or board, the left column, the row), so the pane leaves
-/// them out. A row the view has nothing for is left out.
+/// with its checks, and Tracker. Its milestone, agents and last change are on the screen already
+/// (the list or board, the left column and the issue's row or card), so the pane leaves them
+/// out. A row the view has nothing for is left out.
 pub fn facts(view: &View, issue: &Issue) -> Vec<IssueFact> {
     let fact = |label: &str, value: FactValue| IssueFact {
         label: s(label),
@@ -889,9 +902,7 @@ fn lanes(
                     key: i.key.clone(),
                     title: i.title.clone(),
                     stage: i.stage,
-                    // The left column is the one place for the agents and what they work on, so
-                    // the cards name none.
-                    agents: Vec::new(),
+                    agents: card_agents(view, &i.key),
                     decisions: open.get(i.key.as_ref()).copied().unwrap_or(0),
                     updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
                     moves: Some(
