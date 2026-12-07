@@ -41,6 +41,9 @@ reviewers = ["plan-architect", "plan-specialist"]
 rounds = 1
 model = "opus"
 effort = "high"
+# The specialist checks each done-when's step and check, which needs no opus. The
+# architect, the planner and the arbiter stay on opus.
+reviewer_models = { "plan-specialist" = "sonnet" }
 on_revise = "plan"
 brief = """
 Judge the plan against the issue, for your part as your role file sets it: the architect the \
