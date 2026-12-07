@@ -287,7 +287,7 @@ fn a_variant_makes_one_kind_of_change() {
 
 fn session(agent: Option<&str>) -> Session {
     Session {
-        runtime: "claude".into(),
+        runtime: "alpha".into(),
         model: "sonnet".into(),
         effort: Some("high".into()),
         agent: agent.map(String::from),
@@ -329,7 +329,7 @@ fn a_variant_applies_to_every_session_and_only_pieces_come_back() {
 
 #[test]
 fn a_scorer_goes_with_a_plan_replay_only() {
-    let text = "runtime = \"claude\"\nmodel = \"sonnet\"\nbrief = \"plan.md\"\n[scorer]\nruntime = \"claude\"\nmodel = \"opus\"\nbrief = \"pr.md\"\nreviewers = [\"plan-architect\", \"plan-specialist\"]\n";
+    let text = "runtime = \"alpha\"\nmodel = \"sonnet\"\nbrief = \"plan.md\"\n[scorer]\nruntime = \"alpha\"\nmodel = \"opus\"\nbrief = \"pr.md\"\nreviewers = [\"plan-architect\", \"plan-specialist\"]\n";
     let spec = ControlSpec::parse(text, ReplayStage::Plan, &read).expect("a control");
     assert_eq!(
         spec.stage.expect("a stage").sessions[0].brief,
@@ -385,12 +385,12 @@ fn step(n: u32, stage: &str, started: u64, ended: u64, runtime: Option<&str>) ->
 #[test]
 fn rounds_pair_each_reviewed_step_with_the_reviews_after_it() {
     let steps = vec![
-        step(1, "plan", 0, 10, Some("claude")),
-        step(2, "plan-review", 11, 20, Some("claude")),
-        step(3, "plan-review", 12, 20, Some("claude")),
-        step(4, "plan", 30, 40, Some("claude")),
-        step(5, "plan-review", 41, 50, Some("claude")),
-        step(6, "plan-review", 42, 50, Some("claude")),
+        step(1, "plan", 0, 10, Some("alpha")),
+        step(2, "plan-review", 11, 20, Some("alpha")),
+        step(3, "plan-review", 12, 20, Some("alpha")),
+        step(4, "plan", 30, 40, Some("alpha")),
+        step(5, "plan-review", 41, 50, Some("alpha")),
+        step(6, "plan-review", 42, 50, Some("alpha")),
     ];
     let rounds = rounds(&steps, ReplayStage::PlanReview);
     assert_eq!(rounds.len(), 2);

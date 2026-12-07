@@ -674,10 +674,10 @@ fn measure_result(measure: Measure, runs: &[&Run]) -> MeasureResult {
         }
     }
     let avg = |v: &[f64]| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
-    let all = |pick: fn(&(Vec<f64>, Vec<f64>)) -> &Vec<f64>| {
+    let all = |variant: bool| {
         let v: Vec<f64> = by_case
             .values()
-            .flat_map(|a| pick(a).iter().copied())
+            .flat_map(|(v, c)| if variant { v } else { c }.iter().copied())
             .collect();
         avg(&v)
     };
@@ -687,8 +687,8 @@ fn measure_result(measure: Measure, runs: &[&Run]) -> MeasureResult {
         .collect();
     MeasureResult {
         measure,
-        variant: all(|a| &a.0),
-        control: all(|a| &a.1),
+        variant: all(true),
+        control: all(false),
         n: diffs.len(),
         difference: avg(&diffs),
         interval: interval(&diffs).map(|(_, lo, hi)| (lo, hi)),

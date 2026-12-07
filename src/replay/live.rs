@@ -992,11 +992,7 @@ pub fn replay_budget(config: &crate::config::Config, project: &ProjectId, checko
         briefs: BTreeMap::new(),
     });
     match world
-        .resolve(
-            &Scope::Project(project.clone()),
-            None,
-            temet_work_core::replay::REPLAY_BUDGET,
-        )
+        .resolve(&Scope::Project(project.clone()), None, "replay_budget")
         .map(|r| r.value)
     {
         Some(Value::Number(n)) => n,
