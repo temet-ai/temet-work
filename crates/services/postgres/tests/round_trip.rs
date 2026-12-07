@@ -1151,11 +1151,17 @@ fn a_running_experiments_members_in_both_arms_round_trip() {
     );
     assert_ne!(running.started_ms, 0, "its start is on the wall clock");
     assert_eq!(
-        one(&db, "SELECT count(*)::text AS n FROM temet_work.experiments"),
+        one(
+            &db,
+            "SELECT count(*)::text AS n FROM temet_work.experiments"
+        ),
         "2",
         "one row for each experiment"
     );
-    assert_eq!(loaded(&store).expect("a load").experiments, world.experiments);
+    assert_eq!(
+        loaded(&store).expect("a load").experiments,
+        world.experiments
+    );
     let again = db.store("vimes");
     assert_eq!(
         loaded(&again).expect("a load").experiments,

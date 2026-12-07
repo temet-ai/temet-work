@@ -99,10 +99,11 @@ impl Variant {
                 model,
                 effort,
             } => {
-                let parts: Vec<String> = [("runtime", runtime), ("model", model), ("effort", effort)]
-                    .into_iter()
-                    .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}")))
-                    .collect();
+                let parts: Vec<String> =
+                    [("runtime", runtime), ("model", model), ("effort", effort)]
+                        .into_iter()
+                        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}")))
+                        .collect();
                 format!("the {} runs {}", role.name(), parts.join(", "))
             }
             Self::Stages { stages } => format!("a workflow of {} stages", stages.len()),
@@ -135,7 +136,9 @@ impl Variant {
 }
 
 /// Which arm an issue is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Arm {
     /// The project's own setup.
@@ -374,7 +377,10 @@ pub struct Experiment {
 impl Experiment {
     /// The arm `issue` is in, when it is a member.
     pub fn arm_of(&self, issue: &IssueId) -> Option<Arm> {
-        self.members.iter().find(|m| &m.issue == issue).map(|m| m.arm)
+        self.members
+            .iter()
+            .find(|m| &m.issue == issue)
+            .map(|m| m.arm)
     }
 
     /// The members of `arm`, in join order.
@@ -728,13 +734,10 @@ impl World {
             && !self.issues.values().any(|i| {
                 i.id.project == start.project
                     && i.stage == Stage::Done
-                    && self
-                        .agents
-                        .values()
-                        .any(|a| {
-                            a.issue.as_ref() == Some(&i.id)
-                                && a.used.is_some_and(|u| u.added_cents.is_some())
-                        })
+                    && self.agents.values().any(|a| {
+                        a.issue.as_ref() == Some(&i.id)
+                            && a.used.is_some_and(|u| u.added_cents.is_some())
+                    })
             })
         {
             return Err(format!(
@@ -772,7 +775,11 @@ impl World {
     /// it. A split experiment ends through [`World::experiment_end`].
     pub fn experiment_events(&self) -> Vec<Event> {
         let mut out = Vec::new();
-        for e in self.experiments.values().filter(|e| e.state == State::Running) {
+        for e in self
+            .experiments
+            .values()
+            .filter(|e| e.state == State::Running)
+        {
             let mut joins: Vec<(u64, &IssueId)> = self
                 .issues
                 .keys()
@@ -872,7 +879,11 @@ impl World {
     /// Before that, it ends reverted when its members' cost reaches the
     /// budget's spend.
     pub fn experiment_end(&self, id: ExperimentId, scores: &[IssueScore]) -> Vec<Event> {
-        let Some(e) = self.experiments.get(&id).filter(|e| e.state == State::Running) else {
+        let Some(e) = self
+            .experiments
+            .get(&id)
+            .filter(|e| e.state == State::Running)
+        else {
             return Vec::new();
         };
         let by_issue: BTreeMap<&IssueId, &IssueScore> =
@@ -1025,7 +1036,11 @@ fn judge(e: &Experiment, control: ArmResult, variant: ArmResult, spent: u64) -> 
 /// A value in thousandths, as a decimal.
 pub fn milli(v: i64) -> String {
     let sign = if v < 0 { "-" } else { "" };
-    format!("{sign}{}.{:03}", v.unsigned_abs() / 1000, v.unsigned_abs() % 1000)
+    format!(
+        "{sign}{}.{:03}",
+        v.unsigned_abs() / 1000,
+        v.unsigned_abs() % 1000
+    )
 }
 
 /// The decision that records an experiment's outcome: the daemon makes it,

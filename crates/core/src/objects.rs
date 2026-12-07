@@ -652,7 +652,10 @@ impl World {
             (ObjectKey::Rule(*k), Object::Rule(v.clone()))
         });
         each(&self.experiments, &mut o, |k, v| {
-            (ObjectKey::Experiment(*k), Object::Experiment(Box::new(v.clone())))
+            (
+                ObjectKey::Experiment(*k),
+                Object::Experiment(Box::new(v.clone())),
+            )
         });
         each(&self.settings, &mut o, |k, v| {
             (ObjectKey::Setting(k.clone()), Object::Setting(v.clone()))

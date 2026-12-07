@@ -282,9 +282,13 @@ fn experiment_start(
         })?,
         (None, Some(_)) => return Err("--replay goes with --gate: it is the gate's report".into()),
     };
-    let project = rest.get(2).ok_or_else(|| format!("missing PROJECT\n\n{USAGE}"))?;
+    let project = rest
+        .get(2)
+        .ok_or_else(|| format!("missing PROJECT\n\n{USAGE}"))?;
     if let Some(extra) = rest.get(3) {
-        return Err(format!("experiment start takes one PROJECT, not also {extra}"));
+        return Err(format!(
+            "experiment start takes one PROJECT, not also {extra}"
+        ));
     }
     Ok(Start {
         project: ProjectId::new(project.as_str()),
@@ -1017,8 +1021,17 @@ pub(crate) mod tests {
         assert_eq!(read(&["experiments"]), Ok(Command::Experiments));
         assert!(read(&["experiments", "watch"]).is_err());
         let base = [
-            "experiment", "start", "watch", "--share", "50", "--score", "rounds", "--better",
-            "lower", "--issues", "5",
+            "experiment",
+            "start",
+            "watch",
+            "--share",
+            "50",
+            "--score",
+            "rounds",
+            "--better",
+            "lower",
+            "--issues",
+            "5",
         ];
         let start = |extra: &[&str]| {
             let words: Vec<&str> = base.iter().chain(extra).copied().collect();
@@ -1028,8 +1041,15 @@ pub(crate) mod tests {
                 Err(e) => Err(e),
             }
         };
-        let s = start(&["--brief", "brief.md", "--spend", "900", "--cost-percent", "120"])
-            .expect("read");
+        let s = start(&[
+            "--brief",
+            "brief.md",
+            "--spend",
+            "900",
+            "--cost-percent",
+            "120",
+        ])
+        .expect("read");
         assert_eq!(s.project, ProjectId::new("watch"));
         assert_eq!((s.share, s.size, s.judge.better), (50, 5, Better::Lower));
         assert_eq!(
@@ -1044,8 +1064,15 @@ pub(crate) mod tests {
             (Some(900), Some(120))
         );
         assert_eq!(s.origin, Origin::Person("person".into()));
-        let s = start(&["--stages", "stages.json", "--gate", "gate-7", "--replay", "replay.json"])
-            .expect("read");
+        let s = start(&[
+            "--stages",
+            "stages.json",
+            "--gate",
+            "gate-7",
+            "--replay",
+            "replay.json",
+        ])
+        .expect("read");
         assert!(matches!(s.variant, Variant::Stages { ref stages } if stages.len() == 1));
         assert_eq!(s.origin, Origin::Gate("gate-7".into()));
         assert_eq!(s.replay.len(), 1);
@@ -1060,7 +1087,10 @@ pub(crate) mod tests {
             }
         );
         assert!(start(&[]).is_err(), "no variant");
-        assert!(start(&["--brief", "brief.md", "--corpus", "night"]).is_err(), "two");
+        assert!(
+            start(&["--brief", "brief.md", "--corpus", "night"]).is_err(),
+            "two"
+        );
         assert!(start(&["--corpus", "night", "--replay", "replay.json"]).is_err());
         assert!(read(&["experiment", "stop", "watch"]).is_err());
     }

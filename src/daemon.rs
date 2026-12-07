@@ -324,11 +324,7 @@ impl Daemon {
             }
         };
         self.scoring = Scoring::Idle;
-        if !self
-            .host
-            .world()
-            .decides(&temet_work_core::Stream::Global)
-        {
+        if !self.host.world().decides(&temet_work_core::Stream::Global) {
             return Ok(());
         }
         for id in self.host.world().experiments_due() {

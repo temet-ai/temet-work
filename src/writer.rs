@@ -183,9 +183,9 @@ impl Keep {
         let folded = self.fold_scores(catalog);
         Box::pin(async move {
             use temet_work_core::scores;
-            Ok(folded.await?.map(|(issues, steps)| {
-                scores::text(&scores::group(&issues, &steps, by, since_ms))
-            }))
+            Ok(folded
+                .await?
+                .map(|(issues, steps)| scores::text(&scores::group(&issues, &steps, by, since_ms))))
         })
     }
 

@@ -339,7 +339,11 @@ fn judged(
         assert!(run.w.experiments_due().is_empty() || v.last() == Some(i));
         run.through(i, blocks, cents);
     }
-    assert_eq!(run.w.experiments_due(), vec![id], "due once both arms are done");
+    assert_eq!(
+        run.w.experiments_due(),
+        vec![id],
+        "due once both arms are done"
+    );
     run.end(id)
 }
 
@@ -485,7 +489,10 @@ fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one
     assert!(run.w.experiments_due().is_empty());
     let fresh = watch("900");
     run.sync(&fresh);
-    assert!(run.brief(&fresh).contains(BRIEF), "kept: the variant's brief");
+    assert!(
+        run.brief(&fresh).contains(BRIEF),
+        "kept: the variant's brief"
+    );
     assert!(!run.brief(&fresh).contains(OWN_BRIEF));
 
     // Spanning zero: reverted, and an unstarted issue gets the project's own.
@@ -499,7 +506,10 @@ fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one
     assert_eq!(run.w.experiments[&id].state, State::Reverted);
     let fresh = watch("900");
     run.sync(&fresh);
-    assert!(run.brief(&fresh).contains(OWN_BRIEF), "reverted: the project's own");
+    assert!(
+        run.brief(&fresh).contains(OWN_BRIEF),
+        "reverted: the project's own"
+    );
     assert!(!run.brief(&fresh).contains(BRIEF));
 
     // An arm with too few scored members reverts, with why.
@@ -529,7 +539,9 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
     assert!(run.w.workflows_of(Some(&fresh), None).is_empty());
     let decision = run.w.experiments[&id].decision.expect("recorded");
     let control_member = keys(id, Arm::Control, 1, 100).remove(0);
-    let overturned = run.w.overturned_on(&run.w.decisions[&decision].issue.clone());
+    let overturned = run
+        .w
+        .overturned_on(&run.w.decisions[&decision].issue.clone());
     let events = run
         .person(&Command::Overturn {
             decision,
@@ -544,9 +556,13 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
         run.w.workflows_of(Some(&fresh), None)[0].stages,
         Some(stages())
     );
-    assert!(run.w.experiment_for(&control_member).is_none(), "members keep their arm");
+    assert!(
+        run.w.experiment_for(&control_member).is_none(),
+        "members keep their arm"
+    );
     assert_eq!(
-        run.w.overturned_on(&run.w.decisions[&decision].issue.clone()),
+        run.w
+            .overturned_on(&run.w.decisions[&decision].issue.clone()),
         overturned,
         "no overturn on the member issue"
     );
@@ -569,7 +585,10 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
     assert!(run.brief(&fresh).contains(OWN_BRIEF));
     assert!(!run.brief(&fresh).contains(BRIEF));
     let variant_member = keys(id, Arm::Variant, 1, 100).remove(0);
-    assert!(run.w.experiment_for(&variant_member).is_some(), "members keep their arm");
+    assert!(
+        run.w.experiment_for(&variant_member).is_some(),
+        "members keep their arm"
+    );
 }
 
 #[test]
@@ -693,7 +712,10 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
     }
     assert_eq!(run.w.rules[&RuleId(1)].state, RuleState::Kept);
     let page = crate::text::experiments_page(&run.w, None);
-    assert!(page.contains("experiment rule-1 in group core: kept"), "{page}");
+    assert!(
+        page.contains("experiment rule-1 in group core: kept"),
+        "{page}"
+    );
     assert!(page.contains("outcome decision"), "{page}");
 
     // (b) A rule on trial in stored rows, with no experiment objects, loads
@@ -704,7 +726,10 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
     assert!(run.w.experiments.is_empty());
     run.through(&watch("3"), 0, None);
     assert!(
-        run.w.rules_for(&watch("3"), &core()).iter().any(|r| r.contains("iron bar")),
+        run.w
+            .rules_for(&watch("3"), &core())
+            .iter()
+            .any(|r| r.contains("iron bar")),
         "a member gets the rule"
     );
     run.through(&watch("4"), 0, None);
@@ -774,7 +799,10 @@ fn a_variant_over_its_budget_is_reverted() {
         with_cost(WORSE, Some(100)),
         with_cost(BETTER, Some(110)),
     );
-    assert!(matches!(&end[0], Event::ExperimentEnded { result, .. } if result.kept), "{end:?}");
+    assert!(
+        matches!(&end[0], Event::ExperimentEnded { result, .. } if result.kept),
+        "{end:?}"
+    );
     // An arm with no cost fails.
     let mut run = Run::new();
     let id = budgeted(&mut run);
@@ -788,7 +816,10 @@ fn a_variant_over_its_budget_is_reverted() {
     let mut s = start(brief_variant());
     s.budget.cost_percent = Some(120);
     let refused = run.experiment(s).expect_err("refused");
-    assert!(refused.contains("no done issue of watch has a cost"), "{refused}");
+    assert!(
+        refused.contains("no done issue of watch has a cost"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -857,11 +888,18 @@ fn each_arm_starts_with_its_setup() {
     }
     let chosen = run.w.chosen(&core(), Role::Author, Some(&v[0]));
     assert_eq!(
-        (chosen.runtime.as_deref(), chosen.model.as_deref(), chosen.effort.as_deref()),
+        (
+            chosen.runtime.as_deref(),
+            chosen.model.as_deref(),
+            chosen.effort.as_deref()
+        ),
         (Some("hex"), Some("thaum"), Some("high"))
     );
     let chosen = run.w.chosen(&core(), Role::Author, Some(&c));
-    assert_eq!((chosen.runtime, chosen.model, chosen.effort), (None, None, None));
+    assert_eq!(
+        (chosen.runtime, chosen.model, chosen.effort),
+        (None, None, None)
+    );
     assert_eq!(
         run.w.chosen(&core(), Role::Reviewer, Some(&v[0])).model,
         None,
@@ -875,12 +913,19 @@ fn each_arm_starts_with_its_setup() {
         by: "person".into(),
     });
     assert_eq!(
-        run.w.chosen(&core(), Role::Author, Some(&v[1])).effort.as_deref(),
+        run.w
+            .chosen(&core(), Role::Author, Some(&v[1]))
+            .effort
+            .as_deref(),
         Some("low"),
         "a person's value for the issue wins"
     );
-    let listed = crate::text::settings(&run.w, &Target::parse(&v[0].to_string()), Some(Role::Author))
-        .expect("known");
+    let listed = crate::text::settings(
+        &run.w,
+        &Target::parse(&v[0].to_string()),
+        Some(Role::Author),
+    )
+    .expect("known");
     assert!(
         listed
             .lines()
@@ -904,7 +949,11 @@ fn each_arm_starts_with_its_setup() {
             .first()
             .and_then(|w| w.stages.clone())
     };
-    assert_eq!(read(&run.w, &v[0]), Some(stages()), "read before its first step");
+    assert_eq!(
+        read(&run.w, &v[0]),
+        Some(stages()),
+        "read before its first step"
+    );
     assert_eq!(read(&run.w, &c), None);
     run.step(&v[0]);
     run.step(&c);
@@ -946,15 +995,24 @@ fn the_experiments_page_lists_running_and_finished() {
     let page = crate::text::experiments_page(&run.w, Some(&run.scores()));
     assert!(page.contains("experiment 1 of watch: running"), "{page}");
     assert!(page.contains("variant: the author brief"), "{page}");
-    assert!(page.contains("control: 2 joined, 1 done; rounds so far: 3.000 (n=1)"), "{page}");
-    assert!(page.contains("variant: 0 joined, 0 done; rounds so far: none scored"), "{page}");
+    assert!(
+        page.contains("control: 2 joined, 1 done; rounds so far: 3.000 (n=1)"),
+        "{page}"
+    );
+    assert!(
+        page.contains("variant: 0 joined, 0 done; rounds so far: none scored"),
+        "{page}"
+    );
 
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     judged(&mut run, id, WORSE, BETTER);
     let page = crate::text::experiments_page(&run.w, None);
     assert!(page.contains("experiment 1 of watch: kept"), "{page}");
-    assert!(page.contains("control: 5 counted, 5 scored, mean"), "{page}");
+    assert!(
+        page.contains("control: 5 counted, 5 scored, mean"),
+        "{page}"
+    );
     assert!(page.contains("improvement "), "{page}");
     assert!(page.contains("kept: the 95% interval"), "{page}");
     assert!(page.contains("outcome decision 1"), "{page}");
@@ -1021,7 +1079,11 @@ fn experiment_start_is_checked() {
     s.project = ProjectId::new("ankh");
     refused(&mut run, s, "there is no project ankh");
     run.experiment(start(brief_variant())).expect("started");
-    refused(&mut run, start(brief_variant()), "already runs experiment 1");
+    refused(
+        &mut run,
+        start(brief_variant()),
+        "already runs experiment 1",
+    );
     let agent = run
         .w
         .events(

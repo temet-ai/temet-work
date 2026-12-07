@@ -511,7 +511,11 @@ impl World {
             }
             // An issue's first start and an experiment's start and end are
             // kept on the one clock every daemon applies them at.
-            Event::AgentStarted { agent, issue: Some(id), .. } => {
+            Event::AgentStarted {
+                agent,
+                issue: Some(id),
+                ..
+            } => {
                 if let Some(s) = self.issues.get_mut(id).and_then(|i| i.started_by.as_mut())
                     && s.at_ms == 0
                     && self.agents.get(agent).is_some_and(|a| a.started == s.at)

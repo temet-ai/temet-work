@@ -141,10 +141,12 @@ pub fn experiments_page(world: &World, scores: Option<&[crate::scores::IssueScor
             }
             Some(r) => {
                 for (arm, a) in [(Arm::Control, &r.control), (Arm::Variant, &r.variant)] {
-                    let mean = a.mean.map_or("no mean".into(), |m| format!("mean {}", milli(m)));
-                    let cost = a
-                        .cost_mean_cents
-                        .map_or("no cost recorded".into(), |c| format!("{c} cents per issue"));
+                    let mean = a
+                        .mean
+                        .map_or("no mean".into(), |m| format!("mean {}", milli(m)));
+                    let cost = a.cost_mean_cents.map_or("no cost recorded".into(), |c| {
+                        format!("{c} cents per issue")
+                    });
                     let _ = writeln!(
                         out,
                         "  {}: {} counted, {} scored, {mean}, {cost}",

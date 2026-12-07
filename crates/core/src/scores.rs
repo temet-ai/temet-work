@@ -1254,10 +1254,7 @@ pub const ISSUE_KEYS: [&str; 12] = [
 pub fn issue_value(i: &IssueScore, key: &str) -> Option<f64> {
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     match key {
-        "merged" => i
-            .merged
-            .filter(|m| i.done || *m)
-            .map(flag),
+        "merged" => i.merged.filter(|m| i.done || *m).map(flag),
         "reverted" => i.merged.filter(|m| *m).and(i.reverted).map(flag),
         "rounds" => Some(f64::from(i.rounds.values().sum::<u32>())),
         "ci_failures" => Some(f64::from(i.ci_failures)),
