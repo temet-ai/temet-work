@@ -50,6 +50,7 @@ push. CI does not run for it.
 - A test runs once. Nothing runs a test or a suite again to shake out a flaky one: no
   retries in nextest or CI, no stress or repeat loops, no rerun until it passes. A flaky
   test is fixed, or disabled with `#[ignore]` and the reason, in the change that finds it.
+- A loop, timer or event handler has a test that counts its calls through a fake.
 - What review finds is fixed in the pull request under review, while the fix is cheap.
   Never file it as a new issue: issues filed on work just done keep the work from ever
   finishing.
