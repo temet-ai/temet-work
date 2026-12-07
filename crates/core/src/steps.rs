@@ -414,10 +414,26 @@ impl World {
             model,
             effort,
             session,
+            agent,
+            base,
         } = command
         else {
             return Err(format!("{} is not start_step", command.name()));
         };
+        if let Some(agent) = agent
+            && !crate::replay::id_ok(agent)
+        {
+            return Err(format!(
+                "a step's agent is 1 to 100 of A-Za-z0-9._:-, and {agent} is not"
+            ));
+        }
+        if let Some(base) = base
+            && !(matches!(base.len(), 40 | 64) && base.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(format!(
+                "a step's base is a commit of 40 or 64 hex digits, and {base} is not"
+            ));
+        }
         self.step_write_refusal(by, command, issue)?;
         if stage.is_empty() {
             return Err("a step names the stage it runs".into());
@@ -503,7 +519,9 @@ impl World {
             model: model.clone(),
             effort: effort.clone(),
             session: session.clone(),
-            base: self.base_of(issue, None),
+            base: base.clone().or_else(|| self.base_of(issue, None)),
+            base_given: base.is_some(),
+            agent: agent.clone(),
             issue_text: None,
             corpus: None,
             feedback: None,
@@ -640,6 +658,8 @@ impl World {
             corpus: None,
             feedback: None,
             outcome_sent: None,
+            agent: None,
+            base_given: false,
         };
         let mut incoming: Vec<&ImportedStep> = steps.iter().collect();
         incoming.sort_by_key(|s| (s.started_ms, s.step));

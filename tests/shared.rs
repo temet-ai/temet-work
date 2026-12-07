@@ -785,6 +785,8 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         effort: None,
         session: None,
         base: None,
+        base_given: false,
+        agent: None,
         issue_text: None,
         corpus: None,
         feedback: None,

@@ -426,6 +426,7 @@ impl Running {
             project: ProjectId::new(ANKH),
             holdout: true,
             case: None,
+            json: false,
         })
     }
 
@@ -435,6 +436,7 @@ impl Running {
             project: ProjectId::new(ANKH),
             holdout: true,
             case: Some(key.into()),
+            json: false,
         })
     }
 
@@ -507,6 +509,29 @@ fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case_and_a
     has("--- diff\n");
     has("+vimes_counts() { echo 'Carrot Detritus Nobby'; }");
     has("+grep -q vimes_counts src/lib.sh");
+
+    let data = |case: Option<&str>| {
+        let command = Command::Cases {
+            project: ProjectId::new(ANKH),
+            holdout: true,
+            case: case.map(String::from),
+            json: true,
+        };
+        daemon.send(command).recv_timeout(AT_ONCE).expect("a reply")
+    };
+    let Reply::Cases { cases } = data(None) else {
+        panic!("not the cases as data")
+    };
+    assert!(cases.iter().any(|c| c.key == "1" && c.kept()), "{cases:?}");
+    let Reply::Case { case } = data(Some("1")) else {
+        panic!("not the case as data")
+    };
+    assert_eq!(case.case.base.as_deref(), Some(commits.base.as_str()));
+    assert!(
+        case.diff
+            .as_deref()
+            .is_some_and(|d| d.contains("+grep -q vimes_counts"))
+    );
 }
 
 /// The changes of [`a_change_whose_test_passes_at_the_base_is_refused`]: one whose test

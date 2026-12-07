@@ -1961,6 +1961,7 @@ radar#44, author
   effort_cap     high    built in
   fresh_at       200000  built in
   trial_issues   5       built in
+  replay_budget  0       built in
 ";
         assert_eq!(
             settings(&w, &target, Some(Role::Author)).expect("a known issue"),

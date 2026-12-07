@@ -738,6 +738,7 @@ pub fn request_in_session(
                     project: ProjectId::new(p),
                     holdout,
                     case,
+                    json: false,
                 },
                 None => return Err("missing PROJECT".into()),
             }

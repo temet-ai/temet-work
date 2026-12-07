@@ -870,7 +870,9 @@ pub fn handle(
                         | Reply::Notes { .. }
                         | Reply::Records { .. }
                         | Reply::Text { .. }
-                        | Reply::Leases { .. }),
+                        | Reply::Leases { .. }
+                        | Reply::Cases { .. }
+                        | Reply::Case { .. }),
                     ) => tool_text(json!(reply).to_string(), false),
                     Err(e) => tool_text(e, true),
                 },

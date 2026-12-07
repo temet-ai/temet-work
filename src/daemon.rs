@@ -1029,8 +1029,14 @@ impl Daemon {
     /// answer, when the store has none to give.
     fn history_answer(&self, command: &temet_work_core::Command, text: String) -> Answered {
         let read = self.keep.history(command.clone());
+        let json = matches!(command, temet_work_core::Command::Cases { json: true, .. });
         Answered::Future(Box::pin(async move {
             match read.await {
+                Ok(Some(text)) if json => {
+                    serde_json::from_str(&text).unwrap_or_else(|e| Reply::Refused {
+                        why: format!("the case read gave no data: {e}"),
+                    })
+                }
                 Ok(Some(text)) => Reply::Done { text },
                 Ok(None) => Reply::Done { text },
                 Err(why) => Reply::Refused {

@@ -362,6 +362,13 @@ pub enum Command {
         /// The runtime's id for its session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// The agent file the session starts as, 1 to 100 of `A-Za-z0-9._:-`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        /// The commit the step works from, when the client knows it: 40 or 64 hex
+        /// digits, kept in place of the one the daemon knows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     /// Sets top-level fields of a step's body; `null` removes one, and a
     /// field it does not name stays. It applies after the step has ended too.
@@ -578,6 +585,9 @@ pub enum Command {
         /// One case to print whole, by key.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         case: Option<String>,
+        /// Whether to answer as data, `Reply::Cases` or `Reply::Case`, not as text.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
     },
     /// The decisions made on an issue, done or open, oldest first.
     Decisions {
@@ -4620,7 +4630,7 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, variant, permission, review_rounds, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, trial_issues, case_test, investigate, setup, brief, \
+                 compact_at, subagent_model, fresh_at, trial_issues, replay_budget, case_test, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
                  keep_writes:"
             ),

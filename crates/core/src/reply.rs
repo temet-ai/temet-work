@@ -83,6 +83,17 @@ pub enum Reply {
         /// The text; none when there is none, and in the news of a keep.
         text: Option<String>,
     },
+    /// A project's eval cases, for `cases` with `json`; holdout cases only when
+    /// it names `holdout`.
+    Cases {
+        /// The cases.
+        cases: Vec<crate::cases::Case>,
+    },
+    /// One eval case whole, for `cases` with `json` and a case.
+    Case {
+        /// The case.
+        case: Box<crate::cases::CaseWhole>,
+    },
     /// Leases, for `take_lease`, `renew_lease` and `leases`; a client that
     /// follows the view is sent one, with the lease alone, for each lease
     /// taken, given or lapsed, the last two with no holder ([`news`]).

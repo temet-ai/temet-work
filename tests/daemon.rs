@@ -4949,6 +4949,8 @@ mod setup {
             model: Some("opus".into()),
             effort: Some("high".into()),
             session: Some("vimes-1".into()),
+            agent: None,
+            base: None,
         }
     }
 

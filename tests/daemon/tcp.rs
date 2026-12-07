@@ -733,6 +733,8 @@ fn one_of_each() -> Vec<Command> {
             model: None,
             effort: None,
             session: None,
+            agent: None,
+            base: None,
             issue: IssueId::new("ankh", "1"),
             stage: "plan".into(),
             seat: None,
@@ -861,6 +863,7 @@ fn one_of_each() -> Vec<Command> {
             project: ProjectId::new("ankh"),
             holdout: true,
             case: None,
+            json: false,
         },
     ];
     assert_eq!(
