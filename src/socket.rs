@@ -941,9 +941,9 @@ pub struct Caller<'a> {
     pub host: Option<&'a str>,
 }
 
-/// `temet-work relay`: copies one request line from `input` to the daemon's socket at
-/// `path`, marked as relayed and with no person token added, and its reply to `out`. A
-/// `caller` at another build, or a daemon that gives none, gets a refusal instead.
+/// `temet-work relay`: copies one request line from `input`, marked as relayed and with
+/// no person token added, to the daemon's socket at `path`, and its reply line to `out`.
+/// A `caller` at another build, or a daemon that does not say its build, gets a refusal and is not sent the request.
 pub fn relay(
     path: &Path,
     caller: Caller,

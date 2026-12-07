@@ -163,6 +163,29 @@ which depends on the core and the four family crates only, so a bridge to an out
 adapter can run them through the bridge. Its tests run them against every adapter in this
 repository.
 
+### Running the contracts against the real services
+
+`crates/conformance/tests/live.rs` runs each family's contract against the real services.
+It runs only with the `live` feature and the sandbox off:
+
+```sh
+TEMET_WORK_SANDBOX= cargo nextest run -p temet-work-conformance --features live --run-ignored only
+```
+
+Add `-E 'test(herdr)'` (or `github`, `jira`, `gitlab`, `tmux`) to run one service. Every
+live run only reads, except the herdr run, which starts terminals and removes them again.
+
+- The GitHub run reads the public repository temet-ai/radar through its REST API, with
+  `GITHUB_TOKEN` if it is set.
+- The Jira run reads the project that `JIRA_CONTRACT_PROJECT` names, signed in with
+  `JIRA_URL`, `JIRA_USER` and `JIRA_TOKEN`.
+- The GitLab run needs `glab` signed in, and reads the project that
+  `GITLAB_CONTRACT_PROJECT` names by its full path, which must have open issues and an
+  active milestone.
+- The herdr run starts terminals labelled `owner=temet-work` on the local herdr-core and
+  removes them. `TEMET_WORK_CONTRACT_MACHINE` names a machine added to the core with
+  `hc machine add`, to start one there too.
+
 WIT is not generated yet. The Rust types stay the source, and WIT will be written later
 from the same `wire` types or from the JSON Schema they make, in Zed's per-version layout.
 The wire types use only records, tagged variants, options, lists, strings, integers,

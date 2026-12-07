@@ -211,8 +211,8 @@ impl Shared {
     }
 
     /// Applies once each event of `page` another daemon committed, and gives the
-    /// events it applied. An event this build cannot read pauses its project's work
-    /// until the daemon is upgraded.
+    /// events it applied. An event this build cannot read pauses its project's work, or
+    /// every project's for one under none, until the daemon is upgraded.
     pub fn followed(&mut self, host: &mut Host, page: Page) -> Vec<Event> {
         self.followed_to = self.followed_to.max(page.next);
         let mut learned = false;

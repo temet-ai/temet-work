@@ -436,8 +436,7 @@ pub struct ProjectConf {
     pub settings: Option<toml::Table>,
 }
 
-/// One `[[project.checkout]]`: a checkout on another machine herdr-core knows
-/// (decision 122).
+/// One `[[project.checkout]]`: a checkout on another machine herdr-core knows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CheckoutConf {
     /// The machine.
@@ -1869,8 +1868,8 @@ impl Config {
     }
 
     /// The events that bring `world` in line with this file: one for each project,
-    /// folder or group that is new, changed, or no longer listed. The removals come
-    /// first: groups, then folders, then projects.
+    /// folder or group that is new, changed, or no longer listed, removals first. One
+    /// already leaving is not removed again, and one leaving that is listed again is added.
     pub fn events(&self, world: &World) -> Vec<Event> {
         let mut out = self.slot_events(world);
         out.extend(self.account_events(world));
