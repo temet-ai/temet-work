@@ -741,19 +741,43 @@ pub const RECONNECT_UP_TO: Duration = Duration::from_secs(30);
 pub const COMMAND_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The headings a session's filed issue must have, from the project's issue template.
-pub const ISSUE_SECTIONS: [&str; 3] = ["What it is for", "Done when", "Out of scope"];
+pub const ISSUE_SECTIONS: [&str; 4] = [
+    "What it is for",
+    "What changes",
+    "Done when",
+    "Out of scope",
+];
 
-/// The headings of [`ISSUE_SECTIONS`] that `body` lacks, as a line starting `## NAME`.
+/// The headings of [`ISSUE_SECTIONS`] that `body` lacks. A heading is a line of `##` or `###`
+/// and the name, in any case, with an optional trailing colon; lines inside a fenced code
+/// block are not headings.
 pub fn missing_issue_sections(body: &str) -> Vec<&'static str> {
+    let mut found: Vec<String> = Vec::new();
+    let mut fence: Option<char> = None;
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(c) = t.chars().next().filter(|c| matches!(c, '`' | '~')) {
+            if t.starts_with(&c.to_string().repeat(3)) {
+                fence = match fence {
+                    None => Some(c),
+                    Some(open) if open == c => None,
+                    other => other,
+                };
+                continue;
+            }
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let name = t
+            .strip_prefix("### ")
+            .or_else(|| t.strip_prefix("## "))
+            .map(|h| h.trim().trim_end_matches(':').trim().to_lowercase());
+        found.extend(name);
+    }
     ISSUE_SECTIONS
         .into_iter()
-        .filter(|name| {
-            !body.lines().any(|l| {
-                l.trim_end()
-                    .strip_prefix("## ")
-                    .is_some_and(|h| h.trim().eq_ignore_ascii_case(name))
-            })
-        })
+        .filter(|name| !found.contains(&name.to_lowercase()))
         .collect()
 }
 
@@ -2527,14 +2551,24 @@ mod tests {
             let body = WATCH_BODY.replace(&format!("## {name}"), "text");
             assert_eq!(missing_issue_sections(&body), [name], "{name}");
         }
-        assert_eq!(missing_issue_sections("Wind it").len(), 3);
+        assert_eq!(missing_issue_sections("Wind it").len(), 4);
+    }
+
+    #[test]
+    fn a_heading_may_be_level_three_or_end_in_a_colon_but_not_sit_in_a_fence() {
+        let body = WATCH_BODY.replace("## Done when", "### Done when:");
+        assert!(missing_issue_sections(&body).is_empty());
+        let fenced = format!("```\n{WATCH_BODY}```\n");
+        assert_eq!(missing_issue_sections(&fenced).len(), 4);
+        let partly = WATCH_BODY.replace("## Done when\n", "~~~\n## Done when\n~~~\n");
+        assert_eq!(missing_issue_sections(&partly), ["Done when"]);
     }
 
     #[test]
     fn a_session_filing_is_refused_without_sections_and_named_by_its_id() {
         let why = body_filed_by("Wind it", Some("s-1")).unwrap_err();
         assert!(
-            why.contains("## What it is for, ## Done when, ## Out of scope"),
+            why.contains("## What it is for, ## What changes, ## Done when, ## Out of scope"),
             "{why}"
         );
         let body = body_filed_by(WATCH_BODY, Some("s-1")).unwrap();

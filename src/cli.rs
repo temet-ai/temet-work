@@ -827,7 +827,7 @@ pub(crate) mod tests {
     #[test]
     fn a_session_filing_names_itself_and_needs_the_issue_format() {
         let line = args("file ankh-morpork/watch Wind-WATCH-12 -");
-        let body = "## What it is for\nSam Vimes\n## Done when\n- x\n## Out of scope\n- y\n";
+        let body = "## What it is for\nSam Vimes\n## What changes\n- z\n## Done when\n- x\n## Out of scope\n- y\n";
         let filed = |session: Option<&str>, text: &'static str| {
             request_in_session(&line, None, session.map(String::from), |_| Ok(text.into()))
                 .map(|r| r.command)
