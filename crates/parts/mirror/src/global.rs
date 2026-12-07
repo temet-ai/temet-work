@@ -11,8 +11,7 @@ use temet_work_core::{
 use crate::Mirrors;
 
 /// How long after a write was asked for a daemon that took the global claim
-/// over waits before it touches it: past any service's limit on one request
-/// (GitHub's is 20 s), so the daemon that asked has had its answer.
+/// over waits before it touches it.
 pub const WRITE_TIMEOUT_MS: u64 = 60_000;
 
 /// The mirror part, carrying writes out only under the global claim.

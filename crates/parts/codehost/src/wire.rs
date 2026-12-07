@@ -7,10 +7,11 @@ use crate::{CheckRun, Checks, CodeHost, CodeHostError, Pull, PullOfCommit};
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "codehost";
 
-/// The contract's major version.
+/// The contract's major version. Raised when a method or field is removed or renamed, a field
+/// becomes required, or a field's type changes.
 pub const MAJOR: u32 = 1;
 
-/// The contract's minor version.
+/// The contract's minor version. Raised when a method or an optional field is added.
 pub const MINOR: u32 = 1;
 
 /// The trait methods no request names: the service's id, its channel, whether

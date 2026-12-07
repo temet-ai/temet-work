@@ -279,9 +279,9 @@ pub fn short_digest(text: &str) -> String {
         .collect()
 }
 
-/// A harness whose answers come from another process, such as a runtime a
-/// bridge speaks to. The part asks it for programs away from the daemon's loop
-/// ([`Harnesses::add_blocking`]); only `id`, `takes` and `takes_session_id` are read on the loop.
+/// A harness whose answers come from another process, such as a runtime a bridge speaks to, asked
+/// for programs away from the daemon's loop ([`Harnesses::add_blocking`]). Only `id`, `takes` and
+/// `takes_session_id` are called on the loop, so those three must not block.
 pub trait Blocking: Harness + Sync {
     /// The program that starts an agent with this brief, as
     /// [`Harness::program`] gives it, or why there is none in one line: the

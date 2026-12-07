@@ -177,8 +177,7 @@ pub struct ProjectFile {
 pub struct ProjectFileAt {
     /// The commit at the head of the default branch.
     pub commit: String,
-    /// The files, when that commit is not the one read before; none when it
-    /// is, since nothing past the head is read then.
+    /// The files, when that commit is not the one read before; none when it is.
     pub file: Option<ProjectFile>,
     /// What landed on the default branch since the commit [`Since`] names, up
     /// to the head; none when the read was to list nothing, or nothing landed

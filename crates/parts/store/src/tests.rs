@@ -1,6 +1,6 @@
-//! The contract every store runs: the same steps against the fake in this
-//! crate and against each store service, with batches from the core's own host.
-//! [`check`] runs [`kept`], [`shared`], [`history`], [`notes`] and [`experiments`].
+//! The contract every store runs: the same steps against the fake in this crate and against each
+//! store service, with batches from the core's own host. [`check`] runs [`kept`], [`shared`],
+//! [`history`], [`notes`] and [`experiments`]; only stores that keep bodies run [`records`].
 
 use std::sync::Arc;
 use std::task::Poll;
@@ -488,9 +488,9 @@ pub fn experiments(harness: &mut dyn Harness) -> Result<(), String> {
     check(harness.again().as_ref())
 }
 
-/// A client's records and texts, kept with their bodies: read by key prefix,
-/// newest first, a page at a time; a removed record gone; a text read back
-/// whole; and all of it the same when the store is opened again.
+/// A client's records and texts, kept with their bodies: read by key prefix, newest first, a page
+/// at a time; a removed record gone; a text read back whole; and all of it the same when the store
+/// is opened again. A store that replays its events, as the JSONL log does, does not run it.
 pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     use serde_json::json;
     use temet_work_core::Command;

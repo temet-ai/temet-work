@@ -290,7 +290,7 @@ pub trait Store: Send + Sync {
 
     /// Deletes, a thousand rows at a time, the agent state changes of issues done
     /// longer ago than `keep`'s window, and the writes that finished longer ago.
-    /// A store that keeps everything deletes nothing.
+    /// The agents themselves stay as they were. A store that keeps everything deletes nothing.
     fn prune(&self, keep: Retention) -> Call<'_, Result<Pruned, StoreError>> {
         let _ = keep;
         Box::pin(async { Ok(Pruned::default()) })
@@ -483,9 +483,9 @@ pub trait Store: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Keeps `batches` in order, all or none, once durable. It keeps nothing and
-    /// names the claim when another daemon holds or took over a written stream's,
-    /// or names each stream whose last number in a shared store is not [`expected`].
+    /// Keeps `batches` in order, all or none, once durable. It keeps nothing when another daemon
+    /// holds or took over a written stream's claim, or a stream's last number in a shared store is
+    /// not [`expected`]; the refusal names that claim or stream, as [`refused_on`] reads it.
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>>;
 
     /// Up to `limit` kept events after `after`, of `kinds` ([`Event::kind`]),
@@ -508,7 +508,7 @@ pub trait Store: Send + Sync {
 
     /// Takes the claim on `on` for this handle's daemon when it is free or
     /// already this daemon's; none when another daemon holds it, even lapsed:
-    /// a lapsed claim moves only by [`Store::take_over`]. It never waits.
+    /// a lapsed claim moves only by [`Store::take_over`]. It never waits on another daemon.
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
         Box::pin(async move {
             Ok(Some(Claim {

@@ -166,7 +166,7 @@ pub trait Tracker: Send + Sync {
     fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()>;
 
     /// Links issue `key` as blocked by `on` (a key of the project, or `owner/repo#N`),
-    /// after which `key`'s `depends_on` lists `on`. A link it has already counts as
+    /// after which `key` lists `on` in its [`TrackedIssue::depends_on`]. A link it has already counts as
     /// made; a tracker that keeps no such links says so as an error.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         let _ = (project, key, on);

@@ -948,9 +948,8 @@ struct Watched {
     /// Whether a delivery since the last read started says a push moved the
     /// default branch, so it is read at once.
     pushed: bool,
-    /// Whether the channel connected again since, so a push may have been
-    /// missed: it is read once, `sync_every` after the last read at the
-    /// earliest.
+    /// Whether the channel connected again since: it is then read once,
+    /// `sync_every` after the last read at the earliest.
     owed: bool,
     /// Why the last read failed, until one works.
     error: Option<String>,
@@ -1573,8 +1572,8 @@ fn millis(d: Duration) -> u64 {
 }
 
 /// Merges pull request `number` of `name` on `host` once its state allows,
-/// refusing a change under `.temet-work/` in `checked`, and merging nothing
-/// when the head is not the one read or `judged` ([`Tried::Moved`]).
+/// refusing a change under `.temet-work/` in `checked`. A head other than `judged` gives
+/// [`Tried::Moved`]; a head that moved after `checked` was read is an error, and it is read again.
 async fn try_merge(
     host: &dyn CodeHost,
     name: &str,
@@ -2199,8 +2198,8 @@ impl CodeHosts {
     }
 
     /// Whether the main pipeline of `repo`, after its pull request `number` merged, lets the next
-    /// repository merge: `None` when it does, else a read (at most once each `ci_every`, or on a
-    /// delivery while the channel is connected) or what to do instead.
+    /// repository merge: `None` when it does, else a read or what to do instead. It reads at most
+    /// once each `ci_every`, and while the channel is connected and the pipeline runs, only on a delivery.
     fn wait_for_main(
         &mut self,
         world: &World,
@@ -2679,7 +2678,7 @@ impl CodeHosts {
 
     /// Checks what an author named ready before it counts: reads the change of each pull request the
     /// issue has open, and refuses the ready when any adds, edits or removes a file under `.temet-work/`.
-    /// A part that keeps no copies reads no change and leaves the check to another part.
+    /// A part with no copies, or no repository for the project, leaves the check to another part.
     fn check_ready(&mut self, world: &World, event: &Event) -> Outcome {
         let Event::PullRequestReady {
             issue, pull, pulls, ..

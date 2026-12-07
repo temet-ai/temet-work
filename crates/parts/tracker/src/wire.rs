@@ -7,15 +7,16 @@ use crate::{TrackedIssue, TrackedMilestone, Tracker, TrackerError};
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "tracker";
 
-/// The contract's major version.
+/// The contract's major version. Raised when a method or field is removed or renamed, a field
+/// becomes required, or a field's type changes.
 pub const MAJOR: u32 = 1;
 
-/// The contract's minor version.
+/// The contract's minor version. Raised when a method or an optional field is added.
 pub const MINOR: u32 = 2;
 
-/// The trait methods no request names, which stay in this process: the id,
-/// the channel, whether calls block, the kept answers and their seed, and
-/// whether it links issues.
+/// The trait methods no request names, which stay in this process: the id, the channel, whether
+/// calls block, the kept answers and their seed, and whether it links issues, which a bridge
+/// answers from the contract version it speaks.
 pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks", "kept", "seed", "links"];
 
 /// A call to a tracker, by its method's name.

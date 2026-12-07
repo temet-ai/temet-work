@@ -45,7 +45,7 @@ pub trait Poster: Send + Sync {
     fn id(&self) -> &'static str;
 
     /// Posts `text` to the address `reference` names (`env:NAME` or
-    /// `file:PATH`), read now, so a changed secret needs no restart. Each
+    /// `file:PATH`), reading the address at each post. Each
     /// attempt ends in a bounded time.
     fn post<'a>(&'a self, reference: &'a str, text: &'a str) -> Call<'a, Result<(), PostError>>;
 }
