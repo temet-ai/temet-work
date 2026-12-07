@@ -1,6 +1,6 @@
-//! A repository's webhook deliveries, read from a channel that streams each
-//! delivery as a server-sent event ([`smee`]). GitHub's tracker and code-host
-//! services share one [`Channels`], with one connection per channel address.
+//! A repository's webhook deliveries, read from a channel that streams each as a
+//! server-sent event ([`smee`]) and checked against the repository's secret. Only
+//! a delivery's event, repository and pull request numbers are kept ([`Channels`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,11 +12,11 @@ use tokio::sync::Notify;
 
 use crate::rest::Rt;
 
-/// The most one delivery may hold. GitHub sends no payload over 25 MB.
+/// The most one delivery may hold, in bytes.
 pub const MAX_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
 
 /// How long a connection may bring nothing, not even the channel's own pings,
-/// before it counts as lost. smee pings about every 30 seconds.
+/// before it counts as lost.
 pub const IDLE: Duration = Duration::from_secs(120);
 
 /// How long a connection has to last, when it carries nothing after its first

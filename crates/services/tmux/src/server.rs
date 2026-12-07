@@ -1,6 +1,6 @@
-//! The tmux commands a runner needs, through a [`Shell`]: every call is
-//! `tmux -L SOCKET -f /dev/null ...` with its environment cleared
-//! ([`crate::shell::KEPT`]), and a program reaches a pane through a script file.
+//! The tmux commands a runner needs, through a [`Shell`]: each is `tmux -L SOCKET -f
+//! /dev/null ...` with its environment cleared, so the server never holds the daemon's
+//! tokens ([`crate::shell::KEPT`]), and a program reaches a pane only through a script file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -217,7 +217,7 @@ impl Server {
 
     /// Starts `argv` with `env` added in a new detached session `name`, in `cwd`,
     /// labelled with `labels`, through a script file of mode 0600 that the pane's `sh`
-    /// removes. A name whose script is already there is [`ServerError::Taken`].
+    /// removes, so no tmux command line holds them. A name whose script exists is [`ServerError::Taken`].
     pub fn start(
         &self,
         name: &str,

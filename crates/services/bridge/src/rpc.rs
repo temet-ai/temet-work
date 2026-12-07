@@ -97,7 +97,7 @@ struct Inner {
 /// The running child.
 struct Live {
     /// Which child it is, counting from 1: child `g` has exited once
-    /// [`Rpc::exits`] reaches `g`, since each is stopped before the next starts.
+    /// [`Rpc::exits`] reaches `g`.
     generation: u64,
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,

@@ -51,8 +51,8 @@ fn row(table: &'static str, key: impl ToString) -> Place {
     }
 }
 
-/// The issue `project#key` names, split at its first `#`, since a project id
-/// holds none and an issue's tracker key may.
+/// The issue `project#key` names, split at its first `#`: a project id holds
+/// none and an issue's tracker key may.
 pub(crate) fn issue_id(text: &str) -> Result<IssueId, String> {
     text.split_once('#')
         .filter(|(p, k)| !p.is_empty() && !k.is_empty())

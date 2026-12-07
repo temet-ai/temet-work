@@ -192,7 +192,7 @@ impl Harness for Codex {
     }
 
     /// `codex login status` exits 0 when the folder `CODEX_HOME` names is
-    /// signed in; its text is not read, since only the exit is documented.
+    /// signed in; its text is not read.
     fn signed_in(&self) -> Result<::harness::SignIn, String> {
         let out = std::process::Command::new("codex")
             .args(["login", "status"])
@@ -290,9 +290,9 @@ impl ::harness::Corpus for Codex {
     }
 }
 
-/// The edits a variant's pieces come to for Codex. A work piece on `AGENTS.md` turns
-/// off project docs and writes its text into the variant's `AGENTS.override.md`;
-/// every other work path, and a variant that needs both files, is refused.
+/// The edits a variant's pieces come to for Codex. A work piece on `AGENTS.md` turns off
+/// project docs and writes into the variant's `AGENTS.override.md`. Refused: any other work
+/// path, it with a global-file config piece, or `AGENTS.md` under a non-empty override.
 pub fn variant_edits(
     layout: &::harness::corpus::Layout,
     work_folder: Option<&Path>,

@@ -1,6 +1,6 @@
 //! The notify part's poster: reads the address at each post and posts
 //! `{"text": ...}` as JSON, with `&`, `<` and `>` escaped as Slack asks. Each
-//! attempt has its own timeout ([`TIMEOUT`]) and is sent once.
+//! attempt has its own timeout ([`TIMEOUT`]) and is sent once; an error never names the address.
 
 use std::future::Future;
 use std::sync::OnceLock;

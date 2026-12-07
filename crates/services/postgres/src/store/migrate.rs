@@ -99,9 +99,9 @@ pub fn digest() -> String {
     checksum(all.as_bytes())
 }
 
-/// The migrations of `embedded` a database that has applied `applied` still lacks,
-/// oldest first. It refuses a database where an applied migration changed, or whose
-/// newest applied migration sorts after one it lacks.
+/// The migrations of `embedded` a database that has applied `applied` (version and
+/// checksum) still lacks, oldest first. It refuses a database where an applied
+/// migration changed, or whose newest applied migration sorts after one it lacks.
 pub fn pending<'a>(
     applied: &[(String, String)],
     embedded: &'a [Migration],

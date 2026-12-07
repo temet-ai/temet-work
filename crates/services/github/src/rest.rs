@@ -1,6 +1,6 @@
-//! GitHub's REST API, as temet-work's GitHub services call it ([`Api`]). Reads go
-//! with an ETag and are answered from what was kept on a 304, writes are sent once,
-//! and after a rate limit nothing more is sent on the token until its time.
+//! GitHub's REST API, as temet-work's GitHub services call it ([`Api`]). Reads go with
+//! an ETag and a 304 is answered from what was kept, writes are sent once, nothing goes
+//! on the token during a rate limit, and the token never goes to another host.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -36,9 +36,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const LOG_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(30);
-/// How long the token is held after a rate limit whose answer gives no time.
+/// How long the token is held after a rate limit whose answer gives no time, in
+/// milliseconds.
 const HOLD_MS: u64 = 60_000;
-/// The longest the token is held: GitHub's primary limit is per hour.
+/// The longest the token is held, in milliseconds.
 const MOST_HOLD_MS: u64 = 3_600_000;
 
 /// What kind of failure a call met.

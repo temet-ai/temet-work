@@ -258,7 +258,7 @@ impl Tracker for GitHub {
     }
 
     /// The answers of GitHub's API kept with their ETags, the code host's
-    /// among them, since the two share the API ([`crate::Api::take_kept`]).
+    /// among them ([`crate::Api::take_kept`]).
     fn kept(&self) -> Vec<(String, Option<String>)> {
         self.api
             .as_ref()

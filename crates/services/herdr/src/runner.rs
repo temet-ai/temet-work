@@ -90,8 +90,7 @@ impl Conn {
         Ok(conn)
     }
 
-    /// Makes a read on this connection wait at most `wait`. Its reader is a
-    /// copy of the same socket, so the limit holds for both.
+    /// Makes a read on this connection, and on its reader, wait at most `wait`.
     fn wait_at_most(&self, wait: Duration) -> std::io::Result<()> {
         self.writer.set_read_timeout(Some(wait))
     }
@@ -389,9 +388,9 @@ fn labels_of(v: Option<&Value>) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Whether a terminal that has not finished lost its program: it still carries the
-/// `reason` the program ended for, or its argv no longer starts with the `program`
-/// label. A terminal listed without its argv is not read as lost.
+/// Whether a terminal that has not finished lost its program: it carries the `reason`
+/// the program ended for, its argv no longer starts with the `program` label, or, with
+/// no such label, it is an agent's with a one-word argv. Not when no argv is listed.
 fn lost(t: &Value, labels: &BTreeMap<String, String>) -> bool {
     if t.get("reason")
         .and_then(Value::as_str)
@@ -729,11 +728,11 @@ const IDLE_KEPT: usize = 4;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The most time a program run to its end may be given
-/// ([`Runner::exec_within`]): herdr-core ends one at 600 s at most.
+/// ([`Runner::exec_within`]).
 const EXEC_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 
-/// How long the event connection may stay silent; the core sends a heartbeat
-/// every 15 s, so a longer silence means the connection is dead.
+/// How long the event connection may stay silent, heartbeats included, before
+/// it counts as dead.
 const EVENTS_TIMEOUT: Duration = Duration::from_secs(45);
 
 impl Herdr {

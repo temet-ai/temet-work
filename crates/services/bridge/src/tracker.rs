@@ -1,6 +1,6 @@
-//! A tracker from outside the repository: a program that answers the tracker
-//! contract (`tracker::wire`) over JSON-RPC lines ([`crate::rpc`]). Its token goes
-//! only in each request's `_meta.secret`, and any copy of it in an answer is replaced.
+//! A tracker from outside the repository, answering `tracker::wire` over JSON-RPC lines
+//! ([`crate::rpc`]). Its token goes only in each request's `_meta.secret`, never in the
+//! environment or a record, and any copy in an answer or error becomes `[secret]`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};

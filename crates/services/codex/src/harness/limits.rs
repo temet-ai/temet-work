@@ -1,6 +1,6 @@
 //! A Codex account's usage windows, asked of `codex app-server` with
-//! `account/rateLimits/read` and `account/read`, which is stopped once both answers
-//! are in or after [`DEADLINE`].
+//! `account/rateLimits/read` and `account/read`, stopped once both answers are in or
+//! after [`DEADLINE`]. The login's email is recorded only as a digest.
 
 use std::io::{BufRead, BufReader, Write as _};
 use std::process::{Command, Stdio};

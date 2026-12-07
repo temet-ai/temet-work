@@ -284,9 +284,9 @@ pub use statusline::status_folder;
 /// work piece goes in, as user rules Claude Code loads.
 const VARIANT_RULES: &str = "rules/temet-variant";
 
-/// The edits a variant's pieces come to for Claude Code. A project memory file is
-/// left out through `claudeMdExcludes` and replaced by a user rule; withholding or
-/// replacing a project agent, or withholding a project skill, is refused.
+/// The edits a variant's pieces come to for Claude Code. A project memory file is left out
+/// through `claudeMdExcludes` and replaced by a user rule, a skill becomes a personal skill
+/// and an added agent goes in `agents/`. Withholding an agent or skill, or replacing an agent, is refused.
 pub fn variant_edits(
     layout: &::harness::corpus::Layout,
     work_folder: Option<&Path>,

@@ -1,6 +1,6 @@
-//! tmux as a runner ([`::runner::Runner`]): each agent in a detached session of a
-//! tmux server of this daemon's own ([`socket_for`]), whose sessions a thread polls
-//! every [`POLL_EVERY`] and reads with [`crate::screen::classify`].
+//! tmux as a runner ([`::runner::Runner`]): each agent in a detached session of this
+//! daemon's own tmux server ([`socket_for`]), polled every [`POLL_EVERY`]. An unreadable
+//! screen is [`Status::Unknown`], an ended session [`Status::Gone`]; never Lost or Error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
