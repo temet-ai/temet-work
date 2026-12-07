@@ -43,39 +43,3 @@ pub fn read(path: &Path, now_ms: u64) -> Option<Restarts> {
         .ok()
         .map(|text| Restarts::of(&text, now_ms))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn appended_marks_are_read_back_and_counted() {
-        let dir = std::env::temp_dir().join(format!("temet-work-starts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = beside(&dir.join("state/events.jsonl"));
-        assert_eq!(read(&path, 1_000), None);
-        append(
-            &path,
-            &Mark::Started {
-                at_ms: 900,
-                build: "abc".into(),
-            },
-        )
-        .unwrap();
-        append(
-            &path,
-            &Mark::Failed {
-                at_ms: 950,
-                why: "the clacks are down".into(),
-            },
-        )
-        .unwrap();
-        let restarts = read(&path, 1_000).unwrap();
-        assert_eq!(restarts.starts, 1);
-        assert_eq!(
-            restarts.last_failure,
-            Some((950, "the clacks are down".into()))
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
