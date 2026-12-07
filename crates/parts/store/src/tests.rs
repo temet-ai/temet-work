@@ -1,9 +1,6 @@
-//! The contract every store runs: the same steps against the fake in this
-//! crate and against each store service in this repository. The batches come
-//! from the core's own host, so their changes are the ones the daemon commits.
-//! [`check`] runs its five parts in turn: [`kept`], [`shared`], [`history`],
-//! [`notes`] and [`experiments`]. [`records`] is run apart, by the stores that keep bodies. A store whose parts take long, as one on a server does, runs
-//! each as a test of its own, so they run side by side.
+//! The contract every store runs: the same steps against the fake in this crate and against each
+//! store service, with batches from the core's own host. [`check`] runs [`kept`], [`shared`],
+//! [`history`], [`notes`] and [`experiments`]; only stores that keep bodies run [`records`].
 
 use std::sync::Arc;
 use std::task::Poll;
@@ -176,8 +173,6 @@ pub fn made(events: Vec<Vec<Event>>) -> (Vec<Batch>, World) {
     for batch in events {
         for e in batch {
             at += 1_000;
-            // No part takes an effect here: what the events lead to is not
-            // carried out, and the batch holds the events alone.
             let _ = host.handle(at, e);
         }
         out.push(host.take_batch());
@@ -215,7 +210,6 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
     let (_, before_last) = made(events[..events.len() - 1].to_vec());
     let (mut first, whole) = made(events);
     let last = first.pop().expect("a last batch");
-    // The first batch alone, then the next two in one commit, in order.
     let mut rest = first.split_off(1);
     block_on(store.commit(first)).map_err(|e| format!("a commit failed: {e}"))?;
     let second = rest.remove(0);
@@ -225,7 +219,6 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
         loaded(store.as_ref())? == before_last,
         "the loaded world is not the one the committed events replay to",
     )?;
-    // A commit that fails keeps nothing of it.
     harness.fail_next();
     ensure(
         block_on(store.commit(vec![last.clone()])).is_err(),
@@ -235,20 +228,17 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
         loaded(store.as_ref())? == before_last,
         "a load after a failed commit does not give the state before it",
     )?;
-    // The same batch again, decided anew after the failure, is kept.
     block_on(store.commit(vec![last])).map_err(|e| format!("a commit failed: {e}"))?;
     ensure(
         loaded(store.as_ref())? == whole,
         "the loaded world is not the one every committed event replays to",
     )?;
-    // A daemon that starts again finds the same.
     drop(store);
     let again = harness.again();
     ensure(
         loaded(again.as_ref())? == whole,
         "the store opened again loads another world",
     )?;
-    // An empty batch keeps nothing and fails nothing.
     block_on(again.commit(vec![Batch::default()]))
         .map_err(|e| format!("an empty commit failed: {e}"))?;
     ensure(
@@ -360,10 +350,9 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
     Ok(())
 }
 
-/// The events of [`done_history`], then two experiments on the project
-/// (temet-work#390): the first still running, with watch#12 in its variant
-/// arm and watch#13 in its control arm; the second ended kept, with its
-/// outcome decision (number 40) on watch#12, which is done by then.
+/// The events of [`done_history`], then two experiments on the project: the
+/// first running, with watch#12 in its variant arm and watch#13 in its control
+/// arm; the second ended kept, with outcome decision 40 on done watch#12.
 pub fn experimented() -> Vec<Vec<Event>> {
     use temet_work_core::experiment::{
         Arm, ArmResult, Better, Budget, Experiment, ExperimentRef, ExperimentResult, Judge,
@@ -451,11 +440,9 @@ pub fn experimented() -> Vec<Vec<Event>> {
     ]
 }
 
-/// Experiments (temet-work#390): a running one's members in both arms, an
-/// ended one's outcome decision on a done issue, and the issue's first start
-/// on the wall clock all load as they were committed, and again when the
-/// store is opened anew. The decision is the global stream's, so it loads
-/// although its issue is done.
+/// Experiments: a running one's members in both arms, an ended one's outcome
+/// decision on a done issue, and the issue's first start on the wall clock all
+/// load as they were committed, and again when the store is opened anew.
 pub fn experiments(harness: &mut dyn Harness) -> Result<(), String> {
     use temet_work_core::experiment::{Arm, State};
     use temet_work_core::ids::{DecisionId, ExperimentId};
@@ -501,11 +488,9 @@ pub fn experiments(harness: &mut dyn Harness) -> Result<(), String> {
     check(harness.again().as_ref())
 }
 
-/// A client's records and texts, kept with their bodies: one kind read
-/// back from a key's prefix, newest write first, a page at a time; a removed
-/// record gone and the counter past it; a text read back whole; and all of
-/// it the same when the store is opened again. A store that replays its
-/// events, as the JSONL log does, keeps no text and does not run this part.
+/// A client's records and texts, kept with their bodies: read by key prefix, newest first, a page
+/// at a time; a removed record gone; a text read back whole; and all of it the same when the store
+/// is opened again. A store that replays its events, as the JSONL log does, does not run it.
 pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     use serde_json::json;
     use temet_work_core::Command;
@@ -539,8 +524,6 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
         body,
         version: Some(version),
     };
-    // A page and two more under issues/, one other key, and one of another
-    // kind under the same prefix.
     for n in 0..RECORDS_PAGE + 2 {
         run(&mut host, set(format!("issues/{n}"), json!({"n": n}), 0))?;
     }
@@ -559,7 +542,6 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
         },
     )?;
     let mut batches = vec![host.take_batch()];
-    // issues/0 set again, then issues/1 removed.
     run(&mut host, set("issues/0".into(), json!({"n": "again"}), 1))?;
     run(
         &mut host,
@@ -582,9 +564,6 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     batches.push(host.take_batch());
     block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
-    // A daemon that gains the project's claim puts its records and texts
-    // again as its world holds them, without their bodies and texts: the
-    // store keeps the ones it has.
     let mut bare = host.take_batch();
     let record = host
         .world()
@@ -667,7 +646,6 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
         let none = block_on(store.text(ankh.clone(), "nothing".into()))
             .map_err(|e| format!("text {when}: {e}"))?;
         ensure(none.is_none(), &format!("a text never kept is read {when}"))?;
-        // What a daemon loads holds every record's version, not its body.
         let world = loaded(store)?;
         ensure(
             world.records.values().all(|r: &Record| r.body.is_none())
@@ -691,10 +669,9 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     check(again.as_ref(), "after the store is opened again")
 }
 
-/// The events of [`batches`], then the agents ending, a write asked for and
-/// failed, and the issue closed in its tracker: a done issue with a plan, a
-/// review round and agents' state changes. Each event a second after the one
-/// before, from `from_ms`.
+/// The events of [`batches`], then the agents ending, a write failing and the
+/// issue closed in its tracker, a second apart from `from_ms`: a done issue
+/// with a plan, a review round and its agents' state changes.
 pub fn done_history(from_ms: u64) -> Vec<(u64, Event)> {
     let ended = |agent: &str| Event::AgentChanged {
         agent: AgentId::new(agent),
@@ -758,8 +735,6 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
         World::from_loaded(whole, Default::default()) == world,
         "the imported store does not hold the world its events replay to",
     )?;
-    // What a daemon loads acts as the whole world, with or without the done
-    // issue's plan and rounds.
     let started = loaded(store.as_ref())?;
     ensure(
         temet_work_core::text::text(&started, &Default::default())
@@ -767,7 +742,6 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
         "the loaded world's status is not the whole world's",
     )?;
     let one = block_on(store.issue(twelve())).map_err(|e| format!("an issue read failed: {e}"))?;
-    // The issue, its plan and round, and the agents and decisions on it.
     let keys: Vec<ObjectKey> = one
         .objects
         .keys()
@@ -791,7 +765,6 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
         checked.agrees() && checked.retained.is_empty() && checked.events == events.len(),
         &format!("verify after an import found {checked:?}"),
     )?;
-    // Inside its window nothing goes.
     let soon = crate::contract::Retention::days(last_ms + crate::contract::DAY_MS, 30, 30);
     let kept = block_on(store.prune(soon)).map_err(|e| format!("a prune failed: {e}"))?;
     ensure(
@@ -865,8 +838,6 @@ fn reads(store: &dyn Store) -> Result<(), String> {
                 .map(|(n, (at, e))| (*at, e.clone(), b.stream_of(n)))
         })
         .collect();
-    // A store shared with other writers may give an event only once every
-    // transaction that began before it has ended; wait for that, briefly.
     let until = Instant::now() + Duration::from_secs(2);
     let mut got = all_after(store, Cursor::default(), &[], 2)?;
     while got.len() < want.len() && Instant::now() < until {
@@ -952,7 +923,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
     let (made_a, _) = made(vec![setup.clone(), vec![channel]]);
     let (setup_batch, later) = (made_a[0].clone(), made_a[1].clone());
 
-    // One daemon holds a claim; the other cannot take it while it lasts.
     let mine = block_on(a.claim(project.clone()))
         .map_err(|e| format!("a claim failed: {e}"))?
         .ok_or("a free claim was not granted")?;
@@ -966,9 +936,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         .map_err(|e| format!("a commit under a held claim failed: {e}"))?;
     let kept = loaded(a.as_ref())?;
 
-    // Once it lapses the other may not claim it as if it were free: it takes
-    // it over from the lapse it saw, and only that one. The first one's
-    // commit under the old epoch then keeps nothing and names the claim.
     harness.expire(&project);
     ensure(
         block_on(b.claim(project.clone()))
@@ -1030,10 +997,7 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         "a renewal lost a claim its daemon holds",
     )?;
 
-    // Two daemons claim the one ready issue at the same moment: neither
-    // waits, and one gets it.
     let twelve = Stream::Issue(twelve());
-    // With no work folder, nothing starts an author: the issue stays ready.
     let no_folder: Vec<Event> = setup
         .into_iter()
         .filter(|e| !matches!(e, Event::FolderAdded { .. }))
@@ -1046,10 +1010,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
             world.issues.get(&self::twelve()).map(|i| i.stage)
         ),
     )?;
-    // The other daemon took the project over without applying what the first
-    // wrote on it: its commit expects the stream where it last saw it, so it
-    // writes nothing and names the stream. Loaded again, as a daemon does
-    // after any commit that fails, the same commit is kept.
     let events_before = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?.len();
     match block_on(b.commit(made_b[1..].to_vec())) {
         Ok(()) => return Err("a commit that expected a stream behind where it is was kept".into()),
@@ -1092,8 +1052,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         "an issue another daemon holds was claimed again",
     )?;
 
-    // A follower catches up from its cursor, then hears a commit made while
-    // it waits, of the kinds it asked for only.
     let end = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?
         .last()
         .map(|f| f.cursor)
@@ -1103,8 +1061,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         upto: 0,
     };
     let (mut made_c, _) = made(vec![vec![told.clone()]]);
-    // The holder has followed every event of the issue, as its daemon's
-    // follower would.
     let issue_seq = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?
         .iter()
         .filter(|f| f.stream == twelve)
@@ -1112,7 +1068,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         .max()
         .unwrap_or_default();
     made_c[0].applied.insert(twelve.clone(), issue_seq);
-    // The daemon that does not hold the issue may not write it.
     match block_on(other.commit(made_c.clone())) {
         Ok(()) => return Err("a commit on an issue another daemon holds was kept".into()),
         Err(e) => ensure(
@@ -1131,7 +1086,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         "the follower did not hear the one event of its kind committed while it waited",
     )?;
 
-    // Each event names the daemon that committed it.
     let all = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?;
     let names: std::collections::BTreeSet<&str> = all.iter().map(|f| f.daemon.as_str()).collect();
     ensure(
@@ -1139,7 +1093,6 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         &format!("the events do not name the two daemons that committed them: {names:?}"),
     )?;
 
-    // An event a newer build wrote stops a reader in front of it.
     let end = page.next;
     if harness.write_unread(&twelve, "Boiled") {
         let page = block_on(b.events_after(end, Vec::new(), 1_000))
@@ -1155,14 +1108,11 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         )?;
     }
 
-    // A part's kept answer comes back at the next load, the newest one kept.
     let fact = |key: &str, body: Option<&str>| temet_work_core::Fact {
         kind: "tracker github".into(),
         key: format!("https://api.example.com/repos/ankh-morpork/watch/{key}"),
         body: body.map(str::to_string),
     };
-    // Each answer is kept, then changed or dropped, in batches committed
-    // together.
     let batch = |facts| Batch {
         facts,
         ..Batch::default()

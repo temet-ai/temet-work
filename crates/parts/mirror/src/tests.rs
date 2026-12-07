@@ -121,7 +121,6 @@ fn a_write_sent_twice_with_one_id_is_made_once() {
             },
         }]
     );
-    // Sent again once it is done: nothing is made, and nothing more is due.
     assert_eq!(send(&mut world, 2_300, &write("omit-1", kettle())), Ok(0));
     assert_eq!(round(&mut part, &mut world, 2_400), []);
     assert_eq!(fake.made().len(), 1);
@@ -150,7 +149,6 @@ fn a_write_whose_answer_was_lost_is_found_and_not_made_again() {
     send(&mut world, 2_000, &write("omit-2", kettle())).expect("asked");
     fake.lose(1);
     assert_eq!(round(&mut part, &mut world, 2_000), []);
-    // Nothing more until the wait is over.
     let due = part.due(&world, 2_001);
     assert!(due.work.is_empty());
     assert_eq!(due.next_ms, Some(2_000 + RETRY_MS));
@@ -173,7 +171,6 @@ fn a_write_from_an_earlier_process_is_looked_for_first() {
     let (mut part, fake) = part();
     let mut world = World::default();
     send(&mut world, 500, &write("omit-3", kettle())).expect("asked");
-    // The earlier process made it and stopped before it heard back.
     use crate::Mirror;
     block_on(fake.write(REPO, &kettle())).expect("made");
     let events = round(&mut part, &mut world, 1_000);
@@ -278,13 +275,11 @@ fn the_state_carries_the_repositorys_writes() {
             .iter()
             .any(|i| i["number"] == 5)
     );
-    // An hour after it finished, it is no longer listed.
     round(&mut part, &mut world, 3_000 + crate::KEPT_MS);
     assert_eq!(
         state(&mut part, &world)["pending"],
         Value::Array(Vec::new())
     );
-    // Another repository's writes are not listed.
     let other = part
         .read(
             &world,

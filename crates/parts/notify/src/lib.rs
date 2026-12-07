@@ -1,19 +1,6 @@
-//! The notify part: tells people outside the loop what happens to a project's
-//! issues. The host works out each notice ([`temet_work_core::notice`]) and
-//! offers it as [`Effect::Notify`]; this part turns it into one text and posts
-//! it, through its [`Poster`], to the address the project's `notify` setting
-//! names. That setting is a reference, `env:NAME` or `file:PATH`, never the
-//! address itself, and the service reads the address from it at each post.
-//!
-//! Posts go one at a time for each address reference, in order. A post that
-//! fails is tried again three times on the part's own timer ([`DELAYS_MS`]),
-//! then dropped with a problem line that names the reference, never the
-//! address. A reference that cannot be read is dropped at once. At most
-//! [`MOST_WAITING`] texts wait for one reference; the oldest goes first. The
-//! loop never waits on a post: posts run as work away from it.
-//!
-//! This crate holds the [`Poster`] contract, a [`FakePoster`] and the
-//! [`contract`] every poster service runs.
+//! The notify part: posts each [`Effect::Notify`] as one text, through its
+//! [`Poster`], to the address the project's `notify` setting refers to as
+//! `env:NAME` or `file:PATH`; a problem line names the reference, never the address.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -58,7 +45,7 @@ pub trait Poster: Send + Sync {
     fn id(&self) -> &'static str;
 
     /// Posts `text` to the address `reference` names (`env:NAME` or
-    /// `file:PATH`), read now, so a changed secret needs no restart. Each
+    /// `file:PATH`), reading the address at each post. Each
     /// attempt ends in a bounded time.
     fn post<'a>(&'a self, reference: &'a str, text: &'a str) -> Call<'a, Result<(), PostError>>;
 }
@@ -394,8 +381,6 @@ impl Part for Notices {
         if self.poster.is_none() {
             return Outcome::NotMine;
         }
-        // An issue's notice goes to its project's reference; a problem's to every
-        // distinct one.
         let references: BTreeSet<String> = match notice.issue() {
             Some(issue) => world.notify_reference(&issue.project).into_iter().collect(),
             None => world

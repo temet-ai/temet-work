@@ -1,29 +1,22 @@
 //! The code-host contract as it crosses a process boundary: one [`Request`]
-//! for each [`CodeHost`](crate::CodeHost) method a code host outside this
-//! process answers, the [`Reply`] to it, and [`CodeHostError`] when it fails.
-//! The methods in [`IN_PROCESS`] stay in this process. [`schema`] writes the
-//! three as one JSON Schema document, committed at
-//! `schema/codehost/v<MAJOR>.json`.
-//!
-//! Removing or renaming a method or a field, making a field required, or
-//! changing a field's type raises [`MAJOR`]; adding a method or an optional
-//! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
+//! for each [`CodeHost`] method answered outside this
+//! process, the [`Reply`] to it, and [`CodeHostError`] when it fails.
 
 use crate::{CheckRun, Checks, CodeHost, CodeHostError, Pull, PullOfCommit};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "codehost";
 
-/// The contract's major version.
+/// The contract's major version. Raised when a method or field is removed or renamed, a field
+/// becomes required, or a field's type changes.
 pub const MAJOR: u32 = 1;
 
-/// The contract's minor version.
+/// The contract's minor version. Raised when a method or an optional field is added.
 pub const MINOR: u32 = 1;
 
-/// The trait methods no request names: the service's id, its channel, which
-/// hands back a live object, whether its calls block this process's threads,
-/// and the clone address for the daemon's loop, which a bridge answers with
-/// `clone_address`.
+/// The trait methods no request names: the service's id, its channel, whether
+/// its calls block this process's threads, and the clone address for the
+/// daemon's loop, which a bridge answers with `clone_address`.
 pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks", "clone_address_now"];
 
 /// A call to a code host, by its method's name.
@@ -133,9 +126,7 @@ pub enum Reply {
 }
 
 /// Calls `adapter`'s method named by `request`: what a bridge does with a
-/// request on the adapter's side. The match names every request and field, so
-/// a trait method whose parameters or answer change does not compile until its
-/// request or reply changes too, which changes the schema.
+/// request on the adapter's side.
 pub async fn answer(adapter: &dyn CodeHost, request: Request) -> Result<Reply, CodeHostError> {
     Ok(match request {
         Request::Pull { repo, number, ci } => Reply::Pull(adapter.pull(&repo, &number, ci).await?),

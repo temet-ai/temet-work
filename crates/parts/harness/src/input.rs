@@ -1,8 +1,6 @@
-//! Small pieces each runtime's check of a screen builds on
-//! ([`crate::Harness::input_check`]): a screen's lines, rules drawn with
-//! box-drawing characters, a prompt mark at the start of a line, and words a
-//! dialog shows. Each runtime puts them together its own way, since their
-//! screens differ; none of them reads anything but the text it is given.
+//! Pieces each runtime's screen check ([`crate::Harness::input_check`]) builds
+//! on: a screen's lines, box-drawing rules, a prompt mark at a line's start and
+//! dialog words. None of them reads anything but the text it is given.
 
 pub use temet_work_core::launch::{InputBox, InputCheck};
 
@@ -43,10 +41,9 @@ pub fn unframed(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || is_frame(c))
 }
 
-/// What follows the prompt mark `mark` at the start of `line`, once the white
-/// space and box-drawing characters before the mark are left out; `None`
-/// when the line does not start with it. The mark is followed by white space
-/// or by nothing, as an empty box's line ends at the mark.
+/// What follows the prompt mark `mark` at the start of `line`, after white
+/// space and box-drawing characters; `None` when the line does not start with
+/// it. The mark is followed by white space or ends the line.
 pub fn after_mark(line: &str, mark: char) -> Option<&str> {
     let rest = line
         .trim_start_matches(|c: char| c.is_whitespace() || is_frame(c))

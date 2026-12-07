@@ -127,7 +127,6 @@ index 0000000..3333333
 +    assert!(rota::bell().rings());
 +}
 ";
-    // The test is in the new file, and its assertion went with it.
     assert_eq!(listed(diff), []);
 }
 
@@ -394,8 +393,6 @@ index 1111111..2222222 100644
 
 #[test]
 fn a_removed_test_attribute_over_a_function_that_stays_lists_the_function() {
-    // The probe of decision 937: the attribute goes, the function stays as
-    // context, and no longer runs as a test.
     let diff = "\
 diff --git a/src/rota.rs b/src/rota.rs
 index 1111111..2222222 100644

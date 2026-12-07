@@ -1,11 +1,6 @@
 //! Code hosts: where an issue's pull request lives, what its CI says, and where
-//! it is merged. A project's tracker and its code host can differ: a Jira
-//! project tracks issues and hosts no code.
-//!
-//! This crate holds the [`CodeHost`] contract, its [`wire`] types and the
-//! schema made from them, and a [`FakeCodeHost`]. The checks every code host
-//! runs are in the `temet-work-conformance` crate. A service depends on the
-//! parts it serves only.
+//! it is merged. This crate holds the [`CodeHost`] contract, its [`wire`] types
+//! and schema, the code-host part, and a [`FakeCodeHost`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -185,9 +180,8 @@ impl std::error::Error for CodeHostError {}
 pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, CodeHostError>> + Send + 'a>>;
 
 /// One code host, added by a service. `repo` is the code host's name for
-/// the repository (`owner/repo`). Its calls take `&self`, so the part makes
-/// as many at once as it has work for: reads, merges and `ci` asks on one code
-/// host run side by side.
+/// the repository (`owner/repo`). Its calls take `&self`, so the part may
+/// make several at once.
 pub trait CodeHost: Send + Sync {
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
@@ -198,9 +192,8 @@ pub trait CodeHost: Send + Sync {
     fn pull<'a>(&'a self, repo: &'a str, number: &'a str, ci: bool) -> Call<'a, Pull>;
 
     /// Merges the pull request `number` the way `how` says: `squash`, `merge` or
-    /// `rebase`. With `head`, only while the pull request's head is still that
-    /// commit, the one whose change the part read: a push that reached the
-    /// branch after that read merges nothing, and the call fails.
+    /// `rebase`. With `head`, it merges only while the pull request's head is
+    /// still that commit, and fails otherwise.
     fn merge<'a>(
         &'a self,
         repo: &'a str,
@@ -211,16 +204,12 @@ pub trait CodeHost: Send + Sync {
 
     /// The CI of the repository's default branch at the commit the merged pull
     /// request `number` made; `None` when there is no run for it. An error when
-    /// that pull request has not merged, or when its run waits for a person, who
-    /// reads the error.
+    /// that pull request has not merged, or when its run waits for a person.
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks>;
 
-    /// The merged pull request whose merge made `commit`, a commit on the
-    /// repository's default branch, with its description: the one whose merge
-    /// (or squash) commit it is, else the only merged one the code host links
-    /// to it, as for each commit of a rebase merge. None for a commit no pull
-    /// request made, such as a push straight to the branch, and for one the
-    /// code host does not have.
+    /// The merged pull request, with its description, whose merge or squash commit `commit` is,
+    /// else the only merged one the code host links to it. None for a push straight to the
+    /// branch, or a commit the code host does not have.
     fn pull_of_commit<'a>(
         &'a self,
         repo: &'a str,
@@ -260,11 +249,9 @@ pub trait CodeHost: Send + Sync {
     /// of each failing one's failed steps.
     fn ci<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Vec<CheckRun>>;
 
-    /// `runs`, checks a read of a pull request with its CI gave
-    /// ([`Pull::runs`]), with the output of each failing one's failed steps, as
-    /// [`CodeHost::ci`] gives them. A service that keeps the logs it has read
-    /// asks only for those it does not hold. One that gives no runs with a read
-    /// gives them back as they are.
+    /// `runs` ([`Pull::runs`]) with each failing one's failed steps' output, as [`CodeHost::ci`]
+    /// gives them. A service that keeps logs asks only for those it does not hold; one that gives
+    /// no runs with a read gives `runs` back as they are.
     fn logs<'a>(&'a self, repo: &'a str, runs: Vec<CheckRun>) -> Call<'a, Vec<CheckRun>> {
         let _ = repo;
         Box::pin(std::future::ready(Ok(runs)))
@@ -500,8 +487,7 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.pull_of_commit(repo, commit)) })
     }
 
-    /// None while a call holds the host, so the daemon's loop never waits on
-    /// one: the part asks again later.
+    /// None while a call holds the host; the part asks again later.
     fn address(&self, repo: &str) -> Option<String> {
         self.host.try_lock().ok()?.address(repo)
     }
@@ -556,7 +542,7 @@ pub struct FakeCodeHost {
     /// How each merge was asked for (`squash`, `merge` or `rebase`), in order.
     pub merges: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// What each repository's default-branch CI says after a merge; a repository
-    /// not named here passes. Shared, so a test can change it while the part runs.
+    /// not named here passes.
     pub mains: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Checks>>>,
     /// The repository of each merge, in order.
     pub merged_repos: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -572,7 +558,7 @@ pub struct FakeCodeHost {
     /// named here has none.
     pub runs: Vec<(String, String, Vec<CheckRun>)>,
     /// Each read of a pull request, as (repo, number, whether its CI was asked
-    /// for), in order. Shared, so a test can read it while the part holds the fake.
+    /// for), in order.
     pub reads: Reads,
     /// Each `ci` asked of it, as (repo, number), in order.
     pub ci_asked: Arc<Mutex<Vec<(String, String)>>>,
@@ -581,8 +567,7 @@ pub struct FakeCodeHost {
     /// The channel it hears changes on, when a test gives it one.
     pub channel: Option<Arc<FakeChannel>>,
     /// What a pull request reads as from now on, by (repo, number), in place
-    /// of its entry in `pulls`. Shared, so a test can change it while the part
-    /// holds the fake.
+    /// of its entry in `pulls`.
     pub answers: Answers,
     /// Whether a read with CI gives each check of the pull request (its entry
     /// in `runs`, without logs), as GitHub's does.
@@ -591,8 +576,7 @@ pub struct FakeCodeHost {
     pub logs_asked: Arc<Mutex<Vec<(String, usize)>>>,
     /// What [`BlockingCodeHost::pull_of_commit`] answers for each commit, by
     /// its id: the pull request, none, or an error. A commit not named here
-    /// is one no pull request made. Shared, so a test can change it while the
-    /// part holds the fake.
+    /// is one no pull request made.
     pub commit_pulls: CommitPulls,
     /// Each `pull_of_commit` asked of it, as (repo, commit), in order.
     pub commits_asked: Arc<Mutex<Vec<(String, String)>>>,
@@ -728,7 +712,6 @@ impl BlockingCodeHost for FakeCodeHost {
                 "pull request {number} is not open"
             )));
         }
-        // As GitHub's merge with a `sha`: a head that moved merges nothing.
         if let Some(head) = head
             && !pull.head.is_empty()
             && pull.head != head
@@ -880,28 +863,9 @@ fn merge_retry_delay(failures: u32) -> u64 {
         .min(30 * 60_000)
 }
 
-/// The code-host part: the code hosts compiled into this build, in the order
-/// they were added.
-///
-/// It reads the CI of each pull request under review, as often as its `ci_every`
-/// setting says (30 seconds by default), and reports when it has finished; after
-/// that, until a new round, it reads the pull request without its CI. An issue
-/// that changes several repositories passes only when CI passed on every pull
-/// request. A pull request that still shows no run at a later read, while its
-/// repository runs CI, is a problem until it has one. One a person closed without
-/// merging is reported closed at the read that finds it, in review or at the
-/// merge, and its CI no longer counts. It merges an issue's pull requests when
-/// the loop asks, one repository at a time in the plan's order, each after the
-/// previous one's main pipeline passed.
-///
-/// With a folder for copies, it also reads each project's own file
-/// (`.temet-work/config.toml`) and the brief files it names at the head of the
-/// default branch, and reports each new head's ([`Event::ProjectFileRead`]);
-/// and it checks what an author names ready ([`Effect::CheckReady`]), refusing
-/// a pull request whose change touches `.temet-work/`, and reads each pull
-/// request's change again just before it merges, at the head it merges,
-/// sending it back to its author ([`Event::MergeRefused`]) when a commit that
-/// touches `.temet-work/` reached it after the ready.
+/// The code-host part. Every `ci_every` seconds (30 by default) it reads the CI of each pull
+/// request in review, with no run counting as a problem and closed unmerged as closed. It merges
+/// in plan order, reads each project's file, and refuses `.temet-work/` changes at ready and merge.
 #[derive(Default)]
 pub struct CodeHosts {
     adapters: Vec<Adapter>,
@@ -943,19 +907,16 @@ pub struct CodeHosts {
     /// The connects of each followed channel the part has taken in.
     connects: BTreeMap<ProjectId, u64>,
     /// The repositories whose channel connected again and whose pull requests
-    /// in review are owed one read for what came while it was down, with the
-    /// time that read may start: at most one each `ci_every`, so a channel
-    /// that keeps dropping does not read each time.
+    /// in review are owed one read, with the time that read may start, at most
+    /// one each `ci_every`.
     owed: BTreeMap<ProjectId, u64>,
     /// When each repository's last read for a connect started.
     caught_up: BTreeMap<ProjectId, u64>,
     /// The issues a delivery or a connect says to read, until the read starts.
     pending: BTreeSet<IssueId>,
     /// What each issue in review was when a read of it last started: its
-    /// round and its pull requests; and whether its CI had been reported when
-    /// the part was last asked what is due. While its channel is connected, a
-    /// change here is read at once, since no delivery may come for it: CI can
-    /// finish before the issue is in review.
+    /// round and its pull requests, and whether its CI had been reported. While
+    /// its channel is connected, a change here is read at once.
     reviewed: BTreeMap<IssueId, Reviewed>,
     /// The issues a delivery said the base branch of moved under, until the
     /// read it woke starts.
@@ -975,10 +936,8 @@ pub struct CodeHosts {
 }
 
 /// The read of one project's own file (`.temet-work/config.toml`) and its
-/// brief files at the head of its default branch: at start, every
-/// `sync_every` while its channel is not connected or the last read failed,
-/// at once after a push to its default branch, and once after its channel
-/// connects again.
+/// brief files at the head of its default branch: at start, every `sync_every`
+/// without a connected channel, and after a push or a reconnect.
 #[derive(Default)]
 struct Watched {
     /// When the last read started, on the daemon's clock; none before the
@@ -989,9 +948,8 @@ struct Watched {
     /// Whether a delivery since the last read started says a push moved the
     /// default branch, so it is read at once.
     pushed: bool,
-    /// Whether the channel connected again since, so a push may have been
-    /// missed: it is read once, `sync_every` after the last read at the
-    /// earliest.
+    /// Whether the channel connected again since: it is then read once,
+    /// `sync_every` after the last read at the earliest.
     owed: bool,
     /// Why the last read failed, until one works.
     error: Option<String>,
@@ -1028,10 +986,8 @@ struct Landing {
 }
 
 /// Where a read of `project`'s own file starts listing what landed on its
-/// default branch: nowhere while this daemon does not write the project's
-/// stream, which the report goes to, or while the lookups of a range run;
-/// at the head when nothing was reported yet; else after the last commit
-/// reported ([`temet_work_core::files::ProjectFileState::landed`]).
+/// default branch: nowhere while this daemon does not write its stream or
+/// `looking`, else at the head or after the last commit reported.
 fn since_of(world: &World, project: &ProjectId, looking: bool) -> read::Since {
     if looking || !world.writes(&temet_work_core::Stream::Project(project.clone())) {
         return read::Since::Off;
@@ -1456,9 +1412,8 @@ struct MergeTried {
 }
 
 /// The merge of one pull request, about to be asked for: its issue,
-/// repository and number, how the `merge` setting says to merge it, where it
-/// goes, and the head review judged ([`Issue::heads`]), when the daemon has
-/// read one.
+/// repository and number, how to merge it, where it goes, and the head review
+/// judged ([`Issue::heads`]), when the daemon has read one.
 #[derive(Clone)]
 struct Merge {
     issue: IssueId,
@@ -1506,7 +1461,6 @@ impl Merge {
             route: (host, _, name),
             judged,
         } = self;
-        // A merge whose work panicked is taken as failed and tried again later.
         let lost = (issue.clone(), repo.clone(), number.clone());
         let blocks = host.blocks();
         Outcome::later(work(
@@ -1577,10 +1531,9 @@ struct Main {
     woken: bool,
 }
 
-/// The checks a read of a pull request with its CI found, without logs: what
-/// `ci` answers with while they still hold. A delivery that names the pull
-/// request, or a read that finds another head, lets them go; so does the
-/// issue leaving review while no channel says when the pull request changes.
+/// The checks a read of a pull request with its CI found, without logs, which
+/// `ci` answers with until a delivery names the pull request, a read finds
+/// another head, or the issue leaves review without a channel.
 struct HeldRuns {
     /// The issue whose read found them.
     issue: IssueId,
@@ -1618,24 +1571,9 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Merges pull request `number` of `name` on `host`, `how` the `merge` setting
-/// says, once its state allows: it reads the pull request first, without its
-/// CI, which has passed already.
-///
-/// `checked` is its change as read from the copy just before, when the part
-/// keeps copies. An open pull request whose change adds, edits or removes a
-/// file under `.temet-work/` is refused, as a ready is, since a commit can
-/// reach its branch after the last ready. One whose head the code host names
-/// another commit than the one read merges nothing: the head moved, and the
-/// next try reads its change again. Read just before the merge is asked for,
-/// that leaves only the time between this read and the merge for a push to
-/// land unread.
-///
-/// `judged` is the head review judged, as the daemon last read it: an open
-/// pull request whose head is another commit merges nothing, since a commit
-/// pushed after the approval was never judged, and the loop hears of it
-/// ([`Tried::Moved`]). The merge itself names that head, so a push after this
-/// read merges nothing either.
+/// Merges pull request `number` of `name` on `host` once its state allows,
+/// refusing a change under `.temet-work/` in `checked`. A head other than `judged` gives
+/// [`Tried::Moved`]; a head that moved after `checked` was read is an error, and it is read again.
 async fn try_merge(
     host: &dyn CodeHost,
     name: &str,
@@ -1644,8 +1582,6 @@ async fn try_merge(
     checked: Option<Result<Touched, String>>,
     judged: Option<&str>,
 ) -> Result<Tried, String> {
-    // The commit whose change was read: the merge goes through only while the
-    // pull request's head is still that one.
     let mut read_at = None;
     let pull = host
         .pull(name, number, false)
@@ -1679,15 +1615,11 @@ async fn try_merge(
         }
     }
     Ok(match pull.state {
-        // Merged already, by a person or an earlier try.
         PullState::Merged => Tried::Merged,
-        // A person closed it: no merge is asked for, and the loop drops it.
         PullState::Closed => Tried::Closed,
         PullState::Open if pull.conflicting => Tried::Refused(format!(
             "pull request {number} conflicts with the branch it merges into"
         )),
-        // Asking to merge it would only fail, every time. The command is
-        // `gh`'s: no other service reports drafts yet.
         PullState::Open if pull.draft => Tried::Refused(format!(
             "pull request {number} is a draft: mark it ready for review with \
              `gh pr ready {number} -R {name}`"
@@ -1729,8 +1661,7 @@ impl CodeHosts {
 
     /// Adds a code host whose calls block, as one that runs a program per
     /// call: the part makes one call to it at a time, on a thread of the
-    /// daemon's pool ([`Blocked`]). The root package calls this or
-    /// [`CodeHosts::add_async`] once per compiled-in service.
+    /// daemon's pool ([`Blocked`]).
     pub fn add(&mut self, host: Box<dyn BlockingCodeHost>) {
         self.add_async(Arc::new(Blocked::new(host)));
     }
@@ -1760,15 +1691,9 @@ impl CodeHosts {
             .max(1)
     }
 
-    /// Follows the channel each project's `webhook_channel` setting names, on
-    /// its code host's service, and takes in what each brought: each issue in
-    /// review whose pull request a delivery names, or whose repository a
-    /// delivery concerns as a whole, is marked to read, and so is each one
-    /// after a connect, at most once each `ci_every`. A delivery about the
-    /// default branch wakes the main pipeline reads of merges there, and one
-    /// that names a pull request lets go of the checks held for it. Returns
-    /// the channels' states the world does not hold yet, for the channels this
-    /// part reports.
+    /// Follows each `webhook_channel`: reads the pull requests a delivery names, or all in review
+    /// after a connect, at most once each `ci_every`; wakes default-branch reads, drops held checks
+    /// and gives the states, not yet in the world, of the channels this part reports.
     fn hear(&mut self, world: &World, waiting: &[&Issue], now_ms: u64) -> Vec<Event> {
         let channel_url = |id: &ProjectId| {
             world
@@ -1794,8 +1719,6 @@ impl CodeHosts {
                 self.owed.remove(id);
             }
         }
-        // Per repository: what came in, and whether its pull requests are read
-        // now for a connect.
         let mut heard: BTreeMap<ProjectId, (Heard, bool)> = BTreeMap::new();
         for (id, (host, repo, url)) in &now {
             let Some(channel) = self.channel_of(host) else {
@@ -1809,15 +1732,11 @@ impl CodeHosts {
             if h.connected {
                 self.connected.insert(id.clone());
             } else {
-                // The timer reads it while it is down.
                 self.connected.remove(id);
                 self.owed.remove(id);
             }
             if reconnected && h.connected {
                 self.owed.entry(id.clone()).or_insert(now_ms);
-                // What came while it was down is not known: no checks held stand,
-                // and a merge waiting on the main pipeline reads it again, since
-                // the delivery saying it finished may have come in the gap.
                 self.held.retain(|(repo, _), _| repo != id);
                 for ((_, repo, _), main) in &mut self.main_read {
                     if repo == id {
@@ -1825,9 +1744,6 @@ impl CodeHosts {
                     }
                 }
             }
-            // The project's own file: read at once after a push to its default
-            // branch, and once after a connect, for a push that came while it
-            // was down. One not read yet is read at the next ask anyway.
             if let Some(file) = self.files.get_mut(id) {
                 file.pushed |= h.base_moved;
                 file.owed |= reconnected && h.connected;
@@ -1865,8 +1781,6 @@ impl CodeHosts {
             heard.insert(id.clone(), (h, catch_up));
         }
         self.followed = now;
-        // A delivery for a pull request no longer in review, as one merged or
-        // closed, names no issue here and reads nothing.
         for i in waiting {
             let open = |repo: &ProjectId| !i.merged.contains(repo);
             let named = i.pulls.iter().any(|(repo, number)| {
@@ -1889,8 +1803,6 @@ impl CodeHosts {
         let mut events = Vec::new();
         for p in world.projects.values() {
             let id = &p.id;
-            // Reported by this part only where its service says so: a channel
-            // GitHub's tracker follows too is reported once.
             let reports = self
                 .channel_of(&p.code_host)
                 .is_some_and(|c| c.reports(&p.repo));
@@ -1904,7 +1816,6 @@ impl CodeHosts {
                     ChannelState::Lost
                 }
             } else if world.channels.contains_key(id) && channel_url(id).is_empty() {
-                // Its channel was taken out of the configuration.
                 ChannelState::Off
             } else {
                 continue;
@@ -2078,11 +1989,6 @@ impl CodeHosts {
                 let mut asked = Vec::new();
                 for (project, number, merged) in pulls {
                     let route = self.host_for(world, &project)?;
-                    // The checks the part's own read holds, while they stand: only
-                    // while the project's channel is connected, since then any
-                    // change to them arrives as a delivery that drops them. With
-                    // no channel they may be a timer period old, so the code host
-                    // is asked.
                     let held = self
                         .held
                         .get(&(project.clone(), number.clone()))
@@ -2092,17 +1998,10 @@ impl CodeHosts {
                 }
                 let blocks = asked.iter().any(|((host, ..), ..)| host.blocks());
                 let asks = Arc::clone(&self.ci_asks);
-                // Checks held are given their logs, which a service that keeps
-                // them has already; anything else is read from the code host
-                // away from the loop, and an ask for a pull request whose CI is
-                // being read takes that read's answer.
                 let answer = async move {
                     let (mut parts, mut failed) = (Vec::new(), Vec::new());
                     for ((host, id, name), project, number, merged, held) in asked {
                         let what = format!("{project} ({name})");
-                        // Asks for one pull request at the same moment share one
-                        // call, whether it gives held checks their logs or reads
-                        // them, so a failed job's log not kept yet is fetched once.
                         let key = (id, name.clone(), number.clone());
                         let runs = match held {
                             Some(runs) => {
@@ -2160,14 +2059,9 @@ impl CodeHosts {
         Ok((Arc::clone(&adapter.host), adapter.id, project.repo.clone()))
     }
 
-    /// Reads every unmerged pull request of an issue, and says what to report:
-    /// each branch the world does not hold yet; then a conflict in the first one
-    /// that has it, and each one a person closed without merging; else, while CI
-    /// has not been reported, a failure in any at once, with the repository named
-    /// when the issue has several, or a pass once every one has passed. A branch
-    /// is compared with the world's, so a pull request read every `ci_every`
-    /// reports its branch once, and again only when it changes. `read` is what
-    /// the code host said of each, in the order they were read.
+    /// What to report from `read`, the answer for each unmerged pull request of an issue: each
+    /// branch that changed, a conflict, pull requests closed unmerged, and, while CI is unreported,
+    /// a failure at once (naming the repository when there are several) or a pass.
     fn found(
         &mut self,
         world: &World,
@@ -2179,7 +2073,6 @@ impl CodeHosts {
         let mut events = Vec::new();
         let (mut conflict, mut closed) = (None, Vec::new());
         for (repo, number, pull) in read {
-            // Merged or replaced since the read began: what it said is stale.
             if issue.merged.contains(&repo) || issue.pulls.get(&repo) != Some(&number) {
                 continue;
             }
@@ -2197,7 +2090,6 @@ impl CodeHosts {
                         },
                     );
                 }
-                // A new commit: the checks held are another commit's.
                 None if self.held.get(&at).is_some_and(|h| h.head != pull.head) => {
                     self.held.remove(&at);
                 }
@@ -2211,7 +2103,6 @@ impl CodeHosts {
                     branch: pull.branch.clone(),
                 });
             }
-            // Not of one that merged or closed: that is what the read reports.
             if pull.state == PullState::Open
                 && !pull.head.is_empty()
                 && issue.heads.get(&repo) != Some(&pull.head)
@@ -2224,9 +2115,6 @@ impl CodeHosts {
                 });
             }
             let key = (issue.id.clone(), repo.clone(), number.clone());
-            // A person is to merge it: only its merge, its close and its head
-            // matter. Its CI was reported before the issue came here, and a
-            // conflict is the person's to see.
             if issue.stage == Stage::Merging {
                 match pull.state {
                     PullState::Merged => events.push(Event::Merged {
@@ -2245,8 +2133,6 @@ impl CodeHosts {
                 }
                 continue;
             }
-            // A person closed it: no CI runs on it any more, and whatever its last
-            // run said no longer counts. Its author has to replace it.
             if pull.state == PullState::Closed {
                 self.no_run.remove(&key);
                 closed.push(Event::PullClosed {
@@ -2256,12 +2142,9 @@ impl CodeHosts {
                 });
                 continue;
             }
-            // After a conflict only closed ones are looked for, so the author
-            // hears of every pull request to replace with it.
             if conflict.is_some() {
                 continue;
             }
-            // A conflict is caught on every read, even after CI finished.
             if pull.state == PullState::Open && pull.conflicting {
                 conflict = Some(Event::PullConflicts {
                     issue: issue.id.clone(),
@@ -2269,19 +2152,13 @@ impl CodeHosts {
                 });
                 continue;
             }
-            // Read without its CI, which had been reported for the round when the
-            // read began: it says nothing of CI, even if a new round has started
-            // since.
             let Some(checks) = pull.checks else {
                 self.no_run.remove(&key);
                 pending = true;
                 continue;
             };
-            // No checks yet usually means CI has not started on the new commit; only
-            // a repository that runs no CI leaves the plan's checks to the reviewer.
             let awaited = checks == Checks::None && world.repo_flag(&issue.id, &repo, "ci");
             if awaited {
-                // A second read with none may mean no run is coming.
                 self.no_run
                     .entry(key)
                     .and_modify(|again| *again = true)
@@ -2304,9 +2181,6 @@ impl CodeHosts {
             events.extend(closed);
             return Ok(events);
         }
-        // The conflict first: the loop sends the issue back for it, and then adds
-        // each closed one to the same fixes. Neither leaves a CI result to report,
-        // since a pass would count for a set with a pull request gone.
         if conflict.is_some() || !closed.is_empty() {
             events.extend(conflict);
             events.extend(closed);
@@ -2323,12 +2197,9 @@ impl CodeHosts {
         Ok(events)
     }
 
-    /// Whether the main pipeline of `repo`, after its pull request `number` merged,
-    /// lets the next repository merge: `None` when it does, the work that reads it
-    /// when no answer is fresh, else what to do instead. It is read at most once
-    /// each `ci_every`; in between the last answer stands. While `repo`'s channel
-    /// is connected, a run in progress is read again only when a delivery says
-    /// the default branch or its CI changed.
+    /// Whether the main pipeline of `repo`, after its pull request `number` merged, lets the next
+    /// repository merge: `None` when it does, else a read or what to do instead. It reads at most
+    /// once each `ci_every`, and only on a delivery while the channel is up and the pipeline runs.
     fn wait_for_main(
         &mut self,
         world: &World,
@@ -2413,7 +2284,6 @@ impl CodeHosts {
         let wait = match checks {
             Ok(Checks::Passed) => Wait::Passed,
             Ok(Checks::Pending) => Wait::Running,
-            // Read just after a merge, the run may not exist yet.
             Ok(Checks::None) => Wait::NoRun {
                 again: matches!(
                     self.main_read.get(&key),
@@ -2437,7 +2307,6 @@ impl CodeHosts {
             Err(e) => Wait::Stuck(e),
         };
         let outcome = (!matches!(wait, Wait::Passed)).then(|| wait.outcome(&issue, &repo));
-        // A delivery that came while this read ran may say more than it saw.
         let woken = self.main_read.get(&key).is_some_and(|m| m.woken);
         self.main_read.insert(
             key,
@@ -2452,9 +2321,8 @@ impl CodeHosts {
     }
 
     /// Merges the next unmerged pull request of the issue, in the plan's order,
-    /// once the one before it has a passing main pipeline.
-    /// `main_passed` when the main pipeline before it has just been read as
-    /// passing, so it is not read again.
+    /// once the one before it has a passing main pipeline, which `main_passed`
+    /// says was just read.
     fn merge_next(
         &mut self,
         world: &World,
@@ -2465,8 +2333,6 @@ impl CodeHosts {
         let Some(i) = world.issues.get(issue) else {
             return Outcome::Failed(format!("{issue} is not known"));
         };
-        // An issue from an older log may name repositories it has no pull request
-        // in; only those it has one in merge.
         let repos: Vec<ProjectId> = world
             .repos_of(i)
             .into_iter()
@@ -2476,7 +2342,6 @@ impl CodeHosts {
             return Outcome::Failed(format!("{issue} has no pull request on record"));
         }
         let Some(at) = repos.iter().position(|r| !i.merged.contains(r)) else {
-            // Every pull request merged; the loop only needs to hear it.
             return Outcome::Done {
                 events: vec![Event::Merged {
                     issue: issue.clone(),
@@ -2497,7 +2362,6 @@ impl CodeHosts {
                 at.saturating_add(merge_retry_delay(*failures))
             ));
         }
-        // The repository before this one must be passing on its main branch first.
         if let Some(before) = at.checked_sub(1).map(|b| &repos[b])
             && !main_passed
             && world.repo_flag(issue, before, "ci")
@@ -2523,9 +2387,6 @@ impl CodeHosts {
             route,
             judged,
         };
-        // Its change is read first, at the head about to merge: a commit can
-        // reach its branch after the last ready. A part with no copies reads
-        // no change, as at ready.
         match self.copies.clone() {
             Some(copies) => merge.check(copies),
             None => merge.start(None),
@@ -2551,8 +2412,6 @@ impl CodeHosts {
                     effects: Vec::new(),
                 }
             }
-            // A commit review never judged: the loop takes the approval back
-            // and the new head is judged in the same round.
             Ok(Tried::Moved(head)) => {
                 self.merge_failed.remove(&issue);
                 Outcome::Done {
@@ -2565,7 +2424,6 @@ impl CodeHosts {
                     effects: Vec::new(),
                 }
             }
-            // Its author reopens it or opens another, and names that with ready.
             Ok(Tried::Closed) => {
                 self.merge_failed.remove(&issue);
                 Outcome::Done {
@@ -2577,7 +2435,6 @@ impl CodeHosts {
                     effects: Vec::new(),
                 }
             }
-            // Only its author can fix it: back to work, and no retry is due.
             Ok(Tried::Refused(reason)) => {
                 self.merge_failed.remove(&issue);
                 refused(&issue, reason)
@@ -2594,10 +2451,9 @@ impl CodeHosts {
         }
     }
 
-    /// Starts a read of each project's own file whose time has come, from the
-    /// copy at the head of its default branch, away from the loop, and says
-    /// when the next one is due. Only projects whose code host is in this
-    /// build are read, and only by a part that keeps copies.
+    /// Starts a read of each project's own file that is due, from the copy at the head of its
+    /// default branch, away from the loop, and says when the next is due. Only projects whose
+    /// code host is in this build are read, and only by a part that keeps copies.
     fn read_files(&mut self, world: &World, now_ms: u64) -> (Vec<Work>, Option<u64>) {
         let Some(copies) = self.copies.clone() else {
             return (Vec::new(), None);
@@ -2618,8 +2474,6 @@ impl CodeHosts {
                 .max(1);
             let connected = self.connected.contains(&project);
             let file = self.files.entry(project.clone()).or_default();
-            // What landed is reported only by the daemon that writes the
-            // project's stream: another's failure is not this one's.
             if !world.writes(&temet_work_core::Stream::Project(project.clone())) {
                 file.landing = None;
             }
@@ -2638,7 +2492,6 @@ impl CodeHosts {
                 {
                     last.saturating_add(every)
                 }
-                // Connected and read: a push says when the head moves.
                 Some(_) => continue,
             };
             if now_ms < at {
@@ -2649,7 +2502,6 @@ impl CodeHosts {
             file.pushed = false;
             file.owed = false;
             file.at_ms = Some(now_ms);
-            // Reported only when the head is not the commit the world read last.
             let last = world
                 .project_files
                 .get(&project)
@@ -2680,14 +2532,8 @@ impl CodeHosts {
     }
 
     /// Takes in what a read of a project's own file found: the file and its
-    /// briefs at the new head, reported once for each commit the world has not
-    /// read; or why it failed, listed until a read works.
-    ///
-    /// With the file comes what landed on the default branch since the last
-    /// report. A range with no landed commit, as the one that starts the
-    /// count, is reported at once ([`Event::Landed`]). Any other is reported
-    /// once the code host has said which pull request made each landed
-    /// commit ([`Landing`]): the file's event does not wait for that.
+    /// briefs at a new head, or why it failed, and the commits since the last
+    /// report, which waits for the lookups of its pull requests ([`Landing`]).
     fn file_read(&mut self, world: &World, read: FileRead, now_ms: u64) -> Outcome {
         let FileRead {
             project,
@@ -2727,8 +2573,6 @@ impl CodeHosts {
             events,
             effects: Vec::new(),
         };
-        // A read lists nothing while lookups run, so a range here is the only
-        // one in hand.
         let range = match at.landed {
             Some(_) if file.looking || since == read::Since::Off => return done(events),
             None => return done(events),
@@ -2758,10 +2602,8 @@ impl CodeHosts {
     }
 
     /// Takes in what the lookups of a range that landed found: the report of
-    /// the range, which moves the count past it, once every lookup worked;
-    /// nothing when one failed, so the next read lists the range again. A read
-    /// is owed either way: one that ran meanwhile listed nothing, and a range
-    /// the cap cut has more.
+    /// the range once every lookup worked, nothing when one failed. A read of
+    /// the project's file is owed either way.
     fn landed(&mut self, landing: Landing) -> Outcome {
         let Landing {
             project,
@@ -2788,10 +2630,9 @@ impl CodeHosts {
         }
     }
 
-    /// Reads the work half of a manifest: the instruction files `rules` take in
-    /// the project's repository at `commit`, from the shared copy, away from
-    /// the daemon's loop. A project this part holds no repository for, or a
-    /// part that keeps no copies, leaves it to another part.
+    /// Reads the work half of a manifest: the instruction files `rules` take in the project's
+    /// repository at `commit`, from the shared copy, away from the daemon's loop. A project with no
+    /// repository here, or a part that keeps no copies, leaves it to another part.
     fn read_work(
         &mut self,
         world: &World,
@@ -2835,12 +2676,9 @@ impl CodeHosts {
         ))
     }
 
-    /// Checks what an author named ready before it counts: reads the change of
-    /// each pull request the issue has open once it does (those it names, and
-    /// those on record that have not merged, whose branch may have moved since
-    /// they were named), as `change` does, and refuses it when any adds, edits
-    /// or removes a file under `.temet-work/`. A part that keeps no copies
-    /// reads no change, and leaves the check to another part.
+    /// Refuses a ready when a pull request the issue has open changes a file under `.temet-work/`.
+    /// A part with no copies leaves the check to another part; a pull request in a project with no
+    /// code host here fails it.
     fn check_ready(&mut self, world: &World, event: &Event) -> Outcome {
         let Event::PullRequestReady {
             issue, pull, pulls, ..
@@ -2860,7 +2698,6 @@ impl CodeHosts {
             .filter(|(repo, _)| !i.merged.contains(*repo))
             .map(|(repo, number)| (repo.clone(), number.clone()))
             .collect();
-        // An older log's single pull request is the first repository's.
         if let Some(number) = pull
             && let Some(first) = world.repos_of(i).into_iter().next()
         {
@@ -2917,7 +2754,6 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
         return Outcome::Failed(config_refusal(&touching));
     }
     let event = with_tests(world, event, &found);
-    // The issue may have moved on while the change was read.
     match world.issues.get(&issue).map(|i| i.stage) {
         Some(Stage::Working | Stage::Fixing { .. }) => Outcome::Done {
             events: vec![event],
@@ -2931,11 +2767,9 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
     }
 }
 
-/// `event`, a ready, with what its pull requests' changes do to their tests
-/// ([`ReadyTests`]): the tests each removes or skips, in the order the issue's
-/// repositories merge, and the merge base and head of the first repository's,
-/// which the plan's bug test runs at. A ready whose first repository has no
-/// open pull request read names no commits.
+/// `event`, a ready, with what its pull requests' changes do to their tests ([`ReadyTests`]), in
+/// merge order, and the merge base and head of the first repository's pull request for the plan's
+/// bug test; none when that repository has no open pull request read.
 fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
     let Event::PullRequestReady {
         issue,
@@ -3003,8 +2837,6 @@ impl Part for CodeHosts {
         self.read_retries.retain(|id, _| still_waiting(id));
         self.no_run.retain(|(id, ..), _| still_waiting(id));
         let events = self.hear(world, &waiting, now_ms);
-        // Checks held for an issue out of review stand only while a channel
-        // says when its pull request changes: no read follows it otherwise.
         let connected = &self.connected;
         self.held
             .retain(|(repo, _), h| still_waiting(&h.issue) || connected.contains(repo));
@@ -3019,14 +2851,6 @@ impl Part for CodeHosts {
             if self.reading.contains(&issue) {
                 continue;
             }
-            // An issue whose every open pull request is on a connected channel
-            // is read when a delivery says so; one whose last read failed is
-            // read again on the timer. So is one whose read found no CI run
-            // only once: no delivery may ever come for it, as when CI skips
-            // the change or the pull request conflicts, and only a second read
-            // says so. Nor may one come after the person sets `ci` to false for
-            // a repository that runs none, as that problem tells them to: the
-            // timer reads it, and the read reports the checks.
             let recheck = self.recheck.get(&issue).copied();
             let rechecked = recheck.is_some_and(|at| now_ms >= at);
             let woken = self.pending.contains(&issue) || rechecked;
@@ -3038,8 +2862,6 @@ impl Part for CodeHosts {
                     .keys()
                     .filter(|repo| !i.merged.contains(*repo))
                     .all(|repo| self.connected.contains(repo));
-            // A new issue in review, a new round, a new pull request, or CI
-            // asked for again after it was reported.
             let reported = i.checks_ok.is_some();
             let changed = match self.reviewed.get_mut(&issue) {
                 None => true,
@@ -3084,8 +2906,6 @@ impl Part for CodeHosts {
             } else if rechecked {
                 self.recheck.remove(&issue);
             }
-            // CI is read only until it has been reported for this round: after
-            // that only a conflict, a close or a new branch can change anything.
             let ci = i.checks_ok.is_none();
             let mut reads = Vec::new();
             let mut missing = None;
@@ -3108,8 +2928,6 @@ impl Part for CodeHosts {
                 continue;
             }
             self.reading.insert(issue.clone());
-            // A read whose work panicked reads as failed for each pull request,
-            // so nothing is reported from it and the issue is read again.
             let asked: Vec<(ProjectId, String)> = reads
                 .iter()
                 .map(|(repo, number, _)| (repo.clone(), number.clone()))
@@ -3138,11 +2956,8 @@ impl Part for CodeHosts {
                 },
             ));
         }
-        // Each project's own file, at its default branch's head.
         let (files, file_next) = self.read_files(world, now_ms);
         work.extend(files);
-        // A failed merge and a main pipeline's answer matter only while their
-        // issue merges: once it has moved on they are forgotten.
         let merging = |id: &IssueId| {
             world
                 .issues
@@ -3152,12 +2967,6 @@ impl Part for CodeHosts {
         self.merge_failed.retain(|id, _| merging(id));
         self.main_read
             .retain(|(id, ..), main| merging(id) && !matches!(main.wait, Wait::Passed));
-        // Failed merges use increasing retry delays, and a main pipeline that
-        // is not through yet is read again once its last answer is `ci_every`
-        // old: the loop asks for the merge again then. Not one that runs while
-        // its repository's channel is connected, which a delivery wakes; not
-        // for a merge that runs now, whose answer brings the next step; nor for
-        // an issue the loop does not offer a merge while it is paused.
         let offered = |id: &IssueId| {
             !self.merging.contains(id) && world.issues.get(id).is_some_and(|i| !world.paused(i))
         };
@@ -3186,7 +2995,6 @@ impl Part for CodeHosts {
                     left(main.at_ms, read_retry_delay(every, main.failures))
                 }
             });
-        // A connect's read put off until `ci_every` after the last one.
         let owed: Vec<u64> = self
             .owed
             .iter()
@@ -3220,7 +3028,6 @@ impl Part for CodeHosts {
     }
 
     fn problem(&self) -> Option<String> {
-        // Made from what the last reads found, so it stays listed between reads.
         let no_run = self.no_run.iter().filter(|(_, again)| **again);
         let problems: Vec<String> =
             self.errors
@@ -3267,8 +3074,6 @@ impl Part for CodeHosts {
             Ok(read) => {
                 let PullsRead { issue, pulls } = *read;
                 self.reading.remove(&issue);
-                // Read for review: an issue that has left review since takes nothing
-                // from it.
                 let Some(i) = world.issues.get(&issue).filter(|i| reads_pulls(world, i)) else {
                     return Outcome::done();
                 };
@@ -3309,12 +3114,6 @@ impl Part for CodeHosts {
         let note = match note.downcast::<MergeChecked>() {
             Ok(checked) => {
                 let MergeChecked { merge, found } = *checked;
-                // The read was a fetch: a person may have held the daemon or
-                // moved the issue back while it ran, and a merge cannot be
-                // taken back. It is asked for, at the head read, only while the
-                // issue still merges and is not paused ([`World::paused`]), as
-                // the loop offers it; else nothing merges and the loop asks
-                // again once it may.
                 let still = world
                     .issues
                     .get(&merge.issue)
@@ -3368,7 +3167,6 @@ impl Part for CodeHosts {
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;
         };
-        // Asked again while its merge runs: it is being done.
         if self.merging.contains(issue) {
             return Outcome::done();
         }
@@ -3430,7 +3228,6 @@ mod tests {
             checks: Some(checks),
             conflicting: false,
             draft: false,
-            // None, so that only a test about branches sees them reported.
             branch: String::new(),
             head: String::new(),
             runs: None,
@@ -3564,8 +3361,6 @@ mod tests {
             due.work.iter().all(|w| matches!(w, Work::Future(_))),
             "on the runtime, not on threads of the pool"
         );
-        // Each on a thread of its own: each read ends only once all three are
-        // in flight.
         let (done, ended) = std::sync::mpsc::channel();
         for work in due.work {
             let done = done.clone();
@@ -3599,8 +3394,6 @@ mod tests {
         let mut part = CodeHosts::default();
         part.add(Box::new(host));
         due_here(&mut part, &w, 0);
-        // Held checks stand only while the project's channel is connected:
-        // then any change to them comes as a delivery that drops them.
         part.connected.insert(ProjectId::new("ankh"));
         let ci = Command::Ci {
             issue: IssueId::new("ankh", "3"),
@@ -3620,8 +3413,6 @@ mod tests {
         );
         assert_eq!(*logs.lock().expect("logs"), [("city/ankh".to_string(), 1)]);
 
-        // With no channel the held checks may be a timer period old, so the
-        // host is asked.
         part.connected.remove(&ProjectId::new("ankh"));
         part.read(&w, &ci)
             .expect("ci")
@@ -3632,8 +3423,6 @@ mod tests {
 
     #[test]
     fn a_failed_merge_and_a_main_read_keep_the_hosts_time() {
-        // The part reads no clock: what it holds is stamped with the time the
-        // host gave it.
         let mut part = CodeHosts::default();
         let issue = IssueId::new("ankh", "1");
         assert!(
@@ -3763,7 +3552,6 @@ mod tests {
         let reads = Arc::clone(&host.reads);
         let mut part = CodeHosts::default().every(0);
         part.add(Box::new(host));
-        // 57 passed and 59 failed; 58 still runs.
         for e in due_here(&mut part, &w, 0).events {
             w.apply(&e);
         }
@@ -3771,12 +3559,9 @@ mod tests {
             reads_of(&reads),
             asked(&[("57", true), ("58", true), ("59", true)])
         );
-        // ankh#1 waits on its review with its CI reported, ankh#3 went back to
-        // its author, and ankh#2's CI is still read.
         let polled = due_here(&mut part, &w, 1);
         assert_eq!(polled.events, vec![]);
         assert_eq!(reads_of(&reads), asked(&[("57", false), ("58", true)]));
-        // A new round, as after the author names a new change with ready.
         if let Some(i) = w.issues.get_mut(&IssueId::new("ankh", "1")) {
             i.checks_ok = None;
         }
@@ -3808,7 +3593,6 @@ mod tests {
             .next()
             .expect("ankh#1's read")
             .wait();
-        // The round started after the read without CI began.
         if let Some(i) = w.issues.get_mut(&one) {
             i.checks_ok = None;
         }
@@ -3884,7 +3668,6 @@ mod tests {
         );
         assert_eq!(two, one);
         assert_eq!(made(), 1);
-        // An ask after the call ended makes one of its own.
         let three = match part.read(&w, &ci) {
             Some(Ok(answer)) => answer.wait(),
             _ => panic!("ci is answered"),
@@ -3924,7 +3707,6 @@ mod tests {
         let merge = Effect::Merge {
             issue: issue.clone(),
         };
-        // The second try comes at once: a draft is not held back like a failed merge.
         let refusals = [(); 2].map(|()| carry_out_here(&mut part, &merge, &w, 0));
         for outcome in &refusals {
             let Outcome::Done { events, .. } = outcome else {
@@ -4040,7 +3822,6 @@ mod tests {
         apply(&mut w, closed);
         assert_eq!(w.issues[&watch_12()].stage, Stage::Fixing { round: 1 });
 
-        // The author names 58; review approves and its checks pass.
         w.apply(&Event::PullRequestReady {
             issue: watch_12(),
             pull: None,
@@ -4092,7 +3873,6 @@ mod tests {
     fn a_pull_requests_branch_is_reported_once() {
         let mut w = watch_12_in(Stage::InReview { round: 1 }, "57");
         let mut part = CodeHosts::default().every(0);
-        // Pull request 57 on `branch`, with CI still running so only the branch shows.
         let on = |part: &mut CodeHosts, branch: &str| {
             let mut host = FakeCodeHost {
                 pulls: vec![watch_pull("57", PullState::Open, branch)],
@@ -4123,7 +3903,6 @@ mod tests {
             "the world holds it"
         );
 
-        // The branch changes: it is reported again, once.
         on(&mut part, "watch-12-night-shift-2");
         let changed = due_here(&mut part, &w, 2).events;
         assert_eq!(changed, reported("watch-12-night-shift-2"));
@@ -4153,7 +3932,6 @@ mod tests {
         p.checks = Some(Checks::Failed {
             failing: vec!["rust".into()],
         });
-        // What a code host may still say of a closed one: no conflict follows.
         p.conflicting = true;
         let mut part = CodeHosts::default().every(0);
         part.add(Box::new(FakeCodeHost {
@@ -4206,7 +3984,6 @@ mod tests {
             assert_eq!(read.events, vec![closed_57()], "read {now}");
             assert_eq!(read.problem, None, "read {now}");
         }
-        // Open, the same pull request is waited on, and a second read lists it.
         let mut open = CodeHosts::default().every(0);
         open.add(Box::new(host(PullState::Open)));
         assert_eq!(due_here(&mut open, &w, 0).events, vec![]);
@@ -4269,7 +4046,6 @@ mod tests {
                 .any(|e| matches!(e, Event::ChecksFinished { issue, .. } if issue.key == key))
         };
         assert!(finished(&due_here(&mut part, &w, 0).events, "1"));
-        // ankh#3 is read again after the default 30 seconds; ankh#1 after 300.
         let at_31s = due_here(&mut part, &w, 31_000).events;
         assert!(finished(&at_31s, "3"));
         assert!(!finished(&at_31s, "1"));
@@ -4507,7 +4283,6 @@ mod tests {
             code("klatch").as_deref(),
             Some("https://other.example.com/desert/klatch")
         );
-        // A code host this build lacks gives none.
         assert_eq!(code("lancre"), None);
         assert!(addresses.values().all(|a| a.issues.is_none()));
     }
@@ -4527,9 +4302,7 @@ mod tests {
         let clone = |id: &str| clones.get(&ProjectId::new(id)).map(String::as_str);
         assert_eq!(clone("ankh"), Some("/srv/fake/city/ankh.git"));
         assert_eq!(clone("klatch"), Some("/srv/other/desert/klatch.git"));
-        // A code host this build lacks gives none.
         assert!(!clones.contains_key(&ProjectId::new("lancre")));
-        // Asked again, the kept address is given.
         assert_eq!(part.clone_addresses(&w), clones);
     }
 
@@ -4633,7 +4406,6 @@ mod tests {
         assert_eq!(part.id(), "codehost");
     }
 
-    // An issue that changes two repositories, in the order [ui, svc].
     mod two_repositories {
         use super::*;
 
@@ -4762,7 +4534,6 @@ mod tests {
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
-            // ui's main pipeline is running: nothing merges, nothing is reported.
             mains
                 .lock()
                 .expect("lock")
@@ -5022,7 +4793,6 @@ mod tests {
             w.issues.get_mut(&gld()).expect("issue").stage = Stage::Merging;
             let hosts = two_with_pulls();
             let repos = hosts.each_ref().map(|h| h.merged_repos.clone());
-            // ui's main pipeline passes on its own host and fails on the other.
             hosts[1]
                 .mains
                 .lock()
@@ -5074,7 +4844,6 @@ mod tests {
                 let read = due_here(&mut part(fake), &world(Stage::InReview { round: 1 }), 0);
                 assert_eq!(read.events, reported, "ui {ui:?}, svc {svc:?}");
             }
-            // Both closed: the author is told of both, in the round it had.
             let mut w = world(Stage::InReview { round: 1 });
             for e in [closed("ui", "1"), closed("svc", "2")] {
                 w.apply(&e);
@@ -5346,7 +5115,6 @@ mod tests {
             };
             assert_eq!(read.events, vec![branch(), head]);
             let effects: Vec<Effect> = read.events.iter().flat_map(|e| w.apply(e)).collect();
-            // No group reviews here, so no reviewer is asked for; nothing merges.
             assert!(
                 !effects.iter().any(|e| matches!(e, Effect::Merge { .. })),
                 "{effects:?}"
@@ -5358,7 +5126,6 @@ mod tests {
         fn the_head_that_was_reviewed_is_reported_no_more() {
             let w = merging("person");
             let mut part = part_with(PullState::Open, "c0ffee");
-            // Only the branch, which the world does not hold yet: no head, no merge.
             assert_eq!(due_here(&mut part, &w, 0).events, vec![branch()]);
         }
 

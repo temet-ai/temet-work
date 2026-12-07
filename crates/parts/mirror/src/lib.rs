@@ -1,23 +1,6 @@
-//! The mirror part: holds a repository's state for outside clients that would
-//! otherwise read the service themselves, and makes the writes they send,
-//! each once.
-//!
-//! - `repo` asks a service for a repository's state ([`Mirror::state`]). The
-//!   service keeps what it read and reads again only what can have changed,
-//!   so one daemon reads a repository once for every client on its machine.
-//!   The part adds the repository's writes that are not finished, or that
-//!   finished in the last hour, as `pending`.
-//! - `write` is logged as `WriteAsked` before anything is sent, and the part
-//!   carries it out from [`Part::due`], so a write a restart cut off is
-//!   carried on from the log. A write that may have reached the service
-//!   before its answer was lost (a timeout, a dropped connection, a 5xx), and
-//!   every write asked for before this process started, is first looked for
-//!   ([`Mirror::find`]) and only sent again when nothing is found. It ends as
-//!   `WriteDone` or `WriteFailed`.
-//!
-//! A repository is named `OWNER/NAME`, with the service's id and a colon
-//! before it or not (`github:OWNER/NAME`); a bare name goes to the first
-//! service added.
+//! The mirror part: holds a repository's state for outside clients
+//! ([`Mirror::state`]) and makes the writes they send, each once; a write that
+//! may have been sent already is looked for ([`Mirror::find`]) before it is sent.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -329,8 +312,6 @@ impl Part for Mirrors {
                 );
                 continue;
             }
-            // Asked for before this process started: an earlier one may have
-            // sent it.
             let unsure = attempt.unsure || record.asked_ms < started;
             let attempt = attempt.clone();
             match self.try_write(id, record, unsure) {

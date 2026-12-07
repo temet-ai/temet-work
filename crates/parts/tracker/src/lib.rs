@@ -1,11 +1,6 @@
 //! Trackers: where issues and milestones come from, and where comments and
-//! closes go back to. Pull requests and merges belong to the code host, not the
-//! tracker: a Jira project tracks issues and hosts no code.
-//!
-//! This crate holds the [`Tracker`] contract, its [`wire`] types and the
-//! schema made from them, and a [`FakeTracker`]. The checks every tracker
-//! runs are in the `temet-work-conformance` crate. A service depends on the
-//! parts it serves only.
+//! closes go back to. This crate holds the [`Tracker`] contract, its [`wire`]
+//! types and the schema made from them, and a [`FakeTracker`].
 
 pub mod channel;
 pub mod wire;
@@ -157,11 +152,9 @@ pub trait Tracker: Send + Sync {
     /// Adds a comment to an issue.
     fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()>;
 
-    /// Closes an issue. One already closed counts as closed. A close sent while
-    /// the tracker is closing the issue itself can still be refused, as GitHub
-    /// did with a 422 for a pull request's `Closes #N` on 1 Dec 2026; the
-    /// tracker part then asks [`Tracker::closed`] and counts a closed issue as
-    /// done.
+    /// Closes an issue; one already closed counts as closed. When a close is
+    /// refused, the tracker part asks [`Tracker::closed`] and counts a closed
+    /// issue as done.
     fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()>;
 
     /// Reopens a closed issue, so the tracker lists it as open again. One
@@ -172,10 +165,9 @@ pub trait Tracker: Send + Sync {
     /// among them, when the tracker has no such issue or refuses the title.
     fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()>;
 
-    /// Links issue `key` of the project as blocked by issue `on`: a key of the
-    /// same project, or `owner/repo#N` for another's. The issue then lists `on`
-    /// in its [`TrackedIssue::depends_on`]. A link it has already counts as
-    /// made. A tracker that keeps no such links says so as an error.
+    /// Links issue `key` as blocked by `on` (a key of the project, or `owner/repo#N`), after
+    /// which `key` lists `on` in its [`TrackedIssue::depends_on`]. A link it already has counts
+    /// as made; a tracker that keeps no such links says so as an error.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         let _ = (project, key, on);
         Box::pin(async move { Err(no_links(self.id())) })
@@ -213,9 +205,8 @@ pub trait Tracker: Send + Sync {
     }
 
     /// The answers it keeps with their ETags that it kept or dropped since
-    /// the last call, by address: a kept one as text, a dropped one as none.
-    /// A daemon keeps them in its store so that one taking the project over,
-    /// or starting again, reads with them ([`Tracker::seed`]).
+    /// the last call, by address: a kept one as text, a dropped one as none,
+    /// for the daemon to store and seed back ([`Tracker::seed`]).
     fn kept(&self) -> Vec<(String, Option<String>)> {
         Vec::new()
     }
@@ -278,11 +269,9 @@ pub trait BlockingTracker: Send {
         let _ = kept;
     }
 
-    /// Closes an issue. One already closed counts as closed. A close sent while
-    /// the tracker is closing the issue itself can still be refused, as GitHub
-    /// did with a 422 for a pull request's `Closes #N` on 1 Dec 2026; the
-    /// tracker part then asks [`BlockingTracker::closed`] and counts a closed
-    /// issue as done.
+    /// Closes an issue; one already closed counts as closed. When a close is
+    /// refused, the tracker part asks [`BlockingTracker::closed`] and counts a
+    /// closed issue as done.
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError>;
 
     /// Reopens a closed issue, so the tracker lists it as open again. One
@@ -561,12 +550,8 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
 }
 
 /// The keys an issue's text says it depends on: on each line that starts with
-/// "Depends on" (any case), every `#123` or `KEY-123`, and every `other#12` or
-/// `owner/repo#12`, an issue in another project or area. A line may give its
-/// reason after the keys, as `Depends on #12: why` or `Depends on #12 (why)`:
-/// the keys end where the reason starts, so an issue the reason mentions is not
-/// one this issue depends on. A colon or bold marks straight after "Depends
-/// on", as `Depends on: #12` or `**Depends on:** #12`, come before the keys.
+/// "Depends on" (any case, then any colon or bold marks), every `#123`,
+/// `KEY-123`, `other#12` or `owner/repo#12` before the line's reason, if any.
 pub fn depends_on(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in body.lines() {
@@ -578,7 +563,6 @@ pub fn depends_on(body: &str) -> Vec<String> {
             .trim_start_matches(|c: char| c == ':' || c == '*' || c.is_whitespace());
         let keys = keys.find(['(', ':']).map_or(keys, |at| &keys[..at]);
         for word in keys.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
-            // A full stop ends a sentence, and a repository's name may hold one.
             let word = word.trim_end_matches('.');
             if names_elsewhere(word) {
                 out.push(word.to_string());
@@ -884,14 +868,9 @@ impl BlockingTracker for FakeTracker {
     }
 }
 
-/// The tracker part: the trackers compiled into this build, in the order they were added.
-///
-/// It syncs each project from the tracker its configuration names, as often as
-/// its `sync_every` setting says (a minute by default), and reports only what
-/// changed: issues, and the open milestones with their due dates. It keeps each
-/// open issue's text from the last sync in memory. It closes an issue in its
-/// tracker once its last pull request has merged, and gives the address of each
-/// project's and area's issues.
+/// The tracker part: the trackers in this build, in the order they were added. It syncs each
+/// project every `sync_every` (a minute by default), reports changed issues and open milestones,
+/// closes merged issues, and gives the address of each project's and area's issues.
 #[derive(Default)]
 pub struct Trackers {
     adapters: Vec<Adapter>,
@@ -937,9 +916,7 @@ pub struct Trackers {
     /// tracker, not a list read before the link ([`Trackers::keep_linked`]).
     listed_links: BTreeSet<(IssueId, IssueId)>,
     /// The issues whose close failed and whose tracker did not show them
-    /// closed, until a close succeeds. Each next sync asks for them again,
-    /// whether or not it lists them: the tracker may have closed the issue
-    /// itself since.
+    /// closed, until a close succeeds. Each next sync asks for them again.
     failed_closes: BTreeSet<IssueId>,
 }
 
@@ -1092,9 +1069,7 @@ enum Called {
 }
 
 /// How long the part keeps a title a person's refine wrote against a sync
-/// that still lists the old one: ten minutes. Jira's search is not
-/// read-after-write, and ten minutes covers its lag without hiding a later
-/// edit in the tracker for long.
+/// that still lists the old one.
 pub const KEEP_WRITTEN_MS: u64 = 10 * 60 * 1000;
 
 /// A title a person's refine wrote to an issue's tracker.
@@ -1113,10 +1088,9 @@ struct Kept {
     listed_last: bool,
 }
 
-/// Whether a close of `i` in its tracker is not passed to the loop. A pull
-/// request can close its issue as it merges, so a close is held while the issue
-/// is finishing ([`Issue::finishing`]): the loop closes it itself once the last
-/// one has merged. Any other close is a person's, and finishes the issue.
+/// Whether a close of `i` in its tracker is not passed to the loop: a close
+/// while the issue is finishing ([`Issue::finishing`]), which the loop closes
+/// itself. Any other close is a person's, and finishes the issue.
 pub fn held(i: &Issue) -> bool {
     i.stage != Stage::Done && i.finishing()
 }
@@ -1126,8 +1100,6 @@ pub fn held(i: &Issue) -> bool {
 pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec<Event> {
     let mut out = Vec::new();
     let open_keys: BTreeSet<&str> = open.iter().map(|t| t.key.as_str()).collect();
-    // Oldest first, so a group placing issues as they arrive takes them in the
-    // tracker's order and not in the order the tracker listed them.
     let mut open: Vec<&TrackedIssue> = open.iter().collect();
     open.sort_by_key(|t| t.order);
     for t in open {
@@ -1141,7 +1113,6 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
         else {
             continue;
         };
-        // Unchanged, unless it was closed in the tracker and is open there again.
         let same = world.issues.get(issue).is_some_and(|i| {
             i.title == t.title
                 && &i.milestone == milestone
@@ -1174,9 +1145,7 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
 
 /// The events that bring the loop's milestones of `project` up to `listed`, the
 /// open ones its tracker lists now: one for each milestone newly listed or whose
-/// due date changed, and one for each the loop has as open that the tracker no
-/// longer lists. An unchanged milestone gives none, so a due date is logged only
-/// when it changes.
+/// due date changed, and one for each the loop has as open that is no longer listed.
 pub fn milestone_changes(
     world: &World,
     project: &ProjectId,
@@ -1240,8 +1209,7 @@ fn dependency(world: &World, project: &ProjectId, key: &str) -> IssueId {
 
 /// How the tracker of `source` names `on`, an issue it is to link one of its own
 /// as blocked by: its key for one of its own, else the tracker's name for the
-/// issue's project or area before `#` and its key (`owner/repo#12`), which
-/// [`dependency`] reads back.
+/// issue's project or area before `#` and its key (`owner/repo#12`).
 fn tracker_key(world: &World, source: &ProjectId, on: &IssueId) -> String {
     if &on.project == source {
         return on.key.clone();
@@ -1290,9 +1258,8 @@ fn resolve(world: &World, name: &str) -> Option<ProjectId> {
 }
 
 /// Where issues come from: each project and area with a tracker of its own, as
-/// (id, tracker service, tracker's name for it). A project the configuration no
-/// longer lists is still one, so its issues that finish are closed; it is not
-/// synced ([`to_sync`]).
+/// (id, tracker service, tracker's name for it), including projects the
+/// configuration no longer lists, which are not synced ([`to_sync`]).
 fn sources(world: &World) -> Vec<(ProjectId, String, String)> {
     let projects = world
         .projects
@@ -1318,9 +1285,8 @@ fn to_sync(world: &World) -> Vec<(ProjectId, String, String)> {
 }
 
 /// The claim whose holder reads a source's tracker: a project's own, and the
-/// global one for an area, whose tracker serves several projects. Of daemons
-/// sharing a store, only that holder asks the tracker; the others hear what it
-/// read as its events.
+/// global one for an area, whose tracker serves several projects. Only that
+/// holder asks the tracker.
 fn claimed_by(world: &World, source: &ProjectId) -> Stream {
     if world.areas.contains_key(source) {
         Stream::Global
@@ -1373,7 +1339,6 @@ impl Trackers {
     /// Where to ask whether `issue` is closed, the tracker of its project or
     /// area, or why that cannot be known, to follow "an issue depends on KEY".
     fn route(&self, sources: &[(ProjectId, String, String)], issue: &IssueId) -> Route {
-        // A dependency on a name nothing matches keeps that name in its key.
         if let Some((name, _)) = issue.key.split_once('#') {
             return Err(format!(
                 ", and no configured project or area is named {name}"
@@ -1397,11 +1362,8 @@ impl Trackers {
     }
 
     /// `open`, the issues the tracker of `source` lists now, with the title a
-    /// person's refine wrote to an issue in place of the one listed while the
-    /// write is under [`KEEP_WRITTEN_MS`] old, so a search that is not yet
-    /// read-after-write does not put the old title back. A listing that gives
-    /// the written title ends the wait; after the wait the tracker's title
-    /// counts, as for an edit made there since.
+    /// person's refine wrote in place of the listed one, while the write is
+    /// under [`KEEP_WRITTEN_MS`] old and no listing has given the written title.
     fn keep_written(
         &mut self,
         source: &ProjectId,
@@ -1427,11 +1389,7 @@ impl Trackers {
 
     /// `open`, the issues the tracker of `source` lists now, with each link
     /// temet-work made to one of them ([`World::links_made`]) that the list
-    /// lacks, while the link is under [`KEEP_WRITTEN_MS`] old and no list has
-    /// included it yet: the list may have been read before the link was made,
-    /// or before the tracker listed it, and an author must not start on the
-    /// issue meanwhile. Once a list includes it, or the wait is over, the
-    /// tracker's list counts, as for a link removed there since.
+    /// lacks, while the link is under [`KEEP_WRITTEN_MS`] old and unlisted.
     fn keep_linked(
         &mut self,
         world: &World,
@@ -1468,8 +1426,7 @@ impl Trackers {
 
     /// Adds a tracker whose calls block, as one that runs a program per call:
     /// the part makes one call to it at a time, on a thread of the daemon's
-    /// pool ([`Blocked`]). The root package calls this or
-    /// [`Trackers::add_async`] once per compiled-in service.
+    /// pool ([`Blocked`]).
     pub fn add(&mut self, tracker: Box<dyn BlockingTracker>) {
         self.add_async(Arc::new(Blocked::new(tracker)));
     }
@@ -1484,12 +1441,9 @@ impl Trackers {
         self.adapters.push(adapter);
     }
 
-    /// Follows the channel each project's `webhook_channel` setting names, on
-    /// its tracker's service, and takes in what each brought: a delivery marks
-    /// the project to sync, and so does a connect, at most once each
-    /// `sync_every`, so a channel that keeps dropping does not sync each time.
-    /// Returns the channels' states the world does not hold yet, for the
-    /// channels this part reports.
+    /// Follows the channel each project's `webhook_channel` setting names, marks a
+    /// project to sync on a delivery or a connect, at most once each `sync_every`,
+    /// and returns new states of the channels this part reports.
     fn hear(&mut self, world: &World, now_ms: u64) -> Vec<Event> {
         let channel_url = |id: &ProjectId| {
             world
@@ -1540,7 +1494,6 @@ impl Trackers {
                     self.owed.entry(id.clone()).or_insert(now_ms);
                 }
             } else {
-                // The timer syncs it while it is down.
                 self.connected.remove(id);
                 self.owed.remove(id);
             }
@@ -1565,8 +1518,6 @@ impl Trackers {
         let mut events = Vec::new();
         for p in world.projects.values() {
             let id = &p.id;
-            // Reported by this part only where its service says so: a channel
-            // GitHub's code host follows too is reported once.
             let reports = self
                 .adapter(&p.tracker)
                 .and_then(|a| a.channel.as_ref())
@@ -1581,7 +1532,6 @@ impl Trackers {
                     ChannelState::Lost
                 }
             } else if world.channels.contains_key(id) && channel_url(id).is_empty() {
-                // Its channel was taken out of the configuration.
                 ChannelState::Off
             } else {
                 continue;
@@ -1706,8 +1656,6 @@ impl Part for Trackers {
             if self.syncing.contains(&source) {
                 continue;
             }
-            // A project whose channel is connected is synced when it says so;
-            // one whose last sync failed is tried again on the timer.
             let woken = self.pending.contains(&source);
             let quiet = self.connected.contains(&source) && !self.errors.contains_key(&source);
             let every = self
@@ -1747,7 +1695,6 @@ impl Part for Trackers {
                 blocks,
                 async move {
                     let open = tracker.issues(&name).await;
-                    // The milestones are read only when the issues were.
                     let milestones = match &open {
                         Ok(_) => tracker.milestones(&name).await,
                         Err(_) => Ok(Vec::new()),
@@ -1767,7 +1714,6 @@ impl Part for Trackers {
                 },
             ));
         }
-        // A connect's sync put off until `sync_every` after the last one.
         for (id, at) in &self.owed {
             let every = self
                 .every_ms
@@ -1823,7 +1769,6 @@ impl Part for Trackers {
                             effects,
                         }
                     }
-                    // The sync ends with nothing changed, and says why.
                     Err((SyncLost { source, name }, why)) => {
                         self.syncing.remove(&source);
                         self.sync_failed(world, source, format!("{name}: {why}"), now_ms);
@@ -1835,8 +1780,6 @@ impl Part for Trackers {
         };
         match note.downcast::<Called>() {
             Ok(called) => self.after_call(*called, world, now_ms),
-            // Work that ended with nothing: every call here catches its panic,
-            // so this is not a sync's.
             Err(_) => Outcome::done(),
         }
     }
@@ -1872,8 +1815,6 @@ impl Part for Trackers {
             Effect::File { source, .. } => source,
             _ => return Outcome::NotMine,
         };
-        // A project that has gone still closes its last issues: their close is
-        // asked for in the event that takes the project out (`World::gone`).
         let gone = match effect {
             Effect::File { .. } => None,
             _ => world
@@ -1918,7 +1859,6 @@ impl Part for Trackers {
                 milestone,
                 depends_on,
             } => {
-                // Each issue it waits for, as the tracker names it.
                 let mut links: Vec<(IssueId, String)> = depends_on
                     .into_iter()
                     .map(|on| {
@@ -1926,8 +1866,6 @@ impl Part for Trackers {
                         (on, key)
                     })
                     .collect();
-                // A tracker that does not link reads them from a line of the
-                // issue's text, so they go there.
                 let body = if links.is_empty() || tracker.links() {
                     body
                 } else {
@@ -1950,7 +1888,6 @@ impl Part for Trackers {
                                 milestone.as_ref().map(|m| m.0.as_str()),
                             )
                             .await;
-                        // Linked once it exists; a link that fails leaves it filed.
                         let (mut linked, mut unlinked) = (Vec::new(), Vec::new());
                         if let Ok(new) = &created {
                             for (on, key) in links {
@@ -2015,8 +1952,6 @@ impl Part for Trackers {
                     async move {
                         let result = match tracker.close(&name, &issue.key).await {
                             Ok(()) => Ok(()),
-                            // The tracker may have closed the issue itself as the
-                            // close was sent: an issue it shows closed is done.
                             Err(e) => match tracker.closed(&name, &issue.key).await {
                                 Ok(true) => Ok(()),
                                 _ => Err(e),
@@ -2045,7 +1980,6 @@ impl Part for Trackers {
                 )
             }
             Effect::Retitle { issue, title } => {
-                // A retitle whose work panicked was not written: the refine says so.
                 let lost = (issue.clone(), title.clone(), name.clone());
                 work(
                     blocks,
@@ -2105,9 +2039,6 @@ impl Trackers {
             self.syncing.remove(&source);
             return Outcome::done();
         };
-        // Closed by the loop, still open in the tracker: the close failed; ask
-        // for it again. So is a close that failed and the tracker did not show
-        // closed, listed or not: the tracker may have closed the issue since.
         let by_loop = |id: &IssueId| world.issues.get(id).is_some_and(|i| i.closed_by_loop);
         self.failed_closes
             .retain(|id| id.project != source || by_loop(id));
@@ -2125,8 +2056,6 @@ impl Trackers {
             .into_iter()
             .map(|issue| Effect::Close { issue })
             .collect();
-        // A dependency counts as done only once its tracker says it is closed;
-        // until then the issue waits.
         let dependencies: Vec<(IssueId, String, Route)> =
             unknown_dependencies(world, &source, &open)
                 .into_iter()
@@ -2209,9 +2138,6 @@ impl Trackers {
             }
         };
         for (issue, written, closed) in dependencies {
-            // Another project's open issue is listed by its own sync, unless that
-            // sync has worked and left it out, as it does an open pull request or
-            // an issue past the list's limit.
             let listed_elsewhere = issue.project != source
                 && self
                     .texts
@@ -2243,8 +2169,6 @@ impl Trackers {
                 now_ms,
             );
         }
-        // An issue filed while this sync ran is missing from its list because the
-        // list was read first, not because it closed.
         let filed = self.filed_during.remove(&source).unwrap_or_default();
         events.extend(changes(world, &source, &open).into_iter().filter(|e| {
             !matches!(e, Event::IssueSynced { issue, closed: true, .. } if filed.contains(issue))
@@ -2260,8 +2184,6 @@ impl Trackers {
                 (t.key, kept)
             })
             .collect();
-        // An issue whose close is held keeps the text the last sync that listed
-        // it read, so it can still be read while it merges.
         if let Some(last) = self.texts.get(&source) {
             for i in world
                 .issues
@@ -2283,8 +2205,6 @@ impl Trackers {
     /// Takes in what a call an effect asked for did.
     fn after_call(&mut self, called: Called, world: &World, now_ms: u64) -> Outcome {
         match called {
-            // Reported as synced at once, so the loop has it before the next
-            // sync; that sync then finds nothing changed.
             Called::Filed {
                 source,
                 name,
@@ -2302,8 +2222,6 @@ impl Trackers {
                     }
                     let synced = synced(world, &source, &created);
                     let issue = IssueId::new(source.0.clone(), created.key.as_str());
-                    // Each link with its time, so a sync read before it does
-                    // not drop it.
                     let made = linked.into_iter().map(|(on, _)| Event::DependencyLinked {
                         issue: issue.clone(),
                         on,
@@ -2342,9 +2260,6 @@ impl Trackers {
                     Outcome::Failed(e.to_string())
                 }
             },
-            // Taken in as the tracker has it, closed or open, unless the world
-            // took it in meanwhile. An issue the tracker has none of leaves
-            // the world as it is: the write that waited for it is refused.
             Called::IssueRead { issue, result } => match result {
                 Ok(Some(t)) if !world.issues.contains_key(&issue) => {
                     let mut event = synced(world, &issue.project, &t);
@@ -2375,9 +2290,6 @@ impl Trackers {
                     issue.key
                 )),
             },
-            // The world has the link at once, with its time, not only at the
-            // next sync, which then finds it unchanged; a sync read before it
-            // keeps it ([`Trackers::keep_linked`]).
             Called::Linked {
                 issue,
                 on,
@@ -2511,7 +2423,6 @@ mod tests {
             [],
             "an unchanged sync logs nothing"
         );
-        // Moved a week, and Snuff closed.
         let mut moved = fake();
         moved.milestones[0].1.due = Some("2026-12-19".into());
         moved.milestones.pop();
@@ -2543,7 +2454,6 @@ mod tests {
             addresses[&ProjectId::new("ankh")].issues.as_deref(),
             Some("https://fake.example.com/ankh/morpork/issues")
         );
-        // No tracker in this build gives klatch's.
         assert!(!addresses.contains_key(&ProjectId::new("klatch")));
     }
 
@@ -2572,7 +2482,6 @@ mod tests {
         part.add(Box::new(fake()));
         let first = due_here(&mut part, &w, 0);
         assert_eq!(first.problem, None);
-        // Two issues and two milestones.
         assert_eq!(first.events.len(), 4);
         apply(&mut w, &first.events);
         assert_eq!(
@@ -2729,12 +2638,10 @@ mod tests {
         let ankh = ProjectId::new("ankh");
         for stage in NOT_DONE {
             let finishing = stage == Stage::Merging;
-            // Merged work alone does not hold a close back.
             let w = with_issue_two(stage, |i| i.has_merged = true);
             let events = changes(&w, &ankh, &[]);
             assert_eq!(closes_two(&events), !finishing, "{stage:?}: {events:?}");
         }
-        // One of several pull requests merged before the rest does.
         let w = with_issue_two(Stage::Fixing { round: 1 }, |i| {
             i.merged.insert(ProjectId::new("ankh"));
         });
@@ -2907,8 +2814,6 @@ mod tests {
         ] {
             let mut w = configured();
             add_project(&mut w, "klatch", "other", "desert/klatch");
-            // The depending issue's tracker has an open issue of the same name
-            // and key, so asking it gives the wrong answer.
             let mut ankh = depending(line);
             ankh.issues.push(("desert/klatch".into(), issue("4", None)));
             let mut klatch = FakeTracker::named("other");
@@ -2919,7 +2824,6 @@ mod tests {
             part.add(Box::new(ankh));
             part.add(Box::new(klatch));
             let polled = due_here(&mut part, &w, 0);
-            // An open one is listed by klatch's own sync, and is no problem.
             assert_eq!(polled.problem, None, "{line} {closed}");
             let expected: &[&str] = if closed { &["klatch#4"] } else { &[] };
             assert_eq!(synced_closed(&polled.events), expected, "{line} {closed}");
@@ -2945,12 +2849,10 @@ mod tests {
         let mut part = Trackers::default().every(0);
         part.add(Box::new(depending("Depends on klatch#4")));
         part.add(Box::new(klatch));
-        // ankh syncs before klatch has: klatch's own sync may list it.
         let first = due_here(&mut part, &w, 0);
         assert_eq!(first.problem, None);
         apply(&mut w, &first.events);
         assert!(!w.issues.contains_key(&IssueId::new("klatch", "4")));
-        // klatch's sync worked and left it out.
         assert_eq!(
             due_here(&mut part, &w, 1).problem.as_deref(),
             Some("ankh/morpork: an issue depends on klatch#4, which is open but was not listed")
@@ -2966,7 +2868,6 @@ mod tests {
         let mut ankh = depending(
             "Depends on nowhere#5, ankh/ramtops#6, uberwald#7, klatch#8 and ankh/quirm#9",
         );
-        // The depending issue's tracker would call each of these closed.
         for (name, key) in [
             ("ankh/ramtops", "6"),
             ("ankh/uberwald", "7"),
@@ -2975,7 +2876,6 @@ mod tests {
         ] {
             ankh.issues.push(closed_issue(name, key));
         }
-        // Quirm's tracker has the project and no issue 9.
         let mut quirm = FakeTracker::named("other");
         quirm.issues.push(("ankh/quirm".into(), issue("1", None)));
         let mut part = Trackers::default();
@@ -3032,7 +2932,6 @@ mod tests {
         part.add(Box::new(fake()));
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
-        // Issue 1 closed in the tracker earlier (so not by the loop); issue 2 the loop closed.
         for (key, by_loop) in [("1", false), ("2", true)] {
             if let Some(i) = w.issues.get_mut(&IssueId::new("ankh", key)) {
                 i.stage = Stage::Done;
@@ -3129,8 +3028,6 @@ mod tests {
             ),
             "{open:?}"
         );
-        // An issue its tracker has none of, or one the world took in
-        // meanwhile, leaves the world as it is.
         assert_eq!(
             carry_out_here(&mut part, &read("404"), &w, 0),
             Outcome::done()
@@ -3180,7 +3077,6 @@ mod tests {
         let w = configured();
         let mut part = Trackers::default();
         part.add(Box::new(refusing_close(false)));
-        // The fake does not know ankh#9, so its `closed` fails.
         let close = Effect::Close {
             issue: IssueId::new("ankh", "9"),
         };
@@ -3221,8 +3117,6 @@ mod tests {
         part.add(Box::new(fake()));
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
-        // The next sync reads its list, and before its answer is taken in an
-        // investigator files an issue.
         let due = part.due(&w, 1);
         let read: Vec<_> = due.work.into_iter().map(Work::wait).collect();
         assert_eq!(read.len(), 1);
@@ -3277,8 +3171,6 @@ mod tests {
         part.add(Box::new(fake()));
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
-        // Its text names nothing: it waits for issue 1 by the link the
-        // tracker makes once it is filed.
         let file = Effect::File {
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
@@ -3420,8 +3312,6 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let two = IssueId::new("ankh", "2");
-        // The next sync reads its list, and before its answer is taken in the
-        // issue is linked as blocked by issue 1.
         let read: Vec<_> = part.due(&w, 1).work.into_iter().map(Work::wait).collect();
         assert_eq!(read.len(), 1);
         let link = Effect::BlockedBy {
@@ -3446,8 +3336,6 @@ mod tests {
         );
         apply(&mut w, &after);
         assert_eq!(w.issues[&two].depends_on, [IssueId::new("ankh", "1")]);
-        // The next list includes it; once it has, a list without it is a
-        // change in the tracker, such as a person removing the link.
         assert_eq!(due_here(&mut part, &w, 2).events, vec![]);
         shared.fake().issues[1].1.depends_on.clear();
         let removed = due_here(&mut part, &w, 3).events;
@@ -3468,7 +3356,6 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let two = IssueId::new("ankh", "2");
-        // Made by another daemon: this one's fake never lists it.
         w.apply(&Event::DependencyLinked {
             issue: two.clone(),
             on: IssueId::new("ankh", "1"),
@@ -3517,7 +3404,6 @@ mod tests {
             vec![],
             "the next sync lists the link the tracker made"
         );
-        // A tracker that refuses the link says so, naming the issue.
         let missing = Effect::BlockedBy {
             issue: IssueId::new("ankh", "2"),
             on: IssueId::new("ankh", "99"),
@@ -3586,7 +3472,6 @@ mod tests {
                 text: "Wind it.\nDone is a clock that strikes.".into(),
             }))
         );
-        // Edited in the tracker.
         part.adapters = reading("Wind it twice.").adapters;
         due_here(&mut part, &w, 60_000 - 1);
         assert_eq!(
@@ -3606,7 +3491,6 @@ mod tests {
             text_of(&part, &w, "1"),
             Err("ankh has not synced since the daemon started".into())
         );
-        // A first sync that fails says why.
         let mut part = Trackers::default();
         part.add(Box::new(FakeTracker::default()));
         due_here(&mut part, &w, 0);
@@ -3633,7 +3517,6 @@ mod tests {
                     .into()
             )
         );
-        // Closed in the tracker, so the next sync leaves it out.
         let mut gone = fake();
         gone.issues.retain(|(_, i)| i.key != "1");
         part.adapters = vec![Adapter::new(Arc::new(Blocked::new(gone)))];
@@ -3685,7 +3568,6 @@ mod tests {
             read("uberwald"),
             Some(Err("uberwald has no tracker configured".into()))
         );
-        // An area's issue is read from the area's own tracker.
         assert!(read("guild").is_some_and(|r| {
             r.is_ok_and(|t| t.from.starts_with("issue 1 of GLD, as the other tracker"))
         }));
@@ -3770,7 +3652,6 @@ mod tests {
     #[test]
     fn a_project_the_configuration_no_longer_lists_is_not_synced_but_its_issues_still_close() {
         let mut w = two_sources();
-        // Leaving while an issue of it is in the loop (`Event::ProjectRemoved`).
         if let Some(p) = w.projects.get_mut(&ProjectId::new("ankh")) {
             p.leaving = true;
         }
@@ -3876,7 +3757,6 @@ mod tests {
         let mut part = two();
         assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
         assert_eq!(closed_in(&mut part, "ankh/morpork"), [true, false]);
-        // Nor is a gone project synced.
         assert_eq!(due_here(&mut two(), &w, 0).events, vec![]);
     }
 
@@ -4065,7 +3945,6 @@ mod tests {
             .fake()
             .stale_titles
             .push(("ankh/morpork".into(), "2".into(), "issue 2".into()));
-        // The first poll after the write is when it was written.
         let start = 1_000;
         assert_eq!(titles(&due_here(&mut part, &w, start).events), vec![]);
         assert_eq!(
@@ -4076,7 +3955,6 @@ mod tests {
             w.issues[&IssueId::new("ankh", "2")].title,
             "The gate shuts at dusk"
         );
-        // Ten minutes on, the tracker's title counts again.
         let events = due_here(&mut part, &w, start + KEEP_WRITTEN_MS).events;
         assert_eq!(titles(&events), vec![("ankh#2".to_string(), "issue 2")]);
     }
@@ -4090,10 +3968,8 @@ mod tests {
             .stale_titles
             .push(("ankh/morpork".into(), "2".into(), "issue 2".into()));
         assert_eq!(titles(&due_here(&mut part, &w, 10).events), vec![]);
-        // The search catches up: the written title is listed.
         shared.fake().stale_titles.clear();
         assert_eq!(titles(&due_here(&mut part, &w, 20).events), vec![]);
-        // A person edits it in the tracker a minute later: it comes through.
         shared
             .fake()
             .retitle("ankh/morpork", "2", "The gate shuts at nine")

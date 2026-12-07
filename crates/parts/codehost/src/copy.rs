@@ -1,11 +1,6 @@
-//! One shared copy of each repository, for reading a change, a file or a search
-//! without a checkout. A copy is a bare git repository: it has no working tree
-//! and no build folder. The part keeps every copy in one folder beside the
-//! daemon's event log, one per code host and repository, and every reader of a
-//! repository uses its one copy: the first read clones it, later reads fetch
-//! what they need. A read at a pull request's head or at the default branch's
-//! head fetches that head first, so it shows a commit pushed just before it; a
-//! read at a commit the copy holds fetches nothing.
+//! One shared bare copy of each repository, per code host, for reading a
+//! change, a file or a search without a checkout. The first read clones it;
+//! later reads fetch the head they read, or nothing for a commit it holds.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -147,7 +142,6 @@ impl Copies {
         if let Some(dir) = dir {
             cmd.arg("-C").arg(dir);
         }
-        // The same output whatever the person's own git settings say.
         for setting in [
             "core.quotePath=off",
             "color.ui=false",
@@ -158,7 +152,6 @@ impl Copies {
             cmd.args(["-c", setting]);
         }
         cmd.args(args)
-            // No prompt for a sign-in: the daemon has no terminal to answer it.
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
@@ -176,9 +169,6 @@ impl Copies {
         };
         let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
         let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-        // A thread waits for git to end without reaping it (`waitid` with
-        // `WNOWAIT`), so its pid stays git's until this one reaps it: a kill at
-        // the deadline reaches git and no process that took over its pid.
         if !exited_within(&child, within) {
             let _ = child.kill();
             let _ = child.wait();
@@ -226,8 +216,6 @@ impl Copy<'_> {
         self.may_reach()?;
         let parent = self.dir.parent().unwrap_or(&self.dir);
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        // Cloned beside it and moved into place, so a clone that stops halfway
-        // leaves no copy that looks whole.
         let part = self.dir.with_extension("git.part");
         let _ = std::fs::remove_dir_all(&part);
         let ran = self.copies.git(
@@ -314,8 +302,6 @@ impl Copy<'_> {
                 if let Some(found) = self.commit(id)? {
                     return Ok(found);
                 }
-                // A commit made since the copy last fetched: every branch, then
-                // look again.
                 self.fetch("+refs/heads/*:refs/heads/*")?;
                 self.commit(id)?
                     .ok_or_else(|| format!("{what} has no commit {id}"))
@@ -356,7 +342,6 @@ fn exited_within(child: &std::process::Child, limit: std::time::Duration) -> boo
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
         );
-        // On macOS the wait status holds a raw pointer and cannot cross threads.
         let _ = ended.send(waited.is_ok());
     });
     matches!(end.recv_timeout(limit), Ok(true))

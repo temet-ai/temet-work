@@ -1,7 +1,6 @@
 //! Moving an older store's history into a store, and checking a store against
-//! its own events: what `temet-workd import` and `temet-workd verify` run.
-//! Both work through the [`Store`] contract alone, so they hold no file or
-//! database code.
+//! its own events: what `temet-workd import` and `temet-workd verify` run,
+//! through the [`Store`] contract alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,9 +15,8 @@ use crate::{Store, StoreError};
 /// How many events go in one batch of an import.
 pub const IMPORT_BATCH: usize = 1_000;
 
-/// The batches that put `events`, applied in order at their times onto a
-/// world that holds `catalog`, into a store: the events a thousand at a time,
-/// each with its stream as the world read it once the event was applied, and
+/// The batches that put `events`, applied in order onto a world that holds
+/// `catalog`, into a store: the events a thousand at a time with their streams,
 /// then every object of the world they replay to. Gives the world too.
 pub fn import_batches(
     events: &[(u64, Event)],
@@ -99,8 +97,6 @@ pub async fn verify(
     }
     let held = whole(store).await?;
     let stored = held.objects.len();
-    // Read back as a world, so a value a store never kept because it never
-    // left its default compares as that default.
     let kept = World::from_loaded(held, catalog).objects().objects;
     let replayed = world.objects().objects;
     let done_issue = |a: &AgentId| {
@@ -115,7 +111,6 @@ pub async fn verify(
             )
         })
     };
-    // An agent of a done issue whose every state change is gone was pruned.
     let pruned = |a: &AgentId| !changed.contains(a) && done_issue(a);
     let pruned_agents: BTreeSet<AgentId> = kept
         .keys()
@@ -124,15 +119,12 @@ pub async fn verify(
             _ => None,
         })
         .collect();
-    // A done issue some of whose agents' changes were pruned replays with
-    // those agents still running.
     let pruned_issue = |i: &IssueId| {
         pruned_agents.iter().any(|a| {
             matches!(kept.get(&ObjectKey::Agent(a.clone())),
                 Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
         })
     };
-    // A finished write the store let go: kept nowhere, finished in the replay.
     let pruned_write = |k: &ObjectKey| {
         !kept.contains_key(k)
             && matches!(replayed.get(k), Some(Object::Write(w)) if w.finished_ms.is_some())
@@ -160,7 +152,6 @@ pub async fn verify(
             out.differs.push(line);
         }
     }
-    // The counts follow the events: they differ only once some were deleted.
     if !out.retained.is_empty() {
         let (counts, rest): (Vec<String>, Vec<String>) = out
             .differs

@@ -1,19 +1,6 @@
-//! A code host's channel: where its service hears, without asking, that a
-//! repository's pull requests or their CI changed, such as the repository's
-//! webhook deliveries. A delivery only says which pull requests to read: the
-//! read asks the code host as always, so nothing a delivery carries reaches
-//! the loop.
-//!
-//! The part follows a repository's channel when its project's
-//! `webhook_channel` setting names one. While the channel is connected, a pull
-//! request in review is read when a delivery names it or the whole repository,
-//! and once after each connect, and not on its `ci_every` timer; while it is
-//! not, the timer runs as it does without a channel. After a delivery says
-//! the branch they merge into moved, each one is read at once and again
-//! `ci_every` later, when the code host has worked out whether it conflicts.
-//! While an issue merges, the main pipeline after each merge is read again
-//! when a delivery says the default branch or its CI changed, and not on the
-//! timer while it runs.
+//! A code host's channel, such as a repository's webhook deliveries, which says which pull requests
+//! or default-branch runs to read again; nothing a delivery carries reaches the loop. While it is
+//! connected, those reads follow deliveries instead of the `ci_every` timer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -37,10 +24,8 @@ pub struct Heard {
     /// none, so each one in review is read.
     pub every_pull: bool,
     /// Whether a delivery since the last take says the branch pull requests
-    /// merge into moved, as a push to the default branch does. The code host
-    /// may not have worked out yet whether each one now conflicts, and it sends
-    /// nothing once it has, so each one in review is read again `ci_every`
-    /// later.
+    /// merge into moved, as a push to the default branch does. Each one in
+    /// review is then read again `ci_every` later.
     pub base_moved: bool,
     /// Whether a delivery since the last take says the default branch moved
     /// or its CI changed, so a main pipeline read after a merge is read again.
@@ -68,9 +53,8 @@ pub trait Channel: Send + Sync {
     fn wake_with(&self, wake: Wake);
 
     /// Whether this part reports `repo`'s channel state to the loop
-    /// ([`temet_work_core::Event::ChannelChanged`]). A channel another part
-    /// follows too, as GitHub's tracker does a repository's, has one of them
-    /// report it, so each change is logged once.
+    /// ([`temet_work_core::Event::ChannelChanged`]). Of the parts that follow
+    /// one channel, only one reports it.
     fn reports(&self, repo: &str) -> bool {
         let _ = repo;
         true

@@ -168,7 +168,6 @@ fn a_channel_taken_out_of_the_configuration_is_followed_no_more() {
     channel.connect(NAME);
     assert!(synced(&mut part, &mut w, 0));
     set_channel(&mut w, "");
-    // A delivery that arrives after the setting went comes too late to matter.
     channel.changed(NAME);
     assert!(!synced(&mut part, &mut w, 1_000), "no sync for it");
     assert_eq!(channel.followed(NAME), None);

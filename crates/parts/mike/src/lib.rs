@@ -1,33 +1,6 @@
-//! The mike part: temet-work's side of mike, the service that captures every
-//! Claude Code session its agents run, keyed by the session id. Through its
-//! [`Sessions`] service it does three things:
-//!
-//! - Each note an agent records in its session ([`Effect::Noted`]) is written
-//!   to mike as a session note on that session, so mike's own readers find it
-//!   beside the session's turns.
-//! - Each ended session step ([`World::sessions_to_read`]) is read back once:
-//!   the person's corrections in the session, the judge's verdicts on it, and
-//!   the lessons it was given with its lesson arm. mike judges a session only
-//!   once it has gone quiet, so the first read waits [`READ_AFTER_MS`] after
-//!   the step ended. A read that fails, or finds the session not judged yet,
-//!   is tried again after each of [`AGAIN_MS`]; the last try keeps what it
-//!   found or why it failed. A session mike does not hold is kept as missing
-//!   at once. What a read brings is reported as one
-//!   [`Event::StepFeedback`], so every daemon on the database and every
-//!   replay has it, and nothing else asks mike.
-//! - Each ended session step of a done issue ([`World::outcomes_to_send`])
-//!   has its outcome ([`World::step_outcome`]) posted to mike once, under its
-//!   session id, with the same tries, and reported as
-//!   [`Event::StepOutcomeSent`].
-//!
-//! Reads and posts are found from the world on every [`Part::due`], so a
-//! restarted daemon or a new holder of an issue's claim carries on with what
-//! is still unread or unsent; only the daemon that keeps the issue's steps
-//! asks. At most [`MOST_IN_FLIGHT`] run at once, as work away from the loop.
-//! The tries are counted in memory, so a restart gives a step up to four
-//! more. The part's problem line says why the latest call failed, until one
-//! succeeds. Without a service, as when mike's address is not configured, the
-//! part does nothing.
+//! The mike part: writes the notes agents record to their sessions in mike,
+//! reads each ended session step's corrections, verdicts and lessons back as
+//! one [`Event::StepFeedback`], and posts a done issue's step outcomes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -47,10 +20,8 @@ pub use temet_work_core::model::{
     SessionFeedback, SessionVerdict, StepOutcome, feedback_text,
 };
 
-/// How long after a session step ends its session is first read: mike closes
-/// an idle turn after 30 minutes, then polls and runs its judge, and only
-/// then are the session's verdicts and corrected turns there. It follows
-/// mike's own timers, so it is not a setting.
+/// How long after a session step ends its session is first read, in
+/// milliseconds.
 pub const READ_AFTER_MS: u64 = 40 * 60 * 1000;
 
 /// How long after a try that failed, or found the session not judged, the
@@ -69,10 +40,9 @@ pub trait Sessions: Send + Sync {
     /// Writes `note` on the session `session`. It ends in a bounded time.
     fn write<'a>(&'a self, session: &'a str, note: &'a Written) -> Call<'a, Result<(), String>>;
 
-    /// Reads what the service holds of `session`: its corrections, verdicts
-    /// and lessons ([`Read::Found`]), or that it does not hold the session
-    /// ([`Read::Missing`]). An error is a read that failed, which is tried
-    /// again. It ends in a bounded time.
+    /// Reads `session`'s corrections, verdicts and lessons ([`Read::Found`]), or
+    /// that the service does not hold it ([`Read::Missing`]), in a bounded time.
+    /// An error is a read that failed, which is tried again.
     fn feedback<'a>(&'a self, session: &'a str) -> Call<'a, Result<SessionFeedback, String>>;
 
     /// Posts `outcome` on the session `session`. It ends in a bounded time.
@@ -155,8 +125,6 @@ impl Part for Mike {
                 ));
             }
         }
-        // A job the world no longer lists is over: another daemon did it, or
-        // the issue moved on.
         let listed: BTreeSet<(Job, Key)> =
             wanted.iter().map(|(j, k, _, _)| (*j, k.clone())).collect();
         self.tries
@@ -173,7 +141,6 @@ impl Part for Mike {
                 continue;
             }
             if self.flying.len() >= MOST_IN_FLIGHT {
-                // One that comes back calls `due` again.
                 continue;
             }
             let (job, key) = id;
@@ -336,11 +303,9 @@ impl Mike {
     }
 }
 
-/// A [`Sessions`] that keeps what it is given, for tests: the notes written,
-/// the feedback it holds for each session, the outcomes posted, how many
-/// requests it was sent, and a failure to give instead when set. A read of a
-/// session it holds nothing for finds it missing. Each read counts as the
-/// three requests mike's API takes, and each write or post as one.
+/// A [`Sessions`] for tests that keeps the notes written, the feedback it
+/// holds for each session and the outcomes posted, counts its requests (three
+/// for a read, one for a write or post), and fails when set to.
 #[derive(Clone, Default)]
 pub struct FakeMike {
     written: Arc<Mutex<Vec<(String, Written)>>>,

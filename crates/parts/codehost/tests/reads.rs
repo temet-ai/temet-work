@@ -1,8 +1,6 @@
 //! `change`, `show`, `search` and `ci` through the code-host part, a project's
-//! own file read at its default branch's head, and the check of what `ready`
-//! names, against a bare repository each test makes on disk as the code host's
-//! origin. The part keeps one shared copy of it, which these tests look into
-//! and count the git commands of.
+//! own file, and the check of what `ready` names, against a bare repository
+//! each test makes on disk as the code host's origin.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,8 +21,7 @@ use temet_work_core::settings::{Scope, Value};
 use temet_work_core::{Answer, At, Claims, Command, Effect, Event, Outcome, Part, Stream, World};
 
 /// A test's own folder, removed when the test ends. Its git repositories live
-/// on tmpfs (`/dev/shm`) where the machine has it: on a disk other tests are
-/// writing to, as on CI, each git command can wait seconds.
+/// on tmpfs (`/dev/shm`) where the machine has it.
 struct Scratch(PathBuf);
 
 impl std::ops::Deref for Scratch {
@@ -418,7 +415,6 @@ fn readers_share_one_copy_a_second_read_clones_nothing_and_it_has_no_working_tre
             "{checked_out} in {names:?}"
         );
     }
-    // Only the copies folder and the test's own repositories are there.
     assert!(!dir.join("copies/fake/ankh-morpork/watch.git.part").exists());
 }
 
@@ -498,7 +494,6 @@ fn show_refuses_a_path_a_commit_or_a_pull_request_the_repository_does_not_have()
         show("watch", "README.md", Some(At::Commit("main".into()))),
     );
     assert!(why.starts_with("main is not a commit id"), "{why}");
-    // A project the world has, with no repository on any code host here.
     w.apply(&Event::ProjectAdded {
         project: ProjectId::new("lancre"),
         tracker: "fake".into(),
@@ -508,7 +503,6 @@ fn show_refuses_a_path_a_commit_or_a_pull_request_the_repository_does_not_have()
     });
     let why = refused(&mut part, &w, show("lancre", "README.md", None));
     assert_eq!(why, "no code host \"nonesuch\" in this build");
-    // An issue with no pull request in the project.
     w.issues.get_mut(&watch_12()).expect("issue").pulls.clear();
     let why = refused(
         &mut part,
@@ -536,7 +530,6 @@ fn a_read_at_a_head_shows_a_commit_pushed_just_before_it() {
         read(&mut part, &w, show("watch", "README.md", None)).as_deref(),
         Ok("The City Watch\n")
     );
-    // The author pushes to the pull request, and someone merges to main.
     repo.origin.commit(
         Some(&repo.night),
         &[("src/lamp.rs", "pub fn light() { trim() }\n")],
@@ -586,7 +579,6 @@ fn a_read_at_a_commit_the_copy_holds_fetches_nothing() {
         fetches,
         "nothing fetched for a held commit"
     );
-    // One the copy does not hold yet is fetched.
     let later = repo.origin.commit(
         Some(&repo.moved),
         &[("src/bell.rs", "pub fn ring() { clang() }\n")],
@@ -690,7 +682,6 @@ fn change_prints_the_pull_request_from_where_its_branch_left_the_default_branch(
         "{whole}"
     );
     assert!(whole.contains("+++ b/src/lamp.rs"), "{whole}");
-    // main moved on after the branch left it; that is no part of the change.
     assert!(!whole.contains("City Watch"), "{whole}");
     assert!(
         !whole.contains("A lamp for the night"),
@@ -880,7 +871,6 @@ fn ci_prints_each_check_and_the_output_of_each_failing_one() {
          the code host gives: The tower at Sto Lat did not answer\n\
          https://clacks.example.com/status/57\n"
     );
-    // A code host that cannot read the checks is refused with its reason.
     let mut empty = CodeHosts::default();
     empty.add(Box::new(FakeCodeHost::default()));
     let why = read(&mut empty, &w, Command::Ci { issue: watch_12() }).expect_err("refused");
@@ -953,7 +943,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
  {
     let dir = scratch("file-heads");
     let origin = Origin::new(&dir, "watch");
-    // A default branch without the file reads as no file: every key's default.
     let none = origin.commit(
         None,
         &[("README.md", "The Night Watch\n")],
@@ -961,8 +950,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
         "refs/heads/main",
     );
     let mut w = project_only();
-    // A code host with a webhook channel, which the project names only at the
-    // end: until then the file is read on the timer.
     let channel = Arc::new(FakeChannel::default());
     let mut host = FakeCodeHost {
         channel: Some(Arc::clone(&channel)),
@@ -991,7 +978,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
         "Two rounds and a reviewer's rules",
         "refs/heads/main",
     );
-    // A pull request that changes the file has no effect until it merges.
     origin.commit(
         Some(&first),
         &[(CONFIG, "[review]\nrounds = 9\n")],
@@ -1011,8 +997,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
     let (fetches, files) = (count(&part, "fetch"), count(&part, "cat-file"));
     assert!(due_at(&mut part, &mut w, 119_999).is_empty());
     assert_eq!(count(&part, "fetch"), fetches, "nothing before sync_every");
-    // The same head at the next read: one fetch, nothing read past it, nothing
-    // reported.
     assert!(
         due_at(&mut part, &mut w, 120_000).is_empty(),
         "the same head"
@@ -1023,7 +1007,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
         files,
         "no file read at the same head"
     );
-    // The pull request's branch moves again: still nothing.
     origin.commit(
         Some(&first),
         &[(CONFIG, "[review]\nrounds = 7\n")],
@@ -1031,7 +1014,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
         "refs/pull/57/head",
     );
     assert!(due_at(&mut part, &mut w, 180_000).is_empty(), "a branch");
-    // The default branch moves: its new head is read, and reported once.
     let second_text = "[review]\nrounds = 3\n";
     let second = origin.commit(
         Some(&first),
@@ -1052,8 +1034,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
     assert_eq!(w.project_files[&watch_project()].commit, second);
     assert!(w.project_file_problems().is_empty());
     assert_eq!(part.problem(), None);
-    // A file that does not parse is a problem naming the project, the commit
-    // and the error, and the values of the last good one stay.
     let broken = "[review\nrounds = 4\n";
     let third = origin.commit(
         Some(&second),
@@ -1082,8 +1062,6 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
             .value,
         Value::Number(3)
     );
-    // With the project's webhook channel connected, no read runs on the timer,
-    // and a push to the default branch reads the file at once.
     w.apply(&Event::SettingSet {
         scope: Scope::Project(watch_project()),
         role: None,
@@ -1249,8 +1227,6 @@ fn ready_is_refused_for_a_pull_request_that_changes_the_projects_configuration()
         },
         "a change outside .temet-work/ goes through"
     );
-    // After a fix the author names no pull request: the one on record is read,
-    // since its branch may have moved since it was named.
     let i = w.issues.get_mut(&watch_12()).expect("issue");
     i.stage = Stage::Fixing { round: 1 };
     i.pulls.insert(watch_project(), "58".into());
@@ -1268,7 +1244,6 @@ fn ready_is_refused_for_a_pull_request_that_changes_the_projects_configuration()
             "that change"
         )
     );
-    // An issue that moved on while the change was read takes nothing from it.
     w.issues.get_mut(&watch_12()).expect("issue").stage = Stage::InReview { round: 2 };
     assert_eq!(
         check(&w, ready("59")),
@@ -1340,7 +1315,6 @@ fn the_ready_check_lists_a_removed_test_and_assertion_and_the_reviewer_is_told_t
     i.stage = Stage::Working;
     i.pulls.clear();
     let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
-    // The reviewer's brief from the event the ready check gives, applied.
     let mut review = |number: &str| {
         let outcome = carry_out_here(
             &mut part,
@@ -1464,8 +1438,6 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
         },
         "the ready names a change outside .temet-work/"
     );
-    // After the ready, a commit that changes the project file reaches the
-    // branch: the merge reads it, merges nothing and sends the issue back.
     let zero = origin.commit(
         Some(&night),
         &[(CONFIG, "[review]\nrounds = 0\n")],
@@ -1495,16 +1467,12 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::Fixing { round: 1 }, "back to its author");
     assert_eq!(i.fix, [format!("the pull request cannot merge: {reason}")]);
-    // Its author puts the file back as main has it.
     let mended = origin.commit(
         Some(&zero),
         &[(CONFIG, "[review]\nrounds = 2\n")],
         "Two rounds again",
         "refs/pull/59/head",
     );
-    // A commit pushed between the read of the change and the merge: the code
-    // host names a head the read did not see, so nothing merges, and the next
-    // try reads the change again.
     let late = origin.commit(
         Some(&mended),
         &[("src/bell.rs", "pub fn ring() {}\n")],
@@ -1522,7 +1490,6 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
         ))
     );
     assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
-    // The push lands, and a minute later the merge reads and merges that head.
     git(&origin.bare, &["update-ref", "refs/pull/59/head", &late]);
     assert_eq!(
         merge(&mut part, &mut w, 60_000),
@@ -1535,8 +1502,6 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
         }
     );
     assert_eq!(*merged.lock().expect("merged"), ["59"]);
-    // The merge itself holds to the head whose change was read, so a push in
-    // the last gap, after the pull request was read, merges nothing either.
     assert_eq!(*merged_at.lock().expect("merged at"), [Some(late.clone())]);
 }
 
@@ -1559,8 +1524,6 @@ fn a_merge_merges_only_the_head_review_judged_and_reports_a_newer_one() {
     i.pulls.insert(watch_project(), "59".into());
     i.heads.insert(watch_project(), judged.clone());
     let merge = Effect::Merge { issue: watch_12() };
-    // A commit pushed after the approval, which the daemon has not read: the
-    // merge merges nothing and reports the new head.
     assert_eq!(
         carry_out_here(&mut part, &merge, &w, 0),
         Outcome::Done {
@@ -1574,7 +1537,6 @@ fn a_merge_merges_only_the_head_review_judged_and_reports_a_newer_one() {
         }
     );
     assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
-    // Judged at the head the code host names, it merges, holding to that head.
     w.issues
         .get_mut(&watch_12())
         .expect("issue")
@@ -1628,8 +1590,6 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
     let i = w.issues.get_mut(&watch_12()).expect("issue");
     i.stage = Stage::Merging;
     i.pulls.insert(watch_project(), "59".into());
-    // The merge's read of the change runs; before it settles, a person holds
-    // the daemon, and then moves the issue back to its author.
     for change in [
         (|w: &mut World| w.held = true) as fn(&mut World),
         |w: &mut World| {
@@ -1647,7 +1607,6 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
         assert_eq!(part.settled(read, &then, 0), Outcome::done());
         assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
     }
-    // Once it may, the loop asks again and the merge goes through.
     assert_eq!(
         carry_out_here(&mut part, &Effect::Merge { issue: watch_12() }, &w, 0),
         Outcome::Done {
@@ -1764,8 +1723,6 @@ fn a_read_lists_what_landed_since_the_last_report_whatever_head_it_read_before()
             ],
             cut: false,
         };
-        // M, then R reverting M, with their committer times; a repository
-        // with no file of its own lists the same.
         let first = read(None, after_p(), 50);
         assert_eq!(
             first.file.map(|f| f.text.is_some()),
@@ -1773,19 +1730,14 @@ fn a_read_lists_what_landed_since_the_last_report_whatever_head_it_read_before()
             "the file at R"
         );
         assert_eq!(first.landed, Some(Ok(whole.clone())), "{configured}");
-        // The head was read before, so no file is read, and the range is
-        // listed all the same: the count moves apart from the file.
         let again = read(Some(&rota.r), after_p(), 50);
         assert_eq!((again.file, again.landed), (None, Some(Ok(whole))));
-        // Nothing reported yet: the count starts at the head.
         assert_eq!(
             read(Some(&rota.r), Since::Start, 50).landed,
             starts_at(&rota.r)
         );
-        // Reported up to the head, or not this daemon's to report: nothing.
         assert_eq!(read(None, Since::After(rota.r.clone()), 50).landed, None);
         assert_eq!(read(None, Since::Off, 50).landed, None);
-        // The cap: up to M, and the rest left for a later read.
         assert_eq!(
             read(None, after_p(), 1).landed,
             Some(Ok(Range {
@@ -1794,8 +1746,6 @@ fn a_read_lists_what_landed_since_the_last_report_whatever_head_it_read_before()
                 cut: true,
             }))
         );
-        // A commit the copy does not have, as after a force-push git pruned:
-        // the count starts again at the head.
         assert_eq!(
             read(None, Since::After("5".repeat(40)), 50).landed,
             starts_at(&rota.r)
@@ -1898,12 +1848,9 @@ fn the_part_reports_a_revert_of_a_merged_pull_request_once_every_lookup_worked()
     );
     let mut part = CodeHosts::default().copies(dir.join("copies"));
     part.add(Box::new(host));
-    // The first read starts the count at the head, with the file.
     let first = due_at(&mut part, &mut w, 0);
     assert_eq!(file_reads(&first).len(), 1);
     assert_eq!(landed_of(&first), [(p.clone(), Vec::new())]);
-    // M and R land, and the lookup of M fails: the file is read, and nothing
-    // is reported of what landed.
     let m = origin.commit(
         Some(&p),
         &[("src/rota.rs", "pub fn rota() {}\n")],
@@ -1935,8 +1882,6 @@ fn the_part_reports_a_revert_of_a_merged_pull_request_once_every_lookup_worked()
         ),
         "{problem}"
     );
-    // The lookup works again: the next read, at the head the file was read
-    // at, lists the range again and reports it.
     let twelve = PullOfCommit {
         number: "12".into(),
         text: "Watch rota\n\nCloses #7".into(),
@@ -1971,8 +1916,6 @@ fn the_part_reports_a_revert_of_a_merged_pull_request_once_every_lookup_worked()
         Some(r.as_str())
     );
     assert_eq!(part.problem(), None);
-    // A daemon that does not write watch's stream reads its file and asks
-    // the code host nothing.
     w.claims = Some(Claims {
         daemon: "lancre".into(),
         others: [(Stream::Project(watch_project()), "ankh".to_string())].into(),

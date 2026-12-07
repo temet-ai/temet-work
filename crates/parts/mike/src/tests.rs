@@ -167,7 +167,6 @@ fn a_step_that_ends_in_a_session_brings_its_corrections_and_lesson_arm_once() {
     let ended = T + MINUTE;
     logged(&mut host);
 
-    // Not before mike can have judged the session.
     host.advance(ended + READ_AFTER_MS - 1).expect("advanced");
     assert_eq!(fake.requests(), 0);
     assert_eq!(logged(&mut host), Vec::new());
@@ -188,7 +187,6 @@ fn a_step_that_ends_in_a_session_brings_its_corrections_and_lesson_arm_once() {
     assert_eq!(kept(&host, 1).feedback.as_ref(), Some(feedback));
     assert_eq!(fake.requests(), 3);
 
-    // The end again, as an event: the feedback stays, and nothing is read.
     host.handle(ended + READ_AFTER_MS + 1, end).expect("ended");
     host.advance(ended + 2 * READ_AFTER_MS).expect("advanced");
     assert_eq!(kept(&host, 1).feedback.as_ref(), Some(feedback));
@@ -208,7 +206,6 @@ fn a_session_not_judged_yet_is_read_again_and_the_last_try_keeps_what_it_found()
     fake.hold(SESSION, found.clone());
     let mut host = host(with(&fake));
     run_step(&mut host, step(1, "implement", Some(SESSION), T));
-    // A session mike does not hold is kept as missing at its first try.
     run_step(&mut host, step(2, "review", Some(OTHER), T));
     let first = T + MINUTE + READ_AFTER_MS;
     host.advance(first).expect("advanced");
@@ -291,8 +288,6 @@ fn at_most_four_reads_run_at_once() {
         let stage = format!("review-{n}");
         run_step(&mut host, step(n, &stage, Some(SESSION), T));
     }
-    // The part is asked again once its work comes back: the fifth read runs
-    // at the next call.
     host.advance(T + MINUTE + READ_AFTER_MS).expect("advanced");
     assert_eq!(fake.requests(), 12);
     host.advance(T + MINUTE + READ_AFTER_MS + 1)
@@ -348,7 +343,6 @@ fn a_step_outcome_is_posted_under_its_session_when_its_issue_is_done() {
     }
     assert_eq!(kept(&host, 2).outcome_sent, None);
 
-    // Once is enough.
     host.advance(open + 2).expect("advanced");
     assert_eq!(fake.posted().len(), 2);
 }
@@ -402,7 +396,6 @@ fn without_a_service_nothing_is_asked_and_nothing_is_reported() {
     assert!(due.work.is_empty() && due.events.is_empty());
     assert_eq!(due.next_ms, None);
 
-    // With a service, a step with no session asks nothing either.
     let fake = FakeMike::default();
     let mut host = self::host(with(&fake));
     run_step(&mut host, step(1, "implement", None, T));
@@ -417,7 +410,6 @@ fn a_note_written_in_a_session_becomes_one_session_note_on_it() {
     let fake = FakeMike::default();
     let mut host = Host::new(World::default(), vec![Box::new(with(&fake))]);
     host.handle(1, noted(1, Some(SESSION))).expect("handled");
-    // The same note again, and one written outside any session.
     host.handle(2, noted(1, Some(SESSION))).expect("handled");
     host.handle(3, noted(2, None)).expect("handled");
     let written = fake.written();

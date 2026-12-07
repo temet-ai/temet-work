@@ -1,14 +1,6 @@
-//! The config folder a session that runs a corpus variant starts with
-//! (temet-work#393): the login folder with the variant applied, built for that
-//! session alone, so the person's own files and every other session's stay as
-//! they are.
-//!
-//! A runtime's service says what it keeps where ([`Layout`]): which files are
-//! copied as real files, since the runtime or the trust step writes them,
-//! which folders are made empty, which are left out, which hold the sign-in,
-//! and which hold the session's transcripts. [`build`] makes the folder from
-//! that and the edits the variant's pieces came to ([`Edit`]): everything
-//! else at the top level is a link to the login folder's entry.
+//! The config folder a session that runs a corpus variant starts with: the
+//! login folder with the variant applied, built for that session alone, leaving
+//! the person's own files and every other session's as they are ([`build`]).
 
 use std::fs;
 use std::io;
@@ -93,8 +85,7 @@ impl Edit {
 
 /// The edits the config pieces of a variant come to, before a runtime's own:
 /// a replace writes the piece's text, an add appends it to what the login
-/// folder holds there (a file the folder lacks gets just the text), and a
-/// withhold leaves the entry out.
+/// folder holds there (or writes just the text), and a withhold leaves it out.
 pub fn config_edits(layout: &Layout, pieces: &[Piece]) -> Result<Vec<Edit>, String> {
     pieces
         .iter()
@@ -138,13 +129,9 @@ pub fn read_optional(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Builds the folder `dest` from `layout` with `edits` applied.
-///
-/// A folder `dest` already there is removed first. Then the build removes the
-/// folders beside `dest` that nothing has changed in for [`KEPT_DAYS`] days,
-/// never following a link. The login folder is changed in one way only: a
-/// session folder it lacks is made there, empty, since the session's
-/// transcripts must land where the readers of usage, limits and resumes look.
+/// Builds `dest` from `layout` with `edits`, replacing a `dest` already there,
+/// and removes the folders beside it unchanged for [`KEPT_DAYS`] days, never
+/// following a link. It changes the login folder only to make a missing, empty session folder.
 pub fn build(layout: &Layout, dest: &Path, edits: &[Edit]) -> Result<(), String> {
     let at = |what: &str, e: io::Error| format!("{what}: {e}");
     if !layout.base.is_dir() {
@@ -325,10 +312,9 @@ fn link(from: &Path, to: &Path) -> Result<(), String> {
     symlink(from, to).map_err(|e| format!("linking {}: {e}", to.display()))
 }
 
-/// Removes the folders in `parent`, but `keep`, that nothing has changed in
-/// for [`KEPT_DAYS`] days: the newest modification time of the folder and of
-/// its entries, links counted as themselves. A failure to remove one is left;
-/// the build does not depend on it.
+/// Removes the folders in `parent`, other than `keep`, whose newest
+/// modification time, of the folder or its entries with links counted as
+/// themselves, is over [`KEPT_DAYS`] days old. A failed removal is left.
 fn sweep(parent: &Path, keep: &Path) {
     sweep_before(parent, keep, SystemTime::now());
 }
@@ -439,7 +425,6 @@ mod tests {
             fs::read_to_string(dest.join("rules/carrot.md")).expect("read"),
             "Carrot's rules"
         );
-        // The settings are real copies: a write to the copy leaves the account's alone.
         for name in ["settings.json", ".claude.json"] {
             let m = fs::symlink_metadata(dest.join(name)).expect(name);
             assert!(
@@ -571,7 +556,6 @@ mod tests {
             "left out, never copied"
         );
 
-        // A runtime that follows a link gets one, and refuses without a file.
         let codex = s.0.join("codex");
         write(&codex.join("auth.json"), "{\"token\": \"spent\"}");
         write(&codex.join("config.toml"), "model = \"hex\"\n");
@@ -602,18 +586,15 @@ mod tests {
         let variants = s.0.join("variants");
         let layout = claude_shaped(&base);
 
-        // The leftover of an earlier build of the same id goes.
         let dest = variants.join("author-7");
         write(&dest.join("leftover.txt"), "from before");
         build(&layout, &dest, &[]).expect("built");
         assert!(!dest.join("leftover.txt").exists());
 
-        // An old folder beside it is swept, and the account file its link names stays.
         let old = variants.join("author-1");
         fs::create_dir_all(&old).expect("old folder");
         link_to(base.join("rules/vimes.md"), old.join("vimes.md")).expect("link");
         link_to(base.join("rules"), old.join("rules")).expect("link to a folder");
-        // Everything in it is new, so the sweep's clock runs 31 days on.
         let later = SystemTime::now() + Duration::from_secs(31 * 24 * 60 * 60);
         sweep_before(&variants, &dest, later);
         assert!(!old.exists(), "the 31-day-old folder is swept");
@@ -625,7 +606,6 @@ mod tests {
         assert!(base.join("rules/carrot.md").exists());
         assert!(dest.exists(), "the folder just built stays");
 
-        // A recent folder stays.
         let recent = variants.join("author-8");
         fs::create_dir_all(&recent).expect("recent");
         sweep(&variants, &dest);

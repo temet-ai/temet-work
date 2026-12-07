@@ -1,7 +1,6 @@
 //! The contract every mirror service runs: the same steps against the fake in
-//! this crate and against each service in this repository, on a stand-in for
-//! the service that holds one open issue and one open pull request that can
-//! merge.
+//! this crate and against each service, on a stand-in service that holds one
+//! open issue and one open pull request that can merge.
 
 use temet_work_core::work::block_on;
 use temet_work_core::write::{Write, Written};
@@ -56,7 +55,6 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         "the service gave pending, which is the part's",
     )?;
 
-    // A new issue is made once and is in the next state.
     let first = Write::Issue {
         title: "The Watch needs a new kettle".into(),
         body: "Nobby broke it.".into(),
@@ -81,7 +79,6 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         "the state after a new issue does not hold it",
     )?;
 
-    // A write whose answer is lost is found, and an unmade one is not.
     let second = Write::Issue {
         title: "Who took the Watch's kettle".into(),
         body: "Not Nobby, this time.".into(),
@@ -106,7 +103,6 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         }
     }
 
-    // Labels and a milestone are set on an issue.
     let issue = harness.issue();
     let labels = Write::Labels {
         issue,
@@ -132,7 +128,6 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         }
     }
 
-    // A merge is made once, then found, and a second is refused.
     let pull = harness.pull();
     let merge = Write::Merge {
         pull,

@@ -1,7 +1,6 @@
 //! The work half of a corpus manifest through the code-host part: the
-//! instruction files a commit holds, listed by path, hash and size, with each
-//! text once, against a bare repository each test makes on disk as the code
-//! host's origin.
+//! instruction files a commit holds, by path, hash, size and text, read from a
+//! bare repository each test makes on disk as the code host's origin.
 
 use std::path::{Path, PathBuf};
 use std::process::Command as Git;
@@ -211,10 +210,8 @@ fn a_commit_lists_the_files_the_rules_take_each_text_once() {
             ("AGENTS.md", "100644", BOTH),
             ("CLAUDE.md", "100644", BOTH),
             (".claude/rules/style.md", "100644", STYLE),
-            // A link is no file the runtime's rules can read here.
             (".claude/rules/linked.md", "120000", b"style.md"),
             (".claude/skills/dig/SKILL.md", "100755", DIG),
-            // Not an instruction file, nor under a rule's folder.
             ("README.md", "100644", b"The Night Watch\n"),
             ("src/AGENTS.md", "100644", b"Deeper than the rule goes\n"),
             (".claude/rules/notes.txt", "100644", b"Not markdown\n"),
@@ -236,7 +233,6 @@ fn a_commit_lists_the_files_the_rules_take_each_text_once() {
             why: None,
         }
     );
-    // The two files that hold the same text send it once, by its key.
     assert_eq!(
         effects,
         vec![Effect::KeepTexts {
@@ -393,7 +389,6 @@ fn a_text_the_world_already_marks_is_not_sent_again() {
         at_ms: 5,
     });
     let (half, effects) = read_work(&mut part, &w, &id, rules());
-    // Both files are listed; only the one the world holds no mark for is sent.
     assert_eq!(half.files.len(), 2);
     assert_eq!(
         effects,
@@ -405,7 +400,6 @@ fn a_text_the_world_already_marks_is_not_sent_again() {
             )]),
         }]
     );
-    // With every text marked, no effect is sent.
     w.apply(&Event::TextKept {
         project: watch(),
         key: key_of(&hash_of(STYLE)),

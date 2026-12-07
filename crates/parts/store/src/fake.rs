@@ -1,8 +1,6 @@
-//! A store in memory, for the daemon's tests and the contract's own: it keeps
-//! the events and applies each batch's changes to its objects, and a test can
-//! hold its commits or make the next one fail. Handles made with
-//! [`Fake::daemon`] share it as other daemons share a database: each holds
-//! its own claims, and leases lapse on the fake's own clock.
+//! A store in memory for tests, whose commits a test can hold or fail. Handles
+//! made with [`Fake::daemon`] share it as daemons share a database, each with
+//! its own claims, whose leases lapse on the fake's own clock.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -265,7 +263,6 @@ impl Store for Fake {
     }
 
     fn load(&self) -> Call<'_, Result<Loaded, StoreError>> {
-        // As a database does, it holds back the plan and rounds of a done issue.
         let mut inner = self.inner();
         *inner.loads.entry(self.daemon.clone()).or_default() += 1;
         let mut objects = inner.objects.clone().without_done_plans();
