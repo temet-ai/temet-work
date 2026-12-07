@@ -33,9 +33,9 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
 }
 
 impl World {
-    /// What a `set_workflow` command from `by` does, or why it is refused: from an agent, on an issue
-    /// this daemon does not hold, stages over [`WORKFLOW_BYTES`] as JSON, `until` empty or over
-    /// [`WORKFLOW_UNTIL_CHARS`], `at_ms` 0, or an `expect` not naming the kept `at_ms` (0 for none) or not older.
+    /// What a `set_workflow` from `by` does, or why it is refused: from an agent; an issue not held;
+    /// stages over [`WORKFLOW_BYTES`] as JSON; `until` empty or over [`WORKFLOW_UNTIL_CHARS`];
+    /// `at_ms` 0; or `expect` not the kept workflow's `at_ms` (0 for none), or `at_ms` not after it.
     pub fn set_workflow(&self, by: Option<&AgentId>, command: &Command) -> Result<Set, String> {
         let Command::SetWorkflow {
             issue,

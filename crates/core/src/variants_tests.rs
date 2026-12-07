@@ -1,4 +1,4 @@
-//! Corpus variants:the pieces a variant names, the brief passages it
+//! Corpus variants: the pieces a variant names, the brief passages it
 //! changes, the setting that names it per role, a resume that starts fresh when
 //! the variant changed, and the record of what an agent ran under.
 

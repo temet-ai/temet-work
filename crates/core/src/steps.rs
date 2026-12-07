@@ -578,8 +578,8 @@ impl World {
     }
 
     /// Every step of `issue` once an `import_steps` from `by` is merged in, or none when it
-    /// changes nothing, or why it is refused. Steps renumber from 1 until the daemon starts one,
-    /// then new ones go last; a changed step gets a new version, an open one a lease from now.
+    /// changes nothing, or why it is refused. Before any step is started here, the import replaces
+    /// the last and numbers from 1; after, no number changes, a step imported before keeps its record and new ones go last.
     pub fn import_steps(
         &self,
         by: Option<&AgentId>,

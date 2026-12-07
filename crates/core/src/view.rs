@@ -1,6 +1,6 @@
 //! The loop's state as data for a front end and `status --json`. Times are milliseconds since
-//! 1970 and dates `YYYY-MM-DD`. Secret digests, limit marks, folder paths, plan settings, rules
-//! and the waiting list stay out, and free text is taken without work folder paths.
+//! 1970, dates `YYYY-MM-DD`. Left out: agents' secret digests and limit marks, folder paths, a
+//! plan's settings and repositories, the fix list, settings, rules and the waiting list.
 
 use std::collections::BTreeMap;
 
@@ -13,8 +13,8 @@ use crate::text;
 use crate::world::World;
 
 /// The state, with what is wrong now. Done issues are counted, not listed.
-/// Every added field is optional or defaulted, every enum of words has an `Unknown` variant,
-/// and a field whose form changes reads the old form, so older and newer views still parse.
+/// A field added to it is an `Option` or defaulted, an enum of words has an `Unknown` variant, and
+/// a field whose form changes still reads its old form, so older and newer views both parse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     /// The projects, by id.

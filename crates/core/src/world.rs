@@ -2537,9 +2537,9 @@ impl World {
             .max_by_key(|a| a.started)
     }
 
-    /// The agents each issue needs now and lacks (refiner, author, reviewer once CI passed, arbiter;
-    /// none for a paused, held or person-stopped issue), the messages running agents have not heard,
-    /// and the stops, removals and switch backs owed. Gives up after `starts` ended agents of one role, or [`LOST_PER_START`] times that lost.
+    /// The agents each issue needs now and lacks (none for a paused, held or person-stopped issue),
+    /// unheard messages, and stops, removals and switch backs owed. Gives up after `starts` agents of
+    /// one role ended while the issue waited on them; lost programs count only toward [`LOST_PER_START`].
     pub fn missing(&self) -> Missing {
         let mut out = self.missing_without_outages();
         out.start.retain(|e| !self.waits_for_outage(e));

@@ -37,8 +37,8 @@ impl World {
     }
 
     /// Whether `issue`'s stage needs an agent of `role` now: a refiner while refining, an author
-    /// while worked on, fixed or fixing CI in review ([`Issue::fixing_in_review`]), a reviewer in
-    /// review once CI passed on the round's change, and an arbiter with the arbiter until approval.
+    /// while worked on or fixed, and in review while [`Issue::fixing_in_review`]; a reviewer in
+    /// review and an arbiter with the arbiter, each only until the approval is in.
     pub fn needs(&self, issue: &Issue, role: Role) -> bool {
         match (issue.stage, role) {
             (Stage::Refining, Role::Refiner)

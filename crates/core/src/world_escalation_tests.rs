@@ -1,4 +1,4 @@
-//! The escalation ladder:an issue that keeps going back to be fixed
+//! The escalation ladder: an issue that keeps going back to be fixed
 //! steps its author's effort up, then switches it to the agent its agent
 //! escalates to, and never before the second send-back.
 

@@ -1,4 +1,4 @@
-//! A person's move of an issue to another stage:back to new is refined
+//! A person's move of an issue to another stage: back to new is refined
 //! again, back to ready means a new author, every other move is refused with
 //! its reason, and no agent started before a move works on the issue again.
 

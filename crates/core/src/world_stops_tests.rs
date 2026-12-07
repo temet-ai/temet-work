@@ -1,4 +1,4 @@
-//! Stops that failed or were lost to a restart:`World::missing` asks
+//! Stops that failed or were lost to a restart: `World::missing` asks
 //! again to stop an agent whose step is over for good, and no author is placed
 //! in a folder while an agent that held it runs.
 
