@@ -649,9 +649,9 @@ pub struct Agent {
     /// after each batch for the brief to be sent. False for an agent never moved.
     #[serde(default)]
     pub briefed: bool,
-    /// Whether a person took it off `issue` (`temet-work unassign`, or an
-    /// assign of another agent). Its step commands are refused, nothing waits on
-    /// it, and no fresh agent of its role starts on the issue until it has ended.
+    /// Whether a person took it off `issue` (`temet-work unassign`, or an assign of another
+    /// agent). Its step commands are refused, nothing waits on it, and until it has ended its
+    /// stop is asked for and no fresh agent of its role starts on the issue.
     #[serde(default)]
     pub unassigned: bool,
     /// The id its runtime knows its session by, when the runtime was given one

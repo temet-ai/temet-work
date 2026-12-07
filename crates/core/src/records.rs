@@ -1,6 +1,6 @@
-//! A client's records and texts, kept by the daemon as one copy; project `""` is the
-//! machine's own, on the global stream. Each write names the version it read, 0 for
-//! none. The world keeps each version and time, never the body.
+//! A client's records and texts, one copy kept by the daemon; project `""` is the machine's
+//! own, on the global stream. Each write names the version it read, 0 for none, and is
+//! refused when the one kept is another; the world keeps each version and time, never the body.
 
 use serde::{Deserialize, Serialize};
 

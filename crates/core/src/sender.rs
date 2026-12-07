@@ -70,7 +70,7 @@ impl World {
 
     /// Why the daemon does not take `sender` at its word for `command`. A request
     /// naming a live agent needs its secret; one naming no agent that changes something
-    /// needs the person token ([`Peer::Person`]) and is refused if it carries a secret.
+    /// needs the person token ([`Peer::Person`]) and is refused if it carries an agent's secret.
     pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
         let Some(by) = &sender.by else {
