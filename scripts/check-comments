@@ -8,7 +8,7 @@
 
 A line fails when it holds a `//` or `/* */` comment, when it is in a doc-comment block of
 more than three lines, or when its doc comment names a date, a person, an issue or pull
-request number, or history or measurement. A comment holding a licence notice passes.
+request number, or history or measurement. A comment holding a licence notice passes, and so does a `// mike-keep:` directive.
 """
 
 import argparse
@@ -21,6 +21,7 @@ ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True,
                           capture_output=True, text=True).stdout.strip())
 MAX_DOC_LINES = 3
 LICENCE = re.compile(r"licen[cs]e|copyright|spdx", re.I)
+DIRECTIVE = re.compile(r"//\s*mike-keep:")
 MONTH = r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
 DOC_FAULTS = [
     (re.compile(r"(?<![\w/-])#\d+\b"), "names an issue or pull request number"),
@@ -167,6 +168,8 @@ def check(path, text, added):
             continue
         kind, body, _ = found[ln]
         if kind == "plain":
+            if DIRECTIVE.match(body):
+                continue
             faults.append((ln, "a // or /* */ comment; code has none"))
             continue
         words = re.sub(r"`[^`]*`", "", body)
