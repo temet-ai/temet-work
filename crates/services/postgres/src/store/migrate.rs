@@ -155,8 +155,7 @@ pub async fn migrate(options: &PgConnectOptions) -> Result<Vec<&'static str>, Mi
 }
 
 /// Refuses the database at `options` when it lacks a migration of `list`,
-/// naming the first and saying how to apply it. A daemon checks this before it
-/// starts; only `temet-workd migrate` changes the schema.
+/// naming the first and saying how to apply it.
 pub async fn ready_with(
     options: &PgConnectOptions,
     list: &'static [Migration],

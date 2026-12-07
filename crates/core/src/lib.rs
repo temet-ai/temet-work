@@ -41,6 +41,7 @@ pub mod settings;
 mod setup;
 pub mod socket;
 mod stages;
+pub mod starts;
 pub mod steps;
 pub mod stream;
 mod tell;

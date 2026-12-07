@@ -1,0 +1,29 @@
+#!/bin/sh
+# Builds temet-work and temet-workd in release, installs them as PREFIX/bin/temet-work and
+# PREFIX/bin/temet-workd, applies the database's migrations, restarts the daemon's service, and
+# waits up to a minute for `temet-work health` to pass. Exits 1, with the service's last log
+# lines, when the daemon is not up and healthy by then.
+#   scripts/install-daemon [PREFIX]     PREFIX is ~/.local when left out
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+prefix=${1:-$HOME/.local}
+cargo install --path "$root" --locked --root "$prefix"
+"$prefix/bin/temet-workd" migrate
+if [ "$(uname -s)" = Linux ] && systemctl --user cat temet-workd.service >/dev/null 2>&1; then
+  systemctl --user reset-failed temet-workd.service 2>/dev/null || true
+  systemctl --user restart temet-workd.service
+  restarted=systemd
+else
+  echo "install-daemon: no temet-workd.service for this user; restart the daemon yourself, then this waits for it" >&2
+  restarted=
+fi
+if "$prefix/bin/temet-work" health --wait 60; then
+  echo "installed temet-workd $("$prefix/bin/temet-workd" --build), up and healthy"
+  exit 0
+fi
+echo "install-daemon: temet-workd is not up and healthy a minute after the install" >&2
+if [ "$restarted" = systemd ]; then
+  systemctl --user --no-pager status temet-workd.service >&2 || true
+  journalctl --user -u temet-workd.service -n 30 --no-pager >&2 || true
+fi
+exit 1

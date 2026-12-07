@@ -87,10 +87,15 @@ pub fn daemon_id(config: &Config) -> String {
     })
 }
 
-/// The store for `daemon`, once the database has every migration this build
-/// has. Called on the daemon's runtime.
+/// The store for `daemon`, once the migrations the database lacks are applied.
+/// Called on the daemon's runtime.
 pub async fn open(options: &PgConnectOptions, daemon: &str) -> Result<PgStore, String> {
-    migrate::ready(options).await.map_err(|e| e.to_string())?;
+    let applied = migrate::migrate(options)
+        .await
+        .map_err(|e| format!("the database's migrations could not be applied: {e}"))?;
+    if !applied.is_empty() {
+        eprintln!("temet-workd: applied the migrations {}", applied.join(", "));
+    }
     PgStore::open_with(options, daemon).map_err(|e| e.to_string())
 }
 

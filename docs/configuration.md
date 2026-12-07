@@ -2008,7 +2008,7 @@ as the daemon:
 
 | Command | What it does |
 |---|---|
-| `temet-workd migrate` | Applies each migration this build has that the database lacks, and names each. Only `migrate` applies them: a daemon whose database lacks one does not start, and names it. |
+| `temet-workd migrate` | Applies each migration this build has that the database lacks, and names each. A daemon applies them too as it starts, under the same lock, so a new build never stops on a migration nobody ran; it does not start when one was changed after it was applied or sorts before one already applied, and names it. |
 | `temet-workd import FILE` | Moves the event log at `FILE` into the database in one transaction, and says how many events, issues, open issues, agents and projects it holds. The database must hold no event yet. A log is read whole, as it is when the command starts, so stop the daemon that writes it first. |
 | `temet-workd verify` | Replays every event the database holds and compares the result with the objects the database holds, then says how many events it read and whether the two agree. It exits 1 when they differ, naming each object. What the daily deletions removed is counted apart and is not a difference. |
 
@@ -2126,6 +2126,9 @@ Description=temet-work daemon
 Requires=temet-workd.socket
 After=temet-workd.socket
 
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
 [Service]
 ExecStart=%h/.local/bin/temet-workd
 Restart=always
@@ -2134,6 +2137,16 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 ```
+
+`StartLimitBurst` stops the service after 5 starts in 10 minutes, so a daemon that cannot
+start leaves a failed unit in `systemctl --user --failed` instead of starting again every 5
+seconds. Each start and each failed start is a line in `starts`, beside the event log
+(`~/.local/state/temet-work/starts`), and `temet-work health` reads it: it exits 1 when the
+daemon started more than 3 times in the last 10 minutes, and names why the last start failed.
+
+`scripts/install-daemon` builds and installs `temet-work` and `temet-workd`, applies the
+migrations, restarts the service, and waits up to a minute for `temet-work health` to pass. It
+exits 1 with the service's last log lines when the daemon is not up and healthy by then.
 
 `systemctl --user enable --now temet-workd.socket temet-workd.service` turns both on. The
 service stays enabled so the daemon's rounds run from login, not only after the first

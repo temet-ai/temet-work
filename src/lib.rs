@@ -20,6 +20,7 @@ mod retry;
 #[cfg(feature = "store")]
 pub mod shared;
 pub mod socket;
+pub mod starts;
 pub mod token;
 pub mod watch;
 pub mod web;
