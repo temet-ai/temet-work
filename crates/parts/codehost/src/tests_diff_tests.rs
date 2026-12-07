@@ -294,6 +294,160 @@ index 1111111..0000000
 }
 
 #[test]
+fn removed_tokio_and_path_tests_and_removed_assert_ne_and_assert_matches_are_listed() {
+    let diff = "\
+diff --git a/tests/night.rs b/tests/night.rs
+index 1111111..2222222 100644
+--- a/tests/night.rs
++++ b/tests/night.rs
+@@ -1,18 +1,9 @@
+ use watch::rota;
+
+-#[tokio::test]
+-async fn the_night_watch_turns_out() {
+-    assert!(rota::turn_out().await);
+-}
+-
+-#[async_std::test(flavor = \"multi_thread\")]
+-async fn the_lamps_are_lit() {
+-    assert!(rota::lamps().await);
+-}
+-
+ #[test]
+ fn the_gate_is_watched() {
+-    assert_ne!(rota::gate(), Gate::Open);
+-    assert_matches!(rota::guard(), Guard::Nobby);
+     assert!(rota::watched());
+ }
+";
+    assert_eq!(
+        listed(diff),
+        [
+            entry(TestRemoved, "tests/night.rs", "the_night_watch_turns_out"),
+            entry(
+                AssertionRemoved,
+                "tests/night.rs",
+                "assert!(rota::turn_out().await);"
+            ),
+            entry(TestRemoved, "tests/night.rs", "the_lamps_are_lit"),
+            entry(
+                AssertionRemoved,
+                "tests/night.rs",
+                "assert!(rota::lamps().await);"
+            ),
+            entry(
+                AssertionRemoved,
+                "tests/night.rs",
+                "assert_ne!(rota::gate(), Gate::Open);"
+            ),
+            entry(
+                AssertionRemoved,
+                "tests/night.rs",
+                "assert_matches!(rota::guard(), Guard::Nobby);"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn added_unittest_skips_and_pytest_skipifs_are_listed() {
+    let diff = "\
+diff --git a/watch/test_bell.py b/watch/test_bell.py
+index 1111111..2222222 100644
+--- a/watch/test_bell.py
++++ b/watch/test_bell.py
+@@ -1,9 +1,12 @@
+ import unittest
+
+
+ class BellTest(unittest.TestCase):
++    @unittest.skip(\"the bell is broken\")
+     def test_rings(self):
+         self.assertTrue(bell.rings())
+
++    @unittest.skipIf(sys.platform == \"win32\", \"no bell on Klatch\")
++    @pytest.mark.skipif(not bell.loud(), reason=\"quiet bell\")
+     def test_rings_loudly(self):
+         self.assertTrue(bell.loud())
+";
+    assert_eq!(
+        listed(diff),
+        [
+            entry(
+                TestSkipped,
+                "watch/test_bell.py",
+                "@unittest.skip(\"the bell is broken\")"
+            ),
+            entry(
+                TestSkipped,
+                "watch/test_bell.py",
+                "@unittest.skipIf(sys.platform == \"win32\", \"no bell on Klatch\")"
+            ),
+            entry(
+                TestSkipped,
+                "watch/test_bell.py",
+                "@pytest.mark.skipif(not bell.loud(), reason=\"quiet bell\")"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_removed_test_attribute_over_a_function_that_stays_lists_the_function() {
+    // The probe of decision 937: the attribute goes, the function stays as
+    // context, and no longer runs as a test.
+    let diff = "\
+diff --git a/src/rota.rs b/src/rota.rs
+index 1111111..2222222 100644
+--- a/src/rota.rs
++++ b/src/rota.rs
+@@ -10,6 +10,5 @@ mod tests {
+     use super::*;
+
+-    #[test]
+     fn kept() {
+         assert!(rota::kept());
+     }
+diff --git a/src/bell.rs b/src/bell.rs
+index 1111111..2222222 100644
+--- a/src/bell.rs
++++ b/src/bell.rs
+@@ -4,4 +4,4 @@ mod tests {
+-    #[test]
+-    fn rings() {
++    fn rings() -> bool {
+         bell::rings()
+     }
+";
+    assert_eq!(
+        listed(diff),
+        [
+            entry(TestRemoved, "src/rota.rs", "kept"),
+            entry(TestRemoved, "src/bell.rs", "rings"),
+        ]
+    );
+}
+
+#[test]
+fn a_test_attribute_replaced_by_another_over_the_same_function_lists_nothing() {
+    let diff = "\
+diff --git a/src/rota.rs b/src/rota.rs
+index 1111111..2222222 100644
+--- a/src/rota.rs
++++ b/src/rota.rs
+@@ -10,6 +10,6 @@ mod tests {
+     use super::*;
+
+-    #[test]
++    #[tokio::test]
+     async fn kept() {
+         assert!(rota::kept().await);
+     }
+";
+    assert_eq!(listed(diff), []);
+}
+
+#[test]
 fn a_diff_with_no_test_change_lists_nothing() {
     let diff = "\
 diff --git a/src/rota.rs b/src/rota.rs

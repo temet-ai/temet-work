@@ -426,8 +426,10 @@ fn the_persons_own_checkout_and_an_issue_with_no_folder_are_not_run() {
     let w = world(&r, FolderKind::Main, SHOWS_THE_BUG, Some(&r.base), &r.head);
     let run = bug_run(&mut part, &w);
     assert_eq!(run.at_base.outcome, RunOutcome::NotRun);
-    assert!(
-        run.at_base.tail.contains("the person's own checkout"),
+    assert_eq!(
+        run.at_base.tail,
+        "the work folder is the person's own checkout; the bug test runs only in worktrees \
+         and clones",
         "{run:?}"
     );
     let mut w = clone_world(&r, SHOWS_THE_BUG);

@@ -3282,7 +3282,8 @@ impl Runners {
         let checkout = match &f.kind {
             FolderKind::Main => {
                 return not_run(
-                    "the work folder is the person's own checkout; the bug test runs only in                      worktrees and clones",
+                    "the work folder is the person's own checkout; the bug test runs only in \
+                     worktrees and clones",
                 );
             }
             FolderKind::Worktree { checkout } => Some(checkout.clone()),

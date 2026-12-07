@@ -8,8 +8,10 @@
 //!   `def test_NAME` (Python), in any `.rs` or `.py` file, since Rust keeps
 //!   tests inline in source files too. The attribute may be removed with it or
 //!   left as context: git often moves a deleted test's attribute onto the next
-//!   test. A test of the same name added anywhere in the repository's diff is a
-//!   move, not a removal.
+//!   test. A Rust function the diff keeps but whose test attribute it removes,
+//!   with none added in its place, no longer runs as a test and is listed the
+//!   same way. A test of the same name added anywhere in the repository's diff
+//!   is a move, not a removal.
 //! - An assertion is removed when a removed line holds `assert!(`,
 //!   `assert_eq!(`, `assert_ne!(` or `assert_matches!(` (Rust), or starts with
 //!   `assert` or holds `self.assert` (Python), in a test file
@@ -152,6 +154,17 @@ fn is_test_attribute(line: &str) -> bool {
     path == "test" || path.ends_with("::test")
 }
 
+/// Follows whether a test attribute stands over the next `fn`, given the next
+/// line, trimmed: an attribute sets it, any other line but an attribute, a
+/// comment or a blank one clears it.
+fn follow_attribute(line: &str, attribute: &mut bool) {
+    if is_test_attribute(line) {
+        *attribute = true;
+    } else if !(line.starts_with("#[") || line.starts_with("//") || line.is_empty()) {
+        *attribute = false;
+    }
+}
+
 /// The name of the function `line`, trimmed, declares in Rust:
 /// `fn NAME`, with any of `pub`, `pub(crate)`, `async`, `const` or `unsafe` before it.
 fn rust_fn(line: &str) -> Option<&str> {
@@ -234,16 +247,13 @@ fn added_tests(file: &FileDiff, language: Language) -> Vec<String> {
         let t = line.trim();
         match language {
             Language::Rust => {
-                if is_test_attribute(t) {
-                    attribute = true;
-                } else if let Some(n) = rust_fn(t) {
-                    if attribute && *sign == '+' {
-                        names.push(n.to_string());
-                    }
-                    attribute = false;
-                } else if !(t.starts_with("#[") || t.starts_with("//") || t.is_empty()) {
-                    attribute = false;
+                if let Some(n) = rust_fn(t)
+                    && attribute
+                    && *sign == '+'
+                {
+                    names.push(n.to_string());
                 }
+                follow_attribute(t, &mut attribute);
             }
             Language::Python => {
                 if *sign == '+'
@@ -295,13 +305,21 @@ pub fn test_changes(repo: &ProjectId, diff: &str) -> Vec<TestChange> {
         let test_file = file.is_test_file();
         let added_lines = file.trimmed('+');
         let removed_lines = file.trimmed('-');
+        // Whether a test attribute stands over the next `fn`, on the old side
+        // (context and removed lines) and on the new side (context and added).
         let mut attribute = false;
+        let mut new_attribute = false;
         let mut body = Body::Outside;
         for (sign, line) in &file.lines {
             if *sign == '@' {
                 attribute = false;
+                new_attribute = false;
                 body = Body::Outside;
                 continue;
+            }
+            let was_new_attribute = new_attribute;
+            if language == Language::Rust && *sign != '-' {
+                follow_attribute(line.trim(), &mut new_attribute);
             }
             if *sign == '+' {
                 let t = line.trim();
@@ -335,9 +353,7 @@ pub fn test_changes(repo: &ProjectId, diff: &str) -> Vec<TestChange> {
             }
             match language {
                 Language::Rust => {
-                    if is_test_attribute(t) {
-                        attribute = true;
-                    } else if let Some(n) = rust_fn(t) {
+                    if let Some(n) = rust_fn(t) {
                         if attribute && removed && !inside {
                             let moved = added.contains(n);
                             if !moved {
@@ -346,11 +362,15 @@ pub fn test_changes(repo: &ProjectId, diff: &str) -> Vec<TestChange> {
                             if !t.ends_with('}') {
                                 body = Body::Rust(indent, moved);
                             }
+                        } else if attribute && !removed && !was_new_attribute && !inside {
+                            // The function stays, but its test attribute was
+                            // removed: it no longer runs as a test.
+                            if !added.contains(n) {
+                                out.push(change(TestChangeKind::TestRemoved, n));
+                            }
                         }
-                        attribute = false;
-                    } else if !(t.starts_with("#[") || t.starts_with("//") || t.is_empty()) {
-                        attribute = false;
                     }
+                    follow_attribute(t, &mut attribute);
                 }
                 Language::Python => {
                     if removed
