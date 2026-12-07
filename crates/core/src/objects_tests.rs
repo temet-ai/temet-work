@@ -77,6 +77,7 @@ fn logs() -> Vec<Vec<Event>> {
                     replay: Vec::new(),
                     started_ms: 0,
                     members: Vec::new(),
+                    spent_cents: 0,
                     state: State::Running,
                     result: None,
                     decision: None,

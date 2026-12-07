@@ -361,6 +361,13 @@ pub struct Experiment {
     /// Its members, in the order they joined, each with its logged arm.
     #[serde(default)]
     pub members: Vec<Member>,
+    /// What its members' agents have cost while it ran, in cents: the cents
+    /// each one added, counted as its [`Event::AgentUsed`] is applied (or as
+    /// its issue joins, for one that reported before). Kept with the
+    /// experiment, so a restart that loads no ended agent of a done issue
+    /// still knows when the budget's spend is reached.
+    #[serde(default)]
+    pub spent_cents: u64,
     /// Where it is.
     pub state: State,
     /// How it came out, once it ended.
@@ -759,6 +766,7 @@ impl World {
                 replay: start.replay.clone(),
                 started_ms: 0,
                 members: Vec::new(),
+                spent_cents: 0,
                 state: State::Running,
                 result: None,
                 decision: None,
@@ -841,13 +849,23 @@ impl World {
         Some((take(Arm::Control)?, take(Arm::Variant)?))
     }
 
-    /// What the members of `e` have cost so far as far as the world knows: the
-    /// cents each of their agents added. It may be short after a restart, which
-    /// loads no ended agent of a done issue; it only says when to fold the log.
-    fn spent_here(&self, e: &Experiment) -> u64 {
+    /// Adds `cents` to what each running experiment that `issue` is a member
+    /// of has spent; a negative `cents` takes back what an agent's earlier
+    /// reading counted, which a later one of the same agent replaces.
+    pub(crate) fn spend_on(&mut self, issue: &IssueId, cents: i128) {
+        for e in self.experiments.values_mut() {
+            if e.state == State::Running && e.arm_of(issue).is_some() {
+                let spent = i128::from(e.spent_cents) + cents;
+                e.spent_cents = u64::try_from(spent.max(0)).unwrap_or(u64::MAX);
+            }
+        }
+    }
+
+    /// The cents the agents of `issue` the world holds have added.
+    pub(crate) fn added_on(&self, issue: &IssueId) -> u64 {
         self.agents
             .values()
-            .filter(|a| a.issue.as_ref().is_some_and(|i| e.arm_of(i).is_some()))
+            .filter(|a| a.issue.as_ref() == Some(issue))
             .filter_map(|a| a.used.and_then(|u| u.added_cents))
             .sum()
     }
@@ -862,9 +880,7 @@ impl World {
             .filter(|e| e.state == State::Running)
             .filter(|e| {
                 self.counted(e).is_some()
-                    || e.budget
-                        .spend_cents
-                        .is_some_and(|b| self.spent_here(e) >= b)
+                    || e.budget.spend_cents.is_some_and(|b| e.spent_cents >= b)
             })
             .map(|e| e.id)
             .collect()

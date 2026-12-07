@@ -261,7 +261,8 @@ one row per experiment in `temet_work.experiments`, as rules are: its number, it
 variant (a brief variant's whole text, at most 64 KiB; a corpus variant's name; a runtime, model
 or effort; or a stages variant's JSON as the person gave it, at most 64 KiB), its share, score,
 direction, size and budget, who started it (`person`, or the id of the gate record that started
-it), the gate's replay report, when it started, its members with the arm each joined, its
+it), the gate's replay report, when it started, its members with the arm each joined, the
+cents its members' agents have cost while it ran (from their `AgentUsed` readings), its
 state, and once it ended its result (each counted member's id, value of the score and cost in
 cents, each arm's means, the interval, the cents spent, kept or reverted and why), the number of
 its outcome decision and when it ended. Three events in the global stream hold the same:

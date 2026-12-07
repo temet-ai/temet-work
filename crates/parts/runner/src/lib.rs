@@ -4731,7 +4731,7 @@ impl Part for Runners {
                 // since replaced, which the reviewer must not act on: this one
                 // takes its place. A reminder stays, and so does the same
                 // message, waiting or being sent.
-                let notes = world.brief_notes(&world.repos_of(i), Role::Reviewer);
+                let notes = world.brief_notes_on(issue, &world.repos_of(i), Role::Reviewer);
                 let heard: Vec<_> = world
                     .notes_since(&reviewer.id)
                     .into_iter()
@@ -5347,6 +5347,101 @@ mod tests {
                 "{screen}"
             );
         }
+    }
+
+    #[test]
+    fn a_running_reviewer_in_a_brief_variants_arm_hears_the_variant_in_the_next_round() {
+        use temet_work_core::experiment::{
+            Arm, Better, Budget, Experiment, Judge, Origin, State, Variant,
+        };
+        use temet_work_core::ids::ExperimentId;
+        use temet_work_core::settings::{Scope, Value};
+        const OWN: &str = "Check that the clock chimes thirteen.";
+        const VARIANT: &str = "Count the chimes at midnight, and say how many.";
+        let issue = IssueId::new("ankh", "1");
+        let mut w = world();
+        w.apply(&Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "ankh-morpork/clock".into(),
+            code_host: None,
+            repo: None,
+        });
+        w.apply(&Event::SettingSet {
+            scope: Scope::Project(ProjectId::new("ankh")),
+            role: Some(Role::Reviewer),
+            key: "brief".into(),
+            value: Value::Text(OWN.into()),
+            by: "file".into(),
+        });
+        w.apply(&Event::ExperimentStarted {
+            experiment: Box::new(Experiment {
+                id: ExperimentId(1),
+                project: ProjectId::new("ankh"),
+                variant: Variant::Brief {
+                    role: Role::Reviewer,
+                    text: VARIANT.into(),
+                },
+                share: 50,
+                judge: Judge {
+                    score: "rounds".into(),
+                    better: Better::Lower,
+                },
+                size: 5,
+                budget: Budget::default(),
+                origin: Origin::Person("Sam Vimes".into()),
+                replay: Vec::new(),
+                started_ms: 0,
+                members: Vec::new(),
+                spent_cents: 0,
+                state: State::Running,
+                result: None,
+                decision: None,
+                ended_ms: None,
+            }),
+        });
+        w.apply(&Event::ExperimentAssigned {
+            experiment: ExperimentId(1),
+            issue: issue.clone(),
+            arm: Arm::Variant,
+        });
+        w.apply(&pull_ready("7"));
+        let mut part = runners();
+        let launch = w
+            .launch(&GroupId::new("watch"), Role::Reviewer, &issue, None)
+            .expect("launch");
+        let reviewer = launch.agent.clone();
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            resume: None,
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
+            panic!("not started");
+        };
+        for e in &events {
+            w.apply(e);
+        }
+        let next = Effect::StartReview {
+            issue: issue.clone(),
+            round: 2,
+        };
+        carry(&mut part, &next, &w);
+        let screen = part.screen(&reviewer.0).expect("screen");
+        let i = &w.issues[&issue];
+        let text = brief::next_round(
+            i,
+            2,
+            &w.pulled(i),
+            &[(ProjectId::new("ankh"), VARIANT.into())],
+        );
+        assert!(screen.contains(&text), "{screen}");
+        assert!(!screen.contains(OWN), "never the project's own: {screen}");
     }
 
     /// The author's ready on ankh#1, naming pull request `number`.

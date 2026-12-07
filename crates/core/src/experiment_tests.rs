@@ -718,6 +718,36 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
     );
     assert!(page.contains("outcome decision"), "{page}");
 
+    // A person overturns the kept outcome to revert: an unstarted issue no
+    // longer gets the rule, and the overturn proposes no rule.
+    let fresh = watch("9");
+    run.sync(&fresh);
+    let has_rule = |w: &World| {
+        w.rules_for(&fresh, &core())
+            .iter()
+            .any(|r| r.contains("iron bar"))
+    };
+    assert!(has_rule(&run.w), "a kept rule reaches it");
+    let rules = run.w.rules.len();
+    let overturned = run
+        .person(&Command::Overturn {
+            decision: decision.id,
+            option: 2,
+            reason: "the gate stuck shut on Hogswatch night".into(),
+        })
+        .expect("overturned");
+    assert!(
+        !overturned
+            .iter()
+            .any(|e| matches!(e, Event::RuleProposed { .. })),
+        "{overturned:?}"
+    );
+    assert_eq!(run.w.rules.len(), rules, "no rule proposed");
+    let rule = &run.w.rules[&RuleId(1)];
+    assert_eq!(rule.state, RuleState::Reverted);
+    assert!(rule.trial.as_ref().is_some_and(|t| t.answered));
+    assert!(!has_rule(&run.w), "a reverted rule does not");
+
     // (b) A rule on trial in stored rows, with no experiment objects, loads
     // and ends with the same result.
     let mut run = Run::new();
@@ -829,9 +859,24 @@ fn an_experiment_whose_spent_cost_reaches_its_budget_assigns_no_more_issues_and_
     s.budget.spend_cents = Some(250);
     let id = run.experiment(s).expect("started");
     for k in 100..103 {
+        assert!(run.w.experiments_due().is_empty(), "below its budget");
         run.through(&watch(&k.to_string()), 0, Some(100));
     }
+    assert_eq!(run.w.experiments[&id].spent_cents, 300);
     assert_eq!(run.w.experiments_due(), vec![id]);
+    // A restart loads no ended agent of a done issue, and still knows the
+    // spend: the end is due, and the same.
+    let restarted = World::from_loaded(run.w.objects().without_done_plans(), Default::default());
+    assert!(
+        !restarted.agents.values().any(|a| a.used.is_some()),
+        "no reading of an ended agent loads"
+    );
+    assert_eq!(restarted.experiments[&id].spent_cents, 300);
+    assert_eq!(restarted.experiments_due(), vec![id]);
+    assert_eq!(
+        restarted.experiment_end(id, &run.scores()),
+        run.w.experiment_end(id, &run.scores())
+    );
     let end = run.end(id);
     assert!(
         matches!(&end[0], Event::ExperimentEnded { result, .. } if !result.kept && result.why.contains("reaching its budget of 250")),
@@ -984,6 +1029,75 @@ fn each_arm_starts_with_its_setup() {
 }
 
 #[test]
+fn a_corpus_variant_reaches_its_arm_under_the_task_level_and_after_a_restart() {
+    use crate::settings::Level;
+    use crate::variants::VARIANT;
+    let mut run = Run::new();
+    for name in ["lamp", "candle"] {
+        run.apply(Event::VariantSet {
+            id: name.into(),
+            variant: crate::variants::Variant {
+                id: name.into(),
+                pieces: Vec::new(),
+            },
+        });
+    }
+    let id = run
+        .experiment(start(Variant::Corpus {
+            role: Role::Author,
+            name: "lamp".into(),
+        }))
+        .expect("started");
+    let v = keys(id, Arm::Variant, 2, 100);
+    let c = keys(id, Arm::Control, 1, 100).remove(0);
+    for i in v.iter().chain([&c]) {
+        run.sync(i);
+        run.start(Role::Refiner, i);
+    }
+    run.pass();
+    // A person's value for the second variant-arm issue.
+    run.apply(Event::SettingSet {
+        scope: Scope::Task(v[1].clone()),
+        role: None,
+        key: VARIANT.into(),
+        value: Value::Text("candle".into()),
+        by: "person".into(),
+    });
+    let answers = |w: &World| {
+        let task = |i: &IssueId| Scope::Task(i.clone());
+        let level = |i: &IssueId| {
+            w.resolve(&task(i), Some(Role::Author), VARIANT)
+                .map(|r| (r.level, r.by))
+        };
+        (
+            w.variant_for(&task(&v[0]), Role::Author),
+            w.variant_for(&task(&c), Role::Author),
+            w.variant_for(&task(&v[1]), Role::Author),
+            w.variant_for(&task(&v[0]), Role::Reviewer),
+            level(&v[0]),
+            level(&c).map(|(l, _)| l),
+            level(&v[1]).map(|(l, _)| l),
+        )
+    };
+    let want = (
+        Some("lamp".to_string()),
+        None,
+        Some("candle".to_string()),
+        None,
+        Some((Level::Experiment, Some(format!("experiment {}", id.0)))),
+        None,
+        Some(Level::Task),
+    );
+    assert_eq!(
+        answers(&run.w),
+        want,
+        "the variant arm, the control, a task value"
+    );
+    let restarted = World::from_loaded(run.w.objects(), Default::default());
+    assert_eq!(answers(&restarted), want, "the same after a restart");
+}
+
+#[test]
 fn the_experiments_page_lists_running_and_finished() {
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
@@ -1006,13 +1120,22 @@ fn the_experiments_page_lists_running_and_finished() {
 
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
-    judged(&mut run, id, WORSE, BETTER);
+    judged(
+        &mut run,
+        id,
+        with_cost(WORSE, Some(300)),
+        with_cost(BETTER, Some(200)),
+    );
     let page = crate::text::experiments_page(&run.w, None);
     assert!(page.contains("experiment 1 of watch: kept"), "{page}");
-    assert!(
-        page.contains("control: 5 counted, 5 scored, mean"),
-        "{page}"
-    );
+    let line = |arm: &str| {
+        page.lines()
+            .find(|l| l.starts_with(&format!("  {arm}: 5 counted, 5 scored, mean")))
+            .unwrap_or_else(|| panic!("{arm}\n{page}"))
+    };
+    assert!(line("control").ends_with(", 300 cents per issue"), "{page}");
+    assert!(line("variant").ends_with(", 200 cents per issue"), "{page}");
+    assert!(page.contains("(95% interval); spent 2500 cents"), "{page}");
     assert!(page.contains("improvement "), "{page}");
     assert!(page.contains("kept: the 95% interval"), "{page}");
     assert!(page.contains("outcome decision 1"), "{page}");

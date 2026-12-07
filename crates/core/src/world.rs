@@ -1311,7 +1311,22 @@ impl World {
                 agent,
                 tokens,
                 cost_cents,
-            } => crate::used::record(self, agent, *tokens, *cost_cents),
+            } => {
+                let added = |w: &Self| {
+                    w.agents
+                        .get(agent)
+                        .and_then(|a| a.used)
+                        .and_then(|u| u.added_cents)
+                        .map_or(0, i128::from)
+                };
+                let before = added(self);
+                crate::used::record(self, agent, *tokens, *cost_cents);
+                let issue = self.agents.get(agent).and_then(|a| a.issue.clone());
+                if let Some(issue) = issue {
+                    let change = added(self) - before;
+                    self.spend_on(&issue, change);
+                }
+            }
             Event::SessionFound { agent, session_id } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.session_id.is_none()
@@ -1849,6 +1864,7 @@ impl World {
                 issue,
                 arm,
             } => {
+                let added = self.added_on(issue);
                 if let Some(e) = self.experiments.get_mut(experiment)
                     && e.state == crate::experiment::State::Running
                     && e.arm_of(issue).is_none()
@@ -1857,6 +1873,7 @@ impl World {
                         issue: issue.clone(),
                         arm: *arm,
                     });
+                    e.spent_cents = e.spent_cents.saturating_add(added);
                 }
             }
             Event::ExperimentEnded { experiment, result } => {
