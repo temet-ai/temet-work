@@ -149,6 +149,16 @@ change Cargo.lock
 expect refused "Cargo.lock alone" session git commit -q -m "change"
 change crates/runner/Cargo.toml
 expect pass "Cargo.lock with the folder's Cargo.toml" session git commit -q -m "change"
+git checkout -q -b workspace-work
+expect pass "naming the top-level Cargo.toml" session "$scope" Cargo.toml crates/runner
+change Cargo.lock
+change Cargo.toml
+expect pass "Cargo.lock with the top-level Cargo.toml it names" session git commit -q -m "change"
+git checkout -q runner-work
+change Cargo.lock
+change Cargo.toml
+expect refused "the top-level Cargo.toml a branch does not name" session git commit -q -m "change"
+git reset -q --hard
 change docs/b.md
 expect pass "docs/ is always open" session git commit -q -m "docs"
 change crates/core/NOTES.md
@@ -179,7 +189,7 @@ git config --unset-all branch.core-work.scope
     [ "$(cd "$work/core-wt" && "$scope")" = crates/core ] &&
     echo "ok   a linked worktree's folders stay in its own config" ||
     { echo "FAIL a linked worktree's folders stay in its own config"; fails=$((fails + 1)); }
-[ "$("$scope" --all | tr '\n' ' ')" = "core-work crates/core old-work crates/core runner-work crates/runner runner-work crates/runner-herdr " ] &&
+[ "$("$scope" --all | tr '\n' ' ')" = "core-work crates/core old-work crates/core runner-work crates/runner runner-work crates/runner-herdr workspace-work Cargo.toml workspace-work crates/runner " ] &&
     echo "ok   scope --all shows every worktree's folders and the shared ones" ||
     { echo "FAIL scope --all shows every worktree's folders and the shared ones: $("$scope" --all | tr '\n' ' ')"; fails=$((fails + 1)); }
 git worktree remove --force "$work/core-wt"
