@@ -47,9 +47,14 @@ pub const SOURCE: &str = "statusline";
 /// The windows Claude Code reports, with their length in minutes.
 const WINDOWS: [(&str, u32); 2] = [("five_hour", 300), ("seven_day", 10_080)];
 
+/// The settings that make [`COMMAND`] the status line.
+pub fn settings() -> Value {
+    serde_json::json!({"statusLine": {"type": "command", "command": COMMAND}})
+}
+
 /// The value of `--settings` that makes [`COMMAND`] the status line.
 pub fn settings_arg() -> String {
-    serde_json::json!({"statusLine": {"type": "command", "command": COMMAND}}).to_string()
+    settings().to_string()
 }
 
 /// The file the windows of the Claude home `claude_dir` are kept in, under

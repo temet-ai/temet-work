@@ -102,9 +102,9 @@ impl Harness for Claude {
             argv.push(id.clone());
         }
         // Its status line keeps the account's usage windows, then runs the
-        // person's own ([`statusline`]).
+        // person's own ([`statusline`]); a reader's denies its checkouts.
         argv.push("--settings".into());
-        argv.push(statusline::settings_arg());
+        argv.push(settings_arg(brief));
         argv.push(brief.task.clone());
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
@@ -148,7 +148,7 @@ impl Harness for Claude {
             argv.push(effort.clone());
         }
         argv.push("--settings".into());
-        argv.push(statusline::settings_arg());
+        argv.push(settings_arg(brief));
         argv.push(resume.message.clone());
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
@@ -530,6 +530,40 @@ impl ::harness::AccountReader for Claude {
 /// own `autoCompactWindow`, and the model of its subagents. `FORCE` makes that
 /// model hold for every subagent, including those whose definition names a
 /// model of its own, such as the built-in Explore agent.
+/// The roles that judge a change by reading it: their briefs say to make no
+/// checkout, build nothing and run no tests, since CI runs the checks on every
+/// pull request. An investigator, whose brief lets it read in a checkout of its
+/// own, is not one.
+const READERS: [::harness::Role; 3] = [
+    ::harness::Role::Refiner,
+    ::harness::Role::Reviewer,
+    ::harness::Role::Arbiter,
+];
+
+/// What a reader ([`READERS`]) may not run: each command that puts a copy of a
+/// repository's code on disk. With none, it has nothing to build or test.
+/// Claude Code refuses a denied command in every permission mode, as any part
+/// of a compound command, and past a leading variable or `timeout`.
+pub const READER_DENY: [&str; 6] = [
+    "Bash(git clone *)",
+    "Bash(git worktree *)",
+    "Bash(git checkout *)",
+    "Bash(git switch *)",
+    "Bash(gh repo clone *)",
+    "Bash(gh pr checkout *)",
+];
+
+/// The value of `--settings` for `brief`: temet-work's status line
+/// ([`statusline::settings`]), and for a reader its denied commands
+/// ([`READER_DENY`]).
+fn settings_arg(brief: &Brief) -> String {
+    let mut settings = statusline::settings();
+    if READERS.contains(&brief.role) {
+        settings["permissions"] = serde_json::json!({ "deny": READER_DENY });
+    }
+    settings.to_string()
+}
+
 fn own_env(brief: &Brief) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(tokens) = brief.compact_at {
@@ -821,6 +855,52 @@ mod tests {
 
     /// The `--settings` every agent starts with: temet-work's status line.
     const STATUS_LINE: &str = r#"{"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
+
+    /// The `--settings` value of `argv`, parsed.
+    fn settings_of(argv: &[String]) -> serde_json::Value {
+        let at = argv
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("--settings is passed");
+        serde_json::from_str(&argv[at + 1]).expect("--settings is JSON")
+    }
+
+    #[test]
+    fn a_reader_is_denied_every_command_that_checks_code_out_and_no_other_role_is() {
+        use ::harness::Role;
+        let resume = resume();
+        for role in [
+            Role::Refiner,
+            Role::Author,
+            Role::Reviewer,
+            Role::Arbiter,
+            Role::Investigator,
+        ] {
+            let brief = Brief { role, ..brief() };
+            let started = Claude.program(&brief).argv;
+            let resumed = Claude
+                .resume_program(&brief, &resume)
+                .expect("claude resumes")
+                .argv;
+            for argv in [started, resumed] {
+                let settings = settings_of(&argv);
+                // The status line stays, whatever the role.
+                assert_eq!(settings["statusLine"], statusline::settings()["statusLine"]);
+                let denied = &settings["permissions"]["deny"];
+                if READERS.contains(&role) {
+                    let denied: Vec<&str> = denied
+                        .as_array()
+                        .expect("a deny list")
+                        .iter()
+                        .filter_map(|d| d.as_str())
+                        .collect();
+                    assert_eq!(denied, READER_DENY, "{role:?}");
+                } else {
+                    assert!(denied.is_null(), "{role:?}: {settings}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_effort_reaches_the_argv_as_effort() {
