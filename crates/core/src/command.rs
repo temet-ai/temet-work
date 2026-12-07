@@ -756,15 +756,17 @@ pub fn missing_issue_sections(body: &str) -> Vec<&'static str> {
     let mut fence: Option<char> = None;
     for line in body.lines() {
         let t = line.trim();
-        if let Some(c) = t.chars().next().filter(|c| matches!(c, '`' | '~')) {
-            if t.starts_with(&c.to_string().repeat(3)) {
-                fence = match fence {
-                    None => Some(c),
-                    Some(open) if open == c => None,
-                    other => other,
-                };
-                continue;
-            }
+        if let Some(c) = t
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '`' | '~') && t.starts_with(&c.to_string().repeat(3)))
+        {
+            fence = match fence {
+                None => Some(c),
+                Some(open) if open == c => None,
+                other => other,
+            };
+            continue;
         }
         if fence.is_some() {
             continue;
