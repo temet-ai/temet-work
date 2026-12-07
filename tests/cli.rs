@@ -2,10 +2,12 @@
 
 use std::process::Command;
 
+mod short_dir;
+
 /// The built `temet-work` with the daemon's socket pointing at nothing, and no
 /// desktop, so `temet-work` alone lists the commands instead of opening a window.
 fn temet_work(args: &[&str]) -> Command {
-    let socket = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-daemon.sock");
+    let socket = short_dir::ShortDir::new().path().join("no-daemon.sock");
     let mut command = Command::new(env!("CARGO_BIN_EXE_temet-work"));
     command
         .args(args)

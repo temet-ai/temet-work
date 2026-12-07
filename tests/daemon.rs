@@ -18,6 +18,13 @@ use temet_work_core::model::Stage;
 use temet_work_core::{Command, Host, Peer, Request, World};
 use tracker::{FakeTracker, TrackedIssue};
 
+mod short_dir;
+
+/// A folder of one test's own for its sockets: [`short_dir::ShortDir`].
+fn socket_folder() -> short_dir::ShortDir {
+    short_dir::ShortDir::new()
+}
+
 /// A folder for one test's files, its sockets among them: under /tmp on macOS, named
 /// for the test's process, and under cargo's folder for test files elsewhere.
 fn test_folder(name: &str) -> std::path::PathBuf {
@@ -843,7 +850,8 @@ fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() 
 fn commands_reach_the_daemon_over_its_socket() {
     use temet_work::socket::{self, Reply};
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("daemon-test.sock");
+    let sockets = socket_folder();
+    let path = sockets.path().join("daemon-test.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     assert!(
         socket::listen(&path, &person_file(&path)).is_err(),
@@ -1122,7 +1130,8 @@ fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_r
     assert_eq!(on(&host, "refiner-1"), Some(IssueId::new("ankh", "1")));
     assert_eq!(on(&host, "refiner-2"), Some(IssueId::new("ankh", "2")));
     let token = secret(&starts, "refiner-1");
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("assign-exit.sock");
+    let sockets = socket_folder();
+    let path = sockets.path().join("assign-exit.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let run = move |args: &[&str], agent: Option<&str>| {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"));
@@ -1715,7 +1724,8 @@ mod settings_commands {
     #[test]
     fn a_refused_setting_exits_1_and_a_done_one_exits_0() {
         use temet_work::socket;
-        let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("settings-exit.sock");
+        let sockets = crate::socket_folder();
+        let path = sockets.path().join("settings-exit.sock");
         let requests = socket::listen(&path, &person_file(&path)).expect("listen");
         let run = {
             let path = path.clone();
@@ -1783,7 +1793,8 @@ fn stub_ssh(name: &str, socket: &std::path::Path, body: Option<&str>) -> std::pa
 fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
     use temet_work::socket::{self, Local, Ssh, Transport};
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("transports.sock");
+    let sockets = socket_folder();
+    let path = sockets.path().join("transports.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let stub = stub_ssh("equal", &path, None);
     let (mut host, starts) = host();
@@ -1841,7 +1852,8 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
 fn status_json_prints_the_view() {
     use temet_work::socket;
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("view.sock");
+    let sockets = socket_folder();
+    let path = sockets.path().join("view.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let client = std::thread::spawn(move || {
         std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
@@ -1879,7 +1891,8 @@ fn status_writing_to(
 ) -> [std::process::Output; 2] {
     use temet_work::socket;
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(socket);
+    let sockets = socket_folder();
+    let path = sockets.path().join(socket);
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let (mut host, _) = host();
     host.advance(0).expect("advance");
@@ -1968,9 +1981,10 @@ fn json_on_a_command_other_than_status_is_refused_with_the_usage() {
 fn an_address_with_a_path_reaches_that_daemons_socket() {
     use temet_work::socket::{self, Ssh, Transport};
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("second.sock");
+    let sockets = socket_folder();
+    let path = sockets.path().join("second.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
-    let dead = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dead.sock");
+    let dead = sockets.path().join("dead.sock");
     let stub = stub_ssh("second", &dead, None);
     let socket = path.display().to_string();
     let client = std::thread::spawn(move || {
@@ -1998,7 +2012,8 @@ fn an_address_with_a_path_reaches_that_daemons_socket() {
 fn an_agent_commands_arrive_over_ssh_as_its_own() {
     use temet_work::socket;
 
-    let sock = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ssh-agent.sock");
+    let sockets = socket_folder();
+    let sock = sockets.path().join("ssh-agent.sock");
     let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
     let stub = stub_ssh("agent", &sock, None);
     let plan = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ssh-plan.yaml");
@@ -2071,8 +2086,8 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
 fn a_failed_ssh_hop_says_which_step_failed() {
     use temet_work::socket::{self, Ssh, Transport};
 
-    let nowhere = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nobody.sock");
-    let _ = std::fs::remove_file(&nowhere);
+    let sockets = socket_folder();
+    let nowhere = sockets.path().join("nobody.sock");
     let request = Request::new(None, Command::Status);
     let via = |name: &str, body: Option<&str>| {
         let stub = stub_ssh(name, &nowhere, body);
@@ -2175,7 +2190,8 @@ fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
     use temet_work::socket::{self, Reply, Ssh, Transport};
     use temet_work_core::{Command, Request};
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("other-build.sock");
+    let sockets = socket_folder();
+    let path = sockets.path().join("other-build.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let stub = relay_stub("other-build", &path, "other");
     let reply = Ssh {
@@ -2198,7 +2214,8 @@ fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
 
 #[test]
 fn a_person_at_a_different_build_reads_one_line_and_exit_code_1() {
-    let sock = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("other-build-cli.sock");
+    let sockets = socket_folder();
+    let sock = sockets.path().join("other-build-cli.sock");
     let _requests = temet_work::socket::listen(&sock, &person_file(&sock)).expect("listen");
     let stub = relay_stub("other-build-cli", &sock, "other");
     let path = format!(
@@ -2223,30 +2240,36 @@ fn a_person_at_a_different_build_reads_one_line_and_exit_code_1() {
 
 #[test]
 fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
-    use temet_work::socket::{self, Reply, Ssh, Transport};
+    use temet_work::socket::{self, Caller, Reply};
 
     assert_ne!("octarine", temet_work::BUILD);
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("daemon-build.sock");
+    let sockets = socket_folder();
+    let path = sockets.path().join("daemon-build.sock");
     let requests = socket::listen_as(&path, "octarine", &person_file(&path)).expect("listen");
-    let send_as = |name: &str, build: &str| {
-        let stub = relay_stub(name, &path, build);
+    let relay_as = |build: &'static str| {
+        let path = path.clone();
         std::thread::spawn(move || {
-            Ssh {
-                target: "stub".into(),
-                port: None,
-                socket: None,
-                program: stub.display().to_string(),
-                deadline: socket::SSH_DEADLINE,
-                grace: socket::SSH_OUTPUT_GRACE,
-            }
-            .send(&Request::new(None, Command::Status))
+            let caller = Caller {
+                build: Some(build),
+                host: Some("lancre"),
+            };
+            let request = serde_json::to_string(&Request::new(None, Command::Status))
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            socket::relay(&path, caller, format!("{request}\n").as_bytes(), &mut out)?;
+            serde_json::from_slice::<Reply>(&out).map_err(|e| e.to_string())
         })
     };
 
-    let client = send_as("at-the-daemons-build", "octarine");
-    let pending = requests
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("a request");
+    let client = relay_as("octarine");
+    let pending = loop {
+        if let Ok(pending) = requests.recv_timeout(std::time::Duration::from_millis(2)) {
+            break pending;
+        }
+        if client.is_finished() {
+            panic!("the relay sent no request: {:?}", client.join());
+        }
+    };
     let (mut host, _) = host();
     host.advance(0).expect("advance");
     let answer = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
@@ -2254,7 +2277,7 @@ fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
     assert!(matches!(answer, Reply::Done { .. }), "{answer:?}");
     assert_eq!(client.join().expect("client"), Ok(answer));
 
-    let client = send_as("at-the-relays-build", temet_work::BUILD);
+    let client = relay_as(temet_work::BUILD);
     assert_eq!(
         client.join().expect("client"),
         Ok(Reply::Refused {
@@ -2269,12 +2292,10 @@ fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
 
 #[test]
 fn relay_with_no_daemon_exits_non_zero_saying_so() {
+    let sockets = socket_folder();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
         .args(["relay", "--build", temet_work::BUILD])
-        .env(
-            "TEMET_WORK_SOCKET",
-            std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("none.sock"),
-        )
+        .env("TEMET_WORK_SOCKET", sockets.path().join("none.sock"))
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run");
@@ -4204,15 +4225,6 @@ mod moves {
         );
     }
 
-    /// A folder of the test's own under the target folder, emptied first, for
-    /// a second daemon's configuration, log and socket.
-    fn real_run(name: &str) -> std::path::PathBuf {
-        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a folder");
-        dir
-    }
-
     /// A `temet-workd` on the configuration in `dir` and the database `db`,
     /// answering on its own socket in `dir`, once that socket answers.
     #[cfg(feature = "store-postgres")]
@@ -4274,7 +4286,8 @@ mod moves {
         use temet_work_core::model::{Check, Plan};
 
         let db = crate::with_database::Database::new();
-        let dir = real_run("daemon-move");
+        let run = crate::socket_folder();
+        let dir = run.path();
         let old = dir.join("old.jsonl");
         let (mut log, _) = jsonl::store::Log::open(&old).expect("a log");
         let synced = |key: &str, order| Event::IssueSynced {
@@ -4332,8 +4345,8 @@ mod moves {
         )
         .expect("a config");
 
-        let mut first = daemon(&db, &dir);
-        let moved = cli(&dir, &["move", "ankh#1", "new"]);
+        let mut first = daemon(&db, dir);
+        let moved = cli(dir, &["move", "ankh#1", "new"]);
         let refused = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .args(["move", "ankh#1", "sideways"])
             .env("TEMET_WORK_SOCKET", dir.join("d.sock"))

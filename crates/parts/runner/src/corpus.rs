@@ -87,6 +87,7 @@ pub fn script_limited(dir: &Dir, rules: &[Rule], limit: usize) -> String {
         "\tp=${{p#./}}\n\
          \t[ -f \"$p\" ] || {{ echo 'failed a listed instruction file is unavailable'; exit 0; }}\n\
          \tsize=$(wc -c < \"$p\") || {{ echo 'failed cannot size an instruction file'; exit 0; }}\n\
+         \tsize=$(($size))\n\
          \thash=$($sum < \"$p\") || {{ echo 'failed cannot hash an instruction file'; exit 0; }}\n\
          \thash=${{hash%% *}}\n\
          \tprintf 'F %s %s %s\\n' \"$hash\" \"$size\" \"$p\"\n\
