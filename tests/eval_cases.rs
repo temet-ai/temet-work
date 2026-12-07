@@ -372,7 +372,8 @@ fn start(dir: &Path, repo: &Repo, settings: &str) -> Running {
         world,
         vec![Box::new(trackers), Box::new(runners), Box::new(code_hosts)],
     );
-    let daemon = Daemon::new(host, Keep::store(Arc::new(fake)), now_ms);
+    let mut daemon = Daemon::new(host, Keep::store(Arc::new(fake)), now_ms);
+    daemon.view_every(0);
     let inbox = daemon.inbox();
     let views = daemon.views();
     std::thread::spawn(move || {
