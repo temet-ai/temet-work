@@ -395,14 +395,51 @@ fn a_case_takes_a_free_slot_only_when_no_issue_waits_for_one_and_its_run_frees_i
     w.apply(&found("1"));
     assert_eq!(case(&w, "1").slot, Some(MachineId::new(MAC)));
     assert_eq!(w.slots_in_use(&MachineId::new(MAC)), 1);
-    assert!(!w.slot_free(&MachineId::new(MAC)));
+    assert!(!w.slot_spare(&MachineId::new(MAC)));
+    assert!(w.slot_free(&MachineId::new(MAC)));
     assert!(w.missing().start.contains(&Effect::RunCase {
         project: ankh(),
         key: "1".into(),
     }));
     w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
     assert_eq!(case(&w, "1").slot, None);
-    assert!(w.slot_free(&MachineId::new(MAC)));
+    assert!(w.slot_spare(&MachineId::new(MAC)));
+}
+
+#[test]
+fn an_issue_that_wants_the_slot_a_case_holds_gets_it_at_once() {
+    let mut w = world();
+    let mac = MachineId::new(MAC);
+    w.apply(&Event::MachineSet {
+        machine: mac.clone(),
+        slots: Some(1),
+    });
+    let fifty = IssueId::new("ankh", "50");
+    w.apply(&Event::IssueSynced {
+        issue: fifty.clone(),
+        title: "Wind the clock".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    });
+    w.apply(&listed(&["1"]));
+    w.apply(&found("1"));
+    assert_eq!(case(&w, "1").slot, Some(mac.clone()));
+    if let Some(i) = w.issues.get_mut(&fifty) {
+        i.stage = crate::model::Stage::Working;
+        i.folder = Some(FolderId::new("w1"));
+    }
+    w.apply(&Event::MachineSet {
+        machine: mac.clone(),
+        slots: Some(1),
+    });
+    assert_eq!(w.slot_holders.get(&fifty), Some(&mac));
+    assert_eq!(w.slot_short(&w.issues[&fifty]), None);
+    assert_eq!(case(&w, "1").slot, Some(mac.clone()));
+    assert_eq!(w.slots_in_use(&mac), 2);
+    w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
+    assert_eq!(w.slots_in_use(&mac), 1);
 }
 
 #[test]

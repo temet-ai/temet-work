@@ -499,7 +499,7 @@ impl World {
     }
 
     /// Gives a build slot to each project's current case whose run is due, when its
-    /// machine has one free and no issue waits for one there; a case whose run is not
+    /// machine has one spare and no issue waits for one there; a case whose run is not
     /// due gives its slot up.
     pub(crate) fn settle_case_slots(&mut self) {
         for c in self.cases.values_mut() {
@@ -521,7 +521,7 @@ impl World {
                 self.slot_short(i).as_ref() == Some(&machine)
                     || self.author_slot_wait(i).as_ref() == Some(&machine)
             });
-            if self.slot_free(&machine)
+            if self.slot_spare(&machine)
                 && !waited
                 && let Some(c) = self.cases.get_mut(&key)
             {

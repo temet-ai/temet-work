@@ -2176,8 +2176,11 @@ impl World {
         out.extend(placed.into_iter().filter(|e| {
             !self.waits_for_disk(e) && !self.waits_for_limit(e) && !self.waits_for_outage(e)
         }));
-        if self.done_in_case_projects() > done_before {
-            for p in self.case_projects.values_mut() {
+        let done_after = self.done_in_case_projects();
+        for (project, n) in done_after {
+            if done_before.get(&project).is_some_and(|before| n > *before)
+                && let Some(p) = self.case_projects.get_mut(&project)
+            {
                 p.listed_ms = None;
             }
         }
@@ -2185,16 +2188,21 @@ impl World {
         out
     }
 
-    /// How many issues of the projects with cases are done; 0 when no project
-    /// has cases.
-    fn done_in_case_projects(&self) -> usize {
-        if self.case_projects.is_empty() {
-            return 0;
-        }
-        self.issues
-            .values()
-            .filter(|i| i.stage == Stage::Done && self.case_projects.contains_key(&i.id.project))
-            .count()
+    /// How many issues are done in each project with eval cases, read from that
+    /// project's own range of the issues.
+    fn done_in_case_projects(&self) -> BTreeMap<ProjectId, usize> {
+        self.case_projects
+            .keys()
+            .map(|project| {
+                let done = self
+                    .issues
+                    .range(IssueId::new(project.0.as_str(), "")..)
+                    .take_while(|(id, _)| &id.project == project)
+                    .filter(|(_, i)| i.stage == Stage::Done)
+                    .count();
+                (project.clone(), done)
+            })
+            .collect()
     }
 
     /// Takes out each folder, group and project the configuration no longer lists

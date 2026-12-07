@@ -1789,8 +1789,11 @@ becomes one case, under its tracker key. Then one case at a time:
    `TEMET_WORK_CASE_TESTS`, the test paths one per line, at both commits. It runs at old commits,
    so it names a program that is at every one, such as an absolute path outside the
    repository; a command the shell cannot find or run counts as not run. The run holds one
-   of the machine's build slots, and takes one only when no issue waits for one there, so
-   loop work never waits behind a case. A held daemon runs no case; its reads go on.
+   of the machine's build slots. It takes one only when one is spare and no issue waits for
+   one there. A slot a case holds does not count against an issue, so loop work never waits
+   behind a case: an issue that wants a slot while a case runs gets it at once, and the
+   machine runs one build over its limit until the case's run ends. A held daemon runs no
+   case; its reads go on.
 
 A case is kept for implement only when its tests fail at the base and pass at the head. Every
 case is a plan case, and one whose issue recorded review points or review notes is also a
