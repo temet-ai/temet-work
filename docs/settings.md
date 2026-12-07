@@ -386,19 +386,23 @@ entry still says where that is (`docs/configuration.md`).
   higher-ranked of the two takes it.
 - A refiner, reviewer, arbiter or investigator holds no folder and never waits for one,
   so an author that holds every folder of the project keeps none of them from starting. It
-  runs on its machine in an empty folder of the daemon's for its project, `readers/PROJECT`
-  beside the event log. An investigator's project is its group's first repository. That
-  folder is no checkout, and no author is given it. On another machine the daemon makes it
-  there, at the same path, before the agent starts, so that machine's user must be able to
-  make that path. The agents of one project share the folder, and the daemon never empties
-  it. A machine the terminal service cannot reach fails the start, which is listed under
+  runs on its machine in the daemon's folder for its project, `readers/PROJECT` beside the
+  event log. An investigator's project is its group's first repository. On a machine with a
+  checkout of the project, the folder is a worktree of that checkout at the head of the
+  default branch, made and refreshed before each such agent starts. Elsewhere it is an empty
+  folder, which the daemon never empties. No author is given it. On another machine the
+  daemon makes it there, at the same path, before the agent starts, so that machine's user
+  must be able to make that path. The agents of one project on one machine share the folder. A machine the terminal service cannot reach fails the start, which is listed under
   Problems; a fresh agent is started a minute later.
 - A refiner, reviewer or arbiter is told in its brief, and a reviewer again on each later
   round, not to switch the folder's branch or change any file in it. It makes no checkout
   or clone, builds nothing and runs no tests: CI runs the checks on every pull request. It
   reads with `temet-work change`, `show`, `search` and `ci` (`docs/commands.md`, "Reading
-  code and CI"). A refiner reads the code its issue touches at the head of the repository's
-  default branch, in each of an area's repositories the change may touch. A reviewer and an
+  code and CI"). In a shared checkout it also reads the files there, with the project's own
+  tools and agents, and reads a pull request with `--at ISSUE` or with `git fetch` and `git
+  show` or `git diff`, never a checkout of its branch. A refiner reads the code its issue
+  touches at the head of the repository's default branch, in each of an area's repositories
+  the change may touch. A reviewer and an
   arbiter judge the evidence the author gives in the pull request; where a check's test or
   a run's evidence is missing, or does not show what the check states, the check does not
   hold, and they ask the author for it rather than produce it.

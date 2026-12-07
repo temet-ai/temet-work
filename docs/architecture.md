@@ -381,9 +381,25 @@ removes it as a folder. A folder is removed only where its path lies under the d
 folder once resolved, with no trailing slash and no symbolic link, and a project id is a plain
 name, so `<worktrees>/<project>/<n>` stays inside that folder. A failed removal or switch back is
 listed under Problems only while it is still asked for. A refiner, reviewer, arbiter or investigator holds no folder.
-It runs in an empty folder of the daemon's for its project, `readers/PROJECT` beside the event log,
-which is made on the agent's machine before it starts. That folder is no checkout, and no author
-is given it. Such an agent never waits for a work folder. An author holds its issue's folders all
+It runs in the daemon's folder for its project, `readers/PROJECT` beside the event log, on the
+agent's machine. On a machine that has a checkout of the project, the folder is one detached git
+worktree of that checkout, shared by all the project's readers there. The core decides this
+(`World::checkout_on`, `World::readers_checkout`): the machine has a checkout when the
+configuration gives the project a worktree folder or a main folder there. Before each reader
+starts, the runner part makes the worktree when it is missing (replacing a plain folder left from
+before) and puts it at the default branch's head with the same script as an author's worktree,
+under the same lock of the checkout. Nobody builds in it. On a machine with no checkout the folder
+is empty, made with `mkdir -p`. No author is given it, and it holds no build slot. Such an agent
+never waits for a work folder.
+
+Each time a worktree is prepared, an author's or the readers', the script copies in the
+instruction files the checkout has and git tracks there in neither: `CLAUDE.md`,
+`CLAUDE.local.md` and `AGENTS.md` at the top, and the files under `.claude/rules`,
+`.claude/agents`, `.claude/skills` and `.claude/commands`. A checkout may keep these out of git
+with `.git/info/exclude`, which its worktrees share, and a worktree made from git alone would not
+have them. A tracked file is never written. A file an earlier copy left that the checkout no longer
+has is removed: the worktree's own git folder lists what was copied. Settings, hooks and every
+other file under `.claude` stay out. An author holds its issue's folders all
 through review, so a reviewer that waited for a free one would never start.
 
 A group has no coordinator agent: in the research fleet the standing seat waited 25 of its 28

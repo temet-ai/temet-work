@@ -140,11 +140,9 @@ pub struct World {
     /// missing is cloned from it ([`crate::model::Folder::clones`]). It is not
     /// built from events.
     pub clone_addresses: BTreeMap<ProjectId, String>,
-    /// The daemon's folder that readers run in, beside its event log: a
-    /// refiner, reviewer, arbiter or investigator runs in its subfolder for its
-    /// project ([`World::readers_folder`]), which is no checkout and which no
-    /// author is given. Put in by the daemon at start; it is not built from
-    /// events. None runs readers in no folder.
+    /// The daemon's folder, beside its event log, holding one folder per project
+    /// that the project's readers run in ([`World::readers_folder`]). Set by the
+    /// daemon at start, not by events; none runs readers in no folder.
     pub readers: Option<std::path::PathBuf>,
     /// The daemon's folder of worktrees, beside its event log: a project's
     /// `authors = N` worktrees are `<this>/<project>/<n>` on each machine with
@@ -3193,6 +3191,11 @@ impl World {
             None if role == Role::Author => (MachineId::new(LOCAL), None),
             None => self.reader_place(i, role),
         };
+        let reads = if folder.is_none() && role != Role::Author {
+            self.reader_reads(i, role)
+        } else {
+            crate::placement::ReadersFolder::Empty
+        };
         // An author holding folders in several repositories is told each one.
         let held: Vec<brief::Held> = if role == Role::Author {
             i.folder
@@ -3255,6 +3258,7 @@ impl World {
                         brief::Workplace {
                             folder: path,
                             shared: false,
+                            reads,
                             held,
                             notes: self.brief_notes_on(issue, &self.repos_of(i), role),
                             issue_notes: self
@@ -3392,6 +3396,7 @@ impl World {
                 &self.pulled(i),
                 &self.brief_notes_on(&i.id, &self.repos_of(i), Role::Reviewer),
                 &heard(),
+                &self.reader_reads(i, Role::Reviewer),
             ),
             _ if last.lost_waited_on => brief::resume_message(role, issue, &last.id),
             _ => brief::resume_after_end(role, issue, &last.id),

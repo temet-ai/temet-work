@@ -2378,6 +2378,47 @@ impl Runners {
                 ));
             }
         };
+        let readers = match world.readers_checkout(launch) {
+            Some((project, checkout)) => {
+                let Some(path) = brief.folder.clone() else {
+                    return Outcome::Failed(format!("{} has no folder to prepare", launch.agent));
+                };
+                let mut steps = Vec::new();
+                if checkout.clones {
+                    let setup = world
+                        .text_at(&Scope::Project(project.clone()), None, "setup")
+                        .filter(|s| !s.trim().is_empty());
+                    match clone_program(
+                        world,
+                        &project,
+                        &launch.machine,
+                        &checkout.path,
+                        setup.as_deref(),
+                        &launch.agent.0,
+                    ) {
+                        Ok(p) => steps.push(p),
+                        Err(why) => return Outcome::Failed(why),
+                    }
+                }
+                let root = world
+                    .readers
+                    .as_ref()
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                steps.push(prepare::readers_folder(
+                    &checkout.path,
+                    &path.to_string_lossy(),
+                    &root,
+                ));
+                let lock = Arc::clone(
+                    self.checkouts
+                        .entry((launch.machine.clone(), checkout.path.clone()))
+                        .or_default(),
+                );
+                Some(ReadersPrep { path, steps, lock })
+            }
+            None => None,
+        };
         let mut labels = BTreeMap::from([
             ("agent".to_string(), launch.agent.0.clone()),
             ("group".to_string(), launch.group.0.clone()),
@@ -2496,14 +2537,24 @@ impl Runners {
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
-                let (result, resumed) = start_terminal(
-                    &held,
-                    &agent,
-                    &start,
-                    before.as_ref(),
-                    resume.as_ref(),
-                    fresh,
-                );
+                let prepared = readers.as_ref().map_or(Ok(()), |r| {
+                    let place = start.machine.as_deref().unwrap_or("this machine");
+                    r.run(&held, start.machine.as_deref(), place)
+                });
+                let (result, resumed) = match prepared {
+                    Ok(()) => start_terminal(
+                        &held,
+                        &agent,
+                        &start,
+                        before.as_ref(),
+                        resume.as_ref(),
+                        fresh,
+                    ),
+                    Err(why) => {
+                        eprintln!("not started: {agent}: {why}");
+                        (Err(NotUp { why, sent: false }), None)
+                    }
+                };
                 Called::Started {
                     agent,
                     runner: chosen,
@@ -3159,27 +3210,22 @@ impl Runners {
         // minute: the core asks again after the event that ends it.
         let clone = if f.clones {
             let checkout = checkout.unwrap_or(&f.path);
-            let Some(address) = world.clone_addresses.get(&f.project) else {
-                return Outcome::Failed(format!(
-                    "cannot clone {checkout}{}: the code host gives no clone address for {}",
-                    place(&f.machine),
-                    f.project
-                ));
-            };
-            if !world.project_files.contains_key(&f.project) {
-                return Outcome::Failed(format!(
-                    "{issue} waits for {}'s {} to be read before it may clone {checkout}{}",
-                    f.project,
-                    temet_work_core::files::File::Project.path(),
-                    place(&f.machine)
-                ));
-            }
             // A main folder's own setup runs in the same folder straight after.
             let base = match f.kind {
                 FolderKind::Main => None,
                 _ => command.as_deref(),
             };
-            Some(prepare::clone(checkout, address, base))
+            match clone_program(
+                world,
+                &f.project,
+                &f.machine,
+                checkout,
+                base,
+                &issue.to_string(),
+            ) {
+                Ok(p) => Some(p),
+                Err(why) => return Outcome::Failed(why),
+            }
         } else {
             None
         };
@@ -3941,6 +3987,71 @@ fn daemon_env(
 
 /// The variable that tells `temet-work` how to reach the daemon.
 const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
+
+/// The program that clones `project`'s missing checkout at `checkout` on
+/// `machine` and runs `setup` in it, for `who`; refused while the clone address
+/// or the project's file is not known.
+fn clone_program(
+    world: &World,
+    project: &ProjectId,
+    machine: &MachineId,
+    checkout: &str,
+    setup: Option<&str>,
+    who: &str,
+) -> Result<Program, String> {
+    let Some(address) = world.clone_addresses.get(project) else {
+        return Err(format!(
+            "cannot clone {checkout}{}: the code host gives no clone address for {project}",
+            place(machine),
+        ));
+    };
+    if !world.project_files.contains_key(project) {
+        return Err(format!(
+            "{who} waits for {project}'s {} to be read before it may clone {checkout}{}",
+            temet_work_core::files::File::Project.path(),
+            place(machine)
+        ));
+    }
+    Ok(prepare::clone(checkout, address, setup))
+}
+
+/// The programs that make a reader's folder a fresh worktree of its checkout
+/// ([`World::readers_checkout`]), cloning the checkout first when it is to be
+/// cloned, run in order under the checkout's lock.
+struct ReadersPrep {
+    /// The readers' folder.
+    path: PathBuf,
+    /// The programs, in order.
+    steps: Vec<Program>,
+    /// The lock of the checkout, which an author's preparation holds too.
+    lock: Arc<Mutex<()>>,
+}
+
+impl ReadersPrep {
+    /// Runs the steps on `machine` (this one when `None`), `place` naming it,
+    /// and says why when one did not finish its job.
+    fn run(&self, held: &Held, machine: Option<&str>, place: &str) -> Result<(), String> {
+        let _one_at_a_time = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        for step in &self.steps {
+            let why = match held
+                .exec_within(machine, step, prepare::WITHIN)
+                .map(|out| prepare::said(&out))
+            {
+                Ok(Some(prepare::Said::Done { .. })) => continue,
+                Ok(Some(prepare::Said::Failed { what, last })) => {
+                    prepare::failed_why(&what, "", &last)
+                }
+                Ok(Some(prepare::Said::Waits { .. }) | None) => "it printed no verdict".into(),
+                Err(e) => e.to_string(),
+            };
+            return Err(format!(
+                "cannot prepare the readers' folder {} on {place}: {why}",
+                self.path.display()
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// ` on MACHINE` after a path on another machine; nothing on this one.
 fn place(machine: &MachineId) -> String {
@@ -4739,7 +4850,14 @@ impl Part for Runners {
                     .into_iter()
                     .cloned()
                     .collect();
-                let text = brief::review_hearing(i, *round, &world.pulled(i), &notes, &heard);
+                let text = brief::review_hearing(
+                    i,
+                    *round,
+                    &world.pulled(i),
+                    &notes,
+                    &heard,
+                    &world.reader_reads(i, Role::Reviewer),
+                );
                 self.outbox
                     .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
                 self.queue(Message {
@@ -7743,6 +7861,162 @@ mod tests {
             ["exec on far: temet-work trust-folder fake /work"],
             "no terminal is started"
         );
+    }
+
+    /// The readers' folder of ankh in [`reader_on`]'s world.
+    const ANKHS_READERS: &str = "/srv/readers/ankh";
+
+    /// Asks `part` to start a reviewer of ankh#1 on `machine`, its folder trusted
+    /// first, with readers in `/srv/readers` and a checkout of ankh,
+    /// `/home/vimes/ankh`, on the machine `far` only.
+    fn reader_on(part: &mut Runners, machine: &str) -> Outcome {
+        let mut w = world();
+        w.daemon_host = Some("omit".into());
+        w.readers = Some("/srv/readers".into());
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new("f2"),
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new("far"),
+            path: "/srv/worktrees/ankh/1".into(),
+            kind: FolderKind::Worktree {
+                checkout: "/home/vimes/ankh".into(),
+            },
+        });
+        w.apply(&Event::SettingSet {
+            scope: temet_work_core::settings::Scope::Task(IssueId::new("ankh", "1")),
+            role: Some(Role::Reviewer),
+            key: "machine".into(),
+            value: temet_work_core::settings::Value::Text(machine.into()),
+            by: "person".into(),
+        });
+        let launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Reviewer,
+                &IssueId::new("ankh", "1"),
+                None,
+            )
+            .expect("launch");
+        assert_eq!(launch.brief.folder, Some(PathBuf::from(ANKHS_READERS)));
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            before: Some(Program {
+                argv: ["temet-work", "trust-folder", "fake", ANKHS_READERS]
+                    .map(String::from)
+                    .to_vec(),
+                env: vec![],
+            }),
+            resume: None,
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        carry(part, &run, &w)
+    }
+
+    /// The `sh -c` programs a fake was given: each one's machine, script and
+    /// arguments.
+    fn scripts_of(calls: &fake::Calls) -> Vec<(Option<String>, String, Vec<String>)> {
+        calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter_map(|c| match c {
+                fake::Call::Exec { machine, program }
+                    if program.argv.get(1).is_some_and(|a| a == "-c") =>
+                {
+                    Some((
+                        machine.clone(),
+                        program.argv[2].clone(),
+                        program.argv[4..].to_vec(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reader_on_a_machine_with_a_checkout_makes_the_readers_folder_its_worktree_before_it_starts()
+     {
+        let fake =
+            FakeRunner::default().prints("-c", "done 0123456789abcdef0123456789abcdef01234567\n");
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let outcome = reader_on(&mut part, "far");
+        assert!(
+            matches!(&outcome, Outcome::Done { events, .. }
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+            "{outcome:?}"
+        );
+        let scripts = scripts_of(&calls);
+        let [(machine, script, args)] = scripts.as_slice() else {
+            panic!("{scripts:?}");
+        };
+        assert_eq!(machine.as_deref(), Some("far"));
+        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, "/srv/readers"]);
+        for step in [
+            r#"git -C "$checkout" worktree add --detach "$path""#,
+            r#"git -C "$path" fetch --quiet origin"#,
+            r#"git -C "$path" reset --quiet --hard "origin/$default""#,
+            r#"git -C "$path" clean -fdq"#,
+            r#"copy_instructions "$checkout" "$path""#,
+        ] {
+            assert!(script.contains(step), "{step} in {script}");
+        }
+        let said = calls_of(&calls);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said[0].starts_with("exec on far: sh -c"), "{said:?}");
+        assert_eq!(
+            said[1..],
+            [
+                format!("exec on far: temet-work trust-folder fake {ANKHS_READERS}"),
+                "start on far".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reader_on_a_machine_with_no_checkout_runs_in_the_folder_as_it_is() {
+        let fake = FakeRunner::default();
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let outcome = reader_on(&mut part, "uberwald");
+        assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+        assert_eq!(
+            calls_of(&calls),
+            [
+                format!("exec on uberwald: temet-work trust-folder fake {ANKHS_READERS}"),
+                "start on uberwald".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_readers_folder_that_cannot_be_made_ready_starts_no_terminal_and_says_why() {
+        let fake = FakeRunner::default().prints(
+            "-c",
+            "failed git fetch origin in /srv/readers/ankh exited 128\nfatal: no route to Uberwald\n",
+        );
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let outcome = reader_on(&mut part, "far");
+        let why = "cannot prepare the readers' folder /srv/readers/ankh on far: git fetch origin \
+                   in /srv/readers/ankh exited 128; its last lines: fatal: no route to Uberwald";
+        assert!(
+            matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [
+                Event::AgentStarted { .. },
+                Event::AgentNotStarted { why: said, .. },
+            ] if said == why)),
+            "{outcome:?}"
+        );
+        let said = calls_of(&calls);
+        assert_eq!(said.len(), 1, "no trust and no terminal: {said:?}");
     }
 
     fn env_of(start: &Start) -> BTreeMap<&str, &str> {

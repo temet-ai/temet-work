@@ -1,6 +1,7 @@
-//! The programs that make a work folder ready for an issue's author, switch a
-//! main folder back to its default branch after a merge and remove a worktree,
-//! and how the runner part reads what they print.
+//! The programs that make a work folder ready for an issue's author, and a
+//! project's readers' folder ready for its next reader, switch a main folder
+//! back to its default branch after a merge and remove a worktree, and how the
+//! runner part reads what they print.
 //!
 //! Each program is `sh -c SCRIPT sh ARGS...`, run to its end on the folder's
 //! machine with [`crate::Runner::exec_within`], so the same script runs on this
@@ -91,20 +92,87 @@ remove_folder() {
 	parent=$(cd -P -- "$(dirname -- "$1")" 2>/dev/null && pwd) ||
 		fail "refusing to remove $1: its folder cannot be entered"
 	case $parent/ in
-	"$root"/?*) ;;
+	"$root"/ | "$root"/?*) ;;
 	*) fail "refusing to remove $1: it does not lie under the worktrees folder $2" ;;
 	esac
 	run "rm -rf $1" rm -rf -- "$parent/$base"
 }
 "#;
 
-/// Makes the worktree at `$2` of the checkout at `$1` when it is missing, then
-/// fetches and puts it at the head of the default branch, detached, with
-/// nothing uncommitted. `git clean -fd` leaves ignored files, such as a build
-/// folder or a virtualenv, so the next setup starts warm. Anything else at the
-/// path, which is not a worktree of this checkout (one of a clone deleted and
-/// cloned again in place, a plain folder, another repository), is removed
-/// first, within the worktrees folder `$3`, and the worktree made again.
+/// `copy_instructions CHECKOUT PATH`: mirrors into `PATH` the checkout's
+/// instruction files git tracks in neither, never touching a tracked file, and
+/// lists them in `temet-work-instructions` in `PATH`'s git folder.
+const COPY_INSTRUCTIONS: &str = r#"is_instruction() {
+	case $1 in
+	CLAUDE.md | CLAUDE.local.md | AGENTS.md) return 0 ;;
+	*/../* | ../* | */..) return 1 ;;
+	.claude/rules/?* | .claude/agents/?* | .claude/skills/?* | .claude/commands/?*) return 0 ;;
+	esac
+	return 1
+}
+copy_instructions() {
+	ci_from=$1
+	ci_to=$2
+	ci_git=$(git -C "$ci_to" rev-parse --absolute-git-dir 2>/dev/null) ||
+		fail "git rev-parse --absolute-git-dir in $ci_to found no git folder"
+	ci_record=$ci_git/temet-work-instructions
+	ci_tracked=$ci_git/temet-work-tracked
+	ci_paths='CLAUDE.md CLAUDE.local.md AGENTS.md .claude/rules .claude/agents .claude/skills .claude/commands'
+	# shellcheck disable=SC2086
+	run "git ls-files in $ci_from" git -C "$ci_from" -c core.quotePath=false ls-files -- $ci_paths
+	ci_theirs=$out
+	# shellcheck disable=SC2086
+	run "git ls-files in $ci_to" git -C "$ci_to" -c core.quotePath=false ls-files -- $ci_paths
+	printf '%s\n%s\n' "$ci_theirs" "$out" >"$ci_tracked" || fail "cannot write $ci_tracked"
+	ci_wanted=$(cd "$ci_from" 2>/dev/null && {
+		for f in CLAUDE.md CLAUDE.local.md AGENTS.md; do
+			if [ -f "$f" ] || [ -L "$f" ]; then printf '%s\n' "$f"; fi
+		done
+		for d in .claude/rules .claude/agents .claude/skills .claude/commands; do
+			if [ -d "$d" ]; then find -H "$d" \( -type f -o -type l \) -print; fi
+		done
+	} | grep -vxF -f "$ci_tracked")
+	if [ -f "$ci_record" ]; then
+		while IFS= read -r f; do
+			[ -n "$f" ] && is_instruction "$f" || continue
+			if printf '%s\n' "$ci_wanted" | grep -qxF -- "$f"; then continue; fi
+			if grep -qxF -- "$f" "$ci_tracked"; then continue; fi
+			if [ -L "$ci_to/$f" ] || [ -f "$ci_to/$f" ]; then
+				run "rm $ci_to/$f" rm -f -- "$ci_to/$f"
+			fi
+			d=$(dirname "$f")
+			while [ "$d" != . ] && [ "$d" != .claude ] && rmdir "$ci_to/$d" 2>/dev/null; do
+				d=$(dirname "$d")
+			done
+		done <"$ci_record"
+	fi
+	: >"$ci_record" || fail "cannot write $ci_record"
+	while IFS= read -r f; do
+		[ -n "$f" ] && is_instruction "$f" || continue
+		if [ -d "$ci_to/$f" ] && [ ! -L "$ci_to/$f" ]; then continue; fi
+		if [ -L "$ci_from/$f" ]; then
+			if [ -L "$ci_to/$f" ] && [ "$(readlink "$ci_to/$f")" = "$(readlink "$ci_from/$f")" ]; then
+				printf '%s\n' "$f" >>"$ci_record"
+				continue
+			fi
+		elif [ ! -L "$ci_to/$f" ] && cmp -s "$ci_from/$f" "$ci_to/$f"; then
+			printf '%s\n' "$f" >>"$ci_record"
+			continue
+		fi
+		run "mkdir -p for $ci_to/$f" mkdir -p -- "$(dirname "$ci_to/$f")"
+		run "rm $ci_to/$f" rm -f -- "$ci_to/$f"
+		run "cp $ci_from/$f to $ci_to/$f" cp -P -- "$ci_from/$f" "$ci_to/$f"
+		printf '%s\n' "$f" >>"$ci_record"
+	done <<EOF
+$ci_wanted
+EOF
+	rm -f -- "$ci_tracked"
+}
+"#;
+
+/// Makes `$2` a worktree of the checkout `$1` (removing anything else there
+/// within `$3`), detached at the fetched default branch's head with nothing
+/// uncommitted but ignored files, then copies in the instruction files.
 const WORKTREE: &str = r#"checkout=$1
 path=$2
 worktrees=$3
@@ -121,6 +189,7 @@ default_branch "$path"
 run "git checkout --detach origin/$default in $path" git -C "$path" checkout --quiet --detach --force "origin/$default"
 run "git reset --hard origin/$default in $path" git -C "$path" reset --quiet --hard "origin/$default"
 run "git clean -fd in $path" git -C "$path" clean -fdq
+copy_instructions "$checkout" "$path"
 echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
 
@@ -245,7 +314,18 @@ pub(crate) fn script(body: &str, args: &[&str], git: bool) -> Program {
 /// at `checkout`, removing anything else at `path` only within the worktrees
 /// folder `worktrees` (empty: nothing is removed).
 pub fn worktree(checkout: &str, path: &str, worktrees: &str) -> Program {
-    script(WORKTREE, &[checkout, path, worktrees], true)
+    script(
+        &format!("{COPY_INSTRUCTIONS}{WORKTREE}"),
+        &[checkout, path, worktrees],
+        true,
+    )
+}
+
+/// The program that makes the readers' folder `path` a fresh worktree of
+/// `checkout`, as [`worktree`] does an author's, removing anything else there
+/// only within the readers' folder `readers`.
+pub fn readers_folder(checkout: &str, path: &str, readers: &str) -> Program {
+    worktree(checkout, path, readers)
 }
 
 /// The program that checks the main folder at `path`.

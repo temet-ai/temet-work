@@ -370,7 +370,9 @@ A brief file is read from the default branch with the config, and its text is ad
 role's brief under the project's name, within the brief's byte limit (`docs/commands.md`,
 "What a brief holds"). It is how a project gives its agents its own rules for a role. The
 agents read the repository's `AGENTS.md` or `CLAUDE.md` themselves, so a brief file is for
-what a role needs on top of that.
+what a role needs on top of that. Authors do so in their work folder, and readers in the
+checkout they share on a machine that has one ("Where authors work", below). A reader on a
+machine with no checkout of the project runs in an empty folder and reads none of them.
 
 The file's values are settings (`docs/settings.md`), recorded as set by `project file`.
 `temet-work settings` lists one as `project, set by project file`. A value a person sets
@@ -777,9 +779,16 @@ small", has the details.
 ## Where authors work
 
 Each issue's author works in a folder of its own: a worktree, or the project's main folder.
-A refiner, reviewer, arbiter or investigator never works in one: it runs in an empty folder
-of the daemon's, `readers/PROJECT` beside the event log, which the daemon makes before such
-an agent starts and never empties.
+A refiner, reviewer, arbiter or investigator never works in one: it runs in the daemon's
+folder for its project, `readers/PROJECT` beside the event log. On a machine where the
+configuration gives the project a checkout (`path`, `folders_in` or a `[[project.checkout]]`),
+that folder is a detached git worktree of the checkout, shared by all the project's readers
+there. Before each reader starts, the daemon makes it when it is missing, fetches, and puts it
+at the head of the default branch with nothing uncommitted, as it does an author's worktree
+("Worktrees", below). It runs no `setup` there, and the readers build nothing in it. A plain
+folder already at that path, as one from before readers shared a checkout, is removed first.
+On a machine with no checkout of the project the folder is empty: the daemon makes it before
+such an agent starts and never empties it.
 
 Before each agent starts in a folder, the `claude` runtime marks the folder trusted
 (`hasTrustDialogAccepted`) in Claude Code's own user file, `.claude.json` in the folder
@@ -818,7 +827,15 @@ Before an issue's author starts in a worktree, temet-work makes it ready:
 2. It puts the worktree at the head of the default branch, detached, since your checkout
    holds the default branch itself.
 3. It removes whatever an earlier author left uncommitted.
-4. It runs the project's `setup` there, such as `uv sync`.
+4. It copies in the instruction files your checkout has and git tracks in neither:
+   `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at the top, and the files under
+   `.claude/rules`, `.claude/agents`, `.claude/skills` and `.claude/commands`. A file git
+   tracks is never written over. A copy whose file your checkout no longer has is removed.
+   Settings files, hooks and the rest of `.claude` are not copied. A checkout that keeps these
+   files out of git with `.git/info/exclude` keeps them out of its worktrees too, since they
+   share that file. One that only leaves them untracked shows them as untracked in the
+   worktree, where `git add -A` would commit them.
+5. It runs the project's `setup` there, such as `uv sync`.
 
 The author starts only after `setup` exits 0, so no author branches from leftover changes or
 works without the project's dependencies. A `setup` that fails starts no author, and
@@ -1566,8 +1583,10 @@ problem: the reading is shown, and the loop decides nothing on it.
 
 A refiner, reviewer, arbiter or investigator on another machine runs in the daemon's folder for
 its project at the same path as on the daemon's machine (`readers/PROJECT` beside the event
-log), so that machine's user must be able to make that path. Before such an agent starts,
-herdr-core runs `sh -c 'mkdir -p -- "$1" && shift && { [ $# -eq 0 ] || exec "$@"; }' sh PATH`
+log), so that machine's user must be able to make that path. Where that machine has a checkout
+of the project, herdr-core first runs the worktree script there, which makes the folder a
+worktree of that checkout ("Where authors work", above). Then herdr-core runs
+`sh -c 'mkdir -p -- "$1" && shift && { [ $# -eq 0 ] || exec "$@"; }' sh PATH`
 there, followed by the trust command when the runtime has one. It makes the folder, then
 trusts it. A folder already there is left as it is. The program is `sh`, so a failure line
 names `sh`, and ends with the first line the failing step wrote to standard error.

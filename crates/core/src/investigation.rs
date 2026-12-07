@@ -308,6 +308,18 @@ impl World {
         (machine, folder)
     }
 
+    /// What the readers' folder a group's investigator runs in is: a checkout of
+    /// the group's first repository on its machine, or an empty folder
+    /// ([`World::readers_folder_on`]).
+    pub(crate) fn investigator_reads(&self, group: &Group) -> crate::placement::ReadersFolder {
+        let (machine, _) = self.investigator_place(group);
+        self.group_repos(group)
+            .into_iter()
+            .next()
+            .map(|first| self.readers_folder_on(&first, &machine))
+            .unwrap_or_default()
+    }
+
     /// The milestone an investigator's issue gets when it names none: the last of
     /// its group's, none when the group names none.
     pub fn filing_milestone(&self, group: &Group) -> Option<MilestoneId> {
@@ -372,6 +384,7 @@ impl World {
                     brief::Workplace {
                         folder,
                         shared: false,
+                        reads: self.investigator_reads(g),
                         held: Vec::new(),
                         notes: self.brief_notes(&self.group_repos(g), Role::Investigator),
                         issue_notes: Vec::new(),

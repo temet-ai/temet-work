@@ -1547,3 +1547,163 @@ fn folder_failures_back_off_to_thirty_minutes_and_reset_after_success() {
         );
     }
 }
+
+/// Runs `program` on this machine as the part would, and reads its verdict.
+fn verdict(r: &Repos, program: &Program) -> Option<runner::prepare::Said> {
+    let out = Local::new(&r.root).exec(None, program).expect("it runs");
+    runner::prepare::said(&out)
+}
+
+/// The readers' folder of watch under the test's folder, and the readers'
+/// folder it is in.
+fn readers_of_watch(r: &Repos) -> (PathBuf, PathBuf) {
+    let readers = r.root.join("readers");
+    (readers.join("watch"), readers)
+}
+
+/// The program that makes and refreshes the readers' folder of watch.
+fn readers_folder(r: &Repos) -> Program {
+    let (path, readers) = readers_of_watch(r);
+    runner::prepare::readers_folder(
+        &r.watch.display().to_string(),
+        &path.display().to_string(),
+        &readers.display().to_string(),
+    )
+}
+
+#[test]
+fn a_plain_readers_folder_is_replaced_by_a_worktree_at_origins_head_and_moved_on_to_a_newer_one() {
+    let r = repos("readers");
+    let (path, _) = readers_of_watch(&r);
+    std::fs::create_dir_all(path.join("scratch")).expect("mkdir");
+    std::fs::write(path.join("notes.txt"), "the dragon\n").expect("write");
+    std::fs::write(path.join("scratch/plan"), "find it\n").expect("write");
+    let main = git(&r.origin, &["rev-parse", "main"]);
+    assert_eq!(
+        verdict(&r, &readers_folder(&r)),
+        Some(runner::prepare::Said::Done {
+            commit: Some(main.clone())
+        })
+    );
+    assert!(detached_at(&path, &main));
+    assert!(worktree_of_checkout(&r, &path));
+    assert!(!path.join("notes.txt").exists() && !path.join("scratch").exists());
+    assert_eq!(git(&path, &["status", "--porcelain"]), "");
+    std::fs::write(path.join("README"), "Nobby was here\n").expect("write");
+    let head = push_to_origin(&r, "The Night Watch, at Pseudopolis Yard\n");
+    assert!(matches!(
+        verdict(&r, &readers_folder(&r)),
+        Some(runner::prepare::Said::Done { .. })
+    ));
+    assert!(detached_at(&path, &head));
+    assert_eq!(
+        std::fs::read_to_string(path.join("README")).expect("read"),
+        "The Night Watch, at Pseudopolis Yard\n"
+    );
+}
+
+/// Writes `text` at `rel` under `dir`, making its folders.
+fn put(dir: &Path, rel: &str, text: &str) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(path, text).expect("write");
+}
+
+fn read(dir: &Path, rel: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(rel)).ok()
+}
+
+#[test]
+fn a_work_folder_gets_the_instruction_files_its_checkout_keeps_untracked_and_nothing_else() {
+    let r = repos("instructions");
+    put(&r.seed, "AGENTS.md", "How the Watch works\n");
+    put(&r.seed, ".claude/rules/oath.md", "Keep the peace\n");
+    git(&r.seed, &["add", "."]);
+    git(&r.seed, &["commit", "--quiet", "-m", "Write the oath down"]);
+    git(&r.seed, &["push", "--quiet", "../origin.git", "main"]);
+    put(&r.watch, ".git/info/exclude", ".claude/\nCLAUDE.md\n");
+    let copied = [
+        ("CLAUDE.md", "Vimes's rules\n"),
+        ("CLAUDE.local.md", "Vimes's own notes\n"),
+        (".claude/rules/patrol.md", "Walk the beat\n"),
+        (".claude/agents/carrot.md", "An honest constable\n"),
+        (".claude/skills/clacks/SKILL.md", "Send a clacks\n"),
+        (".claude/skills/clacks/codes.txt", "GNU Terry Pratchett\n"),
+        (".claude/commands/curfew.md", "Ring the bell\n"),
+    ];
+    for (rel, text) in copied {
+        put(&r.watch, rel, text);
+    }
+    let left = [
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".claude/hooks/check.sh",
+        ".claude/worktrees/old/README",
+        ".claude/memory/MEMORY.md",
+        ".claude/lessons/one.md",
+        "README.local",
+    ];
+    for rel in left {
+        put(&r.watch, rel, "not an instruction file\n");
+    }
+    put(&r.watch, "AGENTS.md", "Vimes's draft\n");
+    put(&r.watch, ".claude/rules/oath.md", "Vimes's draft oath\n");
+
+    let (path, _) = readers_of_watch(&r);
+    assert!(matches!(
+        verdict(&r, &readers_folder(&r)),
+        Some(runner::prepare::Said::Done { .. })
+    ));
+    let mut part = part(Local::new(&r.root));
+    let w = worktree_world(&r, LOCAL, None);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    for dir in [path.clone(), r.worktree(1)] {
+        for (rel, text) in copied {
+            assert_eq!(read(&dir, rel).as_deref(), Some(text), "{rel} in {dir:?}");
+        }
+        for rel in left {
+            assert!(!dir.join(rel).exists(), "{rel} in {dir:?}");
+        }
+        assert_eq!(
+            read(&dir, "AGENTS.md").as_deref(),
+            Some("How the Watch works\n")
+        );
+        assert_eq!(
+            read(&dir, ".claude/rules/oath.md").as_deref(),
+            Some("Keep the peace\n")
+        );
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "?? CLAUDE.local.md");
+        assert_eq!(
+            git(&dir, &["clean", "-fdn"]),
+            "Would remove CLAUDE.local.md"
+        );
+    }
+
+    std::fs::remove_file(r.watch.join(".claude/rules/patrol.md")).expect("rm");
+    std::fs::remove_dir_all(r.watch.join(".claude/skills/clacks")).expect("rm");
+    put(&r.watch, "CLAUDE.md", "Vimes's rules, revised\n");
+    put(&path, ".claude/rules/nobby.md", "Nobby's own rule\n");
+    assert!(matches!(
+        verdict(&r, &readers_folder(&r)),
+        Some(runner::prepare::Said::Done { .. })
+    ));
+    assert!(!path.join(".claude/rules/patrol.md").exists());
+    assert!(
+        !path.join(".claude/skills").exists(),
+        "the emptied folders go"
+    );
+    assert_eq!(
+        read(&path, "CLAUDE.md").as_deref(),
+        Some("Vimes's rules, revised\n")
+    );
+    assert_eq!(
+        read(&path, "CLAUDE.local.md").as_deref(),
+        Some("Vimes's own notes\n"),
+        "copied again after the clean"
+    );
+    assert_eq!(
+        read(&path, ".claude/rules/oath.md").as_deref(),
+        Some("Keep the peace\n")
+    );
+    assert!(path.join(".claude/rules/nobby.md").exists());
+}

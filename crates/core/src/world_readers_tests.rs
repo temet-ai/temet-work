@@ -207,3 +207,157 @@ fn an_agents_folder_is_its_work_folder_or_else_its_readers_folder() {
     assert_eq!(folder_of("reviewer-1"), readers_of_watch());
     assert_eq!(folder_of("investigator-1"), readers_of_watch());
 }
+
+/// Where the person's checkout of watch is on this machine in these tests.
+const CHECKOUT: &str = "/home/vimes/watch";
+
+/// author_1_holds_the_only_folder, with a worktree folder of watch on this
+/// machine, `w2`, of the checkout at [`CHECKOUT`].
+fn with_a_checkout_here() -> World {
+    let mut w = author_1_holds_the_only_folder();
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("w2"),
+        project: pid("watch"),
+        machine: MachineId::new(LOCAL),
+        path: "/srv/temet-work/worktrees/watch/2".into(),
+        kind: crate::model::FolderKind::Worktree {
+            checkout: CHECKOUT.into(),
+        },
+    });
+    w
+}
+
+/// The checkout at [`CHECKOUT`], which the person made.
+fn checkout() -> crate::placement::Checkout {
+    crate::placement::Checkout {
+        path: CHECKOUT.into(),
+        clones: false,
+    }
+}
+
+/// The words a reader in a checkout its project's readers share is told.
+const IN_A_CHECKOUT: &str =
+    "This folder is a checkout of the project's default branch at its head.";
+
+/// The words a reader in an empty readers' folder is told.
+const NOT_YOURS: &str = "This folder is not yours";
+
+#[test]
+fn a_reader_on_a_machine_with_a_checkout_of_its_project_shares_a_worktree_of_it() {
+    let w = with_a_checkout_here();
+    let watch = pid("watch");
+    assert_eq!(
+        w.checkout_on(&watch, &MachineId::new(LOCAL)),
+        Some(checkout())
+    );
+    for role in [Role::Refiner, Role::Reviewer, Role::Arbiter] {
+        let launch = reader(&w, role, &watch_12());
+        in_readers_folder(&launch);
+        assert_eq!(
+            w.readers_checkout(&launch),
+            Some((watch.clone(), checkout())),
+            "{role:?}"
+        );
+        assert!(launch.brief.task.contains(IN_A_CHECKOUT), "{role:?}");
+        assert!(!launch.brief.task.contains(NOT_YOURS), "{role:?}");
+    }
+}
+
+#[test]
+fn a_reader_on_a_machine_with_no_checkout_of_its_project_keeps_the_empty_folder() {
+    let w = author_1_holds_the_only_folder();
+    let launch = reader(&w, Role::Refiner, &watch_12());
+    in_readers_folder(&launch);
+    assert_eq!(w.checkout_on(&pid("watch"), &MachineId::new(LOCAL)), None);
+    assert_eq!(w.readers_checkout(&launch), None);
+    assert!(launch.brief.task.contains(NOT_YOURS));
+    assert!(
+        launch
+            .brief
+            .task
+            .contains("not as the files in this folder stand")
+    );
+    let mut w = with_a_checkout_here();
+    w.apply(&Event::SettingSet {
+        scope: Scope::Task(watch_12()),
+        role: Some(Role::Reviewer),
+        key: "machine".into(),
+        value: Value::Text("uberwald".into()),
+        by: "person".into(),
+    });
+    let launch = reader(&w, Role::Reviewer, &watch_12());
+    assert_eq!(launch.machine, MachineId::new("uberwald"));
+    assert_eq!(w.readers_checkout(&launch), None);
+    assert!(launch.brief.task.contains(NOT_YOURS));
+}
+
+#[test]
+fn a_main_folder_is_a_checkout_and_one_leaving_the_configuration_is_none() {
+    let mut w = author_1_holds_the_only_folder();
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("main"),
+        project: pid("watch"),
+        machine: MachineId::new(LOCAL),
+        path: CHECKOUT.into(),
+        kind: crate::model::FolderKind::Main,
+    });
+    let watch = pid("watch");
+    let here = MachineId::new(LOCAL);
+    assert_eq!(w.checkout_on(&watch, &here), Some(checkout()));
+    w.apply(&Event::FolderRemoved {
+        folder: FolderId::new("main"),
+    });
+    assert_eq!(w.checkout_on(&watch, &here), None);
+}
+
+#[test]
+fn an_author_is_never_given_the_readers_folder() {
+    let w = with_a_checkout_here();
+    let launch = w
+        .launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &watch_12(),
+            Some(&FolderId::new("w1")),
+        )
+        .expect("launch");
+    assert_eq!(launch.brief.folder, Some("/srv/watch/w1".into()));
+    assert_eq!(w.readers_checkout(&launch), None);
+    assert!(!launch.brief.task.contains(IN_A_CHECKOUT));
+    let launch = w
+        .launch(&GroupId::new("watch"), Role::Author, &watch_12(), None)
+        .expect("launch");
+    assert_eq!(launch.brief.folder, None);
+    assert_eq!(w.readers_checkout(&launch), None);
+    assert!(
+        w.folders
+            .values()
+            .all(|f| Some(std::path::PathBuf::from(&f.path)) != readers_of_watch())
+    );
+}
+
+#[test]
+fn an_investigator_reads_its_first_repository_in_the_shared_checkout() {
+    let mut w = with_a_checkout_here();
+    w.apply(&Event::InvestigationStarted {
+        group: GroupId::new("watch"),
+        agent: AgentId::new("investigator-1"),
+        at_ms: 0,
+    });
+    let launch = w
+        .launch_investigator(&GroupId::new("watch"))
+        .expect("launch");
+    in_readers_folder(&launch);
+    assert_eq!(
+        w.readers_checkout(&launch),
+        Some((pid("watch"), checkout()))
+    );
+    assert!(
+        launch
+            .brief
+            .task
+            .contains("This folder is a checkout of watch's default branch at its head"),
+        "{}",
+        launch.brief.task
+    );
+}

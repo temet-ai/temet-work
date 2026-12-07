@@ -1,16 +1,37 @@
-//! Where an agent runs: the work folders an author is given on the machine its
-//! `machine` setting names, the issues waiting because none is free there, and
-//! the readers' folder a refiner, reviewer, arbiter or investigator runs in
-//! (`docs/settings.md`). A set value is never passed over for a folder on another
-//! machine. Also whether a ready issue starts at all once a folder is free, and
-//! why not (`docs/configuration.md`).
+//! Where an agent runs: an author's work folders on its machine, the issues
+//! waiting for one, a reader's folder and the checkout it shares, and why a ready
+//! issue does not start (`docs/settings.md`, `docs/configuration.md`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use crate::ids::{FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
-use crate::model::{Group, Issue, Role, Stage};
+use crate::launch::Launch;
+use crate::model::{FolderKind, Group, Issue, Role, Stage};
 use crate::world::{LOCAL, World};
+
+/// A person's checkout of a project on one machine ([`World::checkout_on`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    /// Where it is on that machine.
+    pub path: String,
+    /// Whether the daemon clones it when it is missing
+    /// ([`crate::model::Folder::clones`]).
+    pub clones: bool,
+}
+
+/// What a reader's folder is, which says how the reader reads the code
+/// ([`World::readers_folder_on`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReadersFolder {
+    /// An empty folder, or none: the reader reads the code through temet-work's
+    /// read commands.
+    #[default]
+    Empty,
+    /// A checkout of this project's default branch at its head, shared with
+    /// the project's other readers on the machine: the reader reads its files.
+    Checkout(ProjectId),
+}
 
 /// A ready issue whose author waits for a work folder on the machine its
 /// `machine` setting names.
@@ -108,12 +129,72 @@ impl World {
             .map_or_else(|| issue.id.project.clone(), |p| p.id.clone())
     }
 
-    /// The folder readers of `project` run in: its subfolder of the daemon's
-    /// readers' folder ([`World::readers`]). It is no checkout, no author is
-    /// given it, and the readers of one project share it. None when the world
-    /// has no readers' folder.
+    /// The folder the readers of `project` on one machine share, in the daemon's
+    /// readers' folder ([`World::readers`]); no author is given it. None when
+    /// the world has no readers' folder.
     pub fn readers_folder(&self, project: &ProjectId) -> Option<PathBuf> {
         self.readers.as_ref().map(|r| r.join(&project.0))
+    }
+
+    /// The checkout of `project` on `machine` that a listed worktree folder is
+    /// made from, or a main folder is; a folder leaving or being removed, and a
+    /// clone listed by path, give none.
+    pub fn checkout_on(&self, project: &ProjectId, machine: &MachineId) -> Option<Checkout> {
+        self.folders
+            .values()
+            .filter(|f| {
+                f.project == *project && f.machine == *machine && !f.leaving && f.removing.is_none()
+            })
+            .find_map(|f| match &f.kind {
+                FolderKind::Worktree { checkout } => Some(Checkout {
+                    path: checkout.clone(),
+                    clones: f.clones,
+                }),
+                FolderKind::Main => Some(Checkout {
+                    path: f.path.clone(),
+                    clones: f.clones,
+                }),
+                FolderKind::Clone => None,
+            })
+    }
+
+    /// What the readers' folder of `project` on `machine` is: a checkout
+    /// shared by the project's readers there, or an empty folder.
+    pub fn readers_folder_on(&self, project: &ProjectId, machine: &MachineId) -> ReadersFolder {
+        if self.readers.is_some() && self.checkout_on(project, machine).is_some() {
+            ReadersFolder::Checkout(project.clone())
+        } else {
+            ReadersFolder::Empty
+        }
+    }
+
+    /// What the readers' folder a reader of `role` on `issue` runs in is
+    /// ([`World::reader_place`]).
+    pub fn reader_reads(&self, issue: &Issue, role: Role) -> ReadersFolder {
+        let (machine, _) = self.reader_place(issue, role);
+        self.readers_folder_on(&self.folders_of(issue), &machine)
+    }
+
+    /// The project and checkout a reader's launch makes its readers' folder a
+    /// worktree of before it starts; none for an author, an agent in no folder,
+    /// or a machine with no checkout of the project.
+    pub fn readers_checkout(&self, launch: &Launch) -> Option<(ProjectId, Checkout)> {
+        if launch.folder.is_some() || launch.brief.role == Role::Author {
+            return None;
+        }
+        let folder = launch.brief.folder.as_ref()?;
+        let project = match &launch.brief.issue {
+            Some(id) => self.folders_of(self.issues.get(id)?),
+            None => self
+                .group_repos(self.groups.get(&launch.group)?)
+                .into_iter()
+                .next()?,
+        };
+        if self.readers_folder(&project).as_ref() != Some(folder) {
+            return None;
+        }
+        let checkout = self.checkout_on(&project, &launch.machine)?;
+        Some((project, checkout))
     }
 
     /// The machine and folder a reader of `role` on `issue` runs in: the
