@@ -94,9 +94,9 @@ pub fn column_widths(
         .collect()
 }
 
-/// The scroll position, from the board's left, that brings the selected card's column out from
-/// under a pane lying over the board's right, stopping only where a column starts, or `None`
-/// when the card shows beside it.
+/// The scroll that brings `column` out from under a pane over the board's right, at a column's
+/// start, or `None` when it shows beside it. `starts` and `widths` are the columns', `scroll` how
+/// far the board has scrolled, and `edge` where the pane's left edge rests, all from its left.
 pub fn scroll_beside_pane(
     starts: &[Pixels],
     widths: &[Pixels],

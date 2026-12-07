@@ -1,6 +1,6 @@
 //! HoldControl: whether temet-work's daemon is running or held, and the one control that holds
-//! or resumes it, in its `inline` form in a StatusBar. While a hold or resume is sent its button
-//! is busy, and a failure shows after it in the danger colour with its reason on hover.
+//! or resumes it, in a StatusBar; with no daemon answering it says so. While a hold or resume is
+//! sent its button is busy, and a failure shows after it in the danger colour, reason on hover.
 
 use std::rc::Rc;
 

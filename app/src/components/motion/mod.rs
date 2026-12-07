@@ -353,8 +353,8 @@ impl Element for Area {
 }
 
 /// One item of a layout that travels when its place changes. An item the person moved (`lead`)
-/// goes over the others, and an item new to the layout opens downward once the others have made
-/// room.
+/// goes over the others, and a new item opens downward once the others have made room. Under
+/// reduced motion it takes its new place at once and fades in.
 pub struct Travel {
     key: SharedString,
     places: Places,
@@ -581,7 +581,8 @@ impl Clip {
     }
 
     /// An item playing one of the clip steps of [`steps`] since `since`: closing to an edge or
-    /// opening from one. `None` once a closing item has gone.
+    /// opening from one, or under reduced motion fading or taking its end state at once. `None`
+    /// once a closing item has gone.
     pub fn playing(
         id: (&str, bool, usize),
         since: Instant,
@@ -760,8 +761,8 @@ struct Ticked {
 }
 
 /// A number or a short phrase that changes in place (tick): the old value rises out of its box
-/// while the new one rises in, and the box is as wide as the longer of the two. Its text takes
-/// the look of the element around it.
+/// while the new one rises in, in a box as wide as the longer, or as tick's reduced rule says.
+/// Its text takes the look of the element around it.
 #[derive(IntoElement)]
 pub struct Tick {
     id: ElementId,
@@ -892,6 +893,7 @@ struct Changed {
 
 /// A region whose content changes in place (change), such as the issue pane when another issue
 /// is picked: the old content closes upward to its top edge, then the new opens downward from it.
+/// Under reduced motion each fades.
 #[derive(IntoElement)]
 pub struct Change {
     id: ElementId,

@@ -48,8 +48,8 @@ pub fn installed_build(exe: &Path) -> Option<String> {
 }
 
 /// A watch on the executable at `exe`: `changes` gets one message each time the file is
-/// created, replaced, removed or written. The watch is on the file's folder, so a new file
-/// renamed over it is seen; dropping the watch ends it.
+/// created, replaced, removed or written, and not when it is read or run. The watch is on the
+/// file's folder, so a new file renamed over it is seen; dropping the watch ends it.
 pub struct InstalledWatch {
     _watcher: notify::RecommendedWatcher,
     /// One message per change of the file.

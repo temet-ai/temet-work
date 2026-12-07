@@ -100,8 +100,8 @@ pub enum AddEvent {
 }
 
 /// The questions of [`QUESTIONS`] the Questions screen asks, in that order, as `temet-work add`
-/// asks them, leaving out those that the repository and the machine file in `says` answer. A
-/// question this list does not name is asked.
+/// asks them: `path` with no checkout here, `does` and `agent` for a new group, `runtime`, `model`
+/// and `effort` for a new agent too, and `effort` only when its runtime takes one. Any other is asked.
 pub fn asked(says: &RepoSays, answers: &Answers) -> Vec<&'static Question> {
     let new = |flag: &str, listed: &[String]| {
         let id = answers.get(flag).map_or("", |a| a.trim());
