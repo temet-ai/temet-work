@@ -25,7 +25,7 @@ List every point of every earlier round of this review and any arbiter FIX (the 
 
 ## What to check
 
-1. **The issue is in the format.** It has What it is for, What changes, Done when (each line says how and where it is checked) and Out of scope. The plan stage rewrites a thin issue into them; a section still missing, or a Done when line that names no check, is a point.
+1. **The issue is in the format.** It has What it is for, What changes, Done when (each line says how and where it is checked) and Out of scope. The planner keeps the filer's words unchanged under `## Asked` at the top and adds the sections below it; a section still missing, or a Done when line that names no check, is a point.
 2. **The issue's decisions are in the plan.** Each decision the issue states appears in a step, said the same way. One the plan leaves out, renames or changes without saying why is a point.
 3. **No contradictions.** No step contradicts another, the issue, or the plan's own numbers. Where the issue left a choice open, the plan picks one and says why.
 4. **No collisions.** For each function the plan changes, find any other open issue whose plan or Related line changes it. Say which goes first, or ask for the issue to be linked as blocked by #M (`temet-work depend ISSUE ON`), with the reason in the plan.
