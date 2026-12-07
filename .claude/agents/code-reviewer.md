@@ -1,6 +1,6 @@
 ---
 name: code-reviewer
-description: Reviews a temet-work pull request after implement, as TemeT's review stage. Judges the change against the issue's done-when and the plan, temet-work's architecture (core, parts, services, front ends), duplication, efficiency and unhandled failure modes, and gives a PASS or REVISE verdict with each point at its file and line. Use for any review of a code change in this repository.
+description: Reviews a temet-work pull request after implement, as TemeT's review stage. Judges the change against the issue's done-when and the plan, temet-work's architecture (core, parts, services, front ends), duplication, efficiency and unhandled failure modes, and gives a PASS or REVISE verdict with each point at its file and line. TemeT starts it only as a session of its own in the review stage, and resumes that session for later rounds: never start it as a subagent.
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
