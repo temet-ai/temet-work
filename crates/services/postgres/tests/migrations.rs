@@ -126,6 +126,7 @@ fn the_reader_role_reads_only_the_read_schema_and_writes_nothing() {
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
+            // mike-keep: rust-sql-from-string every statement here is a literal in this test, formatted only with a fixed view name
             let out = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
                 .execute(&mut *conn)
                 .await

@@ -37,6 +37,7 @@ fn answer(stream: UnixStream, runs: &Sender<String>) {
 
 #[test]
 fn an_agents_terminal_run_carries_its_herdr_space_tab_and_name() {
+    // mike-keep: rust-temp-dir the folder is made new with mode 0700 below; a path that exists fails the test
     let folder = std::env::temp_dir().join(format!("temet-work-herdr-{}", std::process::id()));
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -133,6 +134,7 @@ fn answer_together(stream: UnixStream, of: usize, arrived: &(Mutex<usize>, Condv
 
 #[test]
 fn five_starts_at_once_each_reach_the_core_without_waiting_for_the_others() {
+    // mike-keep: rust-temp-dir the folder is made new with mode 0700 below; a path that exists fails the test
     let folder =
         std::env::temp_dir().join(format!("temet-work-herdr-together-{}", std::process::id()));
     std::fs::DirBuilder::new()

@@ -263,8 +263,7 @@ impl Tracker for Bridged {
         })
     }
 
-    /// Asked only of a program that speaks tracker 1.1 or later, which added
-    /// it.
+    /// Asked only of a program that speaks tracker 1.1 or later.
     fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
         Box::pin(async move {
             if self.minor < 1 {
@@ -341,14 +340,12 @@ impl Tracker for Bridged {
         })
     }
 
-    /// A program that speaks tracker 1.2 or later links issues: 1.2 added
-    /// `block`.
+    /// A program that speaks tracker 1.2 or later links issues.
     fn links(&self) -> bool {
         self.minor >= 2
     }
 
-    /// Asked only of a program that speaks tracker 1.2 or later, which added
-    /// it.
+    /// Asked only of a program that speaks tracker 1.2 or later.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         Box::pin(async move {
             if self.minor < 2 {

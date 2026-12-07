@@ -1033,6 +1033,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
     assert_eq!(loaded(&store).expect("a load"), world);
 
     let mut conn = db.conn();
+    // mike-keep: rust-sql-from-string each statement is a string literal of this array and takes no input
     for sql in [
         "UPDATE temet_work.steps SET body = body - 'brief' - 'runtime' - 'model' - 'effort'
             - 'session' - 'base' - 'issue_text' - 'corpus'",
@@ -1040,6 +1041,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
             - 'corpus'",
         "UPDATE temet_work.folders SET body = body - 'prepared_commit'",
     ] {
+        // mike-keep: rust-sql-from-string `sql` is one of the three literals above and takes no input
         db.rt
             .block_on(sqlx::raw_sql(sql).execute(&mut conn))
             .expect("the row is made old");

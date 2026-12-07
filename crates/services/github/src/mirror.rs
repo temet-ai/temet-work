@@ -291,8 +291,9 @@ async fn linked_branches(api: &Api, repo: &str) -> Result<shape::Linked, String>
     Ok(out)
 }
 
-/// Reads `repo` from GitHub into its state, keeping what the next read needs
-/// in `held`.
+/// Reads `repo` from GitHub into its state, keeping what the next read needs in
+/// `held`. A failed read of the linked branches, as for a token that may not ask
+/// GraphQL, keeps the branches last read.
 async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value, Error> {
     let r = format!("/repos/{repo}");
     let week_ago = now.saturating_sub(7 * 86_400_000);

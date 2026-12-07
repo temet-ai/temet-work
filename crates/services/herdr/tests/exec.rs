@@ -45,6 +45,7 @@ fn answer(stream: UnixStream, asked: &Asked) {
 }
 
 fn stand_in(case: &str) -> (PathBuf, Asked, Herdr) {
+    // mike-keep: rust-temp-dir the folder is made new with mode 0700 below; a path that exists fails the test
     let folder = std::env::temp_dir().join(format!(
         "temet-work-herdr-exec-{case}-{}",
         std::process::id()

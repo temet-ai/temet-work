@@ -7,9 +7,7 @@ use ::harness::input::{InputBox, after_mark, bottom, lines, shows_any};
 /// The prompt mark at the start of the box's line.
 const MARK: char = '›';
 
-/// The placeholders Codex shows in an empty box. `Ask Codex to do anything`
-/// was recorded from codex-cli 0.172.0; the others are the ones its TUI picks
-/// from for a new session, which were not seen on this machine.
+/// The placeholders Codex shows in an empty box, one picked for each new session.
 const PLACEHOLDERS: [&str; 9] = [
     "Ask Codex to do anything",
     "Explain this codebase",

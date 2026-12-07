@@ -388,9 +388,9 @@ fn labels_of(v: Option<&Value>) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Whether a terminal that has not finished lost its program: it carries the `reason`
-/// the program ended for, its argv no longer starts with the `program` label, or, with
-/// no such label, it is an agent's with a one-word argv. Not when no argv is listed.
+/// Whether a terminal that has not finished lost its program: it carries the `reason` the
+/// program ended for, its argv no longer starts with the `program` label, or, started before
+/// that label, it is an agent's with a one-word argv. Not when no argv is listed.
 fn lost(t: &Value, labels: &BTreeMap<String, String>) -> bool {
     if t.get("reason")
         .and_then(Value::as_str)

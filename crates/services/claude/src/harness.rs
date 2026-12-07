@@ -1,10 +1,6 @@
 //! Claude Code sessions: `claude --permission-mode auto [--model M] [--effort E]
-//! [--session-id ID] TASK` starts an interactive session with the task as its
-//! first prompt, and [`Claude::usage`] reads its context and usage from the transcript.
-
-//! [`Claude::trust`] marks a folder trusted in Claude Code's user file, and an
-//! agent under a declared account runs with `CLAUDE_CONFIG_DIR` set to that
-//! account's folder ([`Claude::account_var`]).
+//! [--session-id ID] TASK` starts an interactive session with the task as its first
+//! prompt; [`Claude::trust`] trusts its folder and [`Claude::usage`] reads its transcript.
 
 use std::path::Path;
 

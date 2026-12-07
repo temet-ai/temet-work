@@ -232,8 +232,8 @@ pub fn run_command(command: &str, dir: &Path, input: &[u8]) -> StatusLine {
 }
 
 /// What the status line command does for `input`: keeps its windows in the file of
-/// `claude_dir` under `state` with the login in `claude_json`, then runs the person's
-/// own command and gives back its output. With [`NESTED_VAR`] set it does neither.
+/// `claude_dir` under `state` with the login in `claude_json`, then runs the person's own
+/// command, even when that file cannot be written. With [`NESTED_VAR`] set it does neither.
 pub fn run(
     input: &[u8],
     state: &Path,

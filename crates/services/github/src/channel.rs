@@ -93,9 +93,9 @@ pub struct Channels {
 }
 
 impl Channels {
-    /// Channels whose secrets are in `secrets`, one file per repository at
-    /// `OWNER/NAME`; with none, no signature is checked. They share the REST API's
-    /// HTTP client once given it ([`Channels::sharing`]).
+    /// Channels whose secrets are in `secrets`, one file per repository at `OWNER/NAME`
+    /// readable by its owner only, a file others can read being refused; with none, no
+    /// signature is checked. They share the REST API's client ([`Channels::sharing`]).
     pub fn new(secrets: Option<PathBuf>) -> Self {
         Self {
             secrets,

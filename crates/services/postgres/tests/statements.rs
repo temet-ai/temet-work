@@ -170,6 +170,7 @@ fn each_frequent_read_uses_its_index() {
                 sqlx::raw_sql("SET enable_seqscan = off")
                     .execute(&mut conn)
                     .await?;
+                // mike-keep: rust-sql-from-string EXPLAIN takes no bind parameters, and every part is a compile-time constant (the crate's own sql::* statements and the two literals above), no input
                 let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "{before}EXPLAIN (GENERIC_PLAN) {statement}{after}"
                 )))

@@ -52,6 +52,7 @@ fn answer(stream: UnixStream, subscribes: &AtomicUsize, after: &Value) {
 /// The updates the client's feed gives for t7 once it has subscribed again to
 /// a stand-in whose second list is `after`.
 fn after_a_restart(case: &str, after: Value) -> Vec<Update> {
+    // mike-keep: rust-temp-dir the folder is made new with mode 0700 below; a path that exists fails the test
     let folder = std::env::temp_dir().join(format!(
         "temet-work-herdr-reconnect-{case}-{}",
         std::process::id()

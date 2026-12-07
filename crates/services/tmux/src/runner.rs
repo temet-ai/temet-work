@@ -348,6 +348,7 @@ impl Tmux {
         let scripts = self.scripts.clone().unwrap_or_else(|| {
             std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
+                // mike-keep: rust-temp-dir the server writes a script only in a real folder whose mode it could set to 0700, which only its owner can, so a folder another user made there fails the start
                 .unwrap_or_else(std::env::temp_dir)
                 .join(format!("{socket}-scripts"))
         });

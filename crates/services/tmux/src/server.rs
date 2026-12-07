@@ -409,6 +409,7 @@ mod tests {
     use crate::emulated::Emulated;
 
     fn folder(name: &str) -> PathBuf {
+        // mike-keep: rust-temp-dir a test's scripts folder; Server::write_script refuses one that is a symlink or whose mode it cannot set, which a folder another user made is
         let dir = std::env::temp_dir().join(format!("tmux-server-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
