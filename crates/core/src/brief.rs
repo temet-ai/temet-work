@@ -2079,7 +2079,9 @@ pub(crate) mod tests {
             assert!(again.contains(line), "missing {line:?} in:\n{again}");
         }
         assert!(
-            again.contains(&format!("temet-work change {id} prints the change as it is now")),
+            again.contains(&format!(
+                "temet-work change {id} prints the change as it is now"
+            )),
             "{again}"
         );
         // No reader is sent to a checkout of its own or to run the checks, and
@@ -3333,7 +3335,11 @@ pub(crate) mod tests {
                 };
                 let task = write(Role::Refiner, &lamp_issue(), None, repos, place, &[], &[]).task;
                 let project = format!(" PROJECT is {}.", lamp_issue().id.project);
-                let each = if repos.is_empty() { project.as_str() } else { each };
+                let each = if repos.is_empty() {
+                    project.as_str()
+                } else {
+                    each
+                };
                 let told = format!("Read the issue. {code}{each} Change no file here.\n");
                 assert!(task.contains(&told), "shared {shared}:\n{task}");
                 // Nothing else in the brief sends it to read code.
