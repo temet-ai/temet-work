@@ -13,7 +13,7 @@ pub const FAMILY: &str = "runner";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version.
-pub const MINOR: u32 = 0;
+pub const MINOR: u32 = 1;
 
 /// The trait methods no request names, which stay in this process.
 pub const IN_PROCESS: &[&str] = &["id", "is_default", "feed", "wake_with", "exec_within"];

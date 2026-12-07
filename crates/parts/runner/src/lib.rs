@@ -183,11 +183,9 @@ pub struct Update {
     pub status: Status,
     /// What the agent says it is doing, when it says.
     pub doing: Option<String>,
-    /// How many turns the terminal has finished, as its runner counts them;
-    /// `None` from a runner that does not count them. herdr-core's `turn` goes
-    /// up each time the status leaves working. One or more says a turn has
-    /// ended even when no update said working, as after a daemon restart: the
-    /// count is the runner's, so it outlives the daemon's memory of what it saw.
+    /// How many turns the terminal has finished, as its runner counts them: the count
+    /// goes up each time the status leaves working, and belongs to the runner, so it
+    /// outlives a daemon restart. `None` from a runner that does not count them.
     pub turns: Option<u64>,
 }
 
@@ -220,12 +218,9 @@ pub enum RunnerError {
     Unknown(TerminalId),
     /// This service does not do this yet; the text says what is missing.
     NotBuilt(String),
-    /// The runner could not be reached, so nothing was sent and the call
-    /// changed nothing; the text says why. A call that may have reached the
-    /// runner before it failed is [`RunnerError::Other`]. Callers treat it as
-    /// they treat `Other`, except a stop ([`Runners`]), which needs to know
-    /// whether its kill may have landed, and a start, whose terminal may have
-    /// come up.
+    /// The runner could not be reached, so nothing was sent and the call changed nothing;
+    /// the text says why. A call that may have reached the runner before it failed is
+    /// [`RunnerError::Other`].
     Unreached(String),
     /// Anything else, as the runner reported it.
     Other(String),

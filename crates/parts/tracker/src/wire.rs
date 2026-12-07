@@ -12,7 +12,7 @@ pub const FAMILY: &str = "tracker";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version. Raised when a method or an optional field is added.
-pub const MINOR: u32 = 2;
+pub const MINOR: u32 = 3;
 
 /// The trait methods no request names, which stay in this process: the id, the channel, whether
 /// calls block, the kept answers and their seed, and whether it links issues, which a bridge
