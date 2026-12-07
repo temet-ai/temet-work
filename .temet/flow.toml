@@ -9,6 +9,9 @@ program = "claude"
 model = "opus"
 effort = "high"
 brief = """
+For each loop, timer, event handler, request or migration the plan adds, it states how often \
+it runs idle and busy and on how many machines, what each run costs, how a failure reaches a \
+person, and the test that holds it to that rate by counting its calls through a fake. \
 First read the issue against its sections: What it is for, What changes, Done when (each line \
 says how and where it is checked) and Out of scope. When one is missing or a Done when line \
 names no check, add them below the filer's words, which stay unchanged under `## Asked` at the top \
@@ -50,6 +53,9 @@ checkout = "worktree"
 model = "opus"
 effort = "high"
 brief = """
+A change that adds a loop, timer, event handler, request or migration adds the test the plan \
+names, which counts its calls through a fake. A migration is applied by the deploy before \
+the service restarts, or by the service itself. \
 Follow the plan. Run `scripts/scope` with the plan's folders before your first commit. Test \
 each crate you change with `cargo nextest run -p <crate>`, once. Before you push, rebase \
 onto origin/main and run `scripts/check-changed` once. A real run goes on a second \
