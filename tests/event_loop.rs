@@ -63,9 +63,21 @@ fn start_on(at: &Path, world: World, parts: Vec<Box<dyn Part>>) {
 
 /// Starts the loop as [`start_on`] does, keeping what it writes in `keep`.
 fn start_kept(at: &Path, world: World, parts: Vec<Box<dyn Part>>, keep: temet_work::Keep) {
+    start_every(at, world, parts, keep, 0);
+}
+
+/// Starts the loop as [`start_kept`] does, building the view at most once each
+/// `every_ms`.
+fn start_every(
+    at: &Path,
+    world: World,
+    parts: Vec<Box<dyn Part>>,
+    keep: temet_work::Keep,
+    every_ms: u64,
+) {
     let host = Host::new(world, parts);
     let mut daemon = Daemon::new(host, keep, now_ms);
-    daemon.view_every(0);
+    daemon.view_every(every_ms);
     let listener = socket::bind(at).expect("bind");
     daemon.take_requests(socket::listen_on_with(
         listener,
@@ -266,6 +278,30 @@ fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_c
         panic!("{next}")
     };
     assert!(view.held, "the new view shows the hold");
+    assert_eq!(line_within(&mut follower, QUIET), None);
+}
+
+#[test]
+fn a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent() {
+    let at = path("held-back");
+    start_every(
+        &at,
+        World::default(),
+        vec![],
+        temet_work::Keep::nothing(),
+        100,
+    );
+    let mut follower = watch(&at);
+    let (reply, _) = timed(&at, Command::Hold);
+    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    let next = line_within(&mut follower, Duration::from_secs(2)).expect("the held-back view");
+    let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
+        panic!("{next}")
+    };
+    assert!(
+        view.held,
+        "the view built once the wait passed shows the hold"
+    );
     assert_eq!(line_within(&mut follower, QUIET), None);
 }
 

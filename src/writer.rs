@@ -42,10 +42,6 @@ fn cache(
 /// claims each turn and renews the ones it holds every third.
 pub const RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How many turns pass between two renewals of a daemon's claims when it has
-/// no claimer to time them.
-const RENEW_TURNS: u64 = 3;
-
 /// How many renewals pass between two samples of what the store's statements
 /// cost, for `temet-work status`: five minutes.
 const SAMPLE_EVERY: u64 = 30;
@@ -337,10 +333,7 @@ impl Keep {
     ) {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
-            if renew
-                && turn.is_multiple_of(RENEW_TURNS)
-                && retry.renewal.due(crate::daemon::now_ms())
-            {
+            if renew && retry.renewal.due(crate::daemon::now_ms()) {
                 let result = store.renew().await.map(|_| ()).map_err(|e| e.to_string());
                 report_retry(
                     &mut retry.renewal,
@@ -349,7 +342,7 @@ impl Keep {
                     result,
                     10_000,
                     300_000,
-                    0,
+                    crate::claimer::RENEW_AFTER_MS,
                 )
                 .await;
             }
@@ -618,8 +611,8 @@ impl Writer {
         }
     }
 
-    /// A failed claim turn backs off. The loop still pauses after twenty
-    /// seconds without renewal, before another daemon can take its leases.
+    /// A failed claim turn backs off. The loop still pauses after
+    /// [`crate::claimer::PAUSE_AFTER_MS`] without renewal, before its claims lapse.
     async fn claim(&mut self, retry: &mut Retry) -> bool {
         #[cfg(feature = "store")]
         if let Some((claimer, wants)) = &mut self.claimer {
@@ -810,5 +803,45 @@ mod retry_tests {
             retry.due(crate::daemon::now_ms()),
             "the next timer tick must renew even if it is slightly under ten seconds after completion"
         );
+    }
+
+    #[tokio::test]
+    async fn a_renewal_without_a_claimer_waits_renew_after_and_a_failure_retries_on_its_backoff() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut retry = Retry::default();
+        let renew_after = crate::claimer::RENEW_AFTER_MS;
+        let before = crate::daemon::now_ms();
+        report_retry(
+            &mut retry,
+            &tx,
+            "store-claims",
+            Ok(()),
+            10_000,
+            300_000,
+            renew_after,
+        )
+        .await;
+        assert!(retry.next_ms >= before + renew_after);
+        assert!(
+            !retry.due(before + 20_000),
+            "renewed again within a third turn"
+        );
+        report_retry(
+            &mut retry,
+            &tx,
+            "store-claims",
+            Err("the clacks are down".into()),
+            10_000,
+            300_000,
+            renew_after,
+        )
+        .await;
+        assert!(rx.recv().await.is_some());
+        let after = crate::daemon::now_ms();
+        assert!(
+            retry.next_ms <= after + 10_000,
+            "a failure waits its backoff"
+        );
+        assert!(retry.due(after + 10_000));
     }
 }

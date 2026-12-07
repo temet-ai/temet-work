@@ -758,7 +758,8 @@ pub fn resume_message(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -
          files, the branch, the pull request) before you go on. `temet-work issue {issue}` \
          prints the issue and its state again. Read `temet-work thread {issue}` and \
          `temet-work notes {issue} --after N`, with the N the last notes you read ended with, \
-         for activity and handoffs recorded since your last turn.",
+         or `temet-work notes {issue}` when you have no N, for activity and handoffs recorded \
+         since your last turn.",
         role = role.name(),
     )
 }
@@ -773,7 +774,8 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
          the branch, the pull request) before you go on. `temet-work issue {issue}` prints the \
          issue and its state again. Read `temet-work thread {issue}` and \
          `temet-work notes {issue} --after N`, with the N the last notes you read ended with, \
-         for activity and handoffs recorded since your last turn.",
+         or `temet-work notes {issue}` when you have no N, for activity and handoffs recorded \
+         since your last turn.",
         role = role.name(),
     )
 }

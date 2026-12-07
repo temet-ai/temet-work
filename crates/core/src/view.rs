@@ -780,9 +780,9 @@ pub struct DecisionPoint {
     pub passed: bool,
 }
 
-/// Whether applying `event` can change what [`View::new`] shows, apart from
-/// [`View::as_of_ms`]: false for a client's lease, record or text write, and
-/// true for every other kind.
+/// Whether `event` can change what [`View::new`] shows, leaving out the fields
+/// that follow the time (`as_of_ms` and each agent's recent series): false for a
+/// client's lease, record or text write, true for every other kind.
 #[must_use]
 pub fn shows(event: &crate::event::Event) -> bool {
     use crate::event::Event;

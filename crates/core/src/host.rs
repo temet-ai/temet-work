@@ -1497,6 +1497,7 @@ impl Host {
         self.rows_out.clear();
         self.rows_asked.clear();
         self.record_changes = crate::objects::Changes::default();
+        self.record_bodies.clear();
         std::mem::take(&mut self.queued)
     }
 

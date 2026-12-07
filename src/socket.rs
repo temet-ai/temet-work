@@ -1407,6 +1407,9 @@ fn answer_here(
                         });
                     }
                 };
+                let applied = host.world().applied;
+                let reloaded = after.filter(|a| *a > applied);
+                let after = after.filter(|_| reloaded.is_none());
                 let notes: Vec<temet_work_core::model::Note> = host
                     .world()
                     .notes_on(issue)
@@ -1418,8 +1421,15 @@ fn answer_here(
                     .collect();
                 let again =
                     temet_work_core::text::notes_command(issue, kind.as_ref(), stage.as_ref());
+                let page = temet_work_core::text::issue_notes_page(&notes, &again, None, after);
                 Reply::Done {
-                    text: temet_work_core::text::issue_notes_page(&notes, &again, None, after),
+                    text: match reloaded {
+                        Some(a) => format!(
+                            "--after {a} is past this daemon's count of events ({applied}), as \
+                             after a reload, so every note on {issue} follows.\n{page}"
+                        ),
+                        None => page,
+                    },
                 }
             }
             temet_work_core::Command::Records { .. } | temet_work_core::Command::Text { .. } => {
@@ -2968,6 +2978,15 @@ mod tests {
                 "no notes after {after}. Newer notes only: temet-work notes watch#12 --after \
                  {after}\n"
             )
+        );
+        let past = read(&mut host, Some("999999999"));
+        assert!(
+            past.starts_with("--after 999999999 is past this daemon's count of events"),
+            "{past}"
+        );
+        assert!(
+            past.contains("wound backwards") && past.contains("Nobby") && past.contains("bell"),
+            "{past}"
         );
         let refused = answer(
             &mut host,

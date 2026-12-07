@@ -169,6 +169,10 @@ pub struct Daemon {
     /// The least time between two builds of the view: [`VIEW_EVERY_MS`],
     /// unless a test sets another ([`Daemon::view_every`]).
     view_every_ms: u64,
+    /// The work done on the loop since [`Daemon::load_since`].
+    load: Load,
+    /// When [`Daemon::load`] began counting, on the view's clock.
+    load_since: Option<u64>,
     /// The problems last printed.
     shown: BTreeMap<String, String>,
     /// Starts work under the limit on blocking work: the writer's, and the
@@ -221,6 +225,56 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// How often, in milliseconds, the loop prints what it spent its time on.
+pub const LOAD_EVERY_MS: u64 = 10 * 60 * 1000;
+
+/// How many times one kind of work ran on the loop, and the microseconds it took.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Spent {
+    times: u64,
+    micros: u64,
+}
+
+impl Spent {
+    /// Counts one run that began at `started`.
+    fn count(&mut self, started: std::time::Instant) {
+        self.times += 1;
+        self.micros += u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    }
+}
+
+/// The view builds and the requests, by command, answered on the loop.
+#[derive(Clone, Debug, Default)]
+struct Load {
+    views: Spent,
+    requests: BTreeMap<&'static str, Spent>,
+}
+
+impl Load {
+    /// One log line of what the loop spent its time on over the last `over_ms`,
+    /// requests by the time they took, most first.
+    fn line(&self, over_ms: u64) -> String {
+        let ms = |s: &Spent| s.micros / 1000;
+        let mut requests: Vec<(&&str, &Spent)> = self.requests.iter().collect();
+        requests.sort_by_key(|(name, s)| (std::cmp::Reverse(s.micros), **name));
+        let each: Vec<String> = requests
+            .iter()
+            .map(|(name, s)| format!("{name} {} in {} ms", s.times, ms(s)))
+            .collect();
+        format!(
+            "load over {} s: the view built {} times in {} ms; requests on the loop: {}",
+            over_ms / 1000,
+            self.views.times,
+            ms(&self.views),
+            if each.is_empty() {
+                "none".into()
+            } else {
+                each.join(", ")
+            }
+        )
+    }
+}
+
 /// Milliseconds since the first call, on a clock that only goes forward.
 fn steady_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -266,6 +320,8 @@ impl Daemon {
             view_builds: 0,
             view_clock: steady_ms,
             view_every_ms: VIEW_EVERY_MS,
+            load: Load::default(),
+            load_since: None,
             shown: BTreeMap::new(),
             starter,
             keep,
@@ -603,6 +659,7 @@ impl Daemon {
             let view = self.view_line();
             self.send(to_writer, batch, replies, jobs, view);
             self.print_problems();
+            self.report_load();
             self.score_experiments((self.clock)());
             let wanted = self.host.wanted_rows();
             if !wanted.is_empty() {
@@ -764,6 +821,7 @@ impl Daemon {
                     self.answered(pending, answered, replies);
                     return Ok(());
                 }
+                let started = std::time::Instant::now();
                 let answered = socket::answer_or_defer(
                     &mut self.host,
                     now_ms,
@@ -771,6 +829,11 @@ impl Daemon {
                     &pending.peer,
                 )?;
                 let answered = self.with_the_store(&pending.request.command, answered);
+                self.load
+                    .requests
+                    .entry(pending.request.command.name())
+                    .or_default()
+                    .count(started);
                 self.answered(pending, answered, replies);
             }
             Input::Finished(finished) => {
@@ -1069,12 +1132,27 @@ impl Daemon {
         if !follow {
             return None;
         }
-        self.view_builds += 1;
+        let started = std::time::Instant::now();
         let reply = Reply::View {
             view: View::new(self.host.world(), self.host.problems()),
         };
         self.viewed = Some(self.view_key());
-        serde_json::to_string(&reply).ok().map(Arc::from)
+        let line = serde_json::to_string(&reply).ok().map(Arc::from);
+        self.view_builds += 1;
+        self.load.views.count(started);
+        line
+    }
+
+    /// Prints [`Load::line`] once each [`LOAD_EVERY_MS`], and starts counting again.
+    fn report_load(&mut self) {
+        let now = (self.view_clock)();
+        let since = *self.load_since.get_or_insert(now);
+        if now.saturating_sub(since) < LOAD_EVERY_MS {
+            return;
+        }
+        eprintln!("{}", self.load.line(now - since));
+        self.load = Load::default();
+        self.load_since = Some(now);
     }
 
     /// Prints each problem that is new or changed since the last batch.
@@ -1241,6 +1319,34 @@ agent = "clerk"
         }
         assert_eq!(d.view_builds, 1);
         assert_eq!(d.view_owed, None);
+    }
+
+    #[test]
+    fn the_loop_counts_its_view_builds_and_requests_and_reports_them_each_period() {
+        let (mut d, _follower) = followed();
+        d.report_load();
+        assert!(batch_ends(&mut d).is_some(), "the first view");
+        assert_eq!(d.load.views.times, 1);
+        let started = std::time::Instant::now();
+        for name in ["view", "view", "status"] {
+            d.load.requests.entry(name).or_default().count(started);
+        }
+        let line = d.load.line(600_000);
+        assert!(
+            line.starts_with("load over 600 s: the view built 1 times in "),
+            "{line}"
+        );
+        assert!(
+            line.contains("view 2 in ") && line.contains("status 1 in "),
+            "{line}"
+        );
+        VIEW_NOW.with(|now| now.set(now.get() + LOAD_EVERY_MS - 1));
+        d.report_load();
+        assert_eq!(d.load.views.times, 1, "reported before the period passed");
+        VIEW_NOW.with(|now| now.set(now.get() + 1));
+        d.report_load();
+        assert_eq!(d.load.views.times, 0);
+        assert!(d.load.requests.is_empty());
     }
 
     #[test]

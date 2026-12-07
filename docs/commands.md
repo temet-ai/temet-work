@@ -1188,9 +1188,11 @@ there is more. Notes are only ever added, so the last page of an issue's notes e
 `Newer notes only: temet-work notes ISSUE --after N`, where `N` is the position of its last
 note: that command prints only the notes written since, and `no notes after N` with the same
 line when there are none. A reader that reads an issue's notes again, as an agent does each
-turn, reads them that way instead of reading every note again. On a store several daemons
-share, a note's position is the count of events the daemon that applied it had applied, so a
-reader keeps reading from the same daemon. `temet-work issue` lists an issue's notes, each cut
+turn, reads them that way instead of reading every note again. A note's position is the count of events the daemon that applied it had applied, and a
+daemon that loads its store again, at a restart or after a failed commit, can number notes
+anew: an `--after` past the daemon's count of events prints every note on the issue under a
+line that says the position is past its count, as after a reload. A reader with no position
+of its own, as a session started again, reads without `--after`. `temet-work issue` lists an issue's notes, each cut
 to its first line.
 
 ## Scores

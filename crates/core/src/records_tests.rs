@@ -379,6 +379,20 @@ fn the_same_body_set_again_logs_nothing_and_keeps_its_version() {
         .expect("a record command")
         .expect("answered");
     assert!(matches!(stale, Reply::Refused { .. }), "{stale:?}");
+    let world = host.world().clone();
+    host.reload(world);
+    let after_reload = host
+        .record_command(
+            T0,
+            None,
+            &set("summary/watch", json!({"open": 13}), Some(2)),
+        )
+        .expect("a record command")
+        .expect("answered");
+    let Reply::Records { records, .. } = &after_reload else {
+        panic!("{after_reload:?}");
+    };
+    assert_eq!(records[0].version, 3, "a set after a reload is written");
 }
 
 #[test]
