@@ -1910,10 +1910,12 @@ pub struct StepOutcome {
     /// How it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<StepResult>,
-    /// Its place among the steps of its stage and seat, from 1.
+    /// Which run of its stage it was in, from 1. A run is an unbroken stretch
+    /// of the stage's steps in start order, whatever their seats, so the
+    /// reviewers and the arbiter of one round share a run.
     #[serde(default)]
     pub stage_round: u32,
-    /// Whether a later step of its stage and seat started after it.
+    /// Whether its stage ran again after the run it was in.
     #[serde(default)]
     pub stage_ran_again: bool,
     /// How many steps each stage of the issue ran.

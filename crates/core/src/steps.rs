@@ -836,15 +836,32 @@ impl World {
             .filter(|s| s.session.is_some() && !s.is_open())
     }
 
-    /// What came of `step`, from what the world holds of its issue: its place
-    /// among the steps of its stage and seat, whether that stage and seat ran
-    /// again after it, how many steps each stage ran, how many a person ran
+    /// What came of `step`, from what the world holds of its issue: which run
+    /// of its stage it was in, whether that stage ran again after that run,
+    /// how many steps each stage ran, how many a person ran
     /// again, how many ended lost, stopped or failed, and the loop's own
     /// counts when a loop agent worked the issue.
     pub fn step_outcome(&self, step: &IssueStep) -> crate::model::StepOutcome {
-        let all: Vec<&IssueStep> = self.steps_on(&step.issue).collect();
-        let same = |s: &&&IssueStep| s.stage == step.stage && s.seat == step.seat;
+        let mut all: Vec<&IssueStep> = self.steps_on(&step.issue).collect();
+        all.sort_by_key(|s| (s.started_ms, s.step));
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        // A run of a stage is an unbroken stretch of its steps in start order,
+        // whatever their seats: the reviewers and the arbiter of one round are
+        // one run, and the stage runs again only after another stage ran.
+        let mut runs = 0u32;
+        let mut this_run = 0u32;
+        let mut later_run = false;
+        let mut previous: Option<&str> = None;
+        for s in &all {
+            if s.stage == step.stage && previous != Some(s.stage.as_str()) {
+                runs += 1;
+                later_run |= this_run != 0;
+            }
+            previous = Some(s.stage.as_str());
+            if s.step == step.step {
+                this_run = runs;
+            }
+        }
         let mut stages = BTreeMap::new();
         for s in &all {
             *stages.entry(s.stage.clone()).or_insert(0u32) += 1;
@@ -856,16 +873,8 @@ impl World {
             stage: step.stage.clone(),
             seat: step.seat.clone(),
             result: step.result.clone(),
-            stage_round: count(
-                all.iter()
-                    .filter(same)
-                    .filter(|s| (s.started_ms, s.step) <= (step.started_ms, step.step))
-                    .count(),
-            ),
-            stage_ran_again: all
-                .iter()
-                .filter(same)
-                .any(|s| (s.started_ms, s.step) > (step.started_ms, step.step)),
+            stage_round: this_run,
+            stage_ran_again: later_run,
             stages,
             run_again: count(all.iter().filter(|s| s.again).count()),
             unfinished: count(

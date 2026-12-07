@@ -1928,6 +1928,53 @@ fn a_brief_or_setup_field_over_its_limit_is_refused() {
 fn unused(_: Agent) {}
 
 /// A start of a session step of `stage` on `on`, in the session `session`.
+#[test]
+fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
+    // Three plan-review rounds: two reviewers in each, and an arbiter only in
+    // the second. Each unbroken stretch of plan-review steps is one run.
+    let seven = issue("ankh", "7");
+    let mut w = world();
+    let steps = [
+        ("plan", None),
+        ("plan-review", Some("reviewer-1")),
+        ("plan-review", Some("reviewer-2")),
+        ("plan", None),
+        ("plan-review", Some("reviewer-1")),
+        ("plan-review", Some("reviewer-2")),
+        ("plan-review", Some("arbiter")),
+        ("plan", None),
+        ("plan-review", Some("reviewer-1")),
+        ("plan-review", Some("reviewer-2")),
+    ];
+    for (n, (stage, seat)) in steps.into_iter().enumerate() {
+        w.clock.now_ms = T0 + n as u64 * 60_000;
+        let mut command = session_start(&seven, stage, &format!("c1b2c3d{n}"));
+        if let Command::StartStep { seat: s, .. } = &mut command {
+            *s = seat.map(Into::into);
+        }
+        let number = started(&mut w, &command).step;
+        ended(
+            &mut w,
+            &seven,
+            number,
+            StepResult::Note(format!("0193a1b2-7c3d-7e4f-8a5b-00000000001{n}")),
+        );
+    }
+    let all: Vec<IssueStep> = w.steps_on(&seven).cloned().collect();
+    let run = |n: usize| {
+        let o = w.step_outcome(&all[n]);
+        (o.stage_round, o.stage_ran_again)
+    };
+    // reviewer-1 of round 1, reviewer-2 of round 1 (not a run again of
+    // reviewer-1), the arbiter of round 2 and reviewer-2 of round 3.
+    assert_eq!(run(1), (1, true));
+    assert_eq!(run(2), (1, true));
+    assert_eq!(run(6), (2, true));
+    assert_eq!(run(9), (3, false));
+    assert_eq!(run(7), (3, false));
+    assert_eq!(run(0), (1, true));
+}
+
 fn session_start(on: &IssueId, stage: &str, session: &str) -> Command {
     let mut command = start(on, stage, "morpork", true);
     if let Command::StartStep { session: s, .. } = &mut command {
