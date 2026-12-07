@@ -78,7 +78,8 @@ for line in '/// Fixes #123.' '/// Since 2026-11-30.' '/// As we agreed.' '/// P
     printf '%s\nfn h() {}\n' "$line" > d.rs && git add d.rs
     expect refused "an added doc line: $line" git commit -q -m "change"
 done
-for line in '/// The note on `ankh#3`.' "/// The board's width, measured after layout." '/// The key used to sign the token.'; do
+for line in '/// The note on `ankh#3`.' "/// The board's width, measured after layout." '/// The key used to sign the token.' \
+    '/// What is measured, from 0 to 1.'; do
     printf '%s\nfn h() {}\n' "$line" > d.rs && git add d.rs
     expect pass "an added doc line: $line" git commit -q -m "change"
 done
