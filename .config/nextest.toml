@@ -36,14 +36,14 @@ filter = 'package(postgres) & kind(test)'
 test-group = 'postgres-server'
 
 # The root package's tests that start a daemon on a database of their own
-# (tests/with_database): every test of three files, and those of `web` and
-# `daemon` that do.
+# (tests/with_database): every test of three files, and those of `web`,
+# `daemon` and `replay` that do.
 [[profile.default.overrides]]
-filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(/^a_daemon_without_web/)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with_listen)/)))'
+filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(/^a_daemon_without_web/)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with_listen)/)) | test(/^spawned::/))'
 test-group = 'postgres-server'
 
 [[profile.ci.overrides]]
-filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(/^a_daemon_without_web/)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with_listen)/)))'
+filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(/^a_daemon_without_web/)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with_listen)/)) | test(/^spawned::/))'
 test-group = 'postgres-server'
 
 [[profile.default.overrides]]
