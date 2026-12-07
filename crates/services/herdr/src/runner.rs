@@ -1591,8 +1591,7 @@ mod tests {
         assert_eq!(
             mapped(&t, starting),
             RunnerError::Unreached(
-                "herdr-core: t7 is still starting: its output has not settled (unavailable)"
-                    .into()
+                "herdr-core: t7 is still starting: its output has not settled (unavailable)".into()
             ),
             "a terminal still starting typed nothing, so the send is tried again"
         );
