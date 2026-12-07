@@ -18,6 +18,9 @@ pub struct Watch {
     busy_from: Option<Instant>,
     restarts: Option<Restarts>,
     batches: u64,
+    last_minute: Option<u64>,
+    dirty: bool,
+    computed: u64,
 }
 
 impl Watch {
@@ -89,6 +92,7 @@ impl Watch {
                         .as_ref()
                         .map(|p| p.chars().take(LINE_CHARS).collect());
                     self.health.report(now_ms, &project.0, key, line.as_deref());
+                    self.dirty = true;
                     Reply::Done {
                         text: match problem {
                             Some(_) => format!("listed the problem {key} of {project}"),
@@ -101,15 +105,29 @@ impl Watch {
         }
     }
 
-    /// Opens and clears the problems the readings call for in `host`, logging one line for
-    /// each; after the first batch it also lists what the start records said.
+    /// How many times [`Watch::update`] has worked out the problems.
+    pub fn computed(&self) -> u64 {
+        self.computed
+    }
+
+    /// Opens and clears the problems the readings call for in `host`, logging a line for each,
+    /// at most once a minute but at once after a report; from the second batch it also lists
+    /// what the start records said.
     pub fn update(&mut self, now_ms: u64, host: &mut Host) {
         self.batches += 1;
         if self.batches == 2
             && let Some(restarts) = self.restarts.take()
         {
             self.health.set_restarts(restarts);
+            self.dirty = true;
         }
+        let minute = now_ms / 60_000;
+        if !self.dirty && self.last_minute == Some(minute) {
+            return;
+        }
+        self.last_minute = Some(minute);
+        self.dirty = false;
+        self.computed += 1;
         let changed = self.health.update(now_ms);
         for (key, line) in changed.opened {
             eprintln!("temet-workd: warning: over budget: {key}: {line}");
@@ -163,6 +181,31 @@ mod tests {
         watch.answer(2, &host, &report(None));
         watch.update(2, &mut host);
         assert!(host.problems().is_empty());
+    }
+
+    #[test]
+    fn the_problems_are_worked_out_once_a_minute_and_at_once_after_a_report() {
+        let mut host = Host::new(Default::default(), Vec::new());
+        let mut watch = Watch::new(Budgets::default());
+        for i in 0..1_000 {
+            watch.update(60_000 + i, &mut host);
+        }
+        assert_eq!(watch.computed(), 1);
+        watch.update(120_000, &mut host);
+        assert_eq!(watch.computed(), 2);
+        watch.answer(
+            120_001,
+            &host,
+            &Command::ReportProblem {
+                project: ProjectId::new("ankh"),
+                key: "git/mac".into(),
+                problem: Some("120 git processes a minute".into()),
+            },
+        );
+        watch.update(120_002, &mut host);
+        watch.update(120_003, &mut host);
+        assert_eq!(watch.computed(), 3);
+        assert!(host.problems().contains_key("client: ankh git/mac"));
     }
 
     #[test]

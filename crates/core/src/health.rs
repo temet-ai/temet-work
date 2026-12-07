@@ -23,6 +23,9 @@ pub const CLIENT_TERM_MS: u64 = 30 * 60_000;
 /// How long a problem stays open at least, so a reading near its budget does not flap.
 pub const HOLD_MS: u64 = 10 * 60_000;
 
+/// How long a lapsed lease nobody takes again stays a problem.
+pub const LAPSED_TERM_MS: u64 = 60 * 60_000;
+
 /// The most sources one measure keeps counts for.
 const SOURCES: usize = 2_000;
 
@@ -32,7 +35,7 @@ const MINUTE: u64 = 60_000;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Budgets {
-    /// Requests of one kind for one project in an hour.
+    /// Requests that change something, of one kind for one project, in an hour.
     pub requests_per_hour: u64,
     /// Refused requests of one kind for one project in an hour.
     pub refused_per_hour: u64,
@@ -69,7 +72,7 @@ impl Default for Budgets {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Measure {
-    /// Requests of one kind for one project.
+    /// Requests that change something, of one kind for one project.
     Requests,
     /// Refused requests of one kind for one project.
     Refused,
@@ -111,7 +114,7 @@ impl Measure {
     /// Its name in a reading and a problem's key.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Requests => "requests",
+            Self::Requests => "change requests",
             Self::Refused => "refused requests",
             Self::RecordWrites => "record writes",
             Self::UnchangedWrites => "unchanged record writes",
@@ -283,7 +286,9 @@ impl Health {
             Some(project) if !project.is_empty() => format!("{} of {project}", command.name()),
             _ => command.name().to_string(),
         };
-        self.count(now_ms, Measure::Requests, source.clone(), 1);
+        if command.changes() {
+            self.count(now_ms, Measure::Requests, source.clone(), 1);
+        }
         if refused {
             self.count(now_ms, Measure::Refused, source, 1);
             return;
@@ -324,6 +329,15 @@ impl Health {
                         .remove(&format!("{} of {}", lease.named(), lease.project));
                 }
                 Event::LeaseLapsed { lease } => {
+                    if self.lapsed.len() >= SOURCES
+                        && let Some(oldest) = self
+                            .lapsed
+                            .iter()
+                            .min_by_key(|(_, at)| **at)
+                            .map(|(k, _)| k.clone())
+                    {
+                        self.lapsed.remove(&oldest);
+                    }
                     self.lapsed
                         .insert(format!("{} of {}", lease.named(), lease.project), now_ms);
                 }
@@ -394,7 +408,7 @@ impl Health {
                     "in the {} minutes before this start",
                     crate::starts::WINDOW_MS / MINUTE
                 ),
-                over: r.over(),
+                over: restarting(r, now_ms),
             });
         }
         out
@@ -414,7 +428,7 @@ impl Health {
                 (key, line)
             })
             .collect();
-        if let Some(r) = self.restarts.as_ref().filter(|r| r.over()) {
+        if let Some(r) = self.restarts.as_ref().filter(|r| restarting(r, now_ms)) {
             out.insert(format!("{KEY}daemon starts"), r.text());
         }
         for (name, at) in &self.lapsed {
@@ -438,9 +452,11 @@ impl Health {
     /// Opens a problem for each reading that went over its budget, and clears each open
     /// one whose reading is back within it and that has been open [`HOLD_MS`].
     pub fn update(&mut self, now_ms: u64) -> Changed {
-        let over = self.over_now(now_ms);
         self.client
             .retain(|_, (_, at)| now_ms.saturating_sub(*at) <= CLIENT_TERM_MS);
+        self.lapsed
+            .retain(|_, at| now_ms.saturating_sub(*at) < LAPSED_TERM_MS);
+        let over = self.over_now(now_ms);
         let mut changed = Changed::default();
         let cleared: Vec<String> = self
             .open
@@ -494,6 +510,14 @@ impl Health {
             .map(|(k, o)| (k.clone(), o.line.clone()))
             .collect()
     }
+}
+
+/// Whether the start records say the daemon restarted over and over, until
+/// [`crate::starts::WINDOW_MS`] after its last start.
+fn restarting(r: &Restarts, now_ms: u64) -> bool {
+    r.over()
+        && r.last_start_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) < crate::starts::WINDOW_MS)
 }
 
 /// A reading of `measure` from `source`.
