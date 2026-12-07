@@ -290,9 +290,9 @@ impl ::harness::Corpus for Codex {
     }
 }
 
-/// The edits a variant's pieces come to for Codex. Refused: any work path but `AGENTS.md`;
-/// a config piece on the global `AGENTS.md` or `AGENTS.override.md` with a work piece on
-/// `AGENTS.md`; a config piece on `AGENTS.md` when the login's override is not empty.
+/// Codex's edits for a variant: a work piece on `AGENTS.md` turns off project docs and writes its
+/// text into `AGENTS.override.md`. Refused: other work paths, a global-file config piece with that
+/// work piece, and a config piece on `AGENTS.md` when the login's override is not empty.
 pub fn variant_edits(
     layout: &::harness::corpus::Layout,
     work_folder: Option<&Path>,

@@ -1,6 +1,6 @@
-//! A repository's webhook deliveries, read from a channel that streams each as a
-//! server-sent event ([`smee`]) and checked against the repository's secret. Only
-//! a delivery's event, repository and pull request numbers are kept ([`Channels`]).
+//! A repository's webhook deliveries, streamed as server-sent events ([`smee`]) and checked
+//! against the repository's secret. Only a delivery's event, repository, pull request numbers
+//! and whether it concerns the default branch are kept ([`Channels`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
