@@ -1,15 +1,6 @@
 //! A person's `assign` and `unassign` (`docs/commands.md`, "Assigning an agent"):
 //! which agent a person may put on which issue, and what an accepted one does to
 //! the agents of both issues.
-//!
-//! An assignment moves a running refiner, reviewer or arbiter of the issue's
-//! group, now on another issue of the same project, onto an issue whose stage
-//! needs that role now. An author is never moved (decision 56): it holds its
-//! issue's work folders and may be mid-edit in them, so moving one would leave
-//! two authors in one folder; unassigning an issue's author starts a fresh one in
-//! its folders instead. Unassigning takes a running agent off its issue and stops
-//! its session at once, as a person's stop does (decision 57); the issue's stage
-//! gets what it needs once that session has ended.
 
 use crate::brief;
 use crate::effect::Effect;
@@ -19,20 +10,13 @@ use crate::text::stage;
 use crate::world::World;
 
 impl World {
-    /// The role `issue`'s stage needs an agent of now: a refiner while it is
-    /// refining, an author while it is worked on or fixed, or fixes in review
-    /// what CI found on a commit pushed during the review, a reviewer while it
-    /// is in review with CI passed on the round's change and no approval in, an
-    /// arbiter while it is with the arbiter with no ruling in. None for any
-    /// other stage, and none in review while CI has not passed, since code is
-    /// reviewed only once it has.
+    /// The role `issue`'s stage needs an agent of now: a refiner, an author, a
+    /// reviewer once CI has passed on the round's change, or an arbiter. None
+    /// for any other stage.
     pub fn stage_needs(issue: &Issue) -> Option<Role> {
         match issue.stage {
             Stage::Refining => Some(Role::Refiner),
             Stage::Working | Stage::Fixing { .. } => Some(Role::Author),
-            // CI failed on a commit pushed during the review: its author fixes
-            // it, whether or not a person's overturn waived the review, as
-            // [`World::missing`] starts one.
             Stage::InReview { .. } if issue.fixing_in_review() => Some(Role::Author),
             Stage::InReview { .. } | Stage::Arbitration { .. } if issue.review_ok => None,
             Stage::InReview { .. } if issue.checks_ok != Some(true) => None,
@@ -42,13 +26,9 @@ impl World {
         }
     }
 
-    /// The issue `agent` works on now, when a person may assign it to `issue`;
-    /// why not otherwise. The agent must be a running refiner, reviewer or
-    /// arbiter this daemon started, of `issue`'s group, on another issue of the
-    /// same project and not unassigned from it; `issue` must not be paused
-    /// ([`World::paused`]: decision 60, a pause means no work starts on it), and
-    /// its stage must need the agent's role now ([`World::stage_needs`]). The
-    /// view's `assignable` list is worked out by this same rule (decision 59).
+    /// `agent`'s issue now, when a person may assign it to `issue`, which must not be paused and must
+    /// need its role; why not otherwise. The agent must be a running refiner, reviewer or arbiter this
+    /// daemon started, of `issue`'s group, on another issue of the same project, not unassigned from it.
     pub fn assignment(&self, issue: &IssueId, agent: &AgentId) -> Result<IssueId, String> {
         let Some(a) = self.agents.get(agent) else {
             return Err(format!("{agent} is not an agent this daemon started"));
@@ -154,9 +134,7 @@ impl World {
     }
 
     /// The agents a person may assign to `issue` now, by [`World::assignment`],
-    /// in agent order. Only running agents of the role its stage needs are
-    /// put to that rule, since no other passes it: the view asks for this list
-    /// for every issue, once a second while the window is open.
+    /// in agent order.
     pub fn assignable(&self, issue: &IssueId) -> Vec<AgentId> {
         let Some(role) = self.issues.get(issue).and_then(Self::stage_needs) else {
             return Vec::new();
@@ -170,9 +148,8 @@ impl World {
     }
 
     /// Why a person may not unassign `agent` from `issue`: it is not an agent
-    /// this daemon started, has ended, is an investigator (which works on no
-    /// issue), or is not on `issue`, or was unassigned from it already. An
-    /// unassign works on a paused issue too, since a stop starts no work.
+    /// this daemon started, has ended, is an investigator, is not on `issue`,
+    /// or was unassigned from it already. It works on a paused issue too.
     pub fn unassignment(&self, issue: &IssueId, agent: &AgentId) -> Result<(), String> {
         let Some(a) = self.agents.get(agent) else {
             return Err(format!("{agent} is not an agent this daemon started"));
@@ -205,9 +182,7 @@ impl World {
     }
 
     /// Whether an agent of `role` a person took off `issue` still runs. No fresh
-    /// agent of that role starts on the issue until it has ended, as after a
-    /// stop for sitting idle, so two sessions never do one step and an author's
-    /// folder never has two writers.
+    /// agent of that role starts on the issue until it has ended.
     pub fn stopping(&self, issue: &IssueId, role: Role) -> bool {
         self.agents.values().any(|a| {
             a.issue.as_ref() == Some(issue)
@@ -220,8 +195,6 @@ impl World {
     /// Whether `effect` would start a fresh agent on an issue while an agent of
     /// its role that a person took off the issue still runs ([`World::stopping`]).
     /// The loop drops it; [`World::missing`] asks again once that one has ended.
-    /// A review round with a reviewer working on the issue tells that one and
-    /// starts none, so it goes through.
     pub(crate) fn waits_for_unassigned(&self, effect: &Effect) -> bool {
         let (issue, role) = match effect {
             Effect::StartAgent { issue, role, .. } => (issue, *role),
@@ -233,13 +206,9 @@ impl World {
         self.stopping(issue, role)
     }
 
-    /// What a person's accepted assign of `agent` from `from` to `issue` does.
-    /// The agent of its role `issue` had is unassigned and stopped, as
-    /// `unassign` does. The agent works on `issue` from now on, keeping its
-    /// terminal and labels (decision 62), and is sent the brief for it
-    /// ([`Effect::Brief`]); a moved reviewer's verdict waits for that brief.
-    /// `from` gets a fresh agent of the role at once when its stage needs one
-    /// now; none of `starts` is used, since the agent did not end there.
+    /// What a person's accepted assign of `agent` from `from` to `issue` does: the agent `issue` had
+    /// in that role is stopped, `agent` moves to `issue` with its terminal and is sent the brief, and
+    /// `from` gets a fresh agent of the role at once when its stage needs one.
     pub(crate) fn assign(
         &mut self,
         issue: &IssueId,
@@ -247,8 +216,6 @@ impl World {
         from: &IssueId,
         out: &mut Vec<Effect>,
     ) {
-        // Only a running agent that works on `from` moves, so a log replays to
-        // the same world.
         let Some(role) = self
             .agents
             .get(agent)
@@ -275,8 +242,6 @@ impl World {
             a.assigned_at = Some(self.applied);
             a.briefed = false;
         }
-        // A moved reviewer has not heard this round: its verdict is refused
-        // until its brief has reached it.
         if role == Role::Reviewer
             && let Some(i) = self.issues.get_mut(issue)
         {
@@ -344,8 +309,7 @@ impl World {
     }
 
     /// A [`Effect::Brief`] for each running agent a person moved whose brief has
-    /// not reached it, in agent order: the effect asked for at the move may have
-    /// failed, or been lost to a restart, since a replay drops effects.
+    /// not reached it, in agent order.
     pub(crate) fn briefs_again(&self) -> Vec<Effect> {
         self.agents
             .values()
@@ -360,10 +324,8 @@ impl World {
     }
 
     /// What a running agent a person moved is sent: a line saying who moved it
-    /// from which issue to which, and that its commands for the old one are
-    /// refused, then the brief a fresh agent of its role on its new issue would
-    /// start with, held to the size every brief is. `None` for an agent no
-    /// person moved, or whose issue is not known.
+    /// and where, then the brief a fresh agent of its role on its new issue
+    /// would start with. `None` for an agent no person moved.
     pub fn moved_brief(&self, agent: &AgentId) -> Option<String> {
         let a = self.agents.get(agent)?;
         let from = a.moved_from.as_ref()?;

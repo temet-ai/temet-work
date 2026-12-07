@@ -53,8 +53,7 @@ pub struct Workplace {
 
 /// `parts` of passage `which` as a variant leaves them: none when withheld,
 /// the replacement alone when replaced, and the added text after them when
-/// added to. The text is cut as a project's own text is, when the brief is
-/// over its limit.
+/// added to.
 fn passage(
     passages: &Passages,
     which: &Passage,
@@ -114,8 +113,7 @@ pub struct Pulled {
     pub closed: bool,
     /// Whether its issue changes several repositories
     /// ([`crate::World::changes_several`]), the same for each of the issue's
-    /// pull requests. A reviewer of such an issue is told how to read each one,
-    /// that its approve covers them all, and how a point names its repository.
+    /// pull requests.
     pub several: bool,
 }
 
@@ -150,12 +148,8 @@ fn pull_list(pulls: &[Pulled]) -> String {
 }
 
 /// What a reviewer and an arbiter are told to review: each of `pulls`, an
-/// issue's pull requests, that is not closed, for one repository as for
-/// several. One a person closed is not named. The reader may have been working
-/// with it, so it is told that a pull request not listed is no part of the
-/// change. Empty when there is none to list. For an issue that changes several
-/// repositories, it says how to read each one from the code host and that an
-/// approve covers every one that has not merged.
+/// issue's pull requests, that is not closed, and that a pull request not
+/// listed is no part of the change. Empty when there is none to list.
 fn to_review(id: &IssueId, pulls: &[Pulled]) -> String {
     let listed: Vec<Pulled> = pulls.iter().filter(|p| !p.closed).cloned().collect();
     if listed.is_empty() {
@@ -190,10 +184,8 @@ fn switch_to(branch: &str) -> String {
 }
 
 /// What a refiner, reviewer and arbiter are told about the folder they run in
-/// and how they read. They hold none, and an author may be given it while they
-/// work, so each hears this whether or not the folder was held at its start.
-/// They read through temet-work's read commands, never a checkout of their own,
-/// and build and test nothing: CI runs the checks on every pull request.
+/// and how they read: through temet-work's read commands, building and testing
+/// nothing.
 const LEAVE_THE_FOLDER: &str = "\
 This folder is not yours: an author may be changing files in it or be given it while you work, and \
 it may be on another issue's branch. Do not switch its branch or change any file in it. Make no \
@@ -227,10 +219,8 @@ fn leave_the_folder(reads: &ReadersFolder) -> &'static str {
 }
 
 /// What an author is told about making its change, and the end of its brief: the
-/// `ready` command for `issue`. An author on an issue with pull requests is given
-/// each one with its branch and how to check it out, and opens one only in a
-/// repository that has none, or where a person closed the one on record, which
-/// it may reopen instead.
+/// `ready` command for `issue`. An author is given each pull request it has with
+/// its branch, and opens one only in a repository that has none open.
 fn authors_work(issue: &IssueId, held: &[Held], pulls: &[Pulled]) -> (String, String) {
     let several = held.len() > 1;
     let folders = if several {
@@ -244,16 +234,12 @@ fn authors_work(issue: &IssueId, held: &[Held], pulls: &[Pulled]) -> (String, St
     } else {
         String::new()
     };
-    // The repositories with no pull request at all.
     let lacking: Vec<&Held> = held
         .iter()
         .filter(|h| !pulls.iter().any(|p| p.project == h.project))
         .collect();
     let closed: Vec<&Pulled> = pulls.iter().filter(|p| p.closed).collect();
-    // The ones still taking pushes.
     let open: Vec<&Pulled> = pulls.iter().filter(|p| !p.merged && !p.closed).collect();
-    // `ready` has to name a number in each repository with none, and in each
-    // where a person closed the one on record.
     let mut needs: Vec<&ProjectId> = held
         .iter()
         .map(|h| &h.project)
@@ -294,7 +280,6 @@ fn authors_work(issue: &IssueId, held: &[Held], pulls: &[Pulled]) -> (String, St
     } else {
         "a pull request"
     };
-    // Where to check out each branch the fixes go to, before pushing to it.
     let switches: Vec<String> = open
         .iter()
         .filter_map(|p| {
@@ -318,7 +303,6 @@ fn authors_work(issue: &IssueId, held: &[Held], pulls: &[Pulled]) -> (String, St
     .into_iter()
     .filter_map(|(any, mark)| any.then_some(mark))
     .collect();
-    // When a closed one leaves none open, there is no branch to push to.
     let push = match (open.len(), marked.is_empty(), pulls.len()) {
         (0, ..) if !closed.is_empty() => String::new(),
         (_, true, 1) => "Push your fixes to that pull request's branch.".to_string(),
@@ -328,9 +312,6 @@ fn authors_work(issue: &IssueId, held: &[Held], pulls: &[Pulled]) -> (String, St
             marked.join(" or ")
         ),
     };
-    // Merged or not: `ready` with no number for a repository keeps the one on
-    // record, so the loop would not follow a second one. One a person closed is
-    // no longer on record: its repository is named below.
     let kept: Vec<String> = pulls
         .iter()
         .filter(|p| !p.closed)
@@ -356,9 +337,6 @@ fn authors_work(issue: &IssueId, held: &[Held], pulls: &[Pulled]) -> (String, St
     } else {
         format!("{}\n", said.join(" "))
     };
-    // Pushing to a closed pull request does not reopen it. Its branch may be
-    // gone, as when the code host closed it because the branch was deleted, and
-    // then it can neither be reopened nor checked out.
     let reopen: String = closed
         .iter()
         .map(|p| {
@@ -615,8 +593,6 @@ fn with_notes(
     let mut added = working_together(issue, role);
     added.extend(reading_thread(issue, role));
     let how = recording_notes(issue, role);
-    // An investigator hears none of how to record notes, so a variant has
-    // nothing to change there.
     added.extend(if how.is_empty() {
         how
     } else {
@@ -638,9 +614,8 @@ fn note_pointer(issue: &IssueId) -> String {
 }
 
 /// `notes` on `issue` as part of a brief or a message, under `heading`: each
-/// with its kind, writer, stage and round, cut at [`fit::ITEM_CHARS`]
-/// characters with the command that prints it whole, the first that fit kept
-/// and the rest counted on a line. Nothing when there are none.
+/// cut at [`fit::ITEM_CHARS`] characters, the first that fit kept and the rest
+/// counted on a line. Nothing when there are none.
 fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part> {
     if notes.is_empty() {
         return Vec::new();
@@ -677,14 +652,9 @@ fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part>
     ]
 }
 
-/// Writes the brief for an agent of `role` on `issue`, run in `place`.
-/// `rules` are the kept rules from overturned decisions; each brief ends with them.
-/// `source` is the tracker's name for where the issue comes from, and `repos`
-/// the repositories of its area when it comes from an area's tracker. `pulls`
-/// are the issue's pull requests, in the order they merge. The brief is held to
-/// [`fit::LIMIT`] bytes: each check, point, reply and rule is cut to
-/// [`fit::ITEM_CHARS`] characters, or shorter where the room needs it, with a
-/// pointer to the command that prints it whole.
+/// Writes the brief for an agent of `role` on `issue`, run in `place`, ending with the kept `rules`
+/// and held to `fit::LIMIT` bytes. `source` is the tracker's name for where the issue comes from,
+/// `repos` its area's repositories, and `pulls` the issue's pull requests in the order they merge.
 pub fn write(
     role: Role,
     issue: &Issue,
@@ -821,7 +791,7 @@ pub fn told(message: &crate::model::Message) -> String {
 
 /// [`told`] as it reaches an agent of `issue` now: an author whose issue is in
 /// review hears too how it answers a reviewer's point that shows the work must
-/// change ([`in_review_author`]).
+/// change.
 pub fn told_on(issue: &Issue, message: &crate::model::Message) -> String {
     let text = told(message);
     if message.to == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
@@ -832,9 +802,8 @@ pub fn told_on(issue: &Issue, message: &crate::model::Message) -> String {
 }
 
 /// What an author whose issue is in review does when a reviewer's point shows
-/// the work must change: it changes it now and pushes it to the pull request,
-/// which the reviewer judges in this round once its checks pass, and runs no
-/// `ready`, which only starts a review.
+/// the work must change: it pushes the change to the pull request and runs no
+/// `ready`.
 fn in_review_author(issue: &IssueId) -> String {
     format!(
         "{issue} is in review. When a reviewer's point shows the work must change, change it now: \
@@ -846,9 +815,7 @@ fn in_review_author(issue: &IssueId) -> String {
 
 /// The first prompt of the session of `role`'s last agent on `issue`, resumed
 /// to hear `messages` from the issue's other agents while its stage needs no
-/// agent of that role ([`crate::World::call_resume`]). An author resumed while
-/// its issue is in review hears how it answers a reviewer's point
-/// ([`in_review_author`]).
+/// agent of that role ([`crate::World::call_resume`]).
 pub fn called(role: Role, issue: &Issue, messages: &[&crate::model::Message]) -> String {
     let id = &issue.id;
     let mut text =
@@ -897,7 +864,6 @@ fn role_parts(
         || format!("issue {} of project {}", id.key, id.project),
         |name| format!("issue {} of {name} in its tracker", id.key),
     );
-    // An area's issue may touch any of its repositories; the refiner says which.
     let area_note = if repos.is_empty() {
         String::new()
     } else {
@@ -915,8 +881,6 @@ fn role_parts(
             .to_string()
     };
     let pointer = cut_pointer(id);
-    // An author started on an issue that came back hears what to fix first, and
-    // the points its ready replies to.
     let mut fixes = Vec::new();
     if !issue.fix.is_empty() {
         fixes.push(Part::Whole(if issue.fixing_in_review() {
@@ -940,7 +904,6 @@ fn role_parts(
         format!(" {}", reply_flags(block.points.len()))
     });
     let (work, ready) = authors_work(id, held, pulls);
-    // Fixing in review: it pushes and tells the reviewer, and runs no ready.
     let ready = if issue.fixing_in_review() {
         push_in_review(id)
     } else {
@@ -972,7 +935,6 @@ fn role_parts(
                     },
                 ),
             })];
-            // Sent back by a person: the plan on record is the one this replaces.
             if issue.plan.is_some() {
                 parts.push(Part::Whole(
                     "It was refined before. The plan yours replaces had these checks:\n".into(),
@@ -1152,18 +1114,8 @@ const TO_FIX: (&str, &str) = ("point to fix", "points to fix");
 /// What a list of a review round's points calls one, and several.
 const POINTS: (&str, &str) = ("point", "points");
 
-/// A brief's text from `parts`, ended by the kept `rules` when there are any,
-/// and held to [`fit::LIMIT`] bytes. Every brief is finished here.
-///
-/// The parts take the room in this order: the role's own text, its commands
-/// and the pull requests; then the checks and the points it judges or answers;
-/// for an arbiter, then its latest review round; then the latest kept rules
-/// that fit, after a line counting the others and naming `temet-work status`;
-/// then, for an investigator, the first issues a person closed that fit, ended
-/// by a line counting the others and naming `temet-work closed`; last, an
-/// arbiter's earlier review rounds.
 /// What every brief says, before its kept rules, about a person stopping the agent in its own
-/// terminal. Dawid agreed to this wording on 28 Nov 2026.
+/// terminal.
 pub const STOP: &str = "If a person types into this terminal and tells you to stop, stop: do no \
 more of the task, say where it stands, and wait until they tell you to go on. A message \
 temet-work types here, such as a reminder that the issue is still waiting on you, does not lift \
@@ -1187,10 +1139,6 @@ fn with_rules(
     passages: &Passages,
     issue: Option<&IssueId>,
 ) -> String {
-    // A project's own rules come before the command the brief ends with, as in
-    // a next round's message, so that command stays the last thing its reader
-    // is told before it stops. What a variant adds to the end comes after them,
-    // and before STOP.
     let at = match parts.last() {
         Some(Part::Command(_)) => parts.len() - 1,
         _ => parts.len(),
@@ -1239,16 +1187,13 @@ fn project_notes_under(
 }
 
 /// Each repository's own text for the role, under the repository's name: what
-/// its `.temet-work/config.toml` names in `[briefs]`, a paragraph of its own
-/// before the command the text ends with. It gives way to what the reader acts
-/// on: when the brief would be over [`fit::LIMIT`] bytes, it is cut, with a line
-/// saying so, before any check, point or reply is.
+/// its `.temet-work/config.toml` names in `[briefs]`. It is cut first when the
+/// brief would be over [`fit::LIMIT`] bytes.
 fn project_notes(notes: &[(ProjectId, String)]) -> Vec<Part> {
     notes
         .iter()
         .filter(|(_, text)| !text.trim().is_empty())
         .map(|(project, text)| {
-            // Cut after what the reader acts on has its room, never before.
             Part::Cut(
                 Rank::Project,
                 format!(
@@ -1377,9 +1322,8 @@ fn capital(word: &str) -> String {
 }
 
 /// An arbiter's review rounds of `issue`, each point and reply cut with
-/// `pointer`: the latest always, cut with a line saying so when it alone is too
-/// long, and the latest of the earlier ones that fit, after a line counting the
-/// others and naming `temet-work issue`. None before the first round ends.
+/// `pointer`: the latest always, and the latest of the earlier ones that fit.
+/// None before the first round ends.
 fn rounds(issue: &Issue, pointer: &str) -> Vec<Part> {
     let mut blocks = crate::text::round_blocks(issue, Some(pointer));
     let Some(latest) = blocks.pop() else {
@@ -1502,7 +1446,6 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
     } else {
         format!("What the projects add:\n{notes}")
     };
-    // With none a person closed, the brief says nothing of them.
     let (read_open, never) = if what.closed.is_empty() {
         (
             "The open issues of each project, so you know what is covered already.",
@@ -1569,9 +1512,8 @@ pub(crate) fn closed_issue(issue: &Issue) -> String {
 }
 
 /// The issues a person closed as `group`'s investigator's brief lists them,
-/// under a line saying what they are: one entry each, the first that fit in the
-/// room the kept rules leave, then a line counting the others and naming the
-/// command that prints every one.
+/// under a line saying what they are: the first that fit, then a line counting
+/// the others.
 fn closed_list(group: &crate::ids::GroupId, closed: &[&Issue]) -> [Part; 2] {
     let command = format!("temet-work closed {group}");
     let pointer = format!(" (cut here; {command} prints it whole)");
@@ -1631,14 +1573,12 @@ pub(crate) fn numbered(items: &[String]) -> String {
         .collect()
 }
 
-/// The most points a review block takes, new and kept open together. The
-/// author's ready replies to each, and its brief and fix message spell out one
-/// `--reply` for each, which this keeps to about 9 KB of the [`fit::LIMIT`].
+/// The most points a review block takes, new and kept open together.
 pub(crate) const MOST_POINTS: usize = 300;
 
 /// One `--reply` for each of `count` points, as `temet-work ready` takes them.
 /// Past [`MOST_POINTS`], which only a block from an older log can be, the first
-/// and the last stand for the rest, so a brief still fits.
+/// and the last stand for the rest.
 pub(crate) fn reply_flags(count: usize) -> String {
     let flag = |n: usize| format!("--reply \"<reply to point {n}>\"");
     if count > MOST_POINTS {
@@ -1652,11 +1592,8 @@ pub(crate) fn reply_flags(count: usize) -> String {
 }
 
 /// What an author is told when the review or the checks found things to fix
-/// (`points`) on `issue`, which changes `repos`. When its next ready answers a
-/// block, it is told that block's points, numbered, and to reply to each. A
-/// repository with no pull request on record, as after a person closed it,
-/// needs a number in the ready. Like a brief, it is held to [`fit::LIMIT`]
-/// bytes, each point cut with a pointer to `temet-work issue`.
+/// (`points`) on `issue`, which changes `repos`, held to `fit::LIMIT` bytes
+/// as a brief is.
 pub fn fixes(issue: &Issue, repos: &[ProjectId], points: &[String]) -> String {
     fixes_hearing(issue, repos, points, &[])
 }
@@ -1687,8 +1624,6 @@ pub fn fixes_hearing(
         String::new()
     };
     let fix_these = || Part::Whole("Fix these, from the review or the checks:\n".into());
-    // CI failed on a commit pushed during the review: fixed in the review, with
-    // no ready.
     if issue.fixing_in_review() {
         return laid_out(vec![
             Part::Whole(format!(
@@ -1757,9 +1692,7 @@ fn under_review(issue: &Issue) -> u8 {
 
 /// What a reviewer of round `round` of `issue` judges besides the change: the
 /// plan's checks, numbered as `--failed` takes them, and the points of the round
-/// before with the author's reply to each, numbered as `--open` takes them. A
-/// later line of a check, point or reply is indented, so none reads as a
-/// numbered one, and each is cut with `pointer`.
+/// before with the author's reply to each, numbered as `--open` takes them.
 fn to_judge(issue: &Issue, round: u8, pointer: &str) -> Vec<Part> {
     let mut parts = vec![
         Part::Whole("The plan's checks, numbered as --failed takes them:\n".into()),
@@ -1797,9 +1730,8 @@ fn to_judge(issue: &Issue, round: u8, pointer: &str) -> Vec<Part> {
 }
 
 /// What the change of round `round` of `issue` does to its tests, as its
-/// reviewer is told: the tests it removes or skips and the assertions it
-/// removes, as the ready check read them, and the plan's bug test run at the
-/// merge base and at the head. The reviewer judges what they mean.
+/// reviewer is told: the tests and assertions it removes or skips, and the
+/// plan's bug test run at the merge base and at the head.
 fn tests_changed(issue: &Issue, round: u8) -> Vec<Part> {
     use crate::tests_changed::{RunOutcome, TestChangeKind};
     let report = issue.tests.as_ref().filter(|t| t.round == round);
@@ -1901,9 +1833,7 @@ fn tests_changed(issue: &Issue, round: u8) -> Vec<Part> {
 }
 
 /// How a reviewer of round `round` of `issue` gives its verdict, with
-/// `what` as the placeholder for a block's first point. On an issue that changes
-/// `several` repositories, a point may start with the id of the repository it
-/// is about.
+/// `what` as the placeholder for a block's first point.
 fn how_to_judge(issue: &Issue, round: u8, what: &str, several: bool) -> String {
     let id = &issue.id;
     let before = issue
@@ -1941,10 +1871,8 @@ fn how_to_judge(issue: &Issue, round: u8, what: &str, several: bool) -> String {
 }
 
 /// What a running reviewer is told when the author is ready again for round
-/// `round` of `issue`. `pulls` are the issue's pull requests as they are now, in
-/// the order they merge: one may have replaced the one it reviewed before. Like
-/// a brief, it is held to [`fit::LIMIT`] bytes, each check, point and reply cut
-/// with a pointer to `temet-work issue`.
+/// `round` of `issue`, with `pulls` as they are now, held to `fit::LIMIT`
+/// bytes as a brief is.
 pub fn next_round(
     issue: &Issue,
     round: u8,
@@ -2008,11 +1936,8 @@ pub fn review_hearing(
 }
 
 /// What a running reviewer hears once CI has passed on a commit pushed to the
-/// pull request during round `round` of `issue`: the new head in each
-/// repository whose head moved on, the head it last heard of there
-/// ([`Issue::revised_from`]), each by its first 12 characters, and how to give
-/// its verdict, with the notes `heard` that others wrote since its last
-/// message. None when no head moved on since it heard of the round.
+/// pull request during round `round` of `issue`, with the notes `heard` since
+/// its last message. None when no head moved on since it heard of the round.
 pub fn revision_hearing(
     issue: &Issue,
     round: u8,
@@ -2081,8 +2006,7 @@ fn since_last(issue: &IssueId, heard: &[Note]) -> Vec<Part> {
 
 /// What an agent its issue is waiting on hears when it has been idle a while.
 /// The last reminder before its session is stopped (`last`) also asks it for a
-/// handoff note, so the agent that takes its place starts from where it
-/// stands.
+/// handoff note.
 pub fn nudge_before_stop(role: Role, issue: &IssueId, last: bool) -> String {
     let said = nudge(role, issue);
     if !last || role == Role::Investigator {
@@ -2349,7 +2273,6 @@ pub(crate) mod tests {
                 "{ruled}"
             );
         }
-        // A conflict's point says to merge and push, without a project's rules.
         let next = next_round(&issue, 2, &[], &[]);
         assert!(!next.contains("watch's own rules"), "{next}");
     }
@@ -2396,7 +2319,6 @@ pub(crate) mod tests {
             arbiter.contains(&format!("CI's results with temet-work ci {id}")),
             "{arbiter}"
         );
-        // A running reviewer hears it again on each later round.
         let again = next_round(&issue, 2, &[], &[]);
         for line in told {
             assert!(again.contains(line), "missing {line:?} in:\n{again}");
@@ -2407,8 +2329,6 @@ pub(crate) mod tests {
             )),
             "{again}"
         );
-        // No reader is sent to a checkout of its own or to run the checks, and
-        // evidence the author did not give is asked for, not made.
         for text in [&reviewer, &arbiter, &again] {
             assert!(text.contains(EVIDENCE_IS_THE_AUTHORS), "{text}");
             for gone in ["separate checkout", "Run the checks yourself", "git show"] {
@@ -2421,8 +2341,6 @@ pub(crate) mod tests {
     fn a_reviewer_holds_the_change_against_the_issue_not_only_the_plan() {
         let id = IssueId::new("watch", "7");
         let mut world = World::default();
-        // The issue's own text stays in ankh-morpork/watch. Its Done line there is
-        // "Done is a real run in which the bell rings at midnight".
         world.apply(&Event::IssueSynced {
             issue: id.clone(),
             title: "Ring the bell at midnight".into(),
@@ -2432,7 +2350,6 @@ pub(crate) mod tests {
             closed: false,
         });
         let mut issue = world.issues[&id].clone();
-        // Neither check names a run.
         issue.plan = Some(Plan {
             checks: vec![
                 Check {
@@ -2448,7 +2365,6 @@ pub(crate) mod tests {
             ],
             ..Plan::default()
         });
-        // watch's own file names its reviewers' rules: what to block on.
         let brief = ruled_task(Role::Reviewer, &issue);
         assert!(
             brief.contains("It is issue 7 of ankh-morpork/watch in its tracker."),
@@ -2496,7 +2412,6 @@ pub(crate) mod tests {
             again.contains("may have changed since the last round, so read it again."),
             "{again}"
         );
-        // Without the project's rules, neither holds them.
         let bare = lamp_task(Role::Reviewer, &issue);
         for text in [&bare, &next_round(&issue, 2, &[], &[])] {
             assert!(!text.contains("Block on any point"), "{text}");
@@ -2557,7 +2472,6 @@ pub(crate) mod tests {
         let again = next_round(&issue, 2, &[], &[]);
         assert!(again.contains(numbered), "{again}");
         assert!(again.ends_with(how), "{again}");
-        // A reviewer started on round 2 hears the same in its brief.
         let brief = lamp_task(Role::Reviewer, &issue);
         assert!(brief.contains(numbered), "{brief}");
         assert!(
@@ -2570,8 +2484,6 @@ pub(crate) mod tests {
     fn an_arbiter_holds_the_change_against_the_issue_not_only_the_plan() {
         let id = IssueId::new("watch", "12");
         let mut world = World::default();
-        // The issue's own text stays in ankh-morpork/watch. Its Done line there is
-        // "Done is a real run in which the gate is shut at dusk".
         world.apply(&Event::IssueSynced {
             issue: id.clone(),
             title: "Shut the gate at dusk".into(),
@@ -2581,7 +2493,6 @@ pub(crate) mod tests {
             closed: false,
         });
         let mut issue = world.issues[&id].clone();
-        // Neither check names a run.
         issue.plan = Some(Plan {
             checks: vec![
                 Check {
@@ -2597,7 +2508,6 @@ pub(crate) mod tests {
             ],
             ..Plan::default()
         });
-        // watch's own file names its arbiters' rules: what to rule fix on.
         let task = |role| ruled_task(role, &issue);
         let brief = task(Role::Arbiter);
         for line in [
@@ -2715,7 +2625,6 @@ pub(crate) mod tests {
                 assert!(brief.contains(said), "{role}: {said}\n{brief}");
             }
         }
-        // An arbiter's choice is its ruling, and an investigator files issues.
         for (role, brief) in [
             ("arbiter", lamp_task(Role::Arbiter, &ruling)),
             ("investigator", investigator),
@@ -2830,7 +2739,6 @@ pub(crate) mod tests {
         let alone = lamp_task(Role::Arbiter, &issue);
         assert!(alone.len() <= fit::LIMIT, "{} bytes", alone.len());
         let (rounds, many) = rounds_listed(&alone);
-        // More than #188's 48 KiB, so more rounds than the two it listed.
         assert!(rounds.len() > 49_152, "{} bytes", rounds.len());
         assert!(many > 2, "{many} rounds");
         assert!(
@@ -2842,7 +2750,6 @@ pub(crate) mod tests {
             )),
             "{rounds:.300}"
         );
-        // Each point and reply listed is its first 1,000 characters and the pointer.
         let cut = |text: &str| format!("{}{}", &text[..fit::ITEM_CHARS], pointer(12));
         for text in reviews[10 - many..]
             .iter()
@@ -2852,7 +2759,6 @@ pub(crate) mod tests {
         }
         assert!(!alone.contains(&reviews[9 - many].points[0][..40]));
 
-        // With 40 checks and 40 rules beside them, fewer rounds are listed.
         issue.plan = Some(plan_of(two_kb("check", 40)));
         let rules = two_kb("rule", 40);
         let crowded = write(
@@ -2876,11 +2782,9 @@ pub(crate) mod tests {
             )),
             "{rounds:.300}"
         );
-        // The latest round is always there, and every rule fits before the earlier rounds.
         assert!(rounds.contains("  Round 10: blocked\n"), "{rounds:.300}");
         assert!(!crowded.contains("rules are left out"), "{crowded}");
 
-        // One round left out is counted as one.
         let mut two = gate_in_arbitration(reviews[8..].to_vec()).issues[&id].clone();
         two.plan = issue.plan.clone();
         let brief = write(
@@ -2898,7 +2802,6 @@ pub(crate) mod tests {
             "{brief}"
         );
 
-        // temet-work issue still lists every round whole.
         let (_, view) = arbiters_brief_and_view(&world);
         assert!(view.len() > 131_072, "{} bytes", view.len());
         assert!(!view.contains("left out"), "{view:.200}");
@@ -2913,7 +2816,6 @@ pub(crate) mod tests {
     #[test]
     fn a_last_round_too_long_for_an_arbiters_brief_is_cut_between_characters() {
         let mut sizes = Vec::new();
-        // Padding the first point moves the cut through each byte of a character.
         for pad in ["", "a", "ab"] {
             let mut points: Vec<String> = (0..100)
                 .map(|n| format!("{n:03} {}", "€".repeat(682)))
@@ -2925,7 +2827,6 @@ pub(crate) mod tests {
             ]);
             let (brief, view) = arbiters_brief_and_view(&world);
 
-            // Filled to the limit, less what keeps a character whole.
             assert!(
                 (fit::LIMIT - 3..=fit::LIMIT).contains(&brief.len()),
                 "{} bytes",
@@ -3005,7 +2906,6 @@ pub(crate) mod tests {
             ran_as: None,
             tests: None,
         }];
-        // The running author hears the points numbered, once, and how to reply.
         let told = fixes(&issue, &watch, &points);
         assert!(
             told.starts_with(
@@ -3023,7 +2923,6 @@ pub(crate) mod tests {
             )),
             "{told}"
         );
-        // A new author hears them in its brief.
         let brief = lamp_task(Role::Author, &issue);
         for line in [
             "Your ready answers review round 1, so it takes one reply for each of that round's \
@@ -3033,8 +2932,6 @@ pub(crate) mod tests {
         ] {
             assert!(brief.contains(line), "missing {line:?} in:\n{brief}");
         }
-        // After an arbiter's fix ruling, the author fixes what the ruling says and
-        // replies to the reviewer's last block.
         let ruling = ["the wick must be trimmed by hand".to_string()];
         let told = fixes(&issue, &watch, &ruling);
         assert!(
@@ -3047,7 +2944,6 @@ pub(crate) mod tests {
             ),
             "{told}"
         );
-        // Once the author has replied, a later fix answers no block.
         issue.reviews[0].replies = vec!["lit".into(), "trimmed".into()];
         issue.fix_keeps_round = true;
         let brief = lamp_task(Role::Author, &issue);
@@ -3282,7 +3178,6 @@ pub(crate) mod tests {
             "{task}"
         );
 
-        // Neither merged: it pushes to both and opens no other.
         let task = author_task(
             &TWO_HELD,
             &[
@@ -3321,7 +3216,6 @@ pub(crate) mod tests {
             "{task}"
         );
 
-        // The one on record merged: no other there either.
         let task = author_task(&TWO_HELD, &[("watch", "ankh-morpork/watch", "57", true)]);
         assert!(
             task.contains(
@@ -3351,7 +3245,6 @@ pub(crate) mod tests {
             "{task}"
         );
 
-        // Being fixed with none: the first author's text, with the point to fix.
         for held in [&TWO_HELD[..1], &TWO_HELD[..]] {
             let first = author_task_in(Stage::Working, held, &[]);
             assert_eq!(
@@ -3405,7 +3298,6 @@ pub(crate) mod tests {
             );
         }
 
-        // Several repositories: each branch is checked out in its own folder.
         let task = author_task_of(
             fixing,
             &TWO_HELD,
@@ -3425,7 +3317,6 @@ pub(crate) mod tests {
             "{task}"
         );
 
-        // Closed: its branch is where a new pull request can start.
         let closed = Pulled {
             closed: true,
             ..pulled("watch", "57", night)
@@ -3456,8 +3347,6 @@ pub(crate) mod tests {
             "{task}"
         );
 
-        // No branch on record: none is named, and no empty one is printed. A
-        // closed one is still reopened only if its branch exists.
         for pulls in [
             vec![pulled("watch", "57", None)],
             vec![Pulled {
@@ -3593,7 +3482,6 @@ pub(crate) mod tests {
             typed.starts_with(&told(&point)) && typed.contains(PUSH_NOW),
             "{typed}"
         );
-        // Being fixed, the author runs ready as before; a reviewer hears no such line.
         let mut fixing = issue.clone();
         fixing.stage = Stage::Fixing { round: 1 };
         assert!(!told_on(&fixing, &point).contains(PUSH_NOW));
@@ -3624,7 +3512,6 @@ pub(crate) mod tests {
             assert!(text.contains(said), "{said:?} in:\n{text}");
         }
         assert!(!text.contains("run: temet-work ready"), "{text}");
-        // A fresh author started to fix it hears the same, with no ready to run.
         let task = write(
             Role::Author,
             &issue,
@@ -3641,7 +3528,6 @@ pub(crate) mod tests {
                 && !task.contains("run: temet-work ready"),
             "{task}"
         );
-        // Fixed after a send-back, the fix still ends with ready.
         issue.stage = Stage::Fixing { round: 1 };
         let text = fixes(&issue, &repos, &issue.fix);
         assert!(
@@ -3670,7 +3556,6 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(!text.contains("this is review round"), "{text}");
-        // With no commit pushed since it heard of the round, it hears the round.
         issue.revised_from.clear();
         assert_eq!(
             review_hearing(&issue, 1, &[], &[], &[], &ReadersFolder::Empty),
@@ -3713,7 +3598,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refiner_meets_each_point_and_chooses_only_where_the_issue_leaves_it_open() {
-        // watch's own file names its refiners' rules: where a default may go.
         let brief = ruled_task(Role::Refiner, &lamp_issue());
         let open = "Use a chosen default only where the issue leaves the choice open (it says \
                     \"or\", \"pick\" or \"record which\"): pick one of the options it names, the one \
@@ -3758,7 +3642,6 @@ pub(crate) mod tests {
             }],
             ..Plan::default()
         });
-        // watch's own file names its reviewers' rules.
         let brief = ruled_task(Role::Reviewer, &issue);
         assert!(
             brief.contains("refuse it, or list it under Problems. It is issue 31 of"),
@@ -3822,7 +3705,6 @@ pub(crate) mod tests {
                 };
                 let told = format!("Read the issue. {code}{each} Change no file here.\n");
                 assert!(task.contains(&told), "shared {shared}:\n{task}");
-                // Nothing else in the brief sends it to read code.
                 let task_without_notes = without_how_to_note(task.clone(), Role::Refiner);
                 let mut rest = reading(&task_without_notes);
                 rest.retain(|s| !told.contains(s) && !LEAVE_THE_FOLDER.contains(s));
@@ -3968,8 +3850,6 @@ pub(crate) mod tests {
                 Some(PathBuf::from("/var/lib/temet-work/readers/ankh"))
             );
             let task = launch.brief.task;
-            // Each place it files in names its repositories by id, and no
-            // checkout's path.
             for line in [
                 "- ankh: city/ankh in its tracker\n",
                 "- guild: GLD in its tracker, for the area's repositories ui\n",
@@ -3994,7 +3874,6 @@ pub(crate) mod tests {
                 )),
                 "held {held}:\n{task}"
             );
-            // Nothing else in the brief sends it to read docs or code.
             let mut rest = reading(&task);
             rest.retain(|s| !docs_and_code.contains(s));
             assert_eq!(rest, ["Read, in this order:"], "held {held}:\n{task}");
@@ -4088,7 +3967,6 @@ pub(crate) mod tests {
             ),
             "{t}"
         );
-        // Whether to file a defect in merged work is the project's to say.
         let defects = "File no issue for a defect in merged work: review fixes what it finds in \
                        the pull request itself.";
         assert!(!t.contains(defects), "{t}");
@@ -4151,7 +4029,6 @@ pub(crate) mod tests {
             };
             write(role, issue, None, &[], place, &pulls, &rules).task
         };
-        // A refiner of an issue no person sent back has no plan to list.
         let mut new = issue.clone();
         new.plan = None;
         let refiner = brief(Role::Refiner, &new);
@@ -4210,7 +4087,6 @@ pub(crate) mod tests {
             assert!(text.contains(&command), "{role}: no {command:.80}");
             assert!(text.contains(RULES_LEFT_OUT), "{role}");
         }
-        // With the room theirs, the latest rules fit.
         for text in [&refiner, &investigator] {
             assert!(text.contains(&rules[299][..40]));
             assert!(!text.contains(&rules[200][..40]));
@@ -4226,8 +4102,6 @@ pub(crate) mod tests {
             );
         }
 
-        // A block of thousands of short points, as only an older log can hold:
-        // the reply form shortens, and the author's brief and fix message fit.
         for count in [3_000, 4_500] {
             let short: Vec<String> = (1..=count).map(|n| format!("p{n}")).collect();
             let mut issue = lamp_issue();
@@ -4250,7 +4124,6 @@ pub(crate) mod tests {
                 assert!(text.contains(&form), "{count} {name}");
             }
         }
-        // Up to the most a block takes, every --reply is spelled out.
         assert_eq!(
             reply_flags(MOST_POINTS).matches("--reply").count(),
             MOST_POINTS
@@ -4259,7 +4132,6 @@ pub(crate) mod tests {
 
     #[test]
     fn an_item_over_a_thousand_characters_is_cut_between_characters_with_its_pointer() {
-        // 2 KB of text of one-byte and three-byte characters.
         let long = |what: &str| {
             let mut text = format!("{what}: ");
             while text.len() < 2048 {
@@ -4271,7 +4143,6 @@ pub(crate) mod tests {
         let cut = |text: &str| format!("{}{}", first(text), pointer(31));
         let (point, reply, fix, rule) = (long("point"), long("reply"), long("fix"), long("rule"));
         let check = format!("{} (shown by: the lamp test)", long("check"));
-        // One of exactly 1,000 characters is printed whole.
         let exact_done = "✓".repeat(fit::ITEM_CHARS - " (shown by: the lamp test)".len());
         let exact = format!("{exact_done} (shown by: the lamp test)");
         assert_eq!(exact.chars().count(), fit::ITEM_CHARS);
@@ -4302,7 +4173,6 @@ pub(crate) mod tests {
             write(role, issue, None, &[], Workplace::default(), &[], &rules).task
         };
 
-        // An author answering a block, with a ruling's point to fix.
         issue.stage = Stage::Fixing { round: 2 };
         issue.reviews = vec![answered.clone(), block_of(2, vec![point.clone()])];
         issue.fix = vec![fix.clone()];
@@ -4332,7 +4202,6 @@ pub(crate) mod tests {
             }
         }
 
-        // A reviewer of the round after, and an arbiter.
         issue.reviews = vec![answered];
         issue.stage = Stage::InReview { round: 2 };
         let judged = [
@@ -4381,7 +4250,6 @@ pub(crate) mod tests {
             assert!(text.ends_with(&ruled), "{text}");
         }
 
-        // temet-work issue and temet-work status print each whole.
         issue.fix = vec![fix.clone()];
         world.issues.insert(id.clone(), issue);
         world.rules.insert(
@@ -4443,8 +4311,6 @@ pub(crate) mod tests {
                 );
             }
         }
-        // To fit all 80, each is cut shorter than 1,000 characters where the
-        // room needs it.
         for text in [&author, &reviewer, &again] {
             let line = text
                 .lines()
@@ -4483,7 +4349,6 @@ pub(crate) mod tests {
         ] {
             assert!(text.len() < 131_072, "{role}: {} bytes", text.len());
             assert!(text.len() <= fit::LIMIT, "{role}: {} bytes", text.len());
-            // Not the sentence every brief has: the pointer after cut text.
             assert!(text.contains(&pointer(12)), "{role}");
         }
     }
@@ -4500,13 +4365,11 @@ pub(crate) mod tests {
             )],
             ..Plan::default()
         });
-        // The author fixing a block of that one point.
         issue.stage = Stage::Fixing { round: 1 };
         issue.reviews = vec![block_of(1, vec![point.clone()])];
         issue.fix = vec![point];
         let author = lamp_task(Role::Author, &issue);
         let fixed = fixes(&issue, &[ProjectId::new("watch")], &issue.fix);
-        // The reviewer of the round after, and an arbiter.
         issue.reviews[0].replies = vec!["trimmed it".into()];
         issue.stage = Stage::InReview { round: 2 };
         let reviewer = lamp_task(Role::Reviewer, &issue);
@@ -4545,7 +4408,6 @@ pub(crate) mod tests {
             ),
             "{reviewer}"
         );
-        // A kept rule's later lines sit under its bullet, so none reads as a rule.
         let rules = ["Which oil? Prefer: whale.\n- Why: it burns clean".to_string()];
         let task = write(
             Role::Refiner,
@@ -4614,7 +4476,6 @@ pub(crate) mod tests {
             )),
             "{task}"
         );
-        // Refined before: the plan it replaces is listed too.
         assert!(
             task.contains(
                 "The plan yours replaces had these checks:\n\
@@ -4689,21 +4550,17 @@ pub(crate) mod tests {
             (Role::Reviewer, Stage::InReview { round: 1 }),
             (Role::Arbiter, Stage::Arbitration { round: 3 }),
         ] {
-            // A few are each cut at 1,000 characters, with the pointer.
             let few = lamp_task(role, &lamp_held_to(&persons[..3], stage));
             for check in &long[..3] {
                 let cut = format!("- {}{}\n", &check[..fit::ITEM_CHARS], pointer(31));
                 assert!(few.contains(&cut), "{role:?}: {few:.3000}");
             }
-            // Many are cut shorter, and those that do not fit under 100 KiB are
-            // left out.
             let task = lamp_task(role, &lamp_held_to(&persons, stage));
             assert!(task.len() <= fit::LIMIT, "{role:?}: {} bytes", task.len());
             assert!(
                 task.contains("- person's check 1: xxx") && task.contains(&pointer(31)),
                 "{role:?}"
             );
-            // Those that do not fit are counted on a line naming temet-work issue.
             assert!(
                 task.contains(
                     "more person's checks are left out here; temet-work issue watch#31 lists \

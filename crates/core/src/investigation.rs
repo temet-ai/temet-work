@@ -1,10 +1,6 @@
 //! Investigations: when a group runs short of work, the loop starts one
 //! investigator for it, which reads the group's projects and files the next
 //! issues (`docs/configuration.md`, `docs/commands.md`).
-//!
-//! The clock comes in as the `now_ms` that [`crate::Host::advance`] takes, and the
-//! times it sets are carried on the events, so nothing here reads one and
-//! replaying the log gives the same state.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -23,20 +19,10 @@ use crate::world::{LOCAL, World};
 pub const QUEUE_LOW_WITHOUT_FOLDERS: usize = 2;
 
 impl World {
-    /// The group's work queue: its issues refining or ready, the ready ones it
-    /// authors that a group that only refines holds, and, for a group that
-    /// refines, the new issues it would take that no group has taken yet, each
-    /// only while in its scope. The new ones count because the group refines
-    /// them next; leaving them out would start investigations that file them
-    /// again. A group that does not refine never takes a new issue, so none
-    /// counts for it. One out of scope is no work for the group until it comes
-    /// back. A ready one counts only while it would start once a work folder is
-    /// free ([`World::start_waits`]), so the count never holds off an
-    /// investigator with issues no author starts on, nor counts one of a project
-    /// the configuration no longer lists.
+    /// A group's work queue in its scope: for one that only investigates, its projects' open issues;
+    /// for others, its issues refining, the ready ones it holds or authors while one would start once
+    /// a work folder is free, and, for one that refines, the new issues no group has taken.
     pub fn queue(&self, group: &Group) -> usize {
-        // A group that only investigates holds no issue: its queue is the open
-        // issues of its projects and milestones, whichever group holds them.
         if !group.does(Step::Refine) && !group.does(Step::Author) {
             return self
                 .issues
@@ -142,13 +128,9 @@ impl World {
         self.investigations.get(group).filter(|i| i.running())
     }
 
-    /// What the clock makes due at `now_ms`, as events: the end of each running
-    /// investigation whose investigator said it is done or whose session ended,
-    /// and, when `start` and the daemon is not held, the start of one for each
-    /// group the configuration still lists whose queue is below its `queue_low`,
-    /// that runs none, and whose last investigation ended at least
-    /// `investigate_every` minutes ago. A group never investigated may start at
-    /// once.
+    /// What the clock makes due at `now_ms`: the end of each finished investigation, and, when `start`
+    /// and the daemon is not held, one for each group below its `queue_low` that runs none and whose
+    /// last ended at least `investigate_every` minutes ago; a group never investigated starts at once.
     pub fn investigation_events(&self, now_ms: u64, start: bool) -> Vec<Event> {
         let mut out = Vec::new();
         for i in self.investigations.values().filter(|i| i.running()) {
@@ -185,9 +167,6 @@ impl World {
             if !rested || self.queue(g) >= self.queue_low(g) {
                 continue;
             }
-            // Its investigator would run on a machine short of disk: it begins
-            // once that machine has room. The start is logged, so a replay
-            // begins it alike.
             if self.disk_short(&self.investigator_place(g).0).is_some() {
                 continue;
             }
@@ -228,9 +207,8 @@ impl World {
     }
 
     /// When a group short of work may next start an investigation, if it waits
-    /// only for `investigate_every` to pass since its last one ended: the
-    /// earliest such time after `now_ms`, so the daemon is called then and not
-    /// on a clock. `None` while held, and when no group waits on the time.
+    /// only for `investigate_every` to pass since its last one ended. `None`
+    /// while held, and when no group waits on the time.
     pub fn investigation_due_ms(&self, now_ms: u64) -> Option<u64> {
         if self.held {
             return None;
@@ -293,8 +271,7 @@ impl World {
 
     /// The machine and folder a group's investigator runs in: the readers'
     /// folder of the group's first repository, on the machine its `machine`
-    /// setting names there, else this one. It holds no work folder and never
-    /// waits for one.
+    /// setting names there, else this one.
     pub(crate) fn investigator_place(&self, group: &Group) -> (MachineId, Option<PathBuf>) {
         let scope = self.agent_scope(&group.id, None);
         let machine = self
@@ -326,10 +303,9 @@ impl World {
         group.milestones.last().cloned()
     }
 
-    /// What starting `group`'s investigator takes: the id its investigation
-    /// recorded, the machine and readers' folder it runs in (holding none) and
-    /// its brief.
-    /// `None` when the group runs no investigation.
+    /// What starting `group`'s investigator takes: its investigation's id, the
+    /// machine and folder it runs in and its brief. `None` when the group runs
+    /// no investigation.
     pub fn launch_investigator(&self, group: &GroupId) -> Option<Launch> {
         let g = self.groups.get(group)?;
         let investigation = self.investigating(group)?;
@@ -342,7 +318,6 @@ impl World {
             .group_repos(g)
             .into_iter()
             .filter_map(|p| {
-                // Read for no role: only investigators read it.
                 let text = self.text_at(&Scope::Project(p.clone()), None, "investigate")?;
                 Some((p, text))
             })
@@ -458,7 +433,7 @@ pub fn utc(ms: u64) -> String {
     )
 }
 
-/// The calendar date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
+/// The calendar date `days` after 1970-01-01, as year, month and day.
 pub(crate) fn civil(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;

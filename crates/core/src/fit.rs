@@ -1,19 +1,12 @@
-//! Holding a brief, and a message to a running agent, to one size.
-//!
-//! A brief is one argument of the command that starts its agent, and Linux
-//! refuses one over 128 KiB; a next-round or fix message goes into a running
-//! agent's context. Each is held to [`LIMIT`]. A check, rule, point or reply is
-//! printed with at most [`ITEM_CHARS`] of its characters, followed by a pointer
-//! to the command that prints it whole. The parts of a text share the room by
-//! [`Rank`], so what its reader acts on comes first, and a line counts what is
-//! left out and names the command that prints it.
+//! Holding a brief, and a message to a running agent, to [`LIMIT`] bytes. The
+//! parts of a text share the room by [`Rank`], and a line counts what is left
+//! out and names the command that prints it.
 
 use std::ops::Range;
 
 use crate::text::lined;
 
-/// The most bytes a finished brief, next-round message or fix message holds:
-/// 28 KiB under the 128 KiB that Linux allows one argument.
+/// The most bytes a finished brief, next-round message or fix message holds.
 pub(crate) const LIMIT: usize = 100 * 1024;
 
 /// The most characters of one check, rule, point or reply that a brief or a
@@ -162,8 +155,7 @@ impl Part {
 
 /// A check, rule, point or reply as a brief prints it: cleaned as
 /// [`crate::text::clean`] cleans it, and no more than its first
-/// [`ITEM_CHARS`] characters. A list prints one many times while it looks for
-/// the room, so it is made once.
+/// [`ITEM_CHARS`] characters.
 pub(crate) struct Item {
     /// Its first [`ITEM_CHARS`] characters, cleaned.
     text: String,
@@ -185,10 +177,9 @@ impl Item {
         }
     }
 
-    /// The item with each later line indented `by` spaces: whole when it has
-    /// at most [`ITEM_CHARS`] characters and takes at most `room` bytes; else
-    /// its first characters, at most [`ITEM_CHARS`] of them and never part of
-    /// one, that leave room for `pointer`, followed by it.
+    /// The item with each later line indented `by` spaces: whole when it fits
+    /// in `room` bytes; else its first characters that leave room for
+    /// `pointer`, followed by it.
     pub(crate) fn printed(&self, by: usize, room: usize, pointer: &str) -> String {
         let size = self.text.len() + by * self.breaks;
         if !self.longer && size <= room {
@@ -198,7 +189,6 @@ impl Item {
         if size <= room {
             return format!("{}{pointer}", lined(&self.text, by));
         }
-        // The longest start whose lines, indented, take at most `room` bytes.
         let mut left = room;
         let mut end = 0;
         for (n, line) in self.text.split('\n').enumerate() {
@@ -221,13 +211,8 @@ impl Item {
 }
 
 /// The text of `parts` in their order, at most [`LIMIT`] bytes while the
-/// commands and the least the other parts print fit in it.
-///
-/// The plain parts and commands are printed first. The room left goes to the
-/// other parts rank by rank, keeping back what each later part is owed
-/// ([`Part::least`]). A part of plain text is cut only when the parts that fit
-/// still leave the text over [`LIMIT`]: the longest first, with a line saying
-/// so.
+/// commands and the least the other parts print fit in it. The room goes to
+/// the parts rank by rank, keeping back what each later part is owed.
 pub(crate) fn laid_out(parts: Vec<Part>) -> String {
     let mut texts: Vec<Option<String>> = parts
         .iter()
@@ -316,10 +301,9 @@ fn guard(parts: &[Part], texts: &mut [Option<String>]) {
     }
 }
 
-/// `lists`, which share one rank, as printed in `room` bytes when they fit in
-/// it: whole; else, for those that shrink, with each text cut to the most bytes
-/// that fit, but not below [`LEAST_TEXT`]; else with entries left out of the
-/// list that keeps the most, one at a time.
+/// `lists`, which share one rank, as printed in `room` bytes: whole when they
+/// fit; else with each text cut, but not below [`LEAST_TEXT`]; else with
+/// entries left out of the list that keeps the most, one at a time.
 fn fit(lists: &[&List], room: usize) -> Vec<String> {
     let all: Vec<usize> = lists.iter().map(|l| l.entries.len()).collect();
     let full = render(lists, usize::MAX, &all);
@@ -427,7 +411,6 @@ mod tests {
             Item::new("the lamp\nis lit").printed(2, 100, pointer),
             "the lamp\n  is lit"
         );
-        // Over the limit in characters: its first ITEM_CHARS, whatever their size.
         let long = "✓".repeat(ITEM_CHARS + 1);
         let shown = Item::new(&long).printed(2, usize::MAX, pointer);
         assert_eq!(shown, format!("{}{pointer}", "✓".repeat(ITEM_CHARS)));
@@ -435,12 +418,10 @@ mod tests {
             Item::new(&long[3..]).printed(2, usize::MAX, pointer),
             long[3..]
         );
-        // Over the room: cut to leave room for the pointer, on a whole character.
         let shown = Item::new(&"€".repeat(10)).printed(2, 9 + pointer.len(), pointer);
         assert_eq!(shown, format!("€€€{pointer}"));
         let shown = Item::new(&"€".repeat(10)).printed(2, 8 + pointer.len(), pointer);
         assert_eq!(shown, format!("€€{pointer}"));
-        // An indent counts against the room.
         assert_eq!(Item::new("ab\ncd\nef").printed(4, 9, "~"), "ab\n    c~");
     }
 
@@ -463,10 +444,8 @@ mod tests {
         ]);
         assert!(text.len() <= LIMIT, "{}", text.len());
         assert!(text.ends_with("run it\n"));
-        // The entries acted on take what they need first, whole.
         assert!(text.contains(&format!("0099{}\n", "x".repeat(600))));
         assert!(!text.contains(" late\n"));
-        // The latest rules fit in the rest, after the line counting the others.
         let (_, rules) = text.split_once("head\n").expect("head");
         let (count, rules) = rules.split_once('\n').expect("the count");
         assert!(count.ends_with(" early"), "{count}");

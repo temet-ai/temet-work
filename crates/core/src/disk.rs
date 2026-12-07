@@ -1,14 +1,6 @@
 //! The free space on the disk that holds each machine's work folders, and the
 //! limit a person sets for it (`disk_free_min` in the machine file). Below its
 //! limit a machine starts no new agent; the agents running there go on.
-//!
-//! Neither the limits nor the readings are built from events. The daemon puts
-//! the limits in the world from the machine file ([`crate::Host::set_disk_limits`]),
-//! and the part that runs programs on machines reads the free space and gives
-//! it to the host after each batch ([`crate::Part::disk_free`]). So what the
-//! loop holds on them is only the effects that would start something: which
-//! issue is taken or placed, and in which folder, depends on the events alone,
-//! and a replay builds the same state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,8 +46,7 @@ impl World {
 
     /// The paths on `machine` whose disks are read: each work folder there the
     /// configuration still lists, then the daemon's worktrees and readers'
-    /// folders, which have the same paths on every machine. Each once, in that
-    /// order.
+    /// folders, each once.
     pub fn disk_paths(&self, machine: &MachineId) -> Vec<String> {
         let mut paths: Vec<String> = Vec::new();
         let folders = self
@@ -85,9 +76,7 @@ impl World {
     }
 
     /// The machine `effect` would start something on: an agent, or the
-    /// preparation of a work folder, which writes there. A review round starts a
-    /// reviewer only when none runs on the issue; with one running it is told,
-    /// and starts nothing. `None` for an effect that starts nothing.
+    /// preparation of a work folder. `None` for an effect that starts nothing.
     pub fn start_machine(&self, effect: &Effect) -> Option<MachineId> {
         let folder_machine = |f| self.folders.get(f).map(|f| f.machine.clone());
         match effect {
@@ -117,17 +106,15 @@ impl World {
 
     /// Whether `effect` would start something on a machine whose disk is below
     /// its limit ([`World::disk_short`]). The loop drops it, and
-    /// [`World::missing`] asks again after each batch, so it starts once the
-    /// machine has room again.
+    /// [`World::missing`] asks again after each batch.
     pub(crate) fn waits_for_disk(&self, effect: &Effect) -> bool {
         self.start_machine(effect)
             .is_some_and(|m| self.disk_short(&m).is_some())
     }
 
     /// A Problems line for each machine below its limit, by its key
-    /// (`disk on MACHINE`): its free space, its limit and that no new agent
-    /// starts there, with how old the reading is once it is older than
-    /// [`STALE_MS`] at `now_ms`.
+    /// (`disk on MACHINE`): its free space and its limit, with how old the
+    /// reading is once it is older than [`STALE_MS`] at `now_ms`.
     pub fn disk_problems(&self, now_ms: u64) -> BTreeMap<String, String> {
         self.disk_machines()
             .into_iter()

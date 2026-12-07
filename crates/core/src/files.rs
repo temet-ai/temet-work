@@ -1,19 +1,6 @@
-//! The two configuration files and the one table of every key they hold
-//! (`docs/configuration.md`).
-//!
-//! What is true of a project on any machine is in its repository, in
-//! `.temet-work/config.toml` at the head of its default branch: its tracker,
-//! whether its CI gates a merge, how it merges, its review rounds, its setup
-//! command and its own text for each role's brief. What is true of one machine
-//! is in that machine's `~/.config/temet-work/config.toml`: where each project's
-//! checkouts are and how many authors work in them, the agents that can run
-//! there, the groups that divide the work, and the settings of how this daemon
-//! runs agents. [`KEYS`] holds every key of both with the comment that says
-//! what it does: the files `temet-work add` writes, the docs' examples and the
-//! window's Add project screens all show that comment.
-//!
-//! Reading the project file is pure ([`parse_project`]); the code-host part
-//! reads its text from its copy of the repository.
+//! The two configuration files, a project's `.temet-work/config.toml` and a
+//! machine's `~/.config/temet-work/config.toml`, and [`KEYS`], the one table of
+//! every key they hold with the comment that says what it does.
 
 use std::collections::BTreeMap;
 
@@ -99,7 +86,6 @@ const BRIEF: &str = "a file in the repository whose text is added to this role's
 
 /// Every key of both files, in the order a file lists them.
 pub const KEYS: &[Key] = &[
-    // The project file.
     key(
         Project,
         "project",
@@ -165,7 +151,6 @@ pub const KEYS: &[Key] = &[
         "name",
         "a milestone, as the tracker names it; the tables under it give its issues their own checks, merge and review",
     ),
-    // The machine file.
     key(
         Machine,
         "",
@@ -665,7 +650,6 @@ pub fn misplaced(setting: &str, file: File) -> Option<String> {
                  own CI deploys"
             ));
         }
-        // The project file's own keys that are no setting: its tracker.
         "tracker" | "tracker_project" => find(Project, "project", setting)?,
         _ => home(setting)?,
     };
@@ -1078,9 +1062,8 @@ pub fn quote(text: &str) -> String {
 }
 
 /// Each `key = value  # comment` line of a TOML file, with the table it is in
-/// and its comment: what a test compares with [`KEYS`]. A line that is all
-/// comment is left out; a key with no comment beside it comes back with an
-/// empty one.
+/// and its comment, empty when it has none. A line that is all comment is left
+/// out.
 pub fn commented_keys(text: &str) -> Vec<(String, String, String)> {
     let mut table = String::new();
     let mut out = Vec::new();
@@ -1100,8 +1083,6 @@ pub fn commented_keys(text: &str) -> Vec<(String, String, String)> {
         let Some((name, rest)) = line.split_once('=') else {
             continue;
         };
-        // A key with no comment beside it comes back with none, so a test that
-        // compares it with the table's fails on it.
         let comment = split_comment(rest).map_or("", |(_, c)| c);
         out.push((
             table.clone(),
@@ -1338,10 +1319,8 @@ pub struct ProjectFileState {
 
 impl crate::world::World {
     /// Applies a read of `project`'s own file at `commit`: its values replace
-    /// those of the last file read, at the project and its milestones, unless a
-    /// person or an agent has set one since; a value the file no longer gives
-    /// is unset. A file that does not parse, holds a key it does not know or
-    /// names a brief file `briefs` lacks leaves the last good values in place.
+    /// those of the last file read, unless a person or an agent has set one
+    /// since. A file that is not valid leaves the last good values in place.
     pub(crate) fn read_project_file(
         &mut self,
         project: &crate::ids::ProjectId,
@@ -1411,7 +1390,6 @@ impl crate::world::World {
         self.settings
             .retain(|k, e| !(e.by == PROJECT_FILE && ours(&k.0) && !wanted.contains_key(k)));
         for (k, value) in wanted {
-            // Not over a value a person or an agent has set since.
             if self.settings.get(&k).is_none_or(|e| e.by == PROJECT_FILE) {
                 self.settings.insert(
                     k,
@@ -1534,7 +1512,6 @@ mod tests {
     {
         let mut w = rota_listed();
         let file = |level| Some(PROJECT_FILE.to_string()).map(|by| (level, Some(by)));
-        // The file at the head of the default branch gives its values.
         let briefs = [(".temet-work/briefs/reviewer.md", REVIEWER_RULES)];
         assert_eq!(w.apply(&read("c0ffee11111111", Some(ROTA), &briefs)), []);
         let at = |w: &World, issue: &str, key: &str| {
@@ -1567,7 +1544,6 @@ mod tests {
             ("clacks", "ankh-morpork/rota")
         );
         assert!(w.project_file_problems().is_empty());
-        // A person's value set since is not the file's to replace.
         w.put(
             &Scope::Project(ProjectId::new("rota")),
             None,
@@ -1575,8 +1551,6 @@ mod tests {
             &Value::Text("squash".into()),
             "person",
         );
-        // A file that does not parse leaves the last good values in place, and
-        // says so with the project, the commit and the error.
         let applied = w.clone();
         w.apply(&read("bad2222222222222", Some("[checks\nci = true\n"), &[]));
         assert_eq!(w.settings, applied.settings);
@@ -1589,7 +1563,6 @@ mod tests {
             line.ends_with("; the values of c0ffee111111 stay") && line.len() > 40,
             "{line}"
         );
-        // So does one with a key it does not know, or a brief file it lacks.
         for (text, why) in [
             ("[checks]\nlamps = 3\n", "lamps"),
             (
@@ -1606,8 +1579,6 @@ mod tests {
                 "{text}: {problems:?}"
             );
         }
-        // A good file again replaces them: a value it no longer gives is unset,
-        // a person's stays, and the problem goes.
         w.apply(&read("d00d4444444444", Some("[checks]\nci = false\n"), &[]));
         assert!(w.project_file_problems().is_empty());
         assert_eq!(
@@ -1627,8 +1598,6 @@ mod tests {
             w.brief_notes(&[ProjectId::new("rota")], Role::Reviewer)
                 .is_empty()
         );
-        // A default branch with no file: every key takes its default, and the
-        // tracker is the machine file's again.
         w.apply(&read("e1f5555555555555", None, &[]));
         assert_eq!(
             at(&w, "12", "ci"),

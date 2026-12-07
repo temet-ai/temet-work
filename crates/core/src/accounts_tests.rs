@@ -1,7 +1,6 @@
-//! Accounts kept in separate config folders: the `account` setting's list, the
-//! first account not limited taken for a start, the wait while every listed
-//! one is limited, the account an agent keeps, and the same state from a
-//! replay and from a store's objects.
+//! Accounts: the `account` setting's list, the first account not limited taken
+//! for a start, the wait while every listed one is limited, and the same state
+//! from a replay and from a store's objects.
 
 use std::collections::BTreeMap;
 
@@ -204,7 +203,6 @@ fn an_agent_starts_under_the_first_listed_account_that_is_not_limited() {
         }
     );
 
-    // The limit an agent under work meets is work's alone.
     let w = replayed(&work_limited());
     assert_eq!(
         w.limits,
@@ -239,7 +237,6 @@ fn with_every_listed_account_limited_the_start_waits_for_the_first_to_open() {
         Pick::AllLimited(vec!["work".into(), "home".into()])
     );
     assert!(w.waits_for_limit(&refine()));
-    // The daemon is called when work, the earlier, opens.
     assert_eq!(w.limit_due_ms(AT_1640), Some(AT_1740 + MINUTE));
 
     let ends = w.limit_events(AT_1740 + MINUTE);
@@ -267,7 +264,6 @@ fn with_no_account_set_an_agent_starts_on_the_daemons_own_sign_in() {
 fn the_nearest_level_wins_and_a_runtimes_own_list_comes_before_the_plain_one() {
     let mut events = world();
     events.push((AT_1640, declared("night", "hex", LOCAL)));
-    // A project value is nearer than the global one.
     events.push((
         AT_1640,
         set(
@@ -281,7 +277,6 @@ fn the_nearest_level_wins_and_a_runtimes_own_list_comes_before_the_plain_one() {
         launched_under(&replayed(&events)).map(|a| a.name),
         Some("home".into())
     );
-    // At the same level, account.hex comes before account.
     events.push((
         AT_1640,
         set(
@@ -295,7 +290,6 @@ fn the_nearest_level_wins_and_a_runtimes_own_list_comes_before_the_plain_one() {
         launched_under(&replayed(&events)).map(|a| a.name),
         Some("night".into())
     );
-    // The task's own value, for the role, is nearer still.
     events.push((
         AT_1640,
         set(Scope::Task(ankh("1")), Some(Role::Refiner), ACCOUNT, "work"),
@@ -371,7 +365,6 @@ fn a_replay_and_a_stores_objects_hold_the_same_accounts_and_limits() {
         Some("home".into())
     );
 
-    // An agent's start from a log before accounts replays with none.
     let older = serde_json::json!({"AgentStarted": {
         "agent": "refiner-9", "group": "watch", "role": "Refiner", "issue": null,
         "machine": "local", "folder": null, "secret_digest": null

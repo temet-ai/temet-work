@@ -1,18 +1,6 @@
-//! The corpus a step or an agent ran under: the instruction files its runtime
-//! loads, from the config folder and from the work folder at the base commit
-//! (temet-work#385). A manifest lists each file by path, SHA-256 and size; the
-//! text of each file is kept once, by its hash, in `texts` under the issue's
-//! project ([`crate::records::text_key`]).
-//!
-//! What counts as an instruction file is the runtime's: its harness gives a
-//! [`Spec`], a list of [`Rule`]s for each half. One [`Rule::matches`] decides
-//! for the code host's listing of a commit, and the script that lists the
-//! config folder builds a `find` from the same rules; a test keeps the two
-//! equal.
-//!
-//! No text of a file is in an event or a log: an event holds paths, hashes and
-//! sizes, and the texts travel in [`crate::Effect::KeepTexts`], which the host
-//! puts in the store and which prints keys only.
+//! The instruction files a step or agent's runtime loads, from the config folder and from the
+//! work folder at the base commit, by path, SHA-256 and size. No file text is in an event or a
+//! log: texts reach the store by hash through [`crate::Effect::KeepTexts`], which prints keys only.
 
 use serde::{Deserialize, Serialize};
 
