@@ -1,12 +1,6 @@
-//! The steps of one send to an agent, run as work away from the loop: read
-//! the screen and ask the agent's runtime what its input box shows, type only
-//! into an empty box, and after a send that did not start a turn, look again
-//! and press Enter when the text is still in the box.
-//!
-//! Nothing here types the text a second time. Once the send has returned, no
-//! step can end in an error, so the message never goes back to be sent
-//! again: herdr-core's own advice is to read first, since a send that seemed
-//! to fail may still have arrived.
+//! The steps of one send to an agent, run away from the loop: read what the
+//! agent's input box shows, type only into an empty box, and press Enter again
+//! when the sent text is still in the box. Nothing types the text twice.
 
 use std::time::Duration;
 
@@ -37,8 +31,7 @@ pub struct Pauses {
 }
 
 impl Default for Pauses {
-    /// 220 ms before the first look, then 250 ms and 350 ms after each
-    /// Enter, as starfane's delivery waits.
+    /// The pauses before the first look at the box and after each Enter.
     fn default() -> Self {
         Self {
             observe: Duration::from_millis(220),
@@ -78,10 +71,8 @@ pub(crate) struct Delivered {
 }
 
 /// Sends `text` to `terminal` as [`Runner::send`] does with `only_if_idle`,
-/// checking the box with `check` before and after. With no check, as for a
-/// runtime that has none, it only sends. An error comes back only when
-/// nothing was typed: from the screen read before the send when the terminal
-/// is gone, or from the send itself.
+/// checking the box with `check` before and after, or only sending with no
+/// check. An error comes back only when nothing was typed.
 pub(crate) fn deliver_one(
     runner: &dyn Runner,
     terminal: &TerminalId,
@@ -129,7 +120,6 @@ pub(crate) fn deliver_one(
             log,
         });
     }
-    // From here on the text has gone in: nothing ends in an error.
     std::thread::sleep(pauses.observe);
     let piece = piece(text);
     let mut seen_stuck = false;

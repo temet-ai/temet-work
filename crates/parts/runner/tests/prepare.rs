@@ -1,14 +1,6 @@
 //! Work folders made ready for an author, a main folder switched back after a
-//! merge, and worktrees removed: the runner part's own programs, run on real
-//! git repositories in a temporary folder by a runner that runs each program
-//! on this machine, and sent to another machine through the fake runner.
-//!
-//! Each git test makes its own repositories in a folder of its own, on tmpfs
-//! (`/dev/shm`) where the machine has it and else under `CARGO_TARGET_TMPDIR`,
-//! removed when the test ends: a bare `origin.git` with a `main` branch, made
-//! from `seed`, and the person's clone of it, `watch`. On a disk other tests
-//! are writing to, as on CI, each git command can wait seconds. Every git command runs with no global or system
-//! configuration, so the person's own settings, hooks and signing stay out.
+//! merge, and worktrees removed, by the runner part's own programs on real git
+//! repositories in a temporary folder, and through the fake runner.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -131,7 +123,6 @@ fn folder() -> FolderId {
 /// A world with the work folder `watch-1` of `kind` at `path` on `machine`,
 /// and the project's `setup` when one is given.
 fn world(kind: FolderKind, path: &Path, machine: &str, setup: Option<&str>) -> World {
-    // The daemon's worktrees folder: a worktree's is `<it>/<project>/<n>`.
     let mut w = World {
         worktrees: path.parent().and_then(Path::parent).map(Path::to_path_buf),
         ..World::default()
@@ -237,7 +228,6 @@ fn a_missing_worktree_is_made_detached_at_origins_main_head_and_reported_prepare
     let local = Local::new(&r.root);
     let mut part = part(local.clone());
     let w = worktree_world(&r, "mac", None);
-    // It says where the folder's HEAD is: the commit `git rev-parse HEAD` gives there.
     let head = |dir: &Path| Some(git(dir, &["rev-parse", "HEAD"]));
     let outcome = prepare_raw(&mut part, &w, 0);
     assert_eq!(outcome, prepared_at(head(&r.worktree(1))));
@@ -263,8 +253,6 @@ fn a_used_worktree_is_put_at_origins_new_head_with_its_changes_and_branch_gone_a
     let mut part = part(Local::new(&r.root));
     let w = worktree_world(&r, LOCAL, None);
     assert_eq!(prepare(&mut part, &w, 0), prepared());
-    // An author's leftovers: a branch with a commit, a change, new files, and
-    // a build folder git ignores.
     let wt = r.worktree(1);
     git(&wt, &["switch", "--quiet", "-c", "watch-12"]);
     std::fs::write(wt.join("README"), "Carrot was here\n").expect("write");
@@ -330,11 +318,9 @@ fn a_failing_setup_names_its_command_worktree_exit_and_last_lines_and_prepares_n
         )
     );
     assert_eq!(local.runs(), 2, "the git program, then the setup");
-    // Within a minute the folder is not prepared again: the reason stands.
     let again = prepare(&mut part, &w, PREPARE_AGAIN_MS - 1);
     assert_eq!(failed(again), why);
     assert_eq!(local.runs(), 2);
-    // A minute on, it is.
     let later = prepare(&mut part, &w, PREPARE_AGAIN_MS);
     assert_eq!(failed(later), why);
     assert_eq!(local.runs(), 4);
@@ -359,7 +345,6 @@ fn a_worktree_is_removed_from_disk_and_from_its_checkouts_list() {
     assert!(!wt.exists());
     let listed = git(&r.watch, &["worktree", "list", "--porcelain"]);
     assert!(!listed.contains(&wt.display().to_string()), "{listed}");
-    // Removing one that is gone already only prunes.
     assert_eq!(carry_out_here(&mut part, &remove, &w, 2), removed());
 }
 
@@ -532,7 +517,6 @@ fn after_the_merge_a_clean_main_folder_is_switched_back_to_its_default_branch() 
     );
     assert_eq!(git(&r.watch, &["branch", "--show-current"]), "main");
     assert_eq!(part.problem(), None);
-    // The next author may start there.
     assert_eq!(prepare(&mut part, &w, 1), prepared());
 }
 
@@ -543,8 +527,6 @@ fn a_main_folder_with_uncommitted_files_is_not_switched_back_and_says_why_until_
     std::fs::write(r.watch.join("cigars.txt"), "one left\n").expect("write");
     let mut part = part(Local::new(&r.root));
     let w = world(FolderKind::Main, &r.watch, LOCAL, None);
-    // Left where it is, the one step is over all the same: it is reported
-    // finished, and the folder goes to the next issue, whose preparation waits.
     let watch = r.watch.display().to_string();
     assert_eq!(
         carry_out_here(&mut part, &switch_back(&r), &w, 0),
@@ -560,16 +542,11 @@ fn a_main_folder_with_uncommitted_files_is_not_switched_back_and_says_why_until_
             r.watch.display()
         ))
     );
-    // The person tidies up and switches back; the next preparation finds it
-    // clean on main, and the line goes.
     std::fs::remove_file(r.watch.join("cigars.txt")).expect("rm");
     git(&r.watch, &["switch", "--quiet", "main"]);
     assert_eq!(prepare(&mut part, &w, 1), prepared());
     assert_eq!(part.problem(), None);
 }
-
-// The programs sent to another machine, through the fake runner, which runs
-// nothing and answers `done` for every `sh -c`.
 
 const CHECKOUT: &str = "/Users/vimes/watch";
 const WORKTREE: &str = "/Users/vimes/.local/state/temet-work/worktrees/watch/1";
@@ -736,14 +713,12 @@ fn a_removal_that_fails_reports_nothing_and_runs_again_a_minute_later_until_it_w
         "no WorktreeRemoved"
     );
     assert_eq!(execs(&fake).len(), 1);
-    // Asked again within the minute: the reason stands, and nothing runs.
     let fake = fake.exec_works();
     assert_eq!(
         carry_out_here(&mut part, &remove_on_mac(), &w, PREPARE_AGAIN_MS - 1),
         Outcome::Failed(why)
     );
     assert_eq!(execs(&fake).len(), 1);
-    // A minute on it runs again, works, and is reported.
     assert_eq!(
         carry_out_here(&mut part, &remove_on_mac(), &w, PREPARE_AGAIN_MS),
         removed()
@@ -830,11 +805,8 @@ fn a_worktree_whose_checkout_is_gone_is_removed_as_a_folder_and_nothing_else() {
         assert_eq!(prepare(&mut part, &w, 0), prepared());
         let wt = r.worktree(1);
         std::fs::write(wt.join("notes.txt"), "the dragon\n").expect("write");
-        // A neighbour of the worktree, which the removal must leave alone.
         std::fs::create_dir_all(r.worktree(2)).expect("mkdir");
         std::fs::write(r.worktree(2).join("keep"), "Nobby's\n").expect("write");
-        // The person deletes the checkout, or clones it again elsewhere and
-        // leaves a plain folder at its old path.
         std::fs::remove_dir_all(&r.watch).expect("rm");
         if gone == "not-a-repository" {
             std::fs::create_dir_all(&r.watch).expect("mkdir");
@@ -858,14 +830,11 @@ fn a_worktree_whose_checkout_is_gone_is_removed_as_a_folder_and_nothing_else() {
         if gone == "not-a-repository" {
             assert!(r.watch.join("README").exists());
         }
-        // Gone already: it is reported removed again.
         assert_eq!(
             carry_out_here(&mut part, &remove, &w, 2),
             removed(),
             "{gone}"
         );
-        // Another repository at the path, inside the worktrees folder, goes
-        // as a folder too: nothing but temet-work's worktrees lies there.
         git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
         assert_eq!(
             carry_out_here(&mut part, &remove, &w, 3),
@@ -913,8 +882,6 @@ fn a_worktree_of_a_checkout_cloned_again_in_place_or_a_plain_folder_is_made_agai
                 git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
             }
         }
-        // Prepared again, a minute after any failure: made anew of the
-        // checkout as it is now, at origin's head.
         assert_eq!(
             prepare(&mut part, &w, PREPARE_AGAIN_MS),
             prepared(),
@@ -966,7 +933,6 @@ fn a_worktree_of_a_checkout_cloned_again_in_place_or_a_plain_folder_is_removed_a
         );
         assert!(!wt.exists(), "{left}");
         assert!(r.watch.join("README").exists(), "{left}");
-        // The checkout lists itself alone.
         assert_eq!(
             git(&r.watch, &["worktree", "list", "--porcelain"])
                 .lines()
@@ -985,7 +951,6 @@ fn a_folder_is_removed_only_under_the_worktrees_folder_with_no_trailing_slash_or
     let mut w = worktree_world(&r, LOCAL, None);
     let root = r.root.join("worktrees");
     std::fs::create_dir_all(root.join("watch")).expect("mkdir");
-    // The person's own things, outside the worktrees folder.
     let own = r.root.join("vimes");
     std::fs::create_dir_all(own.join("notes")).expect("mkdir");
     std::fs::write(own.join("notes/keep"), "Sybil\n").expect("write");
@@ -1022,10 +987,8 @@ fn a_folder_is_removed_only_under_the_worktrees_folder_with_no_trailing_slash_or
         };
         assert!(why.contains(said), "{path}: {why}");
         assert!(own.join("notes/keep").exists(), "{path}");
-        // Each refusal is answered for a minute; the next is asked later.
         part = self::part(Local::new(&r.root));
     }
-    // With no worktrees folder named, nothing is removed as a folder.
     w.worktrees = None;
     let plain = root.join("watch/3");
     std::fs::create_dir_all(&plain).expect("mkdir");
@@ -1049,7 +1012,6 @@ fn a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_
         checkout: CHECKOUT.into(),
     };
     let mut w = on_mac(kind, WORKTREE, None);
-    // The configuration lists no checkout on mac any more.
     w.apply(&Event::FolderRemoved { folder: folder() });
     assert!(!w.machine_listed(&MachineId::new("mac")));
     assert_eq!(
@@ -1082,14 +1044,12 @@ fn a_switch_back_that_fails_is_not_reported_and_runs_again_a_minute_later_until_
         Outcome::Failed(why.clone()),
         "no SwitchBackFinished"
     );
-    // Asked again within the minute: the reason stands, and nothing runs.
     let fake = fake.exec_works();
     assert_eq!(
         carry_out_here(&mut part, &back, &w, PREPARE_AGAIN_MS - 1),
         Outcome::Failed(why)
     );
     assert_eq!(execs(&fake).len(), 1);
-    // A minute on it runs again, works, and is reported.
     assert_eq!(
         carry_out_here(&mut part, &back, &w, PREPARE_AGAIN_MS),
         switched_back("mac", CHECKOUT)
@@ -1207,7 +1167,6 @@ fn a_missing_checkout_is_cloned_set_up_and_its_three_worktrees_prepared() {
     let mut part = part(local.clone());
     let checkout = clone_place(&r);
     let w = clone_world(&r, 3, &checkout, Some(HOOKS), true);
-    // The three preparations run at once, as the core asks for them.
     let works: Vec<_> = (1..=3)
         .map(|k| {
             let e = Effect::Prepare {
@@ -1303,7 +1262,6 @@ fn a_folder_to_clone_waits_for_the_project_file_to_be_read() {
     assert_eq!(failed(prepare(&mut part, &w, 0)), why);
     assert_eq!(local.runs(), 0, "nothing runs");
     assert!(!checkout.exists() && !cloning(&r).exists());
-    // Asked again straight after, it is not held for a minute.
     read_project_file(&mut w);
     set_setup(&mut w, HOOKS);
     assert_eq!(prepare(&mut part, &w, 1), prepared());
@@ -1319,7 +1277,6 @@ fn a_leftover_working_folder_is_removed_and_the_clone_then_succeeds() {
     let r = repos("clone-leftover");
     let mut part = part(Local::new(&r.root));
     let checkout = clone_place(&r);
-    // A clone ended part way: its working folder is left, with a stray file.
     std::fs::create_dir_all(cloning(&r).join(".git")).expect("mkdir");
     std::fs::write(cloning(&r).join("stray"), "half a clone\n").expect("write");
     let w = clone_world(&r, 1, &checkout, None, true);
@@ -1337,7 +1294,6 @@ fn a_checkout_left_with_its_marker_runs_setup_before_anything_else() {
     let r = repos("clone-marked");
     let mut part = part(Local::new(&r.root));
     let checkout = clone_place(&r);
-    // A clone moved into place whose setup never passed.
     std::fs::create_dir_all(checkout.parent().expect("parent")).expect("mkdir");
     git(
         &r.root,
@@ -1370,7 +1326,6 @@ fn an_existing_checkout_marked_to_clone_is_used_as_it_is() {
         "the person's file stays"
     );
     assert!(!r.root.join(".watch.cloning").exists(), "no clone ran");
-    // Only the worktree is set up, as for any checkout.
     assert!(
         !r.root.join("setup-ran").exists(),
         "no setup in the checkout"
@@ -1421,7 +1376,6 @@ fn a_clone_that_fails_names_the_checkout_and_gits_last_line_and_is_tried_after_a
     assert!(why.contains("klatch.git"), "git's own last line: {why}");
     assert!(!checkout.exists() && !cloning(&r).exists());
     assert_eq!(local.runs(), 1);
-    // Within a minute nothing runs; a minute on, with a good address, it passes.
     assert_eq!(failed(prepare(&mut part, &w, PREPARE_AGAIN_MS - 1)), why);
     assert_eq!(local.runs(), 1);
     w.clone_addresses
@@ -1450,7 +1404,6 @@ fn a_failing_setup_in_a_new_clone_names_the_checkout_and_last_line_and_prepares_
     assert_eq!(local.runs(), 1, "no worktree step after the failed setup");
     assert!(!r.worktree(1).exists(), "no worktree is made");
     assert!(marked(&checkout), "the mark holds the setup owed");
-    // A minute on, with a setup that passes, the clone is set up first.
     let w = clone_world(&r, 1, &checkout, Some(HOOKS), true);
     assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
     assert!(!marked(&checkout));

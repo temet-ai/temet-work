@@ -1,13 +1,6 @@
 //! The runner contract as it crosses a process boundary: one [`Request`] for
-//! each [`Runner`](crate::Runner) and [`Feed`](crate::Feed) method a runner
-//! outside this process answers, the [`Reply`] to it, and [`RunnerError`] when
-//! it fails. The methods in [`IN_PROCESS`] stay in this process. [`schema`]
-//! writes the three as one JSON Schema document, committed at
-//! `schema/runner/v<MAJOR>.json`.
-//!
-//! Removing or renaming a method or a field, making a field required, or
-//! changing a field's type raises [`MAJOR`]; adding a method or an optional
-//! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
+//! each [`Runner`] and [`Feed`](crate::Feed) method, the
+//! [`Reply`] to it, and [`RunnerError`]; [`schema`] writes them as JSON Schema.
 
 use std::time::Duration;
 
@@ -22,10 +15,7 @@ pub const MAJOR: u32 = 1;
 /// The contract's minor version.
 pub const MINOR: u32 = 0;
 
-/// The trait methods no request names: the runner's id, whether it is the
-/// build's default, the feed, a live object whose own methods are requests,
-/// the waker its thread calls in this process, and `exec_within`, which is
-/// `exec` with its `limit_ms`.
+/// The trait methods no request names, which stay in this process.
 pub const IN_PROCESS: &[&str] = &["id", "is_default", "feed", "wake_with", "exec_within"];
 
 /// A call to a runner or its feed, by its method's name.
@@ -120,9 +110,7 @@ pub enum Reply {
 }
 
 /// Calls `adapter`'s method named by `request`: what a bridge does with a
-/// request on the adapter's side. The match names every request and field, so
-/// a trait method whose parameters or answer change does not compile until its
-/// request or reply changes too, which changes the schema.
+/// request on the adapter's side.
 pub fn answer(adapter: &dyn Runner, request: Request) -> Result<Reply, RunnerError> {
     Ok(match request {
         Request::Start(start) => Reply::Start(adapter.start(&start)?),

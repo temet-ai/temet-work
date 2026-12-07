@@ -1,7 +1,6 @@
-//! The program that reads the free space on the disks that hold a machine's
-//! work folders, run on that machine, and what it printed. The daemon holds no
-//! agent start on a machine whose free space is below its `disk_free_min`
-//! ([`temet_work_core::World::disk_short`]).
+//! The program that reads the free space on the disks holding a machine's
+//! work folders, and what it printed, read against the machine's
+//! `disk_free_min` by [`temet_work_core::World::disk_short`].
 
 use std::time::Duration;
 
@@ -11,10 +10,9 @@ use temet_work_core::launch::Program;
 /// its last reading.
 pub const WITHIN: Duration = Duration::from_secs(30);
 
-/// For each path given it, the nearest folder up from it that exists (a
-/// worktree not made yet is on its parent's disk), and `df -Pk` of it: one
-/// line per path, the header left out. The paths are arguments, never part of
-/// the script.
+/// For each path given, `df -Pk` of the nearest folder up from it that
+/// exists: one line per path, without the header. The paths are arguments,
+/// never part of the script.
 const SCRIPT: &str = r#"for p do
   while [ ! -e "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do p=$(dirname -- "$p"); done
   df -Pk -- "$p" | tail -n +2
@@ -36,10 +34,9 @@ pub fn program(paths: &[String]) -> Program {
     }
 }
 
-/// The smallest free figure, in bytes, over the lines `df -Pk` printed: the
-/// field before the capacity, which ends in `%`, counted in kibibytes. Found
-/// from the capacity so a mount point with a space in it reads as well. An
-/// output with no such line is an error.
+/// The smallest free figure, in bytes, over the lines `df -Pk` printed, read
+/// from the field before the capacity. An output with no such line is an
+/// error.
 pub fn free_bytes(output: &str) -> Result<u64, String> {
     output
         .lines()

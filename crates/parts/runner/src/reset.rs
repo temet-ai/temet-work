@@ -11,17 +11,12 @@ use jiff::tz::TimeZone;
 /// waiting a day.
 const PASSED_FOR_MS: i64 = 60 * 60 * 1000;
 
-/// The furthest ahead a reset time is read. A limit that prints a time with no
-/// date lasts five hours at most; the sixth hour covers a rounded clock time and
-/// a slow poll. A time further ahead is most likely misread, such as an old line
-/// seen again, and waiting for it would hold the agent for up to a day.
+/// The furthest ahead a reset time is read.
 const AHEAD_FOR_MS: i64 = 6 * 60 * 60 * 1000;
 
 /// The line on `screen` that names the error a turn ended on: the last line
 /// above the screen's bottom rule that says "error" or "limit", else the last
-/// such line below it, with leading marks such as `⎿` and `⚠` taken off. A
-/// status bar under the rule repeats what the conversation above already said,
-/// in fewer words. `None` when no line names an error.
+/// such line below it, with leading marks taken off. `None` when there is none.
 pub fn error_line(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().collect();
     let rule = lines.iter().rposition(|l| is_rule(l));
@@ -48,15 +43,9 @@ fn is_rule(line: &str) -> bool {
     line.chars().count() >= 3 && line.chars().all(|c| c == '─' || c == '━')
 }
 
-/// When the limit `line` names resets, in milliseconds since 1970, for a line
-/// seen at `seen_ms`: the clock time after "resets ", read in `zone` as the
-/// earliest of yesterday's, today's and tomorrow's that is no more than an hour
-/// past. A time up to an hour past counts as passed and is returned as it is. A
-/// time more than six hours ahead is not read. Three forms are read:
-/// `resets 5pm`, `resets 5:40pm` and `resets 17:40`, where am or pm may follow a
-/// space, in any case, with or without dots (`resets 5:40 PM`); anything after
-/// the time, such as a zone in brackets, is left alone. Any other line gives
-/// `None`.
+/// When the limit `line` names resets, for a line seen at `seen_ms`: the clock
+/// time after "resets ", such as `5pm`, `5:40 PM` or `17:40`, read in `zone`.
+/// `None` for any other line, or a time more than six hours ahead.
 pub fn reset_time(line: &str, seen_ms: u64, zone: &TimeZone) -> Option<u64> {
     let (hour, minute) = line
         .match_indices("resets ")
@@ -111,7 +100,6 @@ fn clock(text: &str) -> Option<(i8, i8)> {
     let minute = match (minute, half) {
         (Some(m), _) if (0..60).contains(&m) => m,
         (None, Some(_)) => 0,
-        // `resets 17` alone, or minutes past 59.
         _ => return None,
     };
     let hour = match half {
@@ -222,7 +210,6 @@ mod tests {
         for (line, hh, mm) in [
             (line, 11, 39),
             (line, 11, 0),
-            // An old limit line read again.
             (line, 19, 40),
             ("limit reached · resets 12am", 16, 50),
         ] {
@@ -274,7 +261,6 @@ mod tests {
 
     #[test]
     fn reset_time_is_read_in_the_daemons_zone_and_ignores_what_follows() {
-        // 16:50 in a zone two hours ahead of UTC, as the issue saw it.
         let ahead = TimeZone::fixed(jiff::tz::Offset::constant(2));
         for line in [
             "You've hit your 5-hour limit · resets 5:40pm (Europe/Lisbon)",
