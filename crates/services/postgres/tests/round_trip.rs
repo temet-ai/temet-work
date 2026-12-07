@@ -355,8 +355,6 @@ fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is() {
     let db = Db::new();
     let store = db.store("vimes");
     let (made, _) = made(batches());
-    // Every object as the batches left it, put again in one batch with no
-    // event, as a daemon that gains a claim writes every row under it.
     let mut again = store::Batch::default();
     for batch in &made {
         for key in &batch.changes.removed {
@@ -367,8 +365,6 @@ fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is() {
     assert!(!again.changes.put.is_empty(), "the fixture puts objects");
     block_on(store.commit(made)).expect("a commit");
     let pool = store.read_pool();
-    // Each row's version: a row rewritten gets a new one even when its
-    // contents are the same.
     let versions = || -> Vec<String> {
         let sql = "SELECT t || ' ' || xmin::text AS v FROM (
                 SELECT 'facts' AS t, xmin FROM temet_work.facts
@@ -399,7 +395,6 @@ fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is() {
         before,
         "a row put again unchanged was rewritten"
     );
-    // A changed body is still written.
     let (key, object) = again
         .changes
         .put

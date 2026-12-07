@@ -1601,12 +1601,9 @@ pub fn notes_page(notes: &[crate::model::Note], command: &str, next: Option<u64>
     out
 }
 
-/// A page of one issue's notes, oldest first, for `temet-work notes ISSUE`:
-/// as [`notes_page`], but the last page ends with the position its last note
-/// was written at, so a reader asks next time only for the notes written
-/// since instead of reading them all again. Notes are only ever added, so
-/// nothing before that position changes. `after` is where the read began,
-/// which a page with no notes repeats.
+/// A page of one issue's notes, oldest first, as [`notes_page`], whose last page
+/// ends with the command that reads only the notes written after its last one.
+/// `after` is where the read began, which a page with no notes repeats.
 pub fn issue_notes_page(
     notes: &[crate::model::Note],
     command: &str,

@@ -337,8 +337,6 @@ impl Keep {
     ) {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
-            // Every third turn, 30 s apart, as the claimer renews
-            // ([`crate::claimer::RENEW_AFTER_MS`]).
             if renew
                 && turn.is_multiple_of(RENEW_TURNS)
                 && retry.renewal.due(crate::daemon::now_ms())

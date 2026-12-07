@@ -432,9 +432,6 @@ impl crate::Host {
             Ok(event) => event,
             Err(why) => return Some(Ok(Reply::Refused { why })),
         };
-        // The same body set again at the version it was kept at changes
-        // nothing: the reply is the record as kept, and no event is logged,
-        // so neither the record's version nor the project's counter moves.
         let digest = match command {
             Command::SetRecord { body, .. } => Some(body_digest(body)),
             _ => None,

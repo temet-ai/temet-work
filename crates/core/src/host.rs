@@ -377,11 +377,8 @@ pub struct Host {
     /// ([`crate::view::shows`]): the daemon builds the view again only when
     /// this moves ([`Host::shown`]).
     shown: u64,
-    /// The body of each record this host set, as its version and a digest of
-    /// its JSON, so a set of the same body again makes no event
-    /// ([`Host::record_command`]). Kept in memory only: after a restart, or
-    /// once another daemon sets the record at another version, the next set
-    /// writes as before.
+    /// The version and a digest of the body of each record this host set, in
+    /// memory only, so a set of the same body at that version makes no event.
     pub(crate) record_bodies: BTreeMap<(crate::ids::ProjectId, String, String), (u64, u64)>,
 }
 

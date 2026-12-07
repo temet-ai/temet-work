@@ -630,8 +630,6 @@ impl Daemon {
                 ),
                 None => next_ms,
             };
-            // A change the view has not been built for yet is built once its
-            // wait is over, even when nothing comes in.
             let owed = self
                 .view_owed
                 .map(|at| (self.clock)().saturating_add(at.saturating_sub((self.view_clock)())));
@@ -1222,8 +1220,6 @@ agent = "clerk"
         let (mut d, _follower) = followed();
         assert!(batch_ends(&mut d).is_some(), "the first view");
         for epoch in 1..=200 {
-            // Each a second and more after the last, so no wait holds a
-            // build back: only what the view shows decides.
             VIEW_NOW.with(|now| now.set(now.get() + 2 * VIEW_EVERY_MS));
             d.host
                 .handle(
@@ -1263,7 +1259,6 @@ agent = "clerk"
         assert!(line.contains("\"held\":true"), "{line}");
         assert_eq!(d.view_builds, 2);
         assert_eq!(d.view_owed, None);
-        // Nothing more changed, so nothing more is built.
         VIEW_NOW.with(|now| now.set(built + 5 * VIEW_EVERY_MS));
         assert_eq!(batch_ends(&mut d), None);
     }

@@ -780,12 +780,9 @@ pub struct DecisionPoint {
     pub passed: bool,
 }
 
-/// Whether applying `event` can change what [`View::new`] shows. A client's
-/// lease, record or text changes only maps the view does not read, so it is
-/// false for those; it is true for every other kind, so a kind added later
-/// rebuilds the view until it is listed here. The time of the last event
-/// ([`View::as_of_ms`]) still moves with them, and the window moves an agent's
-/// series on with its own clock between views.
+/// Whether applying `event` can change what [`View::new`] shows, apart from
+/// [`View::as_of_ms`]: false for a client's lease, record or text write, and
+/// true for every other kind.
 #[must_use]
 pub fn shows(event: &crate::event::Event) -> bool {
     use crate::event::Event;

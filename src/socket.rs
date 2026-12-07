@@ -1396,8 +1396,6 @@ fn answer_here(
                 after,
                 ..
             } => {
-                // Only the notes written after the position the reader last
-                // read up to, as a store reads them (`ord`, the note's `at`).
                 let after = match after.as_deref().map(str::parse::<u64>).transpose() {
                     Ok(after) => after,
                     Err(_) => {

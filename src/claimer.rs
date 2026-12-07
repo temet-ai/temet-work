@@ -107,10 +107,8 @@ impl Claimer {
         self.take(wants).await
     }
 
-    /// One turn of the writer's timer: [`Claimer::turn`], but the renewal
-    /// only once [`RENEW_AFTER_MS`] have passed since the last that
-    /// succeeded. Until then every claim it holds was renewed for a whole term
-    /// less than that ago, so none has lapsed or been taken over.
+    /// One turn of the writer's timer: [`Claimer::turn`], with the renewal only
+    /// once [`RENEW_AFTER_MS`] have passed since the last that succeeded.
     pub async fn turn_when_due(&mut self, wants: &Wants) -> Result<Claims, String> {
         let since = (self.clock)().saturating_sub(self.renewed.load(Ordering::SeqCst));
         if since >= RENEW_AFTER_MS {
@@ -332,8 +330,6 @@ mod tests {
                 .map(|h| h.claim.until_ms)
         };
         let renewed = until(&store);
-        // Two turns 10 s apart, as the writer's timer: no renewal, but an
-        // issue opened meanwhile is taken.
         for _ in 0..2 {
             CLOCK.fetch_add(10_000, Ordering::SeqCst);
             fake.advance(10_000);
@@ -341,7 +337,6 @@ mod tests {
             assert!(held.global && held.issues.len() == 2, "{held:?}");
             assert_eq!(until(&store), renewed, "renewed before it was due");
         }
-        // The third renews.
         CLOCK.fetch_add(10_000, Ordering::SeqCst);
         fake.advance(10_000);
         block_on(vimes.turn_when_due(&wants(2))).unwrap();

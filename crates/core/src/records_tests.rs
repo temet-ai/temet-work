@@ -370,7 +370,6 @@ fn the_same_body_set_again_logs_nothing_and_keeps_its_version() {
         .filter(|(_, e)| matches!(e, Event::RecordSet { .. }))
         .count();
     assert_eq!(sets, 2, "{:?}", batch.events);
-    // The same body at a version the client did not read is still refused.
     let stale = host
         .record_command(
             T0,

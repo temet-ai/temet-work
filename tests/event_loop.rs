@@ -65,7 +65,6 @@ fn start_on(at: &Path, world: World, parts: Vec<Box<dyn Part>>) {
 fn start_kept(at: &Path, world: World, parts: Vec<Box<dyn Part>>, keep: temet_work::Keep) {
     let host = Host::new(world, parts);
     let mut daemon = Daemon::new(host, keep, now_ms);
-    // Each change is built at once, so a follower hears it without a wait.
     daemon.view_every(0);
     let listener = socket::bind(at).expect("bind");
     daemon.take_requests(socket::listen_on_with(
