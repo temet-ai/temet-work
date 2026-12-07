@@ -10,6 +10,7 @@ use crate::ids::IssueId;
 use crate::ids::ProjectId;
 use crate::launch::Brief;
 use crate::model::{Check, Issue, Note, Role};
+use crate::placement::ReadersFolder;
 use crate::text::indented;
 use crate::variants::{Do, Passage, Passages};
 
@@ -34,6 +35,9 @@ pub struct Workplace {
     /// so; a refiner, reviewer or arbiter is told to leave its folder alone
     /// either way.
     pub shared: bool,
+    /// What a reader's folder is: a checkout of the project shared with its
+    /// other readers, or an empty folder. An author's is always empty.
+    pub reads: ReadersFolder,
     /// An author's work folders, one per repository the plan names.
     pub held: Vec<Held>,
     /// The text each repository the agent works on adds to its role's brief,
@@ -199,6 +203,28 @@ prints a file, or a folder's entries, at the head of the repository's default br
 temet-work search PROJECT PATTERN prints each line that matches PATTERN (a regular expression, as \
 grep -E takes it) as path:line:text. Add --at ISSUE to read at the head of that issue's pull \
 request, or --at COMMIT to read at a commit.";
+
+/// What a refiner, reviewer and arbiter are told about their folder when it is
+/// a checkout of the project that its readers share ([`ReadersFolder::Checkout`]):
+/// they read its files and use the project's tools, and change nothing.
+const LEAVE_THE_CHECKOUT: &str = "\
+This folder is a checkout of a recent head of the project's default branch, shared with the \
+project's other readers. Read its files here, and use the project's tools and agents on them. Do not \
+switch its branch, run no git command that changes it, and change or add no file in it. Make no other \
+checkout or clone of any repository. Build nothing and run no tests: CI runs the checks on every pull \
+request. temet-work show PROJECT PATH prints a file, or a folder's entries, at the latest head of the \
+default branch, and temet-work search PROJECT PATTERN prints each line there that matches PATTERN (a \
+regular expression, as grep -E takes it) as path:line:text. Add --at ISSUE to read at the head of that \
+issue's pull request, or --at COMMIT to read at a commit.";
+
+/// What a reader is told about its folder: [`LEAVE_THE_CHECKOUT`] in a checkout
+/// its project's readers share, else [`LEAVE_THE_FOLDER`].
+fn leave_the_folder(reads: &ReadersFolder) -> &'static str {
+    match reads {
+        ReadersFolder::Checkout(_) => LEAVE_THE_CHECKOUT,
+        ReadersFolder::Empty => LEAVE_THE_FOLDER,
+    }
+}
 
 /// What an author is told about making its change, and the end of its brief: the
 /// `ready` command for `issue`. An author on an issue with pull requests is given
@@ -395,6 +421,23 @@ temet-work show PROJECT PATH prints a file, or a folder's entries, and temet-wor
 PATTERN prints each line that matches PATTERN (a regular expression, as grep -E takes it) as \
 path:line:text. There PROJECT is a project above or one of an area's repositories. Make no \
 checkout or clone of any repository, build nothing and run no tests.";
+
+/// How an investigator reads when its folder is a checkout of `project` that
+/// the project's readers share: that project's files here, and each other
+/// repository through temet-work's read commands.
+fn investigator_reads_here(project: &ProjectId) -> String {
+    format!(
+        "This folder is a checkout of a recent head of {project}'s default branch, shared with its \
+         other readers. Read {project}'s docs and code here, and use its tools and agents on them. Read \
+         the other repositories at the head of their default branches with temet-work show and \
+         temet-work search: temet-work show PROJECT PATH prints a file, or a folder's entries, and \
+         temet-work search PROJECT PATTERN prints each line that matches PATTERN (a regular \
+         expression, as grep -E takes it) as path:line:text. There PROJECT is a project above or \
+         one of an area's repositories. Do not switch this folder's branch, and change or add no \
+         file in it. Make no other checkout or clone of any repository, build nothing and run no \
+         tests."
+    )
+}
 
 /// What a refiner's plain `model` becomes (`docs/settings.md`, "A model belongs
 /// to a runtime").
@@ -653,6 +696,7 @@ pub fn write(
 ) -> Brief {
     let Workplace {
         folder,
+        reads,
         held,
         notes,
         issue_notes,
@@ -660,7 +704,7 @@ pub fn write(
         ..
     } = place;
     let parts = with_notes(
-        role_parts(role, issue, source, repos, &held, pulls, &passages),
+        role_parts(role, issue, source, repos, &held, &reads, pulls, &passages),
         &issue.id,
         role,
         &issue_notes,
@@ -692,10 +736,9 @@ pub struct Rules<'a> {
     pub heard: &'a [Note],
 }
 
-/// What a running agent a person moved onto `issue` is sent: `line`, which says
-/// so, then the brief a fresh agent of `role` on `issue` would start with, all
-/// held to [`fit::LIMIT`] bytes as every brief is. Only a refiner, reviewer or
-/// arbiter is moved, and none of them holds a folder, so none is named.
+/// What a running reader a person moved onto `issue` is sent: `line`, then the
+/// brief a fresh agent of `role` there would start with in a folder `reads`
+/// describes, held to [`fit::LIMIT`] bytes.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is a different fact of the brief, as `write` takes them, and a struct for one caller adds nothing"
@@ -706,12 +749,22 @@ pub fn moved(
     issue: &Issue,
     source: Option<&str>,
     repos: &[ProjectId],
+    reads: &ReadersFolder,
     pulls: &[Pulled],
     rules: &Rules,
 ) -> String {
     let mut parts = vec![Part::Whole(line.to_string())];
     let none = Passages::default();
-    parts.extend(role_parts(role, issue, source, repos, &[], pulls, &none));
+    parts.extend(role_parts(
+        role,
+        issue,
+        source,
+        repos,
+        &[],
+        reads,
+        pulls,
+        &none,
+    ));
     with_rules(
         with_notes(parts, &issue.id, role, rules.heard, &none),
         rules.own,
@@ -823,13 +876,19 @@ pub fn called(role: Role, issue: &Issue, messages: &[&crate::model::Message]) ->
 }
 
 /// The parts of the brief for an agent of `role` on `issue`, before the
-/// [`STOP`] paragraph and the kept rules ([`with_rules`]).
+/// [`STOP`] paragraph and the kept rules ([`with_rules`]). `reads` is what a
+/// reader's folder is.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a different fact of the brief, as `write` takes them"
+)]
 fn role_parts(
     role: Role,
     issue: &Issue,
     source: Option<&str>,
     repos: &[ProjectId],
     held: &[Held],
+    reads: &ReadersFolder,
     pulls: &[Pulled],
     passages: &Passages,
 ) -> Vec<Part> {
@@ -890,13 +949,29 @@ fn role_parts(
     let to_review = to_review(id, pulls);
     match role {
         Role::Refiner => {
-            let mut parts = vec![Part::Whole(format!(
-                "Refine {id}: {title}. It is {source}.\n\
-                 {LEAVE_THE_FOLDER}\n{area_note}Read the issue. Read the code it touches at the head \
-                 of the repository's default branch with temet-work show and temet-work search, not \
-                 as the files in this folder stand.{area_read} Change no file here.\n",
-                title = issue.title,
-            ))];
+            let mut parts = vec![Part::Whole(match reads {
+                ReadersFolder::Empty => format!(
+                    "Refine {id}: {title}. It is {source}.\n\
+                     {LEAVE_THE_FOLDER}\n{area_note}Read the issue. Read the code it touches at the \
+                     head of the repository's default branch with temet-work show and temet-work \
+                     search, not as the files in this folder stand.{area_read} Change no file here.\n",
+                    title = issue.title,
+                ),
+                ReadersFolder::Checkout(here) => format!(
+                    "Refine {id}: {title}. It is {source}.\n\
+                     {LEAVE_THE_CHECKOUT}\n{area_note}Read the issue. Read the code it touches in \
+                     this folder, which holds a recent head of {here}'s default branch.{area_read} \
+                     Change no file here.\n",
+                    title = issue.title,
+                    area_read = if repos.is_empty() {
+                        String::new()
+                    } else {
+                        " Read the area's other repositories it may touch with temet-work show and \
+                         temet-work search, naming each as PROJECT."
+                            .to_string()
+                    },
+                ),
+            })];
             // Sent back by a person: the plan on record is the one this replaces.
             if issue.plan.is_some() {
                 parts.push(Part::Whole(
@@ -986,7 +1061,7 @@ fn role_parts(
                 passages,
                 &Passage::Review,
                 format!(
-                    "{LEAVE_THE_FOLDER}\n\
+                    "{leave}\n\
                      Read the whole change, not only the last commit: temet-work change {id} prints each \
                      open pull request whole, from where its branch left the default branch, and with \
                      --by-commit each commit with its id and message. Read a file as the pull request has \
@@ -995,6 +1070,7 @@ fn role_parts(
                      the output of each failing one: its result shows whether the tests pass, so judge \
                      the code and its tests by reading them, and do not run them again.\n\
                      {hold}\n",
+                    leave = leave_the_folder(reads),
                     hold = hold_to_the_issue(id),
                 ),
                 Some(id),
@@ -1028,12 +1104,13 @@ fn role_parts(
                 passages,
                 &Passage::Review,
                 format!(
-                    "{LEAVE_THE_FOLDER}\n\
+                    "{leave}\n\
                      Read the pull request with temet-work change {id} (with --by-commit for each \
                      commit), its files with temet-work show PROJECT PATH --at {id}, and CI's results \
                      with temet-work ci {id}. Read the review rounds listed above, with the author's \
                      replies; temet-work issue {id} lists the rounds again. Decide whether it merges.\n\
                      {hold}\n",
+                    leave = leave_the_folder(reads),
                     hold = hold_to_the_issue(id),
                 ),
                 Some(id),
@@ -1375,11 +1452,14 @@ pub struct Investigating<'a> {
 /// or service: the investigator files issues through `temet-work file`.
 pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> Brief {
     let g = what.group;
-    let folder_note = if place.shared {
-        "Another issue's author is changing files in this folder: do not switch its branch or change \
-         anything here.\n"
-    } else {
-        ""
+    let (folder_note, docs_and_code) = match &place.reads {
+        ReadersFolder::Checkout(here) => ("", investigator_reads_here(here)),
+        ReadersFolder::Empty if place.shared => (
+            "Another issue's author is changing files in this folder: do not switch its branch or \
+             change anything here.\n",
+            INVESTIGATOR_READS.to_string(),
+        ),
+        ReadersFolder::Empty => ("", INVESTIGATOR_READS.to_string()),
     };
     let covered: String = what
         .covered
@@ -1447,7 +1527,6 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
              2. {read_open}\n\
              Then file one issue for each planned item no open issue covers:\n",
             name = g.name,
-            docs_and_code = INVESTIGATOR_READS,
         )),
         Part::Command(format!(
             "temet-work file PROJECT \"<title>\" - <<'BODY'\n\
@@ -1872,17 +1951,19 @@ pub fn next_round(
     pulls: &[Pulled],
     notes: &[(ProjectId, String)],
 ) -> String {
-    next_round_hearing(issue, round, pulls, notes, &[])
+    next_round_hearing(issue, round, pulls, notes, &[], &ReadersFolder::Empty)
 }
 
 /// [`next_round`], telling the reviewer too the notes `heard` that others
 /// wrote on the issue since its last message, before the command it ends with.
+/// `reads` is what the reviewer's folder is.
 pub fn next_round_hearing(
     issue: &Issue,
     round: u8,
     pulls: &[Pulled],
     notes: &[(ProjectId, String)],
     heard: &[Note],
+    reads: &ReadersFolder,
 ) -> String {
     let id = &issue.id;
     let mut parts = vec![Part::Whole(format!(
@@ -1893,10 +1974,11 @@ pub fn next_round_hearing(
     ))];
     parts.extend(to_judge(issue, round, &cut_pointer(id)));
     parts.push(Part::Whole(format!(
-        "{LEAVE_THE_FOLDER}\n\
+        "{leave}\n\
          temet-work change {id} prints the change as it is now, and temet-work ci {id} CI's results \
          for it.\n\
          {hold}\n",
+        leave = leave_the_folder(reads),
         hold = hold_to_the_issue(id),
     )));
     parts.extend(project_notes(notes));
@@ -1910,19 +1992,19 @@ pub fn next_round_hearing(
     fit::laid_out(parts)
 }
 
-/// What a running reviewer of round `round` of `issue` hears once CI has passed
-/// on the change it is to judge: the round ([`next_round_hearing`]), or, after a
-/// commit was pushed during the round, what changed since the head it last
-/// heard of ([`revision_hearing`]).
+/// What a running reviewer of round `round` of `issue`, in a folder `reads`
+/// describes, hears once CI has passed: the round ([`next_round_hearing`]), or
+/// what changed since the head it last heard of ([`revision_hearing`]).
 pub fn review_hearing(
     issue: &Issue,
     round: u8,
     pulls: &[Pulled],
     notes: &[(ProjectId, String)],
     heard: &[Note],
+    reads: &ReadersFolder,
 ) -> String {
     revision_hearing(issue, round, pulls, heard)
-        .unwrap_or_else(|| next_round_hearing(issue, round, pulls, notes, heard))
+        .unwrap_or_else(|| next_round_hearing(issue, round, pulls, notes, heard, reads))
 }
 
 /// What a running reviewer hears once CI has passed on a commit pushed to the
@@ -3574,7 +3656,7 @@ pub(crate) mod tests {
         issue
             .revised_from
             .insert(ProjectId::new("watch"), "c0ffee0123456789abcdef".into());
-        let text = review_hearing(&issue, 1, &[], &[], &[]);
+        let text = review_hearing(&issue, 1, &[], &[], &[], &ReadersFolder::Empty);
         assert!(
             text.starts_with(
                 "The author pushed feedface0123 during this review, and its checks passed: judge \
@@ -3591,8 +3673,8 @@ pub(crate) mod tests {
         // With no commit pushed since it heard of the round, it hears the round.
         issue.revised_from.clear();
         assert_eq!(
-            review_hearing(&issue, 1, &[], &[], &[]),
-            next_round_hearing(&issue, 1, &[], &[], &[])
+            review_hearing(&issue, 1, &[], &[], &[], &ReadersFolder::Empty),
+            next_round_hearing(&issue, 1, &[], &[], &[], &ReadersFolder::Empty)
         );
     }
 
@@ -3748,6 +3830,97 @@ pub(crate) mod tests {
                 assert!(!task.contains("touches in this folder"), "{task}");
             }
         }
+    }
+
+    #[test]
+    fn a_reader_in_a_checkout_its_projects_readers_share_reads_the_files_there() {
+        let here = ReadersFolder::Checkout(lamp_issue().id.project.clone());
+        let place = |reads: &ReadersFolder| Workplace {
+            reads: reads.clone(),
+            ..Workplace::default()
+        };
+        let code = format!(
+            "Read the issue. Read the code it touches in this folder, which holds a recent head of \
+             {}'s default branch.",
+            lamp_issue().id.project
+        );
+        let each = " Read the area's other repositories it may touch with temet-work show and \
+                    temet-work search, naming each as PROJECT.";
+        let area = [ProjectId::new("ui"), ProjectId::new("docs")];
+        for repos in [&area[..0], &area[..]] {
+            let task = write(
+                Role::Refiner,
+                &lamp_issue(),
+                None,
+                repos,
+                place(&here),
+                &[],
+                &[],
+            )
+            .task;
+            let each = if repos.is_empty() { "" } else { each };
+            assert!(
+                task.contains(&format!("{code}{each} Change no file here.\n")),
+                "{task}"
+            );
+            assert!(
+                !task.contains("not as the files in this folder stand"),
+                "{task}"
+            );
+        }
+        let next =
+            |reads: &ReadersFolder| next_round_hearing(&lamp_issue(), 2, &[], &[], &[], reads);
+        for (reads, told, not) in [
+            (&here, LEAVE_THE_CHECKOUT, LEAVE_THE_FOLDER),
+            (&ReadersFolder::Empty, LEAVE_THE_FOLDER, LEAVE_THE_CHECKOUT),
+        ] {
+            for role in [Role::Refiner, Role::Reviewer, Role::Arbiter] {
+                let task = write(role, &lamp_issue(), None, &[], place(reads), &[], &[]).task;
+                assert!(task.contains(told), "{role:?}: {task}");
+                assert!(!task.contains(not), "{role:?}: {task}");
+            }
+            assert!(next(reads).contains(told));
+            assert!(!next(reads).contains(not));
+        }
+        assert!(
+            LEAVE_THE_CHECKOUT.starts_with(
+                "This folder is a checkout of a recent head of the project's default branch, \
+                 shared with the project's other readers."
+            ) && LEAVE_THE_CHECKOUT.contains("Build nothing and run no tests")
+                && LEAVE_THE_CHECKOUT.contains("at the latest head of the default branch")
+                && !LEAVE_THE_CHECKOUT.contains("git fetch")
+        );
+        let world = investigating();
+        let looking = Investigating {
+            group: &world.groups[&GroupId::new("watch")],
+            covered: Vec::new(),
+            closed: Vec::new(),
+            notes: Vec::new(),
+            milestone: None,
+        };
+        let ankh = ReadersFolder::Checkout(ProjectId::new("ankh"));
+        for shared in [false, true] {
+            let task = investigate(
+                &looking,
+                Workplace {
+                    shared,
+                    ..place(&ankh)
+                },
+                &[],
+            )
+            .task;
+            assert!(task.contains(&investigator_reads_here(&ProjectId::new("ankh"))));
+            assert!(
+                task.contains(
+                    "This folder is a checkout of a recent head of ankh's default branch"
+                ),
+                "{task}"
+            );
+            assert!(!task.contains(INVESTIGATOR_READS), "{task}");
+            assert!(!task.contains("Another issue's author"), "{task}");
+        }
+        let task = investigate(&looking, place(&ReadersFolder::Empty), &[]).task;
+        assert!(task.contains(INVESTIGATOR_READS), "{task}");
     }
 
     #[test]

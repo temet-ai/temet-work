@@ -380,6 +380,7 @@ impl World {
             i,
             self.source_name(&i.id),
             &self.area_repos(&i.id),
+            &self.reads_of(a),
             &self.pulled(i),
             &brief::Rules {
                 own: &self.brief_notes_on(&i.id, &self.repos_of(i), a.role),

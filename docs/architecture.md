@@ -381,10 +381,40 @@ removes it as a folder. A folder is removed only where its path lies under the d
 folder once resolved, with no trailing slash and no symbolic link, and a project id is a plain
 name, so `<worktrees>/<project>/<n>` stays inside that folder. A failed removal or switch back is
 listed under Problems only while it is still asked for. A refiner, reviewer, arbiter or investigator holds no folder.
-It runs in an empty folder of the daemon's for its project, `readers/PROJECT` beside the event log,
-which is made on the agent's machine before it starts. That folder is no checkout, and no author
-is given it. Such an agent never waits for a work folder. An author holds its issue's folders all
-through review, so a reviewer that waited for a free one would never start.
+It runs in the daemon's folder for its project, `readers/PROJECT` beside the event log, on the
+agent's machine. On a machine that has a checkout of the project, the folder is one detached git
+worktree of that checkout, shared by all the project's readers there. The core decides this
+(`World::checkout_on`, `World::readers_checkout`): the machine has a checkout when the
+configuration gives the project a worktree folder or a main folder there. Before each reader
+starts, the runner part makes the worktree when it is missing (replacing a plain folder left from
+before) and puts it at the default branch's head with the same script as an author's worktree,
+under the same lock of the checkout. Nobody builds in it. On a machine with no checkout the folder
+is empty, made with `mkdir -p`. No author is given it, and it holds no build slot. Such an agent
+never waits for a work folder. An author holds its issue's folders all through review, so a
+reviewer that waited for a free one would never start.
+
+Each time a worktree is prepared, an author's or the readers', the script copies in the
+checkout's instruction files that git ignores in the worktree (through `.gitignore` or
+`.git/info/exclude`) and neither folder tracks: `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`
+at the top, and the files under `.claude/rules`, `.claude/agents`, `.claude/skills` and
+`.claude/commands`. A worktree made from git alone would not have them. The ignore check runs in
+the worktree, so a file the checkout leaves untracked, or ignores only through an uncommitted
+`.gitignore` line, is not copied, and no copy shows as untracked in a worktree. A tracked file is
+never written. A copy whose file the checkout no longer has, or the worktree no longer ignores, is
+removed: the worktree's own git folder lists what was copied. Settings, hooks and every other
+file under `.claude` stay out.
+
+The folder is refreshed before every reader starts, whether other readers run in it or not.
+Readers run no git command that changes it, so a refresh under them only moves its files to a
+newer head. While another reader of the project runs there (the core says so,
+`World::readers_checkout`), the refresh removes nothing, leaves a folder that is not a worktree
+of the checkout as it stands, and on failure the reader starts in the folder as it stands with
+no failure recorded. So a live reader from before readers shared a checkout keeps
+`readers/PROJECT` a plain folder until it ends; the next reader to start with none running
+there replaces it. With no other reader there, a failed refresh holds back that machine's
+readers of that checkout only, for the same growing delay as a failed work folder preparation. Once the configuration lists no checkout of a
+project on a machine and no reader runs in its readers' worktree there, the core asks for its
+removal (`Effect::RemoveReaders`), which the runner does with the worktree removal script.
 
 A group has no coordinator agent: in the research fleet the standing seat waited 25 of its 28
 minutes, and in mike's larger runs such seats were where the token and turn costs came from

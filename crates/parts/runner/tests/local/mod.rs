@@ -9,12 +9,14 @@ use std::sync::{Arc, Mutex};
 use runner::{Feed, Program, Runner, RunnerError, Start, TerminalId, Update};
 
 /// The environment every git command here runs with: no configuration but the
-/// repository's own, and a home of the test's own.
+/// repository's own, and a home of the test's own. `XDG_CONFIG_HOME` is that
+/// home too, so the person's own `git/ignore` there hides nothing.
 pub fn hermetic(command: &mut Command, home: &Path) {
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
         .env("GIT_AUTHOR_NAME", "Sam Vimes")
         .env("GIT_AUTHOR_EMAIL", "vimes@example.com")
         .env("GIT_COMMITTER_NAME", "Sam Vimes")

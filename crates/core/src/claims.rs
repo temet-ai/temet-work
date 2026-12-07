@@ -127,7 +127,7 @@ impl World {
             Effect::CheckReady { event } => self.decides(&self.stream(event)),
             Effect::StopAgent { agent } => self.decides(&self.agent_stream(agent)),
             Effect::Investigate { .. } | Effect::File { .. } => self.decides(&Stream::Global),
-            Effect::RemoveWorktree { project, .. } => {
+            Effect::RemoveWorktree { project, .. } | Effect::RemoveReaders { project, .. } => {
                 self.decides(&Stream::Project(project.clone()))
             }
             // Its sync goes on its project's stream.

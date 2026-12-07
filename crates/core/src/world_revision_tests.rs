@@ -67,7 +67,7 @@ fn heard_by_reviewer(w: &World, effect: &Effect) -> String {
         panic!("not a review: {effect:?}");
     };
     let i = &w.issues[&watch_12()];
-    crate::brief::review_hearing(i, *round, &w.pulled(i), &[], &[])
+    crate::brief::review_hearing(i, *round, &w.pulled(i), &[], &[], &Default::default())
 }
 
 #[test]

@@ -140,11 +140,9 @@ pub struct World {
     /// missing is cloned from it ([`crate::model::Folder::clones`]). It is not
     /// built from events.
     pub clone_addresses: BTreeMap<ProjectId, String>,
-    /// The daemon's folder that readers run in, beside its event log: a
-    /// refiner, reviewer, arbiter or investigator runs in its subfolder for its
-    /// project ([`World::readers_folder`]), which is no checkout and which no
-    /// author is given. Put in by the daemon at start; it is not built from
-    /// events. None runs readers in no folder.
+    /// The daemon's folder, beside its event log, holding one folder per project
+    /// that the project's readers run in ([`World::readers_folder`]). Set by the
+    /// daemon at start, not by events; none runs readers in no folder.
     pub readers: Option<std::path::PathBuf>,
     /// The daemon's folder of worktrees, beside its event log: a project's
     /// `authors = N` worktrees are `<this>/<project>/<n>` on each machine with
@@ -2451,11 +2449,34 @@ impl World {
         // that is done, so a removal that fails or is lost to a restart is asked
         // for again ([`World::missing`]); a hand-made clone and a main folder
         // are the person's, stay on disk, and go at once.
+        let readers_kept: BTreeSet<FolderId> = self
+            .folders
+            .values()
+            .filter(|f| {
+                f.leaving
+                    && self.checkout_on(&f.project, &f.machine).is_none()
+                    && self.readers_folder_in_use(&f.project, &f.machine, None)
+            })
+            .map(|f| f.id.clone())
+            .collect();
         let mut out = Vec::new();
         let mut gone = Vec::new();
+        let mut freed: BTreeMap<(ProjectId, MachineId), String> = BTreeMap::new();
         for f in self.folders.values_mut().filter(|f| {
-            f.leaving && f.holder.is_none() && f.removing.is_none() && !in_use.contains(&f.id)
+            f.leaving
+                && f.holder.is_none()
+                && f.removing.is_none()
+                && !in_use.contains(&f.id)
+                && !readers_kept.contains(&f.id)
         }) {
+            let checkout = match &f.kind {
+                FolderKind::Worktree { checkout } => Some(checkout.clone()),
+                FolderKind::Main => Some(f.path.clone()),
+                FolderKind::Clone => None,
+            };
+            if let Some(c) = checkout {
+                freed.insert((f.project.clone(), f.machine.clone()), c);
+            }
             match &f.kind {
                 FolderKind::Worktree { checkout } => {
                     let removal = crate::model::Removal {
@@ -2471,6 +2492,19 @@ impl World {
         }
         for id in gone {
             self.folders.remove(&id);
+        }
+        for ((project, machine), checkout) in freed {
+            if self.checkout_on(&project, &machine).is_some() {
+                continue;
+            }
+            if let Some(path) = self.readers_folder(&project) {
+                out.push(Effect::RemoveReaders {
+                    project,
+                    machine,
+                    checkout,
+                    path: path.to_string_lossy().into_owned(),
+                });
+            }
         }
         // A removal is not asked for again once the configuration no longer
         // lists the worktree's project: it was asked for once, as it became
@@ -3193,6 +3227,11 @@ impl World {
             None if role == Role::Author => (MachineId::new(LOCAL), None),
             None => self.reader_place(i, role),
         };
+        let reads = if folder.is_none() && role != Role::Author {
+            self.reader_reads(i, role)
+        } else {
+            crate::placement::ReadersFolder::Empty
+        };
         // An author holding folders in several repositories is told each one.
         let held: Vec<brief::Held> = if role == Role::Author {
             i.folder
@@ -3255,6 +3294,7 @@ impl World {
                         brief::Workplace {
                             folder: path,
                             shared: false,
+                            reads,
                             held,
                             notes: self.brief_notes_on(issue, &self.repos_of(i), role),
                             issue_notes: self
@@ -3392,6 +3432,7 @@ impl World {
                 &self.pulled(i),
                 &self.brief_notes_on(&i.id, &self.repos_of(i), Role::Reviewer),
                 &heard(),
+                &self.readers_folder_on(&self.folders_of(i), machine),
             ),
             _ if last.lost_waited_on => brief::resume_message(role, issue, &last.id),
             _ => brief::resume_after_end(role, issue, &last.id),

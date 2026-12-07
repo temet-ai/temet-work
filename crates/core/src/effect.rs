@@ -177,6 +177,18 @@ pub enum Effect {
         /// Where it is.
         path: String,
     },
+    /// Remove a project's readers' worktree on a machine once the configuration
+    /// lists no checkout of the project there. Asked for once; nothing reports it.
+    RemoveReaders {
+        /// The project whose readers' folder it is.
+        project: ProjectId,
+        /// The machine it is on.
+        machine: MachineId,
+        /// The checkout it is a worktree of.
+        checkout: String,
+        /// Where it is.
+        path: String,
+    },
     /// Check what an author named ready before it counts: a pull request whose
     /// change adds, edits or removes a file under `.temet-work/` is refused,
     /// since only a person changes a project's configuration. The part that
@@ -294,7 +306,9 @@ impl Effect {
             Self::SwitchBack { path, .. } => {
                 format!("switch {path} back to its default branch")
             }
-            Self::RemoveWorktree { path, .. } => format!("remove the worktree {path}"),
+            Self::RemoveWorktree { path, .. } | Self::RemoveReaders { path, .. } => {
+                format!("remove the worktree {path}")
+            }
             Self::Notify { notice } => format!("tell of {}", notice.summary()),
             Self::Noted { note } => format!("keep note {} on its session", note.id),
             Self::ReadCorpus { ask } => format!("read the corpus of {}", ask.subject.name()),

@@ -354,7 +354,14 @@ fn no_brief_or_message_tells_an_agent_to_write_its_notes_to_a_file() {
         "oil",
     )];
     let mut texts: Vec<String> = briefs(&world).into_iter().map(|(_, t)| t).collect();
-    texts.push(brief::next_round_hearing(issue, 2, &[], &[], &heard));
+    texts.push(brief::next_round_hearing(
+        issue,
+        2,
+        &[],
+        &[],
+        &heard,
+        &Default::default(),
+    ));
     texts.push(brief::fixes_hearing(
         issue,
         &[],
