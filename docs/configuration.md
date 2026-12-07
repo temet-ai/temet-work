@@ -1761,6 +1761,41 @@ Machines
   mac  41.2 GB free, no limit
 ```
 
+## Health readings and their budgets
+
+The daemon counts what it is asked and what it does over a sliding window, each against a
+budget. A reading over its budget lists a problem, keyed `health: ` and what it counts and
+where from (`health: record writes summary/issues/276 of ankh`). The problem shows where every
+problem shows (`temet-work status`, the app, the status page), is posted once to the projects'
+`notify` webhooks ("Notices to a webhook"), and writes one warning line to the daemon's log
+with the numbers when it opens, and one when it clears. Its line keeps the numbers from when
+it opened, so a problem that stays over budget changes nothing more; it clears once its reading
+is back within the budget and it has been open at least 10 minutes. `temet-work health` prints
+every reading against its budget.
+
+| Reading | Window | Default budget | `[health]` key |
+|---|---|---|---|
+| Requests of one kind for one project | an hour | 600 | `requests_per_hour` |
+| Refused requests of one kind for one project | an hour | 30 | `refused_per_hour` |
+| Writes of one record | an hour | 60 | `record_writes_per_hour` |
+| Writes of one record that left its body as it was | an hour | 10 | `unchanged_writes_per_hour` |
+| New holders of one lease | an hour | 30 | `lease_takes_per_hour` |
+| Share of the time the loop was busy | 10 minutes | 20 percent | `loop_busy_percent` |
+| Share of the time the loop spent building views | 10 minutes | 5 percent | `view_percent` |
+| Views built | 10 minutes | 600 | `views_per_10_minutes` |
+| Starts of the daemon, from its start records | the 10 minutes before this start | 3 | none |
+
+A lease that lapses, because its holder stopped renewing it without giving it back, is a
+problem until it is taken again. A client that measures something of its own, such as TemeT's
+driver counting its git processes, reports it with `report_problem`: the daemon lists it under
+`client: PROJECT KEY` until the client clears it, or for 30 minutes after it was last reported.
+
+```toml
+[health]
+record_writes_per_hour = 120
+loop_busy_percent = 30
+```
+
 ## Build slots
 
 Each author and each reviewer runs the project's build and tests, so four at once can load a

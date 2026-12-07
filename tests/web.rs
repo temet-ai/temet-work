@@ -385,6 +385,8 @@ fn index(c: &Command) -> usize {
         Command::Scores { .. } => 58,
         Command::ExperimentStart { .. } => 59,
         Command::Experiments => 60,
+        Command::Health => 61,
+        Command::ReportProblem { .. } => 62,
     }
 }
 
@@ -689,6 +691,12 @@ fn commands() -> Vec<Command> {
             }),
         },
         Command::Experiments,
+        Command::Health,
+        Command::ReportProblem {
+            project: watch(),
+            key: "git/mac".into(),
+            problem: Some("120 git processes a minute".into()),
+        },
     ]
 }
 

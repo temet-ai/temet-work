@@ -1417,6 +1417,11 @@ fn answer_here(
             | temet_work_core::Command::Scores { .. } => Reply::Done {
                 text: "this daemon keeps no store, so it has no history to read\n".into(),
             },
+            temet_work_core::Command::Health | temet_work_core::Command::ReportProblem { .. } => {
+                Reply::Refused {
+                    why: "health and report_problem are answered by the daemon's loop".into(),
+                }
+            }
             temet_work_core::Command::Experiments => Reply::Done {
                 text: temet_work_core::text::experiments_page(host.world(), None),
             },
@@ -1789,7 +1794,8 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Notes { .. }
         | Reply::Records { .. }
         | Reply::Text { .. }
-        | Reply::Leases { .. } => {
+        | Reply::Leases { .. }
+        | Reply::Health { .. } => {
             return None;
         }
     };

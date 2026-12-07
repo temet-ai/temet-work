@@ -16,6 +16,7 @@ pub mod event;
 pub mod experiment;
 pub mod files;
 mod fit;
+pub mod health;
 pub mod host;
 pub mod ids;
 pub mod investigation;
