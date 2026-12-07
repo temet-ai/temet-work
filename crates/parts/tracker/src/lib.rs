@@ -165,9 +165,9 @@ pub trait Tracker: Send + Sync {
     /// among them, when the tracker has no such issue or refuses the title.
     fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()>;
 
-    /// Links issue `key` as blocked by `on` (a key of the project, or `owner/repo#N`),
-    /// after which `key` lists `on` in its [`TrackedIssue::depends_on`]. A link it has already counts as
-    /// made; a tracker that keeps no such links says so as an error.
+    /// Links issue `key` as blocked by `on` (a key of the project, or `owner/repo#N`), after
+    /// which `key` lists `on` in its [`TrackedIssue::depends_on`]. A link it already has counts
+    /// as made; a tracker that keeps no such links says so as an error.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         let _ = (project, key, on);
         Box::pin(async move { Err(no_links(self.id())) })
@@ -868,9 +868,9 @@ impl BlockingTracker for FakeTracker {
     }
 }
 
-/// The tracker part: the trackers compiled into this build, in the order they were added.
-/// It syncs each project every `sync_every` (a minute by default), reports changed issues
-/// and open milestones, closes merged issues, and gives each project's issues address.
+/// The tracker part: the trackers in this build, in the order they were added. It syncs each
+/// project every `sync_every` (a minute by default), reports changed issues and open milestones,
+/// closes merged issues, and gives the address of each project's and area's issues.
 #[derive(Default)]
 pub struct Trackers {
     adapters: Vec<Adapter>,

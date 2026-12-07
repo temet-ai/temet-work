@@ -275,9 +275,9 @@ pub fn project_file(
     })
 }
 
-/// The commits on the default branch since `since`: none for [`Since::Off`] or when `since` is `head`;
-/// an empty range at `head` for [`Since::Start`] or a commit the copy lacks; else the first `cap`
-/// commits of the first-parent line after it, with each merged commit that reverts one.
+/// The default branch's commits since `since`: none for [`Since::Off`] or `since` at `head`; an
+/// empty range at `head` for [`Since::Start`] or a commit the copy lacks; else the first `cap`
+/// first-parent commits after it, with each merged commit that reverts one.
 fn landed_since(
     copy: &Copy<'_>,
     head: &str,

@@ -207,9 +207,9 @@ pub trait CodeHost: Send + Sync {
     /// that pull request has not merged, or when its run waits for a person.
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks>;
 
-    /// The merged pull request that made `commit` on the default branch, with its description: the
-    /// one whose merge or squash commit it is, else the only merged one the code host links to it.
-    /// None when no pull request made it, as for a push straight to the branch, or the host lacks it.
+    /// The merged pull request, with its description, whose merge or squash commit `commit` is,
+    /// else the only merged one the code host links to it. None for a push straight to the
+    /// branch, or a commit the code host does not have.
     fn pull_of_commit<'a>(
         &'a self,
         repo: &'a str,
@@ -863,9 +863,9 @@ fn merge_retry_delay(failures: u32) -> u64 {
         .min(30 * 60_000)
 }
 
-/// The code-host part. It reads the CI of each pull request in review every `ci_every` (30 seconds
-/// by default), counting one with no run as a problem and one closed unmerged as closed, merges in
-/// the plan's order, reads each project's own file, and refuses `.temet-work/` changes at ready and merge.
+/// The code-host part. Every `ci_every` seconds (30 by default) it reads the CI of each pull
+/// request in review, with no run counting as a problem and closed unmerged as closed. It merges
+/// in plan order, reads each project's file, and refuses `.temet-work/` changes at ready and merge.
 #[derive(Default)]
 pub struct CodeHosts {
     adapters: Vec<Adapter>,
@@ -1691,9 +1691,9 @@ impl CodeHosts {
             .max(1)
     }
 
-    /// Follows each project's `webhook_channel`: marks to read the pull requests a delivery names, or all in
-    /// review after a connect at most once each `ci_every`; wakes default-branch reads and drops held checks.
-    /// Returns the channels' states the world does not hold yet, for the channels this part reports.
+    /// Follows each `webhook_channel`: reads the pull requests a delivery names, or all in review
+    /// after a connect, at most once each `ci_every`; wakes default-branch reads, drops held checks
+    /// and gives the states, not yet in the world, of the channels this part reports.
     fn hear(&mut self, world: &World, waiting: &[&Issue], now_ms: u64) -> Vec<Event> {
         let channel_url = |id: &ProjectId| {
             world
@@ -2059,9 +2059,9 @@ impl CodeHosts {
         Ok((Arc::clone(&adapter.host), adapter.id, project.repo.clone()))
     }
 
-    /// Says what to report from `read`, the code host's answer for each unmerged pull request of an
-    /// issue: each branch that changed, a conflict, pull requests closed without merging, and, while CI
-    /// is unreported, a failure at once (naming the repository when there are several) or a pass.
+    /// What to report from `read`, the answer for each unmerged pull request of an issue: each
+    /// branch that changed, a conflict, pull requests closed unmerged, and, while CI is unreported,
+    /// a failure at once (naming the repository when there are several) or a pass.
     fn found(
         &mut self,
         world: &World,
@@ -2199,7 +2199,7 @@ impl CodeHosts {
 
     /// Whether the main pipeline of `repo`, after its pull request `number` merged, lets the next
     /// repository merge: `None` when it does, else a read or what to do instead. It reads at most
-    /// once each `ci_every`, and while the channel is connected and the pipeline runs, only on a delivery.
+    /// once each `ci_every`, and only on a delivery while the channel is up and the pipeline runs.
     fn wait_for_main(
         &mut self,
         world: &World,
@@ -2451,8 +2451,8 @@ impl CodeHosts {
         }
     }
 
-    /// Starts a read of each project's own file whose time has come, from the copy at the head of
-    /// its default branch, away from the loop, and says when the next one is due. Only projects whose
+    /// Starts a read of each project's own file that is due, from the copy at the head of its
+    /// default branch, away from the loop, and says when the next is due. Only projects whose
     /// code host is in this build are read, and only by a part that keeps copies.
     fn read_files(&mut self, world: &World, now_ms: u64) -> (Vec<Work>, Option<u64>) {
         let Some(copies) = self.copies.clone() else {
@@ -2676,9 +2676,9 @@ impl CodeHosts {
         ))
     }
 
-    /// Checks what an author named ready before it counts: reads the change of each pull request the
-    /// issue has open, and refuses the ready when any adds, edits or removes a file under `.temet-work/`.
-    /// A part with no copies, or no repository for the project, leaves the check to another part.
+    /// Refuses a ready when a pull request the issue has open changes a file under `.temet-work/`.
+    /// A part with no copies leaves the check to another part; a pull request in a project with no
+    /// code host here fails it.
     fn check_ready(&mut self, world: &World, event: &Event) -> Outcome {
         let Event::PullRequestReady {
             issue, pull, pulls, ..
@@ -2767,9 +2767,9 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
     }
 }
 
-/// `event`, a ready, with what its pull requests' changes do to their tests
-/// ([`ReadyTests`]), in merge order, and the merge base and head of the first repository's pull
-/// request, which the plan's bug test runs at; none when that repository has no open pull request read.
+/// `event`, a ready, with what its pull requests' changes do to their tests ([`ReadyTests`]), in
+/// merge order, and the merge base and head of the first repository's pull request for the plan's
+/// bug test; none when that repository has no open pull request read.
 fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
     let Event::PullRequestReady {
         issue,

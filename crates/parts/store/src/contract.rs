@@ -519,9 +519,9 @@ pub trait Store: Send + Sync {
         })
     }
 
-    /// Takes the claim on the first ready issue of `projects`, in the
-    /// tracker's order, that no daemon holds; none when there is none. An issue another daemon is claiming at the same moment is passed
-    /// over, never waited for.
+    /// Takes the claim on the first ready issue of `projects`, in the tracker's order, that no
+    /// daemon holds; none when there is none. An issue another daemon is claiming at the same
+    /// moment is passed over, never waited for.
     fn claim_next(&self, projects: Vec<ProjectId>) -> Call<'_, Result<Option<Claim>, StoreError>> {
         let _ = projects;
         Box::pin(async { Ok(None) })
