@@ -86,7 +86,12 @@ fn main() -> ExitCode {
         }
         std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
     };
-    let request = match cli::request(&args, by, read) {
+    let request = match cli::request_in_session(
+        &args,
+        by,
+        std::env::var("CLAUDE_CODE_SESSION_ID").ok(),
+        read,
+    ) {
         Ok(r) => temet_work_core::Request {
             secret: secret(),
             ..r

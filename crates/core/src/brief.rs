@@ -1404,7 +1404,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
         )),
         Part::Command(format!(
             "temet-work file PROJECT \"<title>\" - <<'BODY'\n\
-             <what to change, and what done means>\n\
+             <the body, with the sections What it is for, What changes, Done when and Out of scope>\n\
              BODY\n\
              PROJECT is one of the ids above. The reply names the new issue. File the issue another \
              waits for first, then file the waiting one with --depends-on and the id the reply named, \

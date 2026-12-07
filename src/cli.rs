@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use temet_work_core::command::body_filed_by;
 use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
 use temet_work_core::model::{Plan, Role};
 use temet_work_core::settings::Target;
@@ -467,6 +468,17 @@ pub fn request(
     by: Option<String>,
     read: impl Fn(&Path) -> Result<String, String>,
 ) -> Result<Request, String> {
+    request_in_session(args, by, None, read)
+}
+
+/// [`request`] for a command typed in the Claude Code session `session`
+/// (`CLAUDE_CODE_SESSION_ID`): an issue it files names it and must be in the issue format.
+pub fn request_in_session(
+    args: &[String],
+    by: Option<String>,
+    session: Option<String>,
+    read: impl Fn(&Path) -> Result<String, String>,
+) -> Result<Request, String> {
     let by = by.filter(|b| !b.is_empty()).map(AgentId::new);
     // Every argument of a choice after its issue is a flag or a flag's text, so
     // no flag is taken out of it first.
@@ -742,10 +754,14 @@ pub fn request(
                 project: ProjectId::new(arg(1, "PROJECT")?),
                 title: arg(2, "TITLE")?.to_string(),
                 // `-` is standard input, so a body can run over several lines.
-                body: match arg(3, "BODY")? {
-                    "-" => read(Path::new("-"))?,
-                    _ => rest[3..].join(" "),
-                },
+                body: body_filed_by(
+                    &match arg(3, "BODY")? {
+                        "-" => read(Path::new("-"))?,
+                        _ => rest[3..].join(" "),
+                    },
+                    session.as_deref(),
+                )
+                .map_err(|why| format!("{why} (see .github/ISSUE_TEMPLATE/work.md)"))?,
                 milestone,
                 depends_on,
             }
@@ -806,6 +822,28 @@ pub(crate) mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn a_session_filing_names_itself_and_needs_the_issue_format() {
+        let line = args("file ankh-morpork/watch Wind-WATCH-12 -");
+        let body = "## What it is for\nSam Vimes\n## What changes\n- z\n## Done when\n- x\n## Out of scope\n- y\n";
+        let filed = |session: Option<&str>, text: &'static str| {
+            request_in_session(&line, None, session.map(String::from), |_| Ok(text.into()))
+                .map(|r| r.command)
+        };
+        assert!(matches!(
+            filed(Some("s-9"), body),
+            Ok(Command::File { body: b, .. }) if b == format!("Filed by session s-9.\n\n{body}")
+        ));
+        assert!(
+            filed(Some("s-9"), "Wind it").is_err_and(|why| why.contains("## Done when")
+                && why.contains(".github/ISSUE_TEMPLATE/work.md"))
+        );
+        assert!(matches!(
+            filed(None, "Wind it"),
+            Ok(Command::File { body: b, .. }) if b == "Wind it"
+        ));
     }
 
     fn no_files(_: &Path) -> Result<String, String> {
