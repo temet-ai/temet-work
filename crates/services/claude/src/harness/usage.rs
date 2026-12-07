@@ -1,21 +1,6 @@
-//! A Claude Code session's context and usage, read from its transcript:
+//! A Claude Code session's context and usage, read from its transcript
 //! `projects/<folder>/<session id>.jsonl` under the folder `CLAUDE_CONFIG_DIR`
-//! names, else `~/.claude`. Each agent is started with `--session-id`, so its
-//! id names its transcript. The fields are those of Claude Code 2.1.333
-//! (`docs/findings/session-usage.md`):
-//!
-//! - Each `assistant` line carries its model call's `message.id`,
-//!   `message.model` and `message.usage`. One call's usage is repeated on each
-//!   line the call wrote, so it is counted once per id.
-//! - The context is the last call's `input_tokens`,
-//!   `cache_creation_input_tokens`, `cache_read_input_tokens` and
-//!   `output_tokens`: what it took in and gave out, the context the next call
-//!   starts from. Usage is the same sum over every call.
-//! - The window comes from [`WINDOWS`], by the model the last call names.
-//!
-//! The `cost-state` lines that hold `totalCostUSD` are written when a session
-//! exits, so for a running agent they are stale or missing, and no cost is
-//! read from them.
+//! names, else `~/.claude` (`docs/findings/session-usage.md`).
 
 use std::collections::BTreeSet;
 use std::io::BufRead;
@@ -25,11 +10,7 @@ use ::harness::Reading;
 use serde_json::Value;
 
 /// Each Claude model's context window in tokens, by the name a transcript's
-/// `message.model` gives it. Source: Anthropic's model overview and context
-/// windows pages (<https://platform.claude.com/docs/en/models/overview>,
-/// <https://platform.claude.com/docs/en/build-with-claude/context-windows>),
-/// read on 1 December 2026: each of these has a 1M-token window by default. A
-/// model not listed has no window, and its context is shown without a gauge.
+/// `message.model` gives it. A model not listed has no window.
 pub const WINDOWS: [(&str, u64); 4] = [
     ("claude-fable-5-2", 1_000_000),
     ("claude-opus-5-5", 1_000_000),
@@ -50,10 +31,9 @@ pub fn home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
 }
 
-/// The folder under `home` that holds the transcripts of sessions run in
-/// `folder`: `projects/` and the folder's path with every character but an
-/// ASCII letter or digit written as `-`, as Claude Code names it
-/// (`/srv/watch` is `projects/-srv-watch`).
+/// The folder under `home` that holds the transcripts of sessions run in `folder`:
+/// `projects/` and the folder's path with every character but an ASCII letter or
+/// digit written as `-` (`/srv/watch` is `projects/-srv-watch`).
 pub fn project_dir(home: &Path, folder: &Path) -> PathBuf {
     let name: String = folder
         .to_string_lossy()
@@ -99,7 +79,6 @@ pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading>
     let mut last: Option<(u64, Option<String>)> = None;
     for line in lines {
         let line = line.as_ref();
-        // Most lines are not a model call's; they are not parsed.
         if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
             continue;
         }
@@ -126,7 +105,6 @@ pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading>
         .iter()
         .filter_map(|k| usage.get(*k).and_then(Value::as_u64))
         .sum();
-        // A line with no id is a call of its own.
         let first = match message.get("id").and_then(Value::as_str) {
             Some(id) => seen.insert(id.to_string()),
             None => true,
@@ -172,10 +150,8 @@ mod tests {
         assert_eq!(
             reading,
             Reading {
-                // The last real call: 5 + 300 + 16103 + 42.
                 context_tokens: 16_450,
                 context_window: Some(1_000_000),
-                // 16103 once for msg_01vimes, then 16450 for msg_02vimes.
                 total_tokens: 16_103 + 16_450,
                 cost_cents: None,
             }

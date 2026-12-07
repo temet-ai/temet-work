@@ -120,7 +120,6 @@ impl Shell for Local {
                     cmd.env(k, v);
                 }
             }
-            // tmux refuses to start a server without a terminal type.
             if std::env::var_os("TERM").is_none() {
                 cmd.env("TERM", "xterm-256color");
             }

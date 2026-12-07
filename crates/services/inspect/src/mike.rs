@@ -1,22 +1,6 @@
 //! mike's inspect API as the mike part's [`Sessions`] service, at the address
-//! `MIKE_INSPECT_URL` names, as mike's own clients find it
-//! (`http://127.0.0.1:9989` there). With the variable unset the daemon has no
-//! service, and the part does nothing.
-//!
-//! - A note is one `POST /api/sessions/SESSION/notes`.
-//! - A read of a session is three GETs: `operator-turns`, of which only the
-//!   turns with outcome `corrected` are kept; `verdicts?limit=500`; and
-//!   `lessons`, its injected lessons and the top-level `arm`, the lesson
-//!   arm mike keeps for the session (temet-ai/mike 74c1dca on), which is
-//!   left out when the session has none. Each
-//!   list keeps at most [`FEEDBACK_MOST`] entries and each text at most
-//!   [`::mike::FEEDBACK_TEXT_CHARS`] characters, and each answer is read to
-//!   at most [`ANSWER_BYTES`]. A 404 means mike does not hold the session.
-//! - An outcome is one `POST /api/sessions/SESSION/notes` of kind `outcome`.
-//!
-//! Each request has its own timeout ([`TIMEOUT`]), follows no redirect and is
-//! sent once: the part tries again on its own timer. An error names the kind
-//! of failure or the status.
+//! `MIKE_INSPECT_URL` names. Each request has its own timeout ([`TIMEOUT`]), follows
+//! no redirect and is sent once.
 
 use std::future::Future;
 use std::sync::OnceLock;

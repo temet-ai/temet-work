@@ -1,9 +1,6 @@
-//! Databases of their own for this crate's tests and measurements, on the
-//! test server at `TEMET_WORK_TEST_DATABASE` (`scripts/test-postgres up`
-//! starts it; `.cargo/config.toml` names it). Each is copied from a template
-//! made once from the migrations and named by their digest, so a test starts
-//! from a migrated database in a few milliseconds. A test that cannot reach
-//! the server fails.
+//! Databases of their own for this crate's tests and measurements, on the test
+//! server at `TEMET_WORK_TEST_DATABASE`, each copied from a template made once from
+//! the migrations. A test that cannot reach the server fails.
 
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,7 +65,6 @@ impl TestDb {
             .await
             .map_err(err("connecting"))?;
         let tpl = template();
-        // One test makes the template; the rest wait for it.
         sqlx::query("SELECT pg_advisory_lock(hashtext('temet_work_test_template'))")
             .execute(&mut conn)
             .await
@@ -180,7 +176,6 @@ async fn make_template(
     admin: &PgConnectOptions,
     tpl: &str,
 ) -> Result<(), String> {
-    // Databases a test left behind, as when it panicked before dropping its own.
     let names: Vec<String> =
         sqlx::query_scalar("SELECT datname FROM pg_database WHERE datname LIKE 'tw\\_t\\_%'")
             .fetch_all(&mut *conn)
@@ -230,7 +225,6 @@ async fn make_template(
             .map_err(err("adding pg_stat_statements"))?;
         t.close().await.map_err(err("leaving the template"))?;
     }
-    // Renamed only once whole, so a test never copies a template half made.
     named(format!("ALTER DATABASE {building} RENAME TO {tpl}"))
         .execute(&mut *conn)
         .await

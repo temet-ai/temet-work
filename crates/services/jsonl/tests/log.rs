@@ -98,7 +98,6 @@ fn replaying_the_log_gives_the_same_state_and_change_times_as_applying_the_event
     let p = path("replay");
     let (mut log, _) = Log::open(&p).expect("open");
     let mut live = World::default();
-    // A minute apart, as the daemon stamps them when it applies them.
     for (n, e) in (0..).zip(events()) {
         let at_ms = 1_795_000_000_000 + n * 60_000;
         log.append(at_ms, &e).expect("append");
@@ -108,7 +107,6 @@ fn replaying_the_log_gives_the_same_state_and_change_times_as_applying_the_event
     let (_, entries) = Log::open(&p).expect("reopen");
     let replayed = replay(&entries);
     assert_eq!(replayed, live);
-    // The plan, the fourth event, was the last change to ankh#1.
     let issue = IssueId::new("ankh", "1");
     assert_eq!(replayed.updated.at(&issue), Some(1_795_000_180_000));
     assert_eq!(replayed.updated.at(&issue), live.updated.at(&issue));
@@ -161,8 +159,6 @@ fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
             rule: RuleId(1),
             keep: true,
         },
-        // A second rule, tried and reverted: its trial and its numbers come
-        // back from the log.
         Event::RuleProposed {
             rule: rule(2, RuleState::Proposed),
         },
@@ -238,7 +234,6 @@ fn a_half_written_last_line_is_left_out() {
     drop(f);
     let (mut log, entries) = Log::open(&p).expect("reopen after a crash");
     assert_eq!(entries.len(), 1);
-    // The next entry is numbered after the last complete one.
     assert_eq!(log.append(0, &events()[1]).expect("append").seq, 2);
     drop(log);
     let (_, entries) = Log::open(&p).expect("reopen after appending past the crash");
@@ -307,7 +302,6 @@ fn an_agent_started_before_secrets_reads_with_no_digest_runtime_or_model_and_eac
     use store::core::ids::AgentId;
     use store::core::sender::Digest;
     let p = path("agent-digest");
-    // As a daemon wrote it before agents had secrets, runtimes or models on record.
     let old = r#"{"seq":1,"at_ms":0,"event":{"AgentStarted":{"agent":"author-1","group":"watch","role":"Author","issue":{"project":"ankh","key":"1"},"machine":"local","folder":"ankh-1"}}}"#;
     std::fs::write(&p, format!("{old}\n")).expect("write");
     let (mut log, entries) = Log::open(&p).expect("an old log opens");
@@ -387,8 +381,6 @@ fn replaying_the_log_keeps_whether_an_ended_agent_had_lost_its_program() {
             log.append(0, e).expect("append");
         }
         drop(log);
-        // An end by the program itself is written as it was before the flag, so
-        // a line from an older log reads as one.
         let text = std::fs::read_to_string(&p).expect("the log");
         let line = text.lines().last().expect("a line");
         assert_eq!(line.contains("\"lost\""), lost, "{line}");
@@ -442,7 +434,6 @@ fn replaying_the_log_keeps_a_resumed_session_and_when_it_was_lost() {
                 session_id: SESSION.into(),
             },
         ),
-        // Lost again two minutes into its resume.
         (HOUR + 2 * 60 * 1000, lost(2)),
         (
             HOUR + 2 * 60 * 1000,
@@ -574,13 +565,11 @@ fn replaying_the_log_keeps_an_agents_limit_and_the_reset_it_was_continued_after(
         log.append(0, e).expect("append");
     }
     drop(log);
-    // A daemon restarted while the agent waits on its limit still knows when it resets.
     let (mut log, entries) = Log::open(&p).expect("reopen");
     let world = replay(&entries);
     assert_eq!(world, applied(0, &events));
     assert_eq!(world.agents[&author].limit_reset(), Some(1_796_060_400_000));
 
-    // Continued, then the same limit again: it is not waited on a second time.
     let more = [
         Event::Continued {
             agent: author.clone(),
@@ -668,7 +657,6 @@ fn an_older_logs_group_replays_with_the_default_queue_low_and_investigate_every(
     assert_eq!(group.queue_low, None, "twice its work folders");
     assert_eq!(world.queue_low(group), 2, "it has none");
     assert_eq!(group.investigate_every, 120);
-    // And a group written now leaves the defaults out, so older daemons read it.
     let (mut log, _) = Log::open(&path("new-group")).expect("open");
     let entry = log.append(0, &events()[0]).expect("append");
     let text = serde_json::to_string(&entry).expect("json");
@@ -700,7 +688,6 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
         session_id: None,
     };
     let mut setup = events();
-    // The issue is being refined; its plan comes from the refiner's command.
     setup.pop();
     setup.push(started("refiner-1", Role::Refiner));
     let ready = |replies: &[&str]| Command::Ready {
@@ -744,8 +731,6 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
         ("reviewer-1", block(&[], vec![1], vec![2])),
     ];
 
-    // The lines are written as the log writes them, in one write: syncing each
-    // of them would take most of a second.
     let mut written = Vec::new();
     let mut live = World::default();
     let mut record = |live: &mut World, e: &Event| {
@@ -786,7 +771,6 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
     let (_, entries) = Log::open(&p).expect("open");
     let replayed = replay(&entries);
     assert_eq!(replayed, live);
-    // What the loop learned is all there after the restart.
     let i = &replayed.issues[&issue];
     let states: Vec<_> = i
         .plan
@@ -810,7 +794,6 @@ fn a_persons_refine_survives_the_log_and_replays_to_the_same_state() {
     let p = path("refined");
     let (mut log, _) = Log::open(&p).expect("open");
     let mut events = events();
-    // Sent back once its plan is in, with a new title and a check of the person's.
     events.push(Event::Refined {
         issue: IssueId::new("ankh", "1"),
         title: Some("Mend the clock before dusk".into()),
@@ -820,7 +803,6 @@ fn a_persons_refine_survives_the_log_and_replays_to_the_same_state() {
         ]),
         send: true,
     });
-    // A save that removes the person's checks.
     events.push(Event::Refined {
         issue: IssueId::new("ankh", "1"),
         title: None,
@@ -840,7 +822,6 @@ fn a_persons_refine_survives_the_log_and_replays_to_the_same_state() {
     assert_eq!(i.title, "Mend the clock before dusk");
     assert_eq!(i.stage, Stage::Refining);
     assert!(i.person_checks.is_empty());
-    // A save writes no `send`, nor a title or checks it does not change.
     let line = std::fs::read_to_string(&p).expect("log");
     let last = line.lines().last().expect("a line");
     assert!(!last.contains("send") && !last.contains("title"), "{last}");
@@ -969,21 +950,18 @@ fn an_older_log_from_when_temet_work_deployed_replays_with_its_deploys_changing_
         );
     }
     let world = replay(&entries);
-    // The deploy, verify and retry left ankh#1 as its ready did, and a move to
-    // a stage that reads as done is refused, as a move to done is.
     let before = replay(&entries[..7]);
     assert_eq!(world.issues, before.issues);
     assert_eq!(
         world.issues[&IssueId::new("ankh", "2")].stage,
         before.issues[&IssueId::new("ankh", "2")].stage
     );
-    // Of the commands only `ci` is read; deploy, verify and run_in are not kept.
     let keys: Vec<&str> = world.settings.keys().map(|(_, _, k)| k.as_str()).collect();
     assert_eq!(keys, ["ci"]);
 }
 
-/// The write lines outside clients read from the log keep the shape published
-/// on temet-ai/temet-work#306, and replay into the world's writes.
+/// The write lines outside clients read from the log keep their published
+/// shape, and replay into the world's writes.
 #[test]
 fn write_lines_keep_their_published_shape() {
     use store::core::write::{Progress, Write, Written};

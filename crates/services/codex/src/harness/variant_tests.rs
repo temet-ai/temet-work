@@ -1,4 +1,4 @@
-//! Codex under a corpus variant (#393): the `CODEX_HOME` a variant builds, which
+//! Codex under a corpus variant: the `CODEX_HOME` a variant builds, which
 //! of the global files it writes, the refusals of what Codex cannot carry, and
 //! the folder each program names.
 
@@ -11,7 +11,6 @@ use ::harness::{Corpus, Do, Effect, Harness, Launch, Piece, Place, Resume, Resum
 use super::{Codex, variant_edits};
 
 fn temp(name: &str) -> PathBuf {
-    // Under the build folder, which belongs to the person running the tests.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target/tw-test")
         .join(format!("codex-variant-{name}-{}", std::process::id()));
@@ -129,7 +128,6 @@ fn a_variant_replacing_agents_md_builds_a_codex_home_without_touching_the_work_f
         base.join("sessions")
     );
 
-    // An agent works in the work folder and commits: no AGENTS.md change.
     write(&work.join("clock.rs"), "fn tick() {}");
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "work"]);
@@ -138,7 +136,6 @@ fn a_variant_replacing_agents_md_builds_a_codex_home_without_touching_the_work_f
     assert_eq!(read(&work.join("AGENTS.md")), "Sam Vimes' rules");
     assert!(git(&work, &["status", "--porcelain"]).trim().is_empty());
 
-    // The login folder is as it was.
     assert_eq!(read(&base.join("config.toml")), CONFIG);
     assert_eq!(read(&base.join("AGENTS.md")), "Lord Vetinari's rules");
     assert!(!base.join("AGENTS.override.md").exists());
@@ -169,7 +166,6 @@ fn a_base_override_takes_the_variant_text() {
         !config.contains("project_doc_max_bytes"),
         "an add keeps the project docs: {config}"
     );
-    // The base's own AGENTS.md stays a link.
     assert!(
         std::fs::symlink_metadata(dest.join("AGENTS.md"))
             .expect("AGENTS.md")
@@ -194,7 +190,6 @@ fn a_config_piece_on_agents_md_under_a_base_override_is_refused() {
         let why = variant_edits(&layout, None, &[p]).expect_err("refused");
         assert!(why.contains("AGENTS.override.md"), "{why}");
     }
-    // Withholding it, or changing the override itself, is fine.
     let withheld = piece(Place::Config, "AGENTS.md", Do::Withhold, None);
     assert!(variant_edits(&layout, None, &[withheld]).is_ok());
     let own = piece(
@@ -221,7 +216,6 @@ fn a_withheld_global_agents_md_with_a_work_replace_is_refused() {
     let why = variant_edits(&layout, Some(&dir), &[config.clone(), work[0].clone()])
         .expect_err("refused");
     assert!(why.contains("two variants"), "{why}");
-    // Each piece alone builds.
     for alone in [vec![config], work.to_vec()] {
         let edits = variant_edits(&layout, Some(&dir), &alone).expect("alone it builds");
         build(&layout, &dir.join("variants/alone"), &edits).expect("built");
@@ -352,7 +346,6 @@ fn the_codex_program_names_the_variant_folder_in_codex_home() {
     let dest_text = dest.to_string_lossy().into_owned();
     assert_eq!(var(&program, "CODEX_HOME"), [dest_text.as_str()]);
 
-    // The build, then the trust step, which is under the variant's folder.
     let before = before.expect("the build and the trust step");
     assert_eq!(
         before.argv[..4],
@@ -373,13 +366,10 @@ fn the_codex_program_names_the_variant_folder_in_codex_home() {
             "trust-folder"
         ]
     );
-    // The build's base is the account's folder, and it never names the
-    // variant's folder in CODEX_HOME.
     assert_eq!(var(&before, "TEMET_WORK_CORPUS_BASE"), [account]);
     assert_eq!(var(&before, "CODEX_HOME"), [account]);
     assert_eq!(var(&before, "TEMET_WORK_CORPUS_WORK"), ["/work/a"]);
 
-    // A resume starts in the variant's folder and checks the account's.
     let ResumeRun::Try {
         check,
         program: resumed,
@@ -391,7 +381,6 @@ fn the_codex_program_names_the_variant_folder_in_codex_home() {
     assert_eq!(var(&resumed, "CODEX_HOME"), [dest_text.as_str()]);
     assert_eq!(var(&check, "CODEX_HOME"), [account]);
 
-    // Codex reads its sign-in from its own folder: no other variable.
     for p in [&program, &before, &resumed, &check] {
         assert_eq!(
             var(p, "CLAUDE_SECURESTORAGE_CONFIG_DIR"),

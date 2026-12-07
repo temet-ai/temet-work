@@ -1,14 +1,6 @@
 //! Tells, from the visible screen of an agent's terminal, whether it is at a
-//! prompt, in a turn, or between turns. tmux reports none of this, so the
-//! runner reads it from the screen, as herdr-core does.
-//!
-//! The markers come from screens of the real programs recorded in
-//! `tests/screens/` (Claude Code 2.1, Codex 0.172), and are looked for in the
-//! bottom [`BOTTOM`] lines that hold text, case-insensitively, in this order:
-//! a prompt's marker, then a turn's, then an idle input line's. A screen with
-//! none of them is [`Classified::Unknown`]: nothing is called a turn without a
-//! turn's marker on screen, and nothing is typed into a screen the runner
-//! does not know, since it may be a prompt it does not know.
+//! prompt, in a turn, or between turns, from markers in the bottom [`BOTTOM`] lines.
+//! A screen with none of them is [`Classified::Unknown`].
 
 /// What a screen shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,20 +21,15 @@ pub const BOTTOM: usize = 24;
 
 /// Markers of a prompt, with its kind.
 const PROMPTS: [(&str, &str); 10] = [
-    // Codex asks whether to trust a new folder.
     ("trust this folder?", "trust"),
-    // Claude Code asks the same.
     ("do you trust the files in this folder", "trust"),
     ("yes, i trust this folder", "trust"),
-    // Claude Code asks before a tool runs.
     ("do you want to proceed?", "permission"),
     ("do you want to make this edit", "permission"),
     ("do you want to create", "permission"),
     ("esc to cancel · tab to amend", "permission"),
-    // Codex asks before a command runs.
     ("would you like to run the following command", "permission"),
     ("press enter to confirm or esc to cancel", "permission"),
-    // Codex offers an update before it starts.
     ("enter continue · esc skip", "question"),
 ];
 
@@ -132,7 +119,6 @@ mod tests {
             "",
             "vimes@watch:~/src/watch$ ",
             "contract-line-1\ncontract-line-1\n",
-            // Half drawn: the banner is up, the input line not yet.
             " ▐▛███▛█   Claude Code v2.1.334\n▝▜██████▀  Haiku 5.5\n",
         ] {
             assert_eq!(classify(screen), Classified::Unknown, "{screen:?}");

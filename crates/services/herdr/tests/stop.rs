@@ -113,9 +113,8 @@ fn a_stop_whose_core_goes_away_after_the_kill_may_have_reached_the_core() {
 }
 
 /// Answers one connection of a core that restarts after its first control
-/// connection's first answer: that connection is closed and `closed` told.
-/// A later control connection answers `terminal.kill` as the restarted core
-/// does for a terminal it does not have.
+/// connection's first answer, then answers `terminal.kill` as a restarted core does
+/// for a terminal it does not have.
 fn answer_then_restart(stream: UnixStream, controls: &AtomicUsize, closed: &Sender<()>) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
@@ -134,8 +133,6 @@ fn answer_then_restart(stream: UnixStream, controls: &AtomicUsize, closed: &Send
                           "data": {"kind": "not_found"}}}),
             _ => json!({"jsonrpc": "2.0", "id": request["id"], "result": {"text": ""}}),
         };
-        // The first request after `hello` tells the event connection from a
-        // control one.
         if method != "hello" && first_control.is_none() {
             first_control =
                 Some(method != "events.subscribe" && controls.fetch_add(1, Ordering::SeqCst) == 0);
@@ -144,10 +141,6 @@ fn answer_then_restart(stream: UnixStream, controls: &AtomicUsize, closed: &Send
             return;
         }
         if first_control == Some(true) {
-            // Shut the socket down before telling the test, so the connection is
-            // closed when it hears so. Dropping this half alone left the other
-            // open until the thread returned, and a stop sent in between went
-            // out on a live connection that then closed.
             let _ = writer.shutdown(std::net::Shutdown::Both);
             let _ = closed.send(());
             return;

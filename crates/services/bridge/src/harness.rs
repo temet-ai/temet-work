@@ -1,11 +1,6 @@
 //! A runtime from outside the repository: a program that answers the harness
-//! contract (`harness::wire`) over JSON-RPC lines ([`crate::rpc`]).
-//!
-//! Its answers come from another process, so the harness part asks for its
-//! programs away from the daemon's loop ([`harness::Blocking`]). What the loop
-//! itself reads, what the runtime takes and whether it takes a session id, is
-//! asked once when the bridge is made. It has no reader of its sessions and no
-//! check of its input box: the part reads those on the loop.
+//! contract (`harness::wire`) over JSON-RPC lines ([`crate::rpc`]), asked for
+//! its programs away from the daemon's loop.
 
 use std::path::Path;
 

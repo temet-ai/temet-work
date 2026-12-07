@@ -1,30 +1,6 @@
 //! Gemini CLI sessions: `gemini --approval-mode MODE --skip-trust [--model M]
-//! [--session-id ID] --prompt-interactive TASK` starts Gemini CLI's interactive
-//! terminal with the task as its first prompt. It is written against Gemini CLI
-//! 0.67.0, from its `--help` and its own code; no session has been started from
-//! it, so the contract test is its only proof.
-//!
-//! The approval mode is the brief's `permission` mapped to one of Gemini CLI's
-//! four ([`PERMISSIONS`]). It has no mode with a safety check of its own, as
-//! Claude Code's auto mode has, so `auto` runs as `yolo`: an agent runs
-//! unattended, and `default` would stop at a prompt nobody answers. It has no
-//! mode that refuses what is not allowed beforehand, so it takes no `dontAsk`,
-//! and a value it does not take runs as `default`, which asks.
-//!
-//! Gemini CLI 0.67 has no effort option, so it takes no effort and passes none
-//! on (decision 124).
-//!
-//! `--skip-trust` trusts the agent's folder for that session only, and writes
-//! nothing. With folder trust on in the person's settings, a folder that is not
-//! trusted runs every approval mode as `default`. Listing a folder in the
-//! configuration is the person's choice to give agents that folder, as it is for
-//! Claude Code.
-//!
-//! The part gives each agent a fresh session id (`--session-id`, which 0.67
-//! takes as a new session's id), so its session can be found again; there is no
-//! reader of its usage yet. Like the other runtimes it passes on the daemon's
-//! proxy variables and code-host sign-in (`::harness::PASSED_ON`); Gemini CLI's
-//! own sign-in stays in `~/.gemini`.
+//! [--session-id ID] --prompt-interactive TASK` starts an interactive session with
+//! the task as its first prompt. It takes no effort, and `auto` runs as `yolo`.
 
 use ::harness::{Brief, Harness, Program, Takes};
 
@@ -85,8 +61,6 @@ impl Harness for Gemini {
         }
         argv.push("--prompt-interactive".into());
         argv.push(brief.task.clone());
-        // Gemini CLI's sign-in by key, when the daemon has one: a terminal gets
-        // its terminal service's environment, not the daemon's.
         let mut env = ::harness::passed_on_env();
         env.extend(
             ["GEMINI_API_KEY", "GOOGLE_API_KEY"]

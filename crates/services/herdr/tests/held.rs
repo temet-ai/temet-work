@@ -83,7 +83,6 @@ fn answer(stream: UnixStream, core: &Core) {
                             let event = json!({"jsonrpc": "2.0", "method": "event",
                                 "params": {"terminal": "t7", "type": "finished", "data": {}}});
                             let _ = writeln!(events, "{event}");
-                            // Kept open: the reader goes on.
                             std::mem::forget(events);
                         }
                         (Ending::Closes, Some(events)) => {

@@ -1,14 +1,6 @@
-//! Following the kept events: a `LISTEN` on the store's channel, and a read
-//! after the cursor whenever a notification names one of the kinds followed.
-//!
-//! A notification can come before its events can be read: a reader takes only
-//! the events of transactions older than the oldest one still running anywhere
-//! on the server. So each notification is owed until a read was made below its
-//! transaction, and while one is owed the follower reads again after 50 ms,
-//! doubling to 1 s. A notification sent while the connection was down is lost,
-//! so after each connection the follower reads from its cursor first. sqlx's
-//! `PgListener::recv` reconnects without saying so; `try_recv` gives `None`
-//! after a lost connection, so the follower uses it.
+//! Following the kept events: a `LISTEN` on the store's channel, and a read after
+//! the cursor whenever a notification names a followed kind, read again until the
+//! notification's transaction is visible, and from the cursor after each connection.
 
 use std::time::Duration;
 
@@ -36,10 +28,9 @@ struct State {
     wait: Duration,
 }
 
-/// A follower of the PostgreSQL store. Between calls it holds its state; during
-/// one, the state is in a task on the store's runtime, and the follower holds
-/// that task. A call whose future is dropped leaves the task running, and the
-/// next call gives that task's answer, so no page read is lost.
+/// A follower of the PostgreSQL store. During a call its state is in a task on the
+/// store's runtime, so a call whose future is dropped leaves the task running and
+/// the next call gives that task's answer.
 pub(crate) struct PgFollower {
     idle: Option<State>,
     running: Option<JoinHandle<(State, Result<Page, StoreError>)>>,
@@ -91,13 +82,10 @@ impl State {
                 let (page, below) = self.store.page(self.cursor, &self.kinds, PAGE).await?;
                 self.fresh = false;
                 self.owed.retain(|x| *x >= below);
-                // An event this build cannot read stops the follower in front
-                // of it: the page says so, and the cursor stays before it.
                 if !page.events.is_empty() || page.unread.is_some() {
                     self.cursor = page.next;
                     self.wait = Duration::from_millis(50);
                     if page.more {
-                        // The rest is read at once on the next call.
                         self.fresh = true;
                     }
                     return Ok(page);
@@ -117,8 +105,6 @@ impl State {
                         self.owed.push(xid);
                     }
                 }
-                // The connection was lost; sqlx connects again on the next
-                // call, and whatever was sent meanwhile is read from the cursor.
                 None => self.fresh = true,
             }
         }
@@ -135,8 +121,6 @@ impl Drop for PgFollower {
             let _inside = runtime.enter();
             drop(state);
         }
-        // A task still running is left to finish; it drops the state on the
-        // runtime itself.
     }
 }
 

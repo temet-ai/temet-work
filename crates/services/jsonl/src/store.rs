@@ -1,14 +1,6 @@
-//! The event log as the store part's [`Store`]: every event the daemon
-//! applies is appended, one JSON line each, with its number and the time the
-//! daemon stamped on it, and a load replays the whole log. It keeps no objects:
-//! a load makes them from the replayed world.
-//!
-//! A line counts once its newline is written, and a commit returns only after
-//! its lines are on disk, so a line without one was never applied. Opening the
-//! log cuts such a line off, so a crash never stops the daemon from starting
-//! again and the next entry starts on a line of its own. A commit that fails
-//! cuts the file back to where it began, so a load after it gives what was
-//! kept before it.
+//! The event log as the store part's [`Store`]: every event the daemon applies is
+//! appended as one JSON line, and a load replays the whole log. Opening the log
+//! cuts off a line without its newline, and a failed commit cuts the file back.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -98,8 +90,6 @@ impl Log {
     /// with the entries already in it.
     pub fn open(path: &Path) -> Result<(Self, Vec<Entry>), LogError> {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
-        // One writer at a time: two daemons on one log would each append events
-        // the other never applies.
         file.try_lock().map_err(|e| match e {
             std::fs::TryLockError::WouldBlock => LogError::Busy(path.to_path_buf()),
             std::fs::TryLockError::Error(e) => LogError::Io(e),
@@ -138,7 +128,6 @@ impl Log {
         let mut complete = 0;
         for (n, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
             let Some(body) = line.strip_suffix(b"\n") else {
-                // No newline: the write never finished, so the event was never applied.
                 break;
             };
             if !body.iter().all(u8::is_ascii_whitespace) {
@@ -175,7 +164,6 @@ impl Log {
             why: e.to_string(),
         })?;
         line.push('\n');
-        // One write, so the newline never lands apart from its line.
         self.file.write_all(line.as_bytes())?;
         self.next += 1;
         self.unsynced = true;
@@ -210,8 +198,6 @@ impl Log {
             self.sync()
         })();
         if written.is_err() {
-            // Best effort: a cut that fails too leaves lines a load replays,
-            // and the error already stops this commit.
             let _ = self.file.set_len(len);
             let _ = self.file.sync_data();
             self.next = next;
@@ -284,7 +270,6 @@ impl Inner {
     /// Opens the file again and replays it.
     fn load(&self) -> Result<Loaded, LogError> {
         let mut held = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        // The lock on the file goes with the old handle.
         held.take();
         let (log, entries) = Log::open(&self.path)?;
         *held = Some(log);

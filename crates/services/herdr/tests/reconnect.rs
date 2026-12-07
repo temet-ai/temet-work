@@ -1,8 +1,6 @@
-//! An agent's kept terminal across a herdr-core restart, as the client reads it,
-//! against a stand-in core on a Unix socket in a temporary folder. The stand-in
-//! closes the first event subscription right after its list, as a core that
-//! restarts does, and answers the next subscription with the list a restarted
-//! core gives (`docs/findings/herdr-core.md`, "Across a core restart").
+//! An agent's kept terminal across a herdr-core restart, against a stand-in core on
+//! a Unix socket that closes the first event subscription right after its list
+//! (`docs/findings/herdr-core.md`, "Across a core restart").
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -82,8 +80,6 @@ fn after_a_restart(case: &str, after: Value) -> Vec<Update> {
     }));
     let followed = herdr.follow();
     let first = feed.updates();
-    // The reader wakes the part when the subscription ends, and the part
-    // opens it again.
     let deadline = Instant::now() + Duration::from_secs(2);
     while feed.following() && Instant::now() < deadline {
         let _ = woken.recv_timeout(Duration::from_millis(50));
@@ -123,12 +119,10 @@ fn an_agents_terminal_missing_from_the_list_after_a_reconnect_is_lost_with_its_l
 
 #[test]
 fn an_agents_terminal_a_restarted_core_lists_with_a_shell_in_its_programs_place_is_lost() {
-    // After `hc server stop` and `hc server start`.
     let shell = json!([{"address": "t7", "state": "live", "keep": true, "reason": null,
                         "pid": 3957249, "argv": ["/usr/bin/zsh"], "status": null,
                         "labels": labels()}]);
     assert_eq!(t7(&after_a_restart("shell", shell)), Status::Lost);
-    // After the core and the program's holder were killed, before the shell.
     let stopped = json!([{"address": "t7", "state": "live", "keep": true,
                           "reason": "stopped_by_restart", "pid": null, "status": null,
                           "argv": ["claude", "--permission-mode", "auto", "Mend the clock"],
@@ -138,8 +132,6 @@ fn an_agents_terminal_a_restarted_core_lists_with_a_shell_in_its_programs_place_
 
 #[test]
 fn an_agents_terminal_whose_program_outlived_the_restart_is_not_lost() {
-    // After `hc server restart`, or a SIGKILL of the core alone: the program
-    // runs on, and the new core has no status for it yet.
     let kept = json!([{"address": "t7", "state": "live", "keep": true, "reason": null,
                        "pid": 41, "status": null, "labels": labels(),
                        "argv": ["claude", "--permission-mode", "auto", "Mend the clock"]}]);

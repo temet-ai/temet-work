@@ -1,13 +1,6 @@
 //! A runner from outside the repository: a program that answers the runner
-//! contract (`runner::wire`) over JSON-RPC lines ([`crate::rpc`]).
-//!
-//! The contract carries the feed's methods as requests, so a thread of the
-//! bridge's asks for them ([`Bridged::poll`]) every [`POLL`], from the first
-//! `follow` on, and keeps what they answer for the part, which reads the feed
-//! on the daemon's loop without waiting. When the program exits, each terminal
-//! it reported and did not report ended is reported lost, since its program
-//! went with it. The poll does not start it again: the feed reads as not
-//! following, and the runner part's next `follow` (or any other call) does.
+//! contract (`runner::wire`) over JSON-RPC lines ([`crate::rpc`]). A thread polls
+//! its feed every [`POLL`] and keeps what it answers for the part.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,10 +54,8 @@ struct Fed {
     /// The terminals reported and not reported ended, with their labels and
     /// the generation of the program that reported them ([`Rpc::generation`]).
     live: Mutex<BTreeMap<TerminalId, Held>>,
-    /// Held for a whole poll, so polls run one at a time: a poll that returns
-    /// has kept what any poll running when it began was answered. A start
-    /// holds it too, so its terminal is not dropped by a list asked for
-    /// before it and kept after.
+    /// Held for a whole poll, and by a start, so polls run one at a time and a start's
+    /// terminal is not dropped by a list asked for before it.
     polling_now: Mutex<()>,
     retry: Mutex<(u32, Option<Instant>)>,
 }
@@ -164,8 +155,6 @@ impl Bridged {
             (other, _) => return Err(Failed::Unanswered(self.wrong_text("listed", &other))),
         };
         if let Some(list) = &listed {
-            // The list is the whole of what this program holds; terminals of
-            // an earlier program stay, to be reported lost.
             let mut live = lock(&fed.live);
             live.retain(|_, (_, g)| *g != generation);
             live.extend(
@@ -188,23 +177,15 @@ impl Bridged {
         Ok(())
     }
 
-    /// Asks the extension for its feed once and keeps what it answers: what
-    /// the feed's thread does every [`POLL`], and what a test calls to read
-    /// what was just done. The terminals of each program that has exited are
-    /// reported lost first: a terminal is known with the generation of the
-    /// program that started or reported it, and program `g` has exited once
-    /// [`Rpc::exits`] reaches `g`, so a terminal of a program started since is
-    /// kept. A program that is not running, or exits during the poll, is not
-    /// started again here: the feed reads as not following, and the runner
-    /// part's next `follow`, with its backoff, starts it.
+    /// Asks the extension for its feed once and keeps what it answers. The terminals
+    /// of each program that has exited are reported lost first. A program that is not
+    /// running is not started again here.
     pub fn poll(&self) {
         self.poll_with_clock(Instant::now);
     }
 
     fn poll_with_clock(&self, clock: impl Fn() -> Instant) {
         let fed = &self.inner.fed;
-        // A test or the contract's settle polls beside the feed's thread; the
-        // updates that thread was answered are kept before this poll returns.
         let _turn = lock(&fed.polling_now);
         let mut news = false;
         let exits = self.inner.rpc.exits();
@@ -229,8 +210,6 @@ impl Bridged {
                 }
             }
         }
-        // Process exits are in memory and must reach the loop even during
-        // a feed retry delay. Only the external request waits.
         if lock(&fed.retry).1.is_some_and(|at| clock() < at) {
             if news {
                 lock(&fed.wake).wake();
@@ -275,7 +254,6 @@ impl Bridged {
         if let Some((failures, delay)) = delay {
             let mut problem = lock(&fed.problem);
             if let Some(why) = problem.as_mut() {
-                // Keep one reason, rather than appending another suffix on each stopped poll.
                 if let Some(at) = why.find("; feed failed ") {
                     why.truncate(at);
                 }
@@ -317,16 +295,12 @@ impl Runner for Bridged {
     }
 
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
-        // Not while a poll is between asking for the list and keeping it,
-        // which would drop this terminal.
         let _turn = lock(&self.inner.fed.polling_now);
         match self
             .ask_on(&Request::Start(start.clone()), rpc::WAIT, true)
             .map_err(runner_error)?
         {
             (Reply::Start(t), generation) => {
-                // Known at once, with the program that holds it, so a program
-                // that exits before the next poll still reports it lost.
                 lock(&self.inner.fed.live).insert(t.clone(), (start.labels.clone(), generation));
                 *lock(&self.inner.fed.retry) = (0, None);
                 Ok(t)
@@ -417,7 +391,6 @@ impl Runner for Bridged {
             Err(e) => Err(e),
         };
         if followed.is_ok() {
-            // A successful explicit reconnect proves the old cooldown obsolete.
             *lock(&self.inner.fed.retry) = (0, None);
         }
         self.keep_polling();

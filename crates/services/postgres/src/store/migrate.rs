@@ -1,14 +1,6 @@
-//! The migrations, embedded in the binary, and the one command that applies
-//! them. A migration is forward only and never edited once merged
-//! (`migrations/CHECKSUMS` holds each file's digest, and a test compares).
-//! Connecting applies nothing: only [`migrate`] does, which `temet-workd
-//! migrate` calls from step 3 of temet-work#312 on.
-//!
-//! Each file runs in a transaction of its own that waits at most 1 s for a
-//! lock and lasts at most 5 s, so a migration never holds the live tables for
-//! long. A file whose first line is `-- no-transaction`, as one that builds an
-//! index `CONCURRENTLY`, runs outside a transaction with a 60 s statement
-//! timeout.
+//! The migrations, embedded in the binary, and [`migrate`], the one command that
+//! applies them. Each file runs in a transaction of its own with short lock and
+//! transaction timeouts, unless its first line is `-- no-transaction`.
 
 use sha2::{Digest, Sha256};
 use sqlx::Connection;
@@ -107,12 +99,9 @@ pub fn digest() -> String {
     checksum(all.as_bytes())
 }
 
-/// The migrations of `embedded` a database that has applied `applied`
-/// (version and checksum) still lacks, oldest first. It refuses a database
-/// where a migration was changed after it was applied, and one whose newest
-/// applied migration sorts after one it lacks: such a migration was merged
-/// out of order and would run after the ones written later. A database
-/// migrated by a newer build, with migrations this one lacks, is fine.
+/// The migrations of `embedded` a database that has applied `applied` (version and checksum)
+/// still lacks, oldest first. It refuses one where an applied migration changed or the newest
+/// applied sorts after one it lacks, and accepts one migrated by a newer build.
 pub fn pending<'a>(
     applied: &[(String, String)],
     embedded: &'a [Migration],
@@ -228,7 +217,6 @@ pub async fn migrate_with(
     let mut conn = PgConnection::connect_with(options)
         .await
         .map_err(failed("connecting"))?;
-    // One migrate at a time on a database.
     sqlx::query("SELECT pg_advisory_lock(hashtext('temet_work_migrations'))")
         .execute(&mut conn)
         .await

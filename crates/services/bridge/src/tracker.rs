@@ -1,19 +1,6 @@
-//! A tracker from outside the repository: a program that answers the tracker
-//! contract (`tracker::wire`) over JSON-RPC lines ([`crate::rpc`]).
-//!
-//! Its calls wait on another process, so it says it blocks
-//! ([`Tracker::blocks`]) and the tracker part runs them on a thread of the
-//! daemon's pool. What the part asks on the daemon's loop, the address of a
-//! project's issues and of one issue, never reaches the program: the first
-//! read of a project's issues or milestones also asks for both, on the pool,
-//! and keeps them; until then both are none.
-//!
-//! A tracker's token is named in the machine file (`secret`, as `env:NAME` or
-//! `file:PATH`) and read again at each call, so a new token needs no restart.
-//! Its value goes in that request's `_meta.secret` and nowhere else: never in
-//! the program's environment, never recorded. Wherever the program's answer or
-//! error holds the value, it is replaced with `[secret]` before anything reads
-//! it, so it reaches no issue, event, problem or notice.
+//! A tracker from outside the repository, answering `tracker::wire` over JSON-RPC lines
+//! ([`crate::rpc`]). Its token goes only in each request's `_meta.secret`, never in the
+//! environment or a record, and any copy in an answer or error becomes `[secret]`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -86,7 +73,6 @@ pub fn resolve(reference: &str) -> Result<String, String> {
         std::fs::read_to_string(path)
             .map_err(|e| format!("the secret {reference} cannot be read: {}", e.kind()))?
     } else {
-        // A literal value is never repeated: it may be the token itself.
         return Err("the secret is not named as env:NAME or file:PATH".into());
     };
     let value = value.trim();
@@ -277,8 +263,7 @@ impl Tracker for Bridged {
         })
     }
 
-    /// Asked only of a program that speaks tracker 1.1 or later, which added
-    /// it.
+    /// Asked only of a program that speaks tracker 1.1 or later.
     fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
         Box::pin(async move {
             if self.minor < 1 {
@@ -355,14 +340,12 @@ impl Tracker for Bridged {
         })
     }
 
-    /// A program that speaks tracker 1.2 or later links issues: 1.2 added
-    /// `block`.
+    /// A program that speaks tracker 1.2 or later links issues.
     fn links(&self) -> bool {
         self.minor >= 2
     }
 
-    /// Asked only of a program that speaks tracker 1.2 or later, which added
-    /// it.
+    /// Asked only of a program that speaks tracker 1.2 or later.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         Box::pin(async move {
             if self.minor < 2 {

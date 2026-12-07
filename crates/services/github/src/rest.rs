@@ -1,40 +1,6 @@
-//! GitHub's REST API, as temet-work's GitHub services call it, from the
-//! daemon's own process. It knows nothing of temet-work: the tracker and
-//! code-host services for GitHub each hold an [`Api`] and say what to ask.
-//!
-//! Built the way radar's GitHub client is (temet-ai/radar,
-//! `crates/radar-github/src/client.rs`):
-//!
-//! - A read is sent with the ETag of the last whole answer to the same
-//!   address, and GitHub answers an unchanged one with 304 and no body, which
-//!   costs no rate limit; the answer kept is used. Only an answer that arrived
-//!   whole and parsed is kept, the newest [`KEPT`] of them.
-//! - A write (POST, PATCH, PUT) is sent once, carries no ETag and is never
-//!   tried again here: a write GitHub may have done before its answer was lost
-//!   is for the caller to check, not to send twice.
-//! - Every request has a connect timeout and a timeout of its own, and a body
-//!   over its cap is refused, so a dead connection or a huge answer cannot hold
-//!   a work thread for ever.
-//! - Nothing follows a redirect except a job's log, whose answer GitHub sends
-//!   from its storage; the token never goes to another host.
-//! - A list is read page by page over `Link: rel="next"`. When it takes more
-//!   than one page, its first page is asked again at the end: if it changed
-//!   meanwhile, so that a page may have shifted, the list is read once more,
-//!   and then refused, so a list cut short is never taken as whole.
-//! - After GitHub refuses a request for a rate limit, nothing more is sent on
-//!   the token until the time that answer gives: `Retry-After` seconds, else
-//!   `x-ratelimit-reset`, else a minute, and at most an hour. A later such
-//!   answer only lengthens that time. A call made meanwhile fails at once with
-//!   [`Kind::RateLimit`] and the time. The time is kept in memory only.
-//!
-//! A call is a future. It runs on the runtime the [`Api`] was made in, the
-//! daemon's, where waiting on GitHub holds no thread; polled anywhere else, as
-//! a test or `temet-workd --once` runs work in place, it still uses that
-//! runtime's network and timers. An [`Api`] made outside any runtime starts a
-//! small one of its own the first time it is called.
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, [`Api::from_env`] refuses, so nothing reaches GitHub.
+//! GitHub's REST API, as temet-work's GitHub services call it ([`Api`]). Reads go with
+//! an ETag and a 304 is answered from what was kept, writes are sent once, nothing goes
+//! on the token during a rate limit, and the token never goes to another host.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -70,9 +36,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const LOG_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(30);
-/// How long the token is held after a rate limit whose answer gives no time.
+/// How long the token is held after a rate limit whose answer gives no time, in
+/// milliseconds.
 const HOLD_MS: u64 = 60_000;
-/// The longest the token is held: GitHub's primary limit is per hour.
+/// The longest the token is held, in milliseconds.
 const MOST_HOLD_MS: u64 = 3_600_000;
 
 /// What kind of failure a call met.
@@ -204,9 +171,6 @@ impl Rt {
         }
         self.own
             .get_or_init(|| {
-                // One worker drives the network and the timers between calls,
-                // so a pooled connection the far end closes while it is idle
-                // is noticed and dropped, not used again.
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(1)
                     .thread_name("github")
@@ -284,10 +248,6 @@ impl Api {
             .https_only(https)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
-            // Each request sets its own timeout ([`Api::send`]); the webhook
-            // channel's stream, on the same client, has none.
-            // A connection idle longer than this is not used again: a proxy or
-            // GitHub may have closed it.
             .pool_idle_timeout(IDLE)
             .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -372,10 +332,8 @@ impl Api {
         self.rt.within(self.read(&url)).await.map(|got| got.value)
     }
 
-    /// Every item of the list at `route`, page by page, up to `most`: the
-    /// answer's array, or the array under `key` when the answer is an object
-    /// (`check_runs`, `statuses`). See the crate's notes on lists that change
-    /// while they are read.
+    /// Every item of the list at `route`, page by page, up to `most`: the answer's
+    /// array, or the array under `key` when the answer is an object.
     pub async fn list(
         &self,
         route: &str,
@@ -390,7 +348,6 @@ impl Api {
                     if pages < 2 {
                         return Ok(items);
                     }
-                    // The first page again: unchanged means no page shifted under the read.
                     let again = self.read(&first).await?.etag;
                     if again == etag {
                         return Ok(items);
@@ -423,8 +380,6 @@ impl Api {
                     format!("{first} has more than {MAX_PAGES} pages"),
                 ));
             }
-            // This read's own ETag and next page, not the kept ones: another
-            // read of the same address may run at the same time and replace those.
             let Got { value, etag, next } = self.read(&at).await?;
             if pages == 0 {
                 first_etag = etag;
@@ -441,17 +396,13 @@ impl Api {
             if items.len() >= most {
                 break;
             }
-            // Only a page of this API is read next: an address from an answer
-            // goes nowhere else.
             url = next.filter(|n| n.starts_with(&self.base));
         }
         Ok((items, pages, first_etag))
     }
 
-    /// The answers kept or dropped since the last call, by address: each kept
-    /// one as JSON text with its ETag and next page, a dropped one as none. A
-    /// daemon keeps them so that, after a restart or on another daemon, the
-    /// first reads are conditional ([`Api::seed`]).
+    /// The answers kept or dropped since the last call, by address: each kept one as
+    /// JSON text with its ETag and next page, a dropped one as none ([`Api::seed`]).
     pub fn take_kept(&self) -> Vec<(String, Option<String>)> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = std::mem::take(&mut kept.changed);
@@ -563,10 +514,8 @@ impl Api {
         self.write(Method::PUT, route, body).await
     }
 
-    /// Asks GitHub's GraphQL API `query` with `variables`, once, and gives
-    /// its answer whole, `data` and `errors` as GitHub sent them. It is at
-    /// `/graphql` on github.com and `/api/graphql` on a GitHub Enterprise
-    /// server.
+    /// Asks GitHub's GraphQL API `query` with `variables`, once, and gives its answer
+    /// whole, `data` and `errors` as GitHub sent them.
     pub async fn graphql(&self, query: &str, variables: &Value) -> Result<Value, Error> {
         let url = match self.base.strip_suffix("/api/v3") {
             Some(host) => format!("{host}/api/graphql"),
@@ -634,7 +583,6 @@ impl Api {
                         .ok_or_else(|| {
                             Error::new(Kind::Invalid, format!("{url} redirected nowhere"))
                         })?;
-                    // A relative address is on the same host.
                     let to = if to.starts_with('/') {
                         format!("{}{to}", origin(&url).trim_end_matches('/'))
                     } else {
@@ -685,8 +633,6 @@ impl Api {
             "x-github-api-version",
             HeaderValue::from_static(API_VERSION),
         );
-        // The token goes to this API's own host only, and not while a rate
-        // limit holds it.
         let ours = url.starts_with(&origin(&self.base));
         if ours && let Some(refused) = self.holding() {
             return Err(refused);
@@ -711,9 +657,6 @@ impl Api {
             request
         };
         let mut sent = build(headers.clone()).send().await;
-        // A read that failed on a connection already open, as one the far end
-        // closed just then, is sent once more, on a new connection. A write is
-        // never sent twice: GitHub may have done it.
         if method == Method::GET
             && let Err(e) = &sent
             && !e.is_connect()
@@ -784,7 +727,6 @@ pub(crate) fn now_ms() -> u64 {
 
 /// The day `secs` after 1970 falls on, as `(year, month, day)`, in UTC.
 pub(crate) fn civil(secs: u64) -> (i64, u64, u64) {
-    // Howard Hinnant's days-to-civil, for days since 1970-01-01.
     let z = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -850,10 +792,9 @@ fn rate_limited(answer: &Answer) -> bool {
     }
 }
 
-/// The time, in ms since 1970, before which nothing goes out on the token
-/// after the rate-limited `answer`, at `now`: `Retry-After` seconds from now,
-/// else `x-ratelimit-reset` when it is still ahead, else a minute from now;
-/// at most an hour from now.
+/// The time, in milliseconds since the Unix epoch, before which nothing goes out
+/// on the token after the rate-limited `answer` at `now`: `Retry-After`, else
+/// `x-ratelimit-reset`, else a minute from now, and at most an hour from now.
 fn hold_until(answer: &Answer, now: u64) -> u64 {
     let until = header_number(answer, "retry-after")
         .map(|secs| now.saturating_add(secs.saturating_mul(1000)))

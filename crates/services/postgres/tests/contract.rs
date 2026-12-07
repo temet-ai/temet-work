@@ -1,10 +1,6 @@
-//! PostgreSQL keeps the store part's contract, as every store does: what it
-//! was given, in order; nothing of a failed commit; claims that one daemon
-//! wins and another takes over only once they lapse; followers that hear
-//! each commit; a done issue's history and notes; and a client's records and
-//! texts. Each part is a test of its own on a database of its own, so the
-//! five run side by side: run one
-//! after another they took 2 s on a busy machine (3 Dec 2026).
+//! PostgreSQL keeps the store part's contract: commits, claims, followers, a done
+//! issue's history and notes, and a client's records and texts, each a test of its
+//! own on a database of its own.
 
 use std::sync::Arc;
 

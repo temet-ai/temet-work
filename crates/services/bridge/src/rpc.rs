@@ -1,22 +1,6 @@
 //! The transport every bridge speaks: one child process per extension, and
-//! JSON-RPC 2.0 lines over its standard input and output.
-//!
-//! A request names its method as `FAMILY.METHOD` (`harness.program`), the
-//! method as the family's wire `Request` tags it, and carries that request's
-//! params with `_meta` added: the protocol the host speaks
-//! (`harness/1.0`) and the features it uses. The answer's `result` is the
-//! wire `Reply`'s; a failure is a JSON-RPC error whose `data` is the family's
-//! error type. Requests are stateless: there is no handshake, and `discover`,
-//! the first request, only asks the extension what it is. Unknown fields and
-//! features are ignored, missing ones take their defaults.
-//!
-//! The child is started when the bridge is made, and again on the next call
-//! after it exits. Calls may run at once: each waits for the answer with its
-//! own id. A line on standard output that is not JSON-RPC is skipped and
-//! named on the daemon's standard error; the child's own standard error is
-//! the daemon's. The child's standard input closes when the bridge is dropped
-//! or the daemon's process ends, however it ends, and an extension exits at
-//! the end of its input; the bridge also kills it when it is dropped.
+//! JSON-RPC 2.0 lines over its standard input and output. The child is started
+//! when the bridge is made and again on the next call after it exits.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -113,7 +97,7 @@ struct Inner {
 /// The running child.
 struct Live {
     /// Which child it is, counting from 1: child `g` has exited once
-    /// [`Rpc::exits`] reaches `g`, since each is stopped before the next starts.
+    /// [`Rpc::exits`] reaches `g`.
     generation: u64,
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
@@ -343,10 +327,9 @@ impl Rpc {
         self.inner.spawns.load(Ordering::SeqCst)
     }
 
-    /// The running child's input, its calls waiting for answers, whether it
-    /// has exited, and its generation. A child that has exited, though its
-    /// reader may not have seen it yet, is replaced by a new one first, or,
-    /// without `restart`, is [`Failed::Stopped`].
+    /// The running child's input, its calls waiting for answers, whether it has
+    /// exited, and its generation. A child that has exited is replaced by a new one
+    /// first, or, without `restart`, is [`Failed::Stopped`].
     fn running_child(&self, restart: bool) -> Result<(Handles, u64), Failed> {
         let mut live = lock(&self.inner.live);
         let fresh = match live.take() {
@@ -378,9 +361,8 @@ impl Rpc {
     }
 
     /// Writes `line` and waits for the answer with id `n`, giving it with the
-    /// generation of the child that answered. A child found to have exited
-    /// before the line reached it is started again and the line written to the
-    /// new one, up to [`TRIES`] times; without `restart` the call fails.
+    /// generation of the child that answered. A child that exited before the line
+    /// reached it is started again, up to [`TRIES`] times; without `restart` the call fails.
     fn send(
         &self,
         n: u64,
@@ -396,9 +378,6 @@ impl Rpc {
             tried += 1;
             let ((stdin, pending, gone), generation) = self.running_child(restart)?;
             {
-                // The reader marks the child gone and drops the waiting calls
-                // under this lock, so a call put in after that never waits
-                // for an answer no reader will give.
                 let mut waiting = lock(&pending);
                 if gone.load(Ordering::SeqCst) {
                     if restart && tried < TRIES {
@@ -418,7 +397,6 @@ impl Rpc {
                 Ok(()) => break (pending, generation),
                 Err(e) => {
                     lock(&pending).remove(&n);
-                    // Its input is closed: the next try starts it again.
                     gone.store(true, Ordering::SeqCst);
                     if !restart || tried >= TRIES {
                         return Err(Failed::Stopped(format!(
@@ -429,8 +407,6 @@ impl Rpc {
                 }
             }
         };
-        // Only the waiting call's copy is left, so the reader dropping it on
-        // the child's exit ends the wait.
         drop(tx);
         match rx.recv_timeout(wait) {
             Ok(answer) => Ok((answer, generation)),
@@ -555,10 +531,6 @@ impl Reader {
                 let _ = tx.send(answer);
             }
         }
-        // The exit is counted before the child reads as gone, so whoever sees
-        // it gone also sees it counted. The calls still waiting hear that it
-        // exited; marking it gone under the same lock keeps a call from being
-        // put in after them.
         self.exits.fetch_add(1, Ordering::SeqCst);
         let mut waiting = lock(&self.pending);
         self.gone.store(true, Ordering::SeqCst);

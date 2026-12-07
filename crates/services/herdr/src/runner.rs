@@ -1,31 +1,6 @@
-//! herdr-core terminals, reached over its JSON-RPC socket: one JSON message per
-//! line, `hello` first.
-//!
-//! What the client relies on comes from `docs/findings/herdr-core.md`: labels
-//! set when a terminal starts, so its first event already carries them; one
-//! subscription filtered by temet-work's own label, on its own connection; `idle`
-//! and `done` both meaning a turn ended; a send refused while the terminal is at
-//! a prompt; the visible screen as the cheap read. Terminals are started with no
-//! parent, so agents outlive a restart of the daemon. An agent's terminal also
-//! gets the labels that put it on the herdr app's screens (`app_labels`), and
-//! every terminal a `program` label, so a program herdr-core has replaced with
-//! a shell can be told from it (`lost`). A terminal the client knew that the
-//! first list of a new subscription leaves out reads as lost, as herdr-core may
-//! have restarted; one a `missed` list on the same subscription leaves out was
-//! removed, and reads as gone (`List`). A call that sent nothing fails with
-//! [`RunnerError::Unreached`], so the runner part can tell a stop that never
-//! reached the core from one whose kill may have landed.
-//!
-//! The subscription's reader runs on a thread of its own and keeps what it
-//! takes in apart from the control connections, in what the client hands the
-//! runner part as its feed ([`Runner::feed`]): the part reads it on the
-//! daemon's loop while a request may be waiting on the core, and the reader
-//! calls the part's wake after each event or list it takes in, and when the
-//! subscription ends.
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the client opens nothing and every call fails, unless it was given
-//! a socket of its own ([`Herdr::socket`]).
+//! herdr-core terminals, reached over its JSON-RPC socket, one JSON message per
+//! line. A reader thread keeps the subscription's events for the runner part's feed
+//! ([`Runner::feed`]); in the sandbox nothing opens without [`Herdr::socket`].
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -115,8 +90,7 @@ impl Conn {
         Ok(conn)
     }
 
-    /// Makes a read on this connection wait at most `wait`. Its reader is a
-    /// copy of the same socket, so the limit holds for both.
+    /// Makes a read on this connection, and on its reader, wait at most `wait`.
     fn wait_at_most(&self, wait: Duration) -> std::io::Result<()> {
         self.writer.set_read_timeout(Some(wait))
     }
@@ -175,11 +149,6 @@ fn rpc(e: RpcError) -> RunnerError {
         return RunnerError::Unreached(e.message);
     }
     let why = format!("herdr-core: {} ({})", e.message, e.kind);
-    // herdr-core refuses with `unavailable` before it acts: a terminal still
-    // starting ("its output has not settled", with the hint "nothing was
-    // typed") or the core restarting. Nothing was sent, so the call can be
-    // tried again; as `Other`, a message to a reviewer that had just started
-    // was dropped after one try and never heard.
     if e.kind == "unavailable" {
         return RunnerError::Unreached(why);
     }
@@ -203,14 +172,9 @@ fn id_part(text: &str) -> String {
         .collect()
 }
 
-/// The labels that put an agent's terminal on the herdr app's screens: a space
-/// per group, a tab in it per issue, and the agent's name. The app shows a
-/// terminal that has `herdr.space` and `herdr.tab`, and makes the space or tab
-/// when it does not know the id. The issue label names its project
-/// (`ankh#WATCH-12`), so two projects' issues with one key get two tabs. An agent
-/// on no issue, an investigator, gets a tab in its group's space named for its
-/// role, and its group in its name where an issue would be. A start without a
-/// `group` and an `agent` label, as the runner contract's are, gets none.
+/// The labels that put an agent's terminal on the herdr app's screens: a space per
+/// group, a tab per issue (`ankh#WATCH-12`), and the agent's name. A start without
+/// a `group` and an `agent` label gets none.
 fn app_labels(labels: &BTreeMap<String, String>) -> Option<[(&'static str, String); 3]> {
     let (group, agent) = (labels.get("group")?, labels.get("agent")?);
     let (tab, about) = match labels.get("issue") {
@@ -228,10 +192,8 @@ fn app_labels(labels: &BTreeMap<String, String>) -> Option<[(&'static str, Strin
     ])
 }
 
-/// The `terminal.run` parameters for a start: `on` names the machine, and is
-/// left out for a terminal on this one. The `program` label keeps the first
-/// word of the argv, which herdr-core no longer reports once a shell has taken
-/// the program's place.
+/// The `terminal.run` parameters for a start: `on` names the machine, and is left
+/// out for a terminal on this one. The `program` label keeps the first word of the argv.
 fn run_params(start: &Start) -> Value {
     let mut labels = start.labels.clone();
     labels.insert(OWNER.0.into(), OWNER.1.into());
@@ -305,12 +267,9 @@ fn not_on_path(machine: Option<&str>, program: &str) -> String {
     )
 }
 
-/// What `machine.exec` answered for `argv`, as the runner reports it: an exit of
-/// 0 is done, with what the program wrote to standard output, which herdr-core
-/// sends in base64 as `stdout`; anything else is an error ending with the first line the program
-/// wrote to standard error, where programs put the error ahead of any help. A
-/// program without the command it was given is older than this daemon, whose
-/// build is `build`: the error says to update it.
+/// What `machine.exec` answered for `argv`: an exit of 0 is done, with the program's
+/// standard output; anything else is an error ending with the first line of its
+/// standard error, or saying to update a program older than `build`.
 fn exec_outcome(
     build: Option<&str>,
     machine: Option<&str>,
@@ -334,7 +293,6 @@ fn exec_outcome(
     ))
     .into_owned();
     let first = stderr.lines().map(str::trim).find(|l| !l.is_empty());
-    // What every `temet-work` without the command prints, before its usage text.
     let no_command = argv.get(1).is_some_and(|command| {
         first.and_then(|l| l.strip_prefix("no command ")) == Some(command.as_str())
     });
@@ -354,7 +312,6 @@ fn exec_outcome(
                 .unwrap_or_default(),
         ))
         .into_owned()),
-        // The shell's answer for a command it cannot find.
         Some(127) => Err(RunnerError::Other(format!(
             "{} (exit 127){said}",
             not_on_path(machine, program)
@@ -431,14 +388,9 @@ fn labels_of(v: Option<&Value>) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Whether a terminal that has not finished lost its program, as to a signal
-/// or a reboot. herdr-core keeps such a terminal, with its labels, and puts a
-/// shell in the program's place. Until it has, the terminal carries the
-/// `reason` the program ended for. After, no reason remains and the terminal's
-/// `argv` is the shell's, which no longer starts with the `program` label. A
-/// terminal started before that label is lost when it is an agent's and its
-/// argv is one word: an agent is never started as one word, and a shell is. A
-/// terminal listed without its argv is not read as lost.
+/// Whether a terminal that has not finished lost its program: it carries the `reason` the
+/// program ended for, its argv no longer starts with the `program` label, or, started before
+/// that label, it is an agent's with a one-word argv. Not when no argv is listed.
 fn lost(t: &Value, labels: &BTreeMap<String, String>) -> bool {
     if t.get("reason")
         .and_then(Value::as_str)
@@ -543,12 +495,8 @@ impl Feed for Events {
 /// client knew and the list leaves out has become.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum List {
-    /// The first list of a subscription. When one was open before, it ended,
-    /// and herdr-core may have restarted since: a kept terminal's program is
-    /// lost to a restart, so a terminal left out reads as lost, with the labels
-    /// it had. A live run did not see a restart leave out a kept terminal
-    /// (`docs/findings/herdr-core.md`, "Across a core restart"); this is the
-    /// reading for one that does.
+    /// The first list of a subscription: a kept terminal it leaves out reads as lost,
+    /// with the labels it had.
     Subscribed,
     /// A list sent on the same subscription after the reader fell behind
     /// (`missed`). The core did not restart, so a terminal it leaves out was
@@ -593,9 +541,6 @@ fn take_snapshot(terminals: &Value, s: &mut Shared, list: List) {
         };
         let labels = labels_of(t.get("labels"));
         s.labels.insert(addr.to_string(), labels.clone());
-        // A finished terminal that was not removed is still listed; its session
-        // is over. So is the session of one whose program was lost, although
-        // herdr-core lists it live.
         let status = if t.get("state").and_then(Value::as_str) == Some("finished") {
             Status::Gone
         } else if lost(t, &labels) {
@@ -643,12 +588,9 @@ fn report(
     });
 }
 
-/// Turns one event into its terminal's update, when it changes one's status or
-/// its turn count, and keeps the labels the later events of that terminal are
-/// read with. A `turn` event gives the new count with the status the terminal
-/// last reported, which it does not change: it follows the status the turn
-/// ended in, and says nothing of a later one. A terminal that has ended takes
-/// no turn.
+/// Turns one event into its terminal's update, when it changes one's status or its
+/// turn count, and keeps the labels the later events of that terminal are read
+/// with. A terminal that has ended takes no turn.
 fn take_event(p: &Value, s: &mut Shared) {
     let Some(t) = p.get("terminal").and_then(Value::as_str) else {
         return;
@@ -697,8 +639,6 @@ fn take_event(p: &Value, s: &mut Shared) {
         "lost" => (Status::Lost, doing(), turns),
         _ => return,
     };
-    // A removed terminal is not known any more, so a later list that leaves it
-    // out does not report it again.
     let labels = if kind == "removed" {
         s.labels.remove(t)
     } else {
@@ -711,10 +651,8 @@ fn take_event(p: &Value, s: &mut Shared) {
     }
 }
 
-/// Reads the event subscription on `conn` until it ends, taking each event
-/// and list into `shared`, and calls the wake after each, so the runner part
-/// takes it in at once, and once more when the subscription ends, so it is
-/// opened again.
+/// Reads the event subscription on `conn` until it ends, taking each event and list
+/// into `shared`, and calls the wake after each and once more when it ends.
 fn read_events(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
     let mut buf = String::new();
     loop {
@@ -731,12 +669,10 @@ fn read_events(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
             match msg.get("method").and_then(Value::as_str) {
                 Some("event") => take_event(&msg["params"], &mut s),
                 Some("missed") => {
-                    // The reader fell behind: the core sends a fresh snapshot of terminals.
                     if let Some(terminals) = msg.pointer("/params/terminals") {
                         take_snapshot(terminals, &mut s, List::Missed);
                     }
                 }
-                // A heartbeat, or an answer: nothing to take in.
                 _ => continue,
             }
             s.changed.notify_all();
@@ -792,11 +728,11 @@ const IDLE_KEPT: usize = 4;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The most time a program run to its end may be given
-/// ([`Runner::exec_within`]): herdr-core ends one at 600 s at most.
+/// ([`Runner::exec_within`]).
 const EXEC_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 
-/// How long the event connection may stay silent; the core sends a heartbeat
-/// every 15 s, so a longer silence means the connection is dead.
+/// How long the event connection may stay silent, heartbeats included, before
+/// it counts as dead.
 const EVENTS_TIMEOUT: Duration = Duration::from_secs(45);
 
 impl Herdr {
@@ -845,10 +781,8 @@ impl Herdr {
         })
     }
 
-    /// Opens the event subscription when it is not open. The snapshot it
-    /// starts with becomes one update per terminal, so terminals started before
-    /// the daemon are known again, and one this client knew that it leaves out
-    /// is lost ([`List::Subscribed`]). Every failure here is
+    /// Opens the event subscription when it is not open, turning its snapshot into one
+    /// update per terminal ([`List::Subscribed`]). Every failure here is
     /// [`RunnerError::Unreached`].
     fn subscribe(&self) -> Result<(), RunnerError> {
         let alive = || self.shared.lock().map(|s| s.alive).unwrap_or(false);
@@ -859,7 +793,6 @@ impl Herdr {
             .subscribing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Another call may have opened it while this one waited.
         if alive() {
             return Ok(());
         }
@@ -882,14 +815,9 @@ impl Herdr {
         Ok(())
     }
 
-    /// Sends one request on a control connection of its own: one left idle by
-    /// an earlier request, else a new one. A connection that broke is dropped,
-    /// and one that answered is kept for the next request. A kept connection
-    /// may have closed with a core that has since restarted: when the line
-    /// cannot be written on it, nothing was sent, so the request goes once
-    /// more on a new connection. When the event subscription or the control
-    /// connection cannot be opened, or the request's line cannot be written,
-    /// the error is [`UNSENT`].
+    /// Sends one request on a control connection of its own, an idle one or a new one,
+    /// and sends it once more on a new connection when the line cannot be written on a
+    /// kept one. A request that could not be sent fails with [`UNSENT`].
     fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         self.request_within(method, params, REQUEST_TIMEOUT)
     }
@@ -955,10 +883,9 @@ impl Herdr {
     }
 }
 
-/// What a `terminal.send` reply says the program did: `started` true when it
-/// went working within herdr-core's wait, false when it did not, and null or
-/// missing when the program reports no status (or herdr-core is older than
-/// 0.1.22 and sends no `started`).
+/// What a `terminal.send` reply says the program did: `started` true when it went
+/// working within herdr-core's wait, false when it did not, and null or missing
+/// when the program reports no status.
 fn delivery(reply: &Value) -> Delivery {
     match reply.get("started").and_then(Value::as_bool) {
         Some(true) => Delivery::Started,
@@ -1019,8 +946,8 @@ impl Runner for Herdr {
         )
     }
 
-    /// Gives the program up to `limit`, from [`EXEC_TIMEOUT`] to
-    /// [`EXEC_TIMEOUT_MAX`], and waits for the core's answer as much longer
+    /// Gives the program up to `limit`, from `EXEC_TIMEOUT` to
+    /// `EXEC_TIMEOUT_MAX`, and waits for the core's answer as much longer
     /// than that as `exec` does.
     fn exec_within(
         &self,
@@ -1042,10 +969,6 @@ impl Runner for Herdr {
         only_if_idle: bool,
     ) -> Result<Delivery, RunnerError> {
         if only_if_idle {
-            // herdr-core's `if` matches one word, and a turn that ended reads `done`,
-            // not `idle`. The status the subscription last pushed for the terminal
-            // is held, so it is not asked for again; with no subscription, or a
-            // terminal it has not reported, it is read from the core.
             let _ = self.subscribe();
             let held = {
                 let s = lock(&self.shared);
@@ -1096,22 +1019,14 @@ impl Runner for Herdr {
             .to_string())
     }
 
-    /// A stop that sent nothing, because the event subscription or the
-    /// control connection could not be opened or the `terminal.kill` line
-    /// could not be written, is [`RunnerError::Unreached`]. Any later failure,
-    /// such as no answer to the kill, the connection closing, or `rm`
-    /// refusing or finding the terminal still live, may follow a kill that
-    /// ended the program, and is [`RunnerError::Other`].
+    /// A stop that sent nothing is [`RunnerError::Unreached`]; any failure after the
+    /// `terminal.kill` line was written is [`RunnerError::Other`].
     fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
         match self.request("terminal.kill", json!({"terminal": terminal.0})) {
             Ok(_) => {}
             Err(e) if e.kind == "finished" => {}
             Err(e) => return Err(mapped(terminal, e)),
         }
-        // `rm` refuses a terminal that is still live. Kill reports once it has
-        // ended, but the core may not have caught up: then the end comes as an
-        // event on the subscription, which is waited for, not asked for again
-        // on a timer.
         let mut waited = false;
         loop {
             match self.request("terminal.rm", json!({"terminal": terminal.0})) {
@@ -1131,10 +1046,8 @@ impl Runner for Herdr {
         }
     }
 
-    /// Opens the event subscription, so states keep coming when nothing is
-    /// being started or sent, as after a restart; its feed says why it could
-    /// not. In the sandbox, with no socket of its own, there is nothing to
-    /// follow.
+    /// Opens the event subscription, so states keep coming when nothing is being
+    /// started or sent. In the sandbox, with no socket of its own, there is nothing to follow.
     fn follow(&self) -> Result<(), RunnerError> {
         if self.socket.is_none() && sandboxed() {
             if let Ok(mut s) = self.shared.lock() {
@@ -1305,7 +1218,6 @@ mod tests {
                 .filter(|(k, _)| k.starts_with("herdr."))
                 .count()
         };
-        // The runner contract's own terminals.
         assert_eq!(app_keys(&[("item", "contract-1"), ("role", "contract")]), 0);
         assert_eq!(app_keys(&[("agent", "author-1"), ("issue", "ankh#1")]), 0);
     }
@@ -1465,7 +1377,6 @@ mod tests {
             why.starts_with("temet-work is not on mac's PATH") && why.contains("exit 127"),
             "{why}"
         );
-        // herdr-core runs argv with no shell: a missing program is its error.
         let missing = Err(RpcError {
             kind: "spawn_failed".into(),
             message: "cannot start temet-work: No such file or directory (os error 2)".into(),
@@ -1491,7 +1402,6 @@ mod tests {
             panic!("not an error");
         };
         assert!(why.contains("did not finish on mac within 8 s"), "{why}");
-        // A program given longer says how long it was given.
         let timed_out = Ok(
             json!({"code": null, "signal": 9, "stderr": "", "stdout": "",
                    "timed_out": true, "truncated": false, "ms": 600_000}),
@@ -1539,7 +1449,6 @@ mod tests {
                 kind: "question".into()
             }
         );
-        // A turn that ended in an error, with the core's message when it sends one.
         assert_eq!(
             status_of(
                 Some("error"),
@@ -1622,8 +1531,6 @@ mod tests {
         assert_eq!(s.updates[0].doing.as_deref(), Some("running the tests"));
         assert_eq!(s.updates[1].status, Status::Between);
         assert_eq!(s.updates[2].status, Status::Gone, "finished, not removed");
-        // A later list on the same subscription, after the reader fell
-        // behind, without t3 reports it gone.
         s.updates.clear();
         take_snapshot(
             &json!([{"address": "t4", "labels": {"agent": "refiner-1"}}]),
@@ -1650,9 +1557,6 @@ mod tests {
     #[test]
     fn a_snapshot_terminal_carries_its_turn_count() {
         let mut s = Shared::default();
-        // t7 is idle at turn 0, as herdr-core reported refiners working on
-        // their launch turn on 28 November: no finished turn, so the runner
-        // part holds it as starting. t8 has finished two turns.
         let snapshot = json!([
             {"address": "t7", "labels": {"agent": "refiner-1"}, "turn": 0,
              "status": {"app": "claude-code", "state": "idle"}},
@@ -1676,7 +1580,6 @@ mod tests {
                 .map(|l| l.iter().map(|u| u.turns).collect()),
             Some(vec![Some(0), Some(2), None])
         );
-        // After a missed stretch the list gives each terminal's count afresh.
         s.updates.clear();
         take_snapshot(
             &json!([{"address": "t7", "labels": {"agent": "refiner-1"}, "turn": 1,
@@ -1721,7 +1624,6 @@ mod tests {
                 "status",
                 json!({"status": {"app": "claude-code", "state": "working"}}),
             ),
-            // A turn event that comes after a newer status leaves it as it is.
             event("turn", json!({"state": "done", "turn": 2})),
         ] {
             take_event(&e, &mut s);
@@ -1741,7 +1643,6 @@ mod tests {
         );
         assert_eq!(s.updates[5].doing.as_deref(), Some("mended"));
         assert!(s.updates.iter().all(|u| u.labels["agent"] == "author-1"));
-        // An ended terminal takes no turn.
         s.updates.clear();
         take_event(&event("finished", json!({})), &mut s);
         take_event(&event("turn", json!({"state": "done", "turn": 3})), &mut s);
@@ -1762,13 +1663,11 @@ mod tests {
             assert_eq!(s.listed.as_deref(), Some(&[][..]), "{list:?}");
             s.updates
         };
-        // herdr-core may have restarted between the two subscriptions.
         let after_resubscribing = left_out(List::Subscribed);
         assert_eq!(after_resubscribing.len(), 1);
         assert_eq!(after_resubscribing[0].terminal, TerminalId("t7".into()));
         assert_eq!(after_resubscribing[0].status, Status::Lost);
         assert_eq!(after_resubscribing[0].labels["agent"], "author-1");
-        // The same core, after the reader fell behind: it was removed.
         let after_missing = left_out(List::Missed);
         assert_eq!(after_missing.len(), 1);
         assert_eq!(after_missing[0].status, Status::Gone);
@@ -1872,7 +1771,6 @@ mod tests {
             Status::Lost
         );
         assert_eq!(snapshot_status(recovered(agent_labels(true))), Status::Lost);
-        // A shell left by the runner contract's echo program, which is one word.
         let contract = json!({"item": "contract-1", "role": "contract", "owner": "temet-work",
                               "program": "cat"});
         assert_eq!(
@@ -1890,7 +1788,6 @@ mod tests {
 
     #[test]
     fn a_lost_program_without_label_is_lost_once_a_shell_has_replaced_it() {
-        // An agent terminal started by a build before the program label.
         assert_eq!(
             snapshot_status(recovered(agent_labels(false))),
             Status::Lost
@@ -1899,11 +1796,9 @@ mod tests {
             snapshot_status(recovering(agent_labels(false))),
             Status::Lost
         );
-        // Listed without its argv, a terminal is not read as lost.
         let mut no_argv = recovered(agent_labels(false));
         no_argv.as_object_mut().map(|m| m.remove("argv"));
         assert_eq!(snapshot_status(no_argv), Status::Unknown);
-        // A one-word program that is no agent's is not read as a shell.
         assert_eq!(
             snapshot_status(json!({"address": "t8", "state": "live", "status": null,
                                    "labels": {"item": "contract-1", "owner": "temet-work"},
@@ -1933,8 +1828,6 @@ mod tests {
 
     #[test]
     fn a_loss_sent_after_the_updates_were_read_is_the_latest_status_and_stays_for_the_next_read() {
-        // The feed hands back only what the test feeds the reader's shared
-        // state.
         let t7 = TerminalId("t7".into());
         let feed =
             |h: &Herdr, event: Value| take_event(&event, &mut h.shared.lock().expect("lock"));
@@ -1945,7 +1838,6 @@ mod tests {
                 .collect()
         };
 
-        // herdr-core's `lost` event.
         let h = Herdr::default();
         let events = h.feed();
         feed(
@@ -1967,7 +1859,6 @@ mod tests {
             "the next read still has it"
         );
 
-        // A snapshot after a missed stretch that lists it recovering.
         let h = Herdr::default();
         let events = h.feed();
         let mut idle = recovering(agent_labels(true));
@@ -2077,7 +1968,6 @@ mod tests {
             Status::Unknown,
             "started by a build before the program label"
         );
-        // And once it reports, its status counts.
         let mut working = started(agent_labels(true));
         working["status"] = json!({"state": "working", "msg": "reading the brief"});
         assert_eq!(snapshot_status(working), Status::Working);
@@ -2085,8 +1975,6 @@ mod tests {
 
     #[test]
     fn opens_nothing_in_the_sandbox() {
-        // Every test runs with TEMET_WORK_SANDBOX=1 (.cargo/config.toml); a live run
-        // clears it, and then this test has nothing to check.
         if !sandboxed() {
             return;
         }

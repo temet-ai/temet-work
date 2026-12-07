@@ -1,11 +1,5 @@
-//! GitHub, as temet-work's tracker and as its code host: [`tracker`] reads and
-//! writes issues and milestones, [`codehost`] reads pull requests and their CI
-//! and merges them, and [`mirror`] holds a repository's state for outside
-//! clients and makes the writes they send. All call GitHub's REST API through
-//! one client, [`rest`], from the daemon's own process, signed in with
-//! `GITHUB_TOKEN` (or `GH_TOKEN`), and all hear a repository's webhook
-//! deliveries through one [`Channels`]. [`GitHub`] holds the two and hands
-//! them to each service.
+//! GitHub, as temet-work's tracker ([`tracker`]), code host ([`codehost`]) and
+//! mirror ([`mirror`]), all calling GitHub's REST API through one client, [`rest`].
 //! Each part GitHub serves is a feature of its name.
 
 use std::sync::Arc;
@@ -41,10 +35,9 @@ pub struct GitHub {
 }
 
 impl GitHub {
-    /// GitHub as the daemon's environment names it ([`Api::from_env`]), with
-    /// its channels ([`Channels::from_env`]) on the API's client. Made inside
-    /// the daemon's runtime, its calls and channels run there. In the sandbox
-    /// it calls nothing and follows nothing.
+    /// GitHub as the daemon's environment names it ([`Api::from_env`]), with its
+    /// channels ([`Channels::from_env`]) on the API's client. In the sandbox it calls
+    /// nothing and follows nothing.
     pub fn from_env() -> Self {
         let api = Api::from_env().map(Arc::new).map_err(|e| e.to_string());
         let channels = match &api {

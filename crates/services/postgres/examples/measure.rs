@@ -1,20 +1,6 @@
-//! Measures the PostgreSQL store on the test server at
-//! `TEMET_WORK_TEST_DATABASE`, in a database of its own that it drops after:
-//!
-//! - how long a commit of one batch takes, one writer alone;
-//! - the same with eight writers at once, each on issues of its own, so they
-//!   share no row and wait on each other only for the lock PostgreSQL takes
-//!   to queue each commit's notifications, with and without notifications in
-//!   turn, and the difference, which is the wait on that lock;
-//! - how long a load takes once a copy of an event log has been imported,
-//!   against replaying the log as the daemon does today;
-//! - how long a commit takes that rewrites the largest issue row.
-//!
-//! `cargo run --release -p postgres --example measure -- [LOG]`, where LOG is
-//! a copy of an event log (`events.jsonl`); without one the load is not
-//! measured. Prints a Markdown table. The lock wait means something only on a
-//! server that flushes each commit to disk, on the machine the daemon runs on:
-//! not the test server `scripts/test-postgres` starts, which does not flush.
+//! Times the PostgreSQL store's commits, alone and with eight writers, and a load
+//! of an imported event log, on the test server at `TEMET_WORK_TEST_DATABASE`:
+//! `cargo run --release -p postgres --example measure -- [LOG]`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -96,7 +82,6 @@ fn commits_with(
             std::thread::spawn(move || {
                 let issue = IssueId::new(format!("quirm{w}"), "1");
                 let object = an_issue(&issue);
-                // The pools connect first.
                 block_on(store.load()).expect("a load");
                 (0..n)
                     .map(|i| {
@@ -139,20 +124,12 @@ fn main() {
     let db = rt.block_on(TestDb::new()).unwrap_or_else(|e| panic!("{e}"));
     println!("| What | Count | p50 ms | p99 ms | Largest ms |");
     println!("|---|---|---|---|---|");
-    // Warm the server's caches first.
     let _ = commits(&db, &rt, 1, 50);
     row(
         "Commit of one batch, one writer",
         500,
         commits(&db, &rt, 1, 500),
     );
-    // Eight writers with notifications, and the same with each commit's
-    // notifications sent nowhere: a function of the same name found before
-    // PostgreSQL's own, on those connections only. What eight writers wait more
-    // with notifications than without is the wait on the lock that queues
-    // them. The two take turns in short rounds, each round's order the reverse
-    // of the last, so what grows in the database as the runs go on (the
-    // tables, the rows' old versions, the vacuum) weighs on both alike.
     rt.block_on(
         sqlx::raw_sql(
             "CREATE FUNCTION public.pg_notify(text, text) RETURNS void
@@ -203,7 +180,6 @@ fn main() {
     if let Some(log) = log {
         let events = read_log(&log);
         let n = events.len();
-        // Today's start: replay every event.
         let replays: Vec<Duration> = (0..5)
             .map(|_| {
                 let t = Instant::now();
@@ -216,7 +192,6 @@ fn main() {
             5,
             replays,
         );
-        // Import: the events in batches of 1,000 with their streams, then every object.
         let store = {
             let _on = rt.enter();
             PgStore::open_with(&db.options(), "import").expect("a store")
@@ -264,7 +239,6 @@ fn main() {
             10,
             loads,
         );
-        // The largest issue row, rewritten by a commit.
         let largest = rt
             .block_on(
                 sqlx::query(

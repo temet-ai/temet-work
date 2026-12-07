@@ -1,39 +1,6 @@
 //! Claude Code sessions: `claude --permission-mode auto [--model M] [--effort E]
-//! [--session-id ID] TASK` starts an interactive session with the task as its
-//! first prompt. The part gives each agent a fresh session id, which names its
-//! transcript, so [`Claude::usage`] reads the agent's context and usage from it
-//! ([`usage`]). The effort is one of `low`, `medium`, `high`, `xhigh` and `max`
-//! (decision 124).
-//!
-//! The permission mode is the brief's `permission` setting, `auto` unless one is
-//! set; each `permission` value is one of Claude Code's modes and is passed as
-//! it is. Agents run unattended, so they run in auto mode: Claude Code's own check
-//! approves what is safe and refuses what is not, where the default mode would stop
-//! at a prompt nobody answers. A live run on the sandbox stopped at the first
-//! shell loop and the first MCP tool without it.
-//!
-//! A terminal gets its terminal service's environment, not the daemon's, so what a
-//! session started from the person's own shell would have is passed on from the
-//! daemon when it has it: the proxy variables a capturing proxy needs
-//! (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`) and the code host's sign-in
-//! (`GITHUB_TOKEN`, `GH_TOKEN`), without which `gh` cannot read an issue or open a
-//! pull request.
-
-//! Claude Code asks whether to trust a folder the first time it starts there, and
-//! has no flag or setting that skips the question, so [`Claude::trust`] answers it
-//! where Claude Code keeps the answer: `hasTrustDialogAccepted` for the folder in
-//! its user file, `.claude.json` in the folder `CLAUDE_CONFIG_DIR` names, else in
-//! the home folder. Listing a folder in the configuration is the person's choice
-//! to give agents that folder. For a folder on another machine the daemon runs
-//! `temet-work trust-folder claude PATH` there, which does the same in that
-//! machine's user file.
-//!
-//! An agent under an account the machine file declares runs with
-//! `CLAUDE_CONFIG_DIR` set to the account's folder, in place of the daemon's
-//! own ([`Claude::account_var`]), so its sign-in, settings and transcripts are
-//! that folder's, and its folder is trusted in that folder's `.claude.json`.
-//! `claude auth status --json` says whether the folder is signed in
-//! ([`judge_auth_status`]).
+//! [--session-id ID] TASK` starts an interactive session with the task as its first
+//! prompt; [`Claude::trust`] trusts its folder and [`Claude::usage`] reads its transcript.
 
 use std::path::Path;
 
@@ -101,8 +68,6 @@ impl Harness for Claude {
             argv.push("--session-id".into());
             argv.push(id.clone());
         }
-        // Its status line keeps the account's usage windows, then runs the
-        // person's own ([`statusline`]); a reader's denies its checkouts.
         argv.push("--settings".into());
         argv.push(settings_arg(brief));
         argv.push(brief.task.clone());
@@ -127,10 +92,8 @@ impl Harness for Claude {
         Some(::harness::InputCheck(input::input_box))
     }
 
-    /// `claude --resume ID --permission-mode P [--model M] [--effort E]
-    /// MESSAGE`: the lost agent's session, carried on with the message as its
-    /// next prompt. The permission mode is passed, so the session's own is not
-    /// restored over the setting.
+    /// `claude --resume ID --permission-mode P [--model M] [--effort E] MESSAGE`:
+    /// the lost agent's session, carried on with the message as its next prompt.
     fn resume_program(&self, brief: &Brief, resume: &::harness::Resume) -> Option<Program> {
         let mut argv = vec![
             "claude".to_string(),
@@ -214,12 +177,9 @@ impl Harness for Claude {
 /// The variable that names the folder Claude Code keeps a sign-in in.
 pub const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 
-/// What Claude Code loads, for the manifest of the corpus an agent or a step
-/// ran under. The config folder is the one `CLAUDE_CONFIG_DIR` names in the
-/// start's environment, else `~/.claude`. The memory files of the agent's work
-/// folder are in the config folder, under `projects/` and the folder's path
-/// written as Claude Code names it ([`usage::project_dir`]); a step has no
-/// folder and so no memory files.
+/// What Claude Code loads, for the manifest of the corpus an agent or a step ran
+/// under: the config folder `CLAUDE_CONFIG_DIR` names, else `~/.claude`, and the
+/// memory files of the agent's work folder.
 pub fn corpus(ask: &::harness::Ask) -> ::harness::Spec {
     use ::harness::{Dir, Rule};
     let dir = ask
@@ -270,20 +230,14 @@ impl ::harness::Corpus for Claude {
         "claude"
     }
 
-    /// A variant session reads and refreshes its login in the login folder,
-    /// through `CLAUDE_SECURESTORAGE_CONFIG_DIR`: Claude Code refuses a linked
-    /// `.credentials.json` where its newer credential store is on, and replaces
-    /// the file by a temporary file and a rename on every token refresh, which
-    /// would leave a spent token in the login folder's file.
+    /// The login folder a variant session reads and refreshes its login in, given
+    /// through [`CREDENTIAL_VAR`].
     fn credential_var(&self) -> Option<String> {
         Some(CREDENTIAL_VAR.into())
     }
 
-    /// The variant folder: `settings.json` and `.claude.json` are copies, so
-    /// the trust step and Claude Code write into the copy; `backups` is its
-    /// own; `.credentials.json` is left out; `projects` is the login folder's.
-    /// `.claude.json` is in the login folder when one is named, else in the
-    /// home folder.
+    /// The variant folder: `settings.json` and `.claude.json` are copies, `backups` is
+    /// its own, `.credentials.json` is left out and `projects` is the login folder's.
     fn corpus_layout(
         &self,
         base: &::harness::corpus::Base,
@@ -316,10 +270,8 @@ impl ::harness::Corpus for Claude {
     }
 }
 
-/// The variable that names the folder Claude Code reads and refreshes its
-/// login in, when that is not the folder `CLAUDE_CONFIG_DIR` names. Claude
-/// Code does not document it; the build of a variant folder proves it works
-/// with the sign-in check, and a start fails where it does not.
+/// The variable that names the folder Claude Code reads and refreshes its login
+/// in, when that is not the folder `CLAUDE_CONFIG_DIR` names.
 pub const CREDENTIAL_VAR: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
 
 pub use statusline::status_folder;
@@ -328,16 +280,9 @@ pub use statusline::status_folder;
 /// work piece goes in, as user rules Claude Code loads.
 const VARIANT_RULES: &str = "rules/temet-variant";
 
-/// The edits a variant's pieces come to for Claude Code.
-///
-/// Config pieces are plain edits of the folder. A work piece never changes the
-/// work folder: a project memory file (`AGENTS.md`, `CLAUDE.md`,
-/// `.claude/rules/…`) is left out by listing its path in `claudeMdExcludes` in
-/// the variant's `settings.json`, and its replacement or addition is a user
-/// rule, `rules/temet-variant/<path>.md`. A project skill is a personal skill
-/// of the variant folder, which outranks it; an added project agent goes in
-/// `agents/`. A project agent withheld or replaced, and a project skill
-/// withheld, are refused: a project's agents outrank the user's.
+/// The edits a variant's pieces come to for Claude Code. A project memory file is left out
+/// through `claudeMdExcludes` and replaced by a user rule, a skill becomes a personal skill
+/// and an added agent goes in `agents/`. Withholding an agent or skill, or replacing an agent, is refused.
 pub fn variant_edits(
     layout: &::harness::corpus::Layout,
     work_folder: Option<&Path>,
@@ -467,10 +412,8 @@ fn with_excludes(settings: &str, excludes: &[String]) -> Result<String, String> 
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
 }
 
-/// Whether `claude auth status --json`'s output says the account in `folder`
-/// is signed in: `loggedIn` is true, and `configDirectory`, which Claude Code
-/// gives from 2.1.268, names that folder when it is given. Its other fields
-/// are not read.
+/// Whether `claude auth status --json`'s output says the account in `folder` is
+/// signed in: `loggedIn` is true, and `configDirectory`, when given, names that folder.
 pub fn judge_auth_status(json: &str, folder: Option<&str>) -> Result<::harness::SignIn, String> {
     let v: serde_json::Value = serde_json::from_str(json.trim())
         .map_err(|e| format!("claude auth status printed no JSON: {e}"))?;
@@ -513,9 +456,6 @@ impl ::harness::AccountReader for Claude {
         state: &Path,
         now_ms: u64,
     ) -> Option<::harness::StatusLine> {
-        // The readings are kept for the folder the login lives in, which for a
-        // session that runs a corpus variant is not the folder it reads its
-        // files from.
         let home = statusline::status_folder(|k| std::env::var(k).ok())?;
         let user_file = statusline::claude_json(|k| std::env::var(k).ok())?;
         let nested = std::env::var_os(statusline::NESTED_VAR).is_some();
@@ -525,14 +465,8 @@ impl ::harness::AccountReader for Claude {
     }
 }
 
-/// The variables Claude Code reads for what the brief says beside its
-/// arguments: the size its context compacts at, which wins over the person's
-/// own `autoCompactWindow`, and the model of its subagents. `FORCE` makes that
-/// model hold for every subagent, including those whose definition names a
-/// model of its own, such as the built-in Explore agent.
 /// The roles that read and change no code: their briefs say to read through
-/// temet-work, make no checkout, build nothing and run no tests, since CI runs
-/// the checks on every pull request. Only an author works in a checkout.
+/// temet-work, make no checkout, build nothing and run no tests.
 const READERS: [::harness::Role; 4] = [
     ::harness::Role::Refiner,
     ::harness::Role::Reviewer,
@@ -540,10 +474,8 @@ const READERS: [::harness::Role; 4] = [
     ::harness::Role::Investigator,
 ];
 
-/// What a reader ([`READERS`]) may not run: each command that puts a copy of a
-/// repository's code on disk. With none, it has nothing to build or test.
-/// Claude Code refuses a denied command in every permission mode, as any part
-/// of a compound command, and past a leading variable or `timeout`.
+/// What a reader may not run: each command that puts a copy of a
+/// repository's code on disk.
 pub const READER_DENY: [&str; 6] = [
     "Bash(git clone *)",
     "Bash(git worktree *)",
@@ -583,10 +515,8 @@ fn own_env(brief: &Brief) -> Vec<(String, String)> {
 }
 
 /// Whether session `id` can be resumed in `folder` with Claude Code's user files
-/// under `home`: the id is a UUID, as `--session-id` requires, and its
-/// transcript is in the project of `folder` itself, as the folder is written or
-/// as the system resolves it, so `--resume` never falls back to another
-/// folder's copy.
+/// under `home`: the id is a UUID and its transcript is in the project of `folder`
+/// itself, as written or as the system resolves it.
 pub fn has_session(home: &Path, folder: &Path, id: &str) -> Result<(), String> {
     if !::harness::is_uuid(id) {
         return Err(format!("{id:?} is not a Claude Code session id"));
@@ -606,10 +536,9 @@ pub fn has_session(home: &Path, folder: &Path, id: &str) -> Result<(), String> {
     Err(format!("no transcript at {}", looked.join(" or ")))
 }
 
-/// Marks `folder` trusted in Claude Code's user file `file`. Only that folder's
-/// entry is touched, a folder already trusted leaves the file as it is, and the
-/// file is replaced whole (a temporary file, then a rename). A file that is not
-/// a JSON object is an error and is not overwritten.
+/// Marks `folder` trusted in Claude Code's user file `file`, touching only that
+/// folder's entry and replacing the file whole. A file that is not a JSON object
+/// is an error and is not overwritten.
 fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
     use serde_json::{Map, Value};
     let key = std::fs::canonicalize(folder)
@@ -665,8 +594,6 @@ mod tests {
     use super::*;
 
     fn temp_home(name: &str) -> std::path::PathBuf {
-        // Under the build folder, which belongs to the person running the tests,
-        // not under a temp folder every user can write to.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../target/tw-test")
             .join(format!("claude-{name}-{}", std::process::id()));
@@ -822,7 +749,6 @@ mod tests {
                 ),
             ]
         );
-        // The agent itself still runs its own model.
         assert!(
             Claude
                 .program(&brief)
@@ -884,7 +810,6 @@ mod tests {
                 .argv;
             for argv in [started, resumed] {
                 let settings = settings_of(&argv);
-                // The status line stays, whatever the role.
                 assert_eq!(settings["statusLine"], statusline::settings()["statusLine"]);
                 let denied = &settings["permissions"]["deny"];
                 if READERS.contains(&role) {
@@ -1019,7 +944,6 @@ mod tests {
             ..brief()
         };
         let program = Claude.resume_program(&brief, &resume()).expect("a resume");
-        // The resumed session compacts and runs its subagents as a fresh one would.
         for (key, value) in [
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "300000"),
             ("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
@@ -1216,7 +1140,6 @@ mod sign_in_tests {
             !elsewhere.signed_in,
             "the sign-in read was another folder's"
         );
-        // Before 2.1.268 no folder is given, and loggedIn decides.
         let older = judge_auth_status(r#"{"loggedIn": true}"#, Some("/home/vimes/.claude-work"));
         assert_eq!(older.map(|s| s.signed_in), Ok(true));
     }

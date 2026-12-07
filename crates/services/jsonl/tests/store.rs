@@ -24,7 +24,6 @@ impl Logs {
     }
 
     fn open(&mut self) -> Arc<dyn Store> {
-        // The old store holds the file's lock until it is dropped.
         self.last = None;
         let store = Arc::new(LogStore::open(&self.path, Default::default()).expect("open"));
         self.last = Some(Arc::clone(&store));

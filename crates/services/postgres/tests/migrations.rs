@@ -1,7 +1,6 @@
-//! The migrations: every file is embedded, in order, with the digest
-//! `migrations/CHECKSUMS` recorded for it; every role and the database bound
-//! how long a transaction may last; and a migration that waits on a lock
-//! gives up after a second.
+//! The migrations: every file is embedded in order with its recorded digest, every
+//! role and the database bound how long a transaction may last, and a migration
+//! that waits on a lock gives up.
 
 mod common;
 
@@ -192,7 +191,6 @@ fn a_migration_waiting_on_a_lock_gives_up_after_a_second() {
         .block_on(sqlx::raw_sql("ROLLBACK").execute(&mut reader))
         .expect("the reader lets go");
     let _ = db.rt.block_on(reader.close());
-    // Nothing of the failed migration was kept, and it applies once the lock is free.
     let applied = db
         .rt
         .block_on(migrate_with(&db.options(), WITH_WAITS))

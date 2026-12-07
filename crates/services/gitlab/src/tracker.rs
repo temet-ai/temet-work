@@ -1,10 +1,6 @@
-//! GitLab issues and milestones, through `glab api`, so it uses the sign-in
-//! `glab` already has and the host `GITLAB_HOST` names, as the code host does.
-//! A project is named by its full path (`ankh-morpork/watch`, or a subgroup's
-//! `ankh-morpork/watch/rota`), and an issue by its number in the project, its
-//! `iid`. Tests replay recorded `glab` output through [`Transport`]; the live
-//! test reads one project and never writes. How `glab` is run is in
-//! [`crate::glab`].
+//! GitLab issues and milestones, through `glab api`, with a project named by its
+//! full path (`ankh-morpork/watch`) and an issue by its `iid`. Tests replay
+//! recorded `glab` output through [`Transport`] ([`crate::glab`]).
 
 pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};

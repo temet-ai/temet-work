@@ -1,35 +1,6 @@
-//! A repository's webhook deliveries, read from a channel: an address that
-//! streams each delivery GitHub posted to it as a server-sent event, as
-//! smee.io and a smee server of one's own do. It knows nothing of temet-work:
-//! GitHub's tracker and code-host services share one [`Channels`], each
-//! following under its own name, and say what a delivery means to them.
-//!
-//! - One connection per channel address, made from the daemon's own process
-//!   with the HTTP client the REST API uses, is shared by every service that
-//!   follows it. It runs as a task on the daemon's runtime, ends when its last
-//!   follower goes, and connects again after a drop, waiting longer after each
-//!   failed try, up to a minute. The wait starts again at its first only after
-//!   a connection has carried more than its first event or lasted
-//!   [`STEADY`], so a channel that accepts and closes at once is not asked
-//!   again every second.
-//! - A delivery is checked against the repository's secret, when it has one:
-//!   HMAC-SHA256 of the body as the channel carries it, against
-//!   `X-Hub-Signature-256`. smee keeps the body GitHub sent byte for byte
-//!   (compact JSON, its key order, UTF-8 unescaped), so the check holds. One
-//!   that fails is refused and logged.
-//! - Of a delivery, only its event, its repository, the numbers of the pull
-//!   requests it names and whether it concerns the default branch are kept,
-//!   and only until the service takes them: they say what to read, and the
-//!   read asks GitHub.
-//! - Each delivery kept, each connect and each drop calls the follower's wake.
-//! - A repository both services follow has its state reported by one of
-//!   them ([`Channels::reports`]), so each connect is logged once.
-//!
-//! The channel's protocol is in [`smee`]. Another source of deliveries, such
-//! as GitHub's own event streams, would replace that module and keep the rest.
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, [`Channels::from_env`] follows nothing.
+//! A repository's webhook deliveries, streamed as server-sent events ([`smee`]) and checked
+//! against the repository's secret. Only a delivery's event, repository, pull request numbers
+//! and whether it concerns the default branch are kept ([`Channels`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -41,11 +12,11 @@ use tokio::sync::Notify;
 
 use crate::rest::Rt;
 
-/// The most one delivery may hold. GitHub sends no payload over 25 MB.
+/// The most one delivery may hold, in bytes.
 pub const MAX_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
 
 /// How long a connection may bring nothing, not even the channel's own pings,
-/// before it counts as lost. smee pings about every 30 seconds.
+/// before it counts as lost.
 pub const IDLE: Duration = Duration::from_secs(120);
 
 /// How long a connection has to last, when it carries nothing after its first
@@ -122,11 +93,9 @@ pub struct Channels {
 }
 
 impl Channels {
-    /// Channels whose secrets are in `secrets`, one file per repository at
-    /// `OWNER/NAME`, readable by its owner only; none checks no signature.
-    /// They run on the runtime they are made in, or on one of their own, and
-    /// make an HTTP client per connection until given the REST API's
-    /// ([`Channels::sharing`]).
+    /// Channels whose secrets are in `secrets`, one file per repository at `OWNER/NAME`
+    /// readable by its owner only, a file others can read being refused; with none, no
+    /// signature is checked. They share the REST API's client ([`Channels::sharing`]).
     pub fn new(secrets: Option<PathBuf>) -> Self {
         Self {
             secrets,
@@ -186,7 +155,6 @@ impl Channels {
         };
         if url.is_empty() || !self.on {
             follows.remove(&(who, key.clone()));
-            // Another service that still follows it reports it from now on.
             let mut owners = lock(&self.owners);
             if owners.get(&key) == Some(&who)
                 && let Some((other, _)) = follows.keys().find(|(w, k)| *k == key && *w != who)
@@ -239,11 +207,8 @@ impl Channels {
         *lock(&self.owners).entry(repo.to_lowercase()).or_insert(who) == who
     }
 
-    /// The follower `make` makes on the connection to `url`, joined to it
-    /// before the connection's task can look for followers: the connection is
-    /// started now when there is none. Under the registry's lock, so a
-    /// connection never ends while it is handed to a new follower
-    /// ([`followed`]).
+    /// The follower `make` makes on the connection to `url`, joined to it under the
+    /// registry's lock, with the connection started now when there is none.
     fn join(&self, url: &str, make: impl FnOnce(Arc<Line>) -> Arc<Follower>) -> Arc<Follower> {
         let mut lines = lock(&self.lines);
         if let Some(line) = lines.get(url) {
@@ -364,8 +329,6 @@ impl Follower {
                     .and_then(|s| s.strip_prefix("sha256="))
                     .is_some_and(|s| same(s, &hex(&hmac_sha256(&key, envelope.body.as_bytes()))));
                 (!signed).then(|| {
-                    // The event and the delivery id come from a delivery no one
-                    // vouched for: they go to stderr only, and only in GitHub's form.
                     eprintln!(
                         "webhook channel: refused {} delivery {} for {}",
                         checked(&envelope.event, 40, |c| c.is_ascii_lowercase() || c == '_'),
@@ -548,7 +511,6 @@ fn read(envelope: &smee::Envelope) -> Option<(String, Delivery)> {
         && default.is_some_and(|d| {
             body.get("ref").and_then(Value::as_str) == Some(&format!("refs/heads/{d}"))
         });
-    // CI names the branch it ran on; a status, each branch whose head it is.
     let on = |at: &str| body.pointer(at).and_then(Value::as_str);
     let default_branch_ci = default.is_some_and(|d| {
         [
@@ -617,8 +579,6 @@ async fn run(
         if steady {
             wait = first;
         }
-        // Stopped: the loop's first check, under the registry's lock, says
-        // whether someone has followed it since.
         let Some(why) = why else {
             continue;
         };
@@ -627,8 +587,6 @@ async fn run(
             host(&line.url),
             wait.as_millis()
         );
-        // The wait ends early only when no one follows the line any more: a stop
-        // left from a follower that went while others stayed does not cut it.
         let sleep = tokio::time::sleep(wait);
         tokio::pin!(sleep);
         loop {
@@ -645,10 +603,9 @@ async fn run(
     }
 }
 
-/// The smee protocol: a GET with `Accept: text/event-stream`, each event's
-/// data one JSON object holding the delivery's headers by their lower-case
-/// names and its body under `body`. The first event is `ready`, and `ping`
-/// events keep the connection open; neither has a delivery.
+/// The smee protocol: a GET with `Accept: text/event-stream`, each event's data a
+/// JSON object of the delivery's headers and its body under `body`. The `ready` and
+/// `ping` events carry no delivery.
 pub mod smee {
     use std::collections::HashMap;
 
@@ -683,16 +640,13 @@ pub mod smee {
     }
 
     /// Reads the channel of `line` and hands each event's data to it, until the
-    /// connection ends or no one follows it. Says whether the connection was
-    /// steady, having carried more than its first event or lasted [`STEADY`],
-    /// and why it ended; no reason when no one follows it any more.
+    /// connection ends or no one follows it. Says whether the connection was steady
+    /// ([`STEADY`]) and why it ended.
     pub(super) async fn listen(client: &reqwest::Client, line: &Line) -> (bool, Option<String>) {
         let asked = client
             .get(&line.url)
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send();
-        // A channel that takes the connection and never answers is given up
-        // after the same idle time as a silent one.
         let asked = tokio::select! {
             asked = asked => asked,
             () = line.stop.notified() => return (false, None),
@@ -721,7 +675,6 @@ pub mod smee {
                     if line.live().is_empty() {
                         return (steady(events), None);
                     }
-                    // Someone followed it again before it looked.
                     continue;
                 }
                 () = &mut idle => {
@@ -745,7 +698,6 @@ pub mod smee {
                 let text = String::from_utf8_lossy(&taken);
                 let text = text.trim_end_matches(['\n', '\r']);
                 if text.is_empty() {
-                    // An event ends: `ready`, a `ping` or a delivery.
                     if fields {
                         events += 1;
                         fields = false;
@@ -781,7 +733,6 @@ mod tests {
 
     #[test]
     fn hmac_sha256_gives_the_rfc_4231_answers() {
-        // RFC 4231, test cases 2 and 6.
         assert_eq!(
             hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
@@ -975,10 +926,8 @@ mod tests {
         assert_eq!(id("72d3162e\nforged line"), "(malformed)");
     }
 
-    /// A channel on a local socket that answers each connection with a `ready`
-    /// event and holds it open; how many connections it took.
-    /// A channel that answers each connection with a `ready` event and keeps it
-    /// open; how many it took, and a line saying when one the client closed ended.
+    /// A channel that answers each connection with a `ready` event and keeps it open;
+    /// how many it took, and a line saying when one the client closed ended.
     fn channel_server() -> (String, Arc<Mutex<usize>>, std::sync::mpsc::Receiver<()>) {
         use std::io::{BufRead as _, BufReader, Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -994,13 +943,10 @@ mod tests {
                 while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
                     line.clear();
                 }
-                // Counted before the `ready` that tells the client it is
-                // connected, so a test that sees it connected sees it counted.
                 *count.lock().expect("count") += 1;
                 let _ = stream.write_all(
                     b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\nevent: ready\ndata: {}\n\n",
                 );
-                // Reads until the client closes it, then says so.
                 let closed = closed.clone();
                 std::thread::spawn(move || {
                     let _ = reader.read_to_end(&mut Vec::new());
@@ -1044,7 +990,6 @@ mod tests {
             "it followed first"
         );
         assert!(!channels.reports("codehost", "ankh-morpork/watch"));
-        // The tracker stops following: the code host reports it from then on.
         channels.follow("tracker", "ankh-morpork/watch", "");
         assert!(channels.reports("codehost", "ankh-morpork/watch"));
         channels.follow("codehost", "ankh-morpork/watch", "");
@@ -1106,8 +1051,6 @@ mod tests {
         channels.follow("tracker", "ankh-morpork/watch", "");
         let at = lock(&at).clone();
         let gaps: Vec<Duration> = at.windows(2).map(|w| w[1] - w[0]).collect();
-        // 5, 10, 20 ms: a connect that carried only its first event leaves the
-        // wait growing, so the gaps grow too.
         assert!(gaps[2] >= Duration::from_millis(20), "{gaps:?}");
     }
 }

@@ -47,8 +47,6 @@ fn issue(number: u64, title: &str, state: &str, closed_days_ago: Option<u64>) ->
     json!({
         "number": number,
         "title": title,
-        // GitHub links it as blocked by #2; its text's line names #9, which
-        // does not count.
         "body": "Depends on #9\nRelated: #3",
         "issue_dependencies_summary": {"blocked_by": 1, "total_blocked_by": 1},
         "html_url": format!("https://example.com/{REPO}/issues/{number}"),
@@ -168,7 +166,6 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
     let mut state = state.lock().expect("state");
     let (mut status, reply) = route(&mut state, &method, &path, &body);
     if method != "GET" && std::mem::take(&mut state.lose) {
-        // Made, and the answer never comes.
         state.seen.push(Seen {
             method,
             path,
@@ -212,8 +209,6 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
         return (200, json!({"login": "vimes"}));
     }
     if path == "/graphql" {
-        // Issue 1 is linked to the branch of pull request 12, which names no
-        // issue, and to one on a fork, which is left out.
         return (
             200,
             json!({"data": {"repository": {"issues": {
@@ -247,8 +242,6 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
             200,
             json!([{"name": "area: boots", "color": "d94fb0", "description": null, "id": 7}]),
         ),
-        // Every issue is blocked by #2 here, and by an issue of another
-        // repository, which is not one of this one's.
         ("GET", ["issues", _, "dependencies", "blocked_by"]) => (
             200,
             json!([
@@ -428,9 +421,6 @@ fn the_state_has_the_cache_files_shape() {
         state["labels"],
         json!([{"name": "area: boots", "color": "#d94fb0", "description": "", "id": 7}])
     );
-    // The open issue, with what GitHub links it as blocked by in this
-    // repository, what its description relates and its linked branch on this
-    // repository; the pull request the list also holds is left out.
     let issues = state["issues"].as_array().expect("issues");
     assert_eq!(issues.len(), 1, "{issues:?}");
     let one = &issues[0];
@@ -444,15 +434,11 @@ fn the_state_has_the_cache_files_shape() {
     );
     assert_eq!(one["assignees"], json!(["vimes"]));
     assert_eq!(one["linked_branches"], json!(["misc"]));
-    // Closed in the last week only, with when.
     let closed = state["closed"].as_array().expect("closed");
     assert_eq!(closed.len(), 1, "{closed:?}");
     assert_eq!(closed[0]["number"], 3);
     assert_eq!(closed[0]["state"], "closed");
     assert!(closed[0]["closed_at"].is_string());
-    // The open pull requests; the closed one on no issue is left out. The one
-    // on a linked branch works on that issue, with whether it merges and its
-    // checks; the other has none.
     let pulls = state["pulls"].as_array().expect("pulls");
     let numbers: Vec<&Value> = pulls.iter().map(|p| &p["number"]).collect();
     assert_eq!(numbers, [12, 10]);
@@ -464,7 +450,6 @@ fn the_state_has_the_cache_files_shape() {
     let unlinked = &pulls[1];
     assert_eq!(unlinked["issue"], Value::Null);
     assert!(unlinked.get("merge_state").is_none());
-    // Check runs by commit: the working pull request's head and main's head.
     assert_eq!(
         state["checks"],
         json!({
@@ -499,8 +484,6 @@ fn a_state_asked_again_within_a_minute_reads_nothing_and_a_write_reads_again() {
     );
     let state = wait(github.state(REPO)).expect("a state");
     assert_eq!(state["issues"][0]["labels"][0]["name"], "area: roof");
-    // The lists that did not change came back 304, and GraphQL was not asked
-    // again: the open issues changed, but only in their labels.
     let again: Vec<Seen> = stand.seen().into_iter().skip(first + 1).collect();
     assert!(again.iter().any(|s| s.status == 304), "{again:?}");
 }
@@ -509,7 +492,6 @@ fn a_state_asked_again_within_a_minute_reads_nothing_and_a_write_reads_again() {
 fn an_issue_made_by_another_user_or_before_the_write_is_not_found() {
     let stand = Stand::new();
     let github = stand.github();
-    // Issue 1's title, but made forty days ago: not this write's.
     let old = Write::Issue {
         title: "Sam Vimes's boots let the rain in".into(),
         body: "Depends on #2\nRelated: #3".into(),
@@ -517,7 +499,6 @@ fn an_issue_made_by_another_user_or_before_the_write_is_not_found() {
         milestone: None,
     };
     assert_eq!(wait(github.find(REPO, &old, now_ms())), Ok(None));
-    // A merge not made is not found.
     let merge = Write::Merge {
         pull: 10,
         method: None,
@@ -628,8 +609,6 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
             json!([{"name": "area: roof", "color": "#888888"}])
         );
         assert_eq!(one["milestone"], Value::Null);
-        // Merged, or, once the lists show it, gone: a merged pull request
-        // on no issue is not listed, as in TemeT's own sync.
         if let Some(pull) = state["pulls"]
             .as_array()
             .expect("pulls")
@@ -640,7 +619,6 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
             assert!(pull["merged_at"].is_string());
         }
     };
-    // The lists still answer as before the writes.
     let lagging = wait(github.state(REPO)).expect("a state");
     check(&lagging);
     let merged_listed = |state: &Value| {
@@ -654,10 +632,7 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
         merged_listed(&lagging),
         "the lagging list still lists pull 12, as merged"
     );
-    // From memory, the same.
     check(&wait(github.state(REPO)).expect("a state"));
-    // Once the lists show the writes, what they show is given, and nothing
-    // is laid over it twice.
     stand.catch_up();
     let slot = github.slot(REPO);
     wait(slot.lock()).stale = true;
