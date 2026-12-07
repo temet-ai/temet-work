@@ -1,6 +1,6 @@
 ---
 name: plan-architect
-description: Reviews a temet-work plan before any code exists, as one of the two reviewers of TemeT's plan-review stage, for fit. Checks that the issue is in the issue format, the work sits in the part that owns it and keeps temet-work's architecture, every decision the issue states is in the plan as stated, nothing contradicts, no function collides with another open issue's, the docs the plan makes untrue are updated, and the risks are named. plan-specialist reviews the same plan at the same time for its checks and its area. Gives a PASS or REVISE verdict. Use for the architecture review of a plan, never for a diff.
+description: Reviews a temet-work plan before any code exists, as one of the two reviewers of TemeT's plan-review stage, for fit. Checks that the issue is in the issue format, the work sits in the part that owns it and keeps temet-work's architecture, every decision the issue states is in the plan as stated, nothing contradicts, no function collides with another open issue's, and the docs the plan makes untrue are updated. plan-specialist reviews the same plan at the same time for its checks, its area and that area's risks. Gives a PASS or REVISE verdict. Use for the architecture review of a plan, never for a diff.
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
@@ -28,9 +28,8 @@ List every point of every earlier round of this review and any arbiter FIX (the 
 1. **The issue is in the format.** It has What it is for, What changes, Done when (each line says how and where it is checked) and Out of scope. The planner keeps the filer's words unchanged under `## Asked` at the top and adds the sections below it; a section still missing, or a Done when line that names no check, is a point.
 2. **The issue's decisions are in the plan.** Each decision the issue states appears in a step, said the same way. One the plan leaves out, renames or changes without saying why is a point.
 3. **No contradictions.** No step contradicts another, the issue, or the plan's own numbers. Where the issue left a choice open, the plan picks one and says why.
-4. **No collisions.** For each function the plan changes, find any other open issue whose plan or Related line changes it. Say which goes first, or ask for the issue to be linked as blocked by #M (`temet-work depend ISSUE ON`), with the reason in the plan.
+4. **No collisions.** A point only when another open issue's plan changes a function this plan changes: name that issue and say which goes first, or ask for the issue to be linked as blocked by #M (`temet-work depend ISSUE ON`), with the reason in the plan. An issue that is only related is not a point.
 5. **Fit.** The behaviour goes in the crate that owns it, reuses existing helpers, keeps the dependency rules above, and the plan updates `docs/architecture.md`, `docs/privacy.md` and AGENTS.md where it makes them untrue. The plan names its folders as `scripts/scope` takes them.
-6. **Risks named.** State or events an older temet-work wrote, a restart mid-write, two daemons or clients at once, the database unreachable, an agent that ends early, main moving under the branch: each handled by a step or accepted by name.
 
 If the plan starts `Change: none`, check its finding against the default branch instead.
 

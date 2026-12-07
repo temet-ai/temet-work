@@ -30,17 +30,19 @@ the issue's Out of scope, so implement and review leave those items alone."""
 name = "plan-review"
 # A review of the plan before any code, as temet-herdr's (#153): #312's first plan left
 # out the xid8 cursor and the transaction_timeout its issue names.
-# Two reviewers at once: the architect for fit, the specialist for the checks and the area.
+# Two reviewers at once: the architect for fit, the specialist for the checks, the area and
+# its risks. One round, then the arbiter: on 5-7 Dec plan-review ran 174 sessions on 32
+# issues, most of them a second round of the same two reviewers.
 reviewers = ["plan-architect", "plan-specialist"]
-rounds = 2
+rounds = 1
 model = "opus"
 effort = "high"
 on_revise = "plan"
 brief = """
 Judge the plan against the issue, for your part as your role file sets it: the architect the \
-issue's format and decisions, fit with docs/architecture.md, collisions with other open \
-issues and the risks; the specialist each done-when's step and check, the whole goal in scope \
-and the risks of the area the plan touches."""
+issue's format and decisions, fit with docs/architecture.md and collisions with other open \
+issues; the specialist each done-when's step and check, the whole goal in scope and the risks \
+of the area the plan touches."""
 
 [[stage]]
 name = "implement"
