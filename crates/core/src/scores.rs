@@ -564,11 +564,14 @@ impl Scorer {
         score.corrections = (!corrections.is_empty()).then(|| corrections.iter().sum());
         // A person's overturns: every decision overturned, and each step
         // ruling a re-run overturned.
+        // An experiment's outcome is not the issue's: overturning it is no
+        // overturn on the issue.
         let decisions = self
             .world
             .decisions
             .values()
             .filter(|d| d.issue == *id && d.overturned_to.is_some())
+            .filter(|d| !matches!(d.kind, DecisionKind::Experiment { .. }))
             .count();
         let step_rulings = out
             .iter()
@@ -974,7 +977,7 @@ impl Scorer {
                                     Some(false)
                                 },
                             }),
-                            DecisionKind::Choice => None,
+                            DecisionKind::Choice | DecisionKind::Experiment { .. } => None,
                         })
                         .collect();
                 }
@@ -1226,6 +1229,48 @@ fn mean(name: &'static str, values: &[f64]) -> Option<Measure> {
         interval,
         n: values.len(),
     })
+}
+
+/// The per-issue score keys an experiment can be judged by: the issue
+/// measures [`group`] gives, each as one issue's value.
+pub const ISSUE_KEYS: [&str; 12] = [
+    "merged",
+    "reverted",
+    "rounds",
+    "ci_failures",
+    "escalations",
+    "overturns",
+    "moves",
+    "again",
+    "corrections",
+    "wall_hours",
+    "tokens",
+    "cost_cents",
+];
+
+/// One issue's value of the score `key` ([`ISSUE_KEYS`]): a rate's is 1 or
+/// 0, read as the rate reads it. None when the issue has none: a rate whose
+/// outcome is not known, or a mean whose value was not recorded.
+pub fn issue_value(i: &IssueScore, key: &str) -> Option<f64> {
+    let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    match key {
+        "merged" => i
+            .merged
+            .filter(|m| i.done || *m)
+            .map(flag),
+        "reverted" => i.merged.filter(|m| *m).and(i.reverted).map(flag),
+        "rounds" => Some(f64::from(i.rounds.values().sum::<u32>())),
+        "ci_failures" => Some(f64::from(i.ci_failures)),
+        "escalations" => Some(f64::from(i.escalations)),
+        "overturns" => Some(f64::from(i.overturns)),
+        "moves" => Some(f64::from(i.moves)),
+        "again" => Some(f64::from(i.again)),
+        "corrections" => i.corrections.map(f64::from),
+        "wall_hours" => i.wall_ms.map(|w| w as f64 / 3_600_000.0),
+        "tokens" => i.tokens.map(|t| t as f64),
+        "cost_cents" => i.cost_cents.map(|c| c as f64),
+        _ => None,
+    }
 }
 
 fn issue_measures(list: &[&IssueScore]) -> Vec<Measure> {

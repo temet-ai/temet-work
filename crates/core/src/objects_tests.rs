@@ -49,7 +49,83 @@ fn logs() -> Vec<Vec<Event>> {
             lost: false,
         },
     ]);
+    // An experiment that takes watch#12 into its variant arm and ends kept,
+    // with its outcome decision (#390): the issue's first start is kept on
+    // the wall clock.
+    let mut experimented = done().log;
+    {
+        use crate::experiment::*;
+        let id = crate::ids::ExperimentId(1);
+        experimented.insert(
+            0,
+            Event::ExperimentStarted {
+                experiment: Box::new(Experiment {
+                    id,
+                    project: crate::ids::ProjectId::new("watch"),
+                    variant: Variant::Brief {
+                        role: crate::model::Role::Author,
+                        text: "Lock the gate at dusk.".into(),
+                    },
+                    share: 50,
+                    judge: Judge {
+                        score: "rounds".into(),
+                        better: Better::Lower,
+                    },
+                    size: 5,
+                    budget: Budget::default(),
+                    origin: Origin::Gate("gate-3".into()),
+                    replay: Vec::new(),
+                    started_ms: 0,
+                    members: Vec::new(),
+                    state: State::Running,
+                    result: None,
+                    decision: None,
+                    ended_ms: None,
+                }),
+            },
+        );
+        experimented.extend([
+            Event::ExperimentAssigned {
+                experiment: id,
+                issue: twelve(),
+                arm: Arm::Variant,
+            },
+            Event::ExperimentEnded {
+                experiment: id,
+                result: Box::new(ExperimentResult {
+                    control: ArmResult::default(),
+                    variant: ArmResult::default(),
+                    difference: Some(800),
+                    interval: Some((300, 1300)),
+                    spent_cents: 120,
+                    kept: true,
+                    why: "above zero".into(),
+                }),
+            },
+            Event::DecisionMade {
+                decision: crate::model::Decision {
+                    id: crate::ids::DecisionId(40),
+                    issue: twelve(),
+                    by: ExperimentRef::Split(id).by(),
+                    kind: crate::model::DecisionKind::Experiment {
+                        experiment: ExperimentRef::Split(id),
+                    },
+                    question: "whether experiment 1 keeps its variant".into(),
+                    options: OPTIONS.iter().map(|o| (*o).to_string()).collect(),
+                    chosen: 0,
+                    reason: "above zero".into(),
+                    overturned_to: None,
+                    overturn_reason: String::new(),
+                    cost: Some(crate::model::Cost::Low),
+                    point: None,
+                    outcome: None,
+                    ran_as: None,
+                },
+            },
+        ]);
+    }
     vec![
+        experimented,
         limited,
         refining().log,
         ready().log,

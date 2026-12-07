@@ -121,6 +121,11 @@ WITH wanted AS (
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'rules'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+), put_experiments AS (
+    INSERT INTO temet_work.experiments (key, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'experiments'
+    ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
 ), put_writes AS (
     INSERT INTO temet_work.writes (key, kind, body, updated_at, position, seq)
     SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'writes'
@@ -216,6 +221,9 @@ WITH wanted AS (
     DELETE FROM temet_work.decisions t USING dels d WHERE d.tbl = 'decisions' AND t.key = d.key
 ), del_rules AS (
     DELETE FROM temet_work.rules t USING dels d WHERE d.tbl = 'rules' AND t.key = d.key
+), del_experiments AS (
+    DELETE FROM temet_work.experiments t USING dels d
+    WHERE d.tbl = 'experiments' AND t.key = d.key
 ), del_writes AS (
     DELETE FROM temet_work.writes t USING dels d WHERE d.tbl = 'writes' AND t.key = d.key
 ), del_projects AS (

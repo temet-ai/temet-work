@@ -180,6 +180,39 @@ impl Keep {
         by: temet_work_core::scores::By,
         since_ms: Option<u64>,
     ) -> Kept<Option<String>> {
+        let folded = self.fold_scores(catalog);
+        Box::pin(async move {
+            use temet_work_core::scores;
+            Ok(folded.await?.map(|(issues, steps)| {
+                scores::text(&scores::group(&issues, &steps, by, since_ms))
+            }))
+        })
+    }
+
+    /// #387's per-issue scores, from every kept event folded with `catalog`
+    /// ([`temet_work_core::scores::Scorer`]): what an experiment is judged by
+    /// and what its arms so far show. None without a store. It reads the
+    /// whole log.
+    pub fn issue_scores(
+        &self,
+        catalog: std::collections::BTreeMap<String, temet_work_core::settings::Choice>,
+    ) -> Kept<Option<Vec<temet_work_core::scores::IssueScore>>> {
+        let folded = self.fold_scores(catalog);
+        Box::pin(async move { Ok(folded.await?.map(|(issues, _)| issues)) })
+    }
+
+    /// Every kept event, oldest first, folded with `catalog`: the issues' and
+    /// the steps' scores. None without a store.
+    #[allow(clippy::type_complexity)]
+    fn fold_scores(
+        &self,
+        catalog: std::collections::BTreeMap<String, temet_work_core::settings::Choice>,
+    ) -> Kept<
+        Option<(
+            Vec<temet_work_core::scores::IssueScore>,
+            Vec<temet_work_core::scores::StepScore>,
+        )>,
+    > {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
             return Box::pin(async move {
@@ -199,13 +232,10 @@ impl Keep {
                     }
                     after = page.next;
                 }
-                let (issues, steps) = scorer.score();
-                Ok(Some(scores::text(&scores::group(
-                    &issues, &steps, by, since_ms,
-                ))))
+                Ok(Some(scorer.score()))
             });
         }
-        let _ = (catalog, by, since_ms);
+        let _ = catalog;
         Box::pin(async { Ok(None) })
     }
 

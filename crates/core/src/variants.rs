@@ -531,14 +531,28 @@ impl World {
     /// The name of the variant the `variant` setting gives an agent of `role`
     /// over `scope`'s chain: at each level, nearest first, the role's own
     /// value before the one for every role. `None` when no level sets one.
+    /// Under the task level, an experiment's corpus variant that reaches the
+    /// issue names one ([`crate::experiment`]).
     pub fn variant_for(&self, scope: &Scope, role: Role) -> Option<String> {
-        self.chain(scope).into_iter().find_map(|(_, at)| {
+        let at_level = |at: &Scope| {
             self.settings
                 .get(&(at.clone(), Some(role), VARIANT.to_string()))
                 .or_else(|| self.settings.get(&(at.clone(), None, VARIANT.to_string())))
                 .map(|e| e.value.to_string().trim().to_string())
                 .filter(|n| !n.is_empty())
-        })
+        };
+        let experiment = || match scope {
+            Scope::Task(issue) => self.experiment_value(issue, role, VARIANT).map(|(n, _)| n),
+            _ => None,
+        };
+        let chain = self.chain(scope);
+        let (task, rest) = match chain.split_first() {
+            Some(((crate::settings::Level::Task, at), rest)) => (Some(at), rest),
+            _ => (None, chain.as_slice()),
+        };
+        task.and_then(at_level)
+            .or_else(experiment)
+            .or_else(|| rest.iter().find_map(|(_, at)| at_level(at)))
     }
 
     /// The variant an agent of `role` over `scope` runs: the declared one the

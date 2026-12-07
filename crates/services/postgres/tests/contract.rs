@@ -14,7 +14,7 @@ use sqlx::Connection;
 use sqlx::postgres::PgConnection;
 use store::Store;
 use store::core::Stream;
-use store::tests::{Harness, history, kept, notes, records, shared};
+use store::tests::{Harness, experiments, history, kept, notes, records, shared};
 
 struct Server {
     rt: tokio::runtime::Runtime,
@@ -140,6 +140,11 @@ fn postgres_takes_an_older_history_in_whole_and_reads_it_an_issue_at_a_time() {
 #[test]
 fn postgres_leaves_a_done_issues_notes_out_of_the_load_and_reads_them_back() {
     assert_eq!(notes(&mut Server::new()), Ok(()));
+}
+
+#[test]
+fn postgres_keeps_experiments_and_loads_an_experiments_decision_on_a_done_issue() {
+    assert_eq!(experiments(&mut Server::new()), Ok(()));
 }
 
 #[test]

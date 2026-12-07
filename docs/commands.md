@@ -52,7 +52,9 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work overturn DECISION OPTION REASON` | a person only; `DECISION` and `OPTION` are the numbers `status` lists (options count from 1), `REASON` is required | any, if the decision exists, the option is another than the one chosen, and the reason is not empty. What it changes depends on the issue: see below |
 | `temet-work proposal RULE keep` | a person only: the rule moves to kept and ends every brief written from then on | the rule is proposed, on trial, or its trial ended and no person has answered it since |
 | `temet-work proposal RULE drop` | a person only: the rule moves to dropped and leaves status and every brief | the rule is proposed, on trial, or its trial ended and no person has answered it since |
-| `temet-work proposal RULE trial` | a person only: the rule goes on trial in the group that started its issue (below, "Rules on trial") | the rule is proposed, its issue was started by a group, no other rule of that group is on trial, and the group has merged at least `trial_issues` issues |
+| `temet-work proposal RULE trial` | a person only: the rule goes on trial in the group that started its issue (below, "Rules on trial") | the rule is proposed, its issue was started by a group, no other rule of that group is on trial, no experiment runs on a project the group takes, and the group has merged at least `trial_issues` issues |
+| `temet-work experiment start PROJECT --share N --score KEY --better lower\|higher --issues N [--spend CENTS] [--cost-percent P] [--gate ID [--replay FILE]] [--role ROLE] (--brief FILE \| --corpus NAME \| --stages FILE \| [--runtime R] [--model M] [--effort E])` | a person only: tries a variant on N percent of PROJECT's new issues, and keeps or reverts it by the score KEY once each arm has `--issues` done; the outcome is a decision a person can overturn (see "Experiments") | no issue: while no other experiment, and no rule on trial, runs over PROJECT's issues |
+| `temet-work experiments` | anyone: the running and finished experiments, rule trials among them as `rule-N`, with their arms and results (see "Experiments") | no issue |
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
@@ -86,9 +88,9 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
   `review` is refused with the owning role named: those would skip the work an agent is
   there to do. To get a stuck agent moving, a person rules or changes settings with `set`
   and `unset`.
-- `status` (with or without `--json`), `issue`, `closed`, `screen`, `change`, `show`, `search`,
-  `ci` and `settings` are open to anyone and change nothing. `set` and `unset` keep their
-  own rule, in the table.
+- `status` (with or without `--json`), `issue`, `closed`, `screen`, `change`, `show`,
+  `search`, `ci`, `settings` and `experiments` are open to anyone and change nothing. `set`
+  and `unset` keep their own rule, in the table.
 - `choose` is not a step: any agent working on the issue may record a choice on it. An
   agent working on another issue is refused with the issue it works on, and so is an id
   the daemon did not start. A person is refused too: a choice recorded as a person's would
@@ -99,10 +101,10 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
 - `depend` is a person's, the refiner's or author's working on the issue it links, and the
   running investigator's on an issue its investigation filed. Any other agent is refused with
   the role and issue it has.
-- `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign` and `unassign` are a
-  person's alone, as `overturn` and `proposal` are. An agent is refused, even with its own secret: it
-  finishes its step, a refiner sends its plan with `plan`, and a person stops agents from
-  a shell outside any agent's terminal.
+- `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign`, `unassign` and
+  `experiment start` are a person's alone, as `overturn` and `proposal` are. An agent is
+  refused, even with its own secret: it finishes its step, a refiner sends its plan with
+  `plan`, and a person stops agents from a shell outside any agent's terminal.
 - After a person moves an issue or sends it to a refiner, a step from an agent that started
   before the move or the send is refused, and so are its `choose` and a refiner's `set`,
   with a reason that names it: `plan for radar#44 is refused: a person moved radar#44 to
@@ -161,11 +163,11 @@ itself is in no log, reply, status or issue text.
   whose session has ended is refused too. An agent started before agents had secrets has
   no digest in the log and is taken by its id until it ends.
 - A command that names no agent is a person's. It may read from anywhere. A command that
-  changes something (`rule`, `overturn`, `proposal` with `keep`, `drop` or `trial`, `hold`, `resume`, `move`,
-  `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `set` and `unset`) is refused when it
-  carries an agent's secret, and done only when it carries the person token. This holds on
-  the local socket, through `temet-work relay` and over TCP, on Linux and on macOS; the
-  daemon reads no process.
+  changes something (`rule`, `overturn`, `proposal` with `keep`, `drop` or `trial`,
+  `experiment start`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`,
+  `assign`, `unassign`, `set` and `unset`) is refused when it carries an agent's secret, and
+  done only when it carries the person token. This holds on the local socket, through
+  `temet-work relay` and over TCP, on Linux and on macOS; the daemon reads no process.
 - A secret another daemon issued does not count, so a second daemon, and the tests, work
   from inside an agent's terminal.
 
@@ -331,10 +333,11 @@ has its connection closed, and follows again from a new view.
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`,
-`scores`, `change`, `show`, `search` and `ci`, each answering with its command's text; `act` adds
-`note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`,
-`move`, `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`,
-`set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
+`scores`, `experiments`, `change`, `show`, `search` and `ci`, each answering with its
+command's text; `act` adds `note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`,
+`overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`,
+`assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's
+level is not listed, and calling it is refused.
 
 `temet-work parts` prints the version and the parts compiled in, without asking the
 daemon.
@@ -1278,6 +1281,112 @@ lookups. The first read of a project records where counting starts and lists not
 the commit last reported up to is gone from the copy, as after a force-push git pruned,
 counting starts again at the head.
 
+## Experiments
+
+```
+temet-work experiment start PROJECT --share N --score KEY --better lower|higher --issues N
+    [--spend CENTS] [--cost-percent P] [--gate ID [--replay FILE]] [--role ROLE]
+    (--brief FILE | --corpus NAME | --stages FILE | [--runtime R] [--model M] [--effort E])
+temet-work experiments
+```
+
+An experiment tries a change, the variant, on a share of one project's new issues, and keeps
+or reverts it by how those issues score against the project's other new issues, the control
+(see "Scores"). Only a person starts one: an agent's `experiment start` is refused. Anyone may
+run `experiments`, and it changes nothing; the MCP server offers it at the read level, and it
+is answered on the socket, through `temet-work relay` and over TCP.
+
+The variant is one of these, for the role `--role` names, the author when it is left out:
+
+- `--brief FILE`: the text of FILE, read where the command runs, at most 65,536 bytes. It
+  takes the place of the text the project file's `[briefs]` gives that role
+  (`docs/settings.md`, `brief`).
+- `--corpus NAME`: a corpus variant the machine file declares as a `[[variant]]`, as the
+  `variant` setting names one (`docs/settings.md`, "Variants").
+- `--runtime R`, `--model M`, `--effort E`, one or more: what the role's agents run. Each is
+  checked as a person's `set` of that key for the role is (`docs/settings.md`, "Runtime,
+  model and effort").
+- `--stages FILE`: a JSON list of stages, as a client's `set_workflow` takes them, 1 or more
+  and at most 65,536 bytes as JSON. They are given to a client that reads `workflow` for an
+  issue that has no stages of its own (see "An issue's workflow"); stages a person or the
+  issue's planner set win. It takes no role.
+
+A brief, corpus or agent variant is refused for a project no group takes, since only an
+agent the loop starts reads it; such a project can vary its stages.
+
+`--share` is the percent of new issues that get the variant, 1 to 99. `--score` is one of the
+per-issue scores: `merged`, `reverted`, `rounds`, `ci_failures`, `escalations`, `overturns`,
+`moves`, `again`, `corrections`, `wall_hours`, `tokens` or `cost_cents`, and `--better` says
+which way it is better, `lower` or `higher`. `--issues` is how many done issues each arm
+needs, at least 5. `--spend` ends the experiment, reverted, once its members have cost that
+many cents. `--cost-percent` reverts the variant, whatever its score, when its mean cost per
+issue is over that percent of the control's; it is refused when no done issue of the project
+has a cost recorded. `--gate ID` records that a gate started the experiment, by the id of the
+gate's record, in place of a person, and `--replay FILE` goes with it: the gate's replay
+report, a JSON list of measures, each with `measure`, `difference`, `low` and `high` in
+thousandths and `cost_cents`.
+
+One experiment runs over a project's issues at a time, and a rule on trial counts as one
+(see "Rules on trial"). A start is refused when the project runs one, or when a group that
+takes the project has a rule on trial, and so is a project the daemon does not have and a
+score not in the list, which the refusal names.
+
+An issue of the project joins when it first starts at or after the experiment began: its
+first agent's start or its first step's, whichever came first, by the wall clock. An issue
+that started before never joins. Its arm is the FNV-1a hash of `EXPERIMENT:ISSUE`, such as
+`3:watch#12`, modulo 100: below the share it is in the variant arm, otherwise in the
+control, which runs the project's own setup. The daemon logs the arm (`ExperimentAssigned`),
+and a replay of the log takes the logged arm. An open issue that has not started is given
+the variant already when its hash puts it in the variant arm, so its first agent runs it.
+
+The variant reaches an issue through the settings chain, at the experiment level under the
+task (`docs/settings.md`, "The chain"), so a value a person or a plan sets for the issue still
+wins. `temet-work settings watch#12 --role author` names it as `experiment 3`.
+
+Once each arm's first `--issues` members are done, the daemon that holds the global stream
+folds the stored log for the per-issue scores, as `scores` does, and ends the experiment. The
+variant is kept when the 95% interval of the improvement on the score lies above zero, the
+improvement being control less variant when lower is better and variant less control when
+higher is, and, with `--cost-percent`, the variant's mean cost per issue is at most that
+percent of the control's. Otherwise it is reverted, with why. An arm with fewer than 2 members
+that have the score gives no interval, and the variant is reverted. The end is an event
+(`ExperimentEnded`) with every value it judged by, so a replay comes to the same result. A
+daemon with no database has no log to fold, and ends no experiment.
+
+After a keep, every new issue of the project gets the variant. After a revert, only the
+members of the variant arm keep it. Members keep their arm either way.
+
+The end is recorded as a decision: `whether experiment 3 keeps its variant`, with the options
+`keep the variant` and `revert to the control`, made by `experiment-3`, at cost low. It names
+the last member counted, is kept in the global stream, not that issue's, and loads at start
+even when that issue is done. A person overturns it with `temet-work overturn DECISION OPTION
+REASON`, and the other setup then holds for the project's issues that have not started;
+members keep their arm (see "Overturning a decision"). The overturn proposes no rule, and it
+is not counted as an overturn on that issue, in `scores` or in a rule's trial.
+
+`experiments` lists each experiment, newest first: what it varies, its share, score,
+direction, size and budget, who started it, the gate's replay report, and while it runs each
+arm with how many joined, how many are done and the score so far, read from the stored log
+(a daemon with no database leaves the score out). Once it has ended it gives each arm's
+counted and scored members, mean and cost per issue, the improvement and its interval, what
+was spent, kept or reverted and why, and the outcome decision with its number, who made it
+and whether a person overturned it:
+
+```text
+experiment 3 of watch: kept
+  variant: the author runs model opus
+  50% of new issues get it; judged by rounds (lower is better); 5 done issues per arm; budget: spend at most 6000 cents
+  started by a person
+  control: 5 counted, 5 scored, mean 2.400, 310 cents per issue
+  variant: 5 counted, 5 scored, mean 1.200, 520 cents per issue
+  improvement 1.200 [0.410, 1.990] (95% interval); spent 4150 cents
+  kept: the 95% interval of the improvement on rounds, [0.410, 1.990], lies above zero
+  outcome decision 41: "keep the variant", made by experiment-3, not overturned
+```
+
+Rule trials follow, each as `experiment rule-N in group GROUP`, with its rule, its numbers
+and, once it has ended, its outcome decision.
+
 ## An issue's workflow
 
 An issue's workflow is its stages, whether it runs and the stage it stops after. An outside
@@ -1628,16 +1737,22 @@ has reached:
   more, and the loop does not undo it. The overturn is recorded and the rule is still
   proposed.
 - A choice that is not a ruling changes no stage.
+- An experiment's outcome (see "Experiments") changes no stage. Overturned to `keep the
+  variant`, every issue of the project in neither arm that has not started, or started after
+  the experiment began, gets the variant; to `revert to the control`, only the members of the
+  variant arm keep it. An issue in neither arm that is already being worked on changes with
+  its next agent start or workflow read. Members keep their arm. For a
+  rule's trial it moves the rule between kept and reverted (see "Rules on trial").
 - Overturning the same decision to the same option again changes nothing.
 
-Every overturn also proposes a rule, once per decision: the decision's question, the
-option now preferred and the reason. `status` lists proposed and kept rules under Rules,
-each with its decision, issue, the agent that decided and who overturned it. `proposal
-RULE keep` or `proposal RULE drop` answers it (`proposal`, because `rule` is the
+Every overturn but an experiment's also proposes a rule, once per decision: the decision's
+question, the option now preferred and the reason. `status` lists proposed and kept rules
+under Rules, each with its decision, issue, the agent that decided and who overturned it.
+`proposal RULE keep` or `proposal RULE drop` answers it (`proposal`, because `rule` is the
 arbiter's ruling). A kept rule ends every brief written afterwards, for every role, under
-"Rules from overturned decisions"; when not all fit, it holds the latest that do (see
-"What a brief holds"). Agents already running keep their old brief: new
-rules apply from the next start, so nothing waits on a person.
+"Rules from overturned decisions"; when not all fit, it holds the latest that do (see "What
+a brief holds"). Agents already running keep their old brief: new rules apply from the next
+start, so nothing waits on a person.
 
 ### Rules on trial
 
@@ -1667,11 +1782,21 @@ during the trial ends it with the person's answer, and one after it ended change
 outcome; either way it is the last answer the rule takes.
 
 A group tries one rule at a time, and a trial is refused until the group has merged as many
-issues as it takes; a smaller `trial_issues` starts one sooner. `status` lists a rule on
-trial with how many issues are left and which are in it, such as `1 on trial: ... ; on trial
-in core: 2 of 5 issues left (watch#14, watch#15 in it)`, and a finished trial with its
-numbers, such as `1 kept: ... ; trial over 5 issues: 1 overturned and 7 review rounds,
-against 3 and 9 in the 5 before`.
+issues as it takes; a smaller `trial_issues` starts one sooner. A trial is refused too while
+an experiment runs on a project the group takes, since one experiment of either kind runs
+over a project's issues at a time (see "Experiments"). `status` lists a rule on trial with
+how many issues are left and which are in it, such as `1 on trial: ... ; on trial in core: 2
+of 5 issues left (watch#14, watch#15 in it)`, and a finished trial with its numbers, such as
+`1 kept: ... ; trial over 5 issues: 1 overturned and 7 review rounds, against 3 and 9 in the
+5 before`.
+
+A rule's trial is one kind of experiment, and `experiments` lists it as `rule-N`, with the
+rule as its variant. Its end still logs `RuleTrialEnded` with the same result, and also
+records the outcome as a decision made by `experiment-rule-N`, with the options `keep the
+variant` and `revert to the control`, as an experiment's end does. A person who overturns
+that decision moves the rule from kept to reverted or back, and that is the last answer the
+rule takes. Overturning it proposes no rule, and it is not counted as an overturn on its issue,
+in `scores` or in another rule's trial.
 
 A review from an agent that has not yet heard of the round under review is refused: it
 began on code that has since changed.

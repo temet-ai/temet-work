@@ -1082,7 +1082,9 @@ impl Host {
             return Ok(());
         }
         let mut due = self.world.investigation_events(now_ms, start);
-        due.extend(self.world.trial_events());
+        // Experiments' assignments, and rule trials' ends with their outcome
+        // decisions.
+        due.extend(self.world.experiment_events());
         due.extend(self.world.limit_events(now_ms));
         if !due.is_empty() {
             self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())?;

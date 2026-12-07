@@ -17,11 +17,14 @@ use crate::world::World;
 pub const TRIAL_ISSUES: &str = "trial_issues";
 
 impl World {
-    /// How many decisions on `issue` a person has overturned.
+    /// How many decisions on `issue` a person has overturned. An experiment's
+    /// outcome names a member issue but is not the issue's decision, so its
+    /// overturn is not counted.
     pub(crate) fn overturned_on(&self, issue: &IssueId) -> u64 {
         self.decisions
             .values()
             .filter(|d| &d.issue == issue && d.overturned_to.is_some())
+            .filter(|d| !matches!(d.kind, crate::model::DecisionKind::Experiment { .. }))
             .count() as u64
     }
 
@@ -180,6 +183,8 @@ impl World {
                 other.id.0
             ));
         }
+        // One experiment at a time over a project's issues.
+        self.trial_overlap(&group)?;
         let size = self.setting_number(&r.issue, None, "trial_issues");
         let before = self.trial_before(&group, size);
         if (before.len() as u64) < size {

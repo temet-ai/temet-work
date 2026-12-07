@@ -118,6 +118,12 @@ impl World {
             | E::PullHead { issue: i, .. }
             | E::PullClosed { issue: i, .. }
             | E::MergeRefused { issue: i, .. } => issue(i),
+            // An experiment's outcome is the global stream's, as its end is.
+            E::DecisionMade { decision }
+                if matches!(decision.kind, crate::model::DecisionKind::Experiment { .. }) =>
+            {
+                Stream::Global
+            }
             E::DecisionMade { decision } => issue(&decision.issue),
             E::NoteWritten { note } => issue(&note.issue),
             E::MessageSent { message } => issue(&message.issue),
@@ -143,6 +149,7 @@ impl World {
             E::DecisionOverturned { decision, .. } => self
                 .decisions
                 .get(decision)
+                .filter(|d| !matches!(d.kind, crate::model::DecisionKind::Experiment { .. }))
                 .map_or(Stream::Global, |d| issue(&d.issue)),
             E::AgentStarted { issue: i, .. } => i.as_ref().map_or(Stream::Global, issue),
             E::AgentChanged { agent: a, .. }
@@ -183,6 +190,9 @@ impl World {
             | E::RuleAnswered { .. }
             | E::RuleTrialStarted { .. }
             | E::RuleTrialEnded { .. }
+            | E::ExperimentStarted { .. }
+            | E::ExperimentAssigned { .. }
+            | E::ExperimentEnded { .. }
             | E::Held
             | E::Resumed
             | E::InvestigationStarted { .. }

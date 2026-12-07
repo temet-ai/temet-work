@@ -14,7 +14,8 @@ This is how temet-work decides how a piece of work is done: how many review roun
 are, where an agent runs, what it may do without asking, and the rest. Each setting is
 written in one of the two files (`docs/configuration.md`), and can be set for one project,
 milestone, issue or role by command. The runtime, model and effort an agent runs come from
-the agent its group names, and only one issue can set them otherwise.
+the agent its group names, and only one issue, or an experiment over its project's new
+issues, can set them otherwise.
 
 ## The chain
 
@@ -23,6 +24,7 @@ Every setting is looked up in one chain, most specific first:
 | Level | Covers | Named as | Written in |
 |---|---|---|---|
 | Task | one issue | `radar#44` | no file: `temet-work set`, or a refiner's plan |
+| Experiment | the issues of one project that an experiment's variant reaches | none; listings show it as `experiment 3` | no file: `temet-work experiment start` |
 | Milestone | the issues in one milestone of a project or area | `radar:Clacks rework` | a `[[milestone]]` of the project file, or a `[[milestone]]`'s `[milestone.settings]` in the machine file |
 | Project | one repository | `radar` | the project file's tables, or `[project.settings]` in the machine file |
 | Area | the projects in an area, and the area's own issues | `guild` | `[area.settings]` in the machine file |
@@ -32,6 +34,13 @@ Every setting is looked up in one chain, most specific first:
 The first level that sets a value wins; a level that does not set it passes the question
 on. For an issue of an area, the project level is the repository the issue is worked in.
 Which file a setting may be written in is in the table under "The settings", below.
+
+The experiment level holds the variant of the experiment that reaches the issue
+(`docs/commands.md`, "Experiments"): a role's `brief` text, which replaces what the
+project file's `[briefs]` gives that role; a role's `variant`; or a role's `runtime`,
+`model` and `effort` ("Runtime, model and effort", below). No `set` or `unset` reaches it,
+and a value a person or a plan sets for the issue still wins over it. A stages variant is
+not a setting: it is given to clients that read the issue's `workflow`.
 
 ## Roles
 
@@ -196,17 +205,22 @@ a project, area, milestone or global level is no longer read, and the daemon nam
 one once at start, on standard error, as `temet-workd: no longer read, replaced by the
 groups' agents in FILE: ...`.
 
-An agent of a role on an issue runs:
+An experiment can also give a role's runtime, model or effort to the issues its variant
+reaches (`docs/commands.md`, "Experiments"). Its values come after the issue's own and before
+the group's agent. An agent of a role on an issue runs:
 
-- the issue's `runtime` for that role, else the runtime of its group's agent;
-- the issue's `model.<that runtime>`, else the issue's plain `model`, else its agent's
-  model when it runs its agent's runtime;
-- the issue's `effort`, else its agent's effort when it runs its agent's runtime.
+- the issue's `runtime` for that role, else the experiment's runtime for the role, else the
+  runtime of its group's agent;
+- the issue's `model.<that runtime>`, else the issue's plain `model`, else the experiment's
+  model for the role when the experiment names no runtime or names the one the agent runs,
+  else its agent's model when it runs its agent's runtime;
+- the issue's `effort`, else the experiment's effort for the role, else its agent's effort
+  when it runs its agent's runtime.
 
 For an author, a step up the escalation ladder (below) comes between a person's value and a
 plan's: a value a person set for the issue wins over the step, and the step wins over the
-plan's. Once a step has switched the author to another agent, the plan's values give way to
-that agent's runtime, model and effort.
+plan's and the experiment's. Once a step has switched the author to another agent, the
+plan's and the experiment's values give way to that agent's runtime, model and effort.
 
 A model's name means something to one runtime only, so a model never reaches an agent of
 another one:
@@ -345,7 +359,9 @@ role at every level, the nearest first and a role's own value before the one for
 as `account` is. Only a person sets it. A value that names a variant the machine file does not
 declare is refused. A resumed session carries on only under the variant its lost agent ran;
 when the variant changed, in its id or in any piece's text, the next agent starts fresh. With no
-`variant`, nothing changes.
+`variant`, nothing changes. An experiment can give a role a variant on a share of a
+project's new issues, at the experiment level, under the issue's own value
+(`docs/commands.md`, "Experiments").
 
 ## Which machine an agent runs on
 
@@ -580,9 +596,10 @@ radar#44, author
 ```
 
 For one issue, the listing shows the runtime, model and effort its agent of that role runs:
-a value the issue sets, else its group's agent's, read as `agent ID of group GROUP`. For a
-project or a wider target it shows none of the three, since each group's agents say what
-runs there.
+a value the issue sets, else an experiment's, read as `experiment N`, else its group's
+agent's, read as `agent ID of group GROUP`. A `brief` or `variant` an experiment gives
+reads as `experiment N` too. For a project or a wider target it shows none of the three,
+since each group's agents say what runs there.
 
 The listing says "set by" for everything except a value from the machine file, which reads
 as its level alone. `temet-work issue` shows the same for the role at work on the issue.
@@ -629,7 +646,9 @@ Spaces at the end of such a line are not printed.
   may, for the author only: `model` and `effort`) or `MayNot`. The plan check, `set`,
   `unset` and the replay of a log all read that, so a new key has to say which it is.
 - `World::chosen` gives an agent its runtime, model and effort: the issue's value, else the
-  group's agent's for the role.
+  experiment's variant for the role (`World::experiment_value`), else the group's agent's
+  for the role. `World::resolve` answers a `brief` or `variant` an experiment gives at the
+  experiment level, under the task.
 - A part reports the services in its build and its default one; the daemon puts them in
   the world before it replays the log (`temet_work::start`), which is how a value naming a
   service the build lacks is refused, and how an older log's plain model finds the build's
@@ -652,8 +671,9 @@ Spaces at the end of such a line are not printed.
   who does it; the chain decides how that work is done.
 - Within a level the role comes first; across levels the nearer level comes first.
 - Runtime, model and effort are read at the task level only, with the groups' agents below
-  it (decision 125). A plain `model` for one issue is recorded for the runtime that issue's
-  agent runs, so a refiner's `opus` never reaches a Codex author as a Claude model.
+  it (decision 125), and an experiment's variant between the two. A plain `model` for one
+  issue is recorded for the runtime that issue's agent runs, so a refiner's `opus` never
+  reaches a Codex author as a Claude model.
 - A logged value at a level that does not read its setting stays in the world, and the
   resolver passes it over. Dropping it at replay, as a role's value of a setting that
   takes no role is dropped, was left out: `status` would not show it, and a person could

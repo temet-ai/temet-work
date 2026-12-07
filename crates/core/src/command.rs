@@ -604,6 +604,15 @@ pub enum Command {
         /// The rule, as `status` lists it.
         rule: RuleId,
     },
+    /// A person's experiment: a variant tried on a share of one project's new
+    /// issues, kept or reverted by their scores ([`crate::experiment`]).
+    ExperimentStart {
+        /// What it is.
+        start: Box<crate::experiment::Start>,
+    },
+    /// The running and finished experiments, with their results, and the
+    /// rule trials among them. Anyone may ask; it changes nothing.
+    Experiments,
     /// An investigator files an issue in the tracker of a project or area its
     /// group takes issues from. The reply names the new issue.
     File {
@@ -838,6 +847,8 @@ impl Command {
             | Self::Overturn { .. }
             | Self::Proposal { .. }
             | Self::Trial { .. }
+            | Self::ExperimentStart { .. }
+            | Self::Experiments
             | Self::File { .. }
             | Self::Investigated { .. }
             | Self::Hold
@@ -1020,7 +1031,10 @@ impl World {
     /// decision already has one.
     fn propose(&self, decision: DecisionId, to: usize, reason: &str, by: &str) -> Option<Rule> {
         let d = self.decisions.get(&decision)?;
-        if self.rules.values().any(|r| r.decision == decision) {
+        // An experiment's outcome is no agent's choice to learn from.
+        if self.rules.values().any(|r| r.decision == decision)
+            || matches!(d.kind, crate::model::DecisionKind::Experiment { .. })
+        {
             return None;
         }
         let preferred = d.options.get(to)?;
@@ -1805,6 +1819,7 @@ impl World {
                 }
                 return Ok(None);
             }
+            Command::Experiments => return Ok(None),
             Command::Notes {
                 issue,
                 kind,
@@ -2444,6 +2459,15 @@ impl World {
                     ));
                 }
                 self.trial_start(*rule)?
+            }
+            Command::ExperimentStart { start } => {
+                if let Some(by) = by {
+                    return Err(format!(
+                        "experiment start is a person's: {by} is an agent; a change reaches \
+                         other issues only through a person"
+                    ));
+                }
+                self.experiment_start(start)?
             }
             Command::Rule {
                 issue,

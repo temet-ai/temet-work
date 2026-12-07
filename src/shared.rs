@@ -339,6 +339,7 @@ impl Shared {
                 | Command::Notes { .. }
                 | Command::Timeline { .. }
                 | Command::Scores { .. }
+                | Command::Experiments
                 | Command::Decisions { .. }
                 | Command::Workflow { .. }
                 | Command::Steps { .. }

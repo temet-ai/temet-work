@@ -548,11 +548,13 @@ fn variant(command: &Command) -> usize {
         Command::Depend { .. } => 56,
         Command::Tell { .. } => 57,
         Command::Scores { .. } => 58,
+        Command::ExperimentStart { .. } => 59,
+        Command::Experiments => 60,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 59;
+const VARIANTS: usize = 61;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -853,6 +855,24 @@ fn one_of_each() -> Vec<Command> {
             by: Some(temet_work_core::scores::By::Brief),
             since: Some("2026-12-01".into()),
         },
+        Command::ExperimentStart {
+            start: Box::new(temet_work_core::experiment::Start {
+                project: temet_work_core::ids::ProjectId::new("rota"),
+                variant: temet_work_core::experiment::Variant::Stages {
+                    stages: vec![serde_json::json!({"name": "plan"})],
+                },
+                share: 50,
+                judge: temet_work_core::experiment::Judge {
+                    score: "rounds".into(),
+                    better: temet_work_core::experiment::Better::Lower,
+                },
+                size: 5,
+                budget: Default::default(),
+                origin: temet_work_core::experiment::Origin::Person("Sam Vimes".into()),
+                replay: Vec::new(),
+            }),
+        },
+        Command::Experiments,
     ];
     assert_eq!(
         all.iter().map(variant).collect::<Vec<_>>(),

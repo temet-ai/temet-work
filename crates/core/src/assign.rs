@@ -377,7 +377,7 @@ impl World {
             &self.area_repos(&i.id),
             &self.pulled(i),
             &brief::Rules {
-                own: &self.brief_notes(&self.repos_of(i), a.role),
+                own: &self.brief_notes_on(&i.id, &self.repos_of(i), a.role),
                 kept: &self.rules_for(&i.id, &a.group),
                 heard: &self
                     .brief_notes_for(&i.id, a.role)

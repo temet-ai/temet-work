@@ -390,6 +390,8 @@ fn index(c: &Command) -> usize {
         Command::Depend { .. } => 56,
         Command::Tell { .. } => 57,
         Command::Scores { .. } => 58,
+        Command::ExperimentStart { .. } => 59,
+        Command::Experiments => 60,
     }
 }
 
@@ -677,6 +679,24 @@ fn commands() -> Vec<Command> {
             by: None,
             since: None,
         },
+        Command::ExperimentStart {
+            start: Box::new(temet_work_core::experiment::Start {
+                project: watch(),
+                variant: temet_work_core::experiment::Variant::Stages {
+                    stages: vec![serde_json::json!({"name": "plan"})],
+                },
+                share: 50,
+                judge: temet_work_core::experiment::Judge {
+                    score: "rounds".into(),
+                    better: temet_work_core::experiment::Better::Lower,
+                },
+                size: 5,
+                budget: Default::default(),
+                origin: temet_work_core::experiment::Origin::Person("Sam Vimes".into()),
+                replay: Vec::new(),
+            }),
+        },
+        Command::Experiments,
     ]
 }
 

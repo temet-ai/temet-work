@@ -108,6 +108,8 @@ pub struct World {
     pub decisions: BTreeMap<DecisionId, Decision>,
     /// Rules proposed from overturned decisions, by id.
     pub rules: BTreeMap<RuleId, Rule>,
+    /// Experiments, by id ([`crate::experiment`]).
+    pub experiments: BTreeMap<crate::ids::ExperimentId, crate::experiment::Experiment>,
     /// Each group's investigation: the one running, else its last.
     pub investigations: BTreeMap<GroupId, Investigation>,
     /// Settings by level, role and key (`docs/settings.md`).
@@ -505,6 +507,30 @@ impl World {
                     && n.at_ms == 0
                 {
                     n.at_ms = at_ms;
+                }
+            }
+            // An issue's first start and an experiment's start and end are
+            // kept on the one clock every daemon applies them at.
+            Event::AgentStarted { agent, issue: Some(id), .. } => {
+                if let Some(s) = self.issues.get_mut(id).and_then(|i| i.started_by.as_mut())
+                    && s.at_ms == 0
+                    && self.agents.get(agent).is_some_and(|a| a.started == s.at)
+                {
+                    s.at_ms = at_ms;
+                }
+            }
+            Event::ExperimentStarted { experiment } => {
+                if let Some(e) = self.experiments.get_mut(&experiment.id)
+                    && e.started_ms == 0
+                {
+                    e.started_ms = at_ms;
+                }
+            }
+            Event::ExperimentEnded { experiment, .. } => {
+                if let Some(e) = self.experiments.get_mut(experiment)
+                    && e.ended_ms.is_none()
+                {
+                    e.ended_ms = Some(at_ms);
                 }
             }
             _ => (),
@@ -1052,6 +1078,7 @@ impl World {
                         i.started_by = Some(crate::model::Start {
                             group: group.clone(),
                             at,
+                            at_ms: 0,
                         });
                     }
                     for r in joins {
@@ -1640,6 +1667,13 @@ impl World {
                 }
                 self.decisions.insert(decision.id, stored);
                 self.counters.last_decision = self.counters.last_decision.max(decision.id.0);
+                if let DecisionKind::Experiment {
+                    experiment: crate::experiment::ExperimentRef::Split(id),
+                } = decision.kind
+                    && let Some(e) = self.experiments.get_mut(&id)
+                {
+                    e.decision = Some(decision.id);
+                }
                 // A choice is only recorded: the agent that made it carries on,
                 // and no stage or agent changes.
                 if let DecisionKind::Ruling { approve } = decision.kind {
@@ -1680,6 +1714,38 @@ impl World {
                 {
                     d.overturned_to = Some(*to);
                     d.overturn_reason.clone_from(reason);
+                    // An experiment's outcome overturned: option 0 keeps the
+                    // variant, option 1 reverts to the control.
+                    if let DecisionKind::Experiment { experiment } = d.kind {
+                        let keep = *to == 0;
+                        match experiment {
+                            crate::experiment::ExperimentRef::Split(id) => {
+                                if let Some(e) = self.experiments.get_mut(&id)
+                                    && e.state != crate::experiment::State::Running
+                                {
+                                    e.state = if keep {
+                                        crate::experiment::State::Kept
+                                    } else {
+                                        crate::experiment::State::Reverted
+                                    };
+                                }
+                            }
+                            crate::experiment::ExperimentRef::Rule(id) => {
+                                if let Some(r) = self.rules.get_mut(&id)
+                                    && matches!(r.state, RuleState::Kept | RuleState::Reverted)
+                                {
+                                    r.state = if keep {
+                                        RuleState::Kept
+                                    } else {
+                                        RuleState::Reverted
+                                    };
+                                    if let Some(t) = r.trial.as_mut() {
+                                        t.answered = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let DecisionKind::Ruling { approve } = d.kind {
                         let issue = d.issue.clone();
                         self.ruling_overturned(*decision);
@@ -1767,6 +1833,38 @@ impl World {
                     } else {
                         RuleState::Reverted
                     };
+                }
+            }
+            Event::ExperimentStarted { experiment } => {
+                self.experiments
+                    .entry(experiment.id)
+                    .or_insert_with(|| (**experiment).clone());
+            }
+            Event::ExperimentAssigned {
+                experiment,
+                issue,
+                arm,
+            } => {
+                if let Some(e) = self.experiments.get_mut(experiment)
+                    && e.state == crate::experiment::State::Running
+                    && e.arm_of(issue).is_none()
+                {
+                    e.members.push(crate::experiment::Member {
+                        issue: issue.clone(),
+                        arm: *arm,
+                    });
+                }
+            }
+            Event::ExperimentEnded { experiment, result } => {
+                if let Some(e) = self.experiments.get_mut(experiment)
+                    && e.state == crate::experiment::State::Running
+                {
+                    e.state = if result.kept {
+                        crate::experiment::State::Kept
+                    } else {
+                        crate::experiment::State::Reverted
+                    };
+                    e.result = Some((**result).clone());
                 }
             }
             Event::Merged { issue, repo } => {
@@ -3057,7 +3155,7 @@ impl World {
                             folder: path,
                             shared: false,
                             held,
-                            notes: self.brief_notes(&self.repos_of(i), role),
+                            notes: self.brief_notes_on(issue, &self.repos_of(i), role),
                             issue_notes: self
                                 .brief_notes_for(issue, role)
                                 .into_iter()
@@ -3187,7 +3285,7 @@ impl World {
                 i,
                 n,
                 &self.pulled(i),
-                &self.brief_notes(&self.repos_of(i), Role::Reviewer),
+                &self.brief_notes_on(&i.id, &self.repos_of(i), Role::Reviewer),
                 &heard(),
             ),
             _ if last.lost_waited_on => brief::resume_message(role, issue, &last.id),

@@ -16,6 +16,7 @@ pub mod disk;
 pub mod effect;
 pub mod escalate;
 pub mod event;
+pub mod experiment;
 pub mod files;
 mod fit;
 pub mod host;

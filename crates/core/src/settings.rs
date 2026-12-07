@@ -80,6 +80,9 @@ impl std::fmt::Display for Scope {
 pub enum Level {
     /// One issue.
     Task,
+    /// The experiment whose variant reaches the issue ([`crate::experiment`]):
+    /// under the task, so a person's or a plan's value for the issue wins.
+    Experiment,
     /// A milestone.
     Milestone,
     /// A project.
@@ -100,6 +103,7 @@ impl Level {
     pub fn name(self) -> &'static str {
         match self {
             Self::Task => "task",
+            Self::Experiment => "experiment",
             Self::Milestone => "milestone",
             Self::Project => "project",
             Self::Area => "area",
@@ -146,6 +150,10 @@ impl Resolved {
     pub fn source(&self) -> String {
         if self.level == Level::Agent {
             return format!("agent {}", self.by.as_deref().unwrap_or_default());
+        }
+        // `by` is "experiment N".
+        if self.level == Level::Experiment {
+            return self.by.clone().unwrap_or_else(|| "experiment".into());
         }
         match self.by.as_deref() {
             Some(by) if by != FILE => format!("{}, set by {by}", self.level.name()),
@@ -743,6 +751,16 @@ pub fn check_level(key: &str, level: Level) -> Result<(), String> {
     ))
 }
 
+/// A value an experiment's variant gives over `scope`, as the chain answers it.
+fn experiment_resolved(scope: &Scope, value: String, id: crate::ids::ExperimentId) -> Resolved {
+    Resolved {
+        value: Value::Text(value),
+        level: Level::Experiment,
+        scope: Some(scope.clone()),
+        by: Some(format!("experiment {}", id.0)),
+    }
+}
+
 /// Whether a value of `key` at `level` is read. A key that is no setting is not
 /// held to any level.
 fn read_at(key: &str, level: Level) -> bool {
@@ -1049,7 +1067,22 @@ impl World {
         let role = role.filter(|_| per_role(key));
         let keys = self.keys_read(scope, role, key);
         let chain = self.chain(scope).into_iter();
+        // The experiment that reaches the issue, under the task level, for
+        // the keys a variant gives through the chain: a brief and a corpus
+        // variant. Runtime, model and effort go through the group's agent
+        // ([`World::chosen`]).
+        let mut experiment = match (scope, role) {
+            (Scope::Task(issue), Some(r)) if key == "brief" || key == crate::variants::VARIANT => {
+                self.experiment_value(issue, r, key)
+            }
+            _ => None,
+        };
         for (level, at) in chain.filter(|(level, _)| read_at(key, *level)) {
+            if level != Level::Task
+                && let Some((value, id)) = experiment.take()
+            {
+                return Some(experiment_resolved(scope, value, id));
+            }
             let get = |role: Option<Role>| {
                 keys.iter()
                     .find_map(|k| self.settings.get(&(at.clone(), role, k.clone())))
@@ -1063,6 +1096,9 @@ impl World {
                     by: Some(e.by.clone()),
                 });
             }
+        }
+        if let Some((value, id)) = experiment {
+            return Some(experiment_resolved(scope, value, id));
         }
         let value = match self.catalog.get(key) {
             Some(c) => c.default.clone().map(Value::Text),
@@ -1445,6 +1481,14 @@ impl World {
                     by: Some(format!("escalation at round {} ({})", e.round, e.reason)),
                 });
             }
+        }
+        // An experiment's variant set it, under the issue's own values.
+        if let Some(v) = &value
+            && let Some((given, id)) = self.experiment_value(issue, role, key)
+            && given == *v
+            && escalated.is_none_or(|e| e.agent.is_none())
+        {
+            return Some(experiment_resolved(scope, given, id));
         }
         match (value, &chosen.agent, group) {
             (Some(v), Some(agent), Some(group)) => Some(Resolved {

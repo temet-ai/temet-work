@@ -98,6 +98,8 @@ pub enum ObjectKey {
     Decision(DecisionId),
     /// A rule.
     Rule(RuleId),
+    /// An experiment.
+    Experiment(crate::ids::ExperimentId),
     /// A setting, by level, role and key.
     Setting(crate::settings::Key),
     /// An outside client's write, by its id.
@@ -195,6 +197,8 @@ pub enum Object {
     Decision(Decision),
     /// [`ObjectKey::Rule`].
     Rule(Rule),
+    /// [`ObjectKey::Experiment`].
+    Experiment(Box<crate::experiment::Experiment>),
     /// [`ObjectKey::Setting`].
     Setting(Entry),
     /// [`ObjectKey::Write`].
@@ -349,7 +353,13 @@ impl Loaded {
                 a.state != crate::model::AgentState::Ended
                     || a.issue.as_ref().is_none_or(|i| !done.contains(i))
             }
-            (ObjectKey::Decision(_), Object::Decision(d)) => !done.contains(&d.issue),
+            // An experiment's outcome is the global stream's, not its issue's:
+            // it loads when that issue is done, so a person can overturn it
+            // after a restart (#390).
+            (ObjectKey::Decision(_), Object::Decision(d)) => {
+                !done.contains(&d.issue)
+                    || matches!(d.kind, crate::model::DecisionKind::Experiment { .. })
+            }
             _ => true,
         });
         self
@@ -484,6 +494,7 @@ impl World {
             folders: _,
             decisions: _,
             rules: _,
+            experiments: _,
             investigations: _,
             settings: _,
             plain_models: _,
@@ -640,6 +651,9 @@ impl World {
         each(&self.rules, &mut o, |k, v| {
             (ObjectKey::Rule(*k), Object::Rule(v.clone()))
         });
+        each(&self.experiments, &mut o, |k, v| {
+            (ObjectKey::Experiment(*k), Object::Experiment(Box::new(v.clone())))
+        });
         each(&self.settings, &mut o, |k, v| {
             (ObjectKey::Setting(k.clone()), Object::Setting(v.clone()))
         });
@@ -784,6 +798,9 @@ impl World {
                 }
                 (ObjectKey::Rule(k), Object::Rule(v)) => {
                     w.rules.insert(k, v);
+                }
+                (ObjectKey::Experiment(k), Object::Experiment(v)) => {
+                    w.experiments.insert(k, *v);
                 }
                 (ObjectKey::Setting(k), Object::Setting(v)) => {
                     w.settings.insert(k, v);
@@ -1069,6 +1086,13 @@ impl Snapshot {
             &now.rules,
             |k| ObjectKey::Rule(*k),
             |v| Object::Rule(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.experiments,
+            &now.experiments,
+            |k| ObjectKey::Experiment(*k),
+            |v| Object::Experiment(Box::new(v.clone())),
         );
         walk(
             &mut c,

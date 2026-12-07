@@ -1300,6 +1300,13 @@ pub enum DecisionKind {
     },
     /// Any other choice an agent made, recorded with `choose`.
     Choice,
+    /// The outcome of an experiment, which the daemon records itself when the
+    /// experiment ends ([`crate::experiment`]): option 0 keeps its variant,
+    /// option 1 reverts to the control. It is kept in the global stream.
+    Experiment {
+        /// The experiment.
+        experiment: crate::experiment::ExperimentRef,
+    },
 }
 
 /// A choice an agent made. Work goes on at once; a person can overturn it later.
@@ -1560,6 +1567,14 @@ pub struct Start {
     pub group: GroupId,
     /// How many events the loop had applied by then.
     pub at: u64,
+    /// When, in milliseconds since 1970: the time the start was applied at,
+    /// the same on every daemon. 0 for a start from before it was kept.
+    #[serde(default, skip_serializing_if = "is_zero_ms")]
+    pub at_ms: u64,
+}
+
+fn is_zero_ms(n: &u64) -> bool {
+    *n == 0
 }
 
 /// An issue's numbers, taken once when it merged everywhere.
