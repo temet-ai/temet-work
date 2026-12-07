@@ -33,7 +33,7 @@ use ::mirror::{After, Call, Failure, Mirror, Write, Written};
 use serde_json::{Value, json};
 
 use crate::channel::Who;
-use crate::rest::{Error, Kind, MAX_PAGES};
+use crate::rest::{Error, Kind, MAX_PAGES, civil, iso, now_ms};
 use crate::{Api, Channels};
 
 pub mod shape;
@@ -247,41 +247,6 @@ pub fn failure(e: Error) -> Failure {
         Kind::NotFound | Kind::Denied | Kind::Refused | Kind::Unconfigured => After::Refused,
     };
     Failure::new(after, e.message, e.status)
-}
-
-/// Milliseconds since 1970, by this machine's clock.
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// The day `secs` after 1970 falls on, as `(year, month, day)`, in UTC.
-fn civil(secs: u64) -> (i64, u64, u64) {
-    // Howard Hinnant's days-to-civil, for days since 1970-01-01.
-    let z = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = u64::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(1);
-    let m = u64::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(1);
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
-}
-
-/// `ms` after 1970 as GitHub writes a time: `2026-12-02T08:41:31Z`.
-pub fn iso(ms: u64) -> String {
-    let secs = ms / 1000;
-    let (y, m, d) = civil(secs);
-    let t = secs % 86_400;
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        t / 3600,
-        t / 60 % 60,
-        t % 60
-    )
 }
 
 /// A read that runs beside others.
