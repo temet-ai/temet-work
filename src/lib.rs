@@ -391,8 +391,8 @@ pub struct AgentSession {
 }
 
 /// The latest reading of an agent's session for the runtime `runtime`, from the
-/// runtime's own files on this machine, as one line of JSON, with the `session_id`
-/// they hold; `None` when they say nothing. `temet-work agent-usage` runs this.
+/// runtime's own files, as one line of JSON with the `session_id`; `None` when they say
+/// nothing. Reads only the token counts and the id, and writes nothing.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<String>, String> {
     #[cfg(feature = "harness")]

@@ -77,8 +77,7 @@ pub fn options(config: &Config, config_path: &Path) -> Result<PgConnectOptions, 
 }
 
 /// Who this daemon is in the database, as its claims and events name it: the
-/// machine file's `daemon_host`, else the machine's name. The same across
-/// restarts, so a daemon that starts again takes its own claims back at once.
+/// machine file's `daemon_host`, else the machine's name, the same across restarts.
 pub fn daemon_id(config: &Config) -> String {
     config.daemon_host.clone().unwrap_or_else(|| {
         rustix::system::uname()

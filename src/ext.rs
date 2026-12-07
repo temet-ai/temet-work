@@ -161,8 +161,8 @@ impl temet_work_conformance::tracker::Harness for Given {
 }
 
 /// `temet-work ext test [--project NAME] [--writable KEY] [--secret REF] PROGRAM
-/// [ARG...]`: runs the program's family's contract checks through the bridge. Gives
-/// `pass: PROGRAM, FAMILY/VERSION`, or the line that says which check failed.
+/// [ARG...]`: runs the family's contract checks through the bridge, tracker checks
+/// changing only the issue `--writable` names, and gives `pass: ...` or the failed check.
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",

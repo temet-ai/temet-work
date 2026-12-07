@@ -163,6 +163,7 @@ fn line(p: &Program) -> String {
 
 /// Whether the daemon holds its machine file to this machine at start and on each
 /// save: not under `TEMET_WORK_SANDBOX`, unless [`CHECK_HERE`] asks for it.
+/// `temet-work check` always does.
 pub fn checks_here() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     !set("TEMET_WORK_SANDBOX") || set(CHECK_HERE)

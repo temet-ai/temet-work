@@ -1,6 +1,6 @@
-//! The read-only status page, served over HTTP from inside the daemon when the
-//! machine file sets `web = "ADDRESS:PORT"`, from the daemon's public view
-//! ([`temet_work_core::PublicView`]) to requests that carry the page's token.
+//! The read-only status page at `web = "ADDRESS:PORT"`, from the public view alone
+//! ([`temet_work_core::PublicView`]), with no sender to the loop and no request body
+//! read. GET or HEAD with the page's token only: else 401, 405 or 404; texts escaped.
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};
@@ -21,8 +21,7 @@ const COOKIE: &str = "temet_work_web";
 /// The most a request's first line and headers may take.
 const HEAD_MAX: usize = 16 * 1024;
 
-/// The most connections answered at once; event streams stay open, so
-/// this is also the most pages followed at once.
+/// The most connections answered at once, open event streams among them.
 const CONNECTIONS: usize = 64;
 
 /// How long a client has to send its whole request head.

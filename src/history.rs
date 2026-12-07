@@ -1,6 +1,6 @@
-//! The answers to history reads the store gave, kept so a repeat sends no statement:
-//! at most [`CAP_BYTES`], least recently read going first, and dropped once a commit
-//! changes what they rest on.
+//! The answers to history reads the store gave, at most [`CAP_BYTES`], least recently
+//! read going first. An issue's go once a commit holds an event on its stream, a
+//! search's once one holds a note, and all of them once a prune lets something go.
 
 use std::collections::BTreeMap;
 

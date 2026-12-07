@@ -1,6 +1,6 @@
-//! The daemon's two tokens, each 64 hex digits in a file only its user can read: the
-//! TCP token (`token`) a client presents to reach the daemon over TCP, and the person
-//! token (`person-token`) that makes a request a person's.
+//! The daemon's two tokens, each 64 hex digits in a file only its user can read and
+//! refused, naming it, when anyone else can: the TCP token (`token`) a client presents
+//! over unencrypted TCP, and the person token (`person-token`) that makes a request a person's.
 
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};

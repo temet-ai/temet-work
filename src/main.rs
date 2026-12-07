@@ -321,9 +321,9 @@ const APP: &str = "temet-work-app";
 /// for a test that must not open a window.
 const APP_VAR: &str = "TEMET_WORK_APP";
 
-/// `temet-work` alone: opens the desktop app (`TEMET_WORK_APP`, or `temet-work-app`
-/// beside this program or on `PATH`) in a process group of its own when a person runs
-/// it at a desktop, and lists the commands otherwise, as `help` does.
+/// `temet-work` alone: opens the desktop app in a process group of its own, and lists
+/// the commands instead for an agent (`TEMET_WORK_AGENT`), a session with no display
+/// or over SSH on macOS, or a machine without the app.
 fn window() -> ExitCode {
     let set = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
     let desktop = if cfg!(target_os = "macos") {

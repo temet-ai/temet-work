@@ -82,7 +82,7 @@ pub fn listen_as(path: &Path, build: &str, person: &Path) -> Result<Receiver<Pen
 
 /// Whether `request` proved it came from the person: a request that changes something
 /// is [`Peer::Person`] when its person token matches the file at `person`, read now,
-/// and otherwise [`Peer::Unproven`], with why when it carried a token.
+/// and otherwise [`Peer::Unproven`], with why. A request that only reads reads no file.
 pub fn peer_of(request: &Request, person: &Path) -> Peer {
     let Some(token) = request.person.as_deref().filter(|t| !t.is_empty()) else {
         return Peer::NONE;
@@ -304,9 +304,9 @@ fn accept_tcp(
     });
 }
 
-/// One TCP connection: its first line must be a [`Hello`] with the token, read within
-/// `within` and [`HELLO_LIMIT`], or the connection closes with nothing sent. Each
-/// request after it is judged by its person token ([`peer_of`]) and marked as relayed.
+/// One TCP connection: its first line must be a [`Hello`] with the token, within
+/// `within` and [`HELLO_LIMIT`], or it closes with nothing sent; a client at another
+/// build gets the relay's refusal. Each request is judged by [`peer_of`], as relayed.
 fn serve_tcp(
     stream: TcpStream,
     token: &Path,
@@ -508,8 +508,7 @@ fn serve(
 pub const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
 
 /// How a request gets to the daemon and its reply back. The command line and the
-/// MCP server send through this and nothing else, so another way to reach the
-/// daemon needs no change in them.
+/// MCP server send through this and nothing else.
 pub trait Transport {
     /// Where it goes, for tests and messages: `local:PATH`, the ssh target and
     /// port, or `tcp://HOST:PORT`.
@@ -551,8 +550,7 @@ pub const SSH_ALIVE_INTERVAL_S: u32 = 15;
 pub const SSH_ALIVE_COUNT_MAX: u32 = 2;
 
 /// The longest a whole hop may take: the connect limit and time for the daemon to
-/// answer. Above any normal reply, below the 120 s an agent's tool call is
-/// typically given, so the agent reads why instead of being killed.
+/// answer, shorter than an agent's tool call is given.
 pub const SSH_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long the output of an ssh that has exited may stay open. A process it left
@@ -741,9 +739,9 @@ pub const RELAY_NO_DAEMON: i32 = 4;
 /// `ConnectTimeout` ([`SSH_CONNECT_TIMEOUT_S`]).
 pub const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(SSH_CONNECT_TIMEOUT_S as u64);
 
-/// The daemon on another machine, reached over TCP at the address its machine file's
-/// `listen` names. Each request goes on a connection of its own, after a [`Hello`];
-/// the connect is limited to [`TCP_CONNECT_TIMEOUT`] and the whole hop to `deadline`.
+/// The daemon on another machine, reached over TCP at its machine file's `listen`, one
+/// connection per request after a [`Hello`], within [`TCP_CONNECT_TIMEOUT`] and
+/// `deadline`. The token proves who the client is; the traffic is not encrypted.
 pub struct Tcp {
     /// `HOST:PORT`, as written after `tcp://`; an IPv6 address in brackets.
     pub address: String,
@@ -944,8 +942,8 @@ pub struct Caller<'a> {
 }
 
 /// `temet-work relay`: copies one request line from `input` to the daemon's socket at
-/// `path`, marked as relayed, and its reply line to `out`. A `caller` at another build
-/// than the daemon's, asked on the same connection, gets a refusal naming both.
+/// `path`, marked as relayed and with no person token added, and its reply to `out`. A
+/// `caller` at another build, or a daemon that gives none, gets a refusal instead.
 pub fn relay(
     path: &Path,
     caller: Caller,
@@ -1175,7 +1173,7 @@ fn after(
 
 /// Answers `request` once `read` has taken its issue in from its tracker
 /// ([`temet_work_core::World::unread_issue`]). An issue the tracker does not have
-/// stays unknown and the request is refused; a read that failed refuses it with why.
+/// stays unknown and is refused, a failed read is refused with why, and a build with no tracker answers at once.
 fn read_issue_first(
     host: &mut Host,
     now_ms: u64,
@@ -1585,7 +1583,7 @@ fn stage_reply(world: &temet_work_core::World, command: &temet_work_core::Comman
 
 /// Carries out an author's ready: the pull request's ready waits on the part that
 /// reads pull requests ([`temet_work_core::Effect::CheckReady`]), which refuses a change
-/// to `.temet-work/`. The reply on success is the issue's stage.
+/// to `.temet-work/`; with no such part the events are logged. Replies with the stage.
 fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result<Answered, String> {
     use temet_work_core::{Effect, Event};
     let events = match host.world().events(request.by.as_ref(), &request.command) {
@@ -1805,7 +1803,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
 
 /// Carries out a person's refine: a new title is written to the issue in its tracker
 /// before anything is logged, and a tracker that refuses it refuses the whole refine.
-/// The reply says what changed.
+/// The reply says what changed, and for a send which agents stopped and which pull requests stay open.
 fn refine(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
     let now = |reply| Ok(Answered::now(reply));
     let events = match host.world().events(request.by.as_ref(), &request.command) {

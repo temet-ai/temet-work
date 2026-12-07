@@ -1,6 +1,6 @@
 //! `temet-work mcp`: the daemon's commands as MCP tools over standard input and
-//! output, through the same socket as the command line. At `read`, the default, it
-//! offers the views and reads of code; at `act` also the commands that change things.
+//! output. At `read`, the default, it offers the views and reads of code, at `act` also
+//! the commands that change things; a tool above its level is unlisted and refused.
 
 use serde_json::{Value, json};
 use temet_work_core::ids::{AgentId, DecisionId, IssueId, ProjectId, RuleId};

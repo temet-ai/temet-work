@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// Calls `heard` from a thread of its own: with `Ok` once the watch is in place and
-/// again each time `file` may have been saved, and with `Err` once, saying why, when
-/// the watch stops. It stops too when `heard` returns false.
+/// Calls `heard` from a thread: `Ok` once the watch is in place and each time `file`
+/// is written and closed, renamed into place, or events were dropped; `Err` once, with
+/// why, when the watch stops. It stops too when `heard` returns false.
 #[cfg(target_os = "linux")]
 pub fn watch(
     file: &Path,

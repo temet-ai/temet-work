@@ -1,6 +1,6 @@
 //! The claims of a daemon that shares its store with other daemons: each turn it
 //! renews what it holds, takes over lapsed claims, the free global stream and its
-//! share of open issues, and sends what it holds to the loop.
+//! share of open issues, and sends what it holds to the loop, which pauses after [`PAUSE_AFTER_MS`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -11,14 +11,12 @@ use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::Stage;
 use temet_work_core::{Claims, Stream, World};
 
-/// How long after its last renewal that succeeded a daemon stops deciding:
-/// before its claims lapse at 30 s, so it has stopped before another daemon
-/// may take them over.
+/// How long, in milliseconds, after its last renewal that succeeded a daemon stops
+/// deciding, before its claims lapse.
 pub const PAUSE_AFTER_MS: u64 = 20_000;
 
-/// How long a daemon watches a lapsed claim, unchanged, before it takes it
-/// over: on its own clock, so a skew between the machines' clocks cannot cut
-/// it short.
+/// How long, in milliseconds on its own clock, a daemon watches a lapsed claim,
+/// unchanged, before it takes it over.
 pub const WATCH_LAPSE_MS: u64 = 30_000;
 
 /// Milliseconds on a clock that keeps counting while the machine sleeps, from an
