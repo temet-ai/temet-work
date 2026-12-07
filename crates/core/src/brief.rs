@@ -185,14 +185,20 @@ fn switch_to(branch: &str) -> String {
     format!("git fetch, then git switch {branch}")
 }
 
-/// What a refiner, reviewer and arbiter are told about the folder they run in.
-/// They hold none, and an author may be given it while they work, so each hears
-/// this whether or not the folder was held at its start.
+/// What a refiner, reviewer and arbiter are told about the folder they run in
+/// and how they read. They hold none, and an author may be given it while they
+/// work, so each hears this whether or not the folder was held at its start.
+/// They read through temet-work's read commands, never a checkout of their own,
+/// and build and test nothing: CI runs the checks on every pull request.
 const LEAVE_THE_FOLDER: &str = "\
 This folder is not yours: an author may be changing files in it or be given it while you work, and \
-it may be on another issue's branch. Do not switch its branch or change any file in it. Read a \
-pull request's changes from its code host. To run checks, make a separate checkout of the pull \
-request (with none, of the commit you need) outside this folder, and remove it when you are done.";
+it may be on another issue's branch. Do not switch its branch or change any file in it. Make no \
+checkout or clone of any repository, build nothing and run no tests: CI runs the checks on every \
+pull request. temet-work prints what you read and changes nothing: temet-work show PROJECT PATH \
+prints a file, or a folder's entries, at the head of the repository's default branch, and \
+temet-work search PROJECT PATTERN prints each line that matches PATTERN (a regular expression, as \
+grep -E takes it) as path:line:text. Add --at ISSUE to read at the head of that issue's pull \
+request, or --at COMMIT to read at a commit.";
 
 /// What an author is told about making its change, and the end of its brief: the
 /// `ready` command for `issue`. An author on an issue with pull requests is given
@@ -425,9 +431,17 @@ fn hold_to_the_issue(issue: &IssueId) -> String {
          shows the whole of what the check states, including any failure or persistent case it \
          names.\n\
          A real run the issue asks for must have happened, with its evidence in the pull request. \
-         A plan that leaves it out does not excuse it."
+         A plan that leaves it out does not excuse it.\n\
+         {EVIDENCE_IS_THE_AUTHORS}"
     )
 }
+
+/// Who shows a check holds: the author shows the evidence and the reviewer or
+/// arbiter judges it, asking for what is missing instead of making it.
+const EVIDENCE_IS_THE_AUTHORS: &str = "The author shows that evidence and you judge it. Where a \
+check's test or a run's evidence is missing from the pull request, or does not show what the check \
+states, that check does not hold: name it in your point and ask the author for it. Do not produce \
+it yourself.";
 
 /// When and how a refiner, author or reviewer records a choice on `issue`. The
 /// arbiter's choice is its ruling, already a decision, and an investigator's
@@ -798,10 +812,10 @@ fn role_parts(
         )
     };
     let area_read = if repos.is_empty() {
-        ""
+        format!(" PROJECT is {}.", id.project)
     } else {
-        " Do this for each of the area's repositories the change may touch, at the head of its \
-         own default branch; clone one you have no checkout of, outside this folder."
+        " Do this for each of the area's repositories the change may touch, naming it as PROJECT."
+            .to_string()
     };
     let pointer = cut_pointer(id);
     // An author started on an issue that came back hears what to fix first, and
@@ -830,13 +844,10 @@ fn role_parts(
         Role::Refiner => {
             let mut parts = vec![Part::Whole(format!(
                 "Refine {id}: {title}. It is {source}.\n\
-                 {LEAVE_THE_FOLDER}\n{area_note}Read the issue. {code}{area_read} Change no file here.\n",
+                 {LEAVE_THE_FOLDER}\n{area_note}Read the issue. Read the code it touches at the head \
+                 of the repository's default branch with temet-work show and temet-work search, not \
+                 as the files in this folder stand.{area_read} Change no file here.\n",
                 title = issue.title,
-                code = at_the_default_branch(
-                    "Read the code it touches at the current head of the repository's default branch",
-                    "this folder",
-                    "outside this folder",
-                ),
             ))];
             // Sent back by a person: the plan on record is the one this replaces.
             if issue.plan.is_some() {
@@ -923,8 +934,13 @@ fn role_parts(
                 &Passage::Review,
                 format!(
                     "{LEAVE_THE_FOLDER}\n\
-                     Read the whole change, not only the last commit. Run the checks yourself where you can, \
-                     in that separate checkout.\n\
+                     Read the whole change, not only the last commit: temet-work change {id} prints each \
+                     open pull request whole, from where its branch left the default branch, and with \
+                     --by-commit each commit with its id and message. Read a file as the pull request has \
+                     it with temet-work show PROJECT PATH --at {id}, and search there with temet-work \
+                     search PROJECT PATTERN --at {id}. temet-work ci {id} prints each check's state and \
+                     the output of each failing one: its result shows whether the tests pass, so judge \
+                     the code and its tests by reading them, and do not run them again.\n\
                      {hold}\n",
                     hold = hold_to_the_issue(id),
                 ),
@@ -960,8 +976,10 @@ fn role_parts(
                 &Passage::Review,
                 format!(
                     "{LEAVE_THE_FOLDER}\n\
-                     Read the pull request and the review rounds listed above, with the author's replies; \
-                     temet-work issue {id} lists the rounds again. Decide whether it merges.\n\
+                     Read the pull request with temet-work change {id} (with --by-commit for each \
+                     commit), its files with temet-work show PROJECT PATH --at {id}, and CI's results \
+                     with temet-work ci {id}. Read the review rounds listed above, with the author's \
+                     replies; temet-work issue {id} lists the rounds again. Decide whether it merges.\n\
                      {hold}\n",
                     hold = hold_to_the_issue(id),
                 ),
@@ -1712,6 +1730,8 @@ pub fn next_round_hearing(
     parts.extend(to_judge(issue, round, &cut_pointer(id)));
     parts.push(Part::Whole(format!(
         "{LEAVE_THE_FOLDER}\n\
+         temet-work change {id} prints the change as it is now, and temet-work ci {id} CI's results \
+         for it.\n\
          {hold}\n",
         hold = hold_to_the_issue(id),
     )));
@@ -2017,9 +2037,11 @@ pub(crate) mod tests {
         let told = [
             "an author may be changing files in it or be given it while you work",
             "Do not switch its branch or change any file in it.",
-            "Read a pull request's changes from its code host.",
-            "To run checks, make a separate checkout of the pull request (with none, of the commit \
-             you need) outside this folder, and remove it when you are done.",
+            "Make no checkout or clone of any repository, build nothing and run no tests: CI runs \
+             the checks on every pull request.",
+            "temet-work show PROJECT PATH prints a file",
+            "temet-work search PROJECT PATTERN prints each line that matches PATTERN",
+            "Add --at ISSUE to read at the head of that issue's pull request",
         ];
         for role in [Role::Refiner, Role::Reviewer, Role::Arbiter] {
             for shared in [false, true] {
@@ -2036,15 +2058,37 @@ pub(crate) mod tests {
                 }
             }
         }
+        let id = &issue.id;
         let reviewer = lamp_task(Role::Reviewer, &issue);
+        for line in [
+            format!("temet-work change {id} prints each open pull request whole"),
+            format!("temet-work show PROJECT PATH --at {id}"),
+            format!("temet-work ci {id} prints each check's state"),
+            "judge the code and its tests by reading them, and do not run them again.".to_string(),
+        ] {
+            assert!(reviewer.contains(&line), "missing {line:?} in:\n{reviewer}");
+        }
+        let arbiter = lamp_task(Role::Arbiter, &issue);
         assert!(
-            reviewer.contains("Run the checks yourself where you can, in that separate checkout."),
-            "{reviewer}"
+            arbiter.contains(&format!("CI's results with temet-work ci {id}")),
+            "{arbiter}"
         );
         // A running reviewer hears it again on each later round.
         let again = next_round(&issue, 2, &[], &[]);
         for line in told {
             assert!(again.contains(line), "missing {line:?} in:\n{again}");
+        }
+        assert!(
+            again.contains(&format!("temet-work change {id} prints the change as it is now")),
+            "{again}"
+        );
+        // No reader is sent to a checkout of its own or to run the checks, and
+        // evidence the author did not give is asked for, not made.
+        for text in [&reviewer, &arbiter, &again] {
+            assert!(text.contains(EVIDENCE_IS_THE_AUTHORS), "{text}");
+            for gone in ["separate checkout", "Run the checks yourself", "git show"] {
+                assert!(!text.contains(gone), "{gone:?} in:\n{text}");
+            }
         }
     }
 
@@ -3276,15 +3320,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refiner_reads_the_default_branch_not_the_files_in_its_folder() {
-        let code = "Read the code it touches at the current head of the repository's default \
-                    branch, not as the files in this folder stand: fetch, then read with git \
-                    show from the remote-tracking branch the fetch updated (a local branch may be \
-                    behind), or in a separate checkout of that commit outside this folder, which \
-                    you remove when you are done. Fetching is allowed: it moves no branch and \
-                    changes no file an author works on.";
-        let each = " Do this for each of the area's repositories the change may touch, at the head \
-                    of its own default branch; clone one you have no checkout of, outside this \
-                    folder.";
+        let code = "Read the code it touches at the head of the repository's default branch with \
+                    temet-work show and temet-work search, not as the files in this folder stand.";
+        let each = " Do this for each of the area's repositories the change may touch, naming it \
+                    as PROJECT.";
         let area = [ProjectId::new("ui"), ProjectId::new("docs")];
         for repos in [&area[..0], &area[..]] {
             for shared in [false, true] {
@@ -3293,18 +3332,15 @@ pub(crate) mod tests {
                     ..Workplace::default()
                 };
                 let task = write(Role::Refiner, &lamp_issue(), None, repos, place, &[], &[]).task;
-                let each = if repos.is_empty() { "" } else { each };
+                let project = format!(" PROJECT is {}.", lamp_issue().id.project);
+                let each = if repos.is_empty() { project.as_str() } else { each };
                 let told = format!("Read the issue. {code}{each} Change no file here.\n");
                 assert!(task.contains(&told), "shared {shared}:\n{task}");
                 // Nothing else in the brief sends it to read code.
                 let task_without_notes = without_how_to_note(task.clone(), Role::Refiner);
                 let mut rest = reading(&task_without_notes);
-                rest.retain(|s| !told.contains(s));
-                assert_eq!(
-                    rest,
-                    ["Read a pull request's changes from its code host."],
-                    "{task}"
-                );
+                rest.retain(|s| !told.contains(s) && !LEAVE_THE_FOLDER.contains(s));
+                assert_eq!(rest, Vec::<&str>::new(), "{task}");
                 assert!(!task.contains("touches in this folder"), "{task}");
             }
         }

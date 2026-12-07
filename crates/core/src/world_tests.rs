@@ -1495,7 +1495,9 @@ fn a_single_repository_reviewer_is_told_as_before() {
             ),
             "{text}"
         );
-        for not in ["temet-work change", "REPO", "several repositories"] {
+        // Every reviewer is told `temet-work change`; only one of several
+        // repositories is told to read each pull request in order.
+        for not in ["`temet-work change", "REPO", "several repositories"] {
             assert!(!text.contains(not), "{not} in:\n{text}");
         }
     }

@@ -668,7 +668,9 @@ fn an_arbiter_is_given_every_review_round_with_each_reply_and_state() {
     assert!(!last.contains("resolved by"), "{brief}");
     assert!(
         brief.contains(
-            "Read the pull request and the review rounds listed above, with the author's \
+            "Read the pull request with temet-work change watch#4 (with --by-commit for each \
+             commit), its files with temet-work show PROJECT PATH --at watch#4, and CI's results \
+             with temet-work ci watch#4. Read the review rounds listed above, with the author's \
              replies; temet-work issue watch#4 lists the rounds again. Decide whether it merges."
         ),
         "{brief}"
