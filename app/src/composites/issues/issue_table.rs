@@ -17,6 +17,7 @@ use crate::components::labels::stage_tag::{Stage, StageTag};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::html_table::HTMLTable;
 use crate::components::lists::table_row::{CellKind, TableRow, Td, Th, key_width};
+use crate::composites::issues::issue_card::{IssueCardAgent, agent_tag};
 use crate::theme::size::{self, IssueColumns};
 use crate::theme::space;
 
@@ -32,8 +33,9 @@ pub struct IssueSummary {
     pub group: Option<SharedString>,
     /// Its milestone, shown in the Milestone column when `show_milestone` is set.
     pub milestone: Option<SharedString>,
-    /// The agent holding it, role and runtime; the table shows None when there is none.
-    pub agent: Option<SharedString>,
+    /// The live agents on it, each drawn in the Agent column as its card draws it, with its
+    /// state; the cell is empty when there is none.
+    pub agents: Vec<IssueCardAgent>,
     /// How long ago it changed, such as "4 min ago".
     pub updated: SharedString,
     /// How many decisions the agents took on it are still open to overturn, said under its
@@ -163,8 +165,8 @@ impl IssueTable {
     }
 
     /// Whether the Agent column shows. Left out, it shows unless the title would lose its room
-    /// even without the Updated column. Set it false when no agent runs, so a column of None
-    /// takes no room.
+    /// even without the Updated column. Set it false when no agent runs, so a column of empty
+    /// cells takes no room.
     pub fn show_agent(mut self, show: bool) -> Self {
         self.show_agent = Some(show);
         self
@@ -327,8 +329,14 @@ impl RenderOnce for IssueTable {
                 row = row.child(Td::new(issue.milestone.unwrap_or_default()));
             }
             if show_agent {
-                let agent = issue.agent.unwrap_or_else(|| "None".into());
-                row = row.child(Td::new(agent).kind(CellKind::Quiet));
+                row = row.child(Td::element(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(space::s2(cx))
+                        .children(issue.agents.iter().map(|a| agent_tag(a, cx))),
+                ));
             }
             if show_updated {
                 row = row.child(Td::new(issue.updated).kind(CellKind::Quiet));

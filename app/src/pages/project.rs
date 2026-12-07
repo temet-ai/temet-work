@@ -1852,6 +1852,13 @@ impl Render for Project {
             // Every table takes the width of the longest key on the page, so their Key columns
             // line up.
             let key_width = key_column(view.milestones.iter().flat_map(|m| &m.issues), cx);
+            // The Agent column shows in every table while an agent is on any issue of the page,
+            // so the panels keep one set of columns, and in none when no agent is.
+            let any_agent = view
+                .milestones
+                .iter()
+                .flat_map(|m| &m.issues)
+                .any(|i| !i.agents.is_empty());
             match self.grouping.table() {
                 None => {
                     for m in &view.milestones {
@@ -1869,8 +1876,7 @@ impl Render for Project {
                         .key_width(key_width)
                         .selected(selected.clone())
                         .on_select(open.clone())
-                        // The agents and their issues are the left column's to show.
-                        .show_agent(false);
+                        .show_agent(any_agent);
                         shell = shell.child(panel.child(table));
                     }
                 }
@@ -1892,7 +1898,7 @@ impl Render for Project {
                         .show_milestone(true)
                         .selected(selected.clone())
                         .on_select(open.clone())
-                        .show_agent(false);
+                        .show_agent(any_agent);
                     shell = shell.child(panel.child(table));
                 }
             }

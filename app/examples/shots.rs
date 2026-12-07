@@ -800,6 +800,7 @@ fn running(id: &str) -> IssueCardAgent {
         id: id.to_string().into(),
         label: id.to_string().into(),
         status: Status::Running,
+        stopped: false,
     }
 }
 
@@ -1199,7 +1200,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
         stage,
         group: None,
         milestone: None,
-        agent: Some(st(agent)),
+        agents: vec![running(agent)],
         updated: st(updated),
         decisions: 0,
     };
@@ -1266,7 +1267,7 @@ fn radar_issues(id: &'static str) -> IssueTable {
         stage,
         group: None,
         milestone: None,
-        agent: Some(st(agent)),
+        agents: vec![running(agent)],
         updated: st(updated),
         decisions: 0,
     };
@@ -1308,7 +1309,7 @@ fn by_stage_with_milestone() -> IssueTable {
         stage,
         group: None,
         milestone: Some(st(milestone)),
-        agent: None,
+        agents: Vec::new(),
         updated: st(updated),
         decisions: 0,
     };

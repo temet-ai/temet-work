@@ -3,9 +3,10 @@
 //! button at the top right opens its actions menu. A movable card is dragged to another stage, and
 //! an agent from the left column is dropped on it to assign it. With `decisions`, its foot says
 //! how many decisions the agents took on it are still open ("11 decisions"), in the same quiet
-//! text as its age; the phrase ticks when the count changes. `agents` is for a board shown
-//! without the left column: an agent added draws its tag in from its left edge, and one taken off
-//! leaves back to its left edge before the foot closes up (join).
+//! text as its age; the phrase ticks when the count changes. `agents`, the live agents on the
+//! issue, each a tag with its state on a line above the foot, so the board shows which issues are
+//! being worked on: an agent added draws its tag in from its left edge, and one taken off leaves
+//! back to its left edge before the line closes up (join).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,12 +14,13 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AppContext, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement, Window,
-    div,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div,
 };
 
 use crate::components::controls::button::{Button, Size, Variant};
-use crate::components::labels::icon::IconName;
+use crate::components::labels::attention_text::AttentionText;
+use crate::components::labels::icon::{Icon, IconName};
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::{Status, StatusTag};
 use crate::components::labels::text::{Text, TextRole};
@@ -27,6 +29,7 @@ use crate::components::overlays::popover::Popover;
 use crate::components::surfaces::card::Card;
 use crate::composites::issues::dragged_card::DraggedCard;
 use crate::composites::navigation::group_list::AgentDrag;
+use crate::theme::{size, space};
 
 /// An agent on the card.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +40,29 @@ pub struct IssueCardAgent {
     pub label: SharedString,
     /// The agent's state, as a StatusTag.
     pub status: Status,
+    /// A person stopped it: its tag says so in place of its state, as the left column does.
+    pub stopped: bool,
+}
+
+/// An agent's tag, on a card or in the issue table's Agent cell: its state and name, or the Stop
+/// icon and its name in the attention colour when a person stopped it.
+pub fn agent_tag(agent: &IssueCardAgent, cx: &App) -> AnyElement {
+    if agent.stopped {
+        return AttentionText::new()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::s1(cx))
+                    .whitespace_nowrap()
+                    .child(Icon::new(IconName::Stop).standard_at(size::small_icon(cx)))
+                    .child(agent.label.clone()),
+            )
+            .into_any_element();
+    }
+    StatusTag::new(agent.status)
+        .children(agent.label.clone())
+        .into_any_element()
 }
 
 /// What a card carries while it is dragged: its key, and the lane and stage it is dragged from
@@ -293,7 +319,7 @@ impl RenderOnce for IssueCard {
         let mut drawn_tags: Vec<AnyElement> = Vec::new();
         let mut kept: Vec<SharedString> = Vec::new();
         for tag in tags {
-            let el = StatusTag::new(tag.agent.status).children(tag.agent.label.clone());
+            let el = agent_tag(&tag.agent, cx);
             let el = match (tag.leaving, tag.joined) {
                 (Some(since), _) => {
                     let gone = Clip::playing(steps::JOIN_OUT, since, el, window, cx);
@@ -377,7 +403,8 @@ impl RenderOnce for IssueCard {
         let mut el = Card::new(id, self.key.clone(), self.title.clone())
             .selected(self.selected)
             .target(over)
-            .foot(drawn_tags.into_iter().chain(dropping).chain(decisions))
+            .tags(drawn_tags)
+            .foot(dropping.into_iter().chain(decisions))
             .updated(updated)
             .debug_selector(|| selector)
             .track_focus(&focus);

@@ -1,5 +1,5 @@
-//! A card on the board: its key and actions button at the top, its title up to three lines, and a
-//! foot of tags and notes with how long ago it changed at the right. The panel ground in a 1 px
+//! A card on the board: its key and actions button at the top, its title up to three lines, a line
+//! of tags when it has any, and a foot of tags and notes with how long ago it changed at the right. The panel ground in a 1 px
 //! edge, the hover ground under the pointer and the focus ring from the keyboard; `selected` is
 //! the selected wash with a line above and below, `target` a line all round while something
 //! dragged is over it. The user adds what a press, a key or a drag does.
@@ -39,6 +39,7 @@ pub struct Card {
     key: SharedString,
     actions: Option<(AnyElement, bool)>,
     title: SharedString,
+    tags: Vec<AnyElement>,
     foot: Vec<AnyElement>,
     updated: Option<AnyElement>,
 }
@@ -57,6 +58,7 @@ impl Card {
             key: key.into(),
             actions: None,
             title: title.into(),
+            tags: Vec::new(),
             foot: Vec::new(),
             updated: None,
         }
@@ -78,6 +80,13 @@ impl Card {
     /// `shown`; it keeps its place, so nothing moves when it shows, and takes clicks while hidden.
     pub fn actions(mut self, actions: impl IntoElement, shown: bool) -> Self {
         self.actions = Some((actions.into_any_element(), shown));
+        self
+    }
+
+    /// Tags on a line of their own between the title and the foot, wrapping, so cards with tags
+    /// keep one height of foot.
+    pub fn tags(mut self, items: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.tags.extend(items);
         self
     }
 
@@ -217,6 +226,14 @@ impl RenderOnce for Card {
                         .child(updated)
                 }))
         });
-        el.child(head).child(title).children(foot)
+        let tags = (!self.tags.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::s2(cx))
+                .children(self.tags)
+        });
+        el.child(head).child(title).children(tags).children(foot)
     }
 }
