@@ -476,13 +476,17 @@ const COUNT: Change = Change {
 };
 
 #[test]
-fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case() {
+fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case_and_a_watch_client_sees_no_case()
+ {
     let dir = test_folder("kept");
     let repo = repo(&dir, &[COUNT]);
     let daemon = start(&dir, &repo, &format!("case_test = \"{CASE_TEST}\"\n"));
+    let mut follower = Follower::of(&daemon);
     daemon.build();
-    let list = daemon.built(1, None);
+    let list = daemon.built(1, Some(&mut follower));
     assert!(line_of(&list, "1").contains("kept for implement"), "{list}");
+    follower.drain();
+    sees_no_case(&follower, &repo);
 
     let whole = daemon.case("1");
     let commits = &repo.changes["1"];
@@ -634,17 +638,9 @@ fn names_case(v: &serde_json::Value, key: &str) -> bool {
     }
 }
 
-#[test]
-fn a_watch_client_sees_no_case() {
-    let dir = test_folder("watch");
-    let repo = repo(&dir, &[COUNT]);
-    let daemon = start(&dir, &repo, &format!("case_test = \"{CASE_TEST}\"\n"));
-    let mut follower = Follower::of(&daemon);
-    daemon.build();
-    let list = daemon.built(1, Some(&mut follower));
-    assert!(line_of(&list, "1").contains("kept for implement"), "{list}");
-    follower.drain();
-
+/// Asserts that nothing `follower` heard names case 1 of `repo`, its canary, its commits,
+/// its diff, its text or the case worktree.
+fn sees_no_case(follower: &Follower, repo: &Repo) {
     let commits = &repo.changes["1"];
     assert!(follower.lines.len() > 1, "views came: {:?}", follower.lines);
     for line in &follower.lines {
