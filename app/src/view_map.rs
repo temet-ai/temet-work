@@ -470,6 +470,7 @@ pub fn card_agents(view: &View, issue: &str) -> Vec<IssueCardAgent> {
             id: s(a.id.0.clone()),
             label: s(a.id.0.clone()),
             status: agent_status(a.state).unwrap_or(Status::Idle),
+            stopped: a.stopped_by_person,
         })
         .collect()
 }
@@ -555,9 +556,6 @@ fn stage_counts(view: &View, issues: &[&Issue]) -> Vec<(Stage, usize)> {
 }
 
 fn summary(view: &View, issue: &Issue, now_ms: u64) -> IssueSummary {
-    let agents: Vec<&str> = running_on(view, &issue.id)
-        .map(|a| a.id.0.as_str())
-        .collect();
     IssueSummary {
         key: s(issue.id.clone()),
         title: s(issue.title.clone()),
@@ -569,7 +567,7 @@ fn summary(view: &View, issue: &Issue, now_ms: u64) -> IssueSummary {
                 .map_or_else(|| s(group.0.clone()), |g| s(g.name.clone()))
         }),
         milestone: issue.milestone.as_ref().map(|m| s(m.0.clone())),
-        agent: (!agents.is_empty()).then(|| s(agents.join(", "))),
+        agents: card_agents(view, &issue.id),
         updated: issue.updated_ms.map_or_else(|| s(""), |t| ago(now_ms, t)),
         decisions: view
             .decisions

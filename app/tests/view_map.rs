@@ -253,13 +253,21 @@ fn milestones_with_open_issues_carry_their_counts_due_dates_and_issues() {
     assert_eq!(first.stage, Stage::New);
     assert_eq!(first.group, None);
     assert_eq!(first.milestone.as_deref(), Some("The Clacks"));
-    assert_eq!(first.agent, None);
+    assert!(first.agents.is_empty());
     assert_eq!(first.updated.as_ref(), "12 min ago");
     let ringing = &clacks.issues[3];
     assert_eq!(ringing.key.as_ref(), "watch#4");
     assert_eq!(ringing.stage, Stage::InReview);
     assert_eq!(ringing.group.as_deref(), Some("Night Watch"));
-    assert_eq!(ringing.agent.as_deref(), Some("reviewer-3"));
+    assert_eq!(
+        ringing
+            .agents
+            .iter()
+            .map(|a| (a.label.as_ref(), a.status, a.stopped))
+            .collect::<Vec<_>>(),
+        [("reviewer-3", Status::Blocked, false)],
+        "the row names the agent on it with its state, as its card does"
+    );
     assert_eq!(ringing.updated.as_ref(), "9 min ago");
 }
 
@@ -364,7 +372,7 @@ fn each_card_has_its_open_decisions_and_its_live_agents() {
                 c.decisions,
                 c.agents
                     .iter()
-                    .map(|a| (a.label.to_string(), a.status))
+                    .map(|a| (a.label.to_string(), a.status, a.stopped))
                     .collect::<Vec<_>>(),
                 c.updated.clone().map(|u| u.to_string()),
             )
@@ -384,35 +392,35 @@ fn each_card_has_its_open_decisions_and_its_live_agents() {
                 "watch#2".to_string(),
                 Stage::Refining,
                 0,
-                vec![("refiner-1".to_string(), Status::Idle)],
+                vec![("refiner-1".to_string(), Status::Idle, true)],
                 Some("11 min ago".to_string())
             ),
             (
                 "watch#3".to_string(),
                 Stage::Working,
                 1,
-                vec![("author-2".to_string(), Status::Running)],
+                vec![("author-2".to_string(), Status::Running, false)],
                 Some("10 min ago".to_string())
             ),
             (
                 "watch#4".to_string(),
                 Stage::InReview,
                 1,
-                vec![("reviewer-3".to_string(), Status::Blocked)],
+                vec![("reviewer-3".to_string(), Status::Blocked, false)],
                 Some("9 min ago".to_string())
             ),
             (
                 "watch#5".to_string(),
                 Stage::Fixing,
                 0,
-                vec![("author-4".to_string(), Status::Failed)],
+                vec![("author-4".to_string(), Status::Failed, false)],
                 Some("8 min ago".to_string())
             ),
         ],
         "a card counts every decision a person can still overturn, whatever its cost: watch#3's \
          one, low to undo; watch#4's decision 2 is overturned, so one of its two is open. It \
          names each live agent on its issue with the agent's state, so the board shows which \
-         issues are being worked on"
+         issues are being worked on, and refiner-1 as stopped, as the left column does"
     );
 }
 
