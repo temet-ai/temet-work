@@ -1,14 +1,6 @@
-//! Each family's committed schema, `schema/<family>/v<major>.json`, is the one
-//! its wire types make, and its wire names every trait method that crosses a
-//! process boundary. After a change to a family's types, write the schema
-//! again with
-//!
-//! ```sh
-//! TEMET_WORK_WRITE_SCHEMA=1 cargo nextest run -p temet-work-conformance -E 'binary(schema)'
-//! ```
-//!
-//! which writes it only when the family's version follows the rule in
-//! `temet_work_conformance::schema` (`docs/extensions.md`, "The contracts").
+//! Each family's committed schema, `schema/<family>/v<major>.json`, is the one its wire
+//! types make. `TEMET_WORK_WRITE_SCHEMA=1` writes it again, when the family's version
+//! follows the rule in `temet_work_conformance::schema`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

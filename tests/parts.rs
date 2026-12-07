@@ -1,29 +1,6 @@
-//! The boundary rules, checked:
-//!
-//! - every crate but the core is a part, in `crates/parts/<name>`, a service,
-//!   in `crates/services/<name>`, or the conformance crate, in
-//!   `crates/conformance`;
-//! - the conformance crate depends on the core and the parts, tests the parts
-//!   and services, and nothing but the root package, for `temet-work ext
-//!   test`, depends on it; no build turns on a service's stand-ins (its
-//!   `fixture` feature);
-//! - no part depends on another part or on a service, and the core depends on
-//!   none;
-//! - a service depends on the parts it serves only, and serves each from a
-//!   module of the part's name, behind a feature of that name, that names no
-//!   other part;
-//! - no part names another, and the core names no tool or service;
-//! - no UI library is named outside a front end;
-//! - the root package registers each part, and each service in each part it
-//!   serves, behind its own feature, and takes a service with none of its parts
-//!   on;
-//! - the desktop app, `app/`, is a workspace of its own and depends on the core
-//!   only.
-//!
-//! A part is one job of the loop, such as the tracker or the harness. A service
-//! is one outside tool, serving each part it can: `github` serves the tracker
-//! (`github::tracker`) and the code host (`github::codehost`), and its features
-//! `tracker` and `codehost` are the parts it serves.
+//! The boundary rules between the core, the parts, the services, the conformance
+//! crate and the front ends, checked from the workspace's manifests and sources
+//! (`docs/architecture.md`).
 
 use std::path::{Path, PathBuf};
 
@@ -108,10 +85,9 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The workspace's packages, read from their manifests: the root package and
-/// every member the root's `[workspace] members` names, with a `*` standing for
-/// each folder inside. A dependency is named by its package, in every table of
-/// dependencies, as `cargo metadata` names it.
+/// The workspace's packages, read from their manifests: the root package and every
+/// member the root's `[workspace] members` names, each dependency named by its
+/// package as `cargo metadata` names it.
 fn workspace() -> Vec<Krate> {
     let manifest = |dir: &Path| -> toml::Table {
         let path = dir.join("Cargo.toml");
@@ -177,7 +153,6 @@ fn workspace() -> Vec<Krate> {
             } else {
                 Kind::Other
             };
-            // A table of dependencies, for every target and for each one.
             let tables_of = |table: &str| -> Vec<&toml::Table> {
                 let targets = m.get("target").and_then(toml::Value::as_table);
                 std::iter::once(m.get(table))
@@ -289,8 +264,6 @@ fn has_word(text: &str, word: &str) -> bool {
 fn lines_naming(k: &Krate, words: &[&str], whole: bool) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in sources(&k.dir) {
-        // Lowered once per file, and a file that holds none of the words
-        // anywhere is not read line by line.
         let lowered = text.to_lowercase();
         if !words.iter().any(|w| lowered.contains(w)) {
             continue;
@@ -456,11 +429,9 @@ fn no_part_names_another_and_core_names_none() {
         .iter()
         .filter(|k| matches!(k.kind, Kind::Part | Kind::Core))
     {
-        // Each file is read once, not once for each other crate.
         let files = sources(&k.dir);
         for (other, part) in others.iter().filter(|(o, _)| *o != k.name) {
             for (path, text) in &files {
-                // A file that holds the name nowhere is not read line by line.
                 for name in names_of(other, *part)
                     .into_iter()
                     .filter(|name| text.contains(name.as_str()))
@@ -632,8 +603,6 @@ fn the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it() {
             ));
         }
     }
-    // The root package alone may take its checks, for `temet-work ext test`,
-    // which runs them through the bridge against an extension.
     for k in ws
         .iter()
         .filter(|k| k.deps.contains(&c.name) && k.name != APP)
@@ -706,8 +675,6 @@ fn the_app_depends_on_the_core_only() {
                 .and_then(toml::Value::as_str)
                 .unwrap_or(name);
             let path = spec.get("path").and_then(toml::Value::as_str);
-            // A crate from the registry is not ours, whatever its name: the
-            // app's `notify` is the file watcher, not the notify part.
             let registry = spec.is_str() || (path.is_none() && spec.get("version").is_some());
             let ours = !registry
                 && (members.iter().any(|m| m == package)

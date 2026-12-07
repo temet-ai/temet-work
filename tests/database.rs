@@ -1,9 +1,6 @@
-//! The daemon keeps its state in PostgreSQL: it does not start without
-//! `[store] database` or on a database that lacks a migration, and says what
-//! to do; `temet-workd import` moves an event log in and `verify` agrees with
-//! it; and a daemon starts from what the database holds without reading its
-//! events. That `temet-work status` shows the database's figures is checked
-//! on the running daemon of `tests/web.rs`.
+//! The daemon keeps its state in PostgreSQL: it does not start without a migrated
+//! database, `temet-workd import` moves an event log in and `verify` agrees with it,
+//! and a daemon starts from what the database holds without reading its events.
 
 #![cfg(all(feature = "store-jsonl", feature = "store-postgres"))]
 
@@ -35,10 +32,8 @@ fn ankh(n: usize) -> IssueId {
     IssueId::new("ankh", n.to_string())
 }
 
-/// `total` events: a project and 12 issues, each synced in turn, a quarter of
-/// them closed in the tracker at the last. Few issues, because a replay marks
-/// every issue after every event: 2,000 issues took import and verify of
-/// 10,000 events past 20 s in a debug build.
+/// `total` events: a project and 12 issues, each synced in turn, a quarter of them
+/// closed in the tracker at the last.
 fn synced(total: usize) -> Vec<Event> {
     const ISSUES: usize = 12;
     let mut events = vec![
@@ -63,8 +58,6 @@ fn synced(total: usize) -> Vec<Event> {
                 milestone: None,
                 depends_on: vec![],
                 order: n as u64,
-                // The last round may be cut short at the total, so the
-                // closing comes in the two last.
                 closed: round + 2 >= rounds && n % 4 == 0,
             });
         }
@@ -100,15 +93,11 @@ fn a_daemon_on_a_database_missing_a_migration_does_not_start_and_names_it() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("lacks the migration 2026"), "{said}");
     assert!(said.contains("temet-workd migrate"), "{said}");
-    // The ledger lost its rows, not the schema: migrate puts them back by
-    // applying the migration again, which a database with the tables refuses.
     assert_eq!(db.events_of("Held"), 0);
 }
 
-/// An imported log verifies, a second import is refused, and a daemon then
-/// starts from it without reading its events. The start counts the
-/// statements that read events, which stay at none however long the log is,
-/// so 60 events, five syncs of each of 12 issues, show it as 10,000 did.
+/// An imported log verifies, a second import is refused, and a daemon then starts
+/// from it with no statement that reads events.
 #[test]
 fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of_its_events() {
     let db = Database::new();
@@ -122,13 +111,11 @@ fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("replayed 60 events"), "{said}");
     assert!(said.contains("holds what its events replay to"), "{said}");
-    // A second import into a database that holds events is refused.
     let again = db.workd(&dir, "", &["import", file.to_str().expect("UTF-8")]);
     assert!(!again.status.success(), "{again:?}");
     let said = String::from_utf8_lossy(&again.stderr);
     assert!(said.contains("already holds events"), "{said}");
 
-    // The reads of events go from a cursor; a start sends none.
     let reads = db.calls_like("%(xid, position) >%");
     let started = Instant::now();
     let project = "[[project]]\nid = \"ankh\"\nrepo = \"github:ankh-morpork/watch\"\n\
@@ -144,7 +131,6 @@ fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of
     assert!(took < Duration::from_secs(2), "the start took {took:?}");
     let status = String::from_utf8_lossy(&out.stdout);
     assert!(status.contains("ankh#1 "), "{status}");
-    // A closed issue is done, and its world holds it.
     let world = db.world();
     assert_eq!(world.issues.len(), 12);
     assert_eq!(

@@ -1,7 +1,6 @@
-//! A save of the machine file while the daemon runs, through its watch and its
-//! loop: a file in the shape before #271, and one naming a value that is not
-//! true of this machine, are each refused and listed as a problem, and the last
-//! good file's values stay (decision 123, plan checks 21 and 23).
+//! A save of the machine file while the daemon runs: a file in the old shape, and one
+//! naming a value that is not true of this machine, are each refused and listed as a
+//! problem, and the last good file's values stay.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -98,7 +97,6 @@ fn start(at: &Path, config: &Path, text: &str) {
         .watch_config(config.to_path_buf(), text.to_string())
         .expect("watched");
     let listener = socket::bind(at).expect("bind");
-    // Only reads are sent here, which need no person token.
     daemon.take_requests(socket::listen_on_with(
         listener,
         daemon.views(),
@@ -156,7 +154,6 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
     let at = dir.join("d.sock");
     start(&at, &config, &good);
     let mut follower = follow(&at);
-    // A file in the old shape.
     save(
         &config,
         "[[project]]\nid = \"watch\"\ntracker = \"github\"\nname = \"ankh-morpork/watch\"\n",
@@ -172,7 +169,6 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
         view.projects.iter().any(|p| p.id.0 == "watch"),
         "the good file's project stays"
     );
-    // A file whose checkout is not there.
     save(&config, &file(&dir.join("gone")));
     let view = view_saying(&mut follower, "not true of this machine");
     assert!(

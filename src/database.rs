@@ -21,10 +21,9 @@ pub fn missing(config_path: &Path) -> String {
     )
 }
 
-/// The database's address, from the reference `[store] database` holds: the
-/// value of the variable `env:NAME` names, or the text of the file
-/// `file:PATH` names, which only its owner may read. The error never holds
-/// the address.
+/// The database's address, from the reference `[store] database` holds: the value of
+/// the variable `env:NAME` names, or the text of the owner-only file `file:PATH`
+/// names. The error never holds the address.
 pub fn address(reference: &str) -> Result<String, String> {
     let found = if let Some(name) = reference.strip_prefix("env:") {
         std::env::var(name)
@@ -78,8 +77,7 @@ pub fn options(config: &Config, config_path: &Path) -> Result<PgConnectOptions, 
 }
 
 /// Who this daemon is in the database, as its claims and events name it: the
-/// machine file's `daemon_host`, else the machine's name. The same across
-/// restarts, so a daemon that starts again takes its own claims back at once.
+/// machine file's `daemon_host`, else the machine's name, the same across restarts.
 pub fn daemon_id(config: &Config) -> String {
     config.daemon_host.clone().unwrap_or_else(|| {
         rustix::system::uname()
@@ -107,10 +105,9 @@ pub async fn migrate(options: &PgConnectOptions) -> Result<String, String> {
     })
 }
 
-/// `temet-workd import FILE`: moves the event log at `file` into the
-/// database, in one transaction, and says what it holds. The database must
-/// hold no event yet. The daemon that writes the log must be stopped first, or
-/// what it writes after the read is not moved.
+/// `temet-workd import FILE`: moves the event log at `file` into the database, which
+/// must hold no event yet, in one transaction, and says what it holds. Stop the
+/// daemon that writes the log first.
 #[cfg(feature = "store-jsonl")]
 pub async fn import(
     options: &PgConnectOptions,

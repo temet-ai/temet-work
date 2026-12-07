@@ -1,20 +1,6 @@
-//! The runner contract against every runner in this repository that runs
-//! without a terminal service: the fake, with the runners it must reject, and
-//! tmux on recorded output. herdr's run reaches herdr-core, so it is in
-//! `tests/live.rs`.
-//!
-//! The tmux run is replayed from `tests/recordings/tmux-runner.jsonl`, the
-//! tmux calls a live run made and what tmux answered, so it needs no tmux.
-//! The live run starts real sessions on a tmux server of its own
-//! (`tmux -L temet-work-contract`), so it runs only with the `live` feature
-//! and with the sandbox off; with `TEMET_WORK_RECORD=1` it writes the
-//! recording again:
-//!
-//! ```sh
-//! TEMET_WORK_SANDBOX= TEMET_WORK_RECORD=1 cargo nextest run -p temet-work-conformance --features live --run-ignored only -E 'test(tmux)'
-//! ```
-//!
-//! A change to the calls `tmux::server` sends needs a new recording.
+//! The runner contract against the fake, the runners it must reject, and tmux replayed
+//! from `tests/recordings/tmux-runner.jsonl`. The live tmux run, with the `live`
+//! feature and the sandbox off, writes that recording again under `TEMET_WORK_RECORD=1`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -183,8 +169,6 @@ impl Harness for OnTmux {
     }
 
     fn prompt_program(&self) -> Option<Vec<String>> {
-        // Claude Code's permission prompt, as recorded in tmux's tests/screens,
-        // then a program that waits.
         Some(vec![
             "sh".into(),
             "-c".into(),
@@ -193,7 +177,6 @@ impl Harness for OnTmux {
     }
 
     fn machine(&self) -> Option<String> {
-        // tmux runs agents on this machine only.
         None
     }
 

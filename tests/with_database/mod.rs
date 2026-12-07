@@ -1,8 +1,6 @@
-//! A database of a test's own for each `temet-workd` the test starts, on the
-//! test server (`scripts/test-postgres up`), copied from the migrated
-//! template and dropped when the test ends. The machine file names it as
-//! `[store] database = "env:TEMET_WORK_TEST_STORE"`, and [`Database::on`] sets
-//! that variable on the daemon's command.
+//! A database of a test's own for each `temet-workd` the test starts, copied from the
+//! migrated template on the test server and dropped when the test ends; the machine
+//! file names it through `TEMET_WORK_TEST_STORE`, which [`Database::on`] sets.
 
 #![allow(dead_code)]
 
@@ -123,12 +121,10 @@ impl Database {
             .unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// One round of a daemon on this database in the test's process, as
-    /// `temet-workd --once` runs it and through the same functions, on the
-    /// machine file `config` in `dir`, held when `hold`: what `status` prints
-    /// after it, or why the start was refused.
+    /// One round of a daemon on this database in the test's process, as `temet-workd
+    /// --once` runs it, on the machine file `config` in `dir`, held when `hold`: what
+    /// `status` prints after it, or why the start was refused.
     pub fn round_here(&self, dir: &Path, config: &str, hold: bool) -> Result<String, String> {
-        // The parts' services and the store run on the runtime, as in the daemon.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

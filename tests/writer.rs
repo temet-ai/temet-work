@@ -1,7 +1,6 @@
-//! The writer task, with the store part's fake: a reply leaves only once its
-//! batch is committed, the loop goes on applying while a commit is out, the
-//! batches queued meanwhile go in one commit, and a commit that fails answers
-//! why, starts none of its work and leaves the daemon on what the store holds.
+//! The writer task, with the store part's fake: a reply leaves only once its batch is
+//! committed, batches queued meanwhile go in one commit, and a commit that fails
+//! answers why and starts none of its work.
 
 #![cfg(feature = "store")]
 
@@ -23,10 +22,9 @@ const AT_ONCE: Duration = Duration::from_secs(2);
 /// How long a test waits to see that something does not come.
 const A_WHILE: Duration = Duration::from_millis(20);
 
-/// A part that says, at the end of each batch, whether the world it sees is
-/// held, and asks for one piece of work each time the world becomes held. The
-/// work counts its runs; the part keeps each note it is given. It gives the
-/// daemon's time zone, `offset_s` east of UTC, when it has one.
+/// A part that says at the end of each batch whether the world is held, asks for one
+/// counted piece of work each time it becomes held, keeps each note it is given, and
+/// gives the daemon's time zone, `offset_s` east of UTC, when it has one.
 struct Watcher {
     seen: Sender<bool>,
     held: bool,
@@ -122,7 +120,6 @@ impl Running {
             ran,
             notes,
         };
-        // The first batch, before any request, sees a world not held.
         running.until(false);
         running
     }
@@ -206,7 +203,6 @@ fn the_loop_applies_while_a_commit_is_out() {
     called(&fake, 1);
     assert_eq!(fake.commits(), [1], "the first commit is out");
     let resumed = daemon.send(Command::Resume);
-    // The resume is applied while the hold's commit is still out.
     daemon.until(false);
     assert_eq!(fake.commits(), [1]);
     fake.release();
@@ -230,9 +226,6 @@ fn queued_batches_go_in_one_commit() {
         replies.push(daemon.send(command));
         daemon.until(held);
     }
-    // The part sees a batch end a moment before the loop sends it to the
-    // writer, so the last one may not be queued yet. The loop ends its
-    // batches in turn: once the next has ended, the last was sent.
     let _status = daemon.send(Command::Status);
     daemon.until(false);
     fake.release();
@@ -253,7 +246,6 @@ fn a_failed_commit_answers_why_and_reloads() {
     let held = daemon.send(Command::Hold);
     daemon.until(true);
     called(&fake, 1);
-    // A second batch queues behind the first; it rests on it.
     let resumed = daemon.send(Command::Resume);
     daemon.until(false);
     fake.fail_next("the disk is full");
@@ -264,8 +256,6 @@ fn a_failed_commit_answers_why_and_reloads() {
     assert!(second.contains("the disk is full"), "{second}");
     assert!(fake.events().is_empty(), "nothing kept");
 
-    // The daemon goes on from what the store holds: a world never held. The
-    // work the failed batch decided on never ran, and its part heard why.
     let status = done(&daemon.send(Command::Status));
     assert!(!status.starts_with("Held"), "{status}");
     assert_eq!(*daemon.ran.lock().expect("ran"), 0);
@@ -277,7 +267,6 @@ fn a_failed_commit_answers_why_and_reloads() {
         "{notes:?}"
     );
 
-    // What comes next is kept, and its work runs.
     assert!(done(&daemon.send(Command::Hold)).starts_with("held"));
     let events: Vec<_> = fake.events().into_iter().map(|(_, e)| e).collect();
     assert_eq!(events, [temet_work_core::Event::Held]);
@@ -318,8 +307,6 @@ fn a_command_waiting_on_work_whose_commit_fails_is_answered_why() {
     let held = daemon.send(Command::Hold);
     daemon.until(true);
     called(&fake, 1);
-    // A person's refine waits on the tracker taking the new title: its work
-    // goes out in the next batch, which rests on the hold.
     let refined = daemon.send(Command::Refine {
         issue,
         title: Some("Mend the clock by dusk".into()),
@@ -405,13 +392,9 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
     assert!(read(&timeline).contains("watered"));
     assert!(read(&notes).contains("watered"));
     assert!(read(&search).contains("watered"));
-    // Written behind the daemon's back: the repeats send nothing to the store,
-    // so they do not see it.
     store::block_on(fake.commit(vec![behind])).expect("kept");
     assert!(!read(&notes).contains("wick"));
     assert!(!read(&search).contains("wick"));
-    // The follower hears the other daemon's issue stream. Its history and
-    // every note search must refresh without waiting for a local write.
     keep.followed(&store::contract::Page {
         events: vec![store::contract::Followed {
             cursor: Default::default(),
@@ -426,15 +409,12 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
     assert!(read(&timeline).contains("wick"));
     assert!(read(&notes).contains("wick"));
     assert!(read(&search).contains("wick"));
-    // A commit through the daemon on the issue drops its answers and every
-    // search, so the next reads go to the store.
     store::block_on(keep.commit(vec![through])).expect("kept");
     let again = read(&notes);
     assert!(
         again.contains("wick") && again.contains("cracked"),
         "{again}"
     );
-    // A note on another issue drops every search, and not this issue's notes.
     let before = read(&search);
     assert!(!before.contains("leans"), "{before}");
     store::block_on(keep.commit(vec![elsewhere])).expect("kept");
@@ -446,8 +426,6 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
 fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
     let fake = Fake::default();
     let keep = Keep::store(Arc::new(fake.clone()));
-    // Logged a second apart from 14 Nov 2023, 22:13:21 UTC, which is 15 Nov,
-    // 00:13:21 in the daemon's zone, two hours east of UTC.
     let (batches, world) = store::tests::made(vec![
         vec![noted("1", 1, "The lamp oil is watered")],
         vec![noted("2", 2, "The lamp post leans")],
@@ -463,14 +441,11 @@ fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
         text.starts_with("scores by stage\nissues:\n  all  n=2"),
         "{text}"
     );
-    // 15 Nov starts at 14 Nov, 22:00 UTC in the daemon's zone, before both
-    // events; in UTC it would start after them.
     let text = done(&daemon.send(scores(
         Some(temet_work_core::scores::By::Project),
         Some("2023-11-15"),
     )));
     assert!(text.contains("issues:\n  ankh  n=2"), "{text}");
-    // 16 Nov starts after both, in the daemon's zone and in UTC.
     let text = done(&daemon.send(scores(None, Some("2023-11-16"))));
     assert!(text.contains("issues:\n  none\nsteps:\n  none"), "{text}");
     let why = refused(&daemon.send(scores(None, Some("16 Nov"))));

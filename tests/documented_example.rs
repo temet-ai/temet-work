@@ -43,8 +43,6 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
     }
     assert!(!config.groups.is_empty(), "the example has a group");
     let models: Vec<&str> = config.agents.iter().map(|a| a.model.as_str()).collect();
-    // The arguments a started agent's program is given, without its task, the
-    // last one, and a Claude or Gemini agent's session id, fresh at each start.
     let mut argv = |effect: Effect, world: &World| -> Vec<String> {
         let Outcome::Done { effects, .. } = runtime.carry_out(&effect, world, 0) else {
             panic!("{effect:?} was not carried out");
@@ -105,7 +103,6 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
                 agent.id
             );
             assert_eq!(args[0], agent.runtime, "{what}");
-            // opencode takes the effort as the model's variant.
             let named: Vec<&str> = args
                 .iter()
                 .map(|a| a.split_once('#').map_or(a.as_str(), |(m, _)| m))

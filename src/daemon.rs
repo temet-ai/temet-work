@@ -1,29 +1,6 @@
-//! The daemon's event loop. One task owns the state and does no I/O.
-//! Everything comes to it through one inbox: a request from the socket, a
-//! part's work coming back, or a part's service saying it has news. The loop
-//! takes whatever is queued, applies it, and ends the batch with
-//! [`Host::flush`], which hands out the batch: its events, the objects they
-//! changed, and the work it decided on. The loop sends the batch, its replies
-//! and its view to the writer task ([`crate::writer`]) and goes on without
-//! waiting; the writer commits it to the store, and only then sends the
-//! replies and starts the work. With nothing queued the loop sleeps until the
-//! earliest time a part asked for, and with nothing due it sleeps until
-//! something comes in.
-//!
-//! A commit that fails comes back as [`Input::CommitFailed`]: the loop answers
-//! the replies it holds with the reason, loads the store again, and goes on
-//! from what the store holds, taking no other input until the load returns.
-//!
-//! The view a front end draws is built once per batch that changed something,
-//! and only while something follows it, and sent to every follower at once
-//! ([`Daemon::views`]) once its batch is kept. The status page's public view
-//! is built at the same point, while the page's listener holds its receiver
-//! ([`Daemon::public_views`]), and handed to it at once.
-//!
-//! The configuration file is read again each time it is saved
-//! ([`Daemon::watch_config`]): the kernel says it was, a thread of the watch's
-//! own reads it, and the loop applies what changed
-//! ([`crate::config::prepare`]).
+//! The daemon's event loop: one task owns the state, does no I/O, and takes every
+//! input from one inbox. Each batch ends with [`Host::flush`] and goes to the writer
+//! task ([`crate::writer`]), which commits it before sending its replies and work.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -67,8 +44,8 @@ pub enum Input {
     },
     /// The socket stopped listening.
     Closed,
-    /// #387's per-issue scores, folded from the stored log for the
-    /// experiments that were due ([`Daemon::score_experiments`]), or why they
+    /// The per-issue scores, folded from the stored log for the
+    /// experiments that were due (`Daemon::score_experiments`), or why they
     /// could not be read. None without a store.
     ExperimentScores(Result<Option<Vec<temet_work_core::scores::IssueScore>>, String>),
     /// The claims the daemon holds in the store it shares, as the writer's
@@ -108,10 +85,9 @@ const BATCH: usize = 256;
 /// reads of code that socket requests ask for.
 const BLOCKING: usize = 32;
 
-/// Where a connection that follows the view subscribes to it: the latest view
-/// as a reply line, for every follower at once; `None` until one is built.
-/// Besides the views, each follower hears every kept event that a client may
-/// want as it happened ([`temet_work_core::reply::news`]), as a reply line.
+/// Where a connection that follows the view subscribes to it: the latest view as a
+/// reply line, `None` until one is built, and each kept event a client may want
+/// ([`temet_work_core::reply::news`]).
 #[derive(Clone)]
 pub struct Views {
     views: Arc<watch::Sender<Option<Arc<str>>>>,
@@ -145,16 +121,13 @@ pub(crate) fn tell<'a>(
     }
     for reply in events.into_iter().filter_map(temet_work_core::reply::news) {
         if let Ok(line) = serde_json::to_string(&reply) {
-            // No follower left since the count is no failure.
             let _ = news.send(Arc::from(line));
         }
     }
 }
 
-/// What a view was built from: the events applied, the problems, and what the
-/// parts gave that no event carries: the web addresses, and each live agent's
-/// latest reading of its session, so a new reading sends a new view with no
-/// event.
+/// What a view was built from: the events applied, the problems, the web addresses
+/// and each live agent's latest reading of its session.
 type Viewed = (
     u64,
     BTreeMap<String, String>,
@@ -242,8 +215,6 @@ impl Daemon {
             woken.insert(part, Arc::clone(&flag));
             let tx = tx.clone();
             Wake::new(move || {
-                // One wake in the inbox is enough; a full inbox means the loop is
-                // busy and asks every part what is due at the end of its batch.
                 if !flag.swap(true, Ordering::SeqCst) && tx.try_send(Input::Wake(part)).is_err() {
                     flag.store(false, Ordering::SeqCst);
                 }
@@ -277,11 +248,9 @@ impl Daemon {
         }
     }
 
-    /// Folds the stored log for #387's per-issue scores, away from the loop,
-    /// when an experiment may end ([`World::experiments_due`]) and this daemon
-    /// decides the global stream, where experiments end. The scores come back
-    /// as [`Input::ExperimentScores`]. One fold at a time; after a failure the
-    /// next waits [`SCORES_RETRY_MS`].
+    /// Folds the stored log for the per-issue scores, away from the loop, when an
+    /// experiment may end ([`World::experiments_due`]) and this daemon decides the
+    /// global stream. The scores come back as [`Input::ExperimentScores`].
     fn score_experiments(&mut self, now_ms: u64) {
         match self.scoring {
             Scoring::Running | Scoring::NoStore => return,
@@ -336,7 +305,7 @@ impl Daemon {
     }
 
     /// The answer to `experiments`: the page with each running experiment's
-    /// arms scored so far, from #387's scores folded from the stored log, or
+    /// arms scored so far, from the per-issue scores folded from the stored log, or
     /// `text`, the page without them, when the store has none to give.
     fn experiments_answer(&self, text: String) -> Answered {
         let read = self.keep.issue_scores(self.host.world().catalog.clone());
@@ -369,12 +338,9 @@ impl Daemon {
         self.check_here = on;
     }
 
-    /// Applies the configuration at `path` again each time it is saved, from
-    /// now on; `applied` is the text the start applied. A thread of the watch's
-    /// own reads the file once the watch is in place, so a save made while the
-    /// daemon started is not missed, and again on each save; its text comes in
-    /// through the inbox ([`Input::Config`]). Without inotify or kqueue the file is not
-    /// watched, and the error says why.
+    /// Applies the configuration at `path` again each time it is saved; `applied` is
+    /// the text the start applied. A thread reads the file and sends its text through
+    /// the inbox ([`Input::Config`]). Without inotify or kqueue the error says why.
     pub fn watch_config(&mut self, path: PathBuf, applied: String) -> std::io::Result<()> {
         let tx = self.tx.clone();
         let file = path.clone();
@@ -403,11 +369,9 @@ impl Daemon {
         self.config = Some(Watched { path, applied });
     }
 
-    /// Applies the configuration file's text `read` when it differs from the
-    /// text last applied. A file that could not be read, or that is refused
-    /// ([`crate::config::prepare`]), changes nothing: the loop keeps what it has
-    /// and lists why under [`CONFIG_PROBLEM`] until a good file is saved. Only
-    /// an event that cannot be logged is an error.
+    /// Applies the configuration file's text `read` when it differs from the text last
+    /// applied. A file that cannot be read or is refused changes nothing and is listed
+    /// under [`CONFIG_PROBLEM`]. Only an event that cannot be logged is an error.
     fn reload(&mut self, now_ms: u64, read: Result<String, String>) -> Result<(), String> {
         let Some(watched) = &self.config else {
             return Ok(());
@@ -533,7 +497,6 @@ impl Daemon {
             let view = self.view_line();
             self.send(&to_writer, batch, &mut replies, Vec::new(), view);
         }
-        // The writer may send to the inbox while it ends: closed, it never waits.
         self.rx.close();
         drop(to_writer);
         let _ = writer.await;
@@ -548,10 +511,8 @@ impl Daemon {
         crate::follow::start(self.keep.clone(), from, self.tx.clone())
     }
 
-    /// Hands a batch, with what waits on it, to the writer: on a shared
-    /// store, with the last number of each stream it writes that the loop had
-    /// applied, so a commit resting on a stream another daemon wrote since is
-    /// refused.
+    /// Hands a batch, with what waits on it, to the writer: on a shared store, with the
+    /// last number the loop applied of each stream it writes.
     fn send(
         &self,
         to_writer: &mpsc::UnboundedSender<Sent>,
@@ -572,7 +533,6 @@ impl Daemon {
             view,
         };
         if !sent.is_empty() {
-            // The writer outlives the loop, so it is there to take it.
             let _ = to_writer.send(sent);
         }
     }
@@ -607,8 +567,6 @@ impl Daemon {
             self.send(to_writer, batch, replies, jobs, view);
             self.print_problems();
             self.score_experiments((self.clock)());
-            // A done issue reopened since the load is worked again with the
-            // rows its store keeps: they are read before its events apply.
             let wanted = self.host.wanted_rows();
             if !wanted.is_empty() {
                 for id in wanted {
@@ -626,8 +584,6 @@ impl Daemon {
                 world.number_at(&global, None, "keep_agent_changes"),
                 world.number_at(&global, None, "keep_writes"),
             );
-            // Sharing a store, the loop looks at its renewals at least this
-            // often, so it pauses in time while nothing comes in.
             #[cfg(feature = "store")]
             let next_ms = match &self.shared {
                 Some(_) => Some(
@@ -667,9 +623,8 @@ impl Daemon {
     }
 
     /// Goes on from what the store holds after the commit of the batches of
-    /// `generation` failed for `why`. The replies held for the batch being
-    /// built rest on those batches too, so each is answered with the reason;
-    /// the work that batch decided on is settled as lost, without starting.
+    /// `generation` failed for `why`. Each reply held is answered with the reason, and
+    /// the work decided on is settled as lost.
     async fn recover(
         &mut self,
         now_ms: u64,
@@ -704,13 +659,9 @@ impl Daemon {
         let world = World::from_loaded(loaded, self.host.world().catalog.clone());
         let jobs = self.host.reload(world);
         self.host.rows_left_in_store();
-        // A claim another daemon took over is dropped now, so the next batch
-        // does not carry its rows again.
         #[cfg(feature = "store")]
         if let Some(shared) = &mut self.shared {
             shared.refused(&mut self.host, why);
-            // The syncs this daemon followed since its last commit that held,
-            // whose rows the failed commit carried, are applied again.
             if let (Some(mut from), Some(store)) = (last, self.keep.handle()) {
                 loop {
                     let Ok(page) = store
@@ -730,12 +681,8 @@ impl Daemon {
             }
         }
         self.generation = generation + 1;
-        // The view is built again, even when the count of events comes back
-        // to the same number.
         self.viewed = None;
         for job in jobs {
-            // Its part hears through the work's own fallback when it has one,
-            // so it frees what it held in flight.
             let (work, back) = job.split();
             let part = back.part();
             let note = work.lose(format!(
@@ -757,8 +704,6 @@ impl Daemon {
         match input {
             Input::Request(pending) => {
                 let pending = *pending;
-                // The file was read and matched, so whatever was wrong with it
-                // at start is fixed.
                 if pending.peer == temet_work_core::Peer::Person {
                     self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
                 }
@@ -798,7 +743,6 @@ impl Daemon {
                 }
             }
             Input::Config(read) => self.reload(now_ms, read)?,
-            // Taken by the loop itself, which awaits the load.
             Input::CommitFailed { why, .. } => {
                 return Err(format!("a failed commit was not recovered from: {why}"));
             }
@@ -823,11 +767,9 @@ impl Daemon {
         Ok(())
     }
 
-    /// The answer to a client's `records` or `text`, read from the store away
-    /// from the loop, and the refusal of every record command by a daemon with
-    /// no store, which could keep no body or text to read back. None for a
-    /// write with a store, which the host answers
-    /// ([`temet_work_core::Host::record_command`]), and for another command.
+    /// The answer to a client's `records` or `text`, read from the store away from the
+    /// loop, or the refusal of every record command by a daemon with no store. None for
+    /// a write with a store, and for another command.
     fn client_records(&self, pending: &Pending) -> Option<Answered> {
         use temet_work_core::Command;
         let command = &pending.request.command;
@@ -864,10 +806,9 @@ impl Daemon {
         })))
     }
 
-    /// An answer that also reads the store, away from the loop: `status` with
-    /// the store's figures under it, and `issue` on a done issue whose plan and
-    /// rounds the load held back, with them read back. Every other answer, and
-    /// a refusal, is as it was.
+    /// An answer that also reads the store, away from the loop: `status` with the
+    /// store's figures, and `issue` on a done issue with its plan and rounds read back.
+    /// Every other answer is as it was.
     fn with_the_store(&self, command: &temet_work_core::Command, answered: Answered) -> Answered {
         use temet_work_core::Command;
         let Answered::Now(reply) = answered else {
@@ -990,10 +931,9 @@ impl Daemon {
         }))
     }
 
-    /// Files an answer: a reply for after the sync, a read of code to run as a
-    /// task of its own (it changes nothing, so it needs no sync), one that
-    /// blocks under the same limit as the parts' blocking work, or a command
-    /// that waits on a part's work.
+    /// Files an answer: a reply for after the sync, a read of code to run as a task of
+    /// its own, one that blocks under the parts' blocking limit, or a command that
+    /// waits on a part's work.
     fn answered(
         &mut self,
         pending: Pending,
@@ -1016,7 +956,6 @@ impl Daemon {
             }
             Answered::Future(future) => {
                 tokio::spawn(async move {
-                    // A read that panics still answers.
                     let reply = temet_work_core::work::caught(future)
                         .await
                         .unwrap_or_else(|why| Reply::Refused {
@@ -1031,10 +970,8 @@ impl Daemon {
         }
     }
 
-    /// Builds the view, as the reply line every follower is sent once its
-    /// batch is kept, when something follows it and the state, the problems,
-    /// the addresses or the readings changed since the last one. Each follower
-    /// holds one receiver, so the count is the followers'.
+    /// Builds the view, as the reply line every follower is sent once its batch is
+    /// kept, when something follows it and what it was built from changed.
     fn view_line(&mut self) -> Option<Arc<str>> {
         if self.public.receiver_count() > 0 {
             let view = PublicView::new(self.host.world(), self.host.problems().keys());
@@ -1096,7 +1033,6 @@ fn true_here(file: &std::path::Path, text: String, check_here: bool) -> Result<S
         return Ok(text);
     }
     let Ok(config) = crate::config::Config::parse(&text) else {
-        // The loop's own check says why it does not parse.
         return Ok(text);
     };
     let untrue = crate::check::untrue(&config, &crate::check::Local, &crate::agent_program);
@@ -1235,7 +1171,6 @@ agent = "clerk"
                 .folders
                 .contains_key(&FolderId::new("ankh/2"))
         );
-        // An editor's save says so more than once.
         saved(&mut d, Ok(&more));
         assert_eq!(d.host.world().applied, applied);
     }
@@ -1276,7 +1211,6 @@ agent = "clerk"
         std::fs::create_dir_all(&dir).expect("test folder");
         let path = dir.join(PATH);
         let mut d = daemon(WATCH);
-        // Saved after the start read the file, before the watch began.
         let later = format!("daemon_host = \"omit\"\n{WATCH}");
         std::fs::write(&path, &later).expect("write");
         d.watch_config(path, WATCH.into()).expect("watched");

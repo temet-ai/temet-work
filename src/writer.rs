@@ -1,17 +1,6 @@
-//! The writer task: the one caller of the store's commit. The loop hands it
-//! each batch it ended, with the batch's replies, the work it decided on and
-//! its view, and goes on with the next batch without waiting. The writer
-//! commits the batches in the order the loop made them, every batch queued
-//! since its last commit in one, and only when the commit returns does it
-//! publish each batch's view, send its replies and start its work, in that
-//! order. So nothing anyone hears of, and no agent started, rests on a change
-//! the store does not hold.
-//!
-//! A commit that fails keeps none of its batches. The writer answers each of
-//! their requests with the reason, settles their work as lost without starting
-//! it, and tells the loop ([`Input::CommitFailed`]), which loads the store
-//! again and goes on from what it holds. Batches the loop made before it heard
-//! are dropped the same way: they rest on the batches that were not kept.
+//! The writer task, the one caller of the store's commit: it commits the loop's
+//! batches in order, then publishes each batch's view, sends its replies and starts
+//! its work. A failed commit answers each request with why ([`Input::CommitFailed`]).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -141,10 +130,9 @@ impl Keep {
         Box::pin(async { Ok(None) })
     }
 
-    /// The answer to a history read the world cannot give alone, read from the
-    /// store: `notes` of a done issue or a search, `timeline` and `decisions`.
-    /// None without a store, or for another command. A repeat comes from the
-    /// history cache ([`crate::history`]).
+    /// The answer to a history read the world cannot give alone, read from the store
+    /// or the history cache ([`crate::history`]): `notes` of a done issue or a search,
+    /// `timeline` and `decisions`. None without a store, or for another command.
     pub fn history(&self, command: temet_work_core::Command) -> Kept<Option<String>> {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
@@ -170,10 +158,9 @@ impl Keep {
         Box::pin(async { Ok(None) })
     }
 
-    /// The answer to `scores`: every kept event, oldest first, folded with
-    /// `catalog`, the build's, and grouped by `by` from `since_ms`
-    /// ([`temet_work_core::scores`]). None without a store. It is not cached:
-    /// each call reads the whole log.
+    /// The answer to `scores`: every kept event, oldest first, folded with `catalog`
+    /// and grouped by `by` from `since_ms` ([`temet_work_core::scores`]). None without
+    /// a store.
     pub fn scores(
         &self,
         catalog: std::collections::BTreeMap<String, temet_work_core::settings::Choice>,
@@ -189,10 +176,9 @@ impl Keep {
         })
     }
 
-    /// #387's per-issue scores, from every kept event folded with `catalog`
-    /// ([`temet_work_core::scores::Scorer`]): what an experiment is judged by
-    /// and what its arms so far show. None without a store. It reads the
-    /// whole log.
+    /// The per-issue scores, from every kept event folded with `catalog`
+    /// ([`temet_work_core::scores::Scorer`]): what an experiment is judged by.
+    /// None without a store.
     pub fn issue_scores(
         &self,
         catalog: std::collections::BTreeMap<String, temet_work_core::settings::Choice>,
@@ -433,7 +419,6 @@ impl Keep {
             let changed = crate::history::Changed::of(&batches);
             return Box::pin(async move {
                 let kept = store.commit(batches).await;
-                // A commit that failed may have kept its rows all the same.
                 cache(&history).committed(&changed);
                 kept.map_err(|e| e.to_string())
             });
@@ -499,7 +484,6 @@ impl Starter {
             Work::Future(f) => {
                 tokio::spawn(async move {
                     let part = back.part();
-                    // A future that panics still answers, so its part hears back.
                     let note = match temet_work_core::work::caught(f).await {
                         Ok(note) => note,
                         Err(why) => Box::new(temet_work_core::work::Lost(format!(
@@ -548,11 +532,10 @@ pub struct Writer {
 
 impl Writer {
     /// Commits each run of queued batches until the loop stops sending, and
-    /// between them keeps the store up on a timer ([`Keep::upkeep`]).
+    /// between them keeps the store up on a timer (`Keep::upkeep`).
     pub async fn run(mut self) {
         let mut timer = tokio::time::interval(RENEW_EVERY);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // The first tick is at once; the claims were just taken at start.
         timer.tick().await;
         let (mut turn, mut retry) = (0u64, Upkeep::default());
         loop {
@@ -611,8 +594,6 @@ impl Writer {
                     eprintln!(
                         "temet-workd: a commit failed, so the daemon loads the store again: {why}"
                     );
-                    // The loop hears first, so it has reloaded before the
-                    // lost work's notes come in.
                     let _ = self
                         .starter
                         .inbox
@@ -663,8 +644,6 @@ impl Writer {
 
     /// Publishes a kept batch's view, sends its replies and starts its work.
     fn deliver(&self, s: Sent) {
-        // The view goes first, so a follower whose first view is one of these
-        // replies is never sent an older one after it.
         if let Some(line) = s.view {
             self.views.send_replace(Some(line));
         }

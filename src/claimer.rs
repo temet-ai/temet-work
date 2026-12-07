@@ -1,12 +1,6 @@
-//! The claims of a daemon that shares its store with other daemons. Every
-//! turn of the writer's timer, the claimer renews what the daemon holds, takes
-//! over a claim it has watched lapse for [`WATCH_LAPSE_MS`] on its own clock,
-//! takes the global stream and its projects when no daemon holds them, and
-//! takes its share of the open issues no daemon holds: as many as the open
-//! issues divided among the daemons whose claims are live. What it holds then
-//! goes to the loop ([`crate::daemon::Input::Claims`]), which decides only for
-//! that. The loop pauses itself when no renewal has succeeded for
-//! [`PAUSE_AFTER_MS`], measured on a clock that counts sleep ([`boot_ms`]).
+//! The claims of a daemon that shares its store with other daemons: each turn it
+//! renews what it holds, takes over lapsed claims, the free global stream and its
+//! share of open issues, and sends what it holds to the loop, which pauses after [`PAUSE_AFTER_MS`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -17,20 +11,16 @@ use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::Stage;
 use temet_work_core::{Claims, Stream, World};
 
-/// How long after its last renewal that succeeded a daemon stops deciding:
-/// before its claims lapse at 30 s, so it has stopped before another daemon
-/// may take them over.
+/// How long, in milliseconds, after its last renewal that succeeded a daemon stops
+/// deciding, before its claims lapse.
 pub const PAUSE_AFTER_MS: u64 = 20_000;
 
-/// How long a daemon watches a lapsed claim, unchanged, before it takes it
-/// over: on its own clock, so a skew between the machines' clocks cannot cut
-/// it short.
+/// How long, in milliseconds on its own clock, a daemon watches a lapsed claim,
+/// unchanged, before it takes it over.
 pub const WATCH_LAPSE_MS: u64 = 30_000;
 
-/// Milliseconds on a clock that keeps counting while the machine sleeps, from
-/// an arbitrary start: `CLOCK_BOOTTIME` on Linux, and on macOS
-/// `CLOCK_MONOTONIC`, which counts sleep there. A daemon whose machine slept
-/// past its claims' lapse pauses as soon as it wakes.
+/// Milliseconds on a clock that keeps counting while the machine sleeps, from an
+/// arbitrary start: `CLOCK_BOOTTIME` on Linux and `CLOCK_MONOTONIC` on macOS.
 pub fn boot_ms() -> u64 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let id = rustix::time::ClockId::Boottime;
@@ -111,12 +101,9 @@ impl Claimer {
     pub async fn turn(&mut self, wants: &Wants) -> Result<Claims, String> {
         let kept = self.store.renew().await.map_err(|e| e.to_string())?;
         self.renewed.store((self.clock)(), Ordering::SeqCst);
-        // A claim another daemon took over is not among those renewed.
         self.held = kept.into_iter().map(|c| c.on).collect();
         let holders = self.store.claims().await.map_err(|e| e.to_string())?;
         self.take_over(&holders).await?;
-        // A claim under this daemon's name that it does not hold, as one its
-        // earlier process held before a restart, is its own to take again.
         let listed: BTreeSet<&Stream> = holders
             .held
             .iter()
@@ -130,7 +117,6 @@ impl Claimer {
         for on in free {
             self.claim(on).await?;
         }
-        // The open issues shared out among the daemons whose claims are live.
         let mut live: BTreeSet<&str> = holders
             .held
             .iter()
@@ -291,7 +277,6 @@ mod tests {
         let mut vimes = Claimer::new(Arc::new(fake.daemon("vimes")), clock);
         let mut carrot = Claimer::new(Arc::new(fake.daemon("carrot")), clock);
         block_on(vimes.turn(&wants(1))).unwrap();
-        // Vimes stops renewing: its claims lapse on the store's clock.
         fake.advance(store::LEASE_MS + 1);
         let seen = block_on(carrot.turn(&wants(1))).unwrap();
         assert!(!seen.global, "a lapse just seen is watched, not taken");
@@ -300,7 +285,6 @@ mod tests {
         CLOCK.fetch_add(1, Ordering::SeqCst);
         let taken = block_on(carrot.turn(&wants(1))).unwrap();
         assert!(taken.global && taken.issues.len() == 1);
-        // Vimes renews nothing now, and holds nothing.
         let after = block_on(vimes.turn(&wants(1))).unwrap();
         assert!(!after.global && after.issues.is_empty() && after.projects.is_empty());
     }

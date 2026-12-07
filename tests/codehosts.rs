@@ -73,7 +73,6 @@ impl gitlab::codehost::Transport for Gl {
 
 fn world() -> World {
     let mut w = World::default();
-    // A Jira project with its code on GitHub, and a GitHub project with its code on GitLab.
     for (id, tracker, host, repo) in [
         ("watch", "jira", "github", "ankh-morpork/watch"),
         ("guild", "github", "gitlab", "ankh-morpork/guilds/thieves"),

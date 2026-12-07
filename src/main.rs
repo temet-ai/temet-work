@@ -9,8 +9,6 @@ use temet_work::socket::{self, Reply};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The commands answered here take no `--json`; `cli::request` refuses it for
-    // the rest.
     if let Some("help" | "-h" | "--help" | "mcp" | "parts" | "--version") =
         args.first().map(String::as_str)
         && args.iter().any(|a| a == cli::JSON)
@@ -47,9 +45,6 @@ fn main() -> ExitCode {
             let ids: Vec<String> = parts
                 .iter()
                 .map(|p| {
-                    // A part lists the services that serve it: `harness (claude, codex)`.
-                    // Its one choice is between them, by a setting that may have
-                    // another name (`runtime` picks the harness).
                     let services: Vec<String> = p
                         .choices()
                         .into_iter()
@@ -76,7 +71,6 @@ fn main() -> ExitCode {
         _ => {}
     }
     let by = std::env::var(cli::AGENT_VAR).ok();
-    // `-` is standard input, so an agent can send a plan without writing a file.
     let read = |p: &std::path::Path| {
         if p == std::path::Path::new("-") {
             let mut text = String::new();
@@ -101,8 +95,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // The person token, from this shell and never from another process; why
-    // the file could not be read is said only when the daemon refuses.
     let shell = temet_work::token::Shell::here(request.by.is_some());
     let (person, unread) = match temet_work::token::person_for_client(&shell, || {
         let path = temet_work::token::person_path();
@@ -135,7 +127,6 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        // No command line sends these; a reply that holds one is shown whole.
         Ok(
             reply @ (Reply::Repo { .. }
             | Reply::Write { .. }
@@ -159,10 +150,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// `temet-work check [--config FILE]`: reads the machine file (this machine's
-/// by default) and each project's own file, starts nothing, and prints what
-/// would run; exits 1 when it names a value that is not true of this machine
-/// (`temet_work::check`).
 /// `temet-work web-token [--new]`: makes the status page's token file and
 /// prints its path, never the token.
 fn web_token(args: &[String]) -> ExitCode {
@@ -205,6 +192,9 @@ fn ext(args: &[String]) -> ExitCode {
     }
 }
 
+/// `temet-work check [--config FILE]`: reads the machine file and each project's own
+/// file, starts nothing, and prints what would run; exits 1 when it names a value
+/// that is not true of this machine.
 fn check(args: &[String]) -> ExitCode {
     let path = match args {
         [] => temet_work::config::default_config(),
@@ -221,9 +211,6 @@ fn check(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // The file's extensions are started, as the daemon starts them, so their
-    // ids are runtimes and runners here too; one that is refused is said as
-    // the daemon would say it.
     let configured = temet_work::config::Config::parse(&text)
         .map(|c| c.extensions)
         .unwrap_or_default();
@@ -260,7 +247,6 @@ fn check(args: &[String]) -> ExitCode {
 /// answers, at a terminal or as flags (`temet_work::onboard`).
 fn onboard(which: &str, args: &[String]) -> ExitCode {
     use std::io::IsTerminal;
-    // `--config FILE`: another machine file than this machine's.
     let mut path = temet_work::config::default_config();
     let mut rest = Vec::new();
     let mut it = args.iter();
@@ -335,13 +321,9 @@ const APP: &str = "temet-work-app";
 /// for a test that must not open a window.
 const APP_VAR: &str = "TEMET_WORK_APP";
 
-/// `temet-work` alone: opens the desktop app when a person runs it at a desktop, and
-/// lists the commands otherwise, as `help` does. An agent (`TEMET_WORK_AGENT`), a
-/// session with no display (`WAYLAND_DISPLAY` and `DISPLAY` unset, or SSH on macOS) and
-/// a machine without the app get the list. The app is `TEMET_WORK_APP`, or
-/// `temet-work-app` beside this program, or on `PATH`. It runs in a process group of
-/// its own, so closing the terminal leaves the window open; opening it starts the
-/// daemon too, where systemd holds its socket.
+/// `temet-work` alone: opens the desktop app in a process group of its own, and lists
+/// the commands instead for an agent (`TEMET_WORK_AGENT`), a session with no display
+/// or over SSH on macOS, or a machine without the app.
 fn window() -> ExitCode {
     let set = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
     let desktop = if cfg!(target_os = "macos") {
@@ -423,10 +405,9 @@ fn relay(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work token [--person] [--new]`: makes the token a TCP client presents,
-/// or with `--person` the person token (`temet_work::token`), and prints its
-/// file's path, never the token. Refuses, exiting 1, to replace a file already
-/// there without `--new`.
+/// `temet-work token [--person] [--new]`: makes the token a TCP client presents, or
+/// with `--person` the person token, and prints its file's path, never the token.
+/// Refuses, exiting 1, to replace a file already there without `--new`.
 fn token(args: &[String]) -> ExitCode {
     let (mut person, mut new) = (false, false);
     for flag in args {
@@ -453,11 +434,9 @@ fn token(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work trust-folder RUNTIME PATH` (hidden): marks PATH trusted for the
-/// runtime in its user files on this machine, as the daemon does before an agent
-/// starts in a folder on its own machine. The daemon runs it on the machine a
-/// folder on another machine is on. Exits 0 when the folder is trusted or
-/// already was, else 1 with the reason on one line of standard error.
+/// `temet-work trust-folder RUNTIME PATH` (hidden): marks PATH trusted for the runtime
+/// in its user files on this machine. Exits 0 when the folder is trusted or already
+/// was, else 1 with the reason on one line of standard error.
 fn trust_folder(args: &[String]) -> ExitCode {
     let [runtime, path] = args else {
         eprintln!("temet-work trust-folder RUNTIME PATH");
@@ -472,12 +451,9 @@ fn trust_folder(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work corpus-folder RUNTIME DEST` (hidden): builds the config folder DEST
-/// for a session that runs a corpus variant, from the variant's pieces in
-/// `TEMET_WORK_VARIANT` and the login folder in `TEMET_WORK_CORPUS_BASE`, then
-/// checks that the folder is signed in. The daemon runs it on the agent's machine
-/// as the first program of its start. Exits 0 when the folder is built and signed
-/// in, else 1 with the reason on one line of standard error.
+/// `temet-work corpus-folder RUNTIME DEST` (hidden): builds the config folder DEST for
+/// a session that runs a corpus variant and checks that it is signed in. Exits 0 when
+/// it is, else 1 with the reason on one line of standard error.
 fn corpus_folder(args: &[String]) -> ExitCode {
     let [runtime, dest] = args else {
         eprintln!("temet-work corpus-folder RUNTIME DEST");
@@ -492,13 +468,9 @@ fn corpus_folder(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work signed-in RUNTIME` (hidden): asks the runtime whether the account
-/// whose config folder its variable names here (`CLAUDE_CONFIG_DIR`,
-/// `CODEX_HOME`) is signed in, and prints the answer as one line of JSON,
-/// `{"signed_in":true}` or `{"signed_in":false,"why":"..."}`. Exits 0 when it
-/// could ask, else 1 with why on standard error. The daemon runs it on an
-/// account's machine every ten minutes and lists an account that is not
-/// signed in under Problems.
+/// `temet-work signed-in RUNTIME` (hidden): prints whether the account whose config
+/// folder the runtime's variable names here is signed in, as `{"signed_in":true}` or
+/// `{"signed_in":false,"why":"..."}`. Exits 0 when it could ask, else 1 with why.
 fn signed_in(args: &[String]) -> ExitCode {
     let [runtime] = args else {
         eprintln!("temet-work signed-in RUNTIME");
@@ -518,10 +490,9 @@ fn signed_in(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work has-session RUNTIME FOLDER ID` (hidden): exits 0 when the
-/// runtime can resume its session `ID` in `FOLDER` on this machine, and 1 with
-/// the reason on standard error when not. The daemon runs it on an agent's
-/// machine before it resumes a lost agent's session there.
+/// `temet-work has-session RUNTIME FOLDER ID` (hidden): exits 0 when the runtime can
+/// resume its session `ID` in `FOLDER` on this machine, and 1 with the reason on
+/// standard error when not.
 fn has_session(args: &[String]) -> ExitCode {
     let [runtime, folder, id] = args else {
         eprintln!("temet-work has-session RUNTIME FOLDER ID");
@@ -536,13 +507,9 @@ fn has_session(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work agent-usage RUNTIME [--folder PATH] [--started MS]
-/// [--task-sha256 HEX] [--session-id ID]` (hidden): prints the latest reading of
-/// an agent's session from the runtime's own files on this machine, as one line
-/// of JSON, or nothing when they say nothing about it, and exits 0. The daemon
-/// runs it on each live agent's machine once a minute. Exits 2 on arguments it
-/// cannot read, and 1 with the reason on one line of standard error for a
-/// runtime this build lacks.
+/// `temet-work agent-usage RUNTIME [--folder PATH] [--started MS] [--task-sha256 HEX]
+/// [--session-id ID]` (hidden): prints the latest reading of an agent's session as one
+/// line of JSON, or nothing. Exits 2 on bad arguments, 1 for a runtime this build lacks.
 fn agent_usage(args: &[String]) -> ExitCode {
     const USAGE: &str = "temet-work agent-usage RUNTIME [--folder PATH] [--started MS] \
                          [--task-sha256 HEX] [--session-id ID]";
@@ -584,12 +551,9 @@ fn agent_usage(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work account-limits RUNTIME` (hidden): prints the usage windows the
-/// runtime last reported for the account signed in on this machine, one JSON
-/// line each, and exits 0; nothing when it reported none. The daemon runs it
-/// on each account's machine once a minute while an agent of the account runs.
-/// Exits 2 on arguments it cannot read, and 1 with the reason on one line of
-/// standard error when the read fails.
+/// `temet-work account-limits RUNTIME` (hidden): prints the usage windows the runtime
+/// last reported for the account signed in on this machine, one JSON line each.
+/// Exits 2 on bad arguments, and 1 with the reason when the read fails.
 fn account_limits(args: &[String]) -> ExitCode {
     let [runtime] = args else {
         eprintln!("temet-work account-limits RUNTIME");
@@ -605,11 +569,9 @@ fn account_limits(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work statusline RUNTIME` (hidden): the status line command each agent
-/// of the runtime starts with. It reads the runtime's input on standard input,
-/// keeps the usage windows in it, runs the person's own status line command
-/// with the same input, and writes that command's output and exits with its
-/// code; with no command of the person's, it writes nothing and exits 0.
+/// `temet-work statusline RUNTIME` (hidden): the status line command each agent of the
+/// runtime starts with. It keeps the usage windows from standard input, then runs the
+/// person's own status line command, if any, with the same input.
 fn statusline(args: &[String]) -> ExitCode {
     use std::io::{Read, Write};
     let [runtime] = args else {
@@ -646,8 +608,6 @@ fn mcp(args: &[String]) -> ExitCode {
     };
     let by = std::env::var(cli::AGENT_VAR).ok();
     let secret = secret();
-    // The variable alone: the server reads no file, since its client may be an
-    // agent's.
     let person = temet_work::token::person_for_mcp(&temet_work::token::Shell::here(false));
     let transport = match socket::from_env() {
         Ok(t) => t,

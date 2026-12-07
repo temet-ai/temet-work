@@ -12,12 +12,7 @@ const FAMILIES: [&str; 4] = ["tracker", "codehost", "runner", "harness"];
 
 /// The services whose only run of a family's contract is live, in
 /// `tests/live.rs`, as (service, family), each with the reason.
-const LIVE_ONLY: [(&str, &str); 1] = [
-    // herdr's stand-in cores answer one or two methods each and cannot show a
-    // program's output on a screen or stop at a prompt, which the contract
-    // needs.
-    ("herdr", "runner"),
-];
+const LIVE_ONLY: [(&str, &str); 1] = [("herdr", "runner")];
 
 /// The services whose runs of each of their families' contracts are in a file of
 /// their own, with the file: the subprocess bridge, run against the example

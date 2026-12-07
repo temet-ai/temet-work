@@ -1,7 +1,6 @@
-//! temet-work runs from its own files (#271): its `.temet-work/config.toml`
-//! and the role texts in `.temet-work/briefs/`, which hold what used to be
-//! written into every project's briefs. Every key of both files, wherever
-//! temet-work writes or shows one, carries the comment the one table gives it.
+//! temet-work runs from its own files: its `.temet-work/config.toml` and the role
+//! texts in `.temet-work/briefs/`. Every key of both files, wherever temet-work writes
+//! or shows one, carries the comment the one table gives it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -218,8 +217,6 @@ fn temet_works_own_files_put_each_moved_text_into_its_role_and_a_project_without
             );
         }
     }
-    // The conflict point sent to an author: a merge and a push without the
-    // project's own rules, and those rules with them.
     let conflict = |w: &World| {
         let mut w = w.clone();
         let issue = IssueId::new("temet-work", "12");

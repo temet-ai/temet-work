@@ -47,10 +47,9 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
 /// checkout had changes, or `unknown` outside a git checkout.
 pub const BUILD: &str = env!("TEMET_WORK_BUILD");
 
-/// The parts, with `log`, the daemon's event log, beside which the code-host
-/// part keeps its one copy of each repository (`copies`), and the runtimes,
-/// runners and trackers of `extensions` beside the compiled-in ones. An
-/// extension whose id is one of this build's own is refused, naming it.
+/// The parts, with the code-host part's copies of each repository beside `log`, and
+/// the runtimes, runners and trackers of `extensions` beside the compiled-in ones.
+/// An extension whose id is one of this build's own is refused, naming it.
 #[cfg_attr(not(feature = "codehost"), allow(unused_variables))]
 pub fn parts_with_extensions(
     log: Option<&Path>,
@@ -58,8 +57,6 @@ pub fn parts_with_extensions(
 ) -> Result<Vec<Box<dyn Part>>, String> {
     #[allow(unused_mut)]
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
-    // One GitHub for its tracker and code host: one client, one store of
-    // answers, one set of webhook channels.
     #[cfg(any(
         feature = "tracker-github",
         feature = "codehost-github",
@@ -85,8 +82,6 @@ pub fn parts_with_extensions(
         let mut part = runner::Runners::default();
         #[cfg(feature = "runner-herdr")]
         part.add(Box::new(herdr::runner::Herdr::default().build(BUILD)));
-        // Agents in tmux, for a `runner = "tmux"` setting: a tmux server named
-        // from the log, and start scripts in `tmux` beside it.
         #[cfg(feature = "runner-tmux")]
         part.add(Box::new(match log {
             Some(log) => tmux::runner::Tmux::default()
@@ -94,7 +89,6 @@ pub fn parts_with_extensions(
                 .scripts(&log.with_file_name("tmux")),
             None => tmux::runner::Tmux::default(),
         }));
-        // Runners from outside the repository, each through its bridge.
         #[cfg(feature = "runner-bridge")]
         for r in &extensions.runners {
             let id = runner::Runner::id(r);
@@ -156,10 +150,8 @@ pub fn parts_with_extensions(
     Ok(parts)
 }
 
-/// Adds each tracker of `extensions` to `part`, after the trackers compiled
-/// into this build, which `part` already holds. One whose id is one of those
-/// is refused, naming it: the part looks a tracker up by its id, and would
-/// find the build's own.
+/// Adds each tracker of `extensions` to `part`, after the trackers compiled into
+/// this build. One whose id is one of those is refused, naming it.
 #[cfg(feature = "tracker")]
 #[cfg_attr(not(feature = "tracker-bridge"), allow(unused_variables))]
 pub fn add_tracker_extensions(
@@ -246,9 +238,7 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
 }
 
 /// Marks `folder` trusted for the runtime `runtime` in its user files on this
-/// machine, as the daemon does before an agent starts in a folder on its own
-/// machine. `temet-work trust-folder` runs this; the daemon runs that on the
-/// machine a folder on another machine is on.
+/// machine. `temet-work trust-folder` runs this.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn trust_folder(runtime: &str, folder: &Path) -> Result<(), String> {
     #[cfg(feature = "harness")]
@@ -265,8 +255,7 @@ pub fn trust_folder(runtime: &str, folder: &Path) -> Result<(), String> {
 
 /// Whether the account whose config folder the runtime `runtime`'s variable
 /// names on this machine is signed in, or why it could not be asked.
-/// `temet-work signed-in` runs this; the daemon runs that on an account's
-/// machine.
+/// `temet-work signed-in` runs this.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn signed_in(runtime: &str) -> Result<temet_work_core::launch::SignIn, String> {
     #[cfg(feature = "harness")]
@@ -281,18 +270,9 @@ pub fn signed_in(runtime: &str) -> Result<temet_work_core::launch::SignIn, Strin
     }
 }
 
-/// Builds the config folder `dest` for a session that runs a corpus variant,
-/// on this machine, as the first program of its start does
-/// (`temet-work corpus-folder RUNTIME DEST`). The variant's pieces are the JSON
-/// in `TEMET_WORK_VARIANT`, the login folder it is built from is
-/// `TEMET_WORK_CORPUS_BASE` (empty: the runtime's own folder under `HOME`) and
-/// the work folder its work pieces are for is `TEMET_WORK_CORPUS_WORK`.
-///
-/// Then it asks the runtime, in a child process of its own, whether the folder
-/// is signed in, with the runtime's account variable set to `dest`: the
-/// variable that carries a sign-in into a folder that holds none is the
-/// runtime's own and not all documented, so a build that cannot sign in fails
-/// its start with the reason, and never runs a session signed out.
+/// Builds the config folder `dest` for a session that runs a corpus variant
+/// (`temet-work corpus-folder RUNTIME DEST`), from `TEMET_WORK_VARIANT`,
+/// `TEMET_WORK_CORPUS_BASE` and `TEMET_WORK_CORPUS_WORK`, and fails unless it is signed in.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn build_variant(runtime: &str, dest: &Path) -> Result<(), String> {
     #[cfg(feature = "harness")]
@@ -380,9 +360,8 @@ pub fn agent_program_with(
 }
 
 /// Whether the runtime `runtime` can resume its session `id` in `folder` on this
-/// machine: the id has the runtime's form and the session's own file is where
-/// a resume there looks. `temet-work has-session` runs this; the daemon runs
-/// that on the agent's machine before it resumes a lost agent's session.
+/// machine: the id has the runtime's form and the session's file is where a resume
+/// looks. `temet-work has-session` runs this.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn has_session(runtime: &str, folder: &Path, id: &str) -> Result<(), String> {
     #[cfg(feature = "harness")]
@@ -411,13 +390,9 @@ pub struct AgentSession {
     pub session_id: Option<String>,
 }
 
-/// The latest reading of an agent's session for the runtime `runtime`, from
-/// the runtime's own files on this machine, as one line of JSON; `None` when
-/// they say nothing about it. For a session started with no id, the line also
-/// gives the id the runtime's files hold for it (`session_id`), when they hold
-/// one. `temet-work agent-usage` runs this; the daemon runs that on the agent's
-/// machine. It reads only the fields that count tokens and the session's id,
-/// and writes nothing.
+/// The latest reading of an agent's session for the runtime `runtime`, from the
+/// runtime's own files, as one line of JSON with the `session_id`; `None` when they say
+/// nothing. Reads only the token counts and the id, and writes nothing.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<String>, String> {
     #[cfg(feature = "harness")]
@@ -449,10 +424,8 @@ pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<Strin
     }
 }
 
-/// The folder temet-work keeps its files in on this machine for what agents
-/// and the commands they run share: `$XDG_STATE_HOME/temet-work`, else
-/// `~/.local/state/temet-work`. The readings of an account's usage windows go
-/// in `limits` there.
+/// The folder temet-work keeps the files agents and their commands share on this
+/// machine: `$XDG_STATE_HOME/temet-work`, else `~/.local/state/temet-work`.
 pub fn state_dir() -> std::path::PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .filter(|v| !v.is_empty())
@@ -464,10 +437,8 @@ pub fn state_dir() -> std::path::PathBuf {
         .join("temet-work")
 }
 
-/// The usage windows the runtime `runtime` last reported for the account
-/// signed in on this machine, one JSON line each ([`harness::Harness::limits`]).
-/// `temet-work account-limits` runs this; the daemon runs that on the
-/// account's machine.
+/// The usage windows the runtime `runtime` last reported for the account signed in
+/// on this machine, one JSON line each. `temet-work account-limits` runs this.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn account_limits(runtime: &str) -> Result<Vec<String>, String> {
     #[cfg(feature = "harness")]
@@ -488,7 +459,7 @@ pub fn account_limits(runtime: &str) -> Result<Vec<String>, String> {
 
 /// What the status line command of the runtime `runtime` gives for `input`:
 /// the person's own command's output and exit code
-/// ([`harness::Harness::status_line`]). `temet-work statusline` runs this.
+/// (`Harness::status_line`). `temet-work statusline` runs this.
 #[cfg(feature = "harness")]
 pub fn status_line(runtime: &str, input: &[u8]) -> Result<harness::StatusLine, String> {
     harnesses().status_line(runtime, input, &state_dir(), now_ms())
@@ -567,8 +538,6 @@ pub fn start_after(
     let mut host = Host::new(world, parts);
     if from_store {
         host.rows_left_in_store();
-        // The answers a daemon on this store kept with their ETags, so the
-        // first reads are conditional.
         host.seed(&after.facts);
     }
     Ok((host, after))
@@ -583,12 +552,9 @@ pub struct Starting {
     prepared: config::Prepared,
 }
 
-/// Loads the daemon's host from `keep` ([`start_after`]) and checks the
-/// machine file `text`, read from `config_path`, against it. A file this
-/// build cannot run with (a setting that names a runtime or runner it lacks,
-/// or a world left unable to start) is refused here ([`config::prepare`]):
-/// before the daemon claims anything or logs anything, so a refused start
-/// leaves no claim for another daemon to wait out.
+/// Loads the daemon's host from `keep` ([`start_after`]) and checks the machine file
+/// `text`, read from `config_path`, against it ([`config::prepare`]), before the
+/// daemon claims or logs anything.
 pub fn starting(
     keep: &Keep,
     log_path: &Path,
@@ -606,13 +572,9 @@ pub fn starting(
 }
 
 impl Starting {
-    /// The claims of a daemon whose store other daemons may share: the global
-    /// stream and its projects when no daemon holds them, and its share of the
-    /// open issues no daemon holds ([`claimer`]), which it keeps up from then
-    /// on, set on its host. A daemon on a database shares it with any other:
-    /// it decides only under the claims it takes now, before its machine
-    /// file's events, so a daemon without the global claim applies none of
-    /// them. None for a store one daemon keeps alone.
+    /// The claims of a daemon whose store other daemons may share: the global stream
+    /// and its projects when no daemon holds them, and its share of the open issues
+    /// ([`claimer`]), set on its host. None for a store one daemon keeps alone.
     #[cfg(feature = "store")]
     pub async fn share(&mut self, keep: &Keep) -> Result<Option<shared::Shared>, String> {
         use claimer::{Claimer, Wants, boot_ms};
@@ -645,8 +607,6 @@ impl Starting {
         let after = std::mem::take(&mut self.after);
         let last = shared::Shared::last_followed(&claims.daemon, &after.facts);
         let mut shared = shared::Shared::new(claimer, claims, after, self.host.world());
-        // The syncs committed since this daemon's last commit that its rows
-        // may not hold; the loop applies them first.
         if let Some(mut from) = last {
             loop {
                 let page = store
@@ -664,14 +624,9 @@ impl Starting {
         Ok(Some(shared))
     }
 
-    /// Logs the start and applies the machine file at `config_path`: a new
-    /// log's id first, then a hold when `hold` asks for one and the store holds
-    /// none, before the file's events, since each of those places work. With
-    /// `once` the host's work runs in place, to its end; without it, the work
-    /// waits for the log to be synced and runs away from the loop
-    /// ([`Host::defer`]), the work the startup events lead to as well. Returns
-    /// the host and the settings the groups' agents replaced, which are no
-    /// longer read.
+    /// Logs the start and applies the machine file at `config_path`, after a hold when
+    /// `hold` asks for one. With `once` the work runs in place to its end, otherwise
+    /// away from the loop ([`Host::defer`]). Returns the host and the replaced settings.
     pub fn begin(
         self,
         once: bool,
@@ -681,7 +636,6 @@ impl Starting {
     ) -> Result<(Host, Vec<String>), String> {
         let mut host = if once { self.host } else { self.host.defer() };
         if host.world().log.is_none() {
-            // A new log: its id labels the terminals its agents run in.
             let id = format!("{now_ms:x}{:x}", std::process::id());
             host.handle(now_ms, temet_work_core::Event::LogStarted { id })?;
         }

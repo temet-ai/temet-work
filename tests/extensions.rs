@@ -1,9 +1,6 @@
-//! Runtimes, runners and trackers from outside the repository, as the machine
-//! file's `[[extension]]` entries start them: their ids become values of the
-//! `runtime` and `runner` settings, or trackers of the tracker part, and one
-//! the build cannot speak is refused before anything runs. The examples are
-//! `tests/ext/runtime/nobby`, `tests/ext/runner/colon` and
-//! `tests/ext/tracker/clacks`.
+//! Runtimes, runners and trackers from outside the repository, as the machine file's
+//! `[[extension]]` entries start them from the examples in `tests/ext/`; one the
+//! build cannot speak is refused before anything runs.
 
 #![cfg(all(feature = "harness-bridge", feature = "runner-bridge"))]
 
@@ -50,7 +47,6 @@ fn a_tracker_extension_reaches_the_tracker_part() {
     let mut part = tracker::Trackers::default();
     temet_work::add_tracker_extensions(&mut part, &started).expect("added");
     assert_eq!(part.ids(), ["clacks"]);
-    // The daemon's own parts take it the same way.
     temet_work::parts_with_extensions(None, &started).expect("the parts");
 }
 
@@ -92,7 +88,6 @@ fn the_machine_file_reads_a_tracker_extension_and_its_secret() {
         read.extensions[0].secret.as_deref(),
         Some("file:/home/vimes/.config/temet-work/clacks-token")
     );
-    // An area names it as its tracker, as it would name jira.
     let area = Config::parse(
         "[[project]]\nid = \"rota\"\nrepo = \"github:ankh-morpork/rota\"\npath = \"/home/vimes/src/rota\"\n\n\
          [[area]]\nid = \"city\"\nprojects = [\"rota\"]\ntracker = \"clacks\"\ntracker_project = \"night-watch\"\n\n\

@@ -15,11 +15,8 @@ use temet_work_core::{
     Command, Due, Event, Host, Note, Outcome, Part, Reply, Request, Wake, Work, World,
 };
 
-/// What "at once" allows: a reply or a view that waited on a part's work or on
-/// a timer's tick (the old loop ticked every 2 s) takes longer, and a machine
-/// busy with other builds still answers well inside it. The part's work in
-/// these tests blocks until the test lets it go, so the answer coming at all
-/// shows the loop did not wait on it.
+/// What "at once" allows for a reply or a view that should not wait on a part's
+/// work or a timer.
 const AT_ONCE: Duration = Duration::from_secs(1);
 
 /// How long a test waits to see that no view comes. The loop sends a view as
@@ -29,9 +26,6 @@ const QUIET: Duration = Duration::from_millis(20);
 
 /// A socket path of its own for one test.
 fn path(name: &str) -> PathBuf {
-    // macOS holds a socket's path to 104 bytes and Linux to 108, which a
-    // worktree's build folder alone can use up; one folder per test process
-    // keeps /tmp shared safely.
     let near = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("event-loop");
     let long = near.join(format!("{name}.sock")).as_os_str().len() >= 104;
     let dir = if cfg!(target_os = "macos") || long {
@@ -161,7 +155,6 @@ fn status_is_answered_at_once_while_a_parts_work_blocks() {
     let at = path("slow");
     let (go, part) = stuck();
     start(&at, vec![part]);
-    // Its work has started and blocks; every request is still answered at once.
     for _ in 0..5 {
         let (reply, took) = timed(&at, Command::Status);
         assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
@@ -204,8 +197,6 @@ fn news_a_part_is_woken_for_reaches_the_world_at_once_and_without_a_wake_waits()
             wake: Arc::clone(&wake),
         })],
     );
-    // Only the follower's connection, which sends nothing after its first view:
-    // nothing else starts a batch.
     let mut follower = watch(&at);
     seen.lock().expect("seen").push(Event::Held);
     assert_eq!(
@@ -324,12 +315,8 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
         let _ = runtime.block_on(daemon.run());
     });
     let mut follower = watch(&at);
-    // The group goes from the file, and so from the view: it has nothing in
-    // the loop, and as it only refines it started no investigation.
     let two = one.replace(group, "");
     std::fs::write(&file, two).expect("write");
-    // The watch's first read may land while the file is half written, and its
-    // view say so first; the save's own read follows it.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let wait = deadline.saturating_duration_since(Instant::now());
@@ -493,7 +480,6 @@ fn a_follower_hears_a_workflow_another_client_set() {
         until: None,
         at_ms: 20,
     };
-    // The view of the change and the set itself, in either order.
     let heard: Vec<Reply> = (0..2)
         .filter_map(|_| line_within(&mut follower, Duration::from_secs(2)))
         .map(|l| serde_json::from_str(&l).expect("a reply"))
@@ -504,7 +490,6 @@ fn a_follower_hears_a_workflow_another_client_set() {
         }),
         "{heard:?}"
     );
-    // An older set changes nothing, says so, and is not heard.
     let (reply, _) = timed(&at, set(false, 10));
     let Reply::Done { text } = reply else {
         panic!("{reply:?}")
@@ -562,14 +547,11 @@ fn a_follower_hears_a_step_another_client_started() {
         panic!("{reply:?}")
     };
     assert_eq!(steps.iter().map(|s| s.step).collect::<Vec<_>>(), vec![1]);
-    // The view of the change and the step itself, in either order.
     let heard: Vec<Reply> = (0..2)
         .filter_map(|_| line_within(&mut follower, Duration::from_secs(2)))
         .map(|l| serde_json::from_str(&l).expect("a reply"))
         .collect();
     assert!(heard.contains(&reply), "{heard:?}");
-    // A second machine's start of the stage is refused, names the step, and
-    // is not heard.
     let (refused, _) = timed(&at, start("pseudopolis"));
     let Reply::Refused { why } = refused else {
         panic!("{refused:?}")
@@ -626,7 +608,6 @@ fn a_follower_hears_a_note_another_client_wrote() {
         },
     );
     assert!(matches!(written, Reply::Done { .. }), "{written:?}");
-    // The view and the step come first; read on until the note is heard.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let mut heard = None;
     while heard.is_none() && std::time::Instant::now() < deadline {
@@ -699,20 +680,17 @@ fn a_follower_hears_a_record_another_client_set() {
             Some(serde_json::json!({"milestones": ["Hogswatch"]}))
         )]
     );
-    // The view of the change and the record itself, in either order.
     let heard: Vec<Reply> = (0..2)
         .filter_map(|_| line_within(&mut follower, Duration::from_secs(2)))
         .map(|l| serde_json::from_str(&l).expect("a reply"))
         .collect();
     assert!(heard.contains(&reply), "{heard:?}");
-    // A set at the version read before it is refused and is not heard.
     let (refused, _) = timed(&at, set_milestones(Some(0)));
     let Reply::Refused { why } = refused else {
         panic!("{refused:?}")
     };
     assert!(why.contains("at version 1, not 0"), "{why}");
     assert_eq!(line_within(&mut follower, QUIET), None);
-    // The record reads back from the store, with its body.
     let (read, _) = timed(
         &at,
         Command::Records {
@@ -759,7 +737,6 @@ fn a_follower_hears_a_lease_that_was_not_renewed_lapse() {
     };
     start_on(&at, World::replay([&added]).0, vec![]);
     let mut follower = watch(&at);
-    // Taken for 50 ms, and never renewed.
     let (reply, _) = timed(
         &at,
         Command::TakeLease {
@@ -778,8 +755,6 @@ fn a_follower_hears_a_lease_that_was_not_renewed_lapse() {
     };
     let taken = leases[0].clone();
     assert_eq!(taken.epoch, 1);
-    // The follower hears the take, then, once its term passes, the lapse:
-    // the lease with no holder, at the term it passed.
     let lapsed = Reply::Leases {
         leases: vec![ClientLease {
             holder: None,

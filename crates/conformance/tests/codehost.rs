@@ -46,7 +46,6 @@ fn pull(number: &str, checks: Checks) -> Pull {
         checks: Some(checks),
         conflicting: false,
         draft: false,
-        // None, so that only a test about branches sees them reported.
         branch: String::new(),
         head: String::new(),
         runs: None,
@@ -101,13 +100,10 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
         ],
     ));
     assert_eq!(check_blocking(&mut host, &WRITABLE), Ok(()));
-    // A code host that reports no branch fails it.
     assert_eq!(
         check_blocking(&mut fake(), &WRITABLE),
         Err("a pull request reports its branch".into())
     );
-    // So does one with no clone address, and one whose failing check says
-    // nothing of why.
     let mut no_clone = fake();
     for (_, p) in &mut no_clone.pulls {
         p.branch = format!("ankh-{}", p.number);
@@ -116,9 +112,6 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
         check_blocking(&mut no_clone, &WRITABLE),
         Err("the repository has a clone address that holds its name".into())
     );
-    // A merge commit that gives another pull request's number fails it, and
-    // so does a commit no pull request made that gives one. Pull request 57
-    // merged above, so nothing merges again.
     let merged = On {
         mergeable: None,
         merge_commit: Some("c0ffee"),

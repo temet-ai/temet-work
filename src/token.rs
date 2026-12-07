@@ -1,21 +1,6 @@
-//! The daemon's two tokens, each in a file of its own that only its user can
-//! read, holding 256 random bits as 64 hex digits.
-//!
-//! The TCP token (`$XDG_CONFIG_HOME/temet-work/token`, else
-//! `~/.config/temet-work/token`) is what a client presents to reach the daemon
-//! over TCP (`listen` in the machine file, `TEMET_WORK_DAEMON=tcp://HOST:PORT`).
-//! It proves that a client may talk to the daemon, and nothing more: the traffic
-//! is not encrypted, so a TCP listener belongs on a private network such as a
-//! tailnet. `temet-work token` makes it.
-//!
-//! The person token (`$XDG_CONFIG_HOME/temet-work/person-token`) is what makes a
-//! request a person's: a command that changes something and names no agent is
-//! refused without it ([`temet_work_core::sender`]), on every transport. The
-//! daemon makes it at start when it is missing and reads it again for each
-//! request that carries one; `temet-work token --person` makes it too.
-//!
-//! The daemon and the client both refuse a file anyone else can read or change,
-//! naming it.
+//! The daemon's two tokens, each 64 hex digits in a file only its user can read and
+//! refused, naming it, when anyone else can: the TCP token (`token`) a client presents
+//! over unencrypted TCP, and the person token (`person-token`) that makes a request a person's.
 
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -169,13 +154,9 @@ impl Shell {
     }
 }
 
-/// The person token the command line sends, decided without reading any other
-/// process: none in an agent's shell ([`Shell::agent`]), since a request is an
-/// agent's or a person's and never both; [`PERSON_VAR`] when it is set and not
-/// empty; none, and no file read, when it is set and empty, as the runner
-/// leaves it in every agent's environment; else the file through `read` when
-/// standard input is a terminal; else none. `Err` is why the file could not be
-/// read, for the command line to say when the daemon refuses the request.
+/// The person token the command line sends: none in an agent's shell; [`PERSON_VAR`]
+/// when it is set, none when it is set and empty; else the file through `read` when
+/// standard input is a terminal. `Err` is why the file could not be read.
 pub fn person_for_client(
     shell: &Shell,
     read: impl FnOnce() -> Result<String, String>,
@@ -210,11 +191,9 @@ enum Wrote {
     There,
 }
 
-/// Writes a new token to `path`, mode 0600, making its folder. It is written
-/// whole to a file of its own beside `path` first. With `replace` that file is
-/// renamed over `path`; without, it is hard-linked to `path`, which fails when
-/// anything is there, so of two writers at once only the first makes the file
-/// and both then read the one token.
+/// Writes a new token to `path`, mode 0600, making its folder. It is written to a file
+/// beside `path` first, then with `replace` renamed over `path`, and without it
+/// hard-linked to `path`, which fails when anything is there.
 fn write(path: &Path, replace: bool) -> Result<Wrote, String> {
     let dir = path
         .parent()
@@ -233,13 +212,8 @@ fn write(path: &Path, replace: bool) -> Result<Wrote, String> {
         .mode(0o600)
         .open(&part)
         .and_then(|mut f| {
-            // The mode a umask cannot widen, set again in case one narrowed it.
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             writeln!(f, "{token}")?;
-            // On disk before it is placed, so a crash leaves no empty token
-            // file. Under `TEMET_WORK_SANDBOX`, which the tests run with
-            // (`.cargo/config.toml`), it is not flushed: no test checks what
-            // a crash leaves, and the flushes were much of their time.
             if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
                 Ok(())
             } else {
@@ -361,7 +335,6 @@ mod tests {
         assert_eq!(read(&path).expect("kept"), token);
         make(&path, true).expect("replaced");
         assert_ne!(read(&path).expect("read"), token);
-        // Nothing is left beside it.
         let left: Vec<_> = std::fs::read_dir(path.parent().expect("dir"))
             .expect("dir")
             .flatten()
@@ -463,9 +436,7 @@ mod tests {
     #[test]
     fn an_empty_variable_or_an_agents_variables_send_none_and_read_no_file() {
         for terminal in [false, true] {
-            // As the runner leaves it in every agent's environment.
             assert_eq!(unread(&shell(false, Some(""), terminal)), Ok(None));
-            // An agent's shell, whatever else is set.
             for person in [None, Some(""), Some("vimes")] {
                 assert_eq!(unread(&shell(true, person, terminal)), Ok(None));
             }

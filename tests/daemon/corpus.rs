@@ -1,7 +1,6 @@
-//! A loop agent's corpus manifest through the real parts: the Claude Code
-//! harness, the runner part running the config half's script for real in
-//! `sh`, and the code-host part reading the work half from a fixture git
-//! repository (temet-work#385).
+//! A loop agent's corpus manifest through the real parts: the Claude Code harness,
+//! the runner part running the config half's script in `sh`, and the code-host part
+//! reading the work half from a fixture git repository.
 
 use std::path::Path;
 use std::process::Command as Process;
@@ -96,9 +95,6 @@ fn entry(path: &str, text: &str) -> (String, String, u64) {
 fn an_agents_manifest_lists_the_files_its_fixture_holds() {
     let dir = test_folder("corpus");
     let _ = std::fs::remove_dir_all(&dir);
-    // The account's config folder: what Claude Code loads from it, the author's
-    // memory under the slug of its folder, and a file nothing loads. It has no
-    // agents folder.
     let config = dir.join("claude-night");
     let slug = "-srv-worktrees-ankh-1";
     write(&config, "CLAUDE.md", CLAUDE_MD);
@@ -110,8 +106,6 @@ fn an_agents_manifest_lists_the_files_its_fixture_holds() {
     );
     write(&config, "skills/dig/SKILL.md", SKILL);
     write(&config, "history.jsonl", "{}\n");
-    // The project's repository, whose default branch holds AGENTS.md and no
-    // .claude/rules.
     let origin = dir.join("origin");
     std::fs::create_dir_all(&origin).expect("origin");
     git(&origin, &["init", "--quiet", "-b", "main"]);
@@ -183,7 +177,6 @@ fn an_agents_manifest_lists_the_files_its_fixture_holds() {
             .map(|f| (f.path.clone(), f.sha256.clone(), f.size))
             .collect()
     };
-    // Exactly what is there: no agents folder, no .claude/rules.
     assert_eq!(
         list(&corpus.config),
         vec![
@@ -194,7 +187,6 @@ fn an_agents_manifest_lists_the_files_its_fixture_holds() {
         ]
     );
     assert_eq!(list(&corpus.work), vec![entry("AGENTS.md", AGENTS_MD)]);
-    // The first batch holds each text once, whole, under its hash.
     let put = host.take_batch().changes.put;
     let project = temet_work_core::ids::ProjectId::new("ankh");
     for text in [CLAUDE_MD, RULE, MEMORY, SKILL, AGENTS_MD] {
@@ -205,8 +197,6 @@ fn an_agents_manifest_lists_the_files_its_fixture_holds() {
             "{text:?}"
         );
     }
-    // The fake runner cannot answer the account's sign-in check; nothing else
-    // is wrong, and the manifest reads raised no problem.
     let problems = host.problems();
     assert!(
         problems

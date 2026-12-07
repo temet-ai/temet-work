@@ -1,8 +1,6 @@
-//! The runtime, runner and tracker contracts through the subprocess bridge,
-//! against the example extensions in `tests/ext/`: `nobby`, a runtime,
-//! `colon`, a runner, and `clacks`, a tracker. Every line the bridge and an
-//! example exchange is checked against the family's committed schema,
-//! `schema/<family>/v<major>.json`.
+//! The runtime, runner and tracker contracts through the subprocess bridge, against
+//! the example extensions in `tests/ext/`, with every line they exchange checked
+//! against the family's committed schema.
 
 use std::path::{Path, PathBuf};
 
@@ -149,7 +147,6 @@ fn every_line_on_the_wire_matches_the_committed_schema() {
     let nobby = nobby(&[]);
     nobby.rpc().record();
     assert_eq!(temet_work_conformance::harness::check(&nobby), Ok(()));
-    // A call the runtime refuses, so an error's data is checked too.
     let _ = harness::Harness::has_session(&nobby, Path::new("/watch"), "vetinari");
     let colon = colon();
     colon.rpc().record();

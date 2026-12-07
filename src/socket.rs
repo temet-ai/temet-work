@@ -1,7 +1,6 @@
 //! The daemon's socket: one JSON line per request and one per reply, over a
 //! Unix socket, and over TCP when the machine file sets `listen`, after a first
-//! line that carries the token ([`Hello`]). The command line uses it; the app
-//! and the MCP server will.
+//! line that carries the token ([`Hello`]).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -68,11 +67,9 @@ impl Pending {
     }
 }
 
-/// Listens at `path` and hands each request to the returned channel, from a
-/// thread per connection. That thread answers `{"ask":"build"}` itself, with
-/// this program's [`crate::BUILD`], without waiting for the daemon's loop, and
-/// checks a request's person token against the file at `person`
-/// ([`peer_of`]). Refuses when a daemon already answers there.
+/// Listens at `path` and hands each request to the returned channel, from a thread
+/// per connection that answers `{"ask":"build"}` itself and checks a request's person
+/// token against the file at `person` ([`peer_of`]). Refuses when a daemon answers there.
 pub fn listen(path: &Path, person: &Path) -> Result<Receiver<Pending>, String> {
     listen_as(path, crate::BUILD, person)
 }
@@ -83,12 +80,9 @@ pub fn listen_as(path: &Path, build: &str, person: &Path) -> Result<Receiver<Pen
     Ok(listen_on_as(bind(path)?, build, None, person))
 }
 
-/// Whether `request` proved it came from the person: a request that changes
-/// something and carries a person token is [`Peer::Person`] when the token is
-/// the one in the file at `person`, read now, so a token made anew counts from
-/// the next request. Otherwise it is [`Peer::Unproven`], with why when it
-/// carried a token: the file could not be read ([`crate::token::read_as`]), or
-/// holds another token. A request that only reads reads no file.
+/// Whether `request` proved it came from the person: a request that changes something
+/// is [`Peer::Person`] when its person token matches the file at `person`, read now,
+/// and otherwise [`Peer::Unproven`], with why. A request that only reads reads no file.
 pub fn peer_of(request: &Request, person: &Path) -> Peer {
     let Some(token) = request.person.as_deref().filter(|t| !t.is_empty()) else {
         return Peer::NONE;
@@ -97,7 +91,6 @@ pub fn peer_of(request: &Request, person: &Path) -> Peer {
         return Peer::NONE;
     }
     let why = match crate::token::read_as(person, crate::token::Kind::Person) {
-        // Digests of equal length, so the comparison says nothing of the token.
         Ok(expected) if crate::token::digest(token) == crate::token::digest(&expected) => {
             return Peer::Person;
         }
@@ -122,7 +115,6 @@ pub fn bind(path: &Path) -> Result<UnixListener, String> {
             path.display()
         ));
     }
-    // Nothing answers: what is there is left from a daemon that stopped.
     let _ = std::fs::remove_file(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -130,12 +122,9 @@ pub fn bind(path: &Path) -> Result<UnixListener, String> {
     UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The listening socket a service manager opened for this daemon and handed it, as
-/// systemd's socket activation does (`LISTEN_FDS`, `LISTEN_PID`), or `None` when it
-/// handed none. A client that connects while no daemon runs then starts one, and waits
-/// in the socket's queue until that daemon answers. Call it before the process starts
-/// a thread: it takes those variables out of the environment, so no child takes the
-/// socket too.
+/// The listening socket a service manager handed this daemon through `LISTEN_FDS` and
+/// `LISTEN_PID`, or `None` when it handed none. Call it before the process starts a
+/// thread: it takes those variables out of the environment.
 pub fn passed() -> Result<Option<UnixListener>, String> {
     listenfd::ListenFd::from_env()
         .take_unix_listener(0)
@@ -234,10 +223,9 @@ pub const HELLO_LIMIT: usize = 4096;
 /// How long a TCP connection has to send its first line before it is closed.
 pub const HELLO_WITHIN: Duration = Duration::from_secs(10);
 
-/// The first line of every TCP connection, before any request: the token from
-/// the daemon's token file ([`crate::token`]), and what the client says about
-/// itself for the build check, as the relay's `--build` and `--host` do. A line
-/// with any other field, a request among them, is not a hello.
+/// The first line of every TCP connection, before any request: the token from the
+/// daemon's token file ([`crate::token`]) and the client's build and machine name.
+/// A line with any other field is not a hello.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
@@ -263,10 +251,9 @@ pub struct Listening {
     pub hello_within: Duration,
 }
 
-/// Binds `address` (`listen` in the machine file) for clients holding the token
-/// in the file at `token`. Refused, in one line naming the cause, when the token
-/// file is missing or open to others ([`crate::token::read`]), or when the
-/// address cannot be bound.
+/// Binds `address` (`listen` in the machine file) for clients holding the token in
+/// the file at `token`. Refused, in one line naming the cause, when the token file is
+/// missing or open to others, or when the address cannot be bound.
 pub fn listen_tcp(address: std::net::SocketAddr, token: &Path) -> Result<Listening, String> {
     crate::token::read(token).map_err(|e| format!("listen is set to {address}, but {e}"))?;
     let listener = TcpListener::bind(address)
@@ -317,14 +304,9 @@ fn accept_tcp(
     });
 }
 
-/// One TCP connection: its first line must be a [`Hello`] with the token, read
-/// within `within` ([`HELLO_WITHIN`]) and [`HELLO_LIMIT`]. Anything else (no line in time,
-/// a longer one, one that is not a hello, a wrong token) closes the connection
-/// with nothing sent and nothing passed to the loop. After the right token, a
-/// client at another build gets the relay's refusal and nothing more. The
-/// hello's token admits the connection and nothing more: each request on it is
-/// then judged as on the socket, by its person token ([`peer_of`]), and marked
-/// as relayed, since it came from another machine.
+/// One TCP connection: its first line must be a [`Hello`] with the token, within
+/// `within` and [`HELLO_LIMIT`], or it closes with nothing sent; a client at another
+/// build gets the relay's refusal. Each request is judged by [`peer_of`], as relayed.
 fn serve_tcp(
     stream: TcpStream,
     token: &Path,
@@ -349,7 +331,6 @@ fn serve_tcp(
             return;
         }
     };
-    // Digests of equal length, so the comparison says nothing of the token.
     if crate::token::digest(&hello.token) != crate::token::digest(&expected) {
         return;
     }
@@ -358,8 +339,6 @@ fn serve_tcp(
     }
     if hello.build.as_deref() != Some(build) {
         let why = other_build(hello.host.as_deref(), hello.build.as_deref(), build);
-        // The request it answers is read first, so the reply is not lost to a
-        // connection closed with a line unread; it goes nowhere.
         let _ = first_line(&mut reader, within, usize::MAX);
         if let Ok(text) = serde_json::to_string(&Reply::Refused { why }) {
             let mut writer = stream;
@@ -414,14 +393,9 @@ fn other_build(host: Option<&str>, build: Option<&str>, daemon: &str) -> String 
     )
 }
 
-/// Writes each view the daemon builds after `views` subscribed to `writer`,
-/// until the connection or the daemon goes; `sent` is the line already written,
-/// the follower's first view. A view the same as the last one written is not
-/// sent again, as the one built for the batch that answered the first. A
-/// follower that reads slowly misses the views built meanwhile and gets the
-/// latest. Between the views it writes each line of `news`, every one in
-/// order; a follower so slow that it misses one is let go, and follows again
-/// from a new view.
+/// Writes each new view from `views`, and between them each line of `news` in order,
+/// to `writer` until the connection or the daemon goes; `sent` is the first view,
+/// already written. A slow follower gets the latest view, and is let go if it misses news.
 fn follow(
     writer: &mut impl Write,
     (mut views, mut news): (
@@ -443,8 +417,6 @@ fn follow(
                 biased;
                 heard = news.recv() => match heard {
                     Ok(line) => Next::News(line),
-                    // A follower that missed news is let go, as is one whose
-                    // daemon has gone.
                     Err(RecvError::Lagged(_) | RecvError::Closed) => Next::Gone,
                 },
                 changed = views.changed() => match changed {
@@ -497,8 +469,6 @@ fn serve(
             },
             Ok(mut request) => {
                 request.relayed |= relayed;
-                // A follower subscribes before its request reaches the loop, so no
-                // view built after its first reply is missed.
                 if request.command == temet_work_core::Command::Watch {
                     following = views.as_ref().map(|v| (v.follow(), v.news()));
                 }
@@ -525,8 +495,6 @@ fn serve(
         if writeln!(writer, "{text}").is_err() {
             return;
         }
-        // A follower's first view is its reply; the views after it follow, and
-        // the connection carries nothing else.
         if let (Some(following), Reply::View { .. }) = (following, &reply) {
             follow(&mut writer, following, text);
             return;
@@ -540,8 +508,7 @@ fn serve(
 pub const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
 
 /// How a request gets to the daemon and its reply back. The command line and the
-/// MCP server send through this and nothing else, so another way to reach the
-/// daemon needs no change in them.
+/// MCP server send through this and nothing else.
 pub trait Transport {
     /// Where it goes, for tests and messages: `local:PATH`, the ssh target and
     /// port, or `tcp://HOST:PORT`.
@@ -578,15 +545,12 @@ pub const SSH_CONNECT_TIMEOUT_S: u32 = 10;
 /// takes TCP keepalive, about two hours.
 pub const SSH_ALIVE_INTERVAL_S: u32 = 15;
 
-/// `ServerAliveCountMax`: how many of those questions may go unanswered. ssh
-/// gives up when the next one falls due, so a silent link ends after about
-/// `SSH_ALIVE_INTERVAL_S * (SSH_ALIVE_COUNT_MAX + 1)`, 45 s: inside
-/// [`SSH_DEADLINE`], so a dropped link is still reported as ssh's own failure.
+/// `ServerAliveCountMax`: how many of those questions may go unanswered before ssh
+/// gives up on a silent link, inside [`SSH_DEADLINE`].
 pub const SSH_ALIVE_COUNT_MAX: u32 = 2;
 
 /// The longest a whole hop may take: the connect limit and time for the daemon to
-/// answer. Above any normal reply, below the 120 s an agent's tool call is
-/// typically given, so the agent reads why instead of being killed.
+/// answer, shorter than an agent's tool call is given.
 pub const SSH_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long the output of an ssh that has exited may stay open. A process it left
@@ -594,14 +558,8 @@ pub const SSH_DEADLINE: Duration = Duration::from_secs(60);
 pub const SSH_OUTPUT_GRACE: Duration = Duration::from_millis(500);
 
 /// The daemon's socket on another machine, reached by running
-/// `ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15
-/// -o ServerAliveCountMax=2 HOST temet-work relay --build BUILD --host NAME`
-/// there, with this client's [`crate::BUILD`] and machine name. No listener and no
-/// secret beyond the SSH access that already exists; BatchMode makes a missing key
-/// fail with ssh's own error instead of waiting for a password nobody can type.
-/// The other three options limit the connect and the silence on an open link
-/// ([`SSH_CONNECT_TIMEOUT_S`], [`SSH_ALIVE_INTERVAL_S`], [`SSH_ALIVE_COUNT_MAX`]),
-/// and `deadline` limits the whole hop.
+/// `ssh -o BatchMode=yes HOST temet-work relay --build BUILD --host NAME` there, with
+/// limits on the connect, a silent link and, through `deadline`, the whole hop.
 pub struct Ssh {
     /// `HOST` or `USER@HOST`, as ssh takes it.
     pub target: String,
@@ -635,15 +593,12 @@ impl Ssh {
     fn wait(&self, mut child: Child, line: String) -> Result<Ran, String> {
         if let Some(mut stdin) = child.stdin.take() {
             std::thread::spawn(move || {
-                // A hop that fails early closes its end before it reads: the exit
-                // status says why, so a broken pipe here is not the answer.
                 let _ = writeln!(stdin, "{line}");
             });
         }
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
         if !exited_within(&child, self.deadline) {
-            // Not reaped yet, so the kill reaches this child and no other.
             let _ = child.kill();
             let _ = child.wait();
             let limit = self.deadline.as_secs_f64();
@@ -659,10 +614,8 @@ impl Ssh {
     }
 }
 
-/// Whether `child` exited within `limit`. A thread waits for it with `waitid`
-/// and `WNOWAIT`, which does not reap it, so its pid stays its own until the
-/// caller reaps it, after a kill if it did not exit: nothing checks it on a
-/// timer, and a kill cannot reach a process that took over a reaped pid.
+/// Whether `child` exited within `limit`. A thread waits for it with `waitid` and
+/// `WNOWAIT`, which leaves it for the caller to reap.
 fn exited_within(child: &Child, limit: Duration) -> bool {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
@@ -674,7 +627,6 @@ fn exited_within(child: &Child, limit: Duration) -> bool {
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
         );
-        // On macOS the wait status holds a raw pointer and cannot cross threads.
         let _ = ended.send(waited.is_ok());
     });
     matches!(end.recv_timeout(limit), Ok(true))
@@ -742,7 +694,6 @@ impl Transport for Ssh {
         if let Some(port) = &self.port {
             cmd.args(["-p", port]);
         }
-        // `--` ends ssh's options, so the target is never read as one.
         cmd.args(["--", self.target.as_str(), "temet-work", "relay"]);
         cmd.args(["--build", &shell_word(crate::BUILD)]);
         if let Some(name) = machine_name() {
@@ -788,12 +739,9 @@ pub const RELAY_NO_DAEMON: i32 = 4;
 /// `ConnectTimeout` ([`SSH_CONNECT_TIMEOUT_S`]).
 pub const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(SSH_CONNECT_TIMEOUT_S as u64);
 
-/// The daemon on another machine, reached over TCP at the address its machine
-/// file's `listen` names. Each request goes on a connection of its own, after a
-/// [`Hello`] with the token, this client's [`crate::BUILD`] and its machine
-/// name. The connect is limited to [`TCP_CONNECT_TIMEOUT`] and the whole hop to
-/// `deadline`, as over SSH. The token proves who the client is and nothing more:
-/// the traffic is not encrypted.
+/// The daemon on another machine, reached over TCP at its machine file's `listen`, one
+/// connection per request after a [`Hello`], within [`TCP_CONNECT_TIMEOUT`] and
+/// `deadline`. The token proves who the client is; the traffic is not encrypted.
 pub struct Tcp {
     /// `HOST:PORT`, as written after `tcp://`; an IPv6 address in brackets.
     pub address: String,
@@ -876,8 +824,6 @@ impl Transport for Tcp {
             | std::io::ErrorKind::UnexpectedEof => closed(),
             _ => self.hop(&e.to_string()),
         };
-        // A daemon that refuses the hello closes at once, so a write can fail
-        // where the read would only have found the end.
         stream.write_all(lines.as_bytes()).map_err(failed)?;
         let mut reply = String::new();
         let read = BufReader::new(&stream)
@@ -940,7 +886,6 @@ pub fn transport_for(value: Option<&str>, socket: PathBuf) -> Result<Box<dyn Tra
         }));
     }
     let rest = value.strip_prefix("ssh://").ok_or_else(refused)?;
-    // `HOST/ABSOLUTE/SOCKET/PATH`: the path names the daemon's socket there.
     let (rest, socket) = match rest.find('/') {
         Some(i) => (&rest[..i], Some(rest[i..].to_string()).filter(|p| p != "/")),
         None => (rest, None),
@@ -951,7 +896,6 @@ pub fn transport_for(value: Option<&str>, socket: PathBuf) -> Result<Box<dyn Tra
         }
         _ => (rest, None),
     };
-    // A leading `-` would be read by ssh as an option (`-oProxyCommand=...`).
     if target.is_empty() || target.ends_with('@') || target.starts_with('-') || target.contains('/')
     {
         return Err(refused());
@@ -997,24 +941,9 @@ pub struct Caller<'a> {
     pub host: Option<&'a str>,
 }
 
-/// `temet-work relay`: copies one request line from `input` to the daemon's
-/// socket at `path` and its reply line to `out`, so the other end of an SSH hop
-/// speaks the daemon's own wire format. The relay is only a pipe for that line,
-/// so its own build does not matter: it asks the daemon which build it is
-/// (`{"ask":"build"}`) and sends the request on the same connection, so one
-/// process answers both. A `caller` at another build gets a refusal naming both
-/// builds, and a daemon that does not say its build gets one saying to restart
-/// it; neither is sent the request. The request is marked as relayed, so the
-/// daemon knows it came from another machine; the mark decides nothing, and the
-/// relay adds no person token: a request is the person's only when it carried
-/// one from the machine it was sent on.
-///
-/// The build is asked over the socket because the answer comes from the process
-/// that holds it. A `<socket>.build` file can be left by an earlier daemon, or
-/// stay behind after a rollback to a daemon that writes none. A path to the
-/// daemon's own `temet-work` in an agent's [`DAEMON_VAR`] runs whatever is
-/// installed there now, which after a reinstall without a restart is not what
-/// the daemon runs.
+/// `temet-work relay`: copies one request line from `input`, marked as relayed and with
+/// no person token added, to the daemon's socket at `path`, and its reply line to `out`.
+/// A `caller` at another build, or a daemon that does not say its build, gets a refusal and is not sent the request.
 pub fn relay(
     path: &Path,
     caller: Caller,
@@ -1094,10 +1023,8 @@ fn connect(path: &Path) -> Result<UnixStream, String> {
     })
 }
 
-/// The longest [`send`] waits for the daemon on this machine to answer. A socket a
-/// service manager holds ([`passed`]) takes the connection while its daemon is still
-/// starting, or cannot start, so without a limit a daemon that never comes up would keep
-/// the command waiting for good. The same as [`SSH_DEADLINE`], for the same reasons.
+/// The longest [`send`] waits for the daemon on this machine to answer, the same as
+/// [`SSH_DEADLINE`].
 pub const LOCAL_DEADLINE: Duration = SSH_DEADLINE;
 
 /// Sends one request to the daemon at `path` and returns its reply, within
@@ -1111,10 +1038,9 @@ pub fn send(path: &Path, request: &Request) -> Result<Reply, String> {
 pub const ANSWER_LOST: &str =
     "the temet-work daemon took the request and closed the connection before it answered";
 
-/// Sends `request` through `transport`, as the command line and the MCP server
-/// do. A note, which the daemon records once by its id however often it comes,
-/// is sent once more with the same id after a lost answer ([`ANSWER_LOST`]); if
-/// that fails too, the error names the id to give `temet-work note --id`.
+/// Sends `request` through `transport`. A note is sent once more with the same id
+/// after a lost answer ([`ANSWER_LOST`]); if that fails too, the error names the id
+/// to give `temet-work note --id`.
 pub fn send_request(transport: &dyn Transport, request: &Request) -> Result<Reply, String> {
     let temet_work_core::Command::Note { id, .. } = &request.command else {
         return transport.send(request);
@@ -1246,10 +1172,8 @@ fn after(
 }
 
 /// Answers `request` once `read` has taken its issue in from its tracker
-/// ([`temet_work_core::World::unread_issue`]), as a request on an issue the
-/// daemon had. An issue its tracker has none of stays unknown, and the world
-/// refuses the request; a read that failed refuses it with why. In a build
-/// with no tracker it is answered as before.
+/// ([`temet_work_core::World::unread_issue`]). An issue the tracker does not have
+/// stays unknown and is refused, a failed read is refused with why, and a build with no tracker answers at once.
 fn read_issue_first(
     host: &mut Host,
     now_ms: u64,
@@ -1296,11 +1220,9 @@ pub fn answer(
     answer_or_defer(host, now_ms, request, peer).map(Answered::wait)
 }
 
-/// Answers one request against the host, from a sender the daemon learned
-/// `peer` about. The sender is checked first ([`temet_work_core::World::admit`]).
-/// `change`, `show`, `search` and `screen` come back as work to run away from
-/// the loop, since they may fetch from a code host or ask a terminal's runner.
-/// The error stops the daemon: an event could not be logged.
+/// Answers one request from `peer` against the host, after checking the sender
+/// ([`temet_work_core::World::admit`]); `change`, `show`, `search` and `screen` come
+/// back as work to run away from the loop. The error means an event could not be logged.
 pub fn answer_or_defer(
     host: &mut Host,
     now_ms: u64,
@@ -1308,9 +1230,6 @@ pub fn answer_or_defer(
     peer: &Peer,
 ) -> Result<Answered, String> {
     let refused = |why| Ok(Answered::now(Reply::Refused { why }));
-    // The window's Add project: run as `temet-work add` runs, away from the
-    // loop, since it reads a repository and may clone, push and write the
-    // machine file (`crate::onboard`).
     if matches!(
         request.command,
         temet_work_core::Command::ReadRepo { .. } | temet_work_core::Command::AddProject { .. }
@@ -1353,8 +1272,6 @@ pub fn answer_or_defer(
             _ => refine(host, now_ms, request),
         };
     }
-    // History that names an issue the daemon never took in, as one closed
-    // before it started, waits for the issue to be read from its tracker.
     if let Some(read) = host
         .world()
         .unread_issue(request.by.as_ref(), &request.command)
@@ -1367,8 +1284,6 @@ pub fn answer_or_defer(
         }
         return read_issue_first(host, now_ms, request, peer, &read);
     }
-    // A screen asks the terminal's runner, so it is read away from the loop
-    // like code is.
     let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
     if !request.command.read_by_a_part() && !screen {
         return answer_here(host, now_ms, request, peer).map(Answered::now);
@@ -1379,7 +1294,6 @@ pub fn answer_or_defer(
     {
         return refused(why);
     }
-    // The loop checks the issue or project is known before a part reads it.
     if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
         return refused(why);
     }
@@ -1387,7 +1301,6 @@ pub fn answer_or_defer(
         temet_work_core::Command::Screen { agent } => host.screen(agent),
         command => host.read(command),
     };
-    // A repository's state is JSON, and goes out as JSON.
     let repo = matches!(request.command, temet_work_core::Command::Repo { .. });
     let reply = move |read: Result<String, String>| match read {
         Ok(text) if repo => match serde_json::from_str(&text) {
@@ -1440,7 +1353,6 @@ fn answer_here(
     if let Err(why) = host.world().admit(&sender, &request.command) {
         return Ok(Reply::Refused { why });
     }
-    // What `status` shows of the accounts' windows is as of now.
     host.set_clock(now_ms);
     if let Some(reply) = host.step_command(now_ms, request.by.as_ref(), &request.command) {
         return reply;
@@ -1451,14 +1363,12 @@ fn answer_here(
     if let Some(reply) = host.lease_command(now_ms, request.by.as_ref(), &request.command) {
         return reply;
     }
-    // A note on a done issue waits for the notes its store keeps of it.
     if let Some(why) = host.rows_wait(request.by.as_ref(), &request.command) {
         return Ok(Reply::Refused { why });
     }
     match host.world().events(request.by.as_ref(), &request.command) {
         Err(why) => Ok(Reply::Refused { why }),
         Ok(events) if events.is_empty() => Ok(match &request.command {
-            // Sent before: where the first is.
             temet_work_core::Command::Write { id, .. } => write_reply(host, id),
             temet_work_core::Command::Settings { target, role } => {
                 match temet_work_core::text::settings(host.world(), target, *role) {
@@ -1476,13 +1386,9 @@ fn answer_here(
             temet_work_core::Command::Closed { group } => Reply::Done {
                 text: temet_work_core::text::closed(host.world(), group).unwrap_or_default(),
             },
-            // Sent before: the note is kept already.
             temet_work_core::Command::Note { issue, id, .. } => Reply::Done {
                 text: format!("note {id} is recorded on {issue}"),
             },
-            // An open issue's notes are all in the world; the daemon reads a
-            // done issue's, a search, a timeline and decisions from its store
-            // (`Daemon::with_the_store`), and without one says what it holds.
             temet_work_core::Command::Notes {
                 issue: Some(issue),
                 kind,
@@ -1501,8 +1407,6 @@ fn answer_here(
                     text: temet_work_core::text::notes_page(&notes, "", None),
                 }
             }
-            // A client's records and texts keep their bodies and texts in the
-            // store; the daemon reads them there (`Daemon::client_records`).
             temet_work_core::Command::Records { .. } | temet_work_core::Command::Text { .. } => {
                 Reply::Refused {
                     why: NO_RECORD_STORE.into(),
@@ -1513,19 +1417,15 @@ fn answer_here(
             | temet_work_core::Command::Scores { .. } => Reply::Done {
                 text: "this daemon keeps no store, so it has no history to read\n".into(),
             },
-            // With no store to fold the scores from, the arms so far show
-            // joined and done members only (`Daemon::experiments_answer`).
             temet_work_core::Command::Experiments => Reply::Done {
                 text: temet_work_core::text::experiments_page(host.world(), None),
             },
-            // The same set again, or one older than the workflow kept.
             temet_work_core::Command::SetWorkflow { issue, at_ms, .. } => Reply::Done {
                 text: match host.world().set_workflow(None, &request.command) {
                     Ok(set) => temet_work_core::workflow::unchanged(issue, *at_ms, &set),
                     Err(why) => return Ok(Reply::Refused { why }),
                 },
             },
-            // Every issue's workflow is in the world, a done issue's too.
             temet_work_core::Command::Workflow { issue, project } => Reply::Workflow {
                 workflows: host.world().workflows_of(issue.as_ref(), project.as_ref()),
             },
@@ -1547,13 +1447,10 @@ fn answer_here(
         }),
         Ok(events) => {
             let changed = changed_setting(&request.command, events.first());
-            // What a move drops, read before it is applied.
             let dropped = match &request.command {
                 temet_work_core::Command::Move { issue, .. } => host.world().open_pulls(issue),
                 _ => Vec::new(),
             };
-            // Said from the world before the change, which names the agents
-            // the change takes off and starts.
             let moved = assignment(host.world(), &request.command);
             let decided = events.iter().find_map(|e| match e {
                 temet_work_core::Event::DecisionMade { decision } => Some(decision.id),
@@ -1684,13 +1581,9 @@ fn stage_reply(world: &temet_work_core::World, command: &temet_work_core::Comman
         )
 }
 
-/// Carries out an author's ready. The world's check gives the events; the
-/// pull request ready among them waits on the part that reads pull requests
-/// ([`temet_work_core::Effect::CheckReady`]), which refuses one whose change
-/// adds, edits or removes a file under `.temet-work/` and otherwise logs it,
-/// and the rest are logged after it. In a build where no part carries the
-/// check, such as one without the code host, the events are logged as before.
-/// The reply on success is the issue's stage.
+/// Carries out an author's ready: the pull request's ready waits on the part that
+/// reads pull requests ([`temet_work_core::Effect::CheckReady`]), which refuses a change
+/// to `.temet-work/`; with no such part the events are logged. Replies with the stage.
 fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result<Answered, String> {
     use temet_work_core::{Effect, Event};
     let events = match host.world().events(request.by.as_ref(), &request.command) {
@@ -1706,8 +1599,6 @@ fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result
     let check = Effect::CheckReady {
         event: Box::new(events[at].clone()),
     };
-    // What the host answers when no part carries the check out
-    // (`Host::perform`).
     let no_part = temet_work_core::host::no_part(&check);
     let performed = host.perform(now_ms, &check)?;
     let command = request.command.clone();
@@ -1717,7 +1608,6 @@ fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result
         performed,
         Box::new(move |host, now_ms, result| {
             let rest: Vec<Event> = match result {
-                // The part logged the pull request ready.
                 Ok(_) => events
                     .into_iter()
                     .enumerate()
@@ -1792,9 +1682,8 @@ fn started_reply(world: &temet_work_core::World, issue: &temet_work_core::ids::I
 }
 
 /// What a person's accepted `assign` or `unassign` did, worked out from the world
-/// before it: which agent moved or was taken off, which agent the issue had in
-/// its place, and which issue gets a fresh agent, now or once the stopped one has
-/// ended. `None` for any other command.
+/// before it: which agent moved or was taken off and which issue gets a fresh agent.
+/// `None` for any other command.
 fn assignment(
     world: &temet_work_core::World,
     command: &temet_work_core::Command,
@@ -1877,7 +1766,6 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
                 .collect();
             format!("records {}", named.join(", "))
         }
-        // A text's reply holds the text, which the log leaves out.
         Reply::Text { key, version, .. } if request.command.changes() => {
             format!("text {key} at version {version}")
         }
@@ -1905,7 +1793,6 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
             return None;
         }
     };
-    // The variant's name alone: its fields may be long.
     let debug = format!("{:?}", request.command);
     Some(format!(
         "request: by={} {} -> {came_of_it}",
@@ -1914,11 +1801,9 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
     ))
 }
 
-/// Carries out a person's refine: a new title is written to the issue in its
-/// tracker before anything is logged, and a tracker that refuses it or cannot be
-/// reached refuses the whole refine with its reason. The reply says what changed,
-/// and for a send which agents were stopped and which pull requests stay open on
-/// the code host.
+/// Carries out a person's refine: a new title is written to the issue in its tracker
+/// before anything is logged, and a tracker that refuses it refuses the whole refine.
+/// The reply says what changed, and for a send which agents stopped and which pull requests stay open.
 fn refine(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
     let now = |reply| Ok(Answered::now(reply));
     let events = match host.world().events(request.by.as_ref(), &request.command) {
@@ -1938,10 +1823,9 @@ fn refine(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
     retitle_then_refine(host, now_ms, events, issue, 0)
 }
 
-/// Sets in the tracker the title of each of `events` from the `from`th on that
-/// changes one, each once the one before is set, then logs `events` and
-/// answers what changed. A tracker that refuses a title refuses the refine,
-/// and nothing is logged.
+/// Sets in the tracker each title that `events` from the `from`th on change, one after
+/// another, then logs `events` and answers what changed. A tracker that refuses a
+/// title refuses the refine, and nothing is logged.
 fn retitle_then_refine(
     host: &mut Host,
     now_ms: u64,
@@ -1989,11 +1873,9 @@ fn retitle_then_refine(
     )
 }
 
-/// Links an issue in its tracker as blocked by each issue a `depend` names that
-/// it does not wait for yet, one link once the one before is answered. Each
-/// link made reaches the world at once, as the issue synced. The reply says
-/// which were linked and, for each the tracker did not make, why; a depend
-/// whose links all failed is refused.
+/// Links an issue in its tracker as blocked by each issue a `depend` names that it
+/// does not wait for yet, one at a time. The reply says which were linked and why the
+/// others were not; a depend whose links all failed is refused.
 fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
     let links = match host
         .world()
@@ -2181,8 +2063,6 @@ mod tests {
     use super::*;
 
     fn target(value: Option<&str>) -> Result<(String, Option<String>), String> {
-        // Reads the choice back through the Ssh fields by sending nothing: the
-        // parse is checked through `describe`.
         transport_for(value, PathBuf::from("/s")).map(|t| t.describe())
     }
 
@@ -2206,7 +2086,6 @@ mod tests {
     /// folder by the caller.
     fn fake_ssh(name: &str, body: &str) -> (Ssh, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        // Under this checkout's build folder, never the shared temp folder.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("target/tmp/ssh-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch");
@@ -2402,13 +2281,10 @@ mod tests {
                 && why.contains(&file.display().to_string()),
             "{why}"
         );
-        // A read needs no token, and reads no file.
         assert_eq!(
             peer_of(&carrying(Some("not-the-token"), Command::Status), &file),
             Peer::NONE
         );
-        // Made anew: the old token no longer counts and the new one does, with
-        // no restart.
         crate::token::make_person(&file, true).expect("made anew");
         let new = crate::token::read_as(&file, crate::token::Kind::Person).expect("read");
         assert!(matches!(
@@ -2416,7 +2292,6 @@ mod tests {
             Peer::Unproven { why: Some(_) }
         ));
         assert_eq!(hold(Some(&new)), Peer::Person);
-        // A file others may read refuses the request, naming the file.
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
         let peer = hold(Some(&new));
         let Peer::Unproven { why: Some(why) } = &peer else {
@@ -2445,12 +2320,10 @@ mod tests {
         let marked: Request = serde_json::from_str(&relayed(line)).expect("a request");
         assert!(marked.relayed);
         assert_eq!(marked.secret.as_deref(), Some("s"));
-        // It adds no person token, and keeps one the request carried.
         assert_eq!(marked.person, None);
         let hold = r#"{"by":null,"person":"p","command":{"command":"hold"}}"#;
         let marked: Request = serde_json::from_str(&relayed(hold)).expect("a request");
         assert_eq!(marked.person.as_deref(), Some("p"));
-        // A request that says it was not relayed is marked all the same.
         let lying = r#"{"by":null,"relayed":false,"command":{"command":"status"}}"#;
         assert!(
             serde_json::from_str::<Request>(&relayed(lying))
@@ -2478,7 +2351,6 @@ mod tests {
                 && shown.matches("<hidden>").count() == 2,
             "{shown}"
         );
-        // A request without a secret is sent as before.
         assert_eq!(
             serde_json::to_string(&old).expect("json"),
             r#"{"by":"author-1","command":{"command":"status"}}"#
@@ -2530,7 +2402,6 @@ mod tests {
 
     /// A short, process-specific socket path, also in deeply nested worktrees.
     fn socket_at(name: &str) -> PathBuf {
-        // Unix socket paths have a small fixed limit on Linux and macOS.
         let dir = PathBuf::from("/tmp");
         std::fs::create_dir_all(&dir).expect("scratch");
         let path = dir.join(format!("{}-{name}.sock", std::process::id()));
@@ -2568,7 +2439,6 @@ mod tests {
             let reply = exchange(&stream, &mut replies, line)?;
             serde_json::from_str::<Reply>(&reply).map_err(|e| e.to_string())
         };
-        // Answered with nothing reading the channel: the loop plays no part.
         assert_eq!(
             ask(r#"{"ask":"build"}"#),
             Ok(Reply::Done {
@@ -2592,7 +2462,6 @@ mod tests {
 
     #[test]
     fn a_request_sent_before_the_daemon_takes_its_socket_is_answered_on_it() {
-        // The service manager's socket, bound while no daemon runs.
         let path = socket_at("handed-over");
         let held = UnixListener::bind(&path).expect("bind");
         let stream = UnixStream::connect(&path).expect("connect");
@@ -2624,7 +2493,6 @@ mod tests {
 
     #[test]
     fn a_socket_that_takes_the_request_and_never_answers_is_given_up_on() {
-        // A service manager's socket whose daemon cannot start: the connection waits.
         let path = socket_at("never-answers");
         let _held = UnixListener::bind(&path).expect("bind");
         let sent = send_within(&path, &status(None), Duration::from_millis(20));
@@ -2649,7 +2517,6 @@ mod tests {
                     .read_line(&mut line)
                     .expect("a line");
                 lines.push(line.trim_end().to_string());
-                // The last connection may be the test's own, already closed.
                 if n == drops {
                     let _ = writeln!(stream, r#"{{"reply":"done","text":"noted"}}"#);
                 }
@@ -2694,7 +2561,6 @@ mod tests {
         assert_eq!(lines[0], lines[1], "the same request, with the same id");
         assert!(lines[0].contains(id), "{lines:?}");
 
-        // Lost twice, it says so with the id to send it again with.
         let path = socket_at("note-lost-twice");
         let daemon = dropping(&path, 2);
         let local = Local { path: path.clone() };
@@ -2706,7 +2572,6 @@ mod tests {
         assert!(why.contains(&format!("give --id {id}")), "{why}");
         assert_eq!(lines.len(), 3, "{lines:?}");
 
-        // Any other request is sent once.
         let path = socket_at("status-lost");
         let daemon = dropping(&path, 1);
         let local = Local { path: path.clone() };
@@ -2764,7 +2629,6 @@ mod tests {
     #[test]
     fn a_daemon_that_does_not_say_its_build_is_sent_no_request() {
         let path = socket_at("older-daemon");
-        // What a daemon from before the question says to a line it cannot read.
         let daemon = one_connection(
             &path,
             |_| r#"{"reply":"refused","why":"not a request: missing field `command`"}"#,
@@ -2804,11 +2668,8 @@ mod tests {
         let (mut ssh, script) = fake_ssh("silent", "echo $$ >\"$0.pid\"\nexec sleep 30");
         ssh.deadline = Duration::from_millis(100);
         let started = Instant::now();
-        // More than a pipe holds, and never read: writing it must not block either.
         let reply = ssh.send(&status(Some("x".repeat(1 << 20))));
         let took = started.elapsed();
-        // On macOS the script is sometimes killed at the deadline before it has
-        // written its pid, and then no process of it is left to look for.
         let pid = std::fs::read_to_string(script.with_extension("pid")).ok();
         if cfg!(target_os = "linux") {
             assert!(pid.is_some(), "the script wrote its pid");
@@ -2820,7 +2681,6 @@ mod tests {
         );
         assert!(took < Duration::from_millis(900), "{took:?}");
         if let Some(pid) = pid {
-            // `kill -0` still succeeds for a child that was killed and never reaped.
             let alive = Command::new("kill")
                 .args(["-0", pid.trim()])
                 .stderr(Stdio::null())
@@ -2847,10 +2707,7 @@ mod tests {
             "lingering",
             &format!("sleep 5 >/dev/null &\necho $! >\"$0.pid\"\n{REPLY}"),
         );
-        // The reply comes once the script exits, well inside the deadline, which
-        // leaves room for macOS to check the new script before it first runs.
         ssh.deadline = Duration::from_secs(10);
-        // The left-behind sleep holds the pipe well past this.
         ssh.grace = Duration::from_millis(50);
         let reply = ssh.send(&status(None));
         let pid = std::fs::read_to_string(script.with_extension("pid")).expect("pid");
@@ -3186,7 +3043,6 @@ mod tests {
                 why: "there is no issue watch#4".into()
             }
         );
-        // A workflow set waits for its issue's read as an import does.
         let five = IssueId::new("watch", "5");
         let workflow = Request::new(
             None,
@@ -3215,9 +3071,6 @@ mod tests {
     fn ready_waits_on_the_code_host_which_refuses_a_change_to_the_projects_configuration() {
         use temet_work_core::model::Stage;
 
-        // On tmpfs where the machine has it, as git waits on a busy disk;
-        // else under this checkout's build folder, never the shared temp
-        // folder.
         let shm = Path::new("/dev/shm");
         let dir = if shm.is_dir() {
             shm.join(format!("temet-work-ready-{}", std::process::id()))

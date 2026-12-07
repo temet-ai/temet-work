@@ -1,10 +1,6 @@
-//! Runtimes, runners and trackers from outside the repository: each
-//! `[[extension]]` of the machine file is a program the daemon starts once,
-//! when it starts, and speaks to through the subprocess bridge
-//! (`crates/services/bridge`). A runtime's or runner's id becomes a value of
-//! the `runtime` or `runner` setting; a tracker's id is a tracker a project's
-//! own file or an area names. `temet-work ext test` runs a family's contract
-//! checks through the same bridge (`docs/extensions.md`).
+//! Runtimes, runners and trackers from outside the repository: each `[[extension]]`
+//! of the machine file is a program the daemon starts once and speaks to through the
+//! subprocess bridge (`docs/extensions.md`).
 
 use crate::config::ExtensionConf;
 
@@ -164,16 +160,9 @@ impl temet_work_conformance::tracker::Harness for Given {
     }
 }
 
-/// `temet-work ext test [--project NAME] [--writable KEY] [--secret REF]
-/// PROGRAM [ARG...]`: asks the program what it is, then runs its family's
-/// contract checks through the bridge, with no daemon and no live service.
-/// A runtime's and a runner's inputs are the briefs and starts the
-/// conformance crate makes; a tracker's are the project `--project` names, and
-/// the issue `--writable` names, which the checks retitle, comment on, close
-/// and reopen, and they file an issue; without it they only read. `--secret`
-/// says where a tracker's token is, as the machine file's `secret` does.
-/// Gives `pass: PROGRAM, FAMILY/VERSION`, or the line that says which check
-/// failed and at which step.
+/// `temet-work ext test [--project NAME] [--writable KEY] [--secret REF] PROGRAM
+/// [ARG...]`: runs the family's contract checks through the bridge, tracker checks
+/// changing only the issue `--writable` names, and gives `pass: ...` or the failed check.
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
@@ -244,10 +233,8 @@ pub fn test(args: &[String]) -> Result<String, String> {
         .map_err(|step| format!("fail: {} contract: {step}", found.family))
 }
 
-/// `command` with a program given as a relative path (`./my-ext`,
-/// `tests/ext/runtime/nobby`) made absolute from the current folder, since the
-/// bridge starts the program in the home folder. A bare name is left to be
-/// found on `PATH`.
+/// `command` with a program given as a relative path (`./my-ext`) made absolute from
+/// the current folder. A bare name is left to be found on `PATH`.
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",

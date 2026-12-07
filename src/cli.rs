@@ -207,10 +207,9 @@ fn take_role(args: &[String]) -> Result<(Vec<String>, Option<Role>), String> {
     Ok((rest, role.as_deref().map(Role::parse).transpose()?))
 }
 
-/// `experiment start PROJECT ...`, with `--role` already taken out: the
-/// variant is one of `--brief FILE`, `--corpus NAME`, `--stages FILE`, or an
-/// agent's `--runtime`, `--model` and `--effort`, for `role` (the author's
-/// when none). The core checks the rest ([`temet_work_core::experiment`]).
+/// `experiment start PROJECT ...`, with `--role` already taken out: the variant is one
+/// of `--brief FILE`, `--corpus NAME`, `--stages FILE`, or an agent's `--runtime`,
+/// `--model` and `--effort`, for `role` (the author's when none).
 fn experiment_start(
     args: &[String],
     role: Option<Role>,
@@ -370,10 +369,8 @@ fn take_numbers(
 }
 
 /// Reads `choose ISSUE --question TEXT --option TEXT ... --took TEXT --why TEXT
-/// --cost COST`, its flags in any order. Each flag's text is the argument after
-/// it, whatever it says, so a text may be `--json` or `--role`. A flag left out
-/// reads as empty and a cost left out as none, and the daemon refuses the choice
-/// with the reason, as it does a choice from MCP or the socket.
+/// --cost COST`, its flags in any order, each flag's text the argument after it. A
+/// flag left out reads as empty and a cost left out as none.
 fn choose(args: &[String]) -> Result<Command, String> {
     let issue = args
         .get(1)
@@ -421,11 +418,9 @@ fn choose(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// Reads `change ISSUE [PROJECT] [--by-commit]`, `ci ISSUE`, `show PROJECT
-/// [PATH] [--at ISSUE|COMMIT]` and `search PROJECT PATTERN [--at ISSUE|COMMIT]`,
-/// which read code and change nothing; `None` for any other command. A
-/// pattern's words after the project are joined with spaces, so it may be
-/// `--json` or `--role`.
+/// Reads `change ISSUE [PROJECT] [--by-commit]`, `ci ISSUE`, `show PROJECT [PATH]
+/// [--at ISSUE|COMMIT]` and `search PROJECT PATTERN [--at ISSUE|COMMIT]`, which read
+/// code and change nothing; `None` for any other command.
 fn reads_code(args: &[String]) -> Option<Result<Command, String>> {
     let name = args.first()?.as_str();
     if !matches!(name, "change" | "ci" | "show" | "search") {
@@ -495,10 +490,8 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
 }
 
 /// Reads `refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]...
-/// [--no-checks] [--send]`, its flags in any order but each `--proven-by` after
-/// the `--check` it proves. Each flag's text is the argument after it, whatever
-/// it says. A refine that gives none of `--title`, `--check`, `--no-checks` and
-/// `--send` would do nothing, and is refused with the usage.
+/// [--no-checks] [--send]`, each `--proven-by` after the `--check` it proves. A refine
+/// that gives none of the flags is refused with the usage.
 fn refine(args: &[String]) -> Result<Command, String> {
     use temet_work_core::model::Check;
     let issue = args
@@ -591,8 +584,6 @@ pub fn request_in_session(
     read: impl Fn(&Path) -> Result<String, String>,
 ) -> Result<Request, String> {
     let by = by.filter(|b| !b.is_empty()).map(AgentId::new);
-    // Every argument of a choice after its issue is a flag or a flag's text, so
-    // no flag is taken out of it first.
     if args.first().is_some_and(|a| a == "choose") {
         if has_json(args) {
             return Err(json_refused());
@@ -655,7 +646,6 @@ pub fn request_in_session(
             )?;
             Command::Note {
                 issue,
-                // Made once here, so a resend after a lost answer records the note once.
                 id: id.map_or_else(fresh_id, Ok)?,
                 kind,
                 text: read(Path::new(from))?,
@@ -742,7 +732,6 @@ pub fn request_in_session(
         },
         "plan" => Command::Plan {
             issue: issue()?,
-            // `-` is standard input, so an agent can send a plan without writing a file.
             plan: plan(&read(Path::new(arg(2, "FILE")?))?)?,
         },
         "ready" => {
@@ -869,7 +858,6 @@ pub fn request_in_session(
             target: Target::parse(arg(1, "TARGET")?),
             role,
             key: arg(2, "KEY")?.to_string(),
-            // A value of several words may arrive as separate words.
             value: {
                 arg(3, "VALUE")?;
                 args[3..].join(" ")
@@ -894,7 +882,6 @@ pub fn request_in_session(
             Command::File {
                 project: ProjectId::new(arg(1, "PROJECT")?),
                 title: arg(2, "TITLE")?.to_string(),
-                // `-` is standard input, so a body can run over several lines.
                 body: body_filed_by(
                     &match arg(3, "BODY")? {
                         "-" => read(Path::new("-"))?,
@@ -1274,7 +1261,6 @@ pub(crate) mod tests {
                 send: true,
             })
         );
-        // Each of these exits 2; those that would do nothing give the usage.
         for (line, says) in [
             (&["refine", "ankh#1"][..], "needs at least one of --title"),
             (
@@ -1508,7 +1494,6 @@ pub(crate) mod tests {
         .expect("request");
         assert_eq!(r.by, Some(AgentId::new("author-1")));
         assert_eq!(r.command, pigeon(Some("medium")));
-        // Without --cost the choice still reads, with no cost: the daemon refuses it.
         let r = request(&choose_words(None), Some("author-1".into()), no_files).expect("request");
         assert_eq!(r.command, pigeon(None));
     }
@@ -1704,7 +1689,6 @@ pub(crate) mod tests {
                 "{line}"
             );
         }
-        // In free text it is a word like any other.
         assert!(matches!(
             read("set radar investigate ask the Guild --json first"),
             Ok(Command::Set { value, .. }) if value == "ask the Guild --json first"
@@ -1784,7 +1768,6 @@ pub(crate) mod tests {
                 open: vec![2, 1],
             })
         );
-        // On an approve too: the daemon says why it refuses them.
         assert!(matches!(
             review(&["review", "watch#4", "approve", "--failed", "1"]),
             Ok(Command::Review { verdict: Verdict::Approve, failed, .. }) if failed == [1]

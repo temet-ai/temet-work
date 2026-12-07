@@ -1,8 +1,6 @@
-//! Accounts kept in separate config folders, through the daemon on the fake
-//! runner with the real Claude Code and Codex harnesses: an agent starts under
-//! the first listed account that is not limited, with that account's folder in
-//! the runtime's variable, and its folder is trusted in that account's files;
-//! with no `account` set an agent starts as before.
+//! Accounts kept in separate config folders, through the daemon on the fake runner:
+//! an agent starts under the first listed account that is not limited, with that
+//! account's folder in the runtime's variable and trusted in its files.
 
 use std::collections::BTreeMap;
 
@@ -58,8 +56,6 @@ folder = \"{DAY}\"
 /// its usage limit for the whole test.
 fn world_limiting(limited: Option<(&str, &str)>) -> World {
     let mut w = world();
-    // The readers' folder the daemon gives at start, so the refiner runs in
-    // one and its folder is trusted first.
     w.readers = Some("/srv/temet-work/readers".into());
     if let Some((runtime, name)) = limited {
         w.limits.insert(
@@ -169,8 +165,6 @@ fn a_claude_agent_starts_under_the_first_listed_account_that_is_not_limited() {
             folder: HOME.into()
         })
     );
-    // The folder is trusted in that account's files before each agent
-    // starts: the refiner's and the investigator's, in the readers' folder.
     assert!(!limited.execs.is_empty());
     for trust in &limited.execs {
         assert!(trust.argv.iter().any(|a| a == "claude"), "{:?}", trust.argv);
@@ -207,7 +201,6 @@ fn with_no_account_set_agents_start_on_the_daemons_own_sign_in() {
     for trust in &claude.execs {
         assert_eq!(var(trust, "CLAUDE_CONFIG_DIR").map(String::from), own);
     }
-    // Codex's own config.toml is the person's: nothing trusts a folder there.
     let codex = refiner_on(&config("codex", "gpt-5-codex", ""), world_limiting(None));
     assert_eq!(codex.account, None);
     assert!(!codex.env.contains_key("CODEX_HOME"));

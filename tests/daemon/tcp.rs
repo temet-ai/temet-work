@@ -1,7 +1,5 @@
-//! The daemon over TCP (`listen` in the machine file,
-//! `TEMET_WORK_DAEMON=tcp://HOST:PORT`), on loopback listeners: the token
-//! checked before any request, the build check, a person's request known by its person token,
-//! the command line with its token from the file or the variable, and the same
+//! The daemon over TCP on loopback listeners: the token checked before any request,
+//! the build check, a person's request known by its person token, and the same
 //! answers as the socket's for every command.
 
 use std::io::{Read, Write};
@@ -142,14 +140,11 @@ fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_del
     ] {
         assert_eq!(sent_back(at, &lines), Ok(Vec::new()), "{case}");
     }
-    // A wrong token followed by a request: the request goes nowhere, and
-    // nothing comes back, at most a reset for the line left unread.
     let back = sent_back(at, &format!("{}{STATUS}", hello(&wrong, Some(build))));
     assert!(
         matches!(&back, Ok(b) if b.is_empty()) || back == Err(std::io::ErrorKind::ConnectionReset),
         "{back:?}"
     );
-    // A first line longer than the cap, even one holding the right token.
     let long = format!(
         "{{\"token\":\"{token}\",\"host\":\"{}\"}}\n{STATUS}",
         "a".repeat(socket::HELLO_LIMIT)
@@ -234,7 +229,6 @@ fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_th
             )
         }
     );
-    // A wrong token learns nothing, not even the daemon's build.
     let back = sent_back(at, &hello(&"0".repeat(64), Some("other")));
     assert_eq!(back, Ok(Vec::new()));
     assert!(requests.try_recv().is_err(), "a request reached the loop");
@@ -248,12 +242,8 @@ fn a_tcp_request_is_a_persons_only_with_the_person_token() {
     let (mut host, starts) = host();
     host.advance(0).expect("advance");
 
-    // The hello's token alone, as an agent that reaches the daemon over TCP
-    // holds it: the connection is let in, and the hold is not.
     let hold = "{\"by\":null,\"command\":{\"command\":\"hold\"},\"relayed\":false}\n";
     let lines = format!("{}{hold}", hello(&token, Some(temet_work::BUILD)));
-    // The daemon keeps the connection open for the next request, so the
-    // client reads the one line it answers with.
     let client = std::thread::spawn(move || {
         use std::io::BufRead;
         let mut stream = TcpStream::connect(at).expect("it connects");
@@ -278,7 +268,6 @@ fn a_tcp_request_is_a_persons_only_with_the_person_token() {
         "{refused:?}"
     );
     assert!(!host.world().held);
-    // A wrong person token is refused saying so.
     let wrong = Request {
         person: Some("not-the-person-token".into()),
         ..Request::new(None, Command::Hold)
@@ -289,7 +278,6 @@ fn a_tcp_request_is_a_persons_only_with_the_person_token() {
         "{refused:?}"
     );
     assert!(!host.world().held);
-    // The person, from another machine, with the person token.
     let person = Request {
         person: Some(PERSON.into()),
         ..Request::new(None, Command::Hold)
@@ -368,7 +356,6 @@ fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_var
     let (at, requests) = loopback(&path);
     let (mut host, _) = host();
     host.advance(0).expect("advance");
-    // Another machine's file holds another token: the variable wins over it.
     let other = scratch("cli-other");
     token_in(&other);
     for (xdg, variable) in [(&dir, None), (&other, Some(token.as_str()))] {
@@ -402,7 +389,6 @@ fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_var
         )
     );
 
-    // No token anywhere: said before anything connects.
     let none = scratch("cli-none");
     let silent = TcpListener::bind("127.0.0.1:0").expect("bound");
     silent.set_nonblocking(true).expect("non-blocking");
@@ -469,7 +455,6 @@ fn temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_re
     assert_ne!(std::fs::read_to_string(&path).expect("written"), first);
     assert_eq!(mode(), 0o600);
 
-    // A file others can read is refused by the client, naming it.
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
     let nobody = TcpListener::bind("127.0.0.1:0").expect("bound");
     let at = nobody.local_addr().expect("its address");
@@ -556,10 +541,8 @@ fn variant(command: &Command) -> usize {
 /// How many variants [`variant`] numbers.
 const VARIANTS: usize = 61;
 
-/// One command of each variant, in [`variant`]'s order. Each is one that a
-/// second sending answers as the first did: a read, or a change refiner-1 may
-/// not make or that is incomplete, so the replies through two transports can be
-/// compared.
+/// One command of each variant, in [`variant`]'s order, each answered the same way
+/// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
 fn one_of_each() -> Vec<Command> {
     let ankh_1 = IssueId::new("ankh", "1");
     let ankh = ProjectId::new("ankh");
@@ -604,7 +587,6 @@ fn one_of_each() -> Vec<Command> {
         Command::Ci {
             issue: ankh_1.clone(),
         },
-        // An issue refiner-1 does not refine.
         Command::Plan {
             issue: IssueId::new("ankh", "2"),
             plan: Plan::default(),
@@ -641,7 +623,6 @@ fn one_of_each() -> Vec<Command> {
             approve: true,
             reason: "it keeps time".into(),
         },
-        // Incomplete: one option and no cost.
         Command::Choose {
             issue: ankh_1.clone(),
             question: "Which bell strikes noon?".into(),
@@ -785,7 +766,6 @@ fn one_of_each() -> Vec<Command> {
             machine: temet_work_core::ids::MachineId::new("morpork"),
             steps: Vec::new(),
         },
-        // An agent's write of a record or a text is refused.
         Command::SetRecord {
             project: ankh.clone(),
             kind: "order".into(),
@@ -841,7 +821,6 @@ fn one_of_each() -> Vec<Command> {
         Command::Leases {
             project: ProjectId::new("ankh"),
         },
-        // An issue cannot wait for itself: refused both ways.
         Command::Depend {
             issue: IssueId::new("ankh", "1"),
             on: vec![IssueId::new("ankh", "1")],
@@ -895,12 +874,10 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
     let mut compared = Vec::new();
     for command in one_of_each() {
         let name = command.name();
-        // As refiner-1, with its secret.
         let named = from(&starts, Some("refiner-1"), command.clone());
         let by_socket = through(Local { path: sock.clone() }, &named, &local, &mut host);
         let by_tcp = through(tcp(at, &token), &named, &over_tcp, &mut host);
         assert_eq!(by_socket, by_tcp, "{name} as refiner-1");
-        // As no agent and with no person token: a change is refused both ways.
         let unnamed = Request::new(None, command.clone());
         let by_socket = through(Local { path: sock.clone() }, &unnamed, &local, &mut host);
         let by_tcp = through(tcp(at, &token), &unnamed, &over_tcp, &mut host);
@@ -914,7 +891,6 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
         }
         compared.push((name, by_tcp));
     }
-    // The reads were answered, not all refused.
     for read in ["status", "view", "watch", "issue", "settings"] {
         assert!(
             compared.iter().any(|(name, reply)| *name == read
@@ -922,8 +898,6 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
             "{read}: {compared:?}"
         );
     }
-    // An unnamed change marked as relayed is judged the same: the mark decides
-    // nothing.
     let hold = Request {
         relayed: true,
         ..Request::new(None, Command::Hold)
