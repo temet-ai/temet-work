@@ -56,7 +56,9 @@ mod tests {
     use super::*;
 
     fn root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("temet-work-local-{}-{name}", std::process::id()))
+        let exe = std::env::current_exe().expect("the test binary");
+        let deps = exe.parent().expect("the binary's folder");
+        deps.join(format!("local-{}-{name}", std::process::id()))
     }
 
     #[test]
