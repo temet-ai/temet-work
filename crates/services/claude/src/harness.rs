@@ -481,11 +481,12 @@ impl ::harness::AccountReader for Claude {
 
 /// The roles that read and change no code: their briefs say to read through
 /// temet-work, make no checkout, build nothing and run no tests.
-const READERS: [::harness::Role; 4] = [
+const READERS: [::harness::Role; 5] = [
     ::harness::Role::Refiner,
     ::harness::Role::Reviewer,
     ::harness::Role::Arbiter,
     ::harness::Role::Investigator,
+    ::harness::Role::Analyst,
 ];
 
 /// What a reader may not run: each command that puts a copy of a
@@ -844,6 +845,7 @@ mod tests {
             Role::Reviewer,
             Role::Arbiter,
             Role::Investigator,
+            Role::Analyst,
         ] {
             let brief = Brief { role, ..brief() };
             let started = Claude.program(&brief).argv;

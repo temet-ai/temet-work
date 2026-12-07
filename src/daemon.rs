@@ -48,6 +48,10 @@ pub enum Input {
     /// experiments that were due (`Daemon::score_experiments`), or why they
     /// could not be read. None without a store.
     ExperimentScores(Result<Option<Vec<temet_work_core::scores::IssueScore>>, String>),
+    /// The daily trend read, folded from the stored log
+    /// ([`Daemon::read_trends`]), or why it could not be read. None without a
+    /// store.
+    TrendsRead(Result<Option<temet_work_core::trend::TrendsRead>, String>),
     /// The claims the daemon holds in the store it shares, as the writer's
     /// claimer last renewed and took them ([`crate::claimer`]).
     #[cfg(feature = "store")]
@@ -203,7 +207,12 @@ pub struct Daemon {
     scoring: Scoring,
     /// The loop's health readings and the problems they open.
     health: crate::health::Watch,
+    /// Where the fold for the daily trend read is ([`Daemon::read_trends`]).
+    trending: Scoring,
 }
+
+/// Where the problems list a trend read that could not be read, until one is.
+pub const TRENDS_PROBLEM: &str = "trend read";
 
 /// How long the loop waits to fold the log for due experiments again after a
 /// fold failed.
@@ -351,12 +360,72 @@ impl Daemon {
             shared: None,
             scoring: Scoring::Idle,
             health: crate::health::Watch::default(),
+            trending: Scoring::Idle,
         }
     }
 
     /// The loop's health readings, to set their budgets and the start records.
     pub fn health(&mut self) -> &mut crate::health::Watch {
         &mut self.health
+    }
+
+    /// Folds the stored log for the daily trend read away from the loop, when
+    /// the host wants one ([`Host::trends_wanted`]). The read comes back as
+    /// [`Input::TrendsRead`], one fold at a time.
+    fn read_trends(&mut self, now_ms: u64) {
+        if matches!(self.trending, Scoring::Running | Scoring::NoStore) {
+            return;
+        }
+        let Some((since_ms, measure)) = self.host.trends_wanted(now_ms) else {
+            return;
+        };
+        self.trending = Scoring::Running;
+        let read = self
+            .keep
+            .trends(self.host.world().catalog.clone(), since_ms, measure, now_ms);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(Input::TrendsRead(read.await)).await;
+        });
+    }
+
+    /// Logs a trend read in the global stream while this daemon still decides
+    /// it; a read that failed is listed under [`TRENDS_PROBLEM`] until one works.
+    fn trends_read(
+        &mut self,
+        now_ms: u64,
+        read: Result<Option<temet_work_core::trend::TrendsRead>, String>,
+    ) -> Result<(), String> {
+        let read = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => {
+                self.trending = Scoring::NoStore;
+                eprintln!(
+                    "a trend read is due, but this daemon keeps no store to fold the scores \
+                     from, so no analysis starts"
+                );
+                return Ok(());
+            }
+            Err(why) => {
+                self.trending = Scoring::Failed(now_ms);
+                self.host.set_problem(
+                    TRENDS_PROBLEM,
+                    Some(format!("the daily trend read could not be read: {why}")),
+                );
+                return Ok(());
+            }
+        };
+        self.trending = Scoring::Idle;
+        self.host.set_problem(TRENDS_PROBLEM, None);
+        if !self.host.world().decides(&temet_work_core::Stream::Global) {
+            return Ok(());
+        }
+        self.host.handle(
+            now_ms,
+            temet_work_core::Event::TrendsRead {
+                read: Box::new(read),
+            },
+        )
     }
 
     fn score_experiments(&mut self, now_ms: u64) {
@@ -703,6 +772,7 @@ impl Daemon {
                 self.print_problems();
                 self.report_load();
                 self.score_experiments((self.clock)());
+                self.read_trends((self.clock)());
                 next_ms
             };
             let wanted = self.host.wanted_rows();
@@ -881,7 +951,9 @@ impl Daemon {
                     &pending.request,
                     &pending.peer,
                 )?;
-                let answered = self.with_the_store(&pending.request.command, answered);
+                let by = pending.request.by.as_ref();
+                let hidden = crate::writer::Hidden::of(self.host.world(), by);
+                let answered = self.with_the_store(&pending.request.command, answered, hidden);
                 self.load
                     .requests
                     .entry(pending.request.command.name())
@@ -898,6 +970,7 @@ impl Daemon {
                 }
             }
             Input::ExperimentScores(scores) => self.experiments_scored(now_ms, scores)?,
+            Input::TrendsRead(read) => self.trends_read(now_ms, read)?,
             Input::Wake(part) => {
                 if let Some(flag) = self.woken.get(part) {
                     flag.store(false, Ordering::SeqCst);
@@ -958,16 +1031,18 @@ impl Daemon {
         }
         let refused = |why: String| Some(Answered::now(Reply::Refused { why }));
         let sender = socket::sender_of(&pending.request, &pending.peer);
-        if let Err(why) = self.host.world().admit(&sender, command) {
+        let world = self.host.world();
+        if let Err(why) = world.admit(&sender, command) {
             return refused(why);
         }
-        if let Err(why) = temet_work_core::records::read_refusal(command) {
+        let command = world.narrowed(sender.by.as_ref(), command.clone());
+        if let Err(why) = temet_work_core::records::read_refusal(&command) {
             return refused(why);
         }
         if !self.keep.has_store() {
             return refused(socket::NO_RECORD_STORE.into());
         }
-        let reading = self.keep.records(command.clone());
+        let reading = self.keep.records(command);
         Some(Answered::Future(Box::pin(async move {
             match reading.await {
                 Ok(Some(reply)) => reply,
@@ -982,9 +1057,14 @@ impl Daemon {
     }
 
     /// An answer that also reads the store, away from the loop: `status` with the
-    /// store's figures, and `issue` on a done issue with its plan and rounds read back.
-    /// Every other answer is as it was.
-    fn with_the_store(&self, command: &temet_work_core::Command, answered: Answered) -> Answered {
+    /// store's figures, and `issue` on a done issue with its plan and rounds read back,
+    /// leaving out what `hidden` keeps from the sender. Every other answer is as it was.
+    fn with_the_store(
+        &self,
+        command: &temet_work_core::Command,
+        answered: Answered,
+        hidden: crate::writer::Hidden,
+    ) -> Answered {
         use temet_work_core::Command;
         let Answered::Now(reply) = answered else {
             return answered;
@@ -1021,13 +1101,15 @@ impl Daemon {
                 .get(issue)
                 .is_some_and(|i| i.stage != Stage::Done) =>
             {
-                self.history_answer(command, text)
+                self.history_answer(command, text, hidden)
             }
             Command::Notes { issue: None, .. }
             | Command::Timeline { .. }
             | Command::Decisions { .. }
-            | Command::Cases { .. } => self.history_answer(command, text),
-            Command::Scores { by, since } => self.scores_answer(*by, since.as_deref(), text),
+            | Command::Cases { .. } => self.history_answer(command, text, hidden),
+            Command::Scores { by, since } => {
+                self.scores_answer(*by, since.as_deref(), text, hidden.issues)
+            }
             Command::Experiments => self.experiments_answer(text),
             Command::Issue { issue }
                 if self
@@ -1062,14 +1144,15 @@ impl Daemon {
         }
     }
 
-    /// The answer to `scores`, from the whole stored log folded with the
-    /// build's catalog, or `text` when the store has none to give. `since` is
-    /// the start of that day in the daemon's time zone.
+    /// The answer to `scores`, from the whole stored log folded with the build's catalog
+    /// and without the issues in `hidden`, or `text` when the store has none to give.
+    /// `since` is the start of that day in the daemon's time zone.
     fn scores_answer(
         &self,
         by: Option<temet_work_core::scores::By>,
         since: Option<&str>,
         text: String,
+        hidden: std::collections::BTreeSet<temet_work_core::ids::IssueId>,
     ) -> Answered {
         use temet_work_core::scores;
         let world = self.host.world();
@@ -1078,9 +1161,12 @@ impl Daemon {
             Some(Ok(ms)) => Some(ms),
             None => None,
         };
-        let read = self
-            .keep
-            .scores(world.catalog.clone(), by.unwrap_or_default(), since_ms);
+        let read = self.keep.scores(
+            world.catalog.clone(),
+            by.unwrap_or_default(),
+            since_ms,
+            hidden,
+        );
         Answered::Future(Box::pin(async move {
             match read.await {
                 Ok(Some(text)) => Reply::Done { text },
@@ -1093,9 +1179,15 @@ impl Daemon {
     }
 
     /// The answer to a history read, from the store, or `text`, the world's
-    /// answer, when the store has none to give.
-    fn history_answer(&self, command: &temet_work_core::Command, text: String) -> Answered {
-        let read = self.keep.history(command.clone());
+    /// answer, when the store has none to give. It leaves out what `hidden`
+    /// keeps from the sender.
+    fn history_answer(
+        &self,
+        command: &temet_work_core::Command,
+        text: String,
+        hidden: crate::writer::Hidden,
+    ) -> Answered {
+        let read = self.keep.history(command.clone(), hidden);
         Answered::Future(Box::pin(async move {
             match read.await {
                 Ok(Some(text)) => Reply::Done { text },

@@ -119,6 +119,14 @@ pub enum ObjectKey {
     /// An eval case's diff and text, which the store alone keeps: the host
     /// puts it ([`crate::Effect::KeepCaseBody`]), and the world holds none.
     CaseBody(ProjectId, String),
+    /// A group's last analysis ([`World::analyses`]).
+    Analysis(GroupId),
+    /// An offering ([`World::offerings`]).
+    Offering(crate::ids::OfferingId),
+    /// A score group below its interval ([`World::falls`]).
+    Fall(String),
+    /// The latest trend read ([`World::trends`]).
+    Trends,
 }
 
 /// An object's value, of the kind its key names.
@@ -223,6 +231,14 @@ pub enum Object {
     Case(crate::cases::Case),
     /// [`ObjectKey::CaseBody`].
     CaseBody(crate::cases::CaseBody),
+    /// [`ObjectKey::Analysis`].
+    Analysis(crate::offering::Analysis),
+    /// [`ObjectKey::Offering`].
+    Offering(Box<crate::offering::Offering>),
+    /// [`ObjectKey::Fall`].
+    Fall(crate::offering::Fall),
+    /// [`ObjectKey::Trends`]; none before the first read.
+    Trends(Option<Box<crate::trend::TrendsRead>>),
 }
 
 /// What a batch changed: each object it changed or added, with its new value,
@@ -541,6 +557,14 @@ impl World {
             counters: _,
             case_projects: _,
             cases: _,
+            analyses: _,
+            offerings: _,
+            falls: _,
+            trends: _,
+            instruction_rules: _,
+            cost_runtimes: _,
+            takes_lessons: _,
+            takes_replays: _,
         } = self;
         let mut o = BTreeMap::new();
         o.insert(ObjectKey::Log, Object::Log(self.log.clone()));
@@ -691,6 +715,21 @@ impl World {
                 Object::Case(v.clone()),
             )
         });
+        each(&self.analyses, &mut o, |k, v| {
+            (ObjectKey::Analysis(k.clone()), Object::Analysis(v.clone()))
+        });
+        each(&self.offerings, &mut o, |k, v| {
+            (
+                ObjectKey::Offering(*k),
+                Object::Offering(Box::new(v.clone())),
+            )
+        });
+        each(&self.falls, &mut o, |k, v| {
+            (ObjectKey::Fall(k.clone()), Object::Fall(v.clone()))
+        });
+        if let Some(t) = &self.trends {
+            o.insert(ObjectKey::Trends, Object::Trends(Some(Box::new(t.clone()))));
+        }
         Loaded {
             objects: o,
             held_out: BTreeMap::new(),
@@ -836,6 +875,18 @@ impl World {
                 }
                 (ObjectKey::Case(p, k), Object::Case(v)) => {
                     w.cases.insert((p, k), v);
+                }
+                (ObjectKey::Analysis(k), Object::Analysis(v)) => {
+                    w.analyses.insert(k, v);
+                }
+                (ObjectKey::Offering(k), Object::Offering(v)) => {
+                    w.offerings.insert(k, *v);
+                }
+                (ObjectKey::Fall(k), Object::Fall(v)) => {
+                    w.falls.insert(k, v);
+                }
+                (ObjectKey::Trends, Object::Trends(v)) => {
+                    w.trends = v.map(|t| *t);
                 }
                 _ => {}
             }
@@ -1187,6 +1238,34 @@ impl Snapshot {
             &now.cases,
             |(p, k)| ObjectKey::Case(p.clone(), k.clone()),
             |v| Object::Case(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.analyses,
+            &now.analyses,
+            |k| ObjectKey::Analysis(k.clone()),
+            |v| Object::Analysis(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.offerings,
+            &now.offerings,
+            |k| ObjectKey::Offering(*k),
+            |v| Object::Offering(Box::new(v.clone())),
+        );
+        walk(
+            &mut c,
+            &mut old.falls,
+            &now.falls,
+            |k| ObjectKey::Fall(k.clone()),
+            |v| Object::Fall(v.clone()),
+        );
+        single(
+            &mut c,
+            ObjectKey::Trends,
+            &mut old.trends,
+            &now.trends,
+            |t| Object::Trends(t.map(Box::new)),
         );
         c
     }

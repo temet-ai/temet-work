@@ -25,6 +25,52 @@ pub enum Effect {
         /// The group.
         group: GroupId,
     },
+    /// Start a group's analyst, for the analysis the group began. It holds no folder
+    /// and works on no issue ([`crate::World::launch_analyst`]).
+    Analyse {
+        /// The group.
+        group: GroupId,
+    },
+    /// Replay an offering's stage on a case set against the control, reported as
+    /// [`crate::Event::OfferingReplayed`], [`crate::Event::OfferingHoldoutReplayed`]
+    /// or [`crate::Event::OfferingReplayLost`].
+    Replay {
+        /// The offering.
+        offering: crate::ids::OfferingId,
+        /// Its project, whose cases are replayed.
+        project: ProjectId,
+        /// The role the change applies to.
+        role: Role,
+        /// The stage replayed.
+        stage: String,
+        /// The set.
+        set: crate::cases::Side,
+        /// What runs in place of the control, by value.
+        change: crate::offering::ReplayChange,
+        /// The working-set cases the offering names, which the replay runs
+        /// with the rest; none for the holdout.
+        cases: Vec<String>,
+        /// The most the replay may cost, in cents.
+        budget_cents: u64,
+        /// The run of the daemon that asked.
+        run_ms: u64,
+    },
+    /// Send an offering's lesson to the session store. The part reports
+    /// [`crate::Event::OfferingLessonSent`] or
+    /// [`crate::Event::OfferingLessonFailed`].
+    Lesson {
+        /// The offering.
+        offering: crate::ids::OfferingId,
+        /// The lesson.
+        lesson: crate::offering::NewLesson,
+    },
+    /// Delete a withdrawn offering's lesson in the session store.
+    ForgetLesson {
+        /// The offering.
+        offering: crate::ids::OfferingId,
+        /// The session store's id for the lesson.
+        lesson: String,
+    },
     /// File an issue in the tracker of `source`, for `agent`, the investigator of
     /// `group`. The part that does it reports the new issue as synced and filed.
     File {
@@ -311,11 +357,38 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// Whether only the daemon that logged the event it came from carries it
+    /// out: an analyst's start, a replay, a lesson and an offering's filing,
+    /// each of which a daemon that follows the event must not repeat.
+    pub fn committer_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Analyse { .. }
+                | Self::Replay { .. }
+                | Self::Lesson { .. }
+                | Self::ForgetLesson { .. }
+                | Self::File { .. }
+        )
+    }
+
     /// The effect in a few words, for a problem report.
     pub fn describe(&self) -> String {
         match self {
             Self::StartAgent { role, issue, .. } => format!("start a {} on {issue}", role.name()),
             Self::Investigate { group } => format!("start an investigator for {group}"),
+            Self::Analyse { group } => format!("start an analyst for {group}"),
+            Self::Replay { offering, set, .. } => {
+                format!("replay offering {} on the {}", offering.0, set.word())
+            }
+            Self::Lesson { offering, .. } => {
+                format!("send offering {}'s lesson to the session store", offering.0)
+            }
+            Self::ForgetLesson { offering, .. } => {
+                format!(
+                    "delete offering {}'s lesson in the session store",
+                    offering.0
+                )
+            }
             Self::File { source, title, .. } => format!("file \"{title}\" in {source}"),
             Self::Retitle { issue, .. } => format!("retitle {issue} in its tracker"),
             Self::BlockedBy { issue, on } => {

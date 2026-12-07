@@ -289,6 +289,24 @@ pub struct World {
     /// The eval cases, by project and key, without their diffs and texts,
     /// which the store alone keeps ([`crate::cases::Case`]).
     pub cases: BTreeMap<(ProjectId, String), crate::cases::Case>,
+    /// Each group's last analysis ([`crate::offering`]).
+    pub analyses: BTreeMap<GroupId, crate::offering::Analysis>,
+    /// The changes the analyst offered.
+    pub offerings: BTreeMap<crate::ids::OfferingId, crate::offering::Offering>,
+    /// The score groups below their interval, by key, until a trend read
+    /// finds them back inside.
+    pub falls: BTreeMap<String, crate::offering::Fall>,
+    /// The latest trend read.
+    pub trends: Option<crate::trend::TrendsRead>,
+    /// Each runtime's instruction paths, from the parts at start; not stored.
+    pub instruction_rules: BTreeMap<String, crate::offering::InstructionRules>,
+    /// The runtimes that report a running cost, from the parts at start; not
+    /// stored.
+    pub cost_runtimes: std::collections::BTreeSet<String>,
+    /// Whether a part sends lessons to the session store; not stored.
+    pub takes_lessons: bool,
+    /// Whether a part runs replays; not stored.
+    pub takes_replays: bool,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -2150,6 +2168,26 @@ impl World {
                 }
             },
             Event::Retried { .. } | Event::Deployed { .. } | Event::Verified { .. } => {}
+            Event::AnalysisStarted { .. }
+            | Event::Analysed { .. }
+            | Event::AnalysisEnded { .. }
+            | Event::TrendsRead { .. }
+            | Event::Offered { .. }
+            | Event::OfferingReplayStarted { .. }
+            | Event::OfferingReplayed { .. }
+            | Event::OfferingHoldoutReplayed { .. }
+            | Event::OfferingReplayLost { .. }
+            | Event::OfferingJudged { .. }
+            | Event::OfferingSettled { .. }
+            | Event::OfferingLessonSent { .. }
+            | Event::OfferingLessonFailed { .. }
+            | Event::OfferingOverturned { .. } => self.apply_offering(event, &mut out),
+        }
+        if matches!(
+            event,
+            Event::IssueFiled { .. } | Event::ExperimentStarted { .. } | Event::AgentStarted { .. }
+        ) {
+            self.apply_offering(event, &mut out);
         }
         self.record_probe_start(event);
         self.settle_slots();
@@ -2533,7 +2571,7 @@ impl World {
         {
             return false;
         }
-        if self.investigates(agent) {
+        if self.investigates(agent) || self.analyses_for(agent) {
             return true;
         }
         let Some(i) = agent.issue.as_ref().and_then(|id| self.issues.get(id)) else {
@@ -2595,6 +2633,8 @@ impl World {
         out.start.extend(self.briefs_again());
         out.start.extend(self.deliveries_again());
         out.start.extend(self.missing_investigators());
+        out.start.extend(self.missing_analysts());
+        out.start.extend(self.missing_closes());
         out.start.extend(self.missing_cases());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
             if let Some(round) = self.bug_test_due(i)

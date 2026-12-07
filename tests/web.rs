@@ -390,6 +390,10 @@ fn index(c: &Command) -> usize {
         Command::Cases { .. } => 62,
         Command::Health => 63,
         Command::ReportProblem { .. } => 64,
+        Command::Offer { .. } => 65,
+        Command::Analysed { .. } => 66,
+        Command::Offerings => 67,
+        Command::OverturnOffering { .. } => 68,
     }
 }
 
@@ -420,6 +424,7 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             project: None,
             by_commit: false,
+            hide: Vec::new(),
         },
         Command::Show {
             project: watch(),
@@ -430,6 +435,7 @@ fn commands() -> Vec<Command> {
             project: watch(),
             pattern: "clock".into(),
             at: None,
+            hide: Vec::new(),
         },
         Command::Ci { issue: issue() },
         Command::Plan {
@@ -708,6 +714,29 @@ fn commands() -> Vec<Command> {
             project: watch(),
             key: "git/mac".into(),
             problem: Some("120 git processes a minute".into()),
+        },
+        Command::Offer {
+            offer: Box::new(temet_work_core::offering::Offer {
+                project: watch(),
+                role: temet_work_core::model::Role::Author,
+                pattern: "authors miss the rota's edge cases".into(),
+                change: temet_work_core::offering::Change::Agent {
+                    runtime: None,
+                    model: Some("opus".into()),
+                    effort: None,
+                },
+                expects_fix: vec!["7".into()],
+                expects_break: Vec::new(),
+            }),
+        },
+        Command::Analysed {
+            group: GroupId::new("night-watch"),
+        },
+        Command::Offerings,
+        Command::OverturnOffering {
+            id: temet_work_core::ids::OfferingId(1),
+            gate: temet_work_core::offering::Gate::Working,
+            reason: "the replay ran on the wrong clock".into(),
         },
     ]
 }

@@ -16,6 +16,7 @@ mod follow;
 pub mod health;
 pub mod history;
 pub mod mcp;
+pub mod offering_replay;
 pub mod onboard;
 pub mod replay;
 mod retry;
@@ -123,6 +124,10 @@ pub fn parts_with_extensions(
     }
     #[cfg(feature = "store")]
     parts.push(Box::new(store::Stores));
+    #[cfg(feature = "store")]
+    parts.push(Box::new(offering_replay::Replays::new(
+        std::sync::Arc::new(offering_replay::Child),
+    )));
     #[cfg(feature = "mike")]
     {
         #[cfg(feature = "mike-inspect")]

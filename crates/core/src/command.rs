@@ -97,6 +97,10 @@ pub enum Command {
         /// Each commit in order instead of the whole diff.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_commit: bool,
+        /// Paths whose diff the answer leaves out, set by the core for the admitted
+        /// sender ([`crate::World::narrowed`]) whatever a client sent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hide: Vec<String>,
     },
     /// A file of a project's repository at a point, or a directory's entries.
     /// It changes nothing.
@@ -119,6 +123,11 @@ pub enum Command {
         /// Where to search; the default branch's head when none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<At>,
+        /// Paths whose lines the answer leaves out, set by the core for the
+        /// admitted sender ([`crate::World::narrowed`]) whatever a client sent:
+        /// the scorers' and hidden tests' for an analyst, none for anyone else.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hide: Vec<String>,
     },
     /// Each check of an issue's pull requests with its state, and the output of
     /// each failing one. It changes nothing.
@@ -675,6 +684,30 @@ pub enum Command {
         /// The group.
         group: GroupId,
     },
+    /// The analyst's: offers one change, with the working-set cases it expects
+    /// to fix and to break ([`crate::offering`]).
+    Offer {
+        /// The offer.
+        offer: Box<crate::offering::Offer>,
+    },
+    /// The analyst says its group's analysis is done.
+    Analysed {
+        /// The group.
+        group: GroupId,
+    },
+    /// The changes the analyst offered, with what came of each. It changes
+    /// nothing.
+    Offerings,
+    /// A person's: overturns an offering's step at `gate`; at `offer`, a
+    /// withdrawal.
+    OverturnOffering {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The gate.
+        gate: crate::offering::Gate,
+        /// Why.
+        reason: String,
+    },
     /// A person's change to an issue's title and to the checks they hold it to,
     /// and whether to send it to a refiner now. A new title is written to the
     /// issue in its tracker before anything is logged.
@@ -873,6 +906,10 @@ impl Command {
             | Self::Experiments
             | Self::File { .. }
             | Self::Investigated { .. }
+            | Self::Offer { .. }
+            | Self::Analysed { .. }
+            | Self::Offerings
+            | Self::OverturnOffering { .. }
             | Self::Hold
             | Self::Resume
             | Self::RenewSteps { .. }
@@ -1789,6 +1826,30 @@ impl World {
                     agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
                 }
             }
+            Command::Analysed { group } => {
+                let a = self.analyst(by, "analysed")?;
+                if &a.group != group {
+                    return Err(format!(
+                        "analysed {group}: you analyse for {}, not {group}",
+                        a.group
+                    ));
+                }
+                Event::Analysed {
+                    group: group.clone(),
+                    agent: a.agent.clone(),
+                }
+            }
+            Command::Offer { offer } => {
+                self.offer_offering(by, offer, self.activity.as_of_ms().unwrap_or(0))?
+            }
+            Command::Offerings => return Ok(None),
+            Command::OverturnOffering { id, gate, reason } => self.overturn_offering(
+                by,
+                *id,
+                *gate,
+                reason,
+                self.activity.as_of_ms().unwrap_or(0),
+            )?,
             Command::Issue { issue }
             | Command::Change { issue, .. }
             | Command::Ci { issue }
@@ -4651,7 +4712,8 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, variant, permission, review_rounds, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, trial_issues, replay_budget, case_test, investigate, setup, brief, \
+                 compact_at, subagent_model, fresh_at, trial_issues, replay_budget, analyse_every, analyst_budget, \
+                 eval_main_score, eval_cost_ratio, case_test, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
                  keep_writes:"
             ),

@@ -30,6 +30,7 @@ mod moves;
 pub mod notes;
 pub mod notice;
 pub mod objects;
+pub mod offering;
 pub mod outage;
 mod outcome;
 pub mod placement;
@@ -50,6 +51,7 @@ pub mod stream;
 mod tell;
 pub mod tests_changed;
 pub mod text;
+pub mod trend;
 pub mod trial;
 pub mod usage;
 pub mod used;
@@ -224,6 +226,32 @@ pub trait Part: Send {
     /// puts them in the world once ([`World::input_checks`]).
     fn input_checks(&self) -> std::collections::BTreeMap<String, launch::InputCheck> {
         std::collections::BTreeMap::new()
+    }
+
+    /// Each runtime's instruction paths, by runtime id, for the runtimes this part makes
+    /// programs for: which files an offering's pieces may name. The host puts them in the
+    /// world once ([`World::instruction_rules`]).
+    fn instruction_rules(&self) -> std::collections::BTreeMap<String, offering::InstructionRules> {
+        std::collections::BTreeMap::new()
+    }
+
+    /// The runtimes this part makes programs for whose reading carries a running cost,
+    /// the only ones an analyst starts on. The host puts them in the world once
+    /// ([`World::cost_runtimes`]).
+    fn cost_runtimes(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
+    /// Whether this part sends an offering's lesson to the session store, carrying out
+    /// [`Effect::Lesson`] and [`Effect::ForgetLesson`].
+    fn takes_lessons(&self) -> bool {
+        false
+    }
+
+    /// Whether this part replays an offering on a case set, carrying out
+    /// [`Effect::Replay`].
+    fn takes_replays(&self) -> bool {
+        false
     }
 
     /// The latest reading of each live agent's session this part has taken

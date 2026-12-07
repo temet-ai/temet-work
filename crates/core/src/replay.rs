@@ -493,6 +493,43 @@ pub struct Report {
     /// Lines it says once, such as where the sessions' config files came from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Each scored case's mean on the stage's first measure in each arm.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<CaseScores>,
+}
+
+/// One case's mean on its stage's first measure in each arm, over its scored runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaseScores {
+    /// The case's key.
+    pub case: String,
+    /// The variant's mean, when a run of it was scored.
+    pub variant: Option<f64>,
+    /// The control's mean.
+    pub control: Option<f64>,
+}
+
+/// The mean score on `measure` of each case in `scored`, by arm, in key order.
+fn case_scores(measure: Measure, scored: &[&Run]) -> Vec<CaseScores> {
+    let mut by: BTreeMap<&str, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
+    for run in scored {
+        let Some(score) = run.scores.get(&measure) else {
+            continue;
+        };
+        let arms = by.entry(run.case.as_str()).or_default();
+        match run.arm {
+            Arm::Variant => arms.0.push(*score),
+            Arm::Control => arms.1.push(*score),
+        }
+    }
+    let mean = |v: &[f64]| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+    by.into_iter()
+        .map(|(case, (variant, control))| CaseScores {
+            case: case.to_string(),
+            variant: mean(&variant),
+            control: mean(&control),
+        })
+        .collect()
 }
 
 impl Report {
@@ -513,6 +550,7 @@ impl Report {
             stopped: None,
             cleanup: Vec::new(),
             notes: Vec::new(),
+            cases: Vec::new(),
         }
     }
 
@@ -576,6 +614,9 @@ impl Report {
         }
         for measure in stage.measures() {
             report.measures.push(measure_result(*measure, &scored));
+        }
+        if let Some(first) = stage.measures().first() {
+            report.cases = case_scores(*first, &scored);
         }
         report
     }
@@ -725,10 +766,13 @@ pub struct Setup {
 pub enum Variant {
     /// The brief in place of every session's, read from the file the path names.
     Brief(String),
-    /// Changes to each session's config or work folder.
+    /// Changes to each session's config or work folder, and paragraphs added to the
+    /// brief's `end` passage.
     Pieces(Vec<Piece>),
-    /// Another agent, reviewers, model or effort.
+    /// Another runtime, agent, reviewers, model or effort.
     Agents {
+        /// The runtime every session runs on.
+        runtime: Option<String>,
         /// The agent file a session stage's session starts as.
         agent: Option<String>,
         /// The agent files of a review stage's reviewers, one session each.
@@ -746,6 +790,7 @@ struct VariantFile {
     brief: Option<String>,
     #[serde(default)]
     piece: Vec<PieceFile>,
+    runtime: Option<String>,
     agent: Option<String>,
     reviewers: Option<Vec<String>>,
     model: Option<String>,
@@ -773,14 +818,17 @@ impl Variant {
     ) -> Result<Self, String> {
         let f: VariantFile =
             toml::from_str(toml_text).map_err(|e| format!("the variant file: {e}"))?;
-        let agents =
-            f.agent.is_some() || f.reviewers.is_some() || f.model.is_some() || f.effort.is_some();
+        let agents = f.runtime.is_some()
+            || f.agent.is_some()
+            || f.reviewers.is_some()
+            || f.model.is_some()
+            || f.effort.is_some();
         let kinds =
             usize::from(f.brief.is_some()) + usize::from(!f.piece.is_empty()) + usize::from(agents);
         if kinds != 1 {
             return Err(format!(
-                "a variant makes exactly one kind of change (a brief, pieces, or agent, \
-                 reviewers, model and effort), and this one makes {kinds}"
+                "a variant makes exactly one kind of change (a brief, pieces, or runtime, \
+                 agent, reviewers, model and effort), and this one makes {kinds}"
             ));
         }
         if let Some(path) = f.brief {
@@ -789,9 +837,10 @@ impl Variant {
         if !f.piece.is_empty() {
             let mut pieces = Vec::new();
             for p in f.piece {
-                if p.place == Place::Brief {
+                if p.place == Place::Brief && p.path != "end" {
                     return Err(format!(
-                        "piece {} is in the brief: a replay changes its brief with brief = PATH",
+                        "piece {} is in the brief: a replay adds to the brief's end passage \
+                         alone, and changes the rest of it with brief = PATH",
                         p.path
                     ));
                 }
@@ -839,7 +888,13 @@ impl Variant {
         if f.reviewers.as_ref().is_some_and(Vec::is_empty) {
             return Err("reviewers names no agent".into());
         }
+        if let Some(r) = f.runtime.as_ref().filter(|r| !id_ok(r)) {
+            return Err(format!(
+                "{r} is not a runtime name: 1 to 100 of A-Za-z0-9._:-"
+            ));
+        }
         Ok(Self::Agents {
+            runtime: f.runtime,
             agent: f.agent,
             reviewers: f.reviewers,
             model: f.model,
@@ -858,8 +913,27 @@ impl Variant {
                 }
                 (setup, Vec::new())
             }
-            Self::Pieces(pieces) => (setup, pieces.clone()),
+            Self::Pieces(pieces) => {
+                let end: String = pieces
+                    .iter()
+                    .filter(|p| p.place == Place::Brief)
+                    .filter_map(|p| p.text.as_deref())
+                    .map(crate::variants::paragraph)
+                    .collect();
+                if !end.is_empty() {
+                    for s in &mut setup.sessions {
+                        s.brief = with_end(&s.brief, &end);
+                    }
+                }
+                let folders = pieces
+                    .iter()
+                    .filter(|p| p.place != Place::Brief)
+                    .cloned()
+                    .collect();
+                (setup, folders)
+            }
             Self::Agents {
+                runtime,
                 agent,
                 reviewers,
                 model,
@@ -875,6 +949,9 @@ impl Variant {
                         .collect();
                 }
                 for s in &mut setup.sessions {
+                    if let Some(r) = runtime {
+                        s.runtime.clone_from(r);
+                    }
                     if agent.is_some() {
                         s.agent.clone_from(agent);
                     }
@@ -888,6 +965,15 @@ impl Variant {
                 (setup, Vec::new())
             }
         }
+    }
+}
+
+/// `brief` with `end` put before its STOP paragraph, as a corpus variant's `end`
+/// passage is, or after it when it has none.
+fn with_end(brief: &str, end: &str) -> String {
+    match brief.rsplit_once(crate::brief::STOP) {
+        Some((head, tail)) => format!("{head}{end}{}{tail}", crate::brief::STOP),
+        None => format!("{}\n\n{end}", brief.trim_end()),
     }
 }
 

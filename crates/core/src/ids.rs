@@ -114,3 +114,10 @@ pub struct RuleId(pub u64);
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct ExperimentId(pub u64);
+
+/// A change the analyst offered, numbered in the order they were offered
+/// ([`crate::offering`]).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct OfferingId(pub u64);

@@ -196,7 +196,7 @@ impl World {
     }
 
     /// The project whose readers' folder a reader of `role` on `issue`, or an
-    /// investigator of `group`, runs in; none for an author.
+    /// investigator of `group`, runs in; none for an author or an analyst.
     fn readers_project(
         &self,
         role: Role,
@@ -204,7 +204,7 @@ impl World {
         group: &GroupId,
     ) -> Option<ProjectId> {
         match (role, issue) {
-            (Role::Author, _) => None,
+            (Role::Author | Role::Analyst, _) => None,
             (_, Some(id)) => Some(self.folders_of(self.issues.get(id)?)),
             (_, None) => self.group_repos(self.groups.get(group)?).into_iter().next(),
         }

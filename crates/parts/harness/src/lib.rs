@@ -1022,6 +1022,24 @@ fn made_then(dir: &Path, then: Option<Program>) -> Program {
     }
 }
 
+/// The corpus ask [`Part::instruction_rules`] puts to runtime `runtime`: no
+/// work folder, no environment, no commit. The subject, project and machine
+/// are placeholders a runtime's rules do not depend on.
+fn rules_ask(runtime: &str) -> Ask {
+    Ask {
+        subject: Subject::Step {
+            issue: IssueId::new("", ""),
+            step: 0,
+        },
+        project: ProjectId::new(""),
+        runtime: runtime.to_string(),
+        machine: MachineId::new(""),
+        env: Vec::new(),
+        folder: None,
+        base: None,
+    }
+}
+
 fn list(ids: &[&str]) -> String {
     if ids.is_empty() {
         "none".into()
@@ -1066,6 +1084,34 @@ impl Part for Harnesses {
         self.adapters
             .iter()
             .filter_map(|a| Some((a.id().to_string(), a.input_check()?)))
+            .collect()
+    }
+
+    /// The rules of each runtime's instruction files, by its id: what its
+    /// corpus ([`Harness::corpus`]) loads for a start with no work folder and
+    /// an empty environment, so no person's config or memory folder is named.
+    fn instruction_rules(&self) -> BTreeMap<String, temet_work_core::offering::InstructionRules> {
+        self.adapters
+            .iter()
+            .map(|a| {
+                let spec = a.corpus(&rules_ask(a.id()));
+                (
+                    a.id().to_string(),
+                    temet_work_core::offering::InstructionRules {
+                        config: spec.config,
+                        work: spec.work,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The runtimes whose reading carries a running cost, by id.
+    fn cost_runtimes(&self) -> std::collections::BTreeSet<String> {
+        self.adapters
+            .iter()
+            .filter(|a| a.reports_cost())
+            .map(|a| a.id().to_string())
             .collect()
     }
 
@@ -1157,10 +1203,12 @@ impl Part for Harnesses {
                 (group, Role::Reviewer, Some(issue), None)
             }
             Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
+            Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
             _ => return Outcome::NotMine,
         };
         let launch = match issue {
             Some(issue) => world.launch(&group, role, issue, folder),
+            None if role == Role::Analyst => world.launch_analyst(&group),
             None => world.launch_investigator(&group),
         };
         let Some(launch) = launch else {
@@ -1472,6 +1520,74 @@ mod tests {
         let checks = Part::input_checks(&part);
         assert_eq!(checks.keys().collect::<Vec<_>>(), vec!["checked"]);
         assert_eq!(checks["checked"].read("any screen"), InputBox::Empty);
+    }
+
+    /// A runtime shaped as Claude's: it reports a running cost, and its
+    /// config folder holds a memory folder for a start with a work folder,
+    /// named from that folder and the environment.
+    struct LikeClaude;
+
+    impl Harness for LikeClaude {
+        fn id(&self) -> &'static str {
+            "claude"
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            FakeHarness.program(brief)
+        }
+        fn reports_cost(&self) -> bool {
+            true
+        }
+        fn corpus(&self, ask: &Ask) -> Spec {
+            let mut config = vec![Rule::at("", "CLAUDE.md"), Rule::below("rules", "*.md")];
+            if let Some(folder) = &ask.folder {
+                config.push(Rule::at(&format!("projects/{folder}/memory"), "*.md"));
+            }
+            if let Some((_, home)) = ask.env.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR") {
+                config.push(Rule::at(home, "settings.json"));
+            }
+            Spec {
+                dir: None,
+                config,
+                work: vec![Rule::at("", "AGENTS.md")],
+            }
+        }
+    }
+
+    #[test]
+    fn only_claude_reports_a_running_cost() {
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(Checked));
+        part.add(Box::new(LikeClaude));
+        assert_eq!(
+            Part::cost_runtimes(&part).into_iter().collect::<Vec<_>>(),
+            vec!["claude"]
+        );
+        assert!(Part::cost_runtimes(&Harnesses::default()).is_empty());
+    }
+
+    #[test]
+    fn instruction_rules_give_each_runtimes_rules_without_memory_paths() {
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(LikeClaude));
+        let rules = Part::instruction_rules(&part);
+        assert_eq!(
+            rules.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["claude", FakeHarness.id()]
+        );
+        assert_eq!(
+            rules["claude"],
+            temet_work_core::offering::InstructionRules {
+                config: vec![Rule::at("", "CLAUDE.md"), Rule::below("rules", "*.md")],
+                work: vec![Rule::at("", "AGENTS.md")],
+            },
+            "no memory folder and no config folder from an environment"
+        );
+        assert_eq!(
+            rules[FakeHarness.id()],
+            temet_work_core::offering::InstructionRules::default()
+        );
     }
 
     #[test]

@@ -31,6 +31,33 @@ pub struct Keep {
     history: Arc<std::sync::Mutex<crate::history::Cache>>,
 }
 
+/// What a read leaves out for its sender: for an analyst, the
+/// holdout cases' issues ([`temet_work_core::World::scores_hidden`]) and every
+/// holdout case and hidden test; for anyone else, nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hidden {
+    /// The holdout cases' issues, whose notes and steps are left out.
+    pub issues: std::collections::BTreeSet<temet_work_core::ids::IssueId>,
+    /// Whether the sender is an analyst: its `cases` reads list the working
+    /// set alone and print a case without its hidden tests.
+    pub analyst: bool,
+}
+
+impl Hidden {
+    /// What `world` keeps from `by`.
+    pub fn of(world: &temet_work_core::World, by: Option<&temet_work_core::ids::AgentId>) -> Self {
+        Self {
+            issues: world.scores_hidden(by),
+            analyst: world.is_analyst(by),
+        }
+    }
+
+    /// Whether nothing is left out.
+    pub fn is_empty(&self) -> bool {
+        self.issues.is_empty() && !self.analyst
+    }
+}
+
 /// The history cache, whatever a panic left in it.
 fn cache(
     history: &std::sync::Mutex<crate::history::Cache>,
@@ -132,13 +159,20 @@ impl Keep {
     }
 
     /// The answer to a history read the world cannot give alone, read from the store
-    /// or the history cache ([`crate::history`]): `notes` of a done issue or a search,
-    /// `timeline` and `decisions`. None without a store, or for another command.
-    pub fn history(&self, command: temet_work_core::Command) -> Kept<Option<String>> {
+    /// or the history cache ([`crate::history`]), leaving out what `hidden` keeps from
+    /// the sender. None without a store, or for another command.
+    pub fn history(
+        &self,
+        command: temet_work_core::Command,
+        hidden: Hidden,
+    ) -> Kept<Option<String>> {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
             let history = self.history.clone();
             return Box::pin(async move {
+                if !hidden.is_empty() {
+                    return read_history(&*store, command, &hidden).await;
+                }
                 let key = crate::history::key(&command);
                 let (kept, drops) = {
                     let mut c = cache(&history);
@@ -148,32 +182,54 @@ impl Keep {
                     return Ok(kept);
                 }
                 let about = crate::history::About::of(&command);
-                let read = read_history(&*store, command).await?;
+                let read = read_history(&*store, command, &hidden).await?;
                 if let (Some(text), Some(about)) = (&read, about) {
                     cache(&history).put(key, about, text.clone(), drops);
                 }
                 Ok(read)
             });
         }
-        let _ = command;
+        let _ = (command, hidden);
         Box::pin(async { Ok(None) })
     }
 
     /// The answer to `scores`: every kept event, oldest first, folded with `catalog`
-    /// and grouped by `by` from `since_ms` ([`temet_work_core::scores`]). None without
-    /// a store.
+    /// and grouped by `by` from `since_ms` ([`temet_work_core::scores`]), without the
+    /// issues of `hidden`. None without a store.
     pub fn scores(
         &self,
         catalog: std::collections::BTreeMap<String, temet_work_core::settings::Choice>,
         by: temet_work_core::scores::By,
         since_ms: Option<u64>,
+        hidden: std::collections::BTreeSet<temet_work_core::ids::IssueId>,
     ) -> Kept<Option<String>> {
         let folded = self.fold_scores(catalog);
         Box::pin(async move {
             use temet_work_core::scores;
-            Ok(folded
-                .await?
-                .map(|(issues, steps)| scores::text(&scores::group(&issues, &steps, by, since_ms))))
+            Ok(folded.await?.map(|(mut issues, mut steps)| {
+                issues.retain(|i| !hidden.contains(&i.issue));
+                steps.retain(|s| !hidden.contains(&s.issue));
+                scores::text(&scores::group(&issues, &steps, by, since_ms))
+            }))
+        })
+    }
+
+    /// The daily trend read: every kept event folded with `catalog` as [`Keep::scores`]
+    /// folds it, and the steps started from `since_ms` read for `measure` at `now_ms`
+    /// ([`temet_work_core::trend::read`]). None without a store.
+    pub fn trends(
+        &self,
+        catalog: std::collections::BTreeMap<String, temet_work_core::settings::Choice>,
+        since_ms: u64,
+        measure: String,
+        now_ms: u64,
+    ) -> Kept<Option<temet_work_core::trend::TrendsRead>> {
+        let folded = self.fold_scores(catalog);
+        Box::pin(async move {
+            Ok(folded.await?.map(|(_, mut steps)| {
+                steps.retain(|s| s.started_ms >= since_ms);
+                temet_work_core::trend::read(&steps, &measure, now_ms)
+            }))
         })
     }
 
@@ -698,6 +754,7 @@ fn as_json(data: &impl serde::Serialize) -> Result<String, String> {
 async fn read_history(
     store: &dyn store::Store,
     command: temet_work_core::Command,
+    hidden: &Hidden,
 ) -> Result<Option<String>, String> {
     use temet_work_core::Command;
     use temet_work_core::model::NoteKind;
@@ -728,7 +785,7 @@ async fn read_history(
             after,
             ..
         } => {
-            let page = store
+            let mut page = store
                 .search_notes(
                     words.clone(),
                     project.clone(),
@@ -737,6 +794,7 @@ async fn read_history(
                 )
                 .await
                 .map_err(err)?;
+            page.rows.retain(|n| !hidden.issues.contains(&n.issue));
             let mut again = format!("temet-work notes --search {words:?}");
             if let Some(p) = project {
                 again.push_str(&format!(" --project {p}"));
@@ -768,7 +826,8 @@ async fn read_history(
             case: None,
             json,
         } => {
-            let rows = store.cases(project.clone()).await.map_err(err)?;
+            let mut rows = store.cases(project.clone()).await.map_err(err)?;
+            rows.retain(|r| crate::socket::analyst_sees(hidden.analyst, &r.case));
             if *json {
                 as_json(&temet_work_core::cases::listed(&rows, *holdout))?
             } else {
@@ -790,12 +849,56 @@ async fn read_history(
                     "case {key} of {project} is in the holdout: add --holdout to print it"
                 ));
             }
-            Some(whole) if *json => as_json(&whole)?,
-            Some(whole) => temet_work_core::cases::case_text(&whole),
+            Some(whole) => {
+                let whole = if hidden.analyst {
+                    without_hidden_tests(whole)
+                } else {
+                    whole
+                };
+                if *json {
+                    as_json(&whole)?
+                } else {
+                    temet_work_core::cases::case_text(&whole)
+                }
+            }
             None => return Err(format!("{project} has no case {key}")),
         },
         _ => return Ok(None),
     }))
+}
+
+/// A case as an analyst may read it: no hidden test's path,
+/// and no diff hunk of a file among them.
+pub fn without_hidden_tests(
+    mut whole: temet_work_core::cases::CaseWhole,
+) -> temet_work_core::cases::CaseWhole {
+    let tests = std::mem::take(&mut whole.case.tests);
+    whole.diff = whole.diff.map(|d| without_files(&d, &tests));
+    whole
+}
+
+/// `diff`, a unified diff, without the sections of the files in `paths`.
+fn without_files(diff: &str, paths: &[String]) -> String {
+    let hidden = |header: &str| {
+        header
+            .strip_prefix("diff --git ")
+            .and_then(|rest| rest.split_once(" b/"))
+            .is_some_and(|(a, b)| {
+                let a = a.strip_prefix("a/").unwrap_or(a);
+                paths.iter().any(|p| p == a || p == b)
+            })
+    };
+    let mut out = String::new();
+    let mut keep = true;
+    for line in diff.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            keep = !hidden(line.trim_end());
+        }
+        if keep {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 #[cfg(all(test, feature = "store"))]

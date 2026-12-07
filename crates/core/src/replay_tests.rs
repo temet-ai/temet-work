@@ -66,6 +66,21 @@ fn an_interval_that_spans_zero_says_no_difference() {
 }
 
 #[test]
+fn a_report_gives_each_cases_mean_on_the_stages_first_measure_in_each_arm() {
+    let mut runs = paired(&[0.2, 0.4]);
+    runs.push(run("1", Arm::Variant, Measure::PointsFound, 0.9));
+    runs.push(run("3", Arm::Control, Measure::PointsFound, 0.1));
+    let r = report(ReplayStage::Review, &runs);
+    let case = |key: &str| r.cases.iter().find(|c| c.case == key).expect("a case");
+    assert_eq!(case("1").variant, Some(0.8));
+    assert_eq!(case("1").control, Some(0.5));
+    assert_eq!(case("2").variant, Some(0.9));
+    assert_eq!(case("3").variant, None);
+    assert_eq!(case("3").control, Some(0.1));
+    assert_eq!(r.cases.len(), 3);
+}
+
+#[test]
 fn a_lower_is_better_measure_reads_a_rise_as_worse() {
     let diffs = [0.3, 0.4, 0.35, 0.3];
     assert_eq!(finding(Measure::BlocksMerged, &diffs), Finding::Worse);
@@ -283,6 +298,42 @@ fn a_variant_makes_one_kind_of_change() {
     }
     let err = Variant::parse("agent = \"a\"", ReplayStage::Review, &read).expect_err("agent");
     assert!(err.contains("has reviewers"), "{err}");
+}
+
+#[test]
+fn a_runtime_runs_every_session_and_an_end_piece_goes_before_stop() {
+    let stage = ReplayStage::Review;
+    let control = Setup {
+        sessions: vec![
+            Session {
+                brief: format!("review it\n\n{}", crate::brief::STOP),
+                ..session(Some("a"))
+            },
+            session(Some("b")),
+        ],
+    };
+    let runtime = Variant::parse("runtime = \"beta\"", stage, &read).expect("a runtime");
+    let (moved, pieces) = runtime.apply(&control, None);
+    assert!(pieces.is_empty());
+    assert!(moved.sessions.iter().all(|s| s.runtime == "beta"));
+    assert!(moved.sessions.iter().all(|s| s.model == "sonnet"));
+    let end = Variant::parse(
+        "[[piece]]\nin = \"brief\"\npath = \"end\"\ndo = \"add\"\ntext = \"Ring the bell.\"\n\
+         [[piece]]\nin = \"config\"\npath = \"rules/watch.md\"\ndo = \"add\"\ntext = \"x\"\n",
+        stage,
+        &read,
+    )
+    .expect("pieces");
+    let (ended, pieces) = end.apply(&control, None);
+    assert_eq!(
+        ended.sessions[0].brief,
+        format!("review it\n\nRing the bell.\n\n{}", crate::brief::STOP)
+    );
+    assert_eq!(ended.sessions[1].brief, "review it\n\nRing the bell.\n\n");
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].path, "rules/watch.md");
+    let err = Variant::parse("runtime = \"no way\"", stage, &read).expect_err("a bad name");
+    assert!(err.contains("not a runtime name"), "{err}");
 }
 
 fn session(agent: Option<&str>) -> Session {

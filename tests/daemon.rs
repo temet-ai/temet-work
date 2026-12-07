@@ -98,7 +98,17 @@ fn replayed(host: &Host) -> World {
     world.addresses = host.world().addresses.clone();
     world.worktrees = host.world().worktrees.clone();
     world.clock = host.world().clock;
+    parts_put_in(&mut world, host.world());
     world
+}
+
+/// What the build's parts put in a world at start and no event holds: the runtimes'
+/// instruction paths and running costs, and whether a part takes lessons and replays.
+fn parts_put_in(world: &mut World, from: &World) {
+    world.instruction_rules = from.instruction_rules.clone();
+    world.cost_runtimes = from.cost_runtimes.clone();
+    world.takes_lessons = from.takes_lessons;
+    world.takes_replays = from.takes_replays;
 }
 
 /// The world a daemon started again after `host` starts from: the objects a
@@ -109,6 +119,7 @@ fn restarted(host: &Host) -> World {
     world.addresses = now.addresses.clone();
     world.worktrees = now.worktrees.clone();
     world.clock = now.clock;
+    parts_put_in(&mut world, now);
     world
 }
 
@@ -4855,6 +4866,10 @@ fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_mea
 /// The daemon over TCP, in a file of its own.
 #[path = "daemon/tcp.rs"]
 mod tcp;
+
+/// The analyst kept from the holdout through the command line, in a file of its own.
+#[path = "daemon/analyst.rs"]
+mod analyst;
 
 /// An account's usage limit holds back new agents until its reset, in a file
 /// of its own.

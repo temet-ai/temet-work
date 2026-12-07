@@ -541,7 +541,17 @@ impl World {
     /// declared ([`World::check_variants`]).
     pub fn variant_of(&self, scope: &Scope, role: Role) -> Option<Variant> {
         let name = self.variant_for(scope, role)?;
-        self.variants.get(&name).cloned()
+        self.variant_named(&name)
+    }
+
+    /// The variant `name` names: an offering's pieces for `offering-N`, else the one
+    /// the machine file declares under it.
+    pub fn variant_named(&self, name: &str) -> Option<Variant> {
+        name.strip_prefix("offering-")
+            .and_then(|n| n.parse().ok())
+            .and_then(|n| self.offerings.get(&crate::ids::OfferingId(n)))
+            .and_then(crate::offering::Offering::as_variant)
+            .or_else(|| self.variants.get(name).cloned())
     }
 
     /// The folder `variant`'s config folder is built in for `agent`, when it

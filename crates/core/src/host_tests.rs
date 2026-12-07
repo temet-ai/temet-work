@@ -1577,3 +1577,480 @@ fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_aga
     h.advance(3).expect("tick");
     assert_eq!(h.problems().get("disk on local"), None);
 }
+
+/// When the analyst tests run: far enough from 1970 for a 37-day trend read.
+const ANALYST_NOW: u64 = 200 * crate::trend::DAY_MS;
+
+/// Takes every effect it is offered, and records it; reports a running cost
+/// for the clacks runtime, runs replays, and gives the readings in `readings`.
+#[derive(Default)]
+struct Recorder {
+    seen: Arc<Mutex<Vec<Effect>>>,
+    readings: Arc<Mutex<BTreeMap<AgentId, crate::model::Reading>>>,
+}
+
+impl Recorder {
+    /// The effects of the kind `pick` matches that it was offered.
+    fn offered(seen: &Arc<Mutex<Vec<Effect>>>, pick: impl Fn(&Effect) -> bool) -> Vec<Effect> {
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .filter(|e| pick(e))
+            .cloned()
+            .collect()
+    }
+}
+
+impl Part for Recorder {
+    fn id(&self) -> &'static str {
+        "recorder"
+    }
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+        self.seen.lock().expect("seen").push(effect.clone());
+        Outcome::Done {
+            events: vec![],
+            effects: vec![],
+        }
+    }
+    fn cost_runtimes(&self) -> BTreeSet<String> {
+        ["clacks".to_string()].into_iter().collect()
+    }
+    fn takes_replays(&self) -> bool {
+        true
+    }
+    fn readings(&self) -> BTreeMap<AgentId, crate::model::Reading> {
+        self.readings.lock().expect("readings").clone()
+    }
+}
+
+/// A reading that has cost `cents`.
+fn costing(cents: u64) -> crate::model::Reading {
+    crate::model::Reading {
+        context_tokens: 1,
+        context_window: None,
+        total_tokens: 1,
+        cost_cents: Some(cents),
+    }
+}
+
+/// Project ankh and the group watch, which analyses it with an analyst on
+/// the clacks runtime and an `analyst_budget` of `budget` cents.
+fn analysing_world(budget: u64) -> World {
+    World::replay(&[
+        Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "city/ankh".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: Some(vec![crate::model::Step::Analyse]),
+            agents: [(
+                Role::Analyst,
+                crate::model::AgentSpec {
+                    id: "deep".into(),
+                    runtime: "clacks".into(),
+                    model: "opus".into(),
+                    effort: Some("high".into()),
+                    escalate_to: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        },
+        Event::SettingSet {
+            scope: crate::settings::Scope::Global,
+            role: None,
+            key: "analyst_budget".into(),
+            value: crate::settings::Value::Number(budget),
+            by: "person".into(),
+        },
+        Event::SettingSet {
+            scope: crate::settings::Scope::Global,
+            role: None,
+            key: crate::replay::REPLAY_BUDGET.into(),
+            value: crate::settings::Value::Number(2000),
+            by: "person".into(),
+        },
+    ])
+    .0
+}
+
+/// A trend read taken at ANALYST_NOW that finds FALLEN below its interval:
+/// a month of implement steps at one level, then a week of worse ones.
+fn fallen_read() -> Event {
+    let mut steps: Vec<crate::scores::StepScore> = (0..30)
+        .map(|d| crate::trend::tests::step(ANALYST_NOW, 8.0 + f64::from(d), [1, 2][d as usize % 2]))
+        .collect();
+    steps.extend(
+        [4, 5, 4]
+            .iter()
+            .enumerate()
+            .map(|(n, r)| crate::trend::tests::step(ANALYST_NOW, 1.0 + n as f64 * 0.5, *r)),
+    );
+    Event::TrendsRead {
+        read: Box::new(crate::trend::read(&steps, "rounds_after", ANALYST_NOW)),
+    }
+}
+
+/// Offering `id` of analyst-1 in watch for ankh's `stage`, changing `change`,
+/// standing at `state`.
+fn offering_of(
+    id: u64,
+    stage: &str,
+    change: crate::offering::Change,
+    state: crate::offering::OfferingState,
+) -> Event {
+    Event::Offered {
+        offering: Box::new(crate::offering::Offering {
+            id: crate::ids::OfferingId(id),
+            group: GroupId::new("watch"),
+            analyst: AgentId::new("analyst-1"),
+            project: ProjectId::new("ankh"),
+            role: Role::Author,
+            stage: stage.into(),
+            score_group: format!("{stage}|b1|clacks/opus/high"),
+            measure: "rounds_after".into(),
+            pattern: "authors miss the rota's edge cases".into(),
+            change,
+            expects_fix: vec!["1".into()],
+            expects_break: Vec::new(),
+            offered_ms: ANALYST_NOW,
+            state,
+            replays: Vec::new(),
+            working: None,
+            working_cases: Vec::new(),
+            holdout: None,
+            steps: Vec::new(),
+            experiment: None,
+            filed: None,
+            lesson: None,
+            why: None,
+        }),
+    }
+}
+
+fn model_change() -> crate::offering::Change {
+    crate::offering::Change::Agent {
+        runtime: None,
+        model: Some("opus".into()),
+        effort: None,
+    }
+}
+
+fn code_change() -> crate::offering::Change {
+    crate::offering::Change::Code {
+        title: "Check the rota".into(),
+        text: "## What it is for\n\nThe rota.\n".into(),
+    }
+}
+
+/// Claims for daemon `daemon`: the global stream when `global`, and `issues`.
+fn claims_of(daemon: &str, global: bool, issues: &[IssueId]) -> crate::Claims {
+    crate::Claims {
+        daemon: daemon.into(),
+        global,
+        issues: issues.iter().cloned().collect(),
+        ..crate::Claims::default()
+    }
+}
+
+/// A host over `world` with a recorder, under `claims`, and what the recorder
+/// was offered.
+fn recorded(world: World, claims: Option<crate::Claims>) -> (Host, Arc<Mutex<Vec<Effect>>>) {
+    let recorder = Recorder::default();
+    let seen = recorder.seen.clone();
+    let mut h = Host::new(world, vec![Box::new(recorder)]);
+    h.set_claims(claims);
+    (h, seen)
+}
+
+fn is_replay(e: &Effect) -> bool {
+    matches!(e, Effect::Replay { .. })
+}
+
+fn is_analyse(e: &Effect) -> bool {
+    matches!(e, Effect::Analyse { .. })
+}
+
+#[test]
+fn a_daemon_without_the_global_claim_starts_no_analysis_wants_no_trend_read_and_runs_no_replay() {
+    let mut world = analysing_world(500);
+    world.apply(&fallen_read());
+    world.apply(&offering_of(
+        1,
+        "review",
+        model_change(),
+        crate::offering::OfferingState::Checking,
+    ));
+    let now = ANALYST_NOW + crate::trend::DAY_MS;
+
+    let (mut lancre, seen) = recorded(world.clone(), Some(claims_of("lancre", false, &[])));
+    lancre.recover(now).expect("recover");
+    lancre.advance(now).expect("advance");
+    assert!(
+        !logged(&lancre).iter().any(|e| matches!(
+            e,
+            Event::AnalysisStarted { .. } | Event::OfferingReplayStarted { .. }
+        )),
+        "{:?}",
+        logged(&lancre)
+    );
+    assert!(Recorder::offered(&seen, |e| is_analyse(e) || is_replay(e)).is_empty());
+    assert_eq!(lancre.trends_wanted(now), None);
+
+    let (mut ankh, seen) = recorded(world, Some(claims_of("ankh", true, &[])));
+    ankh.recover(now).expect("recover");
+    assert!(
+        logged(&ankh)
+            .iter()
+            .any(|e| matches!(e, Event::AnalysisStarted { .. })),
+        "{:?}",
+        logged(&ankh)
+    );
+    assert!(!Recorder::offered(&seen, is_analyse).is_empty());
+    assert_eq!(Recorder::offered(&seen, is_replay).len(), 1);
+    assert!(ankh.trends_wanted(now).is_some());
+}
+
+#[test]
+fn a_daemon_that_follows_a_holdout_start_runs_no_replay() {
+    let mut world = analysing_world(500);
+    world.apply(&offering_of(
+        1,
+        "implement",
+        model_change(),
+        crate::offering::OfferingState::Holdout,
+    ));
+    let (mut lancre, seen) = recorded(world, Some(claims_of("lancre", true, &[])));
+    lancre
+        .follow(
+            ANALYST_NOW,
+            &Event::OfferingReplayStarted {
+                id: crate::ids::OfferingId(1),
+                set: crate::cases::Side::Holdout,
+                run_ms: ANALYST_NOW,
+                tries: 1,
+            },
+        )
+        .expect("follow");
+    let o = &lancre.world().offerings[&crate::ids::OfferingId(1)];
+    assert_eq!(o.replays.len(), 1, "the start is applied");
+    assert!(Recorder::offered(&seen, is_replay).is_empty());
+    assert!(logged(&lancre).is_empty(), "{:?}", logged(&lancre));
+}
+
+#[test]
+fn a_daemon_that_follows_a_code_variant_files_no_issue() {
+    let (mut lancre, seen) = recorded(analysing_world(500), Some(claims_of("lancre", true, &[])));
+    lancre
+        .follow(
+            ANALYST_NOW,
+            &offering_of(
+                1,
+                "implement",
+                code_change(),
+                crate::offering::OfferingState::Checking,
+            ),
+        )
+        .expect("follow");
+    assert!(
+        lancre
+            .world()
+            .offerings
+            .contains_key(&crate::ids::OfferingId(1))
+    );
+    assert!(Recorder::offered(&seen, |e| matches!(e, Effect::File { .. })).is_empty());
+}
+
+#[test]
+fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_its_next_holder() {
+    let issue = IssueId::new("ankh", "77");
+    let mut world = analysing_world(500);
+    for e in [
+        offering_of(
+            1,
+            "implement",
+            code_change(),
+            crate::offering::OfferingState::Checking,
+        ),
+        Event::IssueSynced {
+            issue: issue.clone(),
+            title: "Check the rota".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 77,
+            closed: false,
+        },
+        Event::IssueFiled {
+            group: GroupId::new("watch"),
+            agent: AgentId::new("analyst-1"),
+            issue: issue.clone(),
+            title: "Check the rota".into(),
+            milestone: None,
+            unlinked: Vec::new(),
+        },
+    ] {
+        world.apply(&e);
+    }
+    assert_eq!(
+        world.offerings[&crate::ids::OfferingId(1)].filed,
+        Some(issue.clone())
+    );
+    let close = |e: &Effect| matches!(e, Effect::Close { issue: i } if *i == issue);
+
+    let (mut ankh, ankh_seen) = recorded(world.clone(), Some(claims_of("ankh", true, &[])));
+    let withdrawn = ankh
+        .world()
+        .overturn_offering(
+            None,
+            crate::ids::OfferingId(1),
+            crate::offering::Gate::Offer,
+            "Vimes wants no rota checks",
+            ANALYST_NOW,
+        )
+        .expect("a person's withdrawal");
+    ankh.handle(ANALYST_NOW, withdrawn.clone()).expect("handle");
+    ankh.recover(ANALYST_NOW).expect("recover");
+    assert!(Recorder::offered(&ankh_seen, close).is_empty());
+
+    let (mut lancre, seen) = recorded(world, Some(claims_of("lancre", false, &[])));
+    lancre.follow(ANALYST_NOW, &withdrawn).expect("follow");
+    lancre.recover(ANALYST_NOW).expect("recover");
+    assert!(Recorder::offered(&seen, close).is_empty());
+    lancre.set_claims(Some(claims_of(
+        "lancre",
+        false,
+        std::slice::from_ref(&issue),
+    )));
+    lancre.recover(ANALYST_NOW + 1).expect("recover");
+    assert_eq!(Recorder::offered(&seen, close).len(), 1);
+}
+
+#[test]
+fn an_analyst_over_its_budget_is_stopped() {
+    let mut world = analysing_world(500);
+    world.apply(&fallen_read());
+    let recorder = Recorder::default();
+    let seen = recorder.seen.clone();
+    let readings = recorder.readings.clone();
+    let mut h = Host::new(world, vec![Box::new(recorder)]);
+    let watch = GroupId::new("watch");
+    let started = |agent: &str| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: AgentId::new(agent),
+        group: GroupId::new("watch"),
+        role: Role::Analyst,
+        issue: None,
+        machine: MachineId::new(crate::world::LOCAL),
+        folder: None,
+        secret_digest: None,
+        runtime: Some("clacks".into()),
+        model: None,
+        session_id: None,
+    };
+
+    h.advance(ANALYST_NOW).expect("advance");
+    let first = h
+        .world()
+        .analysing(&watch)
+        .expect("an analysis")
+        .agent
+        .clone();
+    assert_eq!(first, AgentId::new("analyst-1"));
+    h.handle(ANALYST_NOW, started("analyst-1")).expect("start");
+    readings.lock().unwrap().insert(first.clone(), costing(300));
+    h.advance(ANALYST_NOW + 1).expect("advance");
+
+    h.handle(ANALYST_NOW + 2, started("analyst-2"))
+        .expect("start");
+    h.handle(
+        ANALYST_NOW + 3,
+        Event::AgentChanged {
+            agent: first.clone(),
+            state: AgentState::Ended,
+            lost: false,
+        },
+    )
+    .expect("end");
+    assert_eq!(
+        h.world().agents[&first].used.and_then(|u| u.cost_cents),
+        Some(300)
+    );
+    let second = AgentId::new("analyst-2");
+    let analysis = h.world().analysing(&watch).expect("still running");
+    assert_eq!(analysis.agent, second);
+    assert_eq!(analysis.agents, vec![first.clone(), second.clone()]);
+
+    {
+        let mut r = readings.lock().unwrap();
+        r.remove(&first);
+        r.insert(second.clone(), costing(150));
+    }
+    h.advance(ANALYST_NOW + 4).expect("advance");
+    assert!(h.world().analysing(&watch).is_some(), "{:?}", logged(&h));
+    let stop = |e: &Effect| matches!(e, Effect::StopAgent { agent } if *agent == second);
+    assert!(Recorder::offered(&seen, stop).is_empty());
+
+    readings
+        .lock()
+        .unwrap()
+        .insert(second.clone(), costing(250));
+    h.advance(ANALYST_NOW + 5).expect("advance");
+    assert!(
+        logged(&h).iter().any(|e| matches!(
+            e,
+            Event::AnalysisEnded {
+                end: crate::offering::AnalysisEnd::Budget { cents: 550, .. },
+                ..
+            }
+        )),
+        "{:?}",
+        logged(&h)
+    );
+    assert!(h.world().analysing(&watch).is_none());
+    assert_eq!(Recorder::offered(&seen, stop).len(), 1);
+}
+
+#[test]
+fn a_trend_read_is_wanted_once_a_day_and_again_only_an_hour_after_no_read_came() {
+    let (mut h, _) = recorded(analysing_world(500), None);
+    let hour = crate::offering::TRENDS_RETRY_MS;
+    let day = crate::trend::DAY_MS;
+    let back = (crate::trend::RECENT_DAYS + crate::trend::BASE_DAYS) * day;
+    let t = ANALYST_NOW;
+
+    assert_eq!(h.trends_wanted(t), Some((t - back, "rounds_after".into())));
+    assert_eq!(h.trends_wanted(t + 1), None, "asked already");
+    assert_eq!(h.trends_wanted(t + hour - 1), None, "within the hour");
+    assert_eq!(
+        h.trends_wanted(t + hour),
+        Some((t + hour - back, "rounds_after".into())),
+        "no read came in an hour"
+    );
+
+    let read_at = t + hour + 1;
+    h.handle(
+        read_at,
+        Event::TrendsRead {
+            read: Box::new(crate::trend::read(&[], "rounds_after", read_at)),
+        },
+    )
+    .expect("read");
+    assert_eq!(h.trends_wanted(read_at + 2 * hour), None, "read today");
+    assert_eq!(h.trends_wanted(read_at + day - 1), None, "not a day yet");
+    assert!(h.trends_wanted(read_at + day).is_some(), "a day on");
+}

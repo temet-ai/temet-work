@@ -860,6 +860,135 @@ pub enum Event {
         /// How many issues it filed.
         filed: usize,
     },
+    /// A group began an analysis, carried out by `agent`, its analyst.
+    AnalysisStarted {
+        /// The group.
+        group: GroupId,
+        /// The analyst.
+        agent: AgentId,
+        /// What started it.
+        trigger: crate::offering::Trigger,
+        /// The score group it reads.
+        score_group: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// An analyst said its analysis is done.
+    Analysed {
+        /// Its group.
+        group: GroupId,
+        /// The analyst.
+        agent: AgentId,
+    },
+    /// A group's analysis ended.
+    AnalysisEnded {
+        /// The group.
+        group: GroupId,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+        /// How.
+        end: crate::offering::AnalysisEnd,
+    },
+    /// The daily trend read: each score group's main score over the last 37
+    /// days, and which fell below its interval.
+    TrendsRead {
+        /// The read.
+        read: Box<crate::trend::TrendsRead>,
+    },
+    /// An analyst offered a change.
+    Offered {
+        /// The offering, as offered.
+        offering: Box<crate::offering::Offering>,
+    },
+    /// The daemon asked for a replay of an offering on a case set.
+    OfferingReplayStarted {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The set.
+        set: crate::cases::Side,
+        /// The run of the daemon that asked.
+        run_ms: u64,
+        /// Which try, from 1.
+        tries: u32,
+    },
+    /// An offering's working-set replay reported.
+    OfferingReplayed {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The report.
+        report: crate::offering::ReplayReport,
+        /// Each working-set case's result.
+        #[serde(default)]
+        cases: Vec<crate::offering::CaseResult>,
+    },
+    /// An offering's one holdout replay reported, naming no case.
+    OfferingHoldoutReplayed {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The report.
+        report: crate::offering::ReplayReport,
+    },
+    /// An offering's replay was lost: it failed, or ended with no report.
+    OfferingReplayLost {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The set.
+        set: crate::cases::Side,
+        /// Why.
+        why: String,
+    },
+    /// An offering was judged at a gate.
+    OfferingJudged {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The gate.
+        gate: crate::offering::Gate,
+        /// Whether it went on.
+        went_on: bool,
+        /// Why.
+        why: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// An offering settled: kept, reverted, lost at its outcome, or stopped at
+    /// the holdout's win.
+    OfferingSettled {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// Where it stands now.
+        state: crate::offering::OfferingState,
+        /// Why.
+        why: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// The session store took an offering's lesson.
+    OfferingLessonSent {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The session store's id for the lesson.
+        lesson: String,
+    },
+    /// The session store did not take an offering's lesson.
+    OfferingLessonFailed {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// Why.
+        why: String,
+    },
+    /// A person overturned an offering's step: at the offer, a withdrawal.
+    OfferingOverturned {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The gate overturned.
+        gate: crate::offering::Gate,
+        /// Why.
+        reason: String,
+        /// Who.
+        by: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
     /// The code host read the branch of one of an issue's pull requests. Logged
     /// the first time a read finds it, and again only when it changes.
     PullBranch {
@@ -1215,6 +1344,20 @@ kinds!(
     DependencyLinked,
     Investigated,
     InvestigationEnded,
+    AnalysisStarted,
+    Analysed,
+    AnalysisEnded,
+    TrendsRead,
+    Offered,
+    OfferingReplayStarted,
+    OfferingReplayed,
+    OfferingHoldoutReplayed,
+    OfferingReplayLost,
+    OfferingJudged,
+    OfferingSettled,
+    OfferingLessonSent,
+    OfferingLessonFailed,
+    OfferingOverturned,
     PullBranch,
     PullHead,
     PullClosed,

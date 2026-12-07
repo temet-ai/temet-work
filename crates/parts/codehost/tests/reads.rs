@@ -325,6 +325,7 @@ fn search(pattern: &str, at: Option<At>) -> Command {
         project: ProjectId::new("watch"),
         pattern: pattern.into(),
         at,
+        hide: Vec::new(),
     }
 }
 
@@ -639,6 +640,61 @@ fn search_prints_each_matching_line_at_each_point_and_says_so_when_none_match() 
 }
 
 #[test]
+fn a_search_leaves_out_the_hidden_paths() {
+    let dir = scratch("search-hide");
+    let origin = Origin::new(&dir, "watch");
+    origin.commit(
+        None,
+        &[
+            ("src/clock.rs", "// the dragon sleeps\n"),
+            ("scorers/judge.rs", "// the dragon wakes\n"),
+            ("tests/hidden.rs", "// the dragon flies\n"),
+        ],
+        "Dragons",
+        "refs/heads/main",
+    );
+    let w = world(&[("watch", "ankh-morpork/watch")]);
+    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
+    let hidden = Command::Search {
+        project: ProjectId::new("watch"),
+        pattern: "dragon".into(),
+        at: None,
+        hide: vec!["scorers/".into(), "tests/hidden.rs".into()],
+    };
+    assert_eq!(
+        read(&mut part, &w, hidden).as_deref(),
+        Ok("src/clock.rs:1:// the dragon sleeps\n")
+    );
+}
+
+#[test]
+fn a_change_leaves_out_the_hidden_paths() {
+    let dir = scratch("change-hide");
+    let repo = watch(&dir);
+    let w = world(&[("watch", "ankh-morpork/watch")]);
+    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+    for by_commit in [false, true] {
+        let hidden = Command::Change {
+            issue: watch_12(),
+            project: None,
+            by_commit,
+            hide: vec!["src/lamp.rs".into()],
+        };
+        let text = read(&mut part, &w, hidden).expect("change");
+        assert!(!text.contains("src/lamp.rs"), "{text}");
+        assert!(text.contains("+++ b/src/rota.rs"), "{text}");
+    }
+    let folder = Command::Change {
+        issue: watch_12(),
+        project: None,
+        by_commit: false,
+        hide: vec!["src/".into()],
+    };
+    let text = read(&mut part, &w, folder).expect("change");
+    assert!(!text.contains("src/"), "{text}");
+}
+
+#[test]
 fn search_prints_at_most_its_limit_of_lines_and_counts_the_rest() {
     let dir = scratch("search-limit");
     let origin = Origin::new(&dir, "watch");
@@ -668,6 +724,7 @@ fn change_prints_the_pull_request_from_where_its_branch_left_the_default_branch(
         issue: watch_12(),
         project: None,
         by_commit,
+        hide: Vec::new(),
     };
     let whole = read(&mut part, &w, change(false)).expect("change");
     let head = format!(
@@ -731,6 +788,7 @@ fn change_prints_each_repository_under_its_name_and_a_project_picks_one() {
             issue: city_12(),
             project: None,
             by_commit: false,
+            hide: Vec::new(),
         },
     )
     .expect("both");
@@ -748,6 +806,7 @@ fn change_prints_each_repository_under_its_name_and_a_project_picks_one() {
             issue: city_12(),
             project: Some(ProjectId::new("guild")),
             by_commit: false,
+            hide: Vec::new(),
         },
     )
     .expect("guild");
@@ -760,6 +819,7 @@ fn change_prints_each_repository_under_its_name_and_a_project_picks_one() {
             issue: city_12(),
             project: Some(ProjectId::new("lancre")),
             by_commit: false,
+            hide: Vec::new(),
         },
     )
     .expect_err("refused");
@@ -787,6 +847,7 @@ fn change_refuses_an_issue_with_no_open_pull_request() {
             issue: watch_12(),
             project: None,
             by_commit: false,
+            hide: Vec::new(),
         },
     )
     .expect_err("refused");

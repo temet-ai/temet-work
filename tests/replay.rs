@@ -425,6 +425,7 @@ fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
         holdout: false,
         stage: ReplayStage::Implement,
         variant: Variant::Agents {
+            runtime: None,
             agent: None,
             reviewers: None,
             model: Some("opus".into()),

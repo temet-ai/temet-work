@@ -85,6 +85,10 @@ which is the one in effect.
 | `fresh_at` | the machine file, `[settings] fresh_at` | no | every level | 200,000 tokens | the loop, when a review round blocks: an author whose latest reading holds at least that much context is stopped, and a fresh author takes the round ("Keeping an author's context small", below) |
 | `trial_issues` | the machine file, `[settings] trial_issues` | no | every level | 5 | the loop, read for a rule's issue when a person puts the rule on trial: how many issues the trial takes, and how many merged issues before it they are measured against (`docs/commands.md`, "Rules on trial") |
 | `replay_budget` | the machine file, `[settings] replay_budget` | no | every level | 0: a replay starts no agent | `temet-work replay`, which reads it for the project from the machine file and the project's own file in its checkout: the most a replay's agents may spend, in cents. A replay's limit is the smaller of it and `--budget` (`docs/commands.md`, "Replaying a stage") |
+| `analyse_every` | the machine file, `[settings] analyse_every` | no | every level | 7 days | the loop, read for a group that does `analyse`: how many days after its last analysis started the next one starts on the score group with the worst main score. A score group that falls below its interval starts one sooner (`docs/commands.md`, "The analyst and its offerings") |
+| `analyst_budget` | the machine file, `[settings] analyst_budget` | no | every level | 0: no analyst starts | the loop, read for a group that does `analyse`: the most one analysis may cost, in cents, summed over its analyst agents. An analysis starts only while it is above 0 and only on a runtime that reports a running cost, and is stopped when it reaches it |
+| `eval_main_score` | the machine file, `[settings] eval_main_score` | no | every level | `rounds_after` (or `accepted_first`, `ci_failures`, `corrections`, `corpus_tokens`) | the daily trend read, which finds the score groups that fell by it, and an offering's live experiment, which is judged by its issue score |
+| `eval_cost_ratio` | the machine file, `[settings] eval_cost_ratio` | no | every level | `1.0`: a decimal of at least 0 with at most three places | the gates: an offering wins a replay only when it cost at most this times the control's cost |
 | `investigate` | the project file, `[investigate] focus` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
 | `case_test` | the machine file, `[[project]] case_test` | no | project | none: every eval case is refused for implement with "no case_test setting names the test command" | the runner part, which runs it in the project's case worktree at each case's base and head with `TEMET_WORK_CASE_TESTS` set to the case's test paths, one per line (`docs/commands.md`, "Eval cases"). It runs at old commits, so it names a program that is there at every one, such as an absolute path outside the repository: temet-work's own is `scripts/case-test`, given as the path of a copy, as `case_test = "/home/vimes/bin/case-test"`. A command the shell cannot find or run (exit 127 or 126) counts as not run, and the case is tried again |
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
@@ -118,6 +122,10 @@ setting out when there is none. `temet-work unset` removes it, such as
 person sets them. So is `notify`, which takes `env:NAME` or `file:PATH` and refuses a literal
 address without repeating it: `temet-work set watch notify env:WATCH_HOOK`, or
 `temet-work set watch notify file:/home/vimes/.config/temet-work/watch-hook`.
+`analyse_every`, `analyst_budget`, `eval_main_score` and `eval_cost_ratio` decide what
+the analyst may spend and what an offered change must
+improve, so only a person sets them; a refiner's `set` of one is refused. Each is read for a
+group at the level of its first project, else its first area, else the global level.
 `keep_agent_changes` and `keep_writes` say how long the database keeps what it may let go,
 for every project at once, so they are read at the global level alone, and only a person
 sets them: `temet-work set global keep_writes 90`.
@@ -146,7 +154,7 @@ The program each runtime starts, with the task as the first prompt:
 | `opencode` | `opencode mini --standalone [--agent plan] [--model M[#E]] --prompt TASK` |
 
 The `claude` program's `--settings` sets temet-work's status line. For a refiner, reviewer,
-arbiter or investigator it also denies each command that puts a copy of a repository's code
+arbiter, investigator or analyst it also denies each command that puts a copy of a repository's code
 on disk: `git clone`, `git worktree`, `git checkout`, `git switch`, `gh repo clone` and `gh
 pr checkout`. Such an agent reads through temet-work and changes no code, and CI runs the
 checks, so it has nothing to build. Claude Code refuses a denied command in every permission
@@ -473,10 +481,10 @@ effort = "medium"  # how hard it thinks, as the runtime names it; left out for a
 [[group]]
 id = "watch"  # a short name
 projects = ["radar"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 refining_at_once = 2  # how many issues it refines at once
 agent = "quick"  # the [[agent]] each role it runs is started as
-agents = { reviewer = "coder" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+agents = { reviewer = "coder" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
 ```
 
 `tests/documented_example.rs` loads this example and checks the program each role starts.

@@ -975,9 +975,11 @@ fn and_list(items: &[String]) -> String {
 
 /// A setting's value from TOML, checked against what the setting takes.
 fn value_of(key: &str, value: &toml::Value) -> Result<Value, String> {
-    settings::spec(key)?;
+    let ratio = matches!(settings::spec(key)?.kind, settings::Kind::Ratio);
     let value = match value {
         toml::Value::Boolean(b) => Value::Flag(*b),
+        toml::Value::Float(f) if ratio => Value::Text(f.to_string()),
+        toml::Value::Integer(n) if ratio => Value::Text(n.to_string()),
         toml::Value::Integer(n) => {
             Value::Number(u64::try_from(*n).map_err(|_| format!("{key} cannot be {n}"))?)
         }
@@ -1327,8 +1329,8 @@ impl Config {
             .collect::<Result<Vec<Step>, String>>()?;
         if does.is_empty() {
             return Err(format!(
-                "{at} does nothing: name its stages, from refine, author, review, arbitrate and \
-                 investigate"
+                "{at} does nothing: name its stages, from refine, author, review, arbitrate, \
+                 investigate and analyse"
             ));
         }
         let mut agents = BTreeMap::new();

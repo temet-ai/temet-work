@@ -274,7 +274,39 @@ pub enum Kind {
     Count(u64),
     /// `true` or `false`.
     Flag,
+    /// A decimal at least 0 with at most three places, such as `1.0`, kept as
+    /// written and read in thousandths ([`ratio_milli`]).
+    Ratio,
 }
+
+/// A [`Kind::Ratio`] value in thousandths: `1.0` is 1000, `0.25` is 250. None
+/// for text that is not a decimal at least 0 with at most three places.
+pub fn ratio_milli(text: &str) -> Option<u64> {
+    let (whole, frac) = text.trim().split_once('.').unwrap_or((text.trim(), ""));
+    if whole.is_empty() || frac.len() > 3 || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: u64 = whole.parse().ok()?;
+    let frac: u64 = if frac.is_empty() {
+        0
+    } else {
+        format!("{frac:0<3}").parse().ok()?
+    };
+    whole.checked_mul(1000)?.checked_add(frac)
+}
+
+/// The step measures the analyst's main score may be (`eval_main_score`):
+/// those the step scores give each step a value of ([`crate::trend::step_value`]).
+pub const MAIN_SCORES: &[&str] = &[
+    "rounds_after",
+    "accepted_first",
+    "ci_failures",
+    "corrections",
+    "corpus_tokens",
+];
 
 /// Whether an agent may set and unset a setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,7 +374,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 31] = [
+pub const SPECS: [Spec; 35] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -575,6 +607,42 @@ pub const SPECS: [Spec; 31] = [
         about: "cents a replay of the project's eval cases may spend on agents: the smaller of \
                 it and the replay's --budget; at 0 a replay starts no agent",
         agents: Agents::MayNot("it decides what agents a replay starts may spend"),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "analyse_every",
+        kind: Kind::Count(1),
+        about: "how many days after an analysis starts the analyst of a group that does analyse \
+                starts again on the worst score group (temet-work#391); a fall below a score \
+                group's interval starts one sooner",
+        agents: Agents::MayNot("it decides how often an analyst spends money proposing changes"),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "analyst_budget",
+        kind: Kind::Count(0),
+        about: "the most one analysis may cost, in cents, summed over its analyst agents; 0, \
+                the default, starts no analyst",
+        agents: Agents::MayNot("it decides what the analyst may spend"),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "eval_main_score",
+        kind: Kind::OneOf(MAIN_SCORES),
+        about: "the step measure the analyst's trend reads and its offerings are judged by",
+        agents: Agents::MayNot("it decides what an offered change must improve"),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "eval_cost_ratio",
+        kind: Kind::Ratio,
+        about: "the most an offered change may cost in a replay, as a multiple of the \
+                control's cost (1.0 is no more than the control)",
+        agents: Agents::MayNot("it decides how much dearer a change may be and still go on"),
         per_role: false,
         levels: EVERY_LEVEL,
     },
@@ -825,6 +893,8 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
         (Kind::Text, Value::Text(t)) if key == NOTIFY && !t.trim().is_empty() => check_reference(t),
         (Kind::Text, Value::Text(t)) if !t.trim().is_empty() => Ok(()),
         (Kind::Text, _) => wrong("a word or a command"),
+        (Kind::Ratio, Value::Text(t)) if ratio_milli(t).is_some() => Ok(()),
+        (Kind::Ratio, _) => wrong("a decimal at least 0 with at most three places, such as 1.0"),
     }
 }
 
@@ -882,7 +952,7 @@ pub fn parse_value(key: &str, raw: &str) -> Result<Value, String> {
             .parse::<u64>()
             .map(Value::Number)
             .unwrap_or_else(|_| Value::Text(raw.into())),
-        Kind::OneOf(_) | Kind::Text => Value::Text(raw.into()),
+        Kind::OneOf(_) | Kind::Text | Kind::Ratio => Value::Text(raw.into()),
     };
     check_value(key, &value)?;
     Ok(value)
@@ -1790,11 +1860,15 @@ mod level {
             keys,
             [
                 "account",
+                "analyse_every",
+                "analyst_budget",
                 "brief",
                 "case_test",
                 "ci",
                 "compact_at",
                 "effort_cap",
+                "eval_cost_ratio",
+                "eval_main_score",
                 "fresh_at",
                 "investigate",
                 "keep_agent_changes",
@@ -1857,6 +1931,10 @@ mod level {
             "fresh_at",
             "trial_issues",
             "replay_budget",
+            "analyse_every",
+            "analyst_budget",
+            "eval_main_score",
+            "eval_cost_ratio",
             "investigate",
             "case_test",
             "setup",

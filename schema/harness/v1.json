@@ -882,6 +882,11 @@
           "const": "Investigator",
           "description": "Answers questions for the others.",
           "type": "string"
+        },
+        {
+          "const": "Analyst",
+          "description": "Reads the scores and offers one change to try.",
+          "type": "string"
         }
       ]
     },
@@ -995,5 +1000,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.5"
+  "version": "1.6"
 }
