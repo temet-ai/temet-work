@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Check the comments a change adds to .rs files against the comment rule in AGENTS.md.
+
+    scripts/check-comments              the lines this branch adds, from the merge base with origin/main
+    scripts/check-comments --base REV   the lines added since REV
+    scripts/check-comments --staged     the lines the staged change adds (scripts/hooks/pre-commit)
+    scripts/check-comments --all        every line of every tracked .rs file
+
+A line fails when it holds a `//` or `/* */` comment, when it is in a doc-comment block of
+more than three lines, or when its doc comment names a date, a person, an issue or pull
+request number, or history or measurement. A comment holding a licence notice passes.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True,
+                          capture_output=True, text=True).stdout.strip())
+MAX_DOC_LINES = 3
+LICENCE = re.compile(r"licen[cs]e|copyright|spdx", re.I)
+MONTH = r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+DOC_FAULTS = [
+    (re.compile(r"(?<![\w/-])#\d+\b"), "names an issue or pull request number"),
+    (re.compile(r"\b\d{4}-\d{2}(?:-\d{2})?\b|\b" + MONTH + r"\s+\d{1,4}\b|\b\d{1,2}\s+" + MONTH + r"\b"),
+     "names a date"),
+    (re.compile(r"\bDawid\b"), "names a person"),
+    (re.compile(r"\b(?:we|we're|we've|our|agreed|used to|previously|formerly|originally|"
+                r"measured|benchmarked)\b", re.I),
+     "reads as history or measurement"),
+]
+IDENT = re.compile(r"[A-Za-z0-9_]")
+
+
+def git(*args, check=True):
+    return subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=ROOT, check=check,
+                          capture_output=True, text=True)
+
+
+def comments(text):
+    """Each line's comment: (kind, text, after_code), kind being plain, outer or inner."""
+    found = {}
+    line, i, n = 1, 0, len(text)
+    code_on_line = False
+
+    def add(at, kind, body, after):
+        found.setdefault(at, (kind, body, after))
+
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            line, code_on_line = line + 1, False
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            body = text[i:end]
+            if body.startswith("///") and not body.startswith("////"):
+                kind = "outer"
+            elif body.startswith("//!"):
+                kind = "inner"
+            else:
+                kind = "plain"
+            add(line, kind, body, code_on_line)
+            i = end
+        elif text.startswith("/*", i):
+            doc = (text.startswith("/**", i) and not text.startswith("/***", i)
+                   and not text.startswith("/**/", i)) or text.startswith("/*!", i)
+            kind = "outer" if doc else "plain"
+            depth, j, start_line, after = 1, i + 2, line, code_on_line
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            body = text[i:j]
+            for k, part in enumerate(body.split("\n")):
+                add(start_line + k, kind, part, after if k == 0 else False)
+            line += body.count("\n")
+            code_on_line = True
+            i = j
+        elif c == '"':
+            i, line = skip_string(text, i + 1, line)
+            code_on_line = True
+        elif c == "'":
+            if i + 1 < n and text[i + 1] == "\\":
+                j = text.find("'", i + 2)
+                while j > 0 and text[j - 1] == "\\" and text[j - 2] != "\\":
+                    j = text.find("'", j + 1)
+                i = n if j < 0 else j + 1
+            elif i + 2 < n and text[i + 2] == "'" and text[i + 1] != "\n":
+                i += 3
+            else:
+                i += 1
+            code_on_line = True
+        elif IDENT.match(c) and (i == 0 or not IDENT.match(text[i - 1])):
+            m = re.match(r"(?:r|br|cr)(#*)\"", text[i:])
+            if m:
+                close = '"' + m.group(1)
+                j = text.find(close, i + m.end())
+                j = n if j < 0 else j + len(close)
+                line += text.count("\n", i, j)
+                i = j
+            else:
+                m = re.match(r"[A-Za-z0-9_]+", text[i:])
+                i += m.end()
+            code_on_line = True
+        else:
+            if not c.isspace():
+                code_on_line = True
+            i += 1
+    return found
+
+
+def skip_string(text, i, line):
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            if i + 1 < n and text[i + 1] == "\n":
+                line += 1
+            i += 2
+        elif c == '"':
+            return i + 1, line
+        else:
+            if c == "\n":
+                line += 1
+            i += 1
+    return n, line
+
+
+def runs(found, kinds):
+    """Runs of consecutive lines that hold only a comment of one of the given kinds."""
+    out, cur = [], []
+    for ln in sorted(found):
+        kind, _, after = found[ln]
+        same = kind in kinds and not after
+        if same and cur and ln == cur[-1] + 1 and found[cur[-1]][0] == kind:
+            cur.append(ln)
+            continue
+        if cur:
+            out.append(cur)
+        cur = [ln] if same else []
+    if cur:
+        out.append(cur)
+    return out
+
+
+def check(path, text, added):
+    found = comments(text)
+    licensed = set()
+    for run in runs(found, {"plain", "outer", "inner"}):
+        if any(LICENCE.search(found[ln][1]) for ln in run):
+            licensed.update(run)
+    faults = []
+    for run in runs(found, {"outer", "inner"}):
+        if len(run) > MAX_DOC_LINES and set(run) & added and not set(run) & licensed:
+            first = min(set(run) & added)
+            faults.append((first, f"doc comment of {len(run)} lines; at most {MAX_DOC_LINES}"))
+    for ln in sorted(added):
+        if ln not in found or ln in licensed:
+            continue
+        kind, body, _ = found[ln]
+        if kind == "plain":
+            faults.append((ln, "a // or /* */ comment; code has none"))
+            continue
+        words = re.sub(r"`[^`]*`", "", body)
+        for pattern, reason in DOC_FAULTS:
+            if pattern.search(words):
+                faults.append((ln, f"doc comment {reason}"))
+    return [f"{path}:{ln}: {reason}" for ln, reason in sorted(faults)]
+
+
+def added_lines(diff_args):
+    out, path = {}, None
+    for row in git("diff", "-U0", "--no-color", "--find-renames", *diff_args, "--", "*.rs").stdout.split("\n"):
+        if row.startswith("+++ "):
+            path = None if row == "+++ /dev/null" else row[6:]
+        elif row.startswith("@@") and path:
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", row)
+            start, count = int(m.group(1)), int(m.group(2) or 1)
+            out.setdefault(path, set()).update(range(start, start + count))
+    return out
+
+
+def base_commit(rev):
+    if rev and set(rev) != {"0"} and git("cat-file", "-e", rev + "^{commit}", check=False).returncode == 0:
+        return rev
+    r = git("merge-base", "origin/main", "HEAD", check=False)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def in_progress():
+    gitdir = Path(git("rev-parse", "--absolute-git-dir").stdout.strip())
+    return any((gitdir / f).exists() for f in
+               ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "SQUASH_MSG", "rebase-merge", "rebase-apply"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--base", help="compare with this commit")
+    mode.add_argument("--staged", action="store_true", help="check the staged change")
+    mode.add_argument("--all", action="store_true", help="check every line of every .rs file")
+    a = ap.parse_args()
+
+    if a.staged:
+        if in_progress():
+            return 0
+        added = added_lines(["--cached"])
+        read = lambda p: git("show", ":" + p).stdout
+    else:
+        read = lambda p: (ROOT / p).read_text(errors="replace")
+        if a.all:
+            files = git("ls-files", "--", "*.rs").stdout.split()
+            added = {p: set(range(1, read(p).count("\n") + 2)) for p in files}
+        else:
+            base = base_commit(a.base)
+            if base is None:
+                print("check-comments: no base to compare with; nothing checked")
+                return 0
+            added = added_lines([base])
+            for p in git("ls-files", "--others", "--exclude-standard", "--", "*.rs").stdout.split("\n"):
+                if p:
+                    added[p] = set(range(1, read(p).count("\n") + 2))
+
+    faults = []
+    for path in sorted(added):
+        faults += check(path, read(path), added[path])
+    for f in faults:
+        print(f)
+    if faults:
+        print(f"check-comments: {len(faults)} comment(s) break the comment rule in AGENTS.md", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
