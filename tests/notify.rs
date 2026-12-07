@@ -605,3 +605,33 @@ fn a_stopped_daemon_tells_each_distinct_notify_address_once() {
     );
     assert!(told[0].text().contains("the clacks are down"));
 }
+
+#[test]
+fn a_health_problem_is_posted_to_the_notify_webhook_once() {
+    let hook = listen(&[]);
+    let vars = BTreeMap::from([("WATCH_HOOK".to_string(), hook.address.clone())]);
+    let mut h = working(&vars, [0; 3]);
+    h.advance(1_000)
+        .expect("the first batch takes note of the problems");
+    let mut watch = temet_work::health::Watch::new(temet_work_core::health::Budgets {
+        views_per_10_minutes: 1,
+        ..Default::default()
+    });
+    watch.view_built(60_000, std::time::Instant::now());
+    watch.view_built(60_001, std::time::Instant::now());
+    watch.update(60_002, &mut h);
+    h.advance(60_003).expect("advanced");
+    watch.update(120_000, &mut h);
+    h.advance(120_001).expect("advanced");
+    let told: Vec<String> = hook
+        .requests()
+        .iter()
+        .map(Request::text)
+        .filter(|t| t.contains("health: views built"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("2 in the last 10 minutes, budget 1"),
+        "{told:?}"
+    );
+}

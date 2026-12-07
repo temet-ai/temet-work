@@ -1770,12 +1770,13 @@ problem shows (`temet-work status`, the app, the status page), is posted once to
 `notify` webhooks ("Notices to a webhook"), and writes one warning line to the daemon's log
 with the numbers when it opens, and one when it clears. Its line keeps the numbers from when
 it opened, so a problem that stays over budget changes nothing more; it clears once its reading
-is back within the budget and it has been open at least 10 minutes. `temet-work health` prints
+is back within the budget and it has been open at least 10 minutes. The daemon works the
+problems out at most once a minute, and at once after a client reports one. `temet-work health` prints
 every reading against its budget.
 
 | Reading | Window | Default budget | `[health]` key |
 |---|---|---|---|
-| Requests of one kind for one project | an hour | 600 | `requests_per_hour` |
+| Requests that change something, of one kind for one project | an hour | 600 | `requests_per_hour` |
 | Refused requests of one kind for one project | an hour | 30 | `refused_per_hour` |
 | Writes of one record | an hour | 60 | `record_writes_per_hour` |
 | Writes of one record that left its body as it was | an hour | 10 | `unchanged_writes_per_hour` |
@@ -1783,10 +1784,12 @@ every reading against its budget.
 | Share of the time the loop was busy | 10 minutes | 20 percent | `loop_busy_percent` |
 | Share of the time the loop spent building views | 10 minutes | 5 percent | `view_percent` |
 | Views built | 10 minutes | 600 | `views_per_10_minutes` |
-| Starts of the daemon, from its start records | the 10 minutes before this start | 3 | none |
+| Starts of the daemon since the last install, from its start records | the 10 minutes before this start | 5, as the systemd unit's `StartLimitBurst` | none |
 
-A lease that lapses, because its holder stopped renewing it without giving it back, is a
-problem until it is taken again. A client that measures something of its own, such as TemeT's
+Reads are not counted as requests; the views built count what reading the view costs. The
+restart problem clears 10 minutes after the daemon's start. A lease that lapses, because its
+holder stopped renewing it without giving it back, is a problem until it is taken again or for
+an hour, whichever comes first. A client that measures something of its own, such as TemeT's
 driver counting its git processes, reports it with `report_problem`: the daemon lists it under
 `client: PROJECT KEY` until the client clears it, or for 30 minutes after it was last reported.
 
