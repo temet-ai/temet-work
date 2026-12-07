@@ -708,7 +708,7 @@ pub struct Rules<'a> {
 
 /// What a running reader a person moved onto `issue` is sent: `line`, then the
 /// brief a fresh agent of `role` there would start with in a folder `reads`
-/// describes, held to [`fit::LIMIT`] bytes.
+/// describes, held to `fit::LIMIT` bytes.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is a different fact of the brief, as `write` takes them, and a struct for one caller adds nothing"
