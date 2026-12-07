@@ -202,6 +202,8 @@ impl Command {
             Self::Overturn { .. } => "overturn",
             Self::Proposal { .. } => "proposal",
             Self::Trial { .. } => "trial",
+            Self::ExperimentStart { .. } => "experiment",
+            Self::Experiments => "experiments",
             Self::File { .. } => "file",
             Self::Depend { .. } => "depend",
             Self::Investigated { .. } => "investigated",
@@ -242,6 +244,7 @@ impl Command {
                 | Self::Leases { .. }
                 | Self::Timeline { .. }
                 | Self::Scores { .. }
+                | Self::Experiments
                 | Self::Decisions { .. }
         )
     }
@@ -361,6 +364,23 @@ mod tests {
                 keep: true,
             },
             Command::Trial { rule: RuleId(1) },
+            Command::ExperimentStart {
+                start: Box::new(crate::experiment::Start {
+                    project: crate::ids::ProjectId::new("ankh"),
+                    variant: crate::experiment::Variant::Stages {
+                        stages: vec![serde_json::json!({"name": "plan"})],
+                    },
+                    share: 50,
+                    judge: crate::experiment::Judge {
+                        score: "rounds".into(),
+                        better: crate::experiment::Better::Lower,
+                    },
+                    size: 5,
+                    budget: crate::experiment::Budget::default(),
+                    origin: crate::experiment::Origin::Person("Sam Vimes".into()),
+                    replay: Vec::new(),
+                }),
+            },
             Command::Refine {
                 issue: issue.clone(),
                 title: Some("The gate shuts at dusk".into()),

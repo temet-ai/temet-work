@@ -108,3 +108,9 @@ pub struct DecisionId(pub u64);
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct RuleId(pub u64);
+
+/// An experiment, numbered in the order they were started ([`crate::experiment`]).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct ExperimentId(pub u64);

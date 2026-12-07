@@ -161,9 +161,10 @@ the daemon over SSH, and no port is opened. There is no desktop window yet.
 ![The settings chain: task, milestone, project, area, global, built in, with a role's value read before the value for all roles at each level](docs/images/settings.png)
 
 The number of review rounds, the merge method, the machine an agent runs on and the other
-settings are looked up in one chain: task, milestone, project, area, global, then the
-built-in default. The runtime, model and effort an agent runs come from the agent its group
-names for the role, unless a person or a plan sets one for the issue. At each level the daemon reads a role's own setting, such as the
+settings are looked up in one chain: task, experiment, milestone, project, area, global,
+then the built-in default. The runtime, model and effort an agent runs come from the agent
+its group names for the role, unless a person or a plan sets one for the issue, or an
+experiment gives one to a share of the project's new issues. At each level the daemon reads a role's own setting, such as the
 reviewers', before the one for every role. `temet-work settings watch#12 --role reviewer` lists
 each setting in effect and the level that set it, and [Settings](docs/settings.md) lists
 every key.

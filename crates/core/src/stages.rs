@@ -194,21 +194,40 @@ impl World {
                 .filter(|(_, person)| *person || switched.is_none())
                 .map(|(v, _)| v)
         };
-        let runtime = task("runtime").or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
+        // An experiment's variant, under the issue's own values; once a step
+        // switched the agent, it gives way to that agent as a plan's does.
+        let experiment = |key: &str| {
+            self.experiment_value(issue?, role, key)
+                .filter(|_| switched.is_none())
+                .map(|(v, _)| v)
+        };
+        let runtime = task("runtime")
+            .or_else(|| experiment("runtime"))
+            .or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
         let runs = runtime
             .clone()
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()));
         let own = agent
             .as_ref()
             .filter(|a| runs.as_deref() == Some(a.runtime.as_str()));
+        // A variant's model goes only with the runtime it names, when it names
+        // one.
+        let variant_model = || {
+            experiment("model").filter(|_| {
+                experiment("runtime").is_none_or(|r| runs.as_deref() == Some(r.as_str()))
+            })
+        };
         let model = runs
             .as_ref()
             .and_then(|r| task(&format!("model.{r}")))
             .or_else(|| task("model"))
+            .or_else(variant_model)
             .or_else(|| own.map(|a| a.model.clone()));
         let effort = match step {
             Some(e) => person("effort").or_else(|| e.effort.clone()),
-            None => task("effort").or_else(|| own.and_then(|a| a.effort.clone())),
+            None => task("effort")
+                .or_else(|| experiment("effort"))
+                .or_else(|| own.and_then(|a| a.effort.clone())),
         };
         Chosen {
             runtime,
@@ -262,5 +281,28 @@ impl World {
                 }
             })
             .collect()
+    }
+
+    /// [`World::brief_notes`] for an agent of `role` on `issue`: an
+    /// experiment's brief variant that reaches the issue gives its text in
+    /// place of what its project's own file gives the role.
+    pub fn brief_notes_on(
+        &self,
+        issue: &IssueId,
+        repos: &[ProjectId],
+        role: Role,
+    ) -> Vec<(ProjectId, String)> {
+        let mut notes = self.brief_notes(repos, role);
+        if let Some((e, crate::experiment::Variant::Brief { role: r, text })) =
+            self.experiment_for(issue)
+            && *r == role
+            && repos.contains(&e.project)
+        {
+            match notes.iter_mut().find(|(p, _)| *p == e.project) {
+                Some(n) => n.1.clone_from(text),
+                None => notes.push((e.project.clone(), text.clone())),
+            }
+        }
+        notes
     }
 }

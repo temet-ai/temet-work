@@ -61,7 +61,8 @@ fn read_all(store: &PgStore, mut after: Cursor) -> Vec<Followed> {
 
 const EMPTY: &str = "TRUNCATE temet_work.events, temet_work.streams, temet_work.claims,
     temet_work.facts, temet_work.issues, temet_work.plans, temet_work.rounds,
-    temet_work.agents, temet_work.decisions, temet_work.rules, temet_work.writes,
+    temet_work.agents, temet_work.decisions, temet_work.rules, temet_work.experiments,
+    temet_work.writes,
     temet_work.projects, temet_work.groups, temet_work.folders";
 
 #[test]
@@ -1119,4 +1120,108 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
         (&None, &None, &None, &None)
     );
     assert_eq!(old.folders[&FolderId::new("f1")].prepared_commit, None);
+}
+
+/// The one row of `sql`'s single column `n`, as text.
+fn one(db: &Db, sql: &'static str) -> String {
+    let mut conn = db.conn();
+    db.rt
+        .block_on(sqlx::query(sql).fetch_one(&mut conn))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+        .get("n")
+}
+
+#[test]
+fn a_running_experiments_members_in_both_arms_round_trip() {
+    use store::core::experiment::{Arm, State};
+    use store::core::ids::ExperimentId;
+    let db = Db::new();
+    let store = db.store("vimes");
+    let (made, world) = made(store::tests::experimented());
+    block_on(store.commit(made)).expect("a commit with experiments");
+    let running = &world.experiments[&ExperimentId(1)];
+    assert_eq!(running.state, State::Running);
+    assert_eq!(
+        running.arm(Arm::Variant).collect::<Vec<_>>(),
+        [&IssueId::new("ankh", "12")]
+    );
+    assert_eq!(
+        running.arm(Arm::Control).collect::<Vec<_>>(),
+        [&IssueId::new("ankh", "13")]
+    );
+    assert_ne!(running.started_ms, 0, "its start is on the wall clock");
+    assert_eq!(
+        one(
+            &db,
+            "SELECT count(*)::text AS n FROM temet_work.experiments"
+        ),
+        "2",
+        "one row for each experiment"
+    );
+    assert_eq!(
+        loaded(&store).expect("a load").experiments,
+        world.experiments
+    );
+    let again = db.store("vimes");
+    assert_eq!(
+        loaded(&again).expect("a load").experiments,
+        world.experiments,
+        "a daemon that starts again loads the same experiments"
+    );
+}
+
+#[test]
+fn an_experiments_decision_on_a_done_issue_loads_at_start() {
+    use store::core::ids::DecisionId;
+    use store::core::model::Stage;
+    let db = Db::new();
+    let store = db.store("vimes");
+    let (made, world) = made(store::tests::experimented());
+    let twelve = IssueId::new("ankh", "12");
+    assert_eq!(world.issues[&twelve].stage, Stage::Done);
+    block_on(store.commit(made)).expect("a commit with an experiment's decision");
+    assert_eq!(
+        one(
+            &db,
+            "SELECT kind || ' ' || issue AS n FROM temet_work.decisions WHERE key = '40'"
+        ),
+        "experiment ankh#12"
+    );
+    let again = db.store("vimes");
+    let kept = loaded(&again).expect("a load");
+    assert_eq!(kept.issues[&twelve].stage, Stage::Done);
+    assert_eq!(
+        kept.decisions.get(&DecisionId(40)),
+        world.decisions.get(&DecisionId(40)),
+        "the decision loads although its issue is done"
+    );
+    assert!(
+        kept.experiments[&store::core::ids::ExperimentId(2)].decision == Some(DecisionId(40)),
+        "the ended experiment names its decision"
+    );
+}
+
+#[test]
+fn an_issues_first_start_keeps_its_wall_clock_time() {
+    let db = Db::new();
+    let store = db.store("vimes");
+    let (made, world) = made(batches());
+    let twelve = IssueId::new("ankh", "12");
+    let start = world.issues[&twelve].started_by.clone().expect("a start");
+    assert_ne!(start.at_ms, 0, "the start has a wall-clock time");
+    block_on(store.commit(made)).expect("a commit");
+    assert_eq!(
+        one(
+            &db,
+            "SELECT body -> 'issue' -> 'started_by' ->> 'at_ms' AS n
+             FROM temet_work.issues WHERE key = 'ankh#12'"
+        ),
+        start.at_ms.to_string(),
+        "the issue's row keeps the time in its body"
+    );
+    let again = db.store("vimes");
+    assert_eq!(
+        loaded(&again).expect("a load").issues[&twelve].started_by,
+        Some(start)
+    );
 }

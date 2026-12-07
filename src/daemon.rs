@@ -67,6 +67,10 @@ pub enum Input {
     },
     /// The socket stopped listening.
     Closed,
+    /// #387's per-issue scores, folded from the stored log for the
+    /// experiments that were due ([`Daemon::score_experiments`]), or why they
+    /// could not be read. None without a store.
+    ExperimentScores(Result<Option<Vec<temet_work_core::scores::IssueScore>>, String>),
     /// The claims the daemon holds in the store it shares, as the writer's
     /// claimer last renewed and took them ([`crate::claimer`]).
     #[cfg(feature = "store")]
@@ -194,6 +198,28 @@ pub struct Daemon {
     /// ([`Daemon::share`]).
     #[cfg(feature = "store")]
     shared: Option<crate::shared::Shared>,
+    /// Where the fold of the log for due experiments is: none, running, or
+    /// failed at a time, after which it waits [`SCORES_RETRY_MS`]; a daemon
+    /// with no store never folds.
+    scoring: Scoring,
+}
+
+/// How long the loop waits to fold the log for due experiments again after a
+/// fold failed.
+const SCORES_RETRY_MS: u64 = 60_000;
+
+/// Where the fold for due experiments is ([`Daemon::score_experiments`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Scoring {
+    /// None runs.
+    #[default]
+    Idle,
+    /// One runs.
+    Running,
+    /// The last failed at this time.
+    Failed(u64),
+    /// There is no store to fold.
+    NoStore,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -247,7 +273,85 @@ impl Daemon {
             check_here: crate::check::checks_here(),
             #[cfg(feature = "store")]
             shared: None,
+            scoring: Scoring::Idle,
         }
+    }
+
+    /// Folds the stored log for #387's per-issue scores, away from the loop,
+    /// when an experiment may end ([`World::experiments_due`]) and this daemon
+    /// decides the global stream, where experiments end. The scores come back
+    /// as [`Input::ExperimentScores`]. One fold at a time; after a failure the
+    /// next waits [`SCORES_RETRY_MS`].
+    fn score_experiments(&mut self, now_ms: u64) {
+        match self.scoring {
+            Scoring::Running | Scoring::NoStore => return,
+            Scoring::Failed(at) if now_ms < at + SCORES_RETRY_MS => return,
+            _ => {}
+        }
+        let world = self.host.world();
+        if !world.decides(&temet_work_core::Stream::Global) || world.experiments_due().is_empty() {
+            return;
+        }
+        self.scoring = Scoring::Running;
+        let read = self.keep.issue_scores(world.catalog.clone());
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(Input::ExperimentScores(read.await)).await;
+        });
+    }
+
+    /// Ends each due experiment from `scores` ([`World::experiment_end`]):
+    /// its end and its outcome decision are logged in the global stream.
+    fn experiments_scored(
+        &mut self,
+        now_ms: u64,
+        scores: Result<Option<Vec<temet_work_core::scores::IssueScore>>, String>,
+    ) -> Result<(), String> {
+        let scores = match scores {
+            Ok(Some(scores)) => scores,
+            Ok(None) => {
+                self.scoring = Scoring::NoStore;
+                eprintln!(
+                    "an experiment is due, but this daemon keeps no store to fold its scores \
+                     from, so it is not ended"
+                );
+                return Ok(());
+            }
+            Err(why) => {
+                self.scoring = Scoring::Failed(now_ms);
+                eprintln!("the scores for the due experiments could not be read: {why}");
+                return Ok(());
+            }
+        };
+        self.scoring = Scoring::Idle;
+        if !self.host.world().decides(&temet_work_core::Stream::Global) {
+            return Ok(());
+        }
+        for id in self.host.world().experiments_due() {
+            for event in self.host.world().experiment_end(id, &scores) {
+                self.host.handle(now_ms, event)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The answer to `experiments`: the page with each running experiment's
+    /// arms scored so far, from #387's scores folded from the stored log, or
+    /// `text`, the page without them, when the store has none to give.
+    fn experiments_answer(&self, text: String) -> Answered {
+        let read = self.keep.issue_scores(self.host.world().catalog.clone());
+        let world = self.host.world().experiments_part();
+        Answered::Future(Box::pin(async move {
+            match read.await {
+                Ok(Some(scores)) => Reply::Done {
+                    text: temet_work_core::text::experiments_page(&world, Some(&scores)),
+                },
+                Ok(None) => Reply::Done { text },
+                Err(why) => Reply::Refused {
+                    why: format!("the store could not be read: {why}"),
+                },
+            }
+        }))
     }
 
     /// Works a store shared with other daemons: decides only under the
@@ -502,6 +606,7 @@ impl Daemon {
             let view = self.view_line();
             self.send(to_writer, batch, replies, jobs, view);
             self.print_problems();
+            self.score_experiments((self.clock)());
             // A done issue reopened since the load is worked again with the
             // rows its store keeps: they are read before its events apply.
             let wanted = self.host.wanted_rows();
@@ -686,6 +791,7 @@ impl Daemon {
                     }
                 }
             }
+            Input::ExperimentScores(scores) => self.experiments_scored(now_ms, scores)?,
             Input::Wake(part) => {
                 if let Some(flag) = self.woken.get(part) {
                     flag.store(false, Ordering::SeqCst);
@@ -805,6 +911,7 @@ impl Daemon {
             | Command::Timeline { .. }
             | Command::Decisions { .. } => self.history_answer(command, text),
             Command::Scores { by, since } => self.scores_answer(*by, since.as_deref(), text),
+            Command::Experiments => self.experiments_answer(text),
             Command::Issue { issue }
                 if self
                     .host

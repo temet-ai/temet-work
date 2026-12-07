@@ -237,6 +237,7 @@ impl World {
             | ObjectKey::Usage(_)
             | ObjectKey::Account(_)
             | ObjectKey::Variant(_)
+            | ObjectKey::Experiment(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {
                 crate::records::stream_of(p)
@@ -261,13 +262,18 @@ impl World {
                     .get(f)
                     .map_or(Stream::Global, |x| project(&x.project)),
             },
-            ObjectKey::Decision(d) => match object {
-                Some(Object::Decision(x)) => issue(&x.issue),
-                _ => self
-                    .decisions
-                    .get(d)
-                    .map_or(Stream::Global, |x| issue(&x.issue)),
-            },
+            // An experiment's outcome is written with its end, in the global
+            // stream.
+            ObjectKey::Decision(d) => {
+                let of = |x: &crate::model::Decision| match x.kind {
+                    crate::model::DecisionKind::Experiment { .. } => Stream::Global,
+                    _ => issue(&x.issue),
+                };
+                match object {
+                    Some(Object::Decision(x)) => of(x),
+                    _ => self.decisions.get(d).map_or(Stream::Global, of),
+                }
+            }
             ObjectKey::Rule(r) => match object {
                 Some(Object::Rule(x)) => issue(&x.issue),
                 _ => self

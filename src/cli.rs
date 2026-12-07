@@ -69,6 +69,17 @@ temet-work overturn DECISION OPTION REASON
 temet-work proposal RULE keep|drop|trial    a person's: keep or drop a rule proposed from an overturn,
                                             or try it on the next trial_issues issues its group
                                             starts, after which it is kept or reverted
+temet-work experiment start PROJECT --share N --score KEY --better lower|higher --issues N
+          [--spend CENTS] [--cost-percent P] [--gate ID [--replay FILE]] [--role ROLE]
+          (--brief FILE | --corpus NAME | --stages FILE | [--runtime R] [--model M] [--effort E])
+                                            a person's: try a variant on N percent of PROJECT's new
+                                            issues, kept or reverted by the score KEY once each arm
+                                            has --issues done; the outcome is a decision a person
+                                            can overturn. --spend ends it reverted when its issues
+                                            cost that much; --cost-percent caps the variant's cost
+                                            per issue as a percent of the control's
+temet-work experiments                      the running and finished experiments, rule trials among
+                                            them as rule-N, with their arms and results
 temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]
                                             a person's: write the issue's title to its tracker and
                                             set the checks a person holds it to, each --check
@@ -194,6 +205,104 @@ pub fn plan(yaml: &str) -> Result<Plan, String> {
 fn take_role(args: &[String]) -> Result<(Vec<String>, Option<Role>), String> {
     let (rest, role) = take(args, "--role")?;
     Ok((rest, role.as_deref().map(Role::parse).transpose()?))
+}
+
+/// `experiment start PROJECT ...`, with `--role` already taken out: the
+/// variant is one of `--brief FILE`, `--corpus NAME`, `--stages FILE`, or an
+/// agent's `--runtime`, `--model` and `--effort`, for `role` (the author's
+/// when none). The core checks the rest ([`temet_work_core::experiment`]).
+fn experiment_start(
+    args: &[String],
+    role: Option<Role>,
+    read: &impl Fn(&Path) -> Result<String, String>,
+) -> Result<temet_work_core::experiment::Start, String> {
+    use temet_work_core::experiment::{Better, Budget, Judge, Origin, Start, Variant};
+    let mut rest = args.to_vec();
+    let mut flag = |name: &str| -> Result<Option<String>, String> {
+        let (r, v) = take(&rest, name)?;
+        rest = r;
+        Ok(v)
+    };
+    let number = |name: &str, v: Option<String>| -> Result<Option<u64>, String> {
+        v.map(|s| {
+            s.parse::<u64>()
+                .map_err(|_| format!("{name} takes a whole number, not {s}"))
+        })
+        .transpose()
+    };
+    let share = number("--share", flag("--share")?)?.ok_or("experiment start needs --share")?;
+    let score = flag("--score")?.ok_or("experiment start needs --score")?;
+    let better = Better::parse(&flag("--better")?.ok_or("experiment start needs --better")?)?;
+    let size = number("--issues", flag("--issues")?)?.ok_or("experiment start needs --issues")?;
+    let spend_cents = number("--spend", flag("--spend")?)?;
+    let cost_percent = number("--cost-percent", flag("--cost-percent")?)?
+        .map(|p| u32::try_from(p).map_err(|_| format!("--cost-percent {p} is too large")))
+        .transpose()?;
+    let gate = flag("--gate")?;
+    let replay = flag("--replay")?;
+    let brief = flag("--brief")?;
+    let corpus = flag("--corpus")?;
+    let stages = flag("--stages")?;
+    let runtime = flag("--runtime")?;
+    let model = flag("--model")?;
+    let effort = flag("--effort")?;
+    let role = role.unwrap_or(Role::Author);
+    let agent = runtime.is_some() || model.is_some() || effort.is_some();
+    let variant = match (brief, corpus, stages, agent) {
+        (Some(file), None, None, false) => Variant::Brief {
+            role,
+            text: read(Path::new(&file))?,
+        },
+        (None, Some(name), None, false) => Variant::Corpus { role, name },
+        (None, None, Some(file), false) => Variant::Stages {
+            stages: serde_json::from_str(&read(Path::new(&file))?)
+                .map_err(|e| format!("--stages takes a file holding a JSON list of stages: {e}"))?,
+        },
+        (None, None, None, true) => Variant::Agent {
+            role,
+            runtime,
+            model,
+            effort,
+        },
+        _ => {
+            return Err(
+                "experiment start takes one variant: --brief FILE, --corpus NAME, --stages FILE, \
+                 or --runtime, --model and --effort"
+                    .into(),
+            );
+        }
+    };
+    let replay = match (&gate, replay) {
+        (_, None) => Vec::new(),
+        (Some(_), Some(file)) => serde_json::from_str(&read(Path::new(&file))?).map_err(|e| {
+            format!(
+                "--replay takes a file holding a JSON list of measures, each with measure, \
+                 difference, low, high and cost_cents: {e}"
+            )
+        })?,
+        (None, Some(_)) => return Err("--replay goes with --gate: it is the gate's report".into()),
+    };
+    let project = rest
+        .get(2)
+        .ok_or_else(|| format!("missing PROJECT\n\n{USAGE}"))?;
+    if let Some(extra) = rest.get(3) {
+        return Err(format!(
+            "experiment start takes one PROJECT, not also {extra}"
+        ));
+    }
+    Ok(Start {
+        project: ProjectId::new(project.as_str()),
+        variant,
+        share: u8::try_from(share).unwrap_or(u8::MAX),
+        judge: Judge { score, better },
+        size,
+        budget: Budget {
+            spend_cents,
+            cost_percent,
+        },
+        origin: gate.map_or_else(|| Origin::Person("person".into()), Origin::Gate),
+        replay,
+    })
 }
 
 /// Takes `flag VALUE` out of `args`, wherever it is.
@@ -613,6 +722,18 @@ pub fn request_in_session(
                 since,
             }
         }
+        "experiments" => {
+            if let Some(extra) = args.get(1) {
+                return Err(format!("experiments takes nothing, not {extra}"));
+            }
+            Command::Experiments
+        }
+        "experiment" => match arg(1, "start")? {
+            "start" => Command::ExperimentStart {
+                start: Box::new(experiment_start(args, role, &read)?),
+            },
+            other => return Err(format!("experiment takes start, not {other}\n\n{USAGE}")),
+        },
         "closed" => Command::Closed {
             group: GroupId::new(arg(1, "GROUP")?),
         },
@@ -881,6 +1002,97 @@ pub(crate) mod tests {
             crate::history::key(&timeline.command)
         );
         assert!(request(&["thread".into(), "invalid".into()], None, no_files).is_err());
+    }
+
+    #[test]
+    fn experiment_start_reads_its_variant_and_experiments_reads_nothing() {
+        use temet_work_core::experiment::{Better, Origin, Variant};
+        let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let files = |p: &Path| match p.to_str() {
+            Some("brief.md") => Ok("Lock the gate at dusk.".to_string()),
+            Some("stages.json") => Ok(r#"[{"name": "plan"}]"#.to_string()),
+            Some("replay.json") => Ok(
+                r#"[{"measure": "rounds", "difference": -800, "low": -1200, "high": -400}]"#
+                    .to_string(),
+            ),
+            _ => Err("no such file".to_string()),
+        };
+        let read = |words: &[&str]| request(&line(words), None, files).map(|r| r.command);
+        assert_eq!(read(&["experiments"]), Ok(Command::Experiments));
+        assert!(read(&["experiments", "watch"]).is_err());
+        let base = [
+            "experiment",
+            "start",
+            "watch",
+            "--share",
+            "50",
+            "--score",
+            "rounds",
+            "--better",
+            "lower",
+            "--issues",
+            "5",
+        ];
+        let start = |extra: &[&str]| {
+            let words: Vec<&str> = base.iter().chain(extra).copied().collect();
+            match read(&words) {
+                Ok(Command::ExperimentStart { start }) => Ok(*start),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) => Err(e),
+            }
+        };
+        let s = start(&[
+            "--brief",
+            "brief.md",
+            "--spend",
+            "900",
+            "--cost-percent",
+            "120",
+        ])
+        .expect("read");
+        assert_eq!(s.project, ProjectId::new("watch"));
+        assert_eq!((s.share, s.size, s.judge.better), (50, 5, Better::Lower));
+        assert_eq!(
+            s.variant,
+            Variant::Brief {
+                role: Role::Author,
+                text: "Lock the gate at dusk.".into()
+            }
+        );
+        assert_eq!(
+            (s.budget.spend_cents, s.budget.cost_percent),
+            (Some(900), Some(120))
+        );
+        assert_eq!(s.origin, Origin::Person("person".into()));
+        let s = start(&[
+            "--stages",
+            "stages.json",
+            "--gate",
+            "gate-7",
+            "--replay",
+            "replay.json",
+        ])
+        .expect("read");
+        assert!(matches!(s.variant, Variant::Stages { ref stages } if stages.len() == 1));
+        assert_eq!(s.origin, Origin::Gate("gate-7".into()));
+        assert_eq!(s.replay.len(), 1);
+        let s = start(&["--role", "reviewer", "--model", "opus"]).expect("read");
+        assert_eq!(
+            s.variant,
+            Variant::Agent {
+                role: Role::Reviewer,
+                runtime: None,
+                model: Some("opus".into()),
+                effort: None
+            }
+        );
+        assert!(start(&[]).is_err(), "no variant");
+        assert!(
+            start(&["--brief", "brief.md", "--corpus", "night"]).is_err(),
+            "two"
+        );
+        assert!(start(&["--corpus", "night", "--replay", "replay.json"]).is_err());
+        assert!(read(&["experiment", "stop", "watch"]).is_err());
     }
 
     #[test]

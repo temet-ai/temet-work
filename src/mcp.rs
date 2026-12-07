@@ -140,6 +140,12 @@ fn tools() -> Vec<Tool> {
             }}),
         },
         Tool {
+            name: "experiments",
+            description: "The running and finished experiments: each change tried on a share of a project's new issues, with who started it, the gate's replay report, its arms so far, and once ended its result and the outcome decision; rule trials are listed as rule-N.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {}}),
+        },
+        Tool {
             name: "decisions",
             description: "The decisions made on an issue, done or open: each question, the option taken and why, and an overturn. A page at a time.",
             acts: false,
@@ -496,6 +502,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             ),
             since: maybe(args, "since"),
         },
+        "experiments" => Command::Experiments,
         "decisions" => Command::Decisions {
             issue: issue(args)?,
             after: maybe(args, "after"),
@@ -935,6 +942,7 @@ mod tests {
                 "ci",
                 "closed",
                 "decisions",
+                "experiments",
                 "issue",
                 "notes",
                 "scores",
@@ -947,8 +955,18 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 36);
+        assert_eq!(names(Level::Act).len(), 37);
         assert!(names(Level::Act).contains(&"note".to_string()));
+    }
+
+    #[test]
+    fn experiments_is_a_read_that_sends_the_experiments_command() {
+        let mut sent = Vec::new();
+        call(Level::Read, "experiments", json!({}), &mut sent);
+        assert_eq!(
+            sent.iter().map(|r| r.command.clone()).collect::<Vec<_>>(),
+            [Command::Experiments]
+        );
     }
 
     #[test]

@@ -25,6 +25,211 @@ pub fn stage(stage: Stage) -> String {
     }
 }
 
+/// The `experiments` page: every experiment, newest first, and each rule on
+/// trial or tried as one, `rule-N`. A running experiment shows its arms so
+/// far: members joined and done, and each arm's score over its done members
+/// when `scores` (#387's, folded from the log) are given. A finished one shows
+/// its result and its outcome decision: its number, who made it and whether a
+/// person overturned it.
+pub fn experiments_page(world: &World, scores: Option<&[crate::scores::IssueScore]>) -> String {
+    use crate::experiment::{Arm, ExperimentRef, State, milli};
+    let mut out = String::new();
+    let decision_line = |of: ExperimentRef, id: Option<crate::ids::DecisionId>| -> String {
+        let d = id.and_then(|id| world.decisions.get(&id)).or_else(|| {
+            world.decisions.values().find(|d| {
+                matches!(d.kind, crate::model::DecisionKind::Experiment { experiment } if experiment == of)
+            })
+        });
+        match d {
+            None => "  outcome decision: none recorded\n".into(),
+            Some(d) => {
+                let overturn = match d.overturned_to {
+                    Some(to) => format!(
+                        "overturned by a person to \"{}\": {}",
+                        d.options.get(to).map_or("?", String::as_str),
+                        d.overturn_reason
+                    ),
+                    None => "not overturned".into(),
+                };
+                format!(
+                    "  outcome decision {}: \"{}\", made by {}, {overturn}\n",
+                    d.id.0,
+                    d.options.get(d.chosen).map_or("?", String::as_str),
+                    d.by
+                )
+            }
+        }
+    };
+    for e in world.experiments.values().rev() {
+        let _ = writeln!(
+            out,
+            "experiment {} of {}: {}",
+            e.id.0,
+            e.project,
+            e.state.name()
+        );
+        let _ = writeln!(out, "  variant: {}", e.variant.line());
+        let mut budget = Vec::new();
+        if let Some(c) = e.budget.spend_cents {
+            budget.push(format!("spend at most {c} cents"));
+        }
+        if let Some(p) = e.budget.cost_percent {
+            budget.push(format!("cost per issue at most {p}% of the control's"));
+        }
+        let _ = writeln!(
+            out,
+            "  {}% of new issues get it; judged by {} ({} is better); {} done issues per arm; \
+             budget: {}",
+            e.share,
+            e.judge.score,
+            e.judge.better.name(),
+            e.size,
+            if budget.is_empty() {
+                "none".into()
+            } else {
+                budget.join(", ")
+            }
+        );
+        let _ = writeln!(out, "  started by {}", e.origin.line());
+        for m in &e.replay {
+            let cost = m
+                .cost_cents
+                .map_or(String::new(), |c| format!(", cost {c} cents"));
+            let _ = writeln!(
+                out,
+                "  replay report: {} difference {} [{}, {}]{cost}",
+                m.measure,
+                milli(m.difference),
+                milli(m.low),
+                milli(m.high)
+            );
+        }
+        match &e.result {
+            None => {
+                for arm in [Arm::Control, Arm::Variant] {
+                    let members: Vec<&IssueId> = e.arm(arm).collect();
+                    let done: Vec<&&IssueId> = members
+                        .iter()
+                        .filter(|i| world.issues.get(**i).is_none_or(|i| i.stage == Stage::Done))
+                        .collect();
+                    let so_far = scores.map(|s| {
+                        let values: Vec<f64> = s
+                            .iter()
+                            .filter(|x| done.iter().any(|d| ***d == x.issue))
+                            .filter_map(|x| crate::scores::issue_value(x, &e.judge.score))
+                            .collect();
+                        if values.is_empty() {
+                            format!("; {} so far: none scored", e.judge.score)
+                        } else {
+                            format!(
+                                "; {} so far: {:.3} (n={})",
+                                e.judge.score,
+                                values.iter().sum::<f64>() / values.len() as f64,
+                                values.len()
+                            )
+                        }
+                    });
+                    let _ = writeln!(
+                        out,
+                        "  {}: {} joined, {} done{}",
+                        arm.name(),
+                        members.len(),
+                        done.len(),
+                        so_far.unwrap_or_default()
+                    );
+                }
+            }
+            Some(r) => {
+                for (arm, a) in [(Arm::Control, &r.control), (Arm::Variant, &r.variant)] {
+                    let mean = a
+                        .mean
+                        .map_or("no mean".into(), |m| format!("mean {}", milli(m)));
+                    let cost = a.cost_mean_cents.map_or("no cost recorded".into(), |c| {
+                        format!("{c} cents per issue")
+                    });
+                    let _ = writeln!(
+                        out,
+                        "  {}: {} counted, {} scored, {mean}, {cost}",
+                        arm.name(),
+                        a.counted.len(),
+                        a.scored
+                    );
+                }
+                if let (Some(d), Some((low, high))) = (r.difference, r.interval) {
+                    let _ = writeln!(
+                        out,
+                        "  improvement {} [{}, {}] (95% interval); spent {} cents",
+                        milli(d),
+                        milli(low),
+                        milli(high),
+                        r.spent_cents
+                    );
+                } else {
+                    let _ = writeln!(out, "  no interval; spent {} cents", r.spent_cents);
+                }
+                let _ = writeln!(
+                    out,
+                    "  {}: {}",
+                    if r.kept { "kept" } else { "reverted" },
+                    r.why
+                );
+            }
+        }
+        if e.state != State::Running {
+            out.push_str(&decision_line(ExperimentRef::Split(e.id), e.decision));
+        }
+    }
+    for r in world.rules.values().rev() {
+        let Some(t) = r.trial.as_ref() else { continue };
+        let _ = writeln!(
+            out,
+            "experiment rule-{} in group {}: {}",
+            r.id.0,
+            t.group,
+            r.state.name()
+        );
+        let _ = writeln!(out, "  variant: rule \"{}\" ends the briefs", r.text);
+        let _ = writeln!(
+            out,
+            "  judged by {}; {} issues against as many merged before",
+            t.measure.name(),
+            t.size
+        );
+        match &t.result {
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  {} of {} joined",
+                    world.trial_members(t).len(),
+                    t.size
+                );
+            }
+            Some(res) => {
+                let _ = writeln!(
+                    out,
+                    "  before: {} issues, {} overturned, {} rounds; during: {} issues, {} \
+                     overturned, {} rounds; {}",
+                    res.before.issues,
+                    res.before.overturned,
+                    res.before.rounds,
+                    res.during.issues,
+                    res.during.overturned,
+                    res.during.rounds,
+                    if res.kept { "kept" } else { "reverted" }
+                );
+                out.push_str(&decision_line(ExperimentRef::Rule(r.id), None));
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push_str(
+            "no experiments; start one with temet-work experiment start PROJECT, or put a \
+             proposed rule on trial with temet-work proposal RULE trial\n",
+        );
+    }
+    out
+}
+
 /// The reply to a person's accepted move of `issue`: the stage it is at now,
 /// which is the next one when the loop took it at once (refining, or working),
 /// and each pull request the move dropped, left open on the code host for the

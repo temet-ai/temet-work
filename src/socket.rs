@@ -1513,6 +1513,11 @@ fn answer_here(
             | temet_work_core::Command::Scores { .. } => Reply::Done {
                 text: "this daemon keeps no store, so it has no history to read\n".into(),
             },
+            // With no store to fold the scores from, the arms so far show
+            // joined and done members only (`Daemon::experiments_answer`).
+            temet_work_core::Command::Experiments => Reply::Done {
+                text: temet_work_core::text::experiments_page(host.world(), None),
+            },
             // The same set again, or one older than the workflow kept.
             temet_work_core::Command::SetWorkflow { issue, at_ms, .. } => Reply::Done {
                 text: match host.world().set_workflow(None, &request.command) {

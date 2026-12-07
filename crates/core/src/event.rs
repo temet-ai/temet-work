@@ -711,6 +711,29 @@ pub enum Event {
         /// Whether the rule is kept.
         kept: bool,
     },
+    /// A person started an experiment ([`crate::experiment`]): it holds no
+    /// members yet, and its start time is the time this is applied at.
+    ExperimentStarted {
+        /// The experiment.
+        experiment: Box<crate::experiment::Experiment>,
+    },
+    /// An issue joined an experiment, in the arm named: a replay records this
+    /// arm and never works it out again.
+    ExperimentAssigned {
+        /// The experiment.
+        experiment: crate::ids::ExperimentId,
+        /// The issue.
+        issue: IssueId,
+        /// Its arm.
+        arm: crate::experiment::Arm,
+    },
+    /// An experiment ended, with every value it was judged by.
+    ExperimentEnded {
+        /// The experiment.
+        experiment: crate::ids::ExperimentId,
+        /// How it came out.
+        result: Box<crate::experiment::ExperimentResult>,
+    },
     /// The change merged: one repository's pull request, or (from older logs, and
     /// when left out) all of them.
     Merged {
@@ -1165,6 +1188,9 @@ kinds!(
     RuleAnswered,
     RuleTrialStarted,
     RuleTrialEnded,
+    ExperimentStarted,
+    ExperimentAssigned,
+    ExperimentEnded,
     Merged,
     Deployed,
     Verified,

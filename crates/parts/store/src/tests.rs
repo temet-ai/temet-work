@@ -1,8 +1,8 @@
 //! The contract every store runs: the same steps against the fake in this
 //! crate and against each store service in this repository. The batches come
 //! from the core's own host, so their changes are the ones the daemon commits.
-//! [`check`] runs its four parts in turn: [`kept`], [`shared`], [`history`]
-//! and [`notes`]. [`records`] is run apart, by the stores that keep bodies. A store whose parts take long, as one on a server does, runs
+//! [`check`] runs its five parts in turn: [`kept`], [`shared`], [`history`],
+//! [`notes`] and [`experiments`]. [`records`] is run apart, by the stores that keep bodies. A store whose parts take long, as one on a server does, runs
 //! each as a test of its own, so they run side by side.
 
 use std::sync::Arc;
@@ -198,7 +198,8 @@ pub fn check(harness: &mut dyn Harness) -> Result<(), String> {
     kept(harness)?;
     shared(harness)?;
     history(harness)?;
-    notes(harness)
+    notes(harness)?;
+    experiments(harness)
 }
 
 /// What a store keeps: the batches it was given, in order; nothing of a
@@ -357,6 +358,147 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     block_on(store.decisions(twelve(), None)).map_err(|e| format!("decisions: {e}"))?;
     Ok(())
+}
+
+/// The events of [`done_history`], then two experiments on the project
+/// (temet-work#390): the first still running, with watch#12 in its variant
+/// arm and watch#13 in its control arm; the second ended kept, with its
+/// outcome decision (number 40) on watch#12, which is done by then.
+pub fn experimented() -> Vec<Vec<Event>> {
+    use temet_work_core::experiment::{
+        Arm, ArmResult, Better, Budget, Experiment, ExperimentRef, ExperimentResult, Judge,
+        OPTIONS, Origin, State, Variant,
+    };
+    use temet_work_core::ids::{DecisionId, ExperimentId};
+    use temet_work_core::model::{Cost, Decision, DecisionKind};
+    let started = |id: u64| Event::ExperimentStarted {
+        experiment: Box::new(Experiment {
+            id: ExperimentId(id),
+            project: ankh(),
+            variant: Variant::Brief {
+                role: Role::Author,
+                text: "Lock the gate at dusk.".into(),
+            },
+            share: 50,
+            judge: Judge {
+                score: "rounds".into(),
+                better: Better::Lower,
+            },
+            size: 5,
+            budget: Budget::default(),
+            origin: Origin::Person("Sam Vimes".into()),
+            replay: Vec::new(),
+            started_ms: 0,
+            members: Vec::new(),
+            spent_cents: 0,
+            state: State::Running,
+            result: None,
+            decision: None,
+            ended_ms: None,
+        }),
+    };
+    let assigned = |id: u64, issue: IssueId, arm| Event::ExperimentAssigned {
+        experiment: ExperimentId(id),
+        issue,
+        arm,
+    };
+    let second = ExperimentRef::Split(ExperimentId(2));
+    let history: Vec<Event> = done_history(1_700_000_000_000)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    vec![
+        history,
+        vec![
+            started(1),
+            started(2),
+            assigned(1, twelve(), Arm::Variant),
+            assigned(1, IssueId::new("ankh", "13"), Arm::Control),
+            assigned(2, twelve(), Arm::Variant),
+        ],
+        vec![
+            Event::ExperimentEnded {
+                experiment: ExperimentId(2),
+                result: Box::new(ExperimentResult {
+                    control: ArmResult::default(),
+                    variant: ArmResult::default(),
+                    difference: Some(800),
+                    interval: Some((300, 1300)),
+                    spent_cents: 120,
+                    kept: true,
+                    why: "fewer rounds at the gate".into(),
+                }),
+            },
+            Event::DecisionMade {
+                decision: Decision {
+                    id: DecisionId(40),
+                    issue: twelve(),
+                    by: second.by(),
+                    kind: DecisionKind::Experiment { experiment: second },
+                    question: "whether experiment 2 keeps its variant".into(),
+                    options: OPTIONS.iter().map(|o| (*o).to_string()).collect(),
+                    chosen: 0,
+                    reason: "fewer rounds at the gate".into(),
+                    overturned_to: None,
+                    overturn_reason: String::new(),
+                    cost: Some(Cost::Low),
+                    point: None,
+                    outcome: None,
+                    ran_as: None,
+                },
+            },
+        ],
+    ]
+}
+
+/// Experiments (temet-work#390): a running one's members in both arms, an
+/// ended one's outcome decision on a done issue, and the issue's first start
+/// on the wall clock all load as they were committed, and again when the
+/// store is opened anew. The decision is the global stream's, so it loads
+/// although its issue is done.
+pub fn experiments(harness: &mut dyn Harness) -> Result<(), String> {
+    use temet_work_core::experiment::{Arm, State};
+    use temet_work_core::ids::{DecisionId, ExperimentId};
+    let store = harness.empty();
+    let (batches, world) = made(experimented());
+    let running = &world.experiments[&ExperimentId(1)];
+    ensure(
+        running.state == State::Running
+            && running.arm(Arm::Variant).count() == 1
+            && running.arm(Arm::Control).count() == 1,
+        "the running experiment has no member in each arm",
+    )?;
+    ensure(
+        world.issues[&twelve()].stage == Stage::Done,
+        "the experiments' issue is not done",
+    )?;
+    let start = world.issues[&twelve()].started_by.clone();
+    ensure(
+        start.as_ref().is_some_and(|s| s.at_ms != 0),
+        "the issue's start has no wall-clock time",
+    )?;
+    block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
+    let check = |store: &dyn Store| -> Result<(), String> {
+        let got = loaded(store)?;
+        ensure(
+            got.experiments == world.experiments,
+            &format!(
+                "the experiments loaded are not those committed: {:?}",
+                got.experiments
+            ),
+        )?;
+        ensure(
+            got.decisions.get(&DecisionId(40)) == world.decisions.get(&DecisionId(40)),
+            "an experiment's decision on a done issue did not load as it was",
+        )?;
+        ensure(
+            got.issues.get(&twelve()).map(|i| &i.started_by) == Some(&start),
+            "the issue's start did not load with its wall-clock time",
+        )
+    };
+    check(store.as_ref())?;
+    drop(store);
+    check(harness.again().as_ref())
 }
 
 /// A client's records and texts, kept with their bodies: one kind read

@@ -128,18 +128,53 @@ impl World {
     }
 
     /// The workflow kept for `issue`, or for every issue of `project`, by
-    /// issue; empty when there is none.
+    /// issue; empty when there is none. An experiment's stages variant that
+    /// reaches an issue gives it those stages where its kept workflow has
+    /// none, and to an open issue with no workflow kept a record of them
+    /// that runs nothing by itself, set at 0, so a client's set after it
+    /// passes as a first set ([`crate::experiment`]). An issue's own stages,
+    /// set by a person or its planner, win.
     pub fn workflows_of(
         &self,
         issue: Option<&IssueId>,
         project: Option<&ProjectId>,
     ) -> Vec<IssueWorkflow> {
-        self.workflows
+        let wanted = |id: &IssueId| {
+            issue.is_none_or(|i| id == i) && project.is_none_or(|p| id.project == *p)
+        };
+        let mut out: std::collections::BTreeMap<IssueId, IssueWorkflow> = self
+            .workflows
             .values()
-            .filter(|w| issue.is_none_or(|i| w.issue == *i))
-            .filter(|w| project.is_none_or(|p| w.issue.project == *p))
-            .cloned()
-            .collect()
+            .filter(|w| wanted(&w.issue))
+            .map(|w| {
+                let mut w = w.clone();
+                if w.stages.is_none() {
+                    w.stages = self.experiment_stages(&w.issue).cloned();
+                }
+                (w.issue.clone(), w)
+            })
+            .collect();
+        if !self.experiments.is_empty() {
+            for id in self.issues.keys().filter(|id| wanted(id)) {
+                if out.contains_key(id) || self.workflows.contains_key(id) {
+                    continue;
+                }
+                if let Some(stages) = self.experiment_stages(id) {
+                    out.insert(
+                        id.clone(),
+                        IssueWorkflow {
+                            issue: id.clone(),
+                            stages: Some(stages.clone()),
+                            planned: false,
+                            runs: false,
+                            until: None,
+                            at_ms: 0,
+                        },
+                    );
+                }
+            }
+        }
+        out.into_values().collect()
     }
 }
 

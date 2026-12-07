@@ -6,9 +6,11 @@
 use std::collections::BTreeMap;
 
 use ::store::core::activity::Track;
+use ::store::core::experiment::Experiment;
 use ::store::core::files::ProjectFileState;
 use ::store::core::ids::{
-    AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
+    AgentId, DecisionId, ExperimentId, FolderId, GroupId, IssueId, MachineId, MilestoneId,
+    ProjectId, RuleId,
 };
 use ::store::core::model::{
     Account, AccountFolder, Agent, Area, Channel, ClientLease, Decision, DecisionKind, Folder,
@@ -108,6 +110,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Folder(f) => row("folders", f),
         ObjectKey::Decision(d) => row("decisions", d.0),
         ObjectKey::Rule(r) => row("rules", r.0),
+        ObjectKey::Experiment(e) => row("experiments", e.0),
         ObjectKey::Setting(k) => fact(
             "setting",
             serde_json::to_string(k).unwrap_or_else(|_| String::new()),
@@ -150,6 +153,7 @@ fn kind_of(object: &Object) -> Option<String> {
             match d.kind {
                 DecisionKind::Ruling { .. } => "ruling",
                 DecisionKind::Choice => "choice",
+                DecisionKind::Experiment { .. } => "experiment",
             }
             .to_string(),
         ),
@@ -219,6 +223,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Folder(v) => to(v)?,
         Object::Decision(v) => to(v)?,
         Object::Rule(v) => to(v)?,
+        Object::Experiment(v) => to(v)?,
         Object::Setting(v) => to(v)?,
         Object::Write(v) => to(v)?,
         Object::Note(v) => {
@@ -414,6 +419,10 @@ pub(crate) fn get(
         ("rules", _) => (
             ObjectKey::Rule(RuleId(key.parse().map_err(|_| bad())?)),
             Object::Rule(from::<Rule>(v)?),
+        ),
+        ("experiments", _) => (
+            ObjectKey::Experiment(ExperimentId(key.parse().map_err(|_| bad())?)),
+            Object::Experiment(Box::new(from::<Experiment>(v)?)),
         ),
         ("notes", _) => (
             ObjectKey::Note(key.to_string()),

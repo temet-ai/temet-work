@@ -1,7 +1,8 @@
 -- What a daemon starts from, as (table, kind, key, round, body), in one snapshot: every
 -- object but the plan, review rounds, notes, decisions and ended agents of a done
 -- issue, and every client record and text without its body or text, which records.sql and
--- text.sql read. Each stream's last number ('streams') and the oldest transaction still running
+-- text.sql read. An experiment's outcome decision is the global stream's (temet-work#390),
+-- so it loads even when its issue is done. Each stream's last number ('streams') and the oldest transaction still running
 -- ('after') say where a reader of the events after the load starts. For each done issue that has a plan or rounds, a 'held_out' row says whether
 -- it has a plan (body 'true' or 'false') and how many rounds (round), so the daemon knows they are kept and can remove them when the
 -- issue is reopened. issue.sql reads a done issue's whole rows.
@@ -21,8 +22,10 @@ UNION ALL SELECT 'agents', a.kind, a.key, NULL, a.body::text FROM temet_work.age
     WHERE a.body -> 'state' IS DISTINCT FROM '"Ended"'::jsonb
         OR NOT EXISTS (SELECT 1 FROM temet_work.issues i WHERE i.key = a.issue AND i.done)
 UNION ALL SELECT 'decisions', d.kind, d.key, NULL, d.body::text FROM temet_work.decisions d
-    WHERE NOT EXISTS (SELECT 1 FROM temet_work.issues i WHERE i.key = d.issue AND i.done)
+    WHERE d.kind = 'experiment'
+        OR NOT EXISTS (SELECT 1 FROM temet_work.issues i WHERE i.key = d.issue AND i.done)
 UNION ALL SELECT 'rules', '', key, NULL, body::text FROM temet_work.rules
+UNION ALL SELECT 'experiments', '', key, NULL, body::text FROM temet_work.experiments
 UNION ALL SELECT 'writes', kind, key, NULL, body::text FROM temet_work.writes
 UNION ALL SELECT 'projects', '', key, NULL, body::text FROM temet_work.projects
 UNION ALL SELECT 'groups', '', key, NULL, body::text FROM temet_work.groups
