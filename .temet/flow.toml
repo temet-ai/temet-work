@@ -24,9 +24,7 @@ by a test that fails without the change. Change no file. With the command's `--k
 form, record what a later stage must know, with `--kind tried` an approach you dropped and why, \
 and with `--kind handoff` what is left if you stop early. Read AGENTS.md and \
 docs/architecture.md first: the core names no tool or service and does no I/O, a part depends \
-on the core only, a service on the parts it serves only. Use `ask` (`about: "code"`) to map \
-files and locate symbols before reading files directly, and read only the regions you need. \
-Name the folders the branch will work in, as `scripts/scope` takes them. Where the issue \
+on the core only, a service on the parts it serves only. Name the folders the branch will work in, as `scripts/scope` takes them. Where the issue \
 leaves a choice open, take the one you would defend and say why in the plan. End the plan with \
 the issue's Out of scope, so implement and review leave those items alone."""
 
@@ -62,12 +60,11 @@ every pass, adds the test the plan \
 names, which counts its calls through a fake. A migration is applied by the deploy before \
 the service restarts, or by the service itself. \
 Follow the plan. Run `scripts/scope` with the plan's folders before your first commit. Test \
-each crate you change with `cargo nextest run -p <crate>`, once. Before you push, rebase \
-onto origin/main and run `scripts/check-changed` once. A real run goes on a second \
-temet-workd started from your branch with its own --config, --log and TEMET_WORK_SOCKET; \
-never touch the live temet-workd service or ~/.config/temet-work/config.toml. A change to \
-what temet-work stores or sends updates docs/privacy.md in the same commit. Test data uses \
-Discworld names. The review stage reviews the pull request in a session of its own: do not \
+each crate you change with `cargo nextest run -p <crate>`, once, in the foreground: a crate's \
+suite is capped at 15 s. Before you push, rebase onto origin/main and run \
+`scripts/check-changed` once. Never touch the live temet-workd service or \
+~/.config/temet-work/config.toml. Look at a screenshot once and write down what it shows; \
+work from what you wrote, not by opening the image again. The review stage reviews the pull request in a session of its own: do not \
 run a reviewer agent yourself. Open the pull request with `Closes #N` in its description. On a later round, fix only what the review \
 points name, answer each by its number, and before you push run the check each point names \
 and the tests of the crates you touched."""

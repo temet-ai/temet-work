@@ -129,6 +129,11 @@ change crates/runner/a.rs
 expect refused "a branch that names no folders" session git commit -q -m "change"
 expect refused "the whole repository is not a folder" session "$scope" .
 expect refused "all of crates/ is not a folder" session "$scope" crates
+expect refused "naming folders without extensions.worktreeConfig" session "$scope" crates/runner
+[ -z "$(git config extensions.worktreeConfig || true)" ] &&
+    echo "ok   scope leaves extensions.worktreeConfig to the person" ||
+    { echo "FAIL scope leaves extensions.worktreeConfig to the person"; fails=$((fails + 1)); }
+git config extensions.worktreeConfig true
 expect pass "naming a branch's folders" session "$scope" crates/runner
 expect refused "a session changing them" session "$scope" crates/core
 expect pass "a commit inside them" session git commit -q -m "change"
@@ -155,6 +160,27 @@ git merge -q --no-commit main >/dev/null 2>&1 || true
 expect pass "finishing a merge of main" session git commit -q -m "merge main"
 expect pass "a person may rename them" "$scope" crates/runner crates/runner-herdr
 [ "$("$scope" | tr '\n' ' ')" = "crates/runner crates/runner-herdr " ] && echo "ok   scope shows the branch's folders" || { echo "FAIL scope shows the branch's folders"; fails=$((fails + 1)); }
+# The folders go in the worktree's own config, never the shared one, so a session in a
+# worktree writes nothing the shared checkout reads.
+[ -z "$(git config --local --get-all branch.runner-work.scope || true)" ] &&
+    [ "$(git config --worktree --get-all branch.runner-work.scope | tr '\n' ' ')" = "crates/runner crates/runner-herdr " ] &&
+    echo "ok   the folders are in the worktree's own config" ||
+    { echo "FAIL the folders are in the worktree's own config"; fails=$((fails + 1)); }
+git config --add branch.old-work.scope crates/core
+git worktree add -q -b core-work "$work/core-wt" main
+git config --add branch.core-work.scope crates/runner
+said=$(cd "$work/core-wt" && "$scope" crates/core 2>&1)
+case $said in *"are left there and no longer read"*) echo "ok   a shared entry left behind is said" ;;
+*) echo "FAIL a shared entry left behind is said: $said"; fails=$((fails + 1)) ;; esac
+git config --unset-all branch.core-work.scope
+[ -z "$(git config --local --get-all branch.core-work.scope || true)" ] &&
+    [ "$(cd "$work/core-wt" && "$scope")" = crates/core ] &&
+    echo "ok   a linked worktree's folders stay in its own config" ||
+    { echo "FAIL a linked worktree's folders stay in its own config"; fails=$((fails + 1)); }
+[ "$("$scope" --all | tr '\n' ' ')" = "core-work crates/core old-work crates/core runner-work crates/runner runner-work crates/runner-herdr " ] &&
+    echo "ok   scope --all shows every worktree's folders and the shared ones" ||
+    { echo "FAIL scope --all shows every worktree's folders and the shared ones: $("$scope" --all | tr '\n' ' ')"; fails=$((fails + 1)); }
+git worktree remove --force "$work/core-wt"
 
 # scripts/clean-worktrees: worktrees whose work is on origin/main go, the rest stay.
 clean="$here/../clean-worktrees"

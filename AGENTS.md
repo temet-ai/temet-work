@@ -32,7 +32,9 @@ push. CI does not run for it.
 ## Rules
 
 - This repository has been public since its first commit, so no private material goes
-  into it. Turn the hooks on once per checkout: `git config core.hooksPath scripts/hooks`.
+  into it. Once per clone, in the main checkout, turn the hooks on and give each worktree
+  its own config for `scripts/scope`: `git config core.hooksPath scripts/hooks` and
+  `git config extensions.worktreeConfig true`.
 - Test data uses made-up names, never a real organisation, person, project or ticket.
   Take them from Terry Pratchett's Discworld (`Sam Vimes`, `ankh-morpork/watch`,
   `WATCH-12`); hosts are `example.com` or `.invalid`.

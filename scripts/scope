@@ -13,7 +13,12 @@
 # A session names a branch's folders once and does not change them: work in another folder
 # goes on a branch of its own. On the default branch, or with no branch, a session commits
 # only docs/ and .md files, which need no pull request. Landing a branch (a merge, a squash, a rebase, a cherry-pick) is not checked.
-# The folders live in git config as branch.<name>.scope, so they go when the branch does.
+# The folders live as branch.<name>.scope in the worktree's own git config (config.worktree,
+# with extensions.worktreeConfig on), never in the config the shared checkout and the other
+# worktrees read: Claude Code refuses that write from an agent isolated in a worktree. They
+# go when the worktree does. extensions.worktreeConfig is turned on once in the main checkout
+# (AGENTS.md); scope refuses without it and never writes the shared config. A branch whose
+# folders were named in the shared config before keeps them until it names them again.
 set -euo pipefail
 
 say() { printf '%s\n' "$*" >&2; }
@@ -25,7 +30,10 @@ default=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null 
 default=${default#origin/}
 session=${CLAUDECODE:-}
 
-folders() { git config --get-all "branch.$1.scope" 2>/dev/null || true; }
+folders() { # the worktree's own entries, else the shared ones named before them
+    git config --worktree --get-all "branch.$1.scope" 2>/dev/null ||
+        git config --local --get-all "branch.$1.scope" 2>/dev/null || true
+}
 
 in_scope() { # PATH FOLDER...
     local path=$1 f
@@ -87,7 +95,9 @@ check() {
 case ${1:-} in
 --check) check ;;
 --all)
-    git config --get-regexp '^branch\..*\.scope$' | sed -E 's/^branch\.(.*)\.scope /\1 /' || true
+    git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r wt; do
+        git -C "$wt" config --get-regexp '^branch\..*\.scope$' 2>/dev/null || true
+    done | sort -u | sed -E 's/^branch\.(.*)\.scope /\1 /'
     exit 0
     ;;
 "")
@@ -118,6 +128,16 @@ for f in "$@"; do
     [ -e "$top/$f" ] || [ -d "$(dirname "$top/$f")" ] || { say "scope: no $f in this repository"; exit 1; }
     names+=("$f")
 done
-git config --unset-all "branch.$branch.scope" 2>/dev/null || true
-for f in ${names[@]+"${names[@]}"}; do git config --add "branch.$branch.scope" "$f"; done
+if [ "$(git config --bool extensions.worktreeConfig || true)" != true ]; then
+    say "scope: this repository keeps a branch's folders in each worktree's own config, which"
+    say "needs extensions.worktreeConfig. Turn it on once, in the main checkout:"
+    say "  git config extensions.worktreeConfig true"
+    exit 1
+fi
+old=$(git config --local --get-all "branch.$branch.scope" 2>/dev/null | tr '\n' ' ' || true)
+if [ -n "$old" ]; then
+    say "scope: branch $branch's folders in the shared config ($old) are left there and no longer read."
+fi
+git config --worktree --unset-all "branch.$branch.scope" 2>/dev/null || true
+for f in ${names[@]+"${names[@]}"}; do git config --worktree --add "branch.$branch.scope" "$f"; done
 say "scope: branch $branch works in ${names[*]} (and docs/ and .md files)"
