@@ -53,3 +53,14 @@ test-group = 'git'
 [[profile.ci.overrides]]
 filter = '((package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)) | (package(temet-work) & ((binary(daemon) & test(/^reads::/)) | (kind(lib) & test(=socket::tests::ready_waits_on_the_code_host_which_refuses_a_change_to_the_projects_configuration))))'
 test-group = 'git'
+
+# The root package's integration tests start other processes (git, sh, temet-workd,
+# temet-work, the extension examples) or a daemon's threads, so each takes two of the
+# machine's test threads: run with one, their time doubles from waiting on each other.
+[[profile.default.overrides]]
+filter = 'package(temet-work) & kind(test)'
+threads-required = 2
+
+[[profile.ci.overrides]]
+filter = 'package(temet-work) & kind(test)'
+threads-required = 2
