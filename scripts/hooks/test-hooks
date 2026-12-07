@@ -73,12 +73,15 @@ rs 'fn a() {}' '// an old comment' '/// One.' '/// Two.' '/// Three.' '/// Four.
     '/// Reads the page.' 'fn d() -> &'"'"'static str { "https://example.com/a" }' \
     'fn e() -> &'"'"'static str { r#"x // y"# }' 'fn f() -> char { '"'"'"'"'"' }' 'fn g() {}'
 expect pass "// in strings, raw strings and after a quote char" git commit -q -m "change"
-for line in '/// Fixes #123.' '/// Since 2026-11-30.' '/// As we agreed.' '/// Previously a list.' '/// Asked by Dawid.'; do
+for line in '/// Fixes #123.' '/// Since 2026-11-30.' '/// As we agreed.' '/// Previously a list.' \
+    '/// Asked by Sam Vimes.' '/// For @vimes.' '/// Measured at 40 ms.' '/// It used to be a list.'; do
     printf '%s\nfn h() {}\n' "$line" > d.rs && git add d.rs
     expect refused "an added doc line: $line" git commit -q -m "change"
 done
-printf '%s\nfn h() {}\n' '/// The note on `ankh#3`.' > d.rs && git add d.rs
-expect pass "a test issue in a doc line" git commit -q -m "change"
+for line in '/// The note on `ankh#3`.' "/// The board's width, measured after layout." '/// The key used to sign the token.'; do
+    printf '%s\nfn h() {}\n' "$line" > d.rs && git add d.rs
+    expect pass "an added doc line: $line" git commit -q -m "change"
+done
 printf '%s\n' '// Copyright 2020 The Authors.' '// Licensed under the MIT licence.' 'fn i() {}' > e.rs && git add e.rs
 expect pass "a licence notice" git commit -q -m "change"
 git checkout -q -b comments-side
@@ -87,6 +90,20 @@ git checkout -q main
 printf 'fn j() {}\n' >> c.rs && git add c.rs && git commit -q -m "main"
 git merge -q --no-commit comments-side >/dev/null 2>&1 || true
 expect pass "finishing a merge that brings comments" git commit -q -m "merge"
+check="$here/../check-comments"
+git update-ref refs/remotes/origin/main main
+git checkout -q -b comments-branch
+printf 'fn k() {}\n' >> c.rs && git add c.rs && git commit -q -m "k"
+expect pass "a branch that leaves old comments alone" "$check"
+printf '// new\n' >> c.rs && git add c.rs && git commit -q --no-verify -m "comment"
+expect refused "a branch that adds a // comment" "$check"
+expect refused "the same from a given base" "$check" --base "$(git rev-parse main)"
+expect refused "the same from an all-zero base" "$check" --base 0000000000000000000000000000000000000000
+expect pass "the same from a base after it" "$check" --base HEAD
+printf 'fn l() {}\n// untracked\n' > f.rs
+expect refused "an untracked file with a // comment" "$check" --base HEAD
+rm -f f.rs
+git checkout -q main && git branch -q -D comments-branch && git update-ref -d refs/remotes/origin/main
 git rm -q -f c.rs d.rs e.rs && git commit -q -m "tidy"
 
 # scripts/scope: a session's commit stays inside its branch's folders.

@@ -26,9 +26,10 @@ DOC_FAULTS = [
     (re.compile(r"(?<![\w/-])#\d+\b"), "names an issue or pull request number"),
     (re.compile(r"\b\d{4}-\d{2}(?:-\d{2})?\b|\b" + MONTH + r"\s+\d{1,4}\b|\b\d{1,2}\s+" + MONTH + r"\b"),
      "names a date"),
-    (re.compile(r"\bDawid\b"), "names a person"),
-    (re.compile(r"\b(?:we|we're|we've|our|agreed|used to|previously|formerly|originally|"
-                r"measured|benchmarked)\b", re.I),
+    (re.compile(r"\bDawid\b|(?<![\w`])@[A-Za-z][\w-]+|\b(?i:asked|requested|suggested|agreed|reported|"
+                r"wanted) by [A-Z]"), "names a person"),
+    (re.compile(r"\b(?:we|we're|we've|our|agreed|used to be|previously|formerly|originally|"
+                r"benchmarked)\b|\bmeasured\b[^.]*\d", re.I),
      "reads as history or measurement"),
 ]
 IDENT = re.compile(r"[A-Za-z0-9_]")
