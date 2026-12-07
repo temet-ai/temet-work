@@ -787,11 +787,12 @@ configuration gives the project a checkout (`path`, `folders_in` or a `[[project
 that folder is a detached git worktree of the checkout, shared by all the project's readers
 there. Before each reader starts, the daemon makes it when it is missing, fetches, and puts it
 at the head of the default branch with nothing uncommitted, as it does an author's worktree
-("Worktrees", below). While another reader of the project runs there, it is used as it
-stands, so a reader's own git command never races the refresh. It runs no `setup` there, and
-the readers build nothing in it. A plain folder already at that path, as one from before
-readers shared a checkout, is removed first. A refresh that fails starts no reader there for
-a growing delay, a minute at first, and holds back no other start on the machine.
+("Worktrees", below). It runs no `setup` there, and the readers build nothing in it. A plain
+folder already at that path, as one from before readers shared a checkout, is removed first,
+but only when no other reader runs there. While another reader runs there the refresh
+removes nothing, and if it fails the new reader starts in the folder as it stands. With no
+other reader there, a refresh that fails starts no reader there for a growing delay, a minute
+at first, and holds back no other start on the machine.
 On a machine with no checkout of the project the folder is empty: the daemon makes it before
 such an agent starts and never empties it.
 

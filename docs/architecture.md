@@ -404,10 +404,15 @@ never written. A copy whose file the checkout no longer has, or the worktree no 
 removed: the worktree's own git folder lists what was copied. Settings, hooks and every other
 file under `.claude` stay out.
 
-While another reader of the project runs in a readers' worktree, a new reader there uses it as
-it stands: the core says so (`World::readers_checkout`), and the runner runs no git command in
-it. A failed refresh holds back that machine's readers of that checkout only, for the same
-growing delay as a failed work folder preparation. Once the configuration lists no checkout of a
+The folder is refreshed before every reader starts, whether other readers run in it or not.
+Readers run no git command that changes it, so a refresh under them only moves its files to a
+newer head. While another reader of the project runs there (the core says so,
+`World::readers_checkout`), the refresh removes nothing, leaves a folder that is not a worktree
+of the checkout as it stands, and on failure the reader starts in the folder as it stands with
+no failure recorded. So a live reader from before readers shared a checkout keeps
+`readers/PROJECT` a plain folder until it ends; the next reader to start with none running
+there replaces it. With no other reader there, a failed refresh holds back that machine's
+readers of that checkout only, for the same growing delay as a failed work folder preparation. Once the configuration lists no checkout of a
 project on a machine and no reader runs in its readers' worktree there, the core asks for its
 removal (`Effect::RemoveReaders`), which the runner does with the worktree removal script.
 

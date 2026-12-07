@@ -2398,7 +2398,28 @@ impl Runners {
             }
         };
         let readers = match world.readers_checkout(launch) {
-            Some(r) if r.in_use => None,
+            Some(temet_work_core::placement::ReadersCheckout {
+                checkout,
+                in_use: true,
+                ..
+            }) => {
+                let Some(path) = brief.folder.clone() else {
+                    return Outcome::Failed(format!("{} has no folder to prepare", launch.agent));
+                };
+                let key = (launch.machine.clone(), checkout.path.clone());
+                let steps = vec![prepare::refresh_readers_folder(
+                    &checkout.path,
+                    &path.to_string_lossy(),
+                )];
+                let lock = Arc::clone(self.checkouts.entry(key.clone()).or_default());
+                Some(ReadersPrep {
+                    path,
+                    steps,
+                    lock,
+                    key,
+                    in_use: true,
+                })
+            }
             Some(temet_work_core::placement::ReadersCheckout {
                 project, checkout, ..
             }) => {
@@ -2444,6 +2465,7 @@ impl Runners {
                     steps,
                     lock,
                     key,
+                    in_use: false,
                 })
             }
             None => None,
@@ -2568,13 +2590,19 @@ impl Runners {
             move || {
                 if let Some(r) = &readers {
                     let place = start.machine.as_deref().unwrap_or("this machine");
-                    if let Err(why) = r.run(&held, start.machine.as_deref(), place) {
-                        eprintln!("not started: {agent}: {why}");
-                        return Called::ReadersUnprepared {
-                            agent,
-                            checkout: r.key.clone(),
-                            why,
-                        };
+                    match r.run(&held, start.machine.as_deref(), place) {
+                        Ok(()) => {}
+                        Err(why) if r.in_use => {
+                            eprintln!("starting {agent} in the folder as it stands: {why}");
+                        }
+                        Err(why) => {
+                            eprintln!("not started: {agent}: {why}");
+                            return Called::ReadersUnprepared {
+                                agent,
+                                checkout: r.key.clone(),
+                                why,
+                            };
+                        }
                     }
                 }
                 let (result, resumed) = start_terminal(
@@ -2591,7 +2619,7 @@ impl Runners {
                     machine,
                     result,
                     resumed,
-                    readers_ready: readers.map(|r| r.key),
+                    readers_ready: readers.filter(|r| !r.in_use).map(|r| r.key),
                 }
             },
             // Whether its terminal started is not known.
@@ -4099,6 +4127,9 @@ struct ReadersPrep {
     lock: Arc<Mutex<()>>,
     /// The machine and checkout, which a failure holds back.
     key: (MachineId, String),
+    /// Whether other readers run in the folder, so a failure starts the reader
+    /// in it as it stands and holds nothing back.
+    in_use: bool,
 }
 
 impl ReadersPrep {
@@ -8209,7 +8240,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_reader_beside_a_live_one_runs_no_worktree_script() {
+    fn a_second_reader_beside_a_live_one_refreshes_the_folder_and_removes_nothing() {
         let fake = FakeRunner::default().prints("-c", "done\n");
         let calls = fake.calls();
         let mut part = Runners::default();
@@ -8220,14 +8251,54 @@ mod tests {
                 if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
             "{outcome:?}"
         );
-        assert!(scripts_of(&calls).is_empty(), "{:?}", calls_of(&calls));
+        let scripts = scripts_of(&calls);
+        let [(machine, script, args)] = scripts.as_slice() else {
+            panic!("{scripts:?}");
+        };
+        assert_eq!(machine.as_deref(), Some("far"));
+        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, ""]);
+        assert!(
+            script.contains(r#"if ! worktree_of "$2" "$1"; then"#),
+            "{script}"
+        );
+        let said = calls_of(&calls);
         assert_eq!(
-            calls_of(&calls),
+            said[1..],
             [
                 format!("exec on far: temet-work trust-folder fake {ANKHS_READERS}"),
                 "start on far".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn a_refresh_that_fails_beside_a_live_reader_starts_it_as_the_folder_stands_and_holds_nothing_back()
+     {
+        let fake = FakeRunner::default().prints(
+            "-c",
+            "failed git fetch origin in /srv/readers/ankh exited 128\nfatal: index.lock exists\n",
+        );
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let outcome = reader_beside(&mut part, "far", true);
+        assert!(
+            matches!(&outcome, Outcome::Done { events, .. }
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            calls_of(&calls).last().map(String::as_str),
+            Some("start on far")
+        );
+        assert!(part.readers_unprepared.is_empty());
+        let before = calls_of(&calls).len();
+        let outcome = reader_on(&mut part, "far");
+        assert!(
+            !matches!(outcome, Outcome::Failed(_)),
+            "no delay: {outcome:?}"
+        );
+        assert!(calls_of(&calls).len() > before);
     }
 
     fn env_of(start: &Start) -> BTreeMap<&str, &str> {

@@ -1602,6 +1602,45 @@ fn a_plain_readers_folder_is_replaced_by_a_worktree_at_origins_head_and_moved_on
     );
 }
 
+/// The program that refreshes the readers' folder of watch while readers run in it.
+fn refresh_readers_folder(r: &Repos) -> Program {
+    let (path, _) = readers_of_watch(r);
+    runner::prepare::refresh_readers_folder(
+        &r.watch.display().to_string(),
+        &path.display().to_string(),
+    )
+}
+
+#[test]
+fn a_readers_folder_in_use_moves_to_the_newer_head_and_a_plain_one_is_left_as_it_stands() {
+    let r = repos("readers-in-use");
+    let (path, _) = readers_of_watch(&r);
+    std::fs::create_dir_all(&path).expect("mkdir");
+    std::fs::write(path.join("notes.txt"), "the dragon\n").expect("write");
+    assert_eq!(
+        verdict(&r, &refresh_readers_folder(&r)),
+        Some(runner::prepare::Said::Done { commit: None })
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("notes.txt")).expect("read"),
+        "the dragon\n"
+    );
+    assert!(!path.join(".git").exists(), "still a plain folder");
+    std::fs::remove_dir_all(&path).expect("rm");
+    assert!(matches!(
+        verdict(&r, &readers_folder(&r)),
+        Some(runner::prepare::Said::Done { .. })
+    ));
+    let head = push_to_origin(&r, "The Night Watch, at Pseudopolis Yard\n");
+    assert_eq!(
+        verdict(&r, &refresh_readers_folder(&r)),
+        Some(runner::prepare::Said::Done {
+            commit: Some(head.clone())
+        })
+    );
+    assert!(detached_at(&path, &head));
+}
+
 /// Writes `text` at `rel` under `dir`, making its folders.
 fn put(dir: &Path, rel: &str, text: &str) {
     let path = dir.join(rel);

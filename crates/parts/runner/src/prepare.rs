@@ -328,6 +328,25 @@ pub fn readers_folder(checkout: &str, path: &str, readers: &str) -> Program {
     worktree(checkout, path, readers)
 }
 
+/// Leaves anything at `$2` that is not a worktree of the checkout `$1` as it is.
+const ONLY_A_WORKTREE: &str = r#"if ! worktree_of "$2" "$1"; then
+	echo "leaving $2 as it stands: it is no worktree of $1" >&2
+	echo done
+	exit 0
+fi
+"#;
+
+/// The program that moves the readers' folder `path`, while readers run in it,
+/// to the fetched head as [`worktree`] does; it removes nothing, and leaves a
+/// folder that is no worktree of `checkout` as it stands.
+pub fn refresh_readers_folder(checkout: &str, path: &str) -> Program {
+    script(
+        &format!("{COPY_INSTRUCTIONS}{ONLY_A_WORKTREE}{WORKTREE}"),
+        &[checkout, path, ""],
+        true,
+    )
+}
+
 /// The program that checks the main folder at `path`.
 pub fn main_folder(path: &str) -> Program {
     script(MAIN, &[path], true)
