@@ -201,6 +201,8 @@ pub struct Daemon {
     /// failed at a time, after which it waits [`SCORES_RETRY_MS`]; a daemon
     /// with no store never folds.
     scoring: Scoring,
+    /// The loop's health readings and the problems they open.
+    health: crate::health::Watch,
 }
 
 /// How long the loop waits to fold the log for due experiments again after a
@@ -348,12 +350,15 @@ impl Daemon {
             #[cfg(feature = "store")]
             shared: None,
             scoring: Scoring::Idle,
+            health: crate::health::Watch::default(),
         }
     }
 
-    /// Folds the stored log for the per-issue scores, away from the loop, when an
-    /// experiment may end ([`World::experiments_due`]) and this daemon decides the
-    /// global stream. The scores come back as [`Input::ExperimentScores`].
+    /// The loop's health readings, to set their budgets and the start records.
+    pub fn health(&mut self) -> &mut crate::health::Watch {
+        &mut self.health
+    }
+
     fn score_experiments(&mut self, now_ms: u64) {
         match self.scoring {
             Scoring::Running | Scoring::NoStore => return,
@@ -524,6 +529,7 @@ impl Daemon {
                         path.display()
                     );
                 }
+                self.health.set_budgets(prepared.config().health.clone());
                 prepared.apply(&mut self.host, &path, now_ms)?;
                 self.host.set_problem(CONFIG_PROBLEM, None);
                 self.config = Some(Watched {
@@ -671,6 +677,7 @@ impl Daemon {
                     Vec::new(),
                     view,
                 );
+                self.health.update((self.clock)(), &mut self.host);
                 self.print_problems();
                 self.report_load();
                 self.due_ms
@@ -689,8 +696,10 @@ impl Daemon {
                     shared.want(self.host.world());
                     shared.stamp(&mut batch.facts);
                 }
+                self.health.events((self.clock)(), &batch.events);
                 let view = self.view_line();
                 self.send(to_writer, batch, replies, jobs, view);
+                self.health.update((self.clock)(), &mut self.host);
                 self.print_problems();
                 self.report_load();
                 self.score_experiments((self.clock)());
@@ -729,6 +738,7 @@ impl Daemon {
                 (Some(at), Some(owed)) => Some(at.min(owed)),
                 (at, owed) => at.or(owed),
             };
+            self.health.sleeps((self.clock)());
             let first = match next_ms {
                 Some(at) => {
                     let wait = Duration::from_millis(at.saturating_sub((self.clock)()).max(1));
@@ -739,6 +749,7 @@ impl Daemon {
                 }
                 None => self.rx.recv().await,
             };
+            self.health.woke();
             let mut batch: Vec<Input> = first.into_iter().collect();
             while batch.len() < BATCH {
                 match self.rx.try_recv() {
@@ -855,6 +866,10 @@ impl Daemon {
                     self.answered(pending, Answered::now(Reply::Refused { why }), replies);
                     return Ok(());
                 }
+                if let Some(reply) = self.health_answer(now_ms, &pending) {
+                    self.answered(pending, Answered::now(reply), replies);
+                    return Ok(());
+                }
                 if let Some(answered) = self.client_records(&pending) {
                     self.answered(pending, answered, replies);
                     return Ok(());
@@ -913,9 +928,23 @@ impl Daemon {
         Ok(())
     }
 
-    /// The answer to a client's `records` or `text`, read from the store away from the
-    /// loop, or the refusal of every record command by a daemon with no store. None for
-    /// a write with a store, and for another command.
+    /// The reply to `health` or `report_problem`, once the sender is admitted; none for another
+    /// command.
+    fn health_answer(&mut self, now_ms: u64, pending: &Pending) -> Option<Reply> {
+        let command = &pending.request.command;
+        if !matches!(
+            command,
+            temet_work_core::Command::Health | temet_work_core::Command::ReportProblem { .. }
+        ) {
+            return None;
+        }
+        let sender = socket::sender_of(&pending.request, &pending.peer);
+        if let Err(why) = self.host.world().admit(&sender, command) {
+            return Some(Reply::Refused { why });
+        }
+        self.health.answer(now_ms, &self.host, command)
+    }
+
     fn client_records(&self, pending: &Pending) -> Option<Answered> {
         use temet_work_core::Command;
         let command = &pending.request.command;
@@ -1087,6 +1116,12 @@ impl Daemon {
         answered: Answered,
         replies: &mut Vec<(Pending, Reply)>,
     ) {
+        let reply = match &answered {
+            Answered::Now(reply) => Some(reply.as_ref()),
+            _ => None,
+        };
+        self.health
+            .answered((self.clock)(), &pending.request.command, reply);
         match answered {
             Answered::Now(reply) => replies.push((pending, *reply)),
             Answered::Later(work) => {
@@ -1179,6 +1214,7 @@ impl Daemon {
         let line = serde_json::to_string(&reply).ok().map(Arc::from);
         self.view_builds += 1;
         self.load.views.count(started);
+        self.health.view_built((self.clock)(), started);
         line
     }
 

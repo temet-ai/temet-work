@@ -31,6 +31,8 @@ pub struct Config {
     /// Where the read-only status page is served, as an address and port; no
     /// page and no open port when none. Read at start only.
     pub web: Option<std::net::SocketAddr>,
+    /// The budgets of the daemon's health readings, from `[health]`.
+    pub health: temet_work_core::health::Budgets,
     /// Projects.
     pub projects: Vec<ProjectConf>,
     /// Areas: projects that work together.
@@ -1016,6 +1018,11 @@ impl Config {
                 "daemon_host" => config.daemon_host = Some(word(value, "daemon_host")?),
                 "listen" => config.listen = Some(listen(value)?),
                 "store" => config.store_database = store(value)?,
+                "health" => {
+                    config.health = value.clone().try_into().map_err(|e| {
+                        format!("[health] takes the budgets docs/configuration.md lists: {e}")
+                    })?;
+                }
                 "web" => {
                     let text = word(value, "web")?;
                     config.web = Some(text.parse().map_err(|e| {

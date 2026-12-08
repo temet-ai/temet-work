@@ -13,6 +13,7 @@ pub mod database;
 pub mod ext;
 #[cfg(feature = "store")]
 mod follow;
+pub mod health;
 pub mod history;
 pub mod mcp;
 pub mod onboard;

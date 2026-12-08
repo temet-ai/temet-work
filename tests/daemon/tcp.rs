@@ -534,11 +534,13 @@ fn variant(command: &Command) -> usize {
         Command::Experiments => 60,
         Command::BuildCases { .. } => 61,
         Command::Cases { .. } => 62,
+        Command::Health => 63,
+        Command::ReportProblem { .. } => 64,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 63;
+const VARIANTS: usize = 65;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -861,6 +863,12 @@ fn one_of_each() -> Vec<Command> {
             holdout: true,
             case: None,
             json: false,
+        },
+        Command::Health,
+        Command::ReportProblem {
+            project: ankh.clone(),
+            key: "git/mac".into(),
+            problem: Some("120 git processes a minute".into()),
         },
     ];
     assert_eq!(

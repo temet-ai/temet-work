@@ -203,6 +203,13 @@ fn run() -> Result<(), String> {
     };
     drop(entered);
     let mut daemon = Daemon::new(host, keep, now_ms);
+    daemon.health().set_budgets(parsed.health.clone());
+    if let Some(restarts) = START_RECORDS
+        .get()
+        .and_then(|records| temet_work::starts::read(records, now_ms()))
+    {
+        daemon.health().set_restarts(restarts);
+    }
     #[cfg(feature = "store")]
     if let Some(shared) = shared {
         daemon.share(shared);

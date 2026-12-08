@@ -90,6 +90,13 @@ pub enum Reply {
         /// The leases, by kind and key; empty when there are none.
         leases: Vec<crate::model::ClientLease>,
     },
+    /// The daemon's health readings against their budgets, and every problem it lists.
+    Health {
+        /// The readings, by measure, the highest first.
+        readings: Vec<crate::health::Reading>,
+        /// The problems, by key.
+        problems: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// What a client that follows the view hears of `event` once it is kept,
