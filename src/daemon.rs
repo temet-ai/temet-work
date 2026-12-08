@@ -324,6 +324,10 @@ impl Daemon {
                 }
             })
         });
+        #[cfg(feature = "store")]
+        if let Some(texts) = keep.texts() {
+            host.texts_with(&texts);
+        }
         let views = Arc::new(watch::Sender::new(None));
         let starter = Starter {
             inbox: tx.clone(),

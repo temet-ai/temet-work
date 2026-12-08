@@ -2,13 +2,16 @@
 //! fake, with the code hosts it must reject, GitHub on its fake REST API, and
 //! GitLab on recorded `glab` output.
 
+use ::codehost::FileText;
 use ::codehost::{
     CheckRun, Checks, Closer, FakeCodeHost, MergedPull, Pull, PullOfCommit, PullState, RunState,
 };
 use github::fixture::{Pulls, WATCH, WATCH_CLOSERS, WATCH_UNMERGED};
 use gitlab::codehost::GitLab;
-use gitlab::fixture::{REPO, Recorded};
-use temet_work_conformance::codehost::{Closed, Harness, NO_COMMIT, check, check_blocking};
+use gitlab::fixture::{Proposing, REPO, Recorded};
+use temet_work_conformance::codehost::{
+    Closed, Harness, NO_COMMIT, Proposal, check, check_blocking,
+};
 
 /// A repository, a pull request to read, one the contract may merge, and the
 /// commit the first one's merge made.
@@ -17,9 +20,22 @@ struct On {
     pull: &'static str,
     mergeable: Option<&'static str>,
     merge_commit: Option<&'static str>,
+    proposes: Option<(&'static str, &'static str)>,
 }
 
+const BRANCH: &str = "temet-work/gate-7";
+
 impl Harness for On {
+    fn proposal(&self) -> Option<Proposal> {
+        self.proposes.map(|(repo, branch)| Proposal {
+            repo: repo.into(),
+            branch: branch.into(),
+            files: vec![FileText {
+                path: "AGENTS.md".into(),
+                text: Some("Sam Vimes keeps the watch with Nobby.\n".into()),
+            }],
+        })
+    }
     fn repo(&self) -> String {
         self.repo.into()
     }
@@ -39,6 +55,7 @@ const WRITABLE: On = On {
     pull: "58",
     mergeable: Some("57"),
     merge_commit: None,
+    proposes: Some(("city/ankh", BRANCH)),
 };
 
 fn pull(number: &str, checks: Checks) -> Pull {
@@ -173,6 +190,9 @@ impl Harness for WithClosed {
     fn closed(&self) -> Option<Closed> {
         Some(self.1.clone())
     }
+    fn proposal(&self) -> Option<Proposal> {
+        self.0.proposal()
+    }
 }
 
 fn closed(repo: &str, closers: &[(&str, &str)], unmerged: &str) -> Closed {
@@ -194,6 +214,7 @@ fn github_passes_the_code_host_contract_on_recorded_answers() {
         pull: "46",
         mergeable: None,
         merge_commit: Some("eb7f7a2ed029b4426d58361d4b10e4d3fff86aca"),
+        proposes: Some((WATCH, BRANCH)),
     };
     assert_eq!(check(&gh, &radar), Ok(()));
     let with_closed = WithClosed(radar, closed(WATCH, &WATCH_CLOSERS, WATCH_UNMERGED));
@@ -251,14 +272,42 @@ fn a_code_host_that_misses_a_closer_or_lists_an_unmerged_one_fails_the_contract(
 
 #[test]
 fn gitlab_passes_the_code_host_contract_on_recorded_output() {
-    let mut host = GitLab::with(Box::new(Recorded));
+    let mut host = GitLab::with(Box::new(Proposing::default()));
     let project = On {
         repo: REPO,
         pull: "7",
         mergeable: None,
         merge_commit: Some("4b1d0c7e"),
+        proposes: Some((REPO, BRANCH)),
     };
     assert_eq!(check_blocking(&mut host, &project), Ok(()));
+    let mut reads = GitLab::with(Box::new(Recorded));
+    let lacking = On {
+        proposes: None,
+        ..project
+    };
+    assert_eq!(check_blocking(&mut reads, &lacking), Ok(()));
+    assert!(
+        check_blocking(&mut reads, &project).is_err_and(|e| e.starts_with("propose files:")),
+        "a code host that cannot propose fails the contract that asks it to"
+    );
+}
+
+#[test]
+fn a_fake_whose_proposals_fail_fails_the_contract() {
+    let mut host = fake();
+    for (_, p) in &mut host.pulls {
+        p.branch = format!("ankh-{}", p.number);
+    }
+    host.clones
+        .insert("city/ankh".into(), "/srv/git/city/ankh.git".into());
+    *host.writes_fail.lock().expect("writes") = Some(::codehost::CodeHostError::Other(
+        "the Yard is closed".into(),
+    ));
+    assert_eq!(
+        check_blocking(&mut host, &WRITABLE),
+        Err("propose files: the Yard is closed".into())
+    );
 }
 
 /// A request as it arrives, answered by the fake, as it leaves.
@@ -289,6 +338,7 @@ fn local_passes_the_code_host_contract_and_counts_the_merge_it_refuses() {
         pull: local::fixture::PULL,
         mergeable: None,
         merge_commit: None,
+        proposes: None,
     };
     assert_eq!(check_blocking(&mut host, &reads), Ok(()));
     assert!(folder.refused(local::fixture::PROJECT).is_empty());

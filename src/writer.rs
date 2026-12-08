@@ -116,6 +116,28 @@ async fn report_retry(
     let _ = inbox.send(Input::Problem { key, why }).await;
 }
 
+/// The store's kept texts, read whole by project and key.
+#[cfg(feature = "store")]
+struct StoreTexts(Arc<dyn store::Store>);
+
+#[cfg(feature = "store")]
+impl temet_work_core::records::TextReader for StoreTexts {
+    fn text(
+        &self,
+        project: temet_work_core::ids::ProjectId,
+        key: String,
+    ) -> temet_work_core::records::TextCall {
+        let store = Arc::clone(&self.0);
+        Box::pin(async move {
+            store
+                .text(project, key)
+                .await
+                .map(|kept| kept.and_then(|t| t.text))
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
 impl Keep {
     /// Keeps nothing: every commit succeeds, and a start begins empty.
     pub fn nothing() -> Self {
@@ -129,6 +151,13 @@ impl Keep {
             store: Some(store),
             ..Self::default()
         }
+    }
+
+    /// The reader of the texts the store keeps, for the parts; none without a store.
+    #[cfg(feature = "store")]
+    pub fn texts(&self) -> Option<Arc<dyn temet_work_core::records::TextReader>> {
+        let store = self.store.clone()?;
+        Some(Arc::new(StoreTexts(store)))
     }
 
     /// Whether there is a store, so status has figures and a done issue's
@@ -899,6 +928,40 @@ fn without_files(diff: &str, paths: &[String]) -> String {
         }
     }
     out
+}
+
+#[cfg(all(test, feature = "store"))]
+mod texts_tests {
+    use super::*;
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::records::{Text, text_key};
+    use temet_work_core::{Loaded, Object, ObjectKey};
+
+    #[tokio::test]
+    async fn a_text_the_store_keeps_is_read_whole_through_the_parts_reader() {
+        let watch = ProjectId::new("watch");
+        let orders = "Sam Vimes walks the night shift.\n";
+        let key = text_key(orders);
+        let mut loaded = Loaded::default();
+        loaded.objects.insert(
+            ObjectKey::Text(watch.clone(), key.clone()),
+            Object::Text(Text {
+                project: watch.clone(),
+                key: key.clone(),
+                version: 1,
+                at_ms: 0,
+                text: Some(orders.into()),
+            }),
+        );
+        let keep = Keep::store(Arc::new(store::Fake::holding(loaded)));
+        let texts = keep.texts().expect("a reader");
+        assert_eq!(
+            texts.text(watch.clone(), key).await,
+            Ok(Some(orders.to_string()))
+        );
+        assert_eq!(texts.text(watch, "sha256:none".into()).await, Ok(None));
+        assert!(Keep::nothing().texts().is_none());
+    }
 }
 
 #[cfg(all(test, feature = "store"))]

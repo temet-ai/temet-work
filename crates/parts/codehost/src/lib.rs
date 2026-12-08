@@ -17,6 +17,7 @@ use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Pa
 
 pub mod channel;
 pub mod copy;
+pub mod gates;
 pub mod read;
 pub mod share;
 pub mod tests_diff;
@@ -212,6 +213,37 @@ pub struct MergedPull {
     pub merged_ms: u64,
 }
 
+/// One file a proposal writes: its path in the repository, and its whole text, or none to
+/// delete it.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct FileText {
+    /// Its path from the repository's root.
+    pub path: String,
+    /// Its whole text; none deletes it.
+    pub text: Option<String>,
+}
+
+/// The open pull request that carries a proposal ([`CodeHost::propose_files`]).
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct ProposedPull {
+    /// Its number.
+    pub number: String,
+    /// Its web address.
+    pub address: String,
+}
+
+/// What a code host that cannot open or close pull requests answers
+/// [`CodeHost::propose_files`] and [`CodeHost::close_pull`] with, as [`CodeHostError::Other`].
+pub const NO_WRITES: &str = "this code host does not open or close pull requests";
+
+fn no_writes() -> CodeHostError {
+    CodeHostError::Other(NO_WRITES.to_string())
+}
+
 /// What a call to a code host comes back as: a future of its answer. The part
 /// runs it on the daemon's runtime, or, for a service whose calls block
 /// ([`CodeHost::blocks`]), on a thread of the daemon's pool.
@@ -311,6 +343,29 @@ pub trait CodeHost: Send + Sync {
         Box::pin(std::future::ready(Err(not_offered())))
     }
 
+    /// Puts `files` on `branch` in one commit on the head of `base` (the default branch when
+    /// none), moving the branch there if it exists, and gives the open pull request from it,
+    /// opened with `title` and `body` when there is none. The same call again gives the same one.
+    fn propose_files<'a>(
+        &'a self,
+        repo: &'a str,
+        base: Option<&'a str>,
+        branch: &'a str,
+        files: Vec<FileText>,
+        title: &'a str,
+        body: &'a str,
+    ) -> Call<'a, ProposedPull> {
+        let _ = (repo, base, branch, files, title, body);
+        Box::pin(std::future::ready(Err(no_writes())))
+    }
+
+    /// Closes the pull request `number` without merging it; one closed already stays closed.
+    /// An error for one that merged.
+    fn close_pull<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, ()> {
+        let _ = (repo, number);
+        Box::pin(std::future::ready(Err(no_writes())))
+    }
+
     /// Where the service hears, without asking, that a repository's pull
     /// requests or their CI changed ([`channel`]); none for a service that has
     /// no such channel. The part asks for it once, when the service is added.
@@ -395,6 +450,26 @@ pub trait BlockingCodeHost: Send {
         Err(not_offered())
     }
 
+    /// See [`CodeHost::propose_files`].
+    fn propose_files(
+        &mut self,
+        repo: &str,
+        base: Option<&str>,
+        branch: &str,
+        files: Vec<FileText>,
+        title: &str,
+        body: &str,
+    ) -> Result<ProposedPull, CodeHostError> {
+        let _ = (repo, base, branch, files, title, body);
+        Err(no_writes())
+    }
+
+    /// See [`CodeHost::close_pull`].
+    fn close_pull(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        let _ = (repo, number);
+        Err(no_writes())
+    }
+
     /// See [`CodeHost::channel`].
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         None
@@ -455,6 +530,20 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
         (**self).merged_pull(repo, number)
     }
+    fn propose_files(
+        &mut self,
+        repo: &str,
+        base: Option<&str>,
+        branch: &str,
+        files: Vec<FileText>,
+        title: &str,
+        body: &str,
+    ) -> Result<ProposedPull, CodeHostError> {
+        (**self).propose_files(repo, base, branch, files, title, body)
+    }
+    fn close_pull(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        (**self).close_pull(repo, number)
+    }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
     }
@@ -513,6 +602,20 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
         (**self).merged_pull(repo, number)
+    }
+    fn propose_files(
+        &mut self,
+        repo: &str,
+        base: Option<&str>,
+        branch: &str,
+        files: Vec<FileText>,
+        title: &str,
+        body: &str,
+    ) -> Result<ProposedPull, CodeHostError> {
+        (**self).propose_files(repo, base, branch, files, title, body)
+    }
+    fn close_pull(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        (**self).close_pull(repo, number)
     }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
@@ -622,6 +725,24 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.merged_pull(repo, number)) })
     }
 
+    fn propose_files<'a>(
+        &'a self,
+        repo: &'a str,
+        base: Option<&'a str>,
+        branch: &'a str,
+        files: Vec<FileText>,
+        title: &'a str,
+        body: &'a str,
+    ) -> Call<'a, ProposedPull> {
+        Box::pin(
+            async move { self.now(|h| h.propose_files(repo, base, branch, files, title, body)) },
+        )
+    }
+
+    fn close_pull<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|h| h.close_pull(repo, number)) })
+    }
+
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         self.channel.clone()
     }
@@ -687,7 +808,29 @@ pub struct FakeCodeHost {
     /// is not found in a repository named in `closers`, and answers
     /// [`NOT_OFFERED`] in any other. Shared, as `closers` is.
     pub merged_pulls: MergedPulls,
+    /// Each `propose_files` asked of it, in order.
+    pub proposed: Proposed,
+    /// Each `close_pull` asked of it, as (repo, number), in order.
+    pub closes: Arc<Mutex<Vec<(String, String)>>>,
+    /// When set, every `propose_files` and `close_pull` fails with it.
+    pub writes_fail: Arc<Mutex<Option<CodeHostError>>>,
 }
+
+/// One `propose_files` a [`FakeCodeHost`] was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    /// The repository.
+    pub repo: String,
+    /// The base branch it named, if any.
+    pub base: Option<String>,
+    /// The branch.
+    pub branch: String,
+    /// The files.
+    pub files: Vec<FileText>,
+}
+
+/// The `propose_files` a [`FakeCodeHost`] was asked for, in order.
+pub type Proposed = Arc<Mutex<Vec<Proposal>>>;
 
 /// What a [`FakeCodeHost`] answers when asked which pull request made a
 /// commit, by the commit's id.
@@ -762,7 +905,34 @@ impl FakeCodeHost {
             closers: Arc::default(),
             closers_asked: Arc::default(),
             merged_pulls: Arc::default(),
+            proposed: Arc::default(),
+            closes: Arc::default(),
+            writes_fail: Arc::default(),
         }
+    }
+
+    /// The pull request `number` of `repo` as it reads now, without counting a read.
+    fn current(&self, repo: &str, number: &str) -> Option<Pull> {
+        let answer = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(repo.to_string(), number.to_string()))
+            .cloned();
+        answer.or_else(|| {
+            self.pulls
+                .iter()
+                .find(|(r, p)| r == repo && p.number == number)
+                .map(|(_, p)| p.clone())
+        })
+    }
+
+    /// The error every write fails with, when a test set one.
+    fn write_failure(&self) -> Option<CodeHostError> {
+        self.writes_fail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -959,6 +1129,107 @@ impl BlockingCodeHost for FakeCodeHost {
         }
     }
 
+    fn propose_files(
+        &mut self,
+        repo: &str,
+        base: Option<&str>,
+        branch: &str,
+        files: Vec<FileText>,
+        title: &str,
+        body: &str,
+    ) -> Result<ProposedPull, CodeHostError> {
+        let _ = (title, body);
+        self.proposed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Proposal {
+                repo: repo.to_string(),
+                base: base.map(str::to_string),
+                branch: branch.to_string(),
+                files,
+            });
+        if let Some(e) = self.write_failure() {
+            return Err(e);
+        }
+        let mut numbers: Vec<String> = self
+            .pulls
+            .iter()
+            .filter(|(r, _)| r == repo)
+            .map(|(_, p)| p.number.clone())
+            .collect();
+        numbers.extend(
+            self.answers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .keys()
+                .filter(|(r, _)| r == repo)
+                .map(|(_, n)| n.clone()),
+        );
+        let address = |n: &str| format!("https://{}.example.com/{repo}/pull/{n}", self.id);
+        if let Some(open) = numbers.iter().find(|n| {
+            self.current(repo, n)
+                .is_some_and(|p| p.state == PullState::Open && p.branch == branch)
+        }) {
+            return Ok(ProposedPull {
+                number: open.clone(),
+                address: address(open),
+            });
+        }
+        let number = numbers
+            .iter()
+            .filter_map(|n| n.parse::<u64>().ok())
+            .max()
+            .map_or(100, |n| n.max(99) + 1)
+            .to_string();
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (repo.to_string(), number.clone()),
+                Pull {
+                    number: number.clone(),
+                    state: PullState::Open,
+                    checks: None,
+                    conflicting: false,
+                    draft: false,
+                    branch: branch.to_string(),
+                    head: String::new(),
+                    runs: None,
+                },
+            );
+        Ok(ProposedPull {
+            address: address(&number),
+            number,
+        })
+    }
+
+    fn close_pull(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        self.closes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.to_string(), number.to_string()));
+        if let Some(e) = self.write_failure() {
+            return Err(e);
+        }
+        let mut pull = self
+            .current(repo, number)
+            .ok_or_else(|| CodeHostError::NotFound(format!("{repo} pull request {number}")))?;
+        match pull.state {
+            PullState::Merged => Err(CodeHostError::Other(format!(
+                "pull request {number} has merged"
+            ))),
+            PullState::Closed => Ok(()),
+            PullState::Open => {
+                pull.state = PullState::Closed;
+                self.answers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((repo.to_string(), number.to_string()), pull);
+                Ok(())
+            }
+        }
+    }
+
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         self.logs_asked
             .lock()
@@ -1097,6 +1368,10 @@ pub struct CodeHosts {
     list_failed: BTreeMap<ProjectId, u64>,
     /// The cases being read, by project and key.
     finding: BTreeSet<(ProjectId, String)>,
+    /// The reader of the texts the daemon's store keeps, which a gate's write reads.
+    texts: Option<Arc<dyn temet_work_core::records::TextReader>>,
+    /// The gate writes running and waiting.
+    gates: gates::Gates,
 }
 
 /// How long after a failed listing of a project's merged issues the next one
@@ -3452,6 +3727,8 @@ impl Part for CodeHosts {
         }
         let (files, file_next) = self.read_files(world, now_ms);
         work.extend(files);
+        let (written, gate_next) = self.gates_due(world, now_ms);
+        work.extend(written);
         let merging = |id: &IssueId| {
             world
                 .issues
@@ -3506,6 +3783,7 @@ impl Part for CodeHosts {
             .chain(rereads)
             .chain(owed)
             .chain(file_next)
+            .chain(gate_next)
             .min();
         Due {
             events,
@@ -3519,6 +3797,10 @@ impl Part for CodeHosts {
             channel.wake_with(wake.clone());
         }
         self.wake = wake;
+    }
+
+    fn texts_with(&mut self, texts: Arc<dyn temet_work_core::records::TextReader>) {
+        self.texts = Some(texts);
     }
 
     fn problem(&self) -> Option<String> {
@@ -3559,6 +3841,7 @@ impl Part for CodeHosts {
                          branch could not be read: {why}"
                     ))
                 }))
+                .chain(self.gate_problems())
                 .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
     }
@@ -3651,6 +3934,10 @@ impl Part for CodeHosts {
             Ok(read) => return self.case_read(*read),
             Err(note) => note,
         };
+        let note = match note.downcast::<gates::GateWritten>() {
+            Ok(written) => return self.gate_written(*written, now_ms),
+            Err(note) => note,
+        };
         match note.downcast::<ReadyChecked>() {
             Ok(checked) => ready_checked(world, *checked),
             Err(_) => Outcome::done(),
@@ -3675,6 +3962,12 @@ impl Part for CodeHosts {
         }
         if let Effect::FindCase { project, key, pull } = effect {
             return self.find_case(world, project, key, pull.as_deref());
+        }
+        if let Effect::ProposeFiles { gate } = effect {
+            return self.gate_asked(world, *gate, gates::Ask::Propose, now_ms);
+        }
+        if let Effect::Withdraw { gate } = effect {
+            return self.gate_asked(world, *gate, gates::Ask::Withdraw, now_ms);
         }
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;
@@ -5685,3 +5978,7 @@ mod landed_tests;
 #[cfg(test)]
 #[path = "cases_tests.rs"]
 mod cases_tests;
+
+#[cfg(test)]
+#[path = "gates_tests.rs"]
+mod gates_tests;
