@@ -1519,6 +1519,12 @@ is over 16,000,000 bytes) and `why` when it could not be read. The manifest arri
 answer, so a `steps` read right after may not hold it yet. Nothing is started, and no setting turns it off. The text of each file is kept by
 its key in `texts`; `keep_text` refuses every key that starts with `sha256:`.
 
+A start may also name `agent`, the agent file its session starts as (1 to 100 of
+`A-Za-z0-9._:-`), and `base`, the commit it works from when the client knows it (40 or 64 hex
+digits). The step keeps `agent` as sent. A `base` the client gives takes the place of the one the
+daemon would fill in, and the step says so with `base_given: true`; a start that gives none
+leaves it out. The loop sets neither; a replay sets both ("Replaying a stage").
+
 When mike's inspect API is configured (`MIKE_INSPECT_URL`) and a session step has ended, the
 daemon that keeps the issue's steps fills in two more fields, each without changing `version`.
 `feedback` is what mike held of the step's session, read once mike can have judged it (40
@@ -1839,9 +1845,126 @@ No case reaches an agent: no case event is sent to a `watch` client, and no view
 text, `timeline` line, MCP tool or read view carries a case. The analyst's read of the
 working set is a later change.
 
+A client that reads cases as data sends `cases` with `json: true`. The answer is then a
+`done` reply whose text is JSON: for the list, an array of the cases as the store keeps
+them, the holdout's only with `holdout`; for one case, the case with its diff, text, plan,
+review rounds, rulings and notes. The same person-only rule holds. `temet-work replay` reads
+cases this way; the command line's `cases` prints text.
+
 Every daemon that shares the database must run a build with cases before the first `cases
 build`. A daemon built before cases meets the first case event of a project, cannot read it,
 and stops that project's work until it is upgraded.
+
+## Replaying a stage
+
+A change to what a stage's sessions run under shows its effect only after real issues have
+gone through it. That covers a passage of the brief, a rules, memory, skill or agent file,
+a section of AGENTS.md, and the agent, model or effort the stage runs. A replay runs one stage
+of each eval case twice: with the change and with the current setup. It scores both and
+reports the difference.
+
+```
+temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement \
+  --variant FILE --budget DOLLARS [--control FILE] [--runs N] [--set V] [--limit MINUTES] \
+  [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] \
+  [--runner herdr|tmux] [--asked-by person|gate:ID] [--json]
+```
+
+It is a person's: it reads the cases through the person-only read, with the person token.
+`--cases PROJECT` runs the working set and `PROJECT:holdout` the holdout. `--set V` takes the
+cases at or below set version V, so a replay can be run again on the same set; the default is
+the highest held, and the report names the version used.
+
+**The variant** (`--variant FILE`, TOML) makes one kind of change, so the difference has one
+cause:
+
+- `brief = "PATH"`: the file's text in place of every session's brief;
+- one or more `[[piece]]` entries in the form of the machine file's variants
+  (`docs/configuration.md`, "Variants"), with `in = "config"` or `"work"`, a `path`, `do = "add"`,
+  `"replace"` or `"withhold"`, and `text` or `from = "FILE"`; a brief passage is given with
+  `brief = PATH` instead;
+- any of `agent` (plan and implement), `reviewers = [...]` (plan review and review, one session
+  per agent file), `model` and `effort`.
+
+**The control** is the current setup: the newest finished step of the stage, or for a review
+stage the reviews of its newest round, each with the runtime, model, effort, agent and brief
+its step recorded. `--control FILE` gives it instead, with `runtime`, `model` and
+`brief = "PATH"` together, and optionally `effort` and `agent` or `reviewers`. A plan replay
+is scored by plan review: its control file may hold a `[scorer]` table in the same form, else
+the newest plan-review round is the scorer, else the replay is refused. A step records an
+agent only when its client sends one (`start_step`, above). Until TemeT sends it, a replay that
+needs one takes it from `--control`.
+
+**Each run** is a step on a `temet-workd` of the replay's own. That daemon has its own
+database, `temet_work_replay_HOST_PID_MS`, made on the server `--database` names (the machine
+file's `[store] database` by default), and its own socket and config. It runs against the
+`local` code host and tracker (`docs/configuration.md`), which refuse every write. The session
+runs in a run folder cloned from the project's checkout (`--checkout`, the project's `path` by
+default) at the commit it starts from: the case's base, or for review the change's head. The
+folder's history ends at that commit and it has no remote, so its work-folder instruction
+files are the ones the case's original step read. Its config folder is built for each session
+from the config files that step loaded, as its manifest records them (`start_step`'s
+`corpus`, above): each kept file's text, and none of this machine's other instruction files.
+The variant's pieces go on top: an add to a recorded file appends to the recorded text. Both
+arms get the same base, so they differ only by the variant. A case whose original step
+recorded no config files runs under this machine's config folder, and a recorded file that
+kept no text stays as this machine has it; the report names each such case. The session's environment holds an empty person token,
+no GitHub token, a config home of its own and the replay's daemon as the one it reaches. It
+writes its result to a file, which the replay records as the step's note. Variant and control
+runs alternate, `--runs` of each per case. Canaries run in implement replays only.
+
+**Scores:**
+
+- implement: hidden tests, 1 when the case's own command passes once the session's terminal
+  has stopped and its test files are rebuilt from the case's diff (an edit the session made to
+  them is undone); and checks, 1 when `--check CMD` passes, not measured without it. The
+  case's command runs within 10 minutes and the checks within `--check-limit` (30 by
+  default), each in a process group of its own;
+- plan: 1 when every plan-review session of the scorer passes the plan;
+- plan review and review: the share of the first round's recorded points the sessions find
+  (the same path within 10 lines, or the same `module::name`), and whether any session blocks
+  the change that merged.
+
+A session over its limit (`--limit`, else 30, 15, 60 and 20 minutes for plan, plan review,
+implement and review) is stopped, its step ends `{"failed":"time limit"}`, and its run scores
+each measure at its worst. So does a session that ends with no result.
+
+**The report** gives each measure's mean per arm, the mean paired difference (variant less
+control, per case) and its 95% interval, mean ± t·sd/√n. When the interval spans zero, or
+fewer than two cases have both arms scored, it says no difference. It also gives each arm's
+sessions, failures, timeouts, stops, cost and time, the cases left out of a measure and why,
+and who asked: a person, or a gate record by its id (`--asked-by gate:ID`). When the variant
+passes a canary, the report names it and drops every result: its scoring would be broken.
+`--json` prints it as data. It is printed, not kept.
+
+**Budget.** A replay starts agents only while the project's `replay_budget` (cents,
+`docs/settings.md`) is above 0. At 0 it starts nothing, takes no lock and makes no database,
+and its report says why. Its limit is the smaller of `replay_budget` and `--budget`. A run
+starts only while one as dear as the dearest so far still fits, and a running session is
+stopped once what has been spent reaches the limit. Its step ends stopped, and the run is
+counted apart, not scored. A runtime that gives no running cost is refused; Claude's status
+line gives it.
+
+**One at a time.** One replay runs on a machine at a time, under a lock on
+`$XDG_STATE_HOME/temet-work/replays/lock`; a second is refused with the first's pid. Ctrl-C or
+SIGTERM stops the running session and any scoring command, ends the step, stops the replay's
+daemon, drops its database and removes its folders, each step whatever happened to the ones
+before it; a step that fails is listed in the report and the replay exits 1. A replay that
+was killed leaves these behind. The next replay clears them: its terminals, its daemon and
+its database. It also drops any replay database of a dead replay of this machine, or one
+older than 7 days, never with `FORCE`, so a database in use is left.
+
+What the sessions under test cannot reach: their folder holds no later commit and no hidden
+test while they run, their environment names only the replay's daemon, which holds no case,
+and the cases read needs the person token. They run as the person's user, so they could
+still read the merged change on purpose through the person's checkout or the code host, as
+every agent could (above, "How the daemon knows who sent a command"). The canaries catch a scorer that
+leaks.
+
+Order with open issues: #389 goes first. #395 rebases onto `start_step`'s `agent` and `base`,
+and a replay's steps send no `variants`. #394 adds its code-host writes to the `local` service
+as refused and counted writes, with a conformance case, so nothing reaches a write during a
+replay. #389 does not change `sender::World::admit`.
 
 ## Overturning a decision
 

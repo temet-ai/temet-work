@@ -35,6 +35,7 @@ pub mod placement;
 pub mod public;
 pub mod records;
 pub mod refine;
+pub mod replay;
 pub mod reply;
 pub mod scores;
 pub mod sender;

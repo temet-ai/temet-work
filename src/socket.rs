@@ -1449,6 +1449,7 @@ fn answer_here(
                 project,
                 holdout,
                 case,
+                json,
             } => match case {
                 Some(_) => Reply::Done {
                     text: "this daemon keeps no store, so it holds no case's diff or text\n".into(),
@@ -1464,8 +1465,17 @@ fn answer_here(
                             review: false,
                         })
                         .collect();
-                    Reply::Done {
-                        text: temet_work_core::cases::list_text(project, &rows, *holdout),
+                    if *json {
+                        match serde_json::to_string(&temet_work_core::cases::listed(
+                            &rows, *holdout,
+                        )) {
+                            Ok(text) => Reply::Done { text },
+                            Err(e) => Reply::Refused { why: e.to_string() },
+                        }
+                    } else {
+                        Reply::Done {
+                            text: temet_work_core::cases::list_text(project, &rows, *holdout),
+                        }
                     }
                 }
             },

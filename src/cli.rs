@@ -30,6 +30,13 @@ temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus] [--si
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
 temet-work cases build PROJECT              a person's: turns PROJECT's merged issues into eval cases
 temet-work cases PROJECT [--holdout] [--case KEY]  a person's: the eval cases, kept or refused with why
+temet-work replay --cases PROJECT[:holdout] --stage STAGE --variant FILE --budget DOLLARS [--json]
+                                            a person's: runs STAGE (plan, plan-review, review or implement)
+                                            of each case with the variant and with the current setup, on a
+                                            daemon of its own, and reports the difference; other flags:
+                                            --control FILE, --runs N, --set V, --limit MINUTES, --check CMD,
+                                            --check-limit MINUTES, --database REF, --checkout PATH,
+                                            --runner herdr|tmux, --asked-by person|gate:ID
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work screen AGENT                     what an agent's terminal shows now
 temet-work change ISSUE [PROJECT] [--by-commit]
@@ -181,7 +188,7 @@ const OPEN: &str = "--open";
 
 /// What `--json` on a command other than `status` is answered with.
 pub fn json_refused() -> String {
-    format!("{JSON} goes with status only\n\n{USAGE}")
+    format!("{JSON} goes with status and replay only\n\n{USAGE}")
 }
 
 /// Whether `args` give [`JSON`] as a flag. In a command's free text (a value, a
@@ -738,6 +745,7 @@ pub fn request_in_session(
                     project: ProjectId::new(p),
                     holdout,
                     case,
+                    json: false,
                 },
                 None => return Err("missing PROJECT".into()),
             }
@@ -1180,14 +1188,14 @@ pub(crate) mod tests {
             (&["change", "watch#12", "a", "b"][..], "at most one PROJECT"),
             (
                 &["change", "watch#12", "--json"][..],
-                "--json goes with status only",
+                "--json goes with status and replay only",
             ),
             (&["ci", "watch#12", "watch#13"][..], "ci takes one ISSUE"),
             (&["show"][..], "missing PROJECT"),
             (&["search", "watch"][..], "missing PATTERN"),
             (
                 &["search", "--json", "watch", "x"][..],
-                "--json goes with status only",
+                "--json goes with status and replay only",
             ),
             (&["show", "watch", "x", "--at"][..], "--at needs a value"),
         ] {
@@ -1225,7 +1233,7 @@ pub(crate) mod tests {
         assert!(read("move radar ready").is_err_and(|e| e.contains("not an issue")));
         assert!(
             read("move radar#1 new --json").is_err(),
-            "--json goes with status only"
+            "--json goes with status and replay only"
         );
         assert!(USAGE.contains("temet-work move ISSUE STAGE"));
     }
@@ -1318,7 +1326,7 @@ pub(crate) mod tests {
             (&["refine", "ankh"][..], "ankh is not an issue"),
             (
                 &["refine", "--json", "ankh#1", "--send"][..],
-                "--json goes with status only",
+                "--json goes with status and replay only",
             ),
         ] {
             let why = read(line).expect_err("refused");
@@ -1341,7 +1349,10 @@ pub(crate) mod tests {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("hold"), Ok(Command::Hold));
         assert_eq!(read("resume"), Ok(Command::Resume));
-        assert!(read("hold --json").is_err(), "--json goes with status only");
+        assert!(
+            read("hold --json").is_err(),
+            "--json goes with status and replay only"
+        );
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
     }
 
@@ -1549,7 +1560,7 @@ pub(crate) mod tests {
         for (words, refused) in [
             (
                 &["choose", "--json", "ankh#1"][..],
-                "--json goes with status only",
+                "--json goes with status and replay only",
             ),
             (&["choose"][..], "missing ISSUE"),
             (&["choose", "ankh"][..], "ankh is not an issue"),

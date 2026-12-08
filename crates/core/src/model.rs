@@ -1767,10 +1767,16 @@ pub struct IssueStep {
     /// The runtime's session id, which injected instruction blocks join on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// The commit its work folder started from, as the daemon knew it
-    /// ([`crate::World::base_of`]).
+    /// The commit its work folder started from, as the client gave it, else as
+    /// the daemon knew it ([`crate::World::base_of`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// Whether the client gave `base`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_given: bool,
+    /// The agent file its session started as, as the client named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The key of the issue's text at the start, the last sync's, kept whole
     /// in `texts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

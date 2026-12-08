@@ -70,6 +70,8 @@ fn start(on: &IssueId, stage: &str, from: &str, again: bool) -> Command {
         model: None,
         effort: None,
         session: None,
+        agent: None,
+        base: None,
         issue: on.clone(),
         stage: stage.into(),
         seat: None,
@@ -441,6 +443,8 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
         model: None,
         effort: None,
         session: None,
+        agent: None,
+        base: None,
         issue: six.clone(),
         stage: "plan".into(),
         seat: None,
@@ -573,6 +577,8 @@ fn the_wire_forms_are_the_contracts() {
         corpus: None,
         feedback: None,
         outcome_sent: None,
+        agent: None,
+        base_given: false,
         issue: issue("ankh", "6"),
         step: 2,
         stage: "plan".into(),
@@ -662,6 +668,8 @@ fn start_in(
         model: None,
         effort: None,
         session: None,
+        agent: None,
+        base: None,
         issue: on.clone(),
         stage: stage.into(),
         seat: seat.map(str::to_string),
@@ -1682,6 +1690,8 @@ fn setup_start(on: &IssueId, stage: &str, brief: &str) -> Command {
         model: Some("deep".into()),
         effort: Some("high".into()),
         session: Some("vimes-1".into()),
+        agent: None,
+        base: None,
     }
 }
 
@@ -2091,4 +2101,39 @@ fn a_steps_outcome_counts_its_issues_steps() {
         (counts.merged, counts.review_rounds, counts.send_backs),
         (false, 0, 0)
     );
+}
+
+#[test]
+fn a_step_start_keeps_the_clients_agent_and_base() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let base = "a".repeat(40);
+    let mut with = start(&six, "review", "morpork", false);
+    if let Command::StartStep { agent, base: b, .. } = &mut with {
+        *agent = Some("code-reviewer".into());
+        *b = Some(base.clone());
+    }
+    let step = started(&mut w, &with);
+    assert_eq!(step.agent.as_deref(), Some("code-reviewer"));
+    assert_eq!(step.base.as_deref(), Some(base.as_str()));
+    assert!(step.base_given);
+    let plain = started(&mut w, &start(&six, "plan", "morpork", false));
+    assert!(!plain.base_given);
+    assert_eq!(plain.agent, None);
+    for (agent, b, why) in [
+        (Some("code reviewer"), None, "a step's agent"),
+        (None, Some("xyz"), "a step's base"),
+        (None, Some(&*"g".repeat(40)), "a step's base"),
+    ] {
+        let mut bad = start(&six, "implement", "morpork", false);
+        if let Command::StartStep {
+            agent: a, base: bb, ..
+        } = &mut bad
+        {
+            *a = agent.map(String::from);
+            *bb = b.map(String::from);
+        }
+        let err = run(&mut w, &bad).expect_err("refused");
+        assert!(err.contains(why), "{err}");
+    }
 }

@@ -134,6 +134,8 @@ fn step(key: &str, base: &str, text_key: &str) -> IssueStep {
         corpus: None,
         feedback: None,
         outcome_sent: None,
+        agent: None,
+        base_given: false,
         issue: IssueId::new("ankh", key),
         step: 1,
         stage: "plan".into(),
@@ -609,11 +611,13 @@ fn only_a_person_may_read_or_build_cases() {
             project: ankh(),
             holdout: false,
             case: None,
+            json: true,
         },
         Command::Cases {
             project: ankh(),
             holdout: true,
             case: Some("1".into()),
+            json: false,
         },
         Command::BuildCases { project: ankh() },
     ];

@@ -278,3 +278,25 @@ fn a_codehost_request_in_json_is_answered_by_the_fake_in_json() {
         serde_json::json!({"method": "pull_ref", "result": "refs/pull/57/head"})
     );
 }
+
+#[test]
+fn local_passes_the_code_host_contract_and_counts_the_merge_it_refuses() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("local-codehost");
+    let folder = local::fixture::made(&root);
+    let mut host = local::codehost::Local::new(folder.clone());
+    let reads = On {
+        repo: local::fixture::PROJECT,
+        pull: local::fixture::PULL,
+        mergeable: None,
+        merge_commit: None,
+    };
+    assert_eq!(check_blocking(&mut host, &reads), Ok(()));
+    assert!(folder.refused(local::fixture::PROJECT).is_empty());
+    let merges = On {
+        mergeable: Some(local::fixture::PULL),
+        ..reads
+    };
+    let refused = check_blocking(&mut host, &merges).expect_err("a merge is refused");
+    assert!(refused.starts_with("merge:"), "{refused}");
+    assert_eq!(folder.refused(local::fixture::PROJECT).len(), 1);
+}

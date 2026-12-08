@@ -283,6 +283,13 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "replay_budget",
+        "replay_budget",
+        "cents a replay of the project's eval cases may spend on agents: 0 when left out, and at 0 a replay starts no agent",
+    ),
+    setting(
+        Machine,
+        "settings",
         "keep_agent_changes",
         "keep_agent_changes",
         "days the store keeps an agent's state changes after its issue is done: 30 when left out",

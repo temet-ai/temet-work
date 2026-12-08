@@ -126,6 +126,18 @@ pub trait Harness: Send {
         None
     }
 
+    /// The arguments that start a session as the agent file `agent`, put after the
+    /// program's name; `None`, the default, for a runtime that takes no agent file.
+    fn agent_args(&self, _agent: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Whether [`Harness::usage`] gives the session's cost while it runs; false, the
+    /// default, for a runtime that does not.
+    fn reports_cost(&self) -> bool {
+        false
+    }
+
     /// The id `session` has in this runtime's own files on this machine, for a
     /// runtime that cannot be given one at the start; `None`, the default, when
     /// it is not found or the runtime has no way to find it.
@@ -323,6 +335,12 @@ impl Harness for Shared {
     }
     fn usage_program(&self, session: &Session) -> Option<Program> {
         self.0.usage_program(session)
+    }
+    fn agent_args(&self, agent: &str) -> Option<Vec<String>> {
+        self.0.agent_args(agent)
+    }
+    fn reports_cost(&self) -> bool {
+        self.0.reports_cost()
     }
     fn found_session_id(&self, session: &Session) -> Option<String> {
         self.0.found_session_id(session)
@@ -830,6 +848,34 @@ impl Harnesses {
     /// given. An id this build lacks is refused, naming the ids it has.
     pub fn program(&self, id: &str, brief: &Brief) -> Result<Program, String> {
         Ok(self.runtime(id)?.program(brief))
+    }
+
+    /// The program that starts the harness `id` with `brief` as the agent file `agent`,
+    /// or why it cannot: the harness takes no agent file.
+    pub fn program_as(&self, id: &str, brief: &Brief, agent: &str) -> Result<Program, String> {
+        let runtime = self.runtime(id)?;
+        let args = runtime
+            .agent_args(agent)
+            .ok_or_else(|| format!("{id} takes no agent file, so it cannot start as {agent}"))?;
+        let mut program = runtime.program(brief);
+        let at = 1.min(program.argv.len());
+        program.argv.splice(at..at, args);
+        Ok(program)
+    }
+
+    /// What the harness `id` loads for `ask`: its config folder and the rules of each
+    /// half ([`Harness::corpus`]).
+    pub fn corpus_spec(
+        &self,
+        id: &str,
+        ask: &temet_work_core::corpus::Ask,
+    ) -> Result<temet_work_core::corpus::Spec, String> {
+        Ok(self.runtime(id)?.corpus(ask))
+    }
+
+    /// Whether the harness `id` gives a session's cost while it runs.
+    pub fn reports_cost(&self, id: &str) -> bool {
+        self.runtime(id).is_ok_and(|r| r.reports_cost())
     }
 
     /// What the runtime `id` takes ([`Harness::takes`]); none when this build

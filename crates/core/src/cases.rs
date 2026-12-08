@@ -864,6 +864,15 @@ pub struct CaseRow {
     pub review: bool,
 }
 
+/// The cases of `rows` a `cases` read lists as data: the holdout's only with
+/// `holdout`.
+pub fn listed(rows: &[CaseRow], holdout: bool) -> Vec<Case> {
+    rows.iter()
+        .filter(|r| holdout || r.case.side != Side::Holdout)
+        .map(|r| r.case.clone())
+        .collect()
+}
+
 /// A case whole, as `cases --case` prints it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseWhole {

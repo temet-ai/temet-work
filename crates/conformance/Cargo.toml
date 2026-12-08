@@ -28,6 +28,7 @@ serde_json.workspace = true
 github = { workspace = true, features = ["tracker", "codehost", "fixture"] }
 jira = { workspace = true, features = ["tracker", "fixture"] }
 gitlab = { workspace = true, features = ["codehost", "tracker", "fixture"] }
+local = { workspace = true, features = ["codehost", "tracker", "fixture"] }
 herdr = { workspace = true, features = ["runner"] }
 tmux = { workspace = true, features = ["runner"] }
 claude = { workspace = true, features = ["harness"] }

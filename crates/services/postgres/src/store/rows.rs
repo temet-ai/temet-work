@@ -669,7 +669,9 @@ mod tests {
                     runtime: None,
                     effort: None,
                     session: None,
-                    base: None,
+                    base: Some("a".repeat(40)),
+                    base_given: true,
+                    agent: Some("code-reviewer".into()),
                     issue_text: None,
                     corpus: None,
                     feedback: Some(::store::core::model::SessionFeedback {

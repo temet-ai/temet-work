@@ -573,6 +573,8 @@ fn commands() -> Vec<Command> {
             model: None,
             effort: None,
             session: None,
+            agent: None,
+            base: None,
             issue: issue(),
             stage: "plan".into(),
             seat: None,
@@ -697,6 +699,7 @@ fn commands() -> Vec<Command> {
             project: watch(),
             holdout: false,
             case: None,
+            json: false,
         },
     ]
 }

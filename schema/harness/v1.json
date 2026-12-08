@@ -984,7 +984,9 @@
     "is_default",
     "input_check",
     "corpus",
-    "resumes"
+    "resumes",
+    "agent_args",
+    "reports_cost"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -993,5 +995,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.4"
+  "version": "1.5"
 }

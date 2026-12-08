@@ -571,6 +571,8 @@ fn a_follower_hears_a_step_another_client_started() {
         model: None,
         effort: None,
         session: None,
+        agent: None,
+        base: None,
         issue: six.clone(),
         stage: "plan".into(),
         seat: None,
@@ -630,6 +632,8 @@ fn a_follower_hears_a_note_another_client_wrote() {
             model: None,
             effort: None,
             session: None,
+            agent: None,
+            base: None,
         },
     );
     assert!(matches!(started, Reply::Steps { .. }), "{started:?}");

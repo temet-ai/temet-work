@@ -342,7 +342,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 30] = [
+pub const SPECS: [Spec; 31] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -570,6 +570,15 @@ pub const SPECS: [Spec; 30] = [
         levels: EVERY_LEVEL,
     },
     Spec {
+        key: crate::replay::REPLAY_BUDGET,
+        kind: Kind::Count(0),
+        about: "cents a replay of the project's eval cases may spend on agents: the smaller of \
+                it and the replay's --budget; at 0 a replay starts no agent",
+        agents: Agents::MayNot("it decides what agents a replay starts may spend"),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
         key: crate::cases::CASE_TEST,
         kind: Kind::Text,
         about: "the command that runs an eval case's tests in the project's case worktree, \
@@ -789,6 +798,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "effort_cap" => Value::Text("high".into()),
         "fresh_at" => Value::Number(200_000),
         "trial_issues" => Value::Number(5),
+        crate::replay::REPLAY_BUDGET => Value::Number(0),
         KEEP_AGENT_CHANGES => Value::Number(30),
         KEEP_WRITES => Value::Number(30),
         _ => return None,
@@ -1792,6 +1802,7 @@ mod level {
                 "merged_by",
                 "notify",
                 "permission",
+                "replay_budget",
                 "review_rounds",
                 "runner",
                 "runtime",
@@ -1845,6 +1856,7 @@ mod level {
             "effort_cap",
             "fresh_at",
             "trial_issues",
+            "replay_budget",
             "investigate",
             "case_test",
             "setup",

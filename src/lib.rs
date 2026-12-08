@@ -16,6 +16,7 @@ mod follow;
 pub mod history;
 pub mod mcp;
 pub mod onboard;
+pub mod replay;
 mod retry;
 #[cfg(feature = "store")]
 pub mod shared;
@@ -73,6 +74,8 @@ pub fn parts_with_extensions(
         part.add(Box::new(jira::tracker::Jira::default()));
         #[cfg(feature = "tracker-gitlab")]
         part.add(Box::new(gitlab::tracker::GitLab::default()));
+        #[cfg(feature = "tracker-local")]
+        part.add(Box::new(local::tracker::Local::default()));
         add_tracker_extensions(&mut part, extensions)?;
         parts.push(Box::new(part));
     }
@@ -112,6 +115,8 @@ pub fn parts_with_extensions(
         part.add_async(std::sync::Arc::new(github.codehost()));
         #[cfg(feature = "codehost-gitlab")]
         part.add(Box::new(gitlab::codehost::GitLab::default()));
+        #[cfg(feature = "codehost-local")]
+        part.add(Box::new(local::codehost::Local::default()));
         parts.push(Box::new(part));
     }
     #[cfg(feature = "store")]
@@ -267,6 +272,20 @@ pub fn signed_in(runtime: &str) -> Result<temet_work_core::launch::SignIn, Strin
         Err(format!(
             "no runtime \"{runtime}\" in this build: it was built without runtimes"
         ))
+    }
+}
+
+/// The runner a replay starts its sessions in: `herdr` (the default) or `tmux`.
+#[cfg(feature = "runner")]
+pub fn replay_runner(id: Option<&str>) -> Result<std::sync::Arc<dyn runner::Runner>, String> {
+    match id.unwrap_or("herdr") {
+        #[cfg(feature = "runner-herdr")]
+        "herdr" => Ok(std::sync::Arc::new(
+            herdr::runner::Herdr::default().build(BUILD),
+        )),
+        #[cfg(feature = "runner-tmux")]
+        "tmux" => Ok(std::sync::Arc::new(tmux::runner::Tmux::default())),
+        other => Err(format!("this build has no runner {other} for a replay")),
     }
 }
 

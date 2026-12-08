@@ -3,4 +3,6 @@
 //! file under `sql/` and every schema change a file under `migrations/`.
 
 #[cfg(feature = "store")]
+pub mod replay;
+#[cfg(feature = "store")]
 pub mod store;

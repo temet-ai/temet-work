@@ -366,6 +366,8 @@ impl Log {
             corpus,
             feedback: None,
             outcome_sent: None,
+            agent: None,
+            base_given: false,
         };
         self.log(Event::StepStarted { step: step.clone() });
         let id = format!("note-{}-{n}", issue.key);

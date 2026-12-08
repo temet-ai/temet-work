@@ -134,8 +134,22 @@ impl Harness for Claude {
     /// The context and usage in the transcript of the session's id, under the
     /// folder `CLAUDE_CONFIG_DIR` names, else `~/.claude`.
     fn usage(&self, session: &Session) -> Option<Reading> {
-        let file = usage::transcript(&usage::home()?, session.session_id.as_deref()?)?;
-        usage::read_file(&file)
+        let id = session.session_id.as_deref()?;
+        let file = usage::transcript(&usage::home()?, id)?;
+        let mut reading = usage::read_file(&file)?;
+        reading.cost_cents = statusline::state_folder(|k| std::env::var(k).ok())
+            .and_then(|state| statusline::cost_cents(&state, id));
+        Some(reading)
+    }
+
+    /// `--agent NAME`: Claude Code starts the session as that agent file.
+    fn agent_args(&self, agent: &str) -> Option<Vec<String>> {
+        Some(vec!["--agent".into(), agent.into()])
+    }
+
+    /// The status line keeps each session's cost ([`statusline::keep_cost`]).
+    fn reports_cost(&self) -> bool {
+        true
     }
 
     /// `temet-work agent-usage claude ...` for a session with an id; one
@@ -605,6 +619,35 @@ mod tests {
     fn read(home: &Path) -> serde_json::Value {
         let text = std::fs::read_to_string(home.join(".claude.json")).expect("file");
         serde_json::from_str(&text).expect("json")
+    }
+
+    #[test]
+    fn claude_starts_as_an_agent_file_and_reports_its_cost() {
+        assert_eq!(
+            Claude.agent_args("code-reviewer"),
+            Some(vec!["--agent".to_string(), "code-reviewer".to_string()])
+        );
+        assert!(Claude.reports_cost());
+        let mut runtimes = ::harness::Harnesses::default();
+        runtimes.add(Box::new(Claude));
+        let brief = Brief {
+            role: ::harness::Role::Reviewer,
+            issue: None,
+            task: "Review it.".into(),
+            runtime: Some("claude".into()),
+            model: Some("sonnet".into()),
+            effort: None,
+            permission: "default".into(),
+            folder: None,
+            session_id: None,
+            compact_at: None,
+            subagent_model: None,
+        };
+        let program = runtimes
+            .program_as("claude", &brief, "code-reviewer")
+            .expect("a program");
+        assert_eq!(&program.argv[..3], ["claude", "--agent", "code-reviewer"]);
+        assert!(runtimes.reports_cost("claude"));
     }
 
     #[test]

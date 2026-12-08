@@ -200,6 +200,8 @@ impl Run {
             corpus: None,
             feedback: None,
             outcome_sent: None,
+            agent: None,
+            base_given: false,
             issue: issue.clone(),
             step: 1,
             stage: "plan".into(),

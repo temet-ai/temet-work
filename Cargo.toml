@@ -56,6 +56,7 @@ mirror = { path = "crates/parts/mirror" }
 github = { path = "crates/services/github", default-features = false }
 gitlab = { path = "crates/services/gitlab", default-features = false }
 jira = { path = "crates/services/jira", default-features = false }
+local = { path = "crates/services/local", default-features = false }
 herdr = { path = "crates/services/herdr", default-features = false }
 tmux = { path = "crates/services/tmux", default-features = false }
 claude = { path = "crates/services/claude", default-features = false }
@@ -89,7 +90,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "tracker-bridge", "ext-test", "mike-inspect"]
+default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "tracker-local", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "codehost-local", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "tracker-bridge", "ext-test", "mike-inspect"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -101,6 +102,9 @@ mirror = ["dep:mirror"]
 tracker-github = ["tracker", "github/tracker"]
 tracker-jira = ["tracker", "jira/tracker"]
 tracker-gitlab = ["tracker", "gitlab/tracker"]
+# A tracker and code host kept in a folder that refuse every write: what a replay's
+# daemon runs against (`temet-work replay`).
+tracker-local = ["tracker", "local/tracker"]
 runner-herdr = ["runner", "herdr/runner"]
 runner-tmux = ["runner", "tmux/runner"]
 harness-claude = ["harness", "claude/harness"]
@@ -109,6 +113,7 @@ harness-gemini = ["harness", "gemini/harness"]
 harness-opencode = ["harness", "opencode/harness"]
 codehost-github = ["codehost", "github/codehost"]
 codehost-gitlab = ["codehost", "gitlab/codehost"]
+codehost-local = ["codehost", "local/codehost"]
 notify-webhook = ["notify", "webhook/notify"]
 # mike's inspect API, which the mike part writes notes to, reads sessions from
 # and posts outcomes to.
@@ -138,7 +143,7 @@ sha2.workspace = true
 toml.workspace = true
 # The socket a service manager opened for the daemon (systemd's socket activation).
 listenfd.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tracker = { workspace = true, optional = true }
 runner = { workspace = true, optional = true }
 harness = { workspace = true, optional = true }
@@ -150,6 +155,7 @@ mirror = { workspace = true, optional = true }
 github = { workspace = true, optional = true }
 gitlab = { workspace = true, optional = true }
 jira = { workspace = true, optional = true }
+local = { workspace = true, optional = true }
 herdr = { workspace = true, optional = true }
 tmux = { workspace = true, optional = true }
 claude = { workspace = true, optional = true }
@@ -166,7 +172,8 @@ inspect = { workspace = true, optional = true }
 temet-work-conformance = { path = "crates/conformance", optional = true }
 # waitid, to stop a child that runs too long while another thread waits on it.
 # uname, for the machine's name, which names the daemon in its database.
-rustix = { workspace = true, features = ["process", "system", "time"] }
+# flock, for the lock that lets one replay run on a machine at a time.
+rustix = { workspace = true, features = ["process", "system", "time", "fs"] }
 
 # inotify, to read the configuration again when it is saved.
 [target.'cfg(target_os = "linux")'.dependencies]
