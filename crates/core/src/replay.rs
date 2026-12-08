@@ -752,6 +752,10 @@ pub struct Session {
     pub agent: Option<String>,
     /// The stage's brief.
     pub brief: String,
+    /// Where each passage of the brief lies in it, as its step recorded them;
+    /// none when the step recorded none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<crate::variants::Span>,
 }
 
 /// The sessions a stage runs: one for plan and implement, one per reviewer otherwise.
@@ -766,8 +770,8 @@ pub struct Setup {
 pub enum Variant {
     /// The brief in place of every session's, read from the file the path names.
     Brief(String),
-    /// Changes to each session's config or work folder, and paragraphs added to the
-    /// brief's `end` passage.
+    /// Changes to each session's config or work folder, and to the passages of
+    /// its brief.
     Pieces(Vec<Piece>),
     /// Another runtime, agent, reviewers, model or effort.
     Agents {
@@ -837,13 +841,6 @@ impl Variant {
         if !f.piece.is_empty() {
             let mut pieces = Vec::new();
             for p in f.piece {
-                if p.place == Place::Brief && p.path != "end" {
-                    return Err(format!(
-                        "piece {} is in the brief: a replay adds to the brief's end passage \
-                         alone, and changes the rest of it with brief = PATH",
-                        p.path
-                    ));
-                }
                 let text = match (p.text, p.from) {
                     (Some(_), Some(_)) => {
                         return Err(format!("piece {} has both text and from", p.path));
@@ -904,25 +901,31 @@ impl Variant {
 
     /// The setup the variant makes of `control`, with the pieces each of its sessions'
     /// config folders is built with; `brief` is the text of a brief variant's file.
-    pub fn apply(&self, control: &Setup, brief: Option<&str>) -> (Setup, Vec<Piece>) {
+    /// Refused when a brief piece names a passage a session's brief has no span for.
+    pub fn apply(
+        &self,
+        control: &Setup,
+        brief: Option<&str>,
+    ) -> Result<(Setup, Vec<Piece>), String> {
         let mut setup = control.clone();
         match self {
             Self::Brief(_) => {
                 for s in &mut setup.sessions {
                     s.brief = brief.unwrap_or_default().to_string();
+                    s.spans.clear();
                 }
-                (setup, Vec::new())
+                Ok((setup, Vec::new()))
             }
             Self::Pieces(pieces) => {
-                let end: String = pieces
+                let at_brief: Vec<Piece> = pieces
                     .iter()
                     .filter(|p| p.place == Place::Brief)
-                    .filter_map(|p| p.text.as_deref())
-                    .map(crate::variants::paragraph)
+                    .cloned()
                     .collect();
-                if !end.is_empty() {
-                    for s in &mut setup.sessions {
-                        s.brief = with_end(&s.brief, &end);
+                if !at_brief.is_empty() {
+                    for (n, s) in setup.sessions.iter_mut().enumerate() {
+                        shape_session(s, &at_brief)
+                            .map_err(|why| format!("session {} of the control: {why}", n + 1))?;
                     }
                 }
                 let folders = pieces
@@ -930,7 +933,7 @@ impl Variant {
                     .filter(|p| p.place != Place::Brief)
                     .cloned()
                     .collect();
-                (setup, folders)
+                Ok((setup, folders))
             }
             Self::Agents {
                 runtime,
@@ -962,10 +965,29 @@ impl Variant {
                         s.effort.clone_from(effort);
                     }
                 }
-                (setup, Vec::new())
+                Ok((setup, Vec::new()))
             }
         }
     }
+}
+
+/// `session`'s brief with `pieces`, all at the brief, applied to the spans its
+/// step recorded, as [`crate::variants::Passages::shape`] applies them at launch.
+/// An add to `end` alone goes before STOP when no span marks `end`.
+fn shape_session(session: &mut Session, pieces: &[Piece]) -> Result<(), String> {
+    let passages = crate::variants::Passages::of(pieces);
+    let end_only = passages
+        .changed()
+        .iter()
+        .all(|p| **p == crate::variants::Passage::End);
+    if end_only && !session.spans.iter().any(|s| s.passage == "end") {
+        session.brief = with_end(&session.brief, &passages.end(None));
+        return Ok(());
+    }
+    let (brief, spans) = crate::variants::shaped(&session.brief, &session.spans, &passages, None)?;
+    session.brief = brief;
+    session.spans = spans;
+    Ok(())
 }
 
 /// `brief` with `end` put before its STOP paragraph, as a corpus variant's `end`
@@ -1062,6 +1084,7 @@ fn setup_of(
         effort: f.effort.clone(),
         agent: f.agent.clone(),
         brief: read(brief)?,
+        spans: Vec::new(),
     };
     let sessions = match &f.reviewers {
         Some(names) => names
@@ -1141,6 +1164,7 @@ pub fn newest_setup(
             effort: s.effort.clone(),
             agent: s.agent.clone(),
             brief: text(key).ok_or_else(|| missing("brief text"))?,
+            spans: s.spans.clone(),
         })
     };
     let finished = |s: &&IssueStep| matches!(s.result, Some(StepResult::Note(_)));

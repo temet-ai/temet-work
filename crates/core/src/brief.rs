@@ -51,9 +51,9 @@ pub struct Workplace {
     pub passages: Passages,
 }
 
-/// `parts` of passage `which` as a variant leaves them: none when withheld,
-/// the replacement alone when replaced, and the added text after them when
-/// added to.
+/// `parts` of passage `which` as a variant leaves them, between the marks of
+/// where the passage starts and ends: none when withheld, the replacement
+/// alone when replaced, and the added text after them when added to.
 fn passage(
     passages: &Passages,
     which: &Passage,
@@ -70,7 +70,12 @@ fn passage(
             Do::Add => parts.push(from_variant(&text)),
         }
     }
-    parts
+    let name = which.name();
+    let mut marked = Vec::with_capacity(parts.len() + 2);
+    marked.push(Part::Opens(name.clone()));
+    marked.extend(parts);
+    marked.push(Part::Closes(name));
+    marked
 }
 
 /// A variant's text as a paragraph of the brief, which gives way before what
@@ -596,11 +601,9 @@ fn with_notes(
     let mut added = working_together(issue, role);
     added.extend(reading_thread(issue, role));
     let how = recording_notes(issue, role);
-    added.extend(if how.is_empty() {
-        how
-    } else {
-        passage(passages, &Passage::Notes, how, Some(issue))
-    });
+    if !how.is_empty() {
+        added.extend(passage(passages, &Passage::Notes, how, Some(issue)));
+    }
     let heard = issue_notes_part(
         issue,
         heard,
@@ -667,6 +670,20 @@ pub fn write(
     pulls: &[Pulled],
     rules: &[String],
 ) -> Brief {
+    written(role, issue, source, repos, place, pulls, rules).0
+}
+
+/// [`write`], with where each passage of the brief's task lies in it, in the
+/// order the passages start.
+pub fn written(
+    role: Role,
+    issue: &Issue,
+    source: Option<&str>,
+    repos: &[ProjectId],
+    place: Workplace,
+    pulls: &[Pulled],
+    rules: &[String],
+) -> (Brief, Vec<crate::variants::Span>) {
     let Workplace {
         folder,
         reads,
@@ -683,10 +700,11 @@ pub fn write(
         &issue_notes,
         &passages,
     );
-    Brief {
+    let (task, spans) = with_rules(parts, &notes, rules, &passages, Some(&issue.id));
+    let brief = Brief {
         role,
         issue: Some(issue.id.clone()),
-        task: with_rules(parts, &notes, rules, &passages, Some(&issue.id)),
+        task,
         runtime: None,
         model: None,
         effort: None,
@@ -695,7 +713,8 @@ pub fn write(
         session_id: None,
         compact_at: None,
         subagent_model: None,
-    }
+    };
+    (brief, spans)
 }
 
 /// The rules a brief carries besides its role's own text.
@@ -745,6 +764,7 @@ pub fn moved(
         &none,
         Some(&issue.id),
     )
+    .0
 }
 
 /// What an agent of `role` on `issue` is told when it carries on the session of
@@ -1138,14 +1158,15 @@ pub(crate) fn before_stop(task: &str) -> &str {
         .unwrap_or_else(|| panic!("no stop paragraph in: {task}"))
 }
 
-/// The brief's parts laid out, ending with [`STOP`] and then the kept rules.
+/// The brief's parts laid out, ending with [`STOP`] and then the kept rules,
+/// with where each of its passages lies in the text.
 fn with_rules(
     mut parts: Vec<Part>,
     notes: &[(ProjectId, String)],
     rules: &[String],
     passages: &Passages,
     issue: Option<&IssueId>,
-) -> String {
+) -> (String, Vec<crate::variants::Span>) {
     let at = match parts.last() {
         Some(Part::Command(_)) => parts.len() - 1,
         _ => parts.len(),
@@ -1174,7 +1195,7 @@ fn with_rules(
         }));
         parts.extend(passage(passages, &Passage::Rules, kept, issue));
     }
-    fit::laid_out(parts)
+    fit::laid_out_spans(parts)
 }
 
 /// [`project_notes`] as a variant leaves them: each project's text is its own
@@ -1500,7 +1521,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
     Brief {
         role: Role::Investigator,
         issue: None,
-        task: with_rules(parts, &place.notes, rules, &place.passages, None),
+        task: with_rules(parts, &place.notes, rules, &place.passages, None).0,
         runtime: None,
         model: None,
         effort: None,
@@ -1622,7 +1643,7 @@ pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
     Brief {
         role: Role::Analyst,
         issue: None,
-        task: with_rules(parts, &place.notes, rules, &place.passages, None),
+        task: with_rules(parts, &place.notes, rules, &place.passages, None).0,
         runtime: None,
         model: None,
         effort: None,

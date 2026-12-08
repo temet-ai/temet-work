@@ -294,7 +294,16 @@ impl<'a> Replay<'a> {
             })?),
             _ => None,
         };
-        let (variant, pieces) = opts.variant.apply(&control, opts.variant_brief.as_deref());
+        let (variant, pieces) = opts
+            .variant
+            .apply(&control, opts.variant_brief.as_deref())
+            .map_err(|why| {
+                format!(
+                    "no case can run the variant, since the control's brief is the newest \
+                     recorded {} step's, shared by every case: {why}",
+                    stage.name()
+                )
+            })?;
         let mut corpora = std::collections::BTreeMap::new();
         let mut notes = Vec::new();
         for whole in &cases {
@@ -479,6 +488,7 @@ impl<'a> Replay<'a> {
             again,
             expect: None,
             brief: Some(setup.brief.clone()),
+            spans: setup.spans.clone(),
             runtime: Some(setup.runtime.clone()),
             model: Some(setup.model.clone()),
             effort: setup.effort.clone(),

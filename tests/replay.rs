@@ -440,6 +440,7 @@ fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
                     effort: None,
                     agent: None,
                     brief: "Implement the plan.".into(),
+                    spans: Vec::new(),
                 }],
             }),
             scorer: None,
@@ -729,6 +730,7 @@ fn a_plan_replays_scorer_runs_under_todays_config() {
         effort: None,
         agent: None,
         brief: brief.into(),
+        spans: Vec::new(),
     };
     o.control = ControlSpec {
         stage: Some(SetupList {

@@ -584,22 +584,14 @@ pub enum ReplayChange {
 }
 
 impl ReplayChange {
-    /// The variant file `temet-work replay --variant` reads for it, or why a replay
-    /// cannot run it: a brief piece other than an add to the `end` passage.
+    /// The variant file `temet-work replay --variant` reads for it, or why it cannot
+    /// be written.
     pub fn variant_file(&self) -> Result<String, String> {
         let mut file = toml::Table::new();
         match self {
             Self::Corpus(v) => {
                 let mut pieces = Vec::new();
                 for p in &v.pieces {
-                    if p.place == Place::Brief && p.path != "end" {
-                        return Err(format!(
-                            "brief passage {}: a replay starts each session with the brief \
-                             its case's step recorded, in which only the end passage, before \
-                             STOP, can be found, so only an add to end can be replayed",
-                            p.path
-                        ));
-                    }
                     let mut piece = toml::Table::new();
                     piece.insert("in".into(), p.place.word().into());
                     piece.insert("path".into(), p.path.clone().into());

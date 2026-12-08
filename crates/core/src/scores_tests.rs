@@ -357,6 +357,7 @@ impl Log {
             was: None,
             body: serde_json::Map::new(),
             brief: Some(format!("brief-{stage}")),
+            spans: Vec::new(),
             runtime: Some("alpha".into()),
             model: Some("sonnet".into()),
             effort: Some("high".into()),

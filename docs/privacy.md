@@ -178,7 +178,9 @@ named one, whether it is a session or a command, the name
 of the machine that runs it, when it started and ended, until when its machine last renewed
 it, how it ended (the id of a note, or that it was lost, stopped or failed, with the reason the
 client gave), its version (a count of its changes, its end and its loss), what it started with
-(the keys of its stage brief and of the issue's text at the last sync, its runtime, model, effort
+(the keys of its stage brief and of the issue's text at the last sync, where each passage of
+that brief lies in it when the client sent them (`spans`: a passage's name and two byte
+offsets each, none of the text), its runtime, model, effort
 and session id as the client sent them, the base commit the daemon filled from the pull request's head or the default branch's, and its corpus manifest: for each instruction
 file its runtime loaded, from the config folder and from the work folder at the base commit, the path, the SHA-256 and
 the size, with the reason when a half could not be read, and never the file's text), and the body as the

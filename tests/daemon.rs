@@ -4944,6 +4944,7 @@ mod setup {
             again: false,
             expect: None,
             brief: Some("Walk the beat".into()),
+            spans: Vec::new(),
             runtime: Some("claude".into()),
             model: Some("opus".into()),
             effort: Some("high".into()),

@@ -178,6 +178,85 @@ fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop
 }
 
 #[test]
+fn a_briefs_spans_cut_it_into_its_passages_and_shape_it_as_the_launch_does() {
+    let issue = planned(&[]).issues[&rota12()].clone();
+    let rules = vec!["Never run a test twice.".to_string()];
+    let written = |role: Role, pieces: Vec<Piece>| {
+        let place = crate::brief::Workplace {
+            notes: vec![(ProjectId::new("rota"), "Sam Vimes' rules".to_string())],
+            passages: Passages::of(&pieces),
+            ..Default::default()
+        };
+        let (brief, spans) = crate::brief::written(role, &issue, None, &[], place, &[], &rules);
+        (brief.task, spans)
+    };
+    for (role, names) in [
+        (
+            Role::Author,
+            &["choices", "notes", "heard", "project:rota", "end", "rules"][..],
+        ),
+        (
+            Role::Reviewer,
+            &["review", "notes", "project:rota", "rules"][..],
+        ),
+    ] {
+        let (text, spans) = written(role, Vec::new());
+        assert_eq!(spans_refused(&text, &spans), Ok(()));
+        let marked: Vec<&str> = spans.iter().map(|s| s.passage.as_str()).collect();
+        for name in names {
+            assert!(marked.contains(name), "{role:?} {name}: {marked:?}");
+        }
+        for s in &spans {
+            let changes = if s.passage == "end" {
+                vec![piece(
+                    Place::Brief,
+                    &s.passage,
+                    Do::Add,
+                    Some("Mind the dragons."),
+                )]
+            } else {
+                vec![
+                    piece(Place::Brief, &s.passage, Do::Withhold, None),
+                    piece(Place::Brief, &s.passage, Do::Replace, Some("Ask Carrot.")),
+                ]
+            };
+            for change in changes {
+                let one = vec![change];
+                if one[0].action == Do::Withhold {
+                    assert_eq!(
+                        written(role, one.clone()).0,
+                        format!("{}{}", &text[..s.start], &text[s.end..]),
+                        "{role:?} withholds {}",
+                        s.passage
+                    );
+                }
+                let (shaped, moved) =
+                    shaped(&text, &spans, &Passages::of(&one), None).expect("shaped");
+                let (launched, launched_spans) = written(role, one.clone());
+                assert_eq!(shaped, launched, "{role:?} {:?}", one[0]);
+                assert_eq!(moved, launched_spans, "{role:?} {:?}", one[0]);
+            }
+        }
+    }
+    let (text, spans) = written(Role::Author, Vec::new());
+    let unmarked: Vec<Span> = spans.into_iter().filter(|s| s.passage != "rules").collect();
+    let why = shaped(
+        &text,
+        &unmarked,
+        &Passages::of(&[piece(Place::Brief, "rules", Do::Withhold, None)]),
+        None,
+    )
+    .unwrap_err();
+    assert!(why.contains("marks no passage rules"), "{why}");
+    let past = Span {
+        passage: "notes".into(),
+        start: 0,
+        end: text.len() + 1,
+    };
+    assert!(spans_refused(&text, &[past]).is_err());
+}
+
+#[test]
 fn a_variant_replaces_the_reviewers_reading_and_adds_to_the_notes_passages() {
     let (plain, changed) = {
         let plain = planned(&[]);

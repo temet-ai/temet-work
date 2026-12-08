@@ -614,6 +614,7 @@ fn a_follower_hears_a_step_another_client_started() {
     let mut follower = watch(&at);
     let start = |machine: &str| Command::StartStep {
         brief: None,
+        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -675,6 +676,7 @@ fn a_follower_hears_a_note_another_client_wrote() {
             again: false,
             expect: None,
             brief: None,
+            spans: Vec::new(),
             runtime: None,
             model: None,
             effort: None,

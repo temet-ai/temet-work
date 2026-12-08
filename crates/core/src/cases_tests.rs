@@ -125,6 +125,7 @@ fn text(key: &str) -> Event {
 fn step(key: &str, base: &str, text_key: &str) -> IssueStep {
     IssueStep {
         brief: None,
+        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,

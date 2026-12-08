@@ -328,6 +328,17 @@ impl Passage {
 pub struct Passages(Vec<(Passage, Do, String)>);
 
 impl Passages {
+    /// The passages `pieces` change at the brief, as [`Variant::passages`] reads them.
+    pub fn of(pieces: &[Piece]) -> Self {
+        Variant {
+            id: String::new(),
+            pieces: pieces.to_vec(),
+        }
+        .passages()
+    }
+}
+
+impl Passages {
     /// Whether none is changed.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -368,6 +379,108 @@ impl Passages {
     pub fn end(&self, issue: Option<&str>) -> String {
         self.shape(&Passage::End, String::new(), issue)
     }
+
+    /// Each passage the variant changes, once, in the order it first names it.
+    pub fn changed(&self) -> Vec<&Passage> {
+        let mut out: Vec<&Passage> = Vec::new();
+        for (p, _, _) in &self.0 {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+}
+
+/// Where one passage of a brief sits in the brief's text, in bytes.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Span {
+    /// The passage's name, as a piece names it ([`PASSAGES`]).
+    pub passage: String,
+    /// Its first byte.
+    pub start: usize,
+    /// The byte after its last.
+    pub end: usize,
+}
+
+impl Passage {
+    /// The name a piece gives it ([`PASSAGES`]).
+    pub fn name(&self) -> String {
+        match self {
+            Self::Choices => "choices".into(),
+            Self::Notes => "notes".into(),
+            Self::Review => "review".into(),
+            Self::Heard => "heard".into(),
+            Self::Project(id) => format!("project:{id}"),
+            Self::Rules => "rules".into(),
+            Self::End => "end".into(),
+        }
+    }
+}
+
+/// Why `spans` do not mark passages of `text`, if they do not: each names a
+/// passage and lies within it on character boundaries, after the one before.
+pub fn spans_refused(text: &str, spans: &[Span]) -> Result<(), String> {
+    let mut at = 0;
+    for s in spans {
+        Passage::parse(&s.passage).map_err(|why| format!("span {}: {why}", s.passage))?;
+        if s.start < at || s.end < s.start || text.get(s.start..s.end).is_none() {
+            return Err(format!(
+                "span {} ({}..{}) is not within the brief's {} bytes on character boundaries, \
+                 after the span before it",
+                s.passage,
+                s.start,
+                s.end,
+                text.len()
+            ));
+        }
+        at = s.end;
+    }
+    Ok(())
+}
+
+/// `brief` with each span `passages` changes shaped as [`Passages::shape`]
+/// shapes that passage at launch, and the spans moved to match; or why not:
+/// the spans do not fit the brief, or a changed passage has none.
+pub fn shaped(
+    brief: &str,
+    spans: &[Span],
+    passages: &Passages,
+    issue: Option<&str>,
+) -> Result<(String, Vec<Span>), String> {
+    spans_refused(brief, spans)?;
+    for which in passages.changed() {
+        let name = which.name();
+        if !spans.iter().any(|s| s.passage == name) {
+            return Err(format!(
+                "the recorded brief marks no passage {name}, so a piece cannot be put in it"
+            ));
+        }
+    }
+    let mut out = String::with_capacity(brief.len());
+    let mut moved = Vec::with_capacity(spans.len());
+    let mut at = 0;
+    for s in spans {
+        out.push_str(&brief[at..s.start]);
+        let old = &brief[s.start..s.end];
+        let which = Passage::parse(&s.passage)?;
+        let start = out.len();
+        if passages.changes(&which, issue).is_empty() {
+            out.push_str(old);
+        } else {
+            out.push_str(&passages.shape(&which, old.to_string(), issue));
+        }
+        moved.push(Span {
+            passage: s.passage.clone(),
+            start,
+            end: out.len(),
+        });
+        at = s.end;
+    }
+    out.push_str(&brief[at..]);
+    Ok((out, moved))
 }
 
 /// `text` as a paragraph that ends with a blank line.

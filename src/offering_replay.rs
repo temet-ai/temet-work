@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_a_replay_cannot_run_is_lost_without_running_the_command() {
+    fn a_brief_passage_change_runs_the_command_with_its_piece_in_the_variant_file() {
         let fake = Arc::new(Fake::default());
         let mut part = Replays::new(fake.clone());
         let rules = ReplayChange::Corpus(temet_work_core::variants::Variant {
@@ -289,7 +289,14 @@ mod tests {
                 ..
             }]
         ));
-        assert!(fake.calls.lock().expect("calls").is_empty());
+        let calls = fake.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].1.contains("in = \"brief\"") && calls[0].1.contains("path = \"rules\""),
+            "{}",
+            calls[0].1
+        );
+        drop(calls);
         assert!(part.takes_replays());
         assert!(matches!(
             part.carry_out(

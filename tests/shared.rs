@@ -780,6 +780,7 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
     };
     let step = IssueStep {
         brief: None,
+        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,

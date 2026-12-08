@@ -1552,10 +1552,13 @@ The change is one of these, by its `kind`:
   `argument-hint`, `model`, `effort`, `disallowed-tools` and `paths`; any other instruction
   file `paths`. A skill or a command may not run a shell command, and an `@` import names a
   relative `.md` file the runtime loads. The pieces also meet the checks a corpus variant
-  meets (`docs/settings.md`, "Variants"). Of the brief's passages, only an add to `end` is
-  taken: a replay starts each session with the brief its case's step recorded, and in that
-  text only the end passage, before STOP, can be found. A piece of any other passage is
-  refused.
+  meets (`docs/settings.md`, "Variants"). A brief piece names a passage of the stage brief
+  (`docs/configuration.md`, "Variants"). The replay puts it into the brief its control's step
+  recorded, at the spans that step recorded (`start_step`'s `spans`). When that step recorded
+  no span for the passage, the replay starts no agent and says why, and the offering loses at
+  the working set with that reason; an add to `end` alone goes before STOP when no span
+  marks `end`. Only a client that sends `spans` with its steps can have a brief piece
+  replayed, and TemeT does not send them yet.
 - `agent`: the `runtime`, `model` or `effort` the role runs, at least one. A replay refuses a
   runtime that gives no running cost, since it could not keep the replay within its budget.
 
@@ -1750,6 +1753,13 @@ the instruction files the runtime loads: `config` and `work`, each with where it
 is over 16,000,000 bytes) and `why` when it could not be read. The manifest arrives a moment after the start's
 answer, so a `steps` read right after may not hold it yet. Nothing is started, and no setting turns it off. The text of each file is kept by
 its key in `texts`; `keep_text` refuses every key that starts with `sha256:`.
+
+A start that sends `brief` may also send `spans`, where each passage of that brief lies in it:
+a list of `{"passage": NAME, "start": N, "end": N}`, in bytes, in order, each within the brief
+on character boundaries and naming a passage (`docs/configuration.md`, "Variants"), as the
+daemon's own briefs mark them. The step keeps them as sent, and leaves them out when none were
+sent; a start whose spans do not fit its brief is refused. A replay puts a brief piece into
+the spans of the brief its control's step recorded ("Replaying a stage").
 
 A start may also name `agent`, the agent file its session starts as (1 to 100 of
 `A-Za-z0-9._:-`), and `base`, the commit it works from when the client knows it (40 or 64 hex
@@ -2116,9 +2126,13 @@ cause:
 - `brief = "PATH"`: the file's text in place of every session's brief;
 - one or more `[[piece]]` entries in the form of the machine file's variants
   (`docs/configuration.md`, "Variants"), with `in = "config"` or `"work"`, a `path`, `do = "add"`,
-  `"replace"` or `"withhold"`, and `text` or `from = "FILE"`. Of the brief, a piece with
-  `in = "brief"` may only add to `path = "end"`, whose text goes before the STOP paragraph of
-  each session's brief; the rest of a brief is changed with `brief = PATH` instead;
+  `"replace"` or `"withhold"`, and `text` or `from = "FILE"`, or `in = "brief"` with a
+  passage's name as its `path`. A brief piece changes each session's brief as a corpus
+  variant changes it at launch: a withhold or replace takes the span of the brief the passage
+  lies in, and an add goes at that span's end. The spans are the ones the control's step
+  recorded (`start_step`'s `spans`); when a session's step recorded none for the passage, the
+  replay is refused with that reason, for every case, since every case runs the same control.
+  An add to `end` alone goes before the brief's STOP paragraph when no span marks `end`;
 - any of `runtime`, `agent` (plan and implement), `reviewers = [...]` (plan review and review, one session
   per agent file), `model` and `effort`.
 

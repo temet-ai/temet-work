@@ -258,6 +258,7 @@ fn loaded(w: &mut World, paths: &[&str]) {
         .collect();
     let mut step = crate::model::IssueStep {
         brief: None,
+        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -629,6 +630,16 @@ fn a_variant_that_removes_a_piece_goes_through_the_same_gates_as_one_that_adds_a
         rules,
     );
     let (ended, end_fx) = gate_run(pieces(vec![to_the_end("Ring the bell first.")]), rules);
+    let briefed = vec![
+        in_the_brief("rules", "One rota rule."),
+        Piece {
+            place: Place::Brief,
+            path: "notes".into(),
+            action: Do::Withhold,
+            text: None,
+        },
+    ];
+    let (passaged, passage_fx) = gate_run(pieces(briefed.clone()), rules);
     let agent = |runtime: Option<&str>, model: Option<&str>| Change::Agent {
         runtime: runtime.map(String::from),
         model: model.map(String::from),
@@ -639,6 +650,7 @@ fn a_variant_that_removes_a_piece_goes_through_the_same_gates_as_one_that_adds_a
     assert_eq!(added, removed);
     assert_eq!(added, merged);
     assert_eq!(added, ended);
+    assert_eq!(added, passaged);
     assert_eq!(moved, modelled);
     assert_eq!(added, moved);
     assert!(added.iter().any(|k| k == "OfferingJudged"), "{added:?}");
@@ -658,6 +670,10 @@ fn a_variant_that_removes_a_piece_goes_through_the_same_gates_as_one_that_adds_a
     assert!(matches!(
         changes(&end_fx).as_slice(),
         [ReplayChange::Corpus(v), _] if v.pieces == vec![to_the_end("Ring the bell first.")]
+    ));
+    assert!(matches!(
+        changes(&passage_fx).as_slice(),
+        [ReplayChange::Corpus(v), _] if v.pieces == briefed
     ));
     let sets = |fx: &[Effect]| -> Vec<Side> {
         fx.iter()
@@ -1514,6 +1530,21 @@ fn a_change_of_pieces_or_model_is_written_as_the_replays_variant_file() {
             "Run the bell test first."
         )]))
     );
+    let rules = ReplayChange::Corpus(crate::variants::Variant {
+        id: "offering-4".into(),
+        pieces: vec![in_the_brief("rules", "One rota rule.")],
+    });
+    assert_eq!(
+        crate::replay::Variant::parse(
+            &rules.variant_file().expect("a file"),
+            crate::replay::ReplayStage::Review,
+            &read
+        ),
+        Ok(crate::replay::Variant::Pieces(vec![in_the_brief(
+            "rules",
+            "One rota rule."
+        )]))
+    );
 }
 
 /// An add of `text` to the brief's `end` passage.
@@ -1526,22 +1557,78 @@ fn to_the_end(text: &str) -> Piece {
     }
 }
 
+/// A replace of the brief's `passage` with `text`.
+fn in_the_brief(passage: &str, text: &str) -> Piece {
+    Piece {
+        place: Place::Brief,
+        path: passage.into(),
+        action: Do::Replace,
+        text: Some(text.into()),
+    }
+}
+
 #[test]
-fn an_offer_whose_change_a_replay_cannot_run_is_refused_and_logs_nothing() {
+fn a_brief_passage_no_working_case_marks_loses_at_the_working_set_with_why() {
+    use crate::replay::{AskedBy, ReplayStage, Report, Session, Setup};
     let mut w = world(500);
     let agent = analysing(&mut w);
-    let k = keys();
-    let rules = pieces(vec![Piece {
-        place: Place::Brief,
-        path: "rules".into(),
-        action: Do::Replace,
-        text: Some("One rule.".into()),
-    }]);
-    let why = w
-        .offer_offering(Some(&agent), &offer(rules, &k.working[..1]), NOW)
-        .unwrap_err();
-    assert!(why.contains("brief passage rules"), "{why}");
-    assert!(w.offerings.is_empty());
+    let id = offered(
+        &mut w,
+        &agent,
+        pieces(vec![in_the_brief("rules", "One rule.")]),
+    );
+    let (_, effects) = tick(&mut w, NOW + 1, NOW);
+    let change = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Replay { change, .. } => Some(change.clone()),
+            _ => None,
+        })
+        .expect("a working-set replay");
+    let read = |_: &str| -> Result<String, String> { Err("no file".into()) };
+    let variant = crate::replay::Variant::parse(
+        &change.variant_file().expect("a file"),
+        ReplayStage::Implement,
+        &read,
+    )
+    .expect("the replay reads it");
+    let control = Setup {
+        sessions: vec![Session {
+            runtime: "clacks".into(),
+            model: "sonnet".into(),
+            effort: None,
+            agent: None,
+            brief: "Walk the beat.".into(),
+            spans: Vec::new(),
+        }],
+    };
+    let why = variant
+        .apply(&control, None)
+        .expect_err("no span for rules");
+    let report = Report::refused(
+        "ankh",
+        ReplayStage::Implement,
+        AskedBy::Gate(format!("offering-{}", id.0)),
+        why,
+    );
+    let mut at = NOW + 2;
+    while w.offerings[&id].state == OfferingState::Working && at < NOW + 20 {
+        w.apply(&replay_event(id, Side::Working, &[], &report));
+        tick(&mut w, at, NOW);
+        at += 1;
+    }
+    assert_eq!(
+        w.offerings[&id].state,
+        OfferingState::Lost { at: Gate::Working }
+    );
+    assert!(
+        w.offerings[&id]
+            .steps
+            .iter()
+            .any(|s| s.why.contains("marks no passage rules")),
+        "{:?}",
+        w.offerings[&id].steps
+    );
 }
 
 #[test]

@@ -649,6 +649,7 @@ fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row() {
     let twelve = IssueId::new("ankh", "12");
     let started = IssueStep {
         brief: None,
+        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -721,6 +722,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
     };
     let step = |project: &str, key: &str, n: u32, stage: &str| IssueStep {
         brief: None,
+        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -990,6 +992,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
     use store::core::corpus::{CorpusFile, Half, Side, Subject, hash_of};
     use store::core::ids::{AgentId, FolderId, MachineId};
     use store::core::model::{IssueStep, StepKind};
+    use store::core::variants::Span;
     let db = Db::new();
     let store = db.store("vimes");
     let twelve = IssueId::new("ankh", "12");
@@ -1037,6 +1040,11 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
         was: None,
         body: serde_json::Map::new(),
         brief: Some(format!("sha256:{}", hash_of(b"Walk the beat"))),
+        spans: vec![Span {
+            passage: "rules".into(),
+            start: 5,
+            end: 13,
+        }],
         runtime: Some("claude".into()),
         model: Some("opus".into()),
         effort: Some("high".into()),
@@ -1077,6 +1085,14 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
     assert_eq!(author.effort.as_deref(), Some("high"));
     assert!(author.corpus.is_some());
     assert!(world.steps[&(twelve.clone(), 1)].corpus.is_some());
+    assert_eq!(
+        world.steps[&(twelve.clone(), 1)].spans,
+        vec![Span {
+            passage: "rules".into(),
+            start: 5,
+            end: 13,
+        }]
+    );
     assert_eq!(
         world.folders[&FolderId::new("f1")]
             .prepared_commit

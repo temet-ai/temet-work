@@ -359,6 +359,10 @@ pub enum Command {
         /// its hash; the step records the hash.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brief: Option<String>,
+        /// Where each passage of `brief` lies in it, in bytes, in order; none
+        /// when the client does not mark its passages.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        spans: Vec<crate::variants::Span>,
         /// The runtime it runs under.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         runtime: Option<String>,
