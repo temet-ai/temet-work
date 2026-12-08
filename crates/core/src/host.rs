@@ -527,6 +527,13 @@ impl Host {
         }
     }
 
+    /// Gives each part the reader of the texts the daemon's store keeps.
+    pub fn texts_with(&mut self, texts: &std::sync::Arc<dyn crate::records::TextReader>) {
+        for part in &mut self.parts {
+            part.texts_with(std::sync::Arc::clone(texts));
+        }
+    }
+
     /// Puts in the world what the parts give that no event carries, the first part to give one
     /// winning: the web addresses of each project and area, each live agent's session reader and
     /// latest reading, and each machine's free disk space. A live agent's reading is not logged.

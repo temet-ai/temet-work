@@ -116,6 +116,28 @@ async fn report_retry(
     let _ = inbox.send(Input::Problem { key, why }).await;
 }
 
+/// The store's kept texts, read whole by project and key.
+#[cfg(feature = "store")]
+struct StoreTexts(Arc<dyn store::Store>);
+
+#[cfg(feature = "store")]
+impl temet_work_core::records::TextReader for StoreTexts {
+    fn text(
+        &self,
+        project: temet_work_core::ids::ProjectId,
+        key: String,
+    ) -> temet_work_core::records::TextCall {
+        let store = Arc::clone(&self.0);
+        Box::pin(async move {
+            store
+                .text(project, key)
+                .await
+                .map(|kept| kept.and_then(|t| t.text))
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
 impl Keep {
     /// Keeps nothing: every commit succeeds, and a start begins empty.
     pub fn nothing() -> Self {
@@ -129,6 +151,13 @@ impl Keep {
             store: Some(store),
             ..Self::default()
         }
+    }
+
+    /// The reader of the texts the store keeps, for the parts; none without a store.
+    #[cfg(feature = "store")]
+    pub fn texts(&self) -> Option<Arc<dyn temet_work_core::records::TextReader>> {
+        let store = self.store.clone()?;
+        Some(Arc::new(StoreTexts(store)))
     }
 
     /// Whether there is a store, so status has figures and a done issue's

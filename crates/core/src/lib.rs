@@ -158,6 +158,12 @@ pub trait Part: Send {
         let _ = wake;
     }
 
+    /// Takes the reader of the texts the daemon's store keeps, for a part whose work
+    /// needs a kept text whole. A part that reads none ignores it.
+    fn texts_with(&mut self, texts: std::sync::Arc<dyn records::TextReader>) {
+        let _ = texts;
+    }
+
     /// What this part offers for a setting that names one of its services, so a
     /// value naming one the build lacks is refused.
     fn choices(&self) -> Vec<settings::Choice> {

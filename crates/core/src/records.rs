@@ -12,6 +12,19 @@ use crate::reply::Reply;
 use crate::stream::Stream;
 use crate::world::World;
 
+/// What reading one kept text whole comes back as: the text, none when none is kept, or why
+/// the store could not say.
+pub type TextCall = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + 'static>,
+>;
+
+/// Reads kept texts whole from the daemon's store, by project and key; the host gives it to
+/// each part once ([`crate::Part::texts_with`]).
+pub trait TextReader: Send + Sync {
+    /// The text kept under `project` and `key`.
+    fn text(&self, project: ProjectId, key: String) -> TextCall;
+}
+
 /// The most bytes a record's body takes, as JSON.
 pub const RECORD_BYTES: usize = 64 * 1024;
 
