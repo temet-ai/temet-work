@@ -86,7 +86,12 @@ impl World {
         let machine = self.start_machine(effect)?;
         let chosen = self.chosen(&group, role, issue);
         if let Some(resume) = issue
-            .filter(|_| !matches!(role, Role::Investigator | Role::Analyst))
+            .filter(|_| {
+                !matches!(
+                    role,
+                    Role::Investigator | Role::Analyst | Role::CorpusReviewer
+                )
+            })
             .and_then(|i| self.start_resume(i, role, &machine, folder, &chosen))
         {
             return self

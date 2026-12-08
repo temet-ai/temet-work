@@ -53,7 +53,11 @@ impl Probe {
                 agent.issue.as_ref() == Some(issue) && agent.role == *role
             }
             Self::Investigation { group } => {
-                agent.group == *group && matches!(agent.role, Role::Investigator | Role::Analyst)
+                agent.group == *group
+                    && matches!(
+                        agent.role,
+                        Role::Investigator | Role::Analyst | Role::CorpusReviewer
+                    )
             }
         }
     }

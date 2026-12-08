@@ -544,6 +544,19 @@ pub enum Judgement {
 }
 
 impl crate::world::World {
+    /// `gate_budget` for `project`, in cents: at 0 no corpus reviewer starts.
+    pub fn gate_budget(&self, project: &ProjectId) -> u64 {
+        let scope = crate::settings::Scope::Project(project.clone());
+        self.count_at(&scope, None, "gate_budget").unwrap_or(0)
+    }
+
+    /// `experiment_budget` for `project`, in cents: at 0 no live experiment starts.
+    pub fn experiment_budget(&self, project: &ProjectId) -> u64 {
+        let scope = crate::settings::Scope::Project(project.clone());
+        self.count_at(&scope, None, "experiment_budget")
+            .unwrap_or(0)
+    }
+
     /// Applies a gate's event to the pieces and gates, adding the effects it asks for.
     pub(crate) fn apply_gate(
         &mut self,

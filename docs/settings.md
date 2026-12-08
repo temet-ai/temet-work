@@ -85,6 +85,8 @@ which is the one in effect.
 | `fresh_at` | the machine file, `[settings] fresh_at` | no | every level | 200,000 tokens | the loop, when a review round blocks: an author whose latest reading holds at least that much context is stopped, and a fresh author takes the round ("Keeping an author's context small", below) |
 | `trial_issues` | the machine file, `[settings] trial_issues` | no | every level | 5 | the loop, read for a rule's issue when a person puts the rule on trial: how many issues the trial takes, and how many merged issues before it they are measured against (`docs/commands.md`, "Rules on trial") |
 | `replay_budget` | the machine file, `[settings] replay_budget` | no | every level | 0: a replay starts no agent | `temet-work replay`, which reads it for the project from the machine file and the project's own file in its checkout: the most a replay's agents may spend, in cents. A replay's limit is the smaller of it and `--budget` (`docs/commands.md`, "Replaying a stage") |
+| `gate_budget` | the machine file, `[settings] gate_budget` | no | every level | 0: no corpus reviewer starts | the loop, read for a gate's project: the most one conflict check of a gated change to the instructions may spend on its corpus reviewer, in cents. At 0 an agent's proposal waits and a direct change goes on unchecked |
+| `experiment_budget` | the machine file, `[settings] experiment_budget` | no | every level | 0: no live experiment starts | the loop, read for a gate's project: the most one live experiment a gate starts may spend on its variant arm, in cents. At 0 an agent's proposal waits |
 | `analyse_every` | the machine file, `[settings] analyse_every` | no | every level | 7 days | the loop, read for a group that does `analyse`: how many days after its last analysis started the next one starts on the score group with the worst main score. A score group that falls below its interval starts one sooner (`docs/commands.md`, "The analyst and its offerings") |
 | `analyst_budget` | the machine file, `[settings] analyst_budget` | no | every level | 0: no analyst starts | the loop, read for a group that does `analyse`: the most one analysis may cost, in cents, summed over its analyst agents. An analysis starts only while it is above 0 and only on a runtime that reports a running cost, and is stopped when it reaches it |
 | `eval_main_score` | the machine file, `[settings] eval_main_score` | no | every level | `rounds_after` (or `accepted_first`, `ci_failures`, `corrections`, `corpus_tokens`) | the daily trend read, which finds the score groups that fell by it, and an offering's live experiment, which is judged by its issue score |
@@ -552,6 +554,8 @@ not recorded:
 | `fresh_at` | it decides whether every later review round on the issue goes to the author that holds all the earlier ones, and so what each fix costs |
 | `trial_issues` | it decides how long a rule an agent did not choose is tried on later agents, and what its outcome is measured against |
 | `replay_budget` | it decides what agents a replay starts may spend |
+| `gate_budget` | it decides what the gate's corpus reviewer may spend |
+| `experiment_budget` | it decides what a gate's live experiment may spend |
 | `investigate` | it is text written into every later investigator's brief |
 | `case_test` | it is a command the daemon runs on the machine |
 | `setup` | it is a command run in every checkout before its author starts |
