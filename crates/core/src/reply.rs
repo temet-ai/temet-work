@@ -90,6 +90,16 @@ pub enum Reply {
         /// The leases, by kind and key; empty when there are none.
         leases: Vec<crate::model::ClientLease>,
     },
+    /// One gate whole, for `corpus GATE`: its record, its page, and each corpus it is
+    /// checked against as (path, text key) pairs with the change applied, by project.
+    Gate {
+        /// The gate's record.
+        gate: Box<crate::gate::Gate>,
+        /// Its page.
+        page: String,
+        /// The corpora, by project.
+        corpora: Vec<(crate::ids::ProjectId, Vec<(String, String)>)>,
+    },
     /// The daemon's health readings against their budgets, and every problem it lists.
     Health {
         /// The readings, by measure, the highest first.
