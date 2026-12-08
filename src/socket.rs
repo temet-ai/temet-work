@@ -1208,6 +1208,19 @@ pub fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
     }
 }
 
+/// `request` once its sender is admitted ([`temet_work_core::World::admit`]), with its
+/// command narrowed for that sender ([`temet_work_core::World::narrowed`]), or why the
+/// sender is refused.
+fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Request, String> {
+    let sender = sender_of(request, peer);
+    let world = host.world();
+    world.admit(&sender, &request.command)?;
+    Ok(Request {
+        command: world.narrowed(sender.by.as_ref(), request.command.clone()),
+        ..request.clone()
+    })
+}
+
 /// Answers one request against the host, from a sender the daemon learned
 /// `peer` about, making a read of code now ([`answer_or_defer`] hands it back
 /// to run apart). The error stops the daemon: an event could not be logged.
@@ -1234,16 +1247,14 @@ pub fn answer_or_defer(
         request.command,
         temet_work_core::Command::ReadRepo { .. } | temet_work_core::Command::AddProject { .. }
     ) {
-        if let Err(why) = host
-            .world()
-            .admit(&sender_of(request, peer), &request.command)
-        {
-            return refused(why);
-        }
+        let request = match admitted(host, request, peer) {
+            Ok(request) => request,
+            Err(why) => return refused(why),
+        };
         if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
             return refused(why);
         }
-        let command = request.command.clone();
+        let command = request.command;
         return Ok(Answered::Later(Box::new(
             move || match crate::onboard::answer(&command, &crate::onboard::Cli) {
                 Ok(text) => Reply::Done { text },
@@ -1259,12 +1270,10 @@ pub fn answer_or_defer(
             | temet_work_core::Command::Ready { .. }
     );
     if waits {
-        if let Err(why) = host
-            .world()
-            .admit(&sender_of(request, peer), &request.command)
-        {
-            return refused(why);
-        }
+        let request = &match admitted(host, request, peer) {
+            Ok(request) => request,
+            Err(why) => return refused(why),
+        };
         return match &request.command {
             temet_work_core::Command::File { .. } => file(host, now_ms, request),
             temet_work_core::Command::Depend { .. } => depend(host, now_ms, request),
@@ -1276,24 +1285,20 @@ pub fn answer_or_defer(
         .world()
         .unread_issue(request.by.as_ref(), &request.command)
     {
-        if let Err(why) = host
-            .world()
-            .admit(&sender_of(request, peer), &request.command)
-        {
-            return refused(why);
-        }
+        let request = &match admitted(host, request, peer) {
+            Ok(request) => request,
+            Err(why) => return refused(why),
+        };
         return read_issue_first(host, now_ms, request, peer, &read);
     }
     let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
     if !request.command.read_by_a_part() && !screen {
         return answer_here(host, now_ms, request, peer).map(Answered::now);
     }
-    if let Err(why) = host
-        .world()
-        .admit(&sender_of(request, peer), &request.command)
-    {
-        return refused(why);
-    }
+    let request = &match admitted(host, request, peer) {
+        Ok(request) => request,
+        Err(why) => return refused(why),
+    };
     if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
         return refused(why);
     }
@@ -1349,13 +1354,21 @@ fn answer_here(
     request: &Request,
     peer: &Peer,
 ) -> Result<Reply, String> {
-    let sender = sender_of(request, peer);
-    if let Err(why) = host.world().admit(&sender, &request.command) {
-        return Ok(Reply::Refused { why });
-    }
+    let request = &match admitted(host, request, peer) {
+        Ok(request) => request,
+        Err(why) => return Ok(Reply::Refused { why }),
+    };
+    let hidden = host.world().scores_hidden(request.by.as_ref());
+    let analyst = host.world().is_analyst(request.by.as_ref());
     host.set_clock(now_ms);
     if let Some(reply) = host.step_command(now_ms, request.by.as_ref(), &request.command) {
-        return reply;
+        return reply.map(|reply| match reply {
+            Reply::Steps { mut steps } => {
+                steps.retain(|s| !hidden.contains(&s.issue));
+                Reply::Steps { steps }
+            }
+            other => other,
+        });
     }
     if let Some(reply) = host.record_command(now_ms, request.by.as_ref(), &request.command) {
         return reply;
@@ -1450,6 +1463,9 @@ fn answer_here(
             temet_work_core::Command::Experiments => Reply::Done {
                 text: temet_work_core::text::experiments_page(host.world(), None),
             },
+            temet_work_core::Command::Offerings => Reply::Done {
+                text: host.world().offerings_text(),
+            },
             temet_work_core::Command::Cases {
                 project,
                 holdout,
@@ -1463,6 +1479,7 @@ fn answer_here(
                     let rows: Vec<temet_work_core::cases::CaseRow> = host
                         .world()
                         .cases_of(project)
+                        .filter(|c| analyst_sees(analyst, c))
                         .map(|c| temet_work_core::cases::CaseRow {
                             case: c.clone(),
                             has_diff: false,
@@ -1518,6 +1535,10 @@ fn answer_here(
             let moved = assignment(host.world(), &request.command);
             let decided = events.iter().find_map(|e| match e {
                 temet_work_core::Event::DecisionMade { decision } => Some(decision.id),
+                _ => None,
+            });
+            let offered = events.iter().find_map(|e| match e {
+                temet_work_core::Event::Offered { offering } => Some(offering.id),
                 _ => None,
             });
             let sent = events.iter().find_map(|e| match e {
@@ -1636,6 +1657,28 @@ fn answer_here(
                         ),
                     });
                 }
+                temet_work_core::Command::Offer { .. } => {
+                    if let Some(id) = offered {
+                        return Ok(Reply::Done {
+                            text: offered_reply(host.world(), id),
+                        });
+                    }
+                }
+                temet_work_core::Command::Analysed { group } => {
+                    return Ok(Reply::Done {
+                        text: format!("the analysis for {group} is done; your session is stopped"),
+                    });
+                }
+                temet_work_core::Command::OverturnOffering { id, gate, .. } => {
+                    let state = host
+                        .world()
+                        .offerings
+                        .get(id)
+                        .map_or_else(String::new, |o| format!(": it is {} now", o.state.line()));
+                    return Ok(Reply::Done {
+                        text: format!("offering {} is overturned at {}{state}", id.0, gate.word()),
+                    });
+                }
                 _ => (),
             };
             Ok(Reply::Done {
@@ -1643,6 +1686,27 @@ fn answer_here(
             })
         }
     }
+}
+
+/// The reply to an analyst's offer: the offering's number and where it stands.
+fn offered_reply(world: &temet_work_core::World, id: temet_work_core::ids::OfferingId) -> String {
+    match world.offerings.get(&id) {
+        Some(o) => format!(
+            "offering {} is recorded: {}{}; temet-work offerings shows what comes of it",
+            id.0,
+            o.state.line(),
+            o.why
+                .as_ref()
+                .map_or_else(String::new, |w| format!(" ({w})"))
+        ),
+        None => format!("offering {} is recorded", id.0),
+    }
+}
+
+/// Whether a case is listed to the sender: an analyst sees the working set
+/// alone, anyone else every case.
+pub(crate) fn analyst_sees(analyst: bool, case: &temet_work_core::cases::Case) -> bool {
+    !analyst || case.side == temet_work_core::cases::Side::Working
 }
 
 /// The reply to a command that moved an issue: the stage it is at now.
@@ -3304,5 +3368,110 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A part that answers every code read and keeps each command it was asked.
+    struct Reads(std::sync::Arc<std::sync::Mutex<Vec<temet_work_core::Command>>>);
+
+    impl temet_work_core::Part for Reads {
+        fn id(&self) -> &'static str {
+            "reads"
+        }
+
+        fn read(
+            &mut self,
+            _world: &temet_work_core::World,
+            command: &temet_work_core::Command,
+        ) -> Option<Result<temet_work_core::Answer, String>> {
+            self.0.lock().expect("reads").push(command.clone());
+            Some(Ok(temet_work_core::Answer::Now("read".into())))
+        }
+    }
+
+    #[test]
+    fn an_analysts_change_reaches_the_code_host_without_the_hidden_paths_and_a_persons_unchanged() {
+        use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
+        use temet_work_core::model::Role;
+        use temet_work_core::{Command, Event, Request};
+        let ankh = ProjectId::new("ankh");
+        let issue = IssueId::new("ankh", "1");
+        let mut world = temet_work_core::World::default();
+        for event in [
+            Event::ProjectAdded {
+                project: ankh.clone(),
+                tracker: "fake".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::IssueSynced {
+                issue: issue.clone(),
+                title: "Mend the clock".into(),
+                milestone: None,
+                depends_on: vec![],
+                order: 1,
+                closed: false,
+            },
+            Event::AgentStarted {
+                agent: AgentId::new("analyst-1"),
+                group: GroupId::new("watch"),
+                role: Role::Analyst,
+                issue: None,
+                machine: MachineId::new("local"),
+                folder: None,
+                secret_digest: None,
+                runtime: Some("fake".into()),
+                model: None,
+                session_id: None,
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+            },
+        ] {
+            world.apply(&event);
+        }
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut host = Host::new(world, vec![Box::new(Reads(seen.clone()))]);
+        let change = |by: Option<&str>| {
+            Request::new(
+                by.map(AgentId::new),
+                Command::Change {
+                    issue: issue.clone(),
+                    project: None,
+                    by_commit: false,
+                    hide: vec!["src/lamp.rs".into()],
+                },
+            )
+        };
+        for by in [Some("analyst-1"), None] {
+            let reply = answer(&mut host, 0, &change(by), &Peer::Person).expect("answered");
+            assert_eq!(
+                reply,
+                Reply::Done {
+                    text: "read".into()
+                },
+                "{by:?}"
+            );
+        }
+        let seen = seen.lock().expect("reads");
+        let hidden = |c: &Command| match c {
+            Command::Change { hide, .. } => hide.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(seen.len(), 2);
+        let analysts = hidden(&seen[0]);
+        assert!(
+            analysts.contains(&"crates/core/src/scores.rs".to_string()),
+            "{analysts:?}"
+        );
+        assert!(
+            !analysts.contains(&"src/lamp.rs".to_string()),
+            "{analysts:?}"
+        );
+        assert!(
+            hidden(&seen[1]).is_empty(),
+            "a person's change hides nothing"
+        );
     }
 }

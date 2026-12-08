@@ -202,6 +202,20 @@ impl World {
             | E::InvestigationStarted { .. }
             | E::Investigated { .. }
             | E::InvestigationEnded { .. }
+            | E::AnalysisStarted { .. }
+            | E::Analysed { .. }
+            | E::AnalysisEnded { .. }
+            | E::TrendsRead { .. }
+            | E::Offered { .. }
+            | E::OfferingReplayStarted { .. }
+            | E::OfferingReplayed { .. }
+            | E::OfferingHoldoutReplayed { .. }
+            | E::OfferingReplayLost { .. }
+            | E::OfferingJudged { .. }
+            | E::OfferingSettled { .. }
+            | E::OfferingLessonSent { .. }
+            | E::OfferingLessonFailed { .. }
+            | E::OfferingOverturned { .. }
             | E::WriteAsked { .. }
             | E::WriteDone { .. }
             | E::WriteFailed { .. }

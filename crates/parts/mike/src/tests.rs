@@ -1,6 +1,7 @@
 use super::*;
 use temet_work_core::Host;
 use temet_work_core::ids::MachineId;
+use temet_work_core::ids::OfferingId;
 use temet_work_core::model::{IssueStep, NoteKind, StepKind, StepResult};
 
 const SESSION: &str = "5c1d6e2a-8b3f-4c7d-9e0a-1f2b3c4d5e6f";
@@ -433,4 +434,107 @@ fn a_failed_write_is_the_parts_problem_until_one_succeeds() {
     host.advance(4).expect("advanced");
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     assert_eq!(fake.written().len(), 1);
+}
+
+fn lesson() -> NewLesson {
+    NewLesson {
+        project_path: "/home/vimes/ankh-morpork/watch".into(),
+        kind: "convention".into(),
+        text: "Wind the tower clock forwards".into(),
+        session: Some(SESSION.into()),
+    }
+}
+
+fn send_lesson() -> Effect {
+    Effect::Lesson {
+        offering: OfferingId(7),
+        lesson: lesson(),
+    }
+}
+
+/// The events `outcome` came back with, when it is done.
+fn events_of(outcome: Outcome) -> Vec<Event> {
+    match outcome {
+        Outcome::Done { events, .. } => events,
+        _ => panic!("not done"),
+    }
+}
+
+#[test]
+fn a_lesson_is_posted_and_its_id_kept() {
+    let fake = FakeMike::default();
+    let mut part = with(&fake);
+    assert!(part.takes_lessons());
+    let world = World::default();
+    let events = events_of(temet_work_core::host::carry_out_here(
+        &mut part,
+        &send_lesson(),
+        &world,
+        T,
+    ));
+    assert_eq!(fake.lessons(), vec![lesson()]);
+    assert_eq!(
+        events,
+        vec![Event::OfferingLessonSent {
+            id: OfferingId(7),
+            lesson: "1".into(),
+        }]
+    );
+
+    fake.fail(Some("mike did not answer"));
+    let events = events_of(temet_work_core::host::carry_out_here(
+        &mut part,
+        &send_lesson(),
+        &world,
+        T,
+    ));
+    assert_eq!(
+        events,
+        vec![Event::OfferingLessonFailed {
+            id: OfferingId(7),
+            why: "mike did not answer".into(),
+        }]
+    );
+    assert_eq!(fake.requests(), 2);
+}
+
+#[test]
+fn a_lesson_with_no_service_fails_at_once() {
+    let mut part = Mike::default();
+    assert!(part.takes_lessons());
+    let events = events_of(part.carry_out(&send_lesson(), &World::default(), T));
+    assert_eq!(
+        events,
+        vec![Event::OfferingLessonFailed {
+            id: OfferingId(7),
+            why: "MIKE_INSPECT_URL is not set".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_withdrawn_lesson_is_deleted_in_mike() {
+    let fake = FakeMike::default();
+    let mut part = with(&fake);
+    let world = World::default();
+    let forget = Effect::ForgetLesson {
+        offering: OfferingId(7),
+        lesson: "3728".into(),
+    };
+    fake.fail(Some("mike did not answer"));
+    let events = events_of(temet_work_core::host::carry_out_here(
+        &mut part, &forget, &world, T,
+    ));
+    assert_eq!(events, Vec::new());
+    assert_eq!(
+        part.problem().as_deref(),
+        Some("offering 7's lesson 3728 was not deleted in mike: mike did not answer")
+    );
+    fake.fail(None);
+    let events = events_of(temet_work_core::host::carry_out_here(
+        &mut part, &forget, &world, T,
+    ));
+    assert_eq!(events, Vec::new());
+    assert_eq!(fake.forgotten(), vec!["3728".to_string()]);
+    assert_eq!(part.problem(), None);
 }

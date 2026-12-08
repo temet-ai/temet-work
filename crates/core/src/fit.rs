@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use crate::text::lined;
+use crate::variants::Span;
 
 /// The most bytes a finished brief, next-round message or fix message holds.
 pub(crate) const LIMIT: usize = 100 * 1024;
@@ -76,6 +77,10 @@ pub(crate) enum Part {
     /// A text cut at the room its rank leaves, followed by the line given, which
     /// says so.
     Cut(Rank, String, String),
+    /// Where the passage named starts: prints nothing.
+    Opens(String),
+    /// Where the passage named ends: prints nothing.
+    Closes(String),
 }
 
 impl Part {
@@ -135,7 +140,7 @@ impl Part {
 
     fn rank(&self) -> Option<Rank> {
         match self {
-            Self::Whole(_) | Self::Command(_) => None,
+            Self::Whole(_) | Self::Command(_) | Self::Opens(_) | Self::Closes(_) => None,
             Self::List(rank, _) | Self::Cut(rank, ..) => Some(*rank),
         }
     }
@@ -144,7 +149,7 @@ impl Part {
     /// every entry left out, and up to [`LEAST_CUT`] of a cut text.
     fn least(&self) -> usize {
         match self {
-            Self::Whole(_) | Self::Command(_) => 0,
+            Self::Whole(_) | Self::Command(_) | Self::Opens(_) | Self::Closes(_) => 0,
             Self::List(_, l) if l.entries.is_empty() => 0,
             Self::List(_, l) => (l.left_out)(0..l.entries.len()).len(),
             Self::Cut(_, text, _) if text.len() <= LEAST_CUT => text.len(),
@@ -214,10 +219,17 @@ impl Item {
 /// commands and the least the other parts print fit in it. The room goes to
 /// the parts rank by rank, keeping back what each later part is owed.
 pub(crate) fn laid_out(parts: Vec<Part>) -> String {
+    laid_out_spans(parts).0
+}
+
+/// [`laid_out`], with where each passage its marks name lies in the text, in
+/// the order the passages start.
+pub(crate) fn laid_out_spans(parts: Vec<Part>) -> (String, Vec<Span>) {
     let mut texts: Vec<Option<String>> = parts
         .iter()
         .map(|p| match p {
             Part::Whole(t) | Part::Command(t) => Some(t.clone()),
+            Part::Opens(_) | Part::Closes(_) => Some(String::new()),
             Part::List(..) | Part::Cut(..) => None,
         })
         .collect();
@@ -262,7 +274,27 @@ pub(crate) fn laid_out(parts: Vec<Part>) -> String {
         left = left.saturating_sub(used);
     }
     guard(&parts, &mut texts);
-    texts.into_iter().flatten().collect()
+    let mut text = String::new();
+    let mut open: Vec<(&str, usize)> = Vec::new();
+    let mut spans = Vec::new();
+    for (part, t) in parts.iter().zip(texts) {
+        match part {
+            Part::Opens(name) => open.push((name, text.len())),
+            Part::Closes(name) => {
+                if let Some(i) = open.iter().rposition(|(o, _)| o == name) {
+                    let (_, start) = open.remove(i);
+                    spans.push(Span {
+                        passage: name.clone(),
+                        start,
+                        end: text.len(),
+                    });
+                }
+            }
+            _ => text.push_str(&t.unwrap_or_default()),
+        }
+    }
+    spans.sort_by_key(|s| (s.start, s.end));
+    (text, spans)
 }
 
 /// `text` when it fits in `room`; else as much of it as leaves room for `line`,

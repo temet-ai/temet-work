@@ -337,6 +337,11 @@ pub struct Host {
     /// Whether a part delivers notices ([`Part::delivers_notices`]): only then
     /// does the host work them out.
     notices: bool,
+    /// When this host first decided the global stream's work: names its run,
+    /// so a replay started in another run with no report is known lost.
+    run_ms: Option<u64>,
+    /// When it last asked for a trend read ([`Host::trends_wanted`]).
+    trends_asked_ms: Option<u64>,
     /// The keys of the problems listed at the end of the last batch, which
     /// a notice has been given for or which were there when the host started;
     /// none before the first batch.
@@ -463,6 +468,10 @@ impl Host {
     pub fn new(mut world: World, parts: Vec<Box<dyn Part>>) -> Self {
         world.catalog = catalog(&parts);
         world.input_checks = parts.iter().flat_map(|p| p.input_checks()).collect();
+        world.instruction_rules = parts.iter().flat_map(|p| p.instruction_rules()).collect();
+        world.cost_runtimes = parts.iter().flat_map(|p| p.cost_runtimes()).collect();
+        world.takes_lessons = parts.iter().any(|p| p.takes_lessons());
+        world.takes_replays = parts.iter().any(|p| p.takes_replays());
         let snapshot = Snapshot::of(&world);
         let mut host = Self {
             world,
@@ -479,6 +488,8 @@ impl Host {
             answered: Vec::new(),
             from_due: 0,
             notices: false,
+            run_ms: None,
+            trends_asked_ms: None,
             told_problems: None,
             rows_out: BTreeSet::new(),
             rows_asked: BTreeSet::new(),
@@ -1074,6 +1085,9 @@ impl Host {
             return Ok(());
         }
         let mut due = self.world.investigation_events(now_ms, start);
+        let run_ms = *self.run_ms.get_or_insert(now_ms);
+        due.extend(self.world.analysis_events(now_ms, start));
+        due.extend(self.world.offering_events(now_ms, run_ms));
         due.extend(self.world.experiment_events());
         due.extend(self.world.limit_events(now_ms));
         if !due.is_empty() {
@@ -1081,6 +1095,27 @@ impl Host {
         }
         let probes = self.world.outage_events(now_ms);
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())
+    }
+
+    /// The trend read due now, as `(since_ms, measure)`, while this daemon decides the
+    /// global stream and a read is due ([`World::trends_due`]); once asked, again only
+    /// when no read has come an hour later.
+    pub fn trends_wanted(&mut self, now_ms: u64) -> Option<(u64, String)> {
+        if !self.world.decides(&crate::Stream::Global) || !self.world.trends_due(now_ms) {
+            return None;
+        }
+        if self
+            .trends_asked_ms
+            .is_some_and(|at| now_ms < at.saturating_add(crate::offering::TRENDS_RETRY_MS))
+        {
+            return None;
+        }
+        self.trends_asked_ms = Some(now_ms);
+        let days = crate::trend::RECENT_DAYS + crate::trend::BASE_DAYS;
+        Some((
+            now_ms.saturating_sub(days * crate::trend::DAY_MS),
+            self.world.trend_measure(),
+        ))
     }
 
     /// Starts an investigation for each group short of work, then the agents
@@ -1110,6 +1145,8 @@ impl Host {
         self.problems.extend(self.world.disk_problems(now_ms));
         self.problems.retain(|k, _| !crate::outage::of_outage(k));
         self.problems.extend(self.world.outage_problems());
+        self.problems.retain(|k, _| !k.starts_with("analyst of "));
+        self.problems.extend(self.world.analyst_problems());
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),
@@ -1138,7 +1175,13 @@ impl Host {
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
                     let effects = self.world.apply_at(at_ms, &e);
-                    stack.extend(effects.into_iter().rev().map(Step::Effect));
+                    stack.extend(
+                        effects
+                            .into_iter()
+                            .filter(|e| !e.committer_only())
+                            .rev()
+                            .map(Step::Effect),
+                    );
                 }
                 Step::Event(e) => {
                     if let Some(used) = crate::used::at_end(&self.world, &e) {
@@ -1452,6 +1495,7 @@ impl Host {
             .values()
             .copied()
             .chain(self.world.investigation_due_ms(now_ms))
+            .chain(self.world.analysis_due_ms(now_ms))
             .chain(self.world.limit_due_ms(now_ms))
             .chain(self.world.outage_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
@@ -1534,6 +1578,10 @@ impl Host {
         let now = &self.world;
         world.catalog = now.catalog.clone();
         world.input_checks = now.input_checks.clone();
+        world.instruction_rules = now.instruction_rules.clone();
+        world.cost_runtimes = now.cost_runtimes.clone();
+        world.takes_lessons = now.takes_lessons;
+        world.takes_replays = now.takes_replays;
         world.addresses = now.addresses.clone();
         world.readers = now.readers.clone();
         world.worktrees = now.worktrees.clone();

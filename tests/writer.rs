@@ -379,7 +379,7 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
         after: None,
     };
     let read = |c: &Command| {
-        store::block_on(keep.history(c.clone()))
+        store::block_on(keep.history(c.clone(), Default::default()))
             .expect("read")
             .expect("an answer")
     };
@@ -449,4 +449,175 @@ fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
     assert!(text.contains("issues:\n  none\nsteps:\n  none"), "{text}");
     let why = refused(&daemon.send(scores(None, Some("16 Nov"))));
     assert!(why.contains("YYYY-MM-DD"), "{why}");
+}
+
+#[test]
+fn a_trend_read_folds_the_log_as_scores_does() {
+    use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
+    use temet_work_core::model::Role;
+    use temet_work_core::scores::Scorer;
+    use temet_work_core::trend::{self, DAY_MS};
+    let ankh = ProjectId::new("ankh");
+    let issue = IssueId::new("ankh", "1");
+    let (batches, _) = store::tests::made(vec![vec![
+        Event::ProjectAdded {
+            project: ankh.clone(),
+            tracker: "fake".into(),
+            name: "city/ankh".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![ankh],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        Event::IssueSynced {
+            issue: issue.clone(),
+            title: "Mend the clock".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            closed: false,
+        },
+        Event::AgentStarted {
+            agent: AgentId::new("author-1"),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(issue),
+            machine: MachineId::new("morpork"),
+            folder: None,
+            secret_digest: None,
+            runtime: Some("fake".into()),
+            model: Some("hex".into()),
+            session_id: None,
+            effort: Some("high".into()),
+            brief: Some("brief-author".into()),
+            base: None,
+            issue_text: None,
+        },
+    ]]);
+    let mut scorer = Scorer::new(Default::default());
+    let mut last_ms = 0;
+    for b in &batches {
+        for (at, e) in &b.events {
+            scorer.apply(*at, e);
+            last_ms = *at;
+        }
+    }
+    let (_, steps) = scorer.score();
+    assert!(!steps.is_empty(), "the author's start is a step");
+    let fake = Fake::default();
+    let keep = Keep::store(Arc::new(fake));
+    store::block_on(keep.commit(batches)).expect("kept");
+    let now_ms = last_ms + DAY_MS;
+    let since_ms = now_ms - 37 * DAY_MS;
+    let read =
+        store::block_on(keep.trends(Default::default(), since_ms, "rounds_after".into(), now_ms))
+            .expect("read")
+            .expect("a store gives a read");
+    assert_eq!(read, trend::read(&steps, "rounds_after", now_ms));
+    assert_eq!(read.at_ms, now_ms);
+    assert_eq!(read.measure, "rounds_after");
+    assert_eq!(read.groups.len(), 1, "{read:?}");
+    assert_eq!(read.groups[0].stage, "author");
+    assert_eq!(read.groups[0].count, 1);
+    let later = store::block_on(keep.trends(
+        Default::default(),
+        last_ms + 1,
+        "rounds_after".into(),
+        now_ms,
+    ))
+    .expect("read")
+    .expect("a read");
+    assert!(later.groups.is_empty(), "{later:?}");
+    let none = store::block_on(Keep::nothing().trends(
+        Default::default(),
+        since_ms,
+        "rounds_after".into(),
+        now_ms,
+    ))
+    .expect("no error");
+    assert_eq!(none, None);
+}
+
+#[test]
+fn an_analysts_store_reads_leave_out_the_holdouts_notes_and_a_cases_hidden_test() {
+    use temet_work::writer::Hidden;
+    use temet_work_core::cases::{Case, CaseBody};
+    use temet_work_core::ids::{IssueId, ProjectId};
+    use temet_work_core::{Batch, Object, ObjectKey};
+    let ankh = ProjectId::new("ankh");
+    let fake = Fake::default();
+    let keep = Keep::store(Arc::new(fake));
+    let (mut batches, _) = store::tests::made(vec![vec![
+        noted("1", 1, "The lamp of the working set"),
+        noted("2", 2, "The lamp of the holdout"),
+    ]]);
+    let mut cases = Batch::default();
+    let case = Case {
+        tests: vec!["tests/bell.rs".into()],
+        ..Case::listed(&ankh, "1", Some("57".into()), 0)
+    };
+    cases.changes.put.insert(
+        ObjectKey::Case(ankh.clone(), "1".into()),
+        Object::Case(case),
+    );
+    cases.changes.put.insert(
+        ObjectKey::CaseBody(ankh.clone(), "1".into()),
+        Object::CaseBody(CaseBody {
+            diff: Some(
+                "diff --git a/src/bell.rs b/src/bell.rs\n+ring\n\
+                 diff --git a/tests/bell.rs b/tests/bell.rs\n+assert the bell rang\n"
+                    .into(),
+            ),
+            text: None,
+        }),
+    );
+    batches.push(cases);
+    store::block_on(keep.commit(batches)).expect("kept");
+    let analyst = Hidden {
+        issues: [IssueId::new("ankh", "2")].into(),
+        analyst: true,
+    };
+    let read = |c: Command, hidden: Hidden| {
+        store::block_on(keep.history(c, hidden))
+            .expect("read")
+            .expect("an answer")
+    };
+    let search = Command::Notes {
+        issue: None,
+        kind: None,
+        stage: None,
+        search: Some("lamp".into()),
+        project: None,
+        after: None,
+    };
+    let theirs = read(search.clone(), analyst.clone());
+    assert!(theirs.contains("of the working set"), "{theirs}");
+    assert!(!theirs.contains("of the holdout"), "{theirs}");
+    let a_persons = read(search, Hidden::default());
+    assert!(a_persons.contains("of the holdout"), "{a_persons}");
+    for json in [false, true] {
+        let case = Command::Cases {
+            project: ankh.clone(),
+            holdout: false,
+            case: Some("1".into()),
+            json,
+        };
+        let theirs = read(case.clone(), analyst.clone());
+        assert!(theirs.contains("src/bell.rs"), "{theirs}");
+        assert!(!theirs.contains("tests/bell.rs"), "{theirs}");
+        assert!(!theirs.contains("assert the bell rang"), "{theirs}");
+        let a_persons = read(case, Hidden::default());
+        assert!(a_persons.contains("assert the bell rang"), "{a_persons}");
+    }
 }

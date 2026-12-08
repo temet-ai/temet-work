@@ -936,6 +936,9 @@ pub struct Trackers {
     /// The issues whose close failed and whose tracker did not show them
     /// closed, until a close succeeds. Each next sync asks for them again.
     failed_closes: BTreeSet<IssueId>,
+    /// The issues whose close is running, or has succeeded and the world does
+    /// not yet hold as done.
+    closing: BTreeSet<IssueId>,
     /// The cases whose issue text is being read, by project and key.
     reading_cases: BTreeSet<(ProjectId, String)>,
 }
@@ -1840,6 +1843,13 @@ impl Part for Trackers {
         {
             return self.read_case_text(world, project, key, *at_ms);
         }
+        self.closing
+            .retain(|id| !world.issues.get(id).is_some_and(|i| i.stage == Stage::Done));
+        if let Effect::Close { issue } = effect
+            && self.closing.contains(issue)
+        {
+            return Outcome::done();
+        }
         let source = match effect {
             Effect::Close { issue }
             | Effect::ReadIssue { issue }
@@ -1979,6 +1989,7 @@ impl Part for Trackers {
                 )
             }
             Effect::Close { issue } => {
+                self.closing.insert(issue.clone());
                 let lost = issue.clone();
                 work(
                     blocks,
@@ -2340,6 +2351,7 @@ impl Trackers {
                     Outcome::done()
                 }
                 Err(e) => {
+                    self.closing.remove(&issue);
                     self.failed_closes.insert(issue);
                     Outcome::Failed(e.to_string())
                 }
@@ -3099,6 +3111,56 @@ mod tests {
         assert!(matches!(
             carry_out_here(&mut part, &unknown, &w, 0),
             Outcome::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn a_close_running_or_done_is_not_sent_again_until_the_issue_is_done() {
+        let mut w = configured();
+        let mut part = Trackers::default();
+        part.add(Box::new(fake()));
+        let two = IssueId::new("ankh", "2");
+        let synced = |closed| Event::IssueSynced {
+            issue: two.clone(),
+            title: "Feed the dragons".into(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 2,
+            closed,
+        };
+        w.apply(&synced(false));
+        let close = Effect::Close { issue: two.clone() };
+        let sent = |o: &Outcome| matches!(o, Outcome::Later { .. });
+        let running = part.carry_out(&close, &w, 0);
+        assert!(sent(&running), "{running:?}");
+        assert_eq!(part.carry_out(&close, &w, 0), Outcome::done());
+        let Outcome::Later { work, .. } = running else {
+            unreachable!()
+        };
+        assert_eq!(part.settled(work.wait(), &w, 0), Outcome::done());
+        assert_eq!(part.carry_out(&close, &w, 0), Outcome::done());
+        w.apply(&synced(true));
+        assert_eq!(w.issues[&two].stage, Stage::Done);
+        assert!(sent(&part.carry_out(&close, &w, 0)));
+    }
+
+    #[test]
+    fn a_failed_close_is_sent_again() {
+        let w = configured();
+        let mut tracker = fake();
+        tracker.refuse_close = Some("the issue is locked".into());
+        let mut part = Trackers::default();
+        part.add(Box::new(tracker));
+        let close = Effect::Close {
+            issue: IssueId::new("ankh", "2"),
+        };
+        assert!(matches!(
+            carry_out_here(&mut part, &close, &w, 0),
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            part.carry_out(&close, &w, 0),
+            Outcome::Later { .. }
         ));
     }
 

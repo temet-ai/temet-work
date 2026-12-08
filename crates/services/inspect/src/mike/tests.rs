@@ -292,3 +292,48 @@ fn the_address_is_read_with_its_port_and_path() {
     assert!(Inspect::at("https://mike.invalid").is_none());
     assert!(Inspect::at("http://:9989").is_none());
 }
+
+#[test]
+fn the_lesson_post_and_delete_use_mikes_routes() {
+    let (api, got) = server(2, |path| {
+        if path == "/api/lessons" {
+            (
+                "201 Created",
+                json(serde_json::json!({
+                    "id": 3728, "kind": "convention", "text": "Wind the tower clock forwards",
+                    "related_sessions": [], "neighbour_lessons": [], "near_lessons": [],
+                })),
+            )
+        } else {
+            ("204 No Content", Vec::new())
+        }
+    });
+    let lesson = NewLesson {
+        project_path: "/home/vimes/ankh-morpork/watch".into(),
+        kind: "convention".into(),
+        text: "Wind the tower clock forwards".into(),
+        session: Some(SESSION.into()),
+    };
+    let id = block_on(api.lesson(&lesson)).expect("posted");
+    assert_eq!(id, "3728");
+    block_on(api.forget(&id)).expect("deleted");
+    let requests = got.join().expect("server");
+    let (line, body) = requests[0].split_once('\n').expect("a body");
+    assert_eq!(line, "POST /api/lessons HTTP/1.1");
+    let body: Value = serde_json::from_str(body).expect("JSON");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "project_path": "/home/vimes/ankh-morpork/watch",
+            "kind": "convention",
+            "text": "Wind the tower clock forwards",
+            "session_id": SESSION,
+        })
+    );
+    assert_eq!(
+        requests[1].lines().next(),
+        Some("DELETE /api/lessons/3728 HTTP/1.1")
+    );
+    let why = block_on(api.forget("../admin")).expect_err("not an id");
+    assert!(why.contains("not a lesson id"), "{why}");
+}

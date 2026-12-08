@@ -863,7 +863,7 @@ pub fn on_signals(stop: Arc<AtomicBool>) -> Result<(), String> {
         .map_err(|_| "the signal thread ended".to_string())?
 }
 
-const USAGE: &str = "temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement --variant FILE [--control FILE] [--runs N] [--set V] --budget DOLLARS [--limit MINUTES] [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] [--runner herdr|tmux] [--asked-by person|gate:ID] [--json]";
+const USAGE: &str = "temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement --variant FILE [--control FILE] [--control-agent JSON] [--runs N] [--set V] --budget DOLLARS [--limit MINUTES] [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] [--runner herdr|tmux] [--asked-by person|gate:ID] [--json]";
 
 /// Dollars as cents: `2.50` is 250.
 pub fn cents(dollars: &str) -> Result<u64, String> {
@@ -909,6 +909,7 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
             "--stage",
             "--variant",
             "--control",
+            "--control-agent",
             "--runs",
             "--set",
             "--budget",
@@ -945,10 +946,14 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
         Variant::Brief(path) => Some(read(path)?),
         _ => None,
     };
-    let control = match flags.get("--control") {
+    let mut control = match flags.get("--control") {
         Some(f) => ControlSpec::parse(&read(f)?, stage, &read)?,
         None => ControlSpec::default(),
     };
+    if let Some(json) = flags.get("--control-agent") {
+        control.agent =
+            Some(serde_json::from_str(json).map_err(|e| format!("--control-agent: {e}"))?);
+    }
     let number = |k: &str, default: u64| -> Result<u64, String> {
         flags.get(k).map_or(Ok(default), |v| {
             v.parse()

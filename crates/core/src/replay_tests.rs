@@ -66,6 +66,21 @@ fn an_interval_that_spans_zero_says_no_difference() {
 }
 
 #[test]
+fn a_report_gives_each_cases_mean_on_the_stages_first_measure_in_each_arm() {
+    let mut runs = paired(&[0.2, 0.4]);
+    runs.push(run("1", Arm::Variant, Measure::PointsFound, 0.9));
+    runs.push(run("3", Arm::Control, Measure::PointsFound, 0.1));
+    let r = report(ReplayStage::Review, &runs);
+    let case = |key: &str| r.cases.iter().find(|c| c.case == key).expect("a case");
+    assert_eq!(case("1").variant, Some(0.8));
+    assert_eq!(case("1").control, Some(0.5));
+    assert_eq!(case("2").variant, Some(0.9));
+    assert_eq!(case("3").variant, None);
+    assert_eq!(case("3").control, Some(0.1));
+    assert_eq!(r.cases.len(), 3);
+}
+
+#[test]
 fn a_lower_is_better_measure_reads_a_rise_as_worse() {
     let diffs = [0.3, 0.4, 0.35, 0.3];
     assert_eq!(finding(Measure::BlocksMerged, &diffs), Finding::Worse);
@@ -274,8 +289,12 @@ fn a_variant_makes_one_kind_of_change() {
         ("colour = \"red\"", "unknown field"),
         ("reviewers = [\"a\"]", "has one session"),
         (
-            "[[piece]]\nin = \"brief\"\npath = \"rules\"\ndo = \"add\"\ntext = \"x\"\n",
-            "is in the brief",
+            "[[piece]]\nin = \"brief\"\npath = \"stop\"\ndo = \"withhold\"\n",
+            "a person's way to halt an agent",
+        ),
+        (
+            "[[piece]]\nin = \"brief\"\npath = \"end\"\ndo = \"withhold\"\n",
+            "can only be added to",
         ),
     ] {
         let err = Variant::parse(text, stage, &read).expect_err(text);
@@ -285,6 +304,42 @@ fn a_variant_makes_one_kind_of_change() {
     assert!(err.contains("has reviewers"), "{err}");
 }
 
+#[test]
+fn a_runtime_runs_every_session_and_an_end_piece_goes_before_stop() {
+    let stage = ReplayStage::Review;
+    let control = Setup {
+        sessions: vec![
+            Session {
+                brief: format!("review it\n\n{}", crate::brief::STOP),
+                ..session(Some("a"))
+            },
+            session(Some("b")),
+        ],
+    };
+    let runtime = Variant::parse("runtime = \"beta\"", stage, &read).expect("a runtime");
+    let (moved, pieces) = runtime.apply(&control, None).expect("applied");
+    assert!(pieces.is_empty());
+    assert!(moved.sessions.iter().all(|s| s.runtime == "beta"));
+    assert!(moved.sessions.iter().all(|s| s.model == "sonnet"));
+    let end = Variant::parse(
+        "[[piece]]\nin = \"brief\"\npath = \"end\"\ndo = \"add\"\ntext = \"Ring the bell.\"\n\
+         [[piece]]\nin = \"config\"\npath = \"rules/watch.md\"\ndo = \"add\"\ntext = \"x\"\n",
+        stage,
+        &read,
+    )
+    .expect("pieces");
+    let (ended, pieces) = end.apply(&control, None).expect("applied");
+    assert_eq!(
+        ended.sessions[0].brief,
+        format!("review it\n\nRing the bell.\n\n{}", crate::brief::STOP)
+    );
+    assert_eq!(ended.sessions[1].brief, "review it\n\nRing the bell.\n\n");
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].path, "rules/watch.md");
+    let err = Variant::parse("runtime = \"no way\"", stage, &read).expect_err("a bad name");
+    assert!(err.contains("not a runtime name"), "{err}");
+}
+
 fn session(agent: Option<&str>) -> Session {
     Session {
         runtime: "alpha".into(),
@@ -292,7 +347,68 @@ fn session(agent: Option<&str>) -> Session {
         effort: Some("high".into()),
         agent: agent.map(String::from),
         brief: "review it".into(),
+        spans: Vec::new(),
     }
+}
+
+#[test]
+fn a_withhold_and_a_replace_go_into_the_spans_of_each_sessions_recorded_brief() {
+    let span = |passage: &str, start: usize, end: usize| crate::variants::Span {
+        passage: passage.into(),
+        start,
+        end,
+    };
+    let (head, notes, own) = ("Review it.\n", "Record notes.\n\n", "Keep the rota.\n\n");
+    let stop = format!("\n\n{}", crate::brief::STOP);
+    let rules = "\n\nRule one.\n";
+    let brief = format!("{head}{notes}{own}{stop}{rules}");
+    let (n, o) = (
+        head.len() + notes.len(),
+        head.len() + notes.len() + own.len(),
+    );
+    let recorded = Session {
+        spans: vec![
+            span("notes", head.len(), n),
+            span("project:rota", n, o),
+            span("end", o, o),
+            span("rules", brief.len() - rules.len(), brief.len()),
+        ],
+        brief: brief.clone(),
+        ..session(Some("a"))
+    };
+    let control = Setup {
+        sessions: vec![recorded, session(Some("b"))],
+    };
+    let v = Variant::parse(
+        "[[piece]]\nin = \"brief\"\npath = \"notes\"\ndo = \"withhold\"\n\
+         [[piece]]\nin = \"brief\"\npath = \"rules\"\ndo = \"replace\"\ntext = \"One rule.\"\n\
+         [[piece]]\nin = \"brief\"\npath = \"end\"\ndo = \"add\"\ntext = \"Ring the bell.\"\n",
+        ReplayStage::Review,
+        &read,
+    )
+    .expect("pieces");
+    let only_first = Setup {
+        sessions: control.sessions[..1].to_vec(),
+    };
+    let (shaped, folders) = v.apply(&only_first, None).expect("applied");
+    assert!(folders.is_empty());
+    let s = &shaped.sessions[0];
+    assert_eq!(
+        s.brief,
+        format!("{head}{own}Ring the bell.\n\n{stop}One rule.\n\n")
+    );
+    for moved in &s.spans {
+        assert!(s.brief.get(moved.start..moved.end).is_some(), "{moved:?}");
+    }
+    let rules = s
+        .spans
+        .iter()
+        .find(|x| x.passage == "rules")
+        .expect("rules");
+    assert_eq!(&s.brief[rules.start..rules.end], "One rule.\n\n");
+    let why = v.apply(&control, None).expect_err("no spans on b");
+    assert!(why.contains("session 2 of the control"), "{why}");
+    assert!(why.contains("marks no passage notes"), "{why}");
 }
 
 #[test]
@@ -309,12 +425,14 @@ fn a_variant_applies_to_every_session_and_only_pieces_come_back() {
         &read,
     )
     .expect("a variant");
-    let (setup, pieces) = v.apply(&control, None);
+    let (setup, pieces) = v.apply(&control, None).expect("applied");
     assert!(pieces.is_empty());
     assert_eq!(setup.sessions.len(), 2);
     assert_eq!(setup.sessions[0].agent.as_deref(), Some("code-reviewer"));
     assert!(setup.sessions.iter().all(|s| s.model == "opus"));
-    let (setup, _) = Variant::Brief("b.md".into()).apply(&control, Some("new brief"));
+    let (setup, _) = Variant::Brief("b.md".into())
+        .apply(&control, Some("new brief"))
+        .expect("applied");
     assert!(setup.sessions.iter().all(|s| s.brief == "new brief"));
     let p = Variant::parse(
         "[[piece]]\nin = \"work\"\npath = \"AGENTS.md\"\ndo = \"withhold\"\n",
@@ -322,7 +440,7 @@ fn a_variant_applies_to_every_session_and_only_pieces_come_back() {
         &read,
     )
     .expect("pieces");
-    let (setup, pieces) = p.apply(&control, None);
+    let (setup, pieces) = p.apply(&control, None).expect("applied");
     assert_eq!(setup, control);
     assert_eq!(pieces.len(), 1);
 }

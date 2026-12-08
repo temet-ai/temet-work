@@ -65,9 +65,9 @@ fn twelve() -> IssueId {
     IssueId::new("ankh", "12")
 }
 
-/// The events of each batch: a project, its folder and group; an issue
-/// refined and worked on; its pull request blocked in review. A service's
-/// own tests cut them into batches of their own.
+/// The events of each batch: a project, its folder and group; an issue refined and
+/// worked on; its pull request blocked in review; and the analyst offering a change for
+/// the review that fell.
 pub fn batches() -> Vec<Vec<Event>> {
     let started = |agent: &str, role, folder: Option<&str>| Event::AgentStarted {
         effort: None,
@@ -160,7 +160,80 @@ pub fn batches() -> Vec<Vec<Event>> {
                 failed: Some(vec![1]),
                 open: Some(vec![]),
             },
-        ],
+        ]
+        .into_iter()
+        .chain(analysed())
+        .collect(),
+    ]
+}
+
+/// The analyst's events, at the end of the last batch: a
+/// trend read in which the review fell, so the fall is kept; the watch's
+/// analysis of it; and the offering that analysis made.
+fn analysed() -> Vec<Event> {
+    use temet_work_core::ids::OfferingId;
+    use temet_work_core::offering::{Change, Offering, OfferingState, Trigger};
+    use temet_work_core::trend::{TrendGroup, TrendsRead};
+
+    let fell = "review|brief|reviewer".to_string();
+    vec![
+        Event::TrendsRead {
+            read: Box::new(TrendsRead {
+                at_ms: 1_700_000_000_000,
+                measure: "eval_main_score".into(),
+                groups: vec![TrendGroup {
+                    key: fell.clone(),
+                    stage: "review".into(),
+                    mean_milli: 610,
+                    count: 40,
+                    recent_milli: 420,
+                    recent_count: 9,
+                    low_milli: 560,
+                    high_milli: 680,
+                    fallen: true,
+                }],
+            }),
+        },
+        Event::AnalysisStarted {
+            group: GroupId::new("watch"),
+            agent: AgentId::new("analyst-1"),
+            trigger: Trigger::Fell {
+                score_group: fell.clone(),
+            },
+            score_group: fell.clone(),
+            at_ms: 1_700_000_060_000,
+        },
+        Event::Offered {
+            offering: Box::new(Offering {
+                id: OfferingId(1),
+                group: GroupId::new("watch"),
+                analyst: AgentId::new("analyst-1"),
+                project: ankh(),
+                role: Role::Reviewer,
+                stage: "review".into(),
+                score_group: fell,
+                measure: "eval_main_score".into(),
+                pattern: "Carrot passes a change whose bell test never rang".into(),
+                change: Change::Agent {
+                    runtime: None,
+                    model: Some("sonnet".into()),
+                    effort: Some("high".into()),
+                },
+                expects_fix: vec!["12".into()],
+                expects_break: vec![],
+                offered_ms: 1_700_000_120_000,
+                state: OfferingState::Checking,
+                replays: vec![],
+                working: None,
+                working_cases: vec![],
+                holdout: None,
+                steps: vec![],
+                experiment: None,
+                filed: None,
+                lesson: None,
+                why: None,
+            }),
+        },
     ]
 }
 

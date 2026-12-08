@@ -157,6 +157,10 @@ pub struct Launch {
     pub folder: Option<crate::ids::FolderId>,
     /// What it is told.
     pub brief: Brief,
+    /// Where each passage of the brief's task lies in it ([`crate::brief::written`]);
+    /// none for a brief written with no passages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<crate::variants::Span>,
     /// The earlier session this agent carries on, for interrupted work, a
     /// later round or a message ([`crate::World::resume_of`]). A message-only
     /// resume requires that session and never starts fresh.

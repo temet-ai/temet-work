@@ -317,6 +317,7 @@ impl Shared {
                 | Command::Experiments
                 | Command::Decisions { .. }
                 | Command::Cases { .. }
+                | Command::Offerings
                 | Command::Workflow { .. }
                 | Command::Steps { .. }
         );
@@ -357,6 +358,9 @@ impl Shared {
                 | Command::Write { .. }
                 | Command::File { .. }
                 | Command::Investigated { .. }
+                | Command::Offer { .. }
+                | Command::Analysed { .. }
+                | Command::OverturnOffering { .. }
         );
         if global && !world.writes(&Stream::Global) {
             let holder = self

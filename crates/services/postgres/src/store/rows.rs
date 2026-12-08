@@ -10,15 +10,17 @@ use ::store::core::experiment::Experiment;
 use ::store::core::files::ProjectFileState;
 use ::store::core::ids::{
     AgentId, DecisionId, ExperimentId, FolderId, GroupId, IssueId, MachineId, MilestoneId,
-    ProjectId, RuleId,
+    OfferingId, ProjectId, RuleId,
 };
 use ::store::core::model::{
     Account, AccountFolder, Agent, Area, Channel, ClientLease, Decision, DecisionKind, Folder,
     FolderKind, Group, Investigation, Issue, IssueStep, IssueWorkflow, Limit, Note, Plan, Project,
     Review, Role, Rule,
 };
+use ::store::core::offering::{Analysis, Fall, Offering};
 use ::store::core::records::{Record, Text};
 use ::store::core::settings::{Entry, Key, Scope};
+use ::store::core::trend::TrendsRead;
 use ::store::core::write::WriteRecord;
 use ::store::core::{Object, ObjectKey};
 use serde_json::{Value, json};
@@ -104,6 +106,10 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Variant(name) => fact("variant", name),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
+        ObjectKey::Analysis(g) => fact("analysis", g),
+        ObjectKey::Offering(o) => fact("offering", o.0),
+        ObjectKey::Fall(group) => fact("fall", group),
+        ObjectKey::Trends => fact("trends", ""),
         ObjectKey::Agent(a) => row("agents", a),
         ObjectKey::Activity(a) => fact("activity", a),
         ObjectKey::PersonStop(a) => fact("person_stop", a),
@@ -216,6 +222,10 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
+        Object::Analysis(v) => to(v)?,
+        Object::Offering(v) => to(v)?,
+        Object::Fall(v) => to(v)?,
+        Object::Trends(v) => to(v)?,
         Object::Agent(v) => to(v)?,
         Object::Activity(v) => to(v)?,
         Object::PersonStop(v) => to(v)?,
@@ -333,6 +343,22 @@ pub(crate) fn get(
         ("facts", "investigation") => (
             ObjectKey::Investigation(GroupId::new(key)),
             Object::Investigation(from::<Investigation>(v)?),
+        ),
+        ("facts", "analysis") => (
+            ObjectKey::Analysis(GroupId::new(key)),
+            Object::Analysis(from::<Analysis>(v)?),
+        ),
+        ("facts", "offering") => (
+            ObjectKey::Offering(OfferingId(key.parse().map_err(|_| bad())?)),
+            Object::Offering(Box::new(from::<Offering>(v)?)),
+        ),
+        ("facts", "fall") => (
+            ObjectKey::Fall(key.to_string()),
+            Object::Fall(from::<Fall>(v)?),
+        ),
+        ("facts", "trends") => (
+            ObjectKey::Trends,
+            Object::Trends(from::<Option<TrendsRead>>(v)?.map(Box::new)),
         ),
         ("facts", "activity") => (
             ObjectKey::Activity(AgentId::new(key)),

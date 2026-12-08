@@ -1,13 +1,16 @@
-//! The mike part: writes the notes agents record to their sessions in mike,
-//! reads each ended session step's corrections, verdicts and lessons back as
-//! one [`Event::StepFeedback`], and posts a done issue's step outcomes.
+//! The mike part: writes agents' notes to their sessions in mike, reads each ended
+//! session step back as one [`Event::StepFeedback`], posts a done issue's step outcomes,
+//! and posts the lessons analysts offer, deleting a withdrawn offering's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use temet_work_core::ids::OfferingId;
 use temet_work_core::model::{OutcomeSent, SessionRead};
+/// A lesson an offering gives, for a service.
+pub use temet_work_core::offering::NewLesson;
 use temet_work_core::{Due, Effect, Event, Note, Outcome, Part, Work, World};
 
 /// What the service reads, writes and posts, as the core keeps them, for a
@@ -51,7 +54,17 @@ pub trait Sessions: Send + Sync {
         session: &'a str,
         outcome: &'a StepOutcome,
     ) -> Call<'a, Result<(), String>>;
+
+    /// Records `lesson` and gives the service's id for it. It ends in a
+    /// bounded time.
+    fn lesson<'a>(&'a self, lesson: &'a NewLesson) -> Call<'a, Result<String, String>>;
+
+    /// Deletes the lesson `id`. It ends in a bounded time.
+    fn forget<'a>(&'a self, id: &'a str) -> Call<'a, Result<(), String>>;
 }
+
+/// Why a lesson is not sent when the part has no service.
+pub const NO_SERVICE: &str = "MIKE_INSPECT_URL is not set";
 
 /// A step by its issue and number.
 type Key = (IssueId, u32);
@@ -97,6 +110,8 @@ enum Brought {
     Wrote(Result<(), String>),
     Read(Key, Result<SessionFeedback, String>),
     Posted(Key, Result<(), String>),
+    Lesson(OfferingId, Result<String, String>),
+    Forgot(OfferingId, String, Result<(), String>),
 }
 
 impl Part for Mike {
@@ -172,18 +187,57 @@ impl Part for Mike {
         due
     }
 
+    fn takes_lessons(&self) -> bool {
+        true
+    }
+
     fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
-        let Effect::Noted { note } = effect else {
-            return Outcome::NotMine;
-        };
-        let (Some(sessions), Some(session)) = (self.sessions.clone(), note.session.clone()) else {
-            return Outcome::NotMine;
-        };
-        let note = (**note).clone();
-        Outcome::later(Work::future_or(
-            async move { Brought::Wrote(sessions.write(&session, &note).await) },
-            |why| Brought::Wrote(Err(why)),
-        ))
+        match effect {
+            Effect::Noted { note } => {
+                let (Some(sessions), Some(session)) = (self.sessions.clone(), note.session.clone())
+                else {
+                    return Outcome::NotMine;
+                };
+                let note = (**note).clone();
+                Outcome::later(Work::future_or(
+                    async move { Brought::Wrote(sessions.write(&session, &note).await) },
+                    |why| Brought::Wrote(Err(why)),
+                ))
+            }
+            Effect::Lesson { offering, lesson } => {
+                let id = *offering;
+                let Some(sessions) = self.sessions.clone() else {
+                    return Outcome::Done {
+                        events: vec![Event::OfferingLessonFailed {
+                            id,
+                            why: NO_SERVICE.into(),
+                        }],
+                        effects: Vec::new(),
+                    };
+                };
+                let lesson = lesson.clone();
+                Outcome::later(Work::future_or(
+                    async move { Brought::Lesson(id, sessions.lesson(&lesson).await) },
+                    move |why| Brought::Lesson(id, Err(why)),
+                ))
+            }
+            Effect::ForgetLesson { offering, lesson } => {
+                let id = *offering;
+                let Some(sessions) = self.sessions.clone() else {
+                    self.failed = Some(forget_failed(id, lesson, NO_SERVICE));
+                    return Outcome::done();
+                };
+                let (lesson, lost) = (lesson.clone(), lesson.clone());
+                Outcome::later(Work::future_or(
+                    async move {
+                        let forgot = sessions.forget(&lesson).await;
+                        Brought::Forgot(id, lesson, forgot)
+                    },
+                    move |why| Brought::Forgot(id, lost, Err(why)),
+                ))
+            }
+            _ => Outcome::NotMine,
+        }
     }
 
     fn settled(&mut self, note: Note, _world: &World, now_ms: u64) -> Outcome {
@@ -199,6 +253,14 @@ impl Part for Mike {
             }
             Brought::Read(key, read) => self.read(key, read, now_ms),
             Brought::Posted(key, posted) => self.posted(key, posted, now_ms),
+            Brought::Lesson(id, sent) => vec![match sent {
+                Ok(lesson) => Event::OfferingLessonSent { id, lesson },
+                Err(why) => Event::OfferingLessonFailed { id, why },
+            }],
+            Brought::Forgot(id, lesson, forgot) => {
+                self.failed = forgot.err().map(|why| forget_failed(id, &lesson, &why));
+                Vec::new()
+            }
         };
         Outcome::Done {
             events,
@@ -209,6 +271,14 @@ impl Part for Mike {
     fn problem(&self) -> Option<String> {
         self.failed.clone()
     }
+}
+
+/// The problem line of a lesson that was not deleted.
+fn forget_failed(offering: OfferingId, lesson: &str, why: &str) -> String {
+    format!(
+        "offering {}'s lesson {lesson} was not deleted in mike: {why}",
+        offering.0
+    )
 }
 
 impl Mike {
@@ -311,6 +381,8 @@ pub struct FakeMike {
     written: Arc<Mutex<Vec<(String, Written)>>>,
     held: Arc<Mutex<BTreeMap<String, SessionFeedback>>>,
     posted: Arc<Mutex<Vec<(String, StepOutcome)>>>,
+    lessons: Arc<Mutex<Vec<NewLesson>>>,
+    forgotten: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<usize>>,
     fails: Arc<Mutex<Option<String>>>,
 }
@@ -328,6 +400,17 @@ impl FakeMike {
     /// The outcomes posted, oldest first, by session.
     pub fn posted(&self) -> Vec<(String, StepOutcome)> {
         locked(&self.posted).clone()
+    }
+
+    /// The lessons recorded, oldest first; the id of each is its place
+    /// counted from 1.
+    pub fn lessons(&self) -> Vec<NewLesson> {
+        locked(&self.lessons).clone()
+    }
+
+    /// The ids of the lessons deleted, oldest first.
+    pub fn forgotten(&self) -> Vec<String> {
+        locked(&self.forgotten).clone()
     }
 
     /// How many requests it was sent.
@@ -380,6 +463,22 @@ impl Sessions for FakeMike {
     ) -> Call<'a, Result<(), String>> {
         let done = self.ask(1).map(|()| {
             locked(&self.posted).push((session.to_string(), outcome.clone()));
+        });
+        Box::pin(std::future::ready(done))
+    }
+
+    fn lesson<'a>(&'a self, lesson: &'a NewLesson) -> Call<'a, Result<String, String>> {
+        let done = self.ask(1).map(|()| {
+            let mut lessons = locked(&self.lessons);
+            lessons.push(lesson.clone());
+            lessons.len().to_string()
+        });
+        Box::pin(std::future::ready(done))
+    }
+
+    fn forget<'a>(&'a self, id: &'a str) -> Call<'a, Result<(), String>> {
+        let done = self.ask(1).map(|()| {
+            locked(&self.forgotten).push(id.to_string());
         });
         Box::pin(std::future::ready(done))
     }

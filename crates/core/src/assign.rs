@@ -50,10 +50,12 @@ impl World {
                      its folders: temet-work unassign {issue} {author}"
                 ));
             }
-            Role::Investigator => {
+            Role::Investigator | Role::Analyst => {
                 return Err(format!(
-                    "{agent} is an investigator, which works for its group on no issue, so it is \
-                     not assigned to one"
+                    "{agent} is {} {}, which works for its group on no issue, so it is not \
+                     assigned to one",
+                    article(a.role),
+                    a.role.name()
                 ));
             }
             Role::Refiner | Role::Reviewer | Role::Arbiter => {}
@@ -360,7 +362,7 @@ impl World {
 /// "a" or "an" before a role's name.
 fn article(role: Role) -> &'static str {
     match role {
-        Role::Author | Role::Arbiter | Role::Investigator => "an",
+        Role::Author | Role::Arbiter | Role::Investigator | Role::Analyst => "an",
         Role::Refiner | Role::Reviewer => "a",
     }
 }

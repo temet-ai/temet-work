@@ -117,7 +117,12 @@ impl World {
             | Effect::Prepare { issue: i, .. } => issue(i),
             Effect::CheckReady { event } => self.decides(&self.stream(event)),
             Effect::StopAgent { agent } => self.decides(&self.agent_stream(agent)),
-            Effect::Investigate { .. } | Effect::File { .. } => self.decides(&Stream::Global),
+            Effect::Investigate { .. }
+            | Effect::File { .. }
+            | Effect::Analyse { .. }
+            | Effect::Replay { .. }
+            | Effect::Lesson { .. }
+            | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
             Effect::RemoveWorktree { project, .. } | Effect::RemoveReaders { project, .. } => {
                 self.decides(&Stream::Project(project.clone()))
             }
@@ -214,6 +219,10 @@ impl World {
             | ObjectKey::Area(_)
             | ObjectKey::Group(_)
             | ObjectKey::Investigation(_)
+            | ObjectKey::Analysis(_)
+            | ObjectKey::Offering(_)
+            | ObjectKey::Fall(_)
+            | ObjectKey::Trends
             | ObjectKey::Setting(_)
             | ObjectKey::MachineSlots(_)
             | ObjectKey::Limit(_)

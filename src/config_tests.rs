@@ -380,6 +380,7 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
             settings::Kind::OneOf(words) => format!("\"{}\"", words[0]),
             settings::Kind::Text if spec.key == "notify" => "\"env:HOOK\"".to_string(),
             settings::Kind::Text => "\"x\"".to_string(),
+            settings::Kind::Ratio => "1.5".to_string(),
         };
         let key = files::home(spec.key);
         let machine = match spec.key {

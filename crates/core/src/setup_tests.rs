@@ -153,6 +153,12 @@ fn an_agent_start_keeps_its_brief_base_and_issue_text() {
     let agent = &h.world().agents[&AgentId::new("refiner-1")];
     let task = tasks.lock().expect("lock")[0].clone();
     assert_eq!(agent.brief, Some(records::text_key(&task)));
+    let spans_key = records::spans_key(&records::text_key(&task));
+    assert!(
+        h.world()
+            .text_mark(&ProjectId::new("ankh"), &spans_key)
+            .is_some()
+    );
     assert_eq!(agent.issue_text, Some(records::text_key(ISSUE_TEXT)));
     assert_eq!(agent.base.as_deref(), Some(DEFAULT_HEAD));
     assert_eq!(agent.effort.as_deref(), Some("high"));
@@ -165,6 +171,14 @@ fn an_agent_start_keeps_its_brief_base_and_issue_text() {
             "{text}"
         );
     }
+    let Some(Object::Text(kept)) = put.get(&ObjectKey::Text(ProjectId::new("ankh"), spans_key))
+    else {
+        panic!("no spans text");
+    };
+    let spans: Vec<crate::variants::Span> =
+        serde_json::from_str(kept.text.as_deref().unwrap_or_default()).expect("spans");
+    assert!(spans.iter().any(|s| s.passage == "end"), "{spans:?}");
+    assert_eq!(crate::variants::spans_refused(&task, &spans), Ok(()));
     let asked = asked.lock().expect("lock");
     let [Effect::ReadCorpus { ask }] = &asked[..] else {
         panic!("{asked:?}")

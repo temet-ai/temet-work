@@ -60,15 +60,28 @@ pub(crate) fn short(id: &str) -> &str {
     id.get(..12).unwrap_or(id)
 }
 
+/// An exclude pathspec for each path in `hide`; a folder's leaves out every file under it.
+fn excluded(hide: &[String]) -> Vec<String> {
+    hide.iter()
+        .map(|p| format!(":(exclude){}", p.trim_end_matches('/')))
+        .collect()
+}
+
 /// Text from git's output, whatever its bytes.
 fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
-/// Each pull request whole, as the diff from where its branch left the default
-/// branch to its head, or, `by_commit`, each commit in order with its id,
-/// message and diff, under a line naming its project, repository and number.
-pub fn change(copies: Arc<Copies>, pulls: Vec<Pull>, by_commit: bool) -> Result<String, String> {
+/// Each pull request whole, as the diff from where its branch left the default branch to
+/// its head, or, `by_commit`, each commit with its id and message, under a line naming it.
+/// The paths in `hide`, and every file under a folder in it, are left out.
+pub fn change(
+    copies: Arc<Copies>,
+    pulls: Vec<Pull>,
+    by_commit: bool,
+    hide: Vec<String>,
+) -> Result<String, String> {
+    let excluded = excluded(&hide);
     let mut out = String::new();
     for (i, pull) in pulls.iter().enumerate() {
         let what = pull.repo.what();
@@ -94,8 +107,8 @@ pub fn change(copies: Arc<Copies>, pulls: Vec<Pull>, by_commit: bool) -> Result<
                 .trim()
                 .parse::<u64>()
                 .unwrap_or(0);
-            let diff = if by_commit {
-                copy.read(&[
+            let mut args = if by_commit {
+                vec![
                     "log",
                     "--reverse",
                     "--no-color",
@@ -104,17 +117,22 @@ pub fn change(copies: Arc<Copies>, pulls: Vec<Pull>, by_commit: bool) -> Result<
                     "--format=commit %H%n%n%B",
                     "-p",
                     &range,
-                ])?
+                ]
             } else {
-                copy.read(&[
+                vec![
                     "diff",
                     "--no-color",
                     "--no-ext-diff",
                     "--no-textconv",
                     &base,
                     &head,
-                ])?
+                ]
             };
+            if !excluded.is_empty() {
+                args.push("--");
+                args.extend(excluded.iter().map(String::as_str));
+            }
+            let diff = copy.read(&args)?;
             let diff = text(diff);
             let commits = match commits {
                 1 => "1 commit".to_string(),
@@ -747,14 +765,16 @@ pub fn search(
     pattern: String,
     point: Point,
     at: String,
+    hide: Vec<String>,
 ) -> Result<String, String> {
     let what = repo.what();
     if pattern.is_empty() {
         return Err("search needs a pattern".into());
     }
+    let excluded = excluded(&hide);
     repo.with(&copies, |copy| {
         let commit = copy.resolve(&point, &what)?;
-        let found = copy.read_with_code(&[
+        let mut args = vec![
             "grep",
             "-n",
             "-I",
@@ -764,7 +784,9 @@ pub fn search(
             &pattern,
             &commit,
             "--",
-        ])?;
+        ];
+        args.extend(excluded.iter().map(String::as_str));
+        let found = copy.read_with_code(&args)?;
         let out = match found.code {
             Some(0) => text(found.out),
             Some(1) => return Ok(format!("no line matches {pattern} in {what} at {at}\n")),

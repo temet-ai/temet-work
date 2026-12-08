@@ -281,9 +281,22 @@ impl<'a> Replay<'a> {
         }
         let texts = |key: &str| briefs.get(key).cloned();
         let recorded = |s: ReplayStage| newest_setup(&steps, &texts, s);
-        let control = match &opts.control.stage {
-            Some(s) => s.clone(),
-            None => recorded(stage)?,
+        let control = match (&opts.control.stage, &opts.control.agent) {
+            (Some(s), _) => s.clone(),
+            (None, Some(a)) => {
+                let mut kept = |key: &str| -> Result<String, String> {
+                    source.text(&opts.project, key)?.ok_or_else(|| {
+                        format!(
+                            "agent {}'s text {key} is not kept, so it gives no control",
+                            a.agent
+                        )
+                    })
+                };
+                let brief = kept(&a.brief)?;
+                let spans = kept(&temet_work_core::records::spans_key(&a.brief))?;
+                a.setup(brief, &spans)?
+            }
+            (None, None) => recorded(stage)?,
         };
         let scorer = match (stage, &opts.control.scorer) {
             (ReplayStage::Plan, Some(s)) => Some(s.clone()),
@@ -294,7 +307,16 @@ impl<'a> Replay<'a> {
             })?),
             _ => None,
         };
-        let (variant, pieces) = opts.variant.apply(&control, opts.variant_brief.as_deref());
+        let (variant, pieces) = opts
+            .variant
+            .apply(&control, opts.variant_brief.as_deref())
+            .map_err(|why| {
+                format!(
+                    "no case can run the variant, since the control's brief is the newest \
+                     recorded {} step's, shared by every case: {why}",
+                    stage.name()
+                )
+            })?;
         let mut corpora = std::collections::BTreeMap::new();
         let mut notes = Vec::new();
         for whole in &cases {

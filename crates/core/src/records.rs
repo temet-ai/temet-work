@@ -70,6 +70,12 @@ pub fn text_key(text: &str) -> String {
     key_of(&crate::corpus::hash_of(text.as_bytes()))
 }
 
+/// The key the passage spans of the launch text kept under `brief` are kept
+/// under: that key and `/spans`.
+pub fn spans_key(brief: &str) -> String {
+    format!("{brief}/spans")
+}
+
 /// The key of the text whose SHA-256 is `sha256`, in hex.
 pub fn key_of(sha256: &str) -> String {
     format!("{CONTENT_PREFIX}{sha256}")

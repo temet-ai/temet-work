@@ -425,6 +425,7 @@ fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
         holdout: false,
         stage: ReplayStage::Implement,
         variant: Variant::Agents {
+            runtime: None,
             agent: None,
             reviewers: None,
             model: Some("opus".into()),
@@ -439,9 +440,11 @@ fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
                     effort: None,
                     agent: None,
                     brief: "Implement the plan.".into(),
+                    spans: Vec::new(),
                 }],
             }),
             scorer: None,
+            agent: None,
         },
         runs: 1,
         set: None,
@@ -728,6 +731,7 @@ fn a_plan_replays_scorer_runs_under_todays_config() {
         effort: None,
         agent: None,
         brief: brief.into(),
+        spans: Vec::new(),
     };
     o.control = ControlSpec {
         stage: Some(SetupList {
@@ -736,6 +740,7 @@ fn a_plan_replays_scorer_runs_under_todays_config() {
         scorer: Some(SetupList {
             sessions: vec![session("Review the plan.")],
         }),
+        agent: None,
     };
     let mut sessions = scripted(Box::new(|launch: &Launch| {
         let said = match launch.stage {

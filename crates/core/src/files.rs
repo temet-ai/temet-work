@@ -290,6 +290,34 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "analyse_every",
+        "analyse_every",
+        "days between a group's weekly analyses, counted from the last start: 7 when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "analyst_budget",
+        "analyst_budget",
+        "cents one analysis may cost, over all its analyst agents: 0, which starts no analyst, when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "eval_main_score",
+        "eval_main_score",
+        "the step measure the analyst's trend reads and offerings are judged by: rounds_after when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "eval_cost_ratio",
+        "eval_cost_ratio",
+        "the most an offered change may cost in a replay, as a multiple of the control's: 1.0 when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
         "keep_agent_changes",
         "keep_agent_changes",
         "days the store keeps an agent's state changes after its issue is done: 30 when left out",
@@ -582,7 +610,7 @@ pub const KEYS: &[Key] = &[
         Machine,
         "group",
         "does",
-        "the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent",
+        "the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent",
     ),
     key(
         Machine,
@@ -612,7 +640,7 @@ pub const KEYS: &[Key] = &[
         Machine,
         "group",
         "agents",
-        "an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator",
+        "an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst",
     ),
 ];
 

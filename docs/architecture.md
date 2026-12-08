@@ -77,10 +77,10 @@ for `temet-work ext test`. This table is the design; the one after it says what 
 
 | Crate | Depends on | Holds |
 |---|---|---|
-| `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, experiment), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The scores of issues and steps (`scores`), a pure fold of the event log with the build's catalog. Experiments (`experiment`): which arm each issue that joins one gets, which experiments are due, and whether a variant is kept, judged from the scores the daemon folds from the stored log and hands it. The `Part` contract. Eval cases (`cases.rs`): the split by a hash of each case's id, the judge of a case's runs, its versions and canaries, and the slot a case's run takes after every issue. No I/O, no tool or service names, no UI types. |
+| `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, experiment), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The scores of issues and steps (`scores`), a pure fold of the event log with the build's catalog. Experiments (`experiment`): which arm each issue that joins one gets, which experiments are due, and whether a variant is kept, judged from the scores the daemon folds from the stored log and hands it. The `Part` contract. Eval cases (`cases.rs`): the split by a hash of each case's id, the judge of a case's runs, its versions and canaries, and the slot a case's run takes after every issue. Analyses and offerings (`offering.rs`, `trend.rs`): which score groups fell in a trend read, when a group's analysis starts and ends, what an offering may name, the gates it goes through, and what an analyst may not read. No I/O, no tool or service names, no UI types. |
 | `tracker` | core | The tracker contract, its wire types and the schema made from them (`tracker::wire`, `schema/tracker/v1.json`), and a fake. Its contract tests are in `temet-work-conformance`. |
 | `runner` | core | The runner contract: start a labelled terminal, read it, send to it, wait on it, follow its events. Its wire types and schema (`runner::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
-| `harness` | core | The harness contract: start an agent's session in a harness (Claude Code, Codex, Gemini CLI, opencode) with a brief, a model and an effort, say which models, efforts and permissions each takes, tell working from idle, start a session as an agent file where the harness takes one (`agent_args`) and say whether its usage reading gives a running cost (`reports_cost`). Its wire types and schema (`harness::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
+| `harness` | core | The harness contract: start an agent's session in a harness (Claude Code, Codex, Gemini CLI, opencode) with a brief, a model and an effort, say which models, efforts and permissions each takes, which paths each loads as instructions, tell working from idle, start a session as an agent file where the harness takes one (`agent_args`) and say whether its usage reading gives a running cost (`reports_cost`). Its wire types and schema (`harness::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
 | `codehost` | core | The code-host contract: read a pull request and its CI with each failing check's log, merge it, read the main pipeline after the merge, give a repository's clone address and the ref of a pull request's head; report each commit that lands on a default branch with its pull request, the issues that pull request closes and the commits it reverts (`Landed`); and, for eval cases, list the issues merged pull requests closed (`CodeHost::merged_closers`) and read a merged pull request's commits (`CodeHost::merged_pull`), refused as not offered by a code host that does not say. One shared bare copy of each repository, beside the event log, that a pull request's change, a file, a search, the project's own file and the change a `ready` names are read from without a checkout. Its wire types and schema (`codehost::wire`), and a fake; its contract tests are in `temet-work-conformance`. A project's code host can differ from its tracker. |
 | `store` | core | The store contract: `load` everything kept (an eval case without its diff and text), read a project's eval cases and one case whole (`Store::cases`, `Store::case`), and `commit` a run of batches (each batch's events and the objects they changed) all or none; read the kept events after a cursor, follow them as they are committed, and take, renew and check claims, the leases that say which daemon decides for a stream (a project, an issue, or what is under neither). A fake in memory that a test can hold or make fail, and the contract tests every store service runs. |
 | `mike` | core | Optional. Writes each note recorded in a Claude Code session to mike as a session note on that session; reads each session step's corrections, verdicts and lessons back once mike can have judged it, and reports them as `StepFeedback`; and posts each step's outcome to mike once its issue is done, reported as `StepOutcomeSent`. |
@@ -477,6 +477,29 @@ the group's projects and files the next issues through `temet-work file`
 and waits `investigate_every` between investigations; the clock comes into the core as the
 time `Host::advance` takes, and the loop is called when the next one may start (`World::investigation_due_ms`), and each investigation's start and end times are on its events.
 
+A group that does `analyse` runs an analyst in the same way, one at a time per group
+(`crates/core/src/offering.rs`), but in an empty folder of its own, `analyst-GROUP` beside the
+readers' folders, which never becomes a checkout (`World::analyst_place`). Once a
+day the daemon folds the stored log into step scores off its loop, as `scores` does, and hands
+the core the trend read (`trend::read`, logged as `TrendsRead`); the core finds the score
+groups that fell and starts an analysis on the worst of them, or on the worst score group once
+`analyse_every` days have passed (`World::analysis_events`, `World::analysis_due_ms`). It holds
+each analysis to `analyst_budget` from its agents' readings, so it starts one only on a
+runtime whose part reports a running cost. The analyst's `offer` becomes an `Offering`, and
+`World::offering_events` moves every offering through its gates from state, whatever its
+change: replays of the working set and the holdout (`Effect::Replay`), then an experiment, an
+agent variant or the corpus variant `offering-N` that `World::variant_named` reads from the
+offering. The root package's replays part (`src/offering_replay.rs`) carries out each replay
+as a child process, a person's `temet-work replay --json` asked for by `gate:offering-N`, and
+the core turns its report into the offering's event (`offering::replay_event`), judged on the
+stage's first replay measure. A code change is filed as an issue
+(`Effect::File`) and a lesson sent to mike (`Effect::Lesson`). At start the harness part gives
+the core each runtime's instruction rules and which runtimes report a cost
+(`Part::instruction_rules`, `Part::cost_runtimes`); the core keeps them in memory and stores
+neither. `World::hidden_from` refuses an analyst's reads of the holdout, the hidden tests and
+the scorers where a command is admitted, and `World::narrowed` takes the hidden paths out of
+its `search` and `change` (`docs/commands.md`, "The analyst and its offerings").
+
 ## The event loop
 
 `temet-workd` runs on tokio (`src/daemon.rs`). One task owns the world. Its only I/O is lines
@@ -544,8 +567,11 @@ epoch, so the old holder's later commits keep nothing). A lapsed claim is never 
 one. What it holds goes to the loop (`Input::Claims`) and into the world (`World::claims`).
 
 The core decides only under those claims and applies every event. An issue's agents, merges,
-reviews, fixes and closes go out only under the issue's own claim; investigations and filed
-issues under `global`; worktree upkeep under the folder's project (`World::acts_on`). The
+reviews, fixes and closes go out only under the issue's own claim; investigations, filed
+issues, trend reads, analyses, replays and lessons under `global`; worktree upkeep under the folder's project (`World::acts_on`). An analyst's start, a replay, a
+lesson and a filed issue are carried out only by the daemon that logged the event that asked
+for them (`Effect::committer_only`); a daemon that follows that event applies it and carries
+out none of them. The
 runner reminds, stops and continues after a usage limit only the agents of issues its daemon
 decides for (`World::looks_after`), though it sees every agent waiting. An event
 whose stream another daemon holds is dropped where it is reported: that daemon reports it from
@@ -779,6 +805,13 @@ acts, and only running agents as another user or in a sandbox would stop them. A
 taken from another agent's environment also passes as that agent, since the daemon no
 longer reads processes to catch it. The boundary holds fully for an agent on a machine
 without the file: another machine where no person works, or AgentCore.
+
+The analyst is kept from the holdout, the hidden tests and the scorers the same way, at the
+command boundary: `World::hidden_from` refuses its reads of them, and its `search`, `change`,
+`scores`, notes search, project steps and case reads leave them out. It runs as the person's user like every agent,
+so it could still read those files, a checkout or the database on purpose. The refusals keep
+them out of what temet-work hands it, so reading them takes a deliberate act; only running the
+analyst as another user or in a sandbox would stop that.
 
 ## Rules the tests enforce
 

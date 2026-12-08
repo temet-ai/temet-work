@@ -43,7 +43,7 @@ fn target_field() -> Value {
 }
 
 fn role_field() -> Value {
-    json!({"type": "string", "enum": ["refiner", "author", "reviewer", "arbiter", "investigator"], "description": "The role the setting is for; every role when left out."})
+    json!({"type": "string", "enum": ["refiner", "author", "reviewer", "arbiter", "investigator", "analyst"], "description": "The role the setting is for; every role when left out."})
 }
 
 fn at_field() -> Value {
@@ -380,6 +380,62 @@ fn tools() -> Vec<Tool> {
             }, "required": ["group"]}),
         },
         Tool {
+            name: "offer",
+            description: "An analyst's: offers one change to try for its analysis's score group, with the working-set cases it expects to fix and to break. The change is pieces (instruction files to add, replace or withhold), an agent (runtime, model, effort), code (filed as an issue) or a lesson for mike. Pieces and agents are replayed on the working set, then once on the holdout, before any live work sees them.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "project": {"type": "string", "description": "The project it is for."},
+                "role": {"type": "string", "enum": ["refiner", "author", "reviewer", "arbiter", "investigator"], "description": "The role the change applies to."},
+                "pattern": {"type": "string", "description": "The pattern in the scores the change answers."},
+                "change": {"type": "object", "description": "The change, with kind pieces (pieces: each with place config, work or brief, path, action add, replace or withhold, and text), agent (runtime, model, effort), code (title, text) or lesson (lesson_kind, text)."},
+                "expects_fix": {"type": "array", "items": {"type": "string"}, "description": "The working-set cases it expects to fix, by key."},
+                "expects_break": {"type": "array", "items": {"type": "string"}, "description": "The working-set cases it expects to break, by key."}
+            }, "required": ["project", "role", "pattern", "change"]}),
+        },
+        Tool {
+            name: "analysed",
+            description: "An analyst's: its group's analysis is done. Its session is then stopped.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "group": {"type": "string", "description": "The group's id."}
+            }, "required": ["group"]}),
+        },
+        Tool {
+            name: "offerings",
+            description: "The changes the analyst offered, each with where it stands: its replays on the working set and the holdout, its live experiment, the issue it was filed as or the lesson mike took, and why it stopped.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {}}),
+        },
+        Tool {
+            name: "offering_overturn",
+            description: "A person's: overturns an offering's step at a gate: offer withdraws it, working or holdout overturns that replay's judgement. A reason is required.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "id": {"type": "integer", "description": "The offering's number, as offerings lists it."},
+                "gate": {"type": "string", "enum": ["offer", "working", "holdout"]},
+                "reason": {"type": "string"}
+            }, "required": ["id", "gate", "reason"]}),
+        },
+        Tool {
+            name: "steps",
+            description: "An issue's steps, or with project instead every step of that project's issues (with open, only those that still run), as JSON.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "project": {"type": "string", "description": "Instead of an issue, every step of this project's issues."},
+                "open": {"type": "boolean", "description": "Only the steps that still run."}
+            }}),
+        },
+        Tool {
+            name: "text",
+            description: "The text kept under a key in a project, such as a step's brief, as JSON.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "project": {"type": "string"},
+                "key": {"type": "string"}
+            }, "required": ["project", "key"]}),
+        },
+        Tool {
             name: "set",
             description: "Gives a setting a value at one level, for one role or for every role. A refiner may set task-level values of the issue it is refining, where its model is the author's only; a wider level is a person's.",
             acts: true,
@@ -523,6 +579,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 .filter(|p| !p.is_empty())
                 .map(ProjectId::new),
             by_commit: args.get("by_commit").and_then(Value::as_bool) == Some(true),
+            hide: Vec::new(),
         },
         "show" => Command::Show {
             project: ProjectId::new(text(args, "project")?),
@@ -537,6 +594,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             project: ProjectId::new(text(args, "project")?),
             pattern: text(args, "pattern")?,
             at: at(args),
+            hide: Vec::new(),
         },
         "ci" => Command::Ci {
             issue: issue(args)?,
@@ -736,6 +794,39 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         "investigated" => Command::Investigated {
             group: temet_work_core::ids::GroupId::new(text(args, "group")?),
         },
+        "offer" => Command::Offer {
+            offer: Box::new(crate::cli::offer(args.clone())?),
+        },
+        "analysed" => Command::Analysed {
+            group: temet_work_core::ids::GroupId::new(text(args, "group")?),
+        },
+        "offerings" => Command::Offerings,
+        "offering_overturn" => Command::OverturnOffering {
+            id: temet_work_core::ids::OfferingId(number(args, "id")?),
+            gate: temet_work_core::offering::Gate::parse(&text(args, "gate")?)?,
+            reason: text(args, "reason")?,
+        },
+        "steps" => {
+            let issue = maybe(args, "issue")
+                .map(|s| {
+                    IssueId::parse(&s)
+                        .ok_or_else(|| format!("{s} is not an issue; write project#key"))
+                })
+                .transpose()?;
+            let project = maybe(args, "project").map(ProjectId::new);
+            if issue.is_some() == project.is_some() {
+                return Err("steps takes an issue or a project, one of them".into());
+            }
+            Command::Steps {
+                issue,
+                project,
+                open: args.get("open").and_then(Value::as_bool) == Some(true),
+            }
+        }
+        "text" => Command::Text {
+            project: ProjectId::new(text(args, "project")?),
+            key: text(args, "key")?,
+        },
         "refine" => Command::Refine {
             issue: issue(args)?,
             title: args.get("title").and_then(Value::as_str).map(String::from),
@@ -930,17 +1021,20 @@ mod tests {
                 "experiments",
                 "issue",
                 "notes",
+                "offerings",
                 "scores",
                 "screen",
                 "search",
                 "settings",
                 "show",
                 "status",
+                "steps",
+                "text",
                 "thread",
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 37);
+        assert_eq!(names(Level::Act).len(), 43);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -952,6 +1046,89 @@ mod tests {
             sent.iter().map(|r| r.command.clone()).collect::<Vec<_>>(),
             [Command::Experiments]
         );
+    }
+
+    #[test]
+    fn the_analysts_tools_and_the_step_and_text_reads_send_their_commands() {
+        let mut sent = Vec::new();
+        call(
+            Level::Act,
+            "offer",
+            json!({"project": "ankh", "role": "author", "pattern": "authors miss the rota's edge cases",
+                   "change": {"kind": "agent", "model": "opus"}, "expects_fix": ["7"]}),
+            &mut sent,
+        );
+        call(Level::Act, "analysed", json!({"group": "watch"}), &mut sent);
+        call(Level::Read, "offerings", json!({}), &mut sent);
+        call(
+            Level::Act,
+            "offering_overturn",
+            json!({"id": 3, "gate": "working", "reason": "the replay ran on the wrong clock"}),
+            &mut sent,
+        );
+        call(
+            Level::Read,
+            "steps",
+            json!({"project": "ankh", "open": true}),
+            &mut sent,
+        );
+        call(
+            Level::Read,
+            "text",
+            json!({"project": "ankh", "key": "step/6/1/gathered"}),
+            &mut sent,
+        );
+        assert_eq!(
+            sent.iter().map(|r| r.command.clone()).collect::<Vec<_>>(),
+            [
+                Command::Offer {
+                    offer: Box::new(temet_work_core::offering::Offer {
+                        project: ProjectId::new("ankh"),
+                        role: temet_work_core::model::Role::Author,
+                        pattern: "authors miss the rota's edge cases".into(),
+                        change: temet_work_core::offering::Change::Agent {
+                            runtime: None,
+                            model: Some("opus".into()),
+                            effort: None,
+                        },
+                        expects_fix: vec!["7".into()],
+                        expects_break: Vec::new(),
+                    }),
+                },
+                Command::Analysed {
+                    group: temet_work_core::ids::GroupId::new("watch"),
+                },
+                Command::Offerings,
+                Command::OverturnOffering {
+                    id: temet_work_core::ids::OfferingId(3),
+                    gate: temet_work_core::offering::Gate::Working,
+                    reason: "the replay ran on the wrong clock".into(),
+                },
+                Command::Steps {
+                    issue: None,
+                    project: Some(ProjectId::new("ankh")),
+                    open: true,
+                },
+                Command::Text {
+                    project: ProjectId::new("ankh"),
+                    key: "step/6/1/gathered".into(),
+                },
+            ]
+        );
+        let mut sent = Vec::new();
+        for (name, args) in [
+            ("steps", json!({})),
+            ("steps", json!({"issue": "ankh#1", "project": "ankh"})),
+            (
+                "offering_overturn",
+                json!({"id": 3, "gate": "tuesday", "reason": "why"}),
+            ),
+            ("offer", json!({"project": "ankh"})),
+        ] {
+            let answer = call(Level::Act, name, args, &mut sent);
+            assert_eq!(answer["result"]["isError"], true, "{name}");
+        }
+        assert!(sent.is_empty());
     }
 
     #[test]
@@ -1007,6 +1184,7 @@ mod tests {
                     issue: IssueId::new("city", "12"),
                     project: Some(ProjectId::new("guild")),
                     by_commit: true,
+                    hide: Vec::new(),
                 },
             ),
             (
@@ -1016,6 +1194,7 @@ mod tests {
                     issue: IssueId::new("watch", "12"),
                     project: None,
                     by_commit: false,
+                    hide: Vec::new(),
                 },
             ),
             (
@@ -1043,6 +1222,7 @@ mod tests {
                     project: ProjectId::new("watch"),
                     pattern: "fn rota".into(),
                     at: Some(At::Commit("1a2b3c4d".into())),
+                    hide: Vec::new(),
                 },
             ),
             (

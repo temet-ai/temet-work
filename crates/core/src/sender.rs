@@ -73,7 +73,13 @@ impl World {
     /// needs the person token ([`Peer::Person`]) and is refused if it carries an agent's secret.
     pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
-        if command.person_only() {
+        let analyst_cases = matches!(command, Command::Cases { .. })
+            && sender
+                .by
+                .as_ref()
+                .and_then(|b| self.agents.get(b))
+                .is_some_and(|a| a.role == crate::model::Role::Analyst);
+        if command.person_only() && !analyst_cases {
             let name = command.name();
             if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
                 return Err(format!(
@@ -146,7 +152,7 @@ impl World {
                 "the request names {by} but its secret is wrong: {by}'s commands need the \
                  TEMET_WORK_AGENT_TOKEN it was started with"
             )),
-            _ => Ok(()),
+            _ => self.hidden_from(Some(by), command),
         }
     }
 }
@@ -212,6 +218,10 @@ impl Command {
             Self::File { .. } => "file",
             Self::Depend { .. } => "depend",
             Self::Investigated { .. } => "investigated",
+            Self::Offer { .. } => "offer",
+            Self::Analysed { .. } => "analysed",
+            Self::Offerings => "offerings",
+            Self::OverturnOffering { .. } => "offering overturn",
             Self::Refine { .. } => "refine",
             Self::Hold => "hold",
             Self::Resume => "resume",
@@ -253,6 +263,7 @@ impl Command {
                 | Self::Experiments
                 | Self::Decisions { .. }
                 | Self::Cases { .. }
+                | Self::Offerings
         )
     }
 

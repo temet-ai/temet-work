@@ -641,7 +641,7 @@ impl World {
                     crate::model::WORKFLOW_BYTES
                 ));
             }
-            Variant::Corpus { name, .. } if !self.variants.contains_key(name) => {
+            Variant::Corpus { name, .. } if self.variant_named(name).is_none() => {
                 return Err(format!("the machine file declares no variant {name}"));
             }
             Variant::Agent {

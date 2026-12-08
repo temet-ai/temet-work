@@ -55,6 +55,12 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work proposal RULE trial` | a person only: the rule goes on trial in the group that started its issue (below, "Rules on trial") | the rule is proposed, its issue was started by a group, no other rule of that group is on trial, no experiment runs on a project the group takes, and the group has merged at least `trial_issues` issues |
 | `temet-work experiment start PROJECT --share N --score KEY --better lower\|higher --issues N [--spend CENTS] [--cost-percent P] [--gate ID [--replay FILE]] [--role ROLE] (--brief FILE \| --corpus NAME \| --stages FILE \| [--runtime R] [--model M] [--effort E])` | a person only: tries a variant on N percent of PROJECT's new issues, and keeps or reverts it by the score KEY once each arm has `--issues` done; the outcome is a decision a person can overturn (see "Experiments") | no issue: while no other experiment, and no rule on trial, runs over PROJECT's issues |
 | `temet-work experiments` | anyone: the running and finished experiments, rule trials among them as `rule-N`, with their arms and results (see "Experiments") | no issue |
+| `temet-work offer -` | only the analyst of a group's running analysis, once per analysis: one change to try, as JSON on standard input, with the working-set cases it expects to fix or break (see "The analyst and its offerings") | no issue: while the analysis runs |
+| `temet-work analysed GROUP` | only the analyst of GROUP's running analysis: the analysis ends and the analyst's session is stopped | no issue: while GROUP's analysis runs |
+| `temet-work offerings` | anyone: each change an analyst offered, with each gate it went through and where it stands (see "The analyst and its offerings") | no issue |
+| `temet-work offering overturn ID GATE REASON` | a person only: `GATE` `offer` withdraws offering ID; `working` or `holdout` turns that gate's result around (see "The analyst and its offerings") | no issue: while the offering is not withdrawn; for `working` or `holdout`, once it has been judged there and before it is live |
+| `temet-work steps ISSUE` | anyone, an analyst among them: the issue's steps, each with its corpus manifest and what mike recorded for its session (see "An issue's steps") | any |
+| `temet-work text PROJECT KEY` | anyone, an analyst among them: the text kept under KEY, such as a file of a step's corpus manifest (see "A client's records and texts") | no issue |
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
@@ -92,8 +98,10 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
   there to do. To get a stuck agent moving, a person rules or changes settings with `set`
   and `unset`.
 - `status` (with or without `--json`), `issue`, `closed`, `screen`, `change`, `show`,
-  `search`, `ci`, `settings` and `experiments` are open to anyone and change nothing. `set`
-  and `unset` keep their own rule, in the table.
+  `search`, `ci`, `settings`, `experiments`, `offerings`, `steps` and `text` are open to
+  anyone and change nothing, but an analyst is refused the holdout, the hidden tests and the
+  scorers in them (see "The analyst and its offerings"). `set` and `unset` keep their own
+  rule, in the table.
 - `choose` is not a step: any agent working on the issue may record a choice on it. An
   agent working on another issue is refused with the issue it works on, and so is an id
   the daemon did not start. A person is refused too: a choice recorded as a person's would
@@ -101,11 +109,15 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
 - `file` and `investigated` belong to a group's running investigator, which works for its
   group and on no issue. A person, another agent, or an investigator whose investigation
   has ended is refused with the reason; a person files issues in the tracker itself.
+- `offer` and `analysed` belong to a group's running analyst, which works for its group and
+  on no issue. A person, another agent, or an analyst whose analysis has ended or that has
+  said it is done is refused with the reason. `offering overturn` is a person's.
 - `depend` is a person's, the refiner's or author's working on the issue it links, and the
   running investigator's on an issue its investigation filed. Any other agent is refused with
   the role and issue it has.
-- `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign`, `unassign` and
-  `experiment start` are a person's alone, as `overturn` and `proposal` are. An agent is
+- `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign`, `unassign`,
+  `experiment start` and `offering overturn` are a person's alone, as `overturn` and
+  `proposal` are. An agent is
   refused, even with its own secret: it finishes its step, a refiner sends its plan with
   `plan`, and a person stops agents from a shell outside any agent's terminal.
 - After a person moves an issue or sends it to a refiner, a step from an agent that started
@@ -1415,6 +1427,225 @@ experiment 3 of watch: kept
 Rule trials follow, each as `experiment rule-N in group GROUP`, with its rule, its numbers
 and, once it has ended, its outcome decision.
 
+## The analyst and its offerings
+
+```
+temet-work offer -
+temet-work analysed GROUP
+temet-work offerings
+temet-work offering overturn ID GATE REASON
+```
+
+An analyst reads a group's scores and offers one change that should improve them. A group
+runs one when its `does` names `analyse` (`docs/configuration.md`, "Groups and stages"). Like
+an investigator, it works for its group on no issue, holds no folder, and runs in the readers'
+folder of the group's first project. On Claude Code it is denied the commands that put a copy
+of a repository's code on disk, as every reader is (`docs/settings.md`, "What each runtime
+takes").
+
+`temet-work proposal` answers the rules that overturned decisions make (see "Overturning a
+decision") and does not reach an offering. An overturn of an offering proposes no rule.
+
+### When an analysis starts
+
+Once a day the daemon that decides the global stream reads the trends. Off its loop, it folds
+the stored log into the step scores `scores` gives, takes the last 37 days of the main score,
+and logs what it found as one event, `TrendsRead`. The main score is `eval_main_score`,
+`rounds_after` unless set (`docs/settings.md`). The latest read is kept as the `Trends`
+object. A read is asked for only while a group that analyses has `analyst_budget` above 0
+and the daemon is not held. When none comes, it is asked for again an hour later.
+
+The read groups steps by score group: one stage run by one brief and one agent, keyed
+`STAGE|BRIEF|AGENT`, such as `implement|none|claude/opus/high` (`none` when no brief was
+recorded). A score group has fallen when the mean of its last 7 days lies outside the 95%
+interval of the 30 days before, on the worse side: above it for every main score but
+`accepted_first`, below it for that one. Each span needs at least 2 steps. A fall is kept
+until a read finds the group back inside its interval.
+
+A group's analysis starts on the worst fallen score group that no analysis has started on.
+One fall starts one analysis; a recovery and a new fall start another. With no such fall, it
+starts once `analyse_every` days (7 unless set) have passed since the group's last analysis
+started, on the score group with the worst main score over the last 30 days. A group never
+analysed starts at the first read.
+
+An analysis starts only while all of these hold:
+
+- `analyst_budget` for the group is above 0. It is 0 unless set, which starts no analyst.
+- The daemon is not held, and the group runs no analysis.
+- The analyst's runtime reports a running cost.
+- The disk of the analyst's machine is not short.
+- No change of the score group's stage is in flight (below).
+
+Claude Code is the runtime that reports a running cost. Its status line keeps each session's
+cost in `cost/claude-SESSION.json` under temet-work's state folder, and the daemon reads it
+with the agent's other readings. A group whose analyst would run on another runtime is listed
+under Problems: `analyst of watch not started: codex reports no running cost, so
+analyst_budget cannot hold it`.
+
+An analysis ends when its analyst runs `temet-work analysed GROUP`, when its session ends, or
+when it reaches `analyst_budget`: the cost of every analyst agent it started, summed. An
+analyst that has reported no cost 10 minutes after it started is stopped too. The end is an
+event (`AnalysisEnded`) with how it ended, and the analyst's session is stopped. An analyst
+whose start failed, or was lost to a restart, is started again while its analysis runs.
+
+### What the analyst reads
+
+Its brief names the score group, why the analysis started, the read's figures for it and the
+budget. It reads through temet-work alone: `scores`, `issue`, `notes` and `steps ISSUE` for the
+stage's issues and steps, `text PROJECT KEY` for a file of a step's corpus manifest, `cases
+PROJECT` and `cases PROJECT --case KEY` for the working set, and `show` and `search` for code.
+
+It may not read the holdout, the hidden tests or the scorers. The daemon refuses an
+analyst's:
+
+- `issue`, `notes`, `decisions`, `timeline`, `change`, `ci` and `steps` of a holdout case's
+  issue;
+- `cases --holdout`, and `cases --case KEY` of a holdout case or of a key no case has;
+- `show` of a scorer, of a case's hidden test, or of a folder that holds one;
+- `text` of a key that no step or agent of an issue outside the holdout names;
+- `cases build`, as it refuses every agent.
+
+The refusal names what was refused: `analyst-1 is the analyst, which may not read watch#12, a
+holdout case's issue: the holdout, the hidden tests and the scorers are kept from it`. Its
+`search` leaves out the lines of those paths, its `change` leaves out their diff, its `cases
+--case KEY` of a working-set case leaves out the case's hidden tests and their diff, and its
+`scores`, notes search and a project's `steps` leave out the holdout's issues. The scorers are
+the code that scores steps, issues and replays, splits and judges eval cases, and judges
+experiments and offerings (`offering::SCORER_PATHS`): `crates/core/src/scores.rs`,
+`trend.rs`, `cases.rs`, `experiment.rs`, `offering.rs` and `replay.rs`, `src/replay/`,
+`src/offering_replay.rs`, `crates/parts/runner/src/case.rs` and `scripts/case-test`.
+
+The analyst runs as the person's user, as every agent does, so it could read these files, the
+database or a checkout another way. The refusals keep them out of what temet-work hands it;
+they do not stop a deliberate read (`docs/architecture.md`, "Who sent a command").
+
+### Offering a change
+
+`temet-work offer -` reads one offering as JSON from standard input:
+
+```
+temet-work offer - <<'OFFER'
+{"project": "watch", "role": "author", "pattern": "authors skip the bug test when the clock code changes", "expects_fix": ["12"], "expects_break": [], "change": {"kind": "pieces", "pieces": [{"in": "work", "path": "AGENTS.md", "do": "add", "text": "Run the bug test before ready."}]}}
+OFFER
+```
+
+`expects_fix` and `expects_break` name the working-set cases, by their keys, that the analyst
+expects the change to fix and to break, at least one between them. An offer is refused when it
+does not come from the group's running analyst, when its analysis has offered already, when
+it names no case, or a case that is not a working-set case of the project (a canary is not),
+when its group does not work the project, and when its pattern is empty. A change of pieces
+or of an agent is refused while another change of the same stage, or of the same role, is in
+flight or a running experiment varies that role: one change at a time per stage.
+
+The change is one of these, by its `kind`:
+
+- `pieces`: instruction pieces, each with `in` (`config`, `work` or `brief`), a `path` (a
+  file, or for `brief` a passage's name), `do` (`add`, `replace` or `withhold`) and the
+  `text` an add or replace puts in. Taking out a piece that does nothing is a withhold, and
+  merging two that repeat each other is a replace of one and a withhold of the other. A
+  config or work piece is an `.md` file the score group's runtime loads as instructions at
+  that place, never a hook, a setting or code, and never a scorer, a hidden test or a case's
+  file. A replace or a withhold names a file a step of the stage loaded. Its frontmatter may
+  hold only the keys its kind of file takes: an agent file (under `agents/`) `name`,
+  `description`, `tools`, `disallowedTools`, `model`, `effort`, `maxTurns` and `color`; a
+  skill's `SKILL.md` or a command (under `commands/`) `name`, `description`,
+  `argument-hint`, `model`, `effort`, `disallowed-tools` and `paths`; any other instruction
+  file `paths`. A skill or a command may not run a shell command, and an `@` import names a
+  relative `.md` file the runtime loads. The pieces also meet the checks a corpus variant
+  meets (`docs/settings.md`, "Variants"). A brief piece names a passage of the stage brief
+  (`docs/configuration.md`, "Variants"). A change with a brief piece is replayed on the
+  newest agent of the offering's role in the project whose start recorded its runtime, model,
+  launch text and that text's passage spans: the replay's control is that agent's setup and
+  brief, and each piece goes into its spans (`--control-agent`, "Replaying a stage"). When no
+  such agent exists, the replay starts no agent and says why, and the offering loses at the
+  working set with that reason.
+- `agent`: the `runtime`, `model` or `effort` the role runs, at least one. A replay refuses a
+  runtime that gives no running cost, since it could not keep the replay within its budget.
+
+A change of pieces or of an agent is refused for a stage a replay does not run: `plan`,
+`plan-review`, `review` and `implement` are replayed.
+- `code`: a `title` and a `text` in the issue format, with the headings `What it is for`,
+  `What changes`, `Done when` and `Out of scope`. It is filed at once as an ordinary issue,
+  in the milestone an investigator's issue would go in, its text starting `Filed by session
+  ID.` with the analyst's session, and the loop works it like any other.
+- `lesson`: a `lesson_kind` (`correction`, `convention`, `warning` or `preference`) and its
+  `text`. It is sent to mike at once, under the project's checkout path on the daemon's
+  machine and the analyst's session, and mike's lesson arms test it. It is refused when the
+  build has no part that sends lessons to mike, or the project has no checkout on the
+  daemon's machine.
+
+A change to a workflow's stages or to a setting is not offered: neither runs in a replay.
+
+### The gates
+
+A change of pieces or of an agent goes through these gates, one after the other, by one
+function whatever its pieces:
+
+1. `checks`: the conflict and repetition checks. This build has none, so every offering
+   passes them.
+2. `working`: a replay of the offering's stage on the project's working set, the offering
+   against the control ("Replaying a stage"). The daemon that decides the global stream runs
+   `temet-work replay --cases PROJECT --stage STAGE --variant FILE --budget DOLLARS
+   --asked-by gate:offering-N --json` as a child process on its own machine, with the
+   offering's change as the variant file and the project's `replay_budget` as the budget.
+   With `replay_budget` at 0 the offering loses here before any replay starts, and so does
+   it in a build with no part that runs replays. A replay that started no agent, stopped
+   with no result, or was lost before it reported, as to a restart, runs once more; lost
+   twice, the offering loses.
+3. `holdout`: one replay of the holdout (`--cases PROJECT:holdout`), whose report names no
+   case. A holdout replay that is lost is a loss, and it never runs again.
+4. `live`: the change starts an experiment on 50% of the project's new issues, 5 done issues
+   per arm, started by the gate record `offering-N` (see "Experiments"). An agent change is
+   an agent variant; a change of pieces is the corpus variant `offering-N`, which every
+   daemon reads from the offering itself, so no machine file declares it. It is judged by
+   the issue score for the main score, lower being better: `ci_failures` for `ci_failures`,
+   `corrections` for `corrections`, `tokens` for `corpus_tokens`, and `rounds` for the
+   others. The offering is kept or reverted as its experiment is. An offering whose
+   experiment cannot start stays won, with why.
+
+A replay wins on its stage's first measure (hidden tests for `implement`, plan review passes
+for `plan`, points found for `plan-review` and `review`) when the 95% interval of the
+difference, offering less control, lies wholly on the better side of zero; the offering cost
+at most `eval_cost_ratio` times the control's (1.0 unless set); and no canary passed in the
+offering's arm. `eval_main_score` picks the score group the analyst works on; the replay
+measures the stage by its own measures.
+
+A code change is kept when its issue merges, and lost at `outcome` when the issue is closed
+without a merge. A lesson is sent, or lost at `outcome` with mike's reason when the send
+failed.
+
+### Reading and overturning offerings
+
+`temet-work offerings` lists every offering, newest first: its project, role, score group,
+analyst, where it stands, its pattern and change, the cases it expects to fix and break, each
+working-set case's result in both arms, and each gate it went through with why and any
+overturn. Anyone may run it, and it changes nothing. No holdout case is named in it.
+
+```text
+offering 2 for watch (author of implement|none|claude/opus/high), from analyst-1: replaying on the holdout
+  pattern: authors skip the bug test when the clock code changes
+  change: pieces: add work AGENTS.md
+  expects to fix: 12
+  working case 12: control 0.000, offering 1.000
+  working: went on: hidden tests difference 400 (interval 100 to 700): better, at no more than its cost
+```
+
+A working case's figures are its mean on the stage's first measure in each arm. The gate's
+figures are in thousandths: 400 is a mean of 0.4 more cases whose hidden tests pass.
+
+A person overturns an offering's step with `temet-work offering overturn ID GATE REASON`:
+
+- `offer` withdraws the offering. A code change's issue is closed when it is still open, and
+  a lesson mike took is deleted there.
+- `working` or `holdout` turns that gate's last result around. A win becomes a loss at that
+  gate. A loss at `working` sends the offering to its holdout replay, and a loss at `holdout`
+  makes it won, so it starts its experiment.
+
+An overturn is refused for a gate the offering has not been through, for an offering already
+withdrawn, and without a reason. A live or settled offering's outcome is its experiment's
+decision, which `temet-work overturn` overturns; `live` names it. `checks` and `outcome` are
+not overturned: withdraw the offering instead.
+
 ## An issue's workflow
 
 An issue's workflow is its stages, whether it runs and the stage it stops after. An outside
@@ -1488,9 +1719,10 @@ view (`watch`) is sent the same reply with the one workflow in it.
 A step is one run of a stage of an issue's workflow: one session or one command. An outside
 client such as a terminal front end starts and ends steps through the daemon, so every machine
 that reaches it sees one numbering and no stage runs twice at once. The daemon keeps each
-step's `body` as the client sent it and reads none of it. None of these commands is on the
-command line or in `temet-work mcp`; a client sends them on the socket, through `temet-work
-relay`, or over TCP with the token. Times are in milliseconds since 1970.
+step's `body` as the client sent it and reads none of it. Only `steps` is on the command line,
+as `temet-work steps ISSUE`, for an analyst's read (see "The analyst and its offerings"); none is
+in `temet-work mcp`. A client sends them on the socket, through `temet-work relay`, or over TCP
+with the token. Times are in milliseconds since 1970.
 
 ```
 {"by":null,"command":{"command":"start_step","issue":{"project":"ankh","key":"6"},"stage":"plan","kind":"session","machine":"morpork","body":{"tab":3},"again":false}}
@@ -1643,9 +1875,10 @@ A record is a small JSON body an outside client such as TemeT keeps on the daemo
 project, a kind and a key; a text is a long text it keeps under a project and a key. Records
 hold what a client must share across machines, such as the order of its milestones; texts hold
 what a step was given and wrote, such as a prompt's context and a command's log. The daemon
-keeps each one as the client sent it and reads none of it. None of these commands is on the
-command line or in `temet-work mcp`; a client sends them on the socket, through `temet-work
-relay`, or over TCP with the token. Times are in milliseconds since 1970.
+keeps each one as the client sent it and reads none of it. Only `text` is on the command line,
+as `temet-work text PROJECT KEY`, for an analyst's read of a step's corpus (see "The analyst and
+its offerings"); none is in `temet-work mcp`. A client sends them on the socket, through
+`temet-work relay`, or over TCP with the token. Times are in milliseconds since 1970.
 
 ```
 {"by":null,"command":{"command":"set_record","project":"ankh","kind":"order","key":"milestones","body":{"milestones":["Hogswatch"]},"version":0}}
@@ -1767,9 +2000,11 @@ temet-work cases build PROJECT
 temet-work cases PROJECT [--holdout] [--case KEY]
 ```
 
-Both are a person's alone. Each is refused when the request names an agent or carries an
-agent's secret, and when it carries no person token, whether or not it would show the holdout.
-`temet-work mcp` offers neither.
+`cases build` is a person's alone, and so is `cases` but for an analyst. Each is refused when
+the request names an agent or carries an agent's secret, and when it carries no person token,
+whether or not it would show the holdout. An analyst may run `cases PROJECT` and `cases PROJECT
+--case KEY` for a working-set case; `--holdout`, a holdout case and `cases build` are refused
+to it (see "The analyst and its offerings"). `temet-work mcp` offers neither.
 
 `cases build` lists PROJECT's merged issues again and starts a new pass over its cases. It
 answers at once, with how many cases are held and the set version; the work goes on in the
@@ -1844,9 +2079,9 @@ merged was rebased since.
 Each new merge adds a case. When an issue of a project with cases reaches done, the project
 is listed again, and the new case is built in the same pass.
 
-No case reaches an agent: no case event is sent to a `watch` client, and no view, record,
-text, `timeline` line, MCP tool or read view carries a case. The analyst's read of the
-working set is a later change.
+No case reaches an agent but the analyst, and it reads only the working set: no case event
+is sent to a `watch` client, and no view, record, text, `timeline` line, MCP tool or read view
+carries a case.
 
 A client that reads cases as data sends `cases` with `json: true`. The answer is then a
 `done` reply whose text is JSON: for the list, an array of the cases as the store keeps
@@ -1884,9 +2119,15 @@ cause:
 - `brief = "PATH"`: the file's text in place of every session's brief;
 - one or more `[[piece]]` entries in the form of the machine file's variants
   (`docs/configuration.md`, "Variants"), with `in = "config"` or `"work"`, a `path`, `do = "add"`,
-  `"replace"` or `"withhold"`, and `text` or `from = "FILE"`; a brief passage is given with
-  `brief = PATH` instead;
-- any of `agent` (plan and implement), `reviewers = [...]` (plan review and review, one session
+  `"replace"` or `"withhold"`, and `text` or `from = "FILE"`, or `in = "brief"` with a
+  passage's name as its `path`. A brief piece changes each session's brief as a corpus
+  variant changes it at launch: a withhold or replace takes the span of the brief the passage
+  lies in, and an add goes at that span's end. The spans are the ones kept for the control
+  agent's launch text (`--control-agent`, below); when a session's brief has none for the
+  passage, the replay is refused with that reason, for every case, since every case runs the
+  same control. An add to `end` alone goes before the brief's STOP paragraph when no span
+  marks `end`;
+- any of `runtime`, `agent` (plan and implement), `reviewers = [...]` (plan review and review, one session
   per agent file), `model` and `effort`.
 
 **The control** is the current setup: the newest finished step of the stage, or for a review
@@ -1896,7 +2137,12 @@ its step recorded. `--control FILE` gives it instead, with `runtime`, `model` an
 is scored by plan review: its control file may hold a `[scorer]` table in the same form, else
 the newest plan-review round is the scorer, else the replay is refused. A step records an
 agent only when its client sends one (`start_step`, above). Until TemeT sends it, a replay that
-needs one takes it from `--control`.
+needs one takes it from `--control`. `--control-agent JSON` gives the stage one session from an
+agent's start record instead, as the analyst's gate passes it for a change of brief passages:
+`{"agent": ID, "runtime": R, "model": M, "effort": E, "brief": KEY}`, with `effort` optional.
+The session runs that runtime, model and effort under the launch text `KEY` names, and its brief
+pieces go into the passage spans kept under `KEY/spans`, both read with `text`. `--control
+FILE`'s stage setup takes precedence over it.
 
 **Each run** is a step on a `temet-workd` of the replay's own. That daemon has its own
 database, `temet_work_replay_HOST_PID_MS`, made on the server `--database` names (the machine

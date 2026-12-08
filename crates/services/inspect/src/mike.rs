@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use ::mike::{
-    Call, Correction, FEEDBACK_MOST, GivenLesson, Read, SessionFeedback, SessionVerdict, Sessions,
-    StepOutcome, Written, feedback_text,
+    Call, Correction, FEEDBACK_MOST, GivenLesson, NewLesson, Read, SessionFeedback, SessionVerdict,
+    Sessions, StepOutcome, Written, feedback_text,
 };
 use serde_json::Value;
 
@@ -84,15 +84,18 @@ impl Inspect {
         {
             return Err(format!("{session:?} is not a session id"));
         }
+        Ok(self.api(&format!("sessions/{session}/{rest}")))
+    }
+
+    /// The address of `rest` under `/api`.
+    fn api(&self, rest: &str) -> String {
         let Address { host, port, base } = &self.address;
         let base = if base.is_empty() {
             String::new()
         } else {
             format!("/{base}")
         };
-        Ok(format!(
-            "http://{host}:{port}{base}/api/sessions/{session}/{rest}"
-        ))
+        format!("http://{host}:{port}{base}/api/{rest}")
     }
 
     fn client(&self) -> Result<&reqwest::Client, String> {
@@ -154,6 +157,78 @@ impl Inspect {
         } else {
             Err(format!("mike answered {}", status.as_u16()))
         }
+    }
+}
+
+impl Inspect {
+    /// POSTs `body` to `url` and gives the JSON answer, read to at most
+    /// [`ANSWER_BYTES`].
+    async fn post_for(&self, url: String, body: String) -> Result<Value, String> {
+        let http = self.client()?;
+        self.rt
+            .within(|| async move {
+                let mut answer = http
+                    .post(url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body)
+                    .timeout(TIMEOUT)
+                    .send()
+                    .await
+                    .map_err(|e| kind(&e))?;
+                let status = answer.status();
+                if !status.is_success() {
+                    return Err(format!("mike answered {}", status.as_u16()));
+                }
+                let mut body = Vec::new();
+                while let Some(chunk) = answer.chunk().await.map_err(|e| kind(&e))? {
+                    if body.len() + chunk.len() > ANSWER_BYTES {
+                        return Err(format!(
+                            "mike's answer is over {} MiB",
+                            ANSWER_BYTES / (1024 * 1024)
+                        ));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                serde_json::from_slice(&body).map_err(|e| format!("mike's answer is not JSON: {e}"))
+            })
+            .await?
+    }
+
+    /// DELETEs `url`.
+    async fn delete(&self, url: String) -> Result<(), String> {
+        let http = self.client()?;
+        let status = self
+            .rt
+            .within(|| http.delete(url).timeout(TIMEOUT).send())
+            .await?
+            .map_err(|e| kind(&e))?
+            .status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(format!("mike answered {}", status.as_u16()))
+        }
+    }
+}
+
+/// The body of a lesson's POST, as mike's own MCP client sends it.
+pub fn lesson_body(lesson: &NewLesson) -> String {
+    serde_json::json!({
+        "project_path": lesson.project_path,
+        "kind": lesson.kind,
+        "text": lesson.text,
+        "session_id": lesson.session,
+    })
+    .to_string()
+}
+
+/// mike's id for the lesson its answer to a POST holds: the top-level `id`,
+/// a number in mike, read as a string too.
+fn lesson_id(answer: &Value) -> Result<String, String> {
+    match answer.get("id") {
+        Some(Value::Number(n)) => Ok(n.to_string()),
+        Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+        _ => Err("mike's answer has no lesson id".into()),
     }
 }
 
@@ -334,6 +409,24 @@ impl Sessions for Inspect {
         Box::pin(async move {
             let url = self.url(session, "notes")?;
             self.post(url, outcome_body(outcome)).await
+        })
+    }
+
+    fn lesson<'a>(&'a self, lesson: &'a NewLesson) -> Call<'a, Result<String, String>> {
+        Box::pin(async move {
+            let answer = self
+                .post_for(self.api("lessons"), lesson_body(lesson))
+                .await?;
+            lesson_id(&answer)
+        })
+    }
+
+    fn forget<'a>(&'a self, id: &'a str) -> Call<'a, Result<(), String>> {
+        Box::pin(async move {
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+                return Err(format!("{id:?} is not a lesson id"));
+            }
+            self.delete(self.api(&format!("lessons/{id}"))).await
         })
     }
 }

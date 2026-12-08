@@ -2127,6 +2127,7 @@ impl CodeHosts {
                 issue,
                 project,
                 by_commit,
+                hide,
             } => {
                 let i = world
                     .issues
@@ -2161,7 +2162,7 @@ impl CodeHosts {
                 for (project, number) in picked {
                     wanted.push((self.host_for(world, &project)?, project, number));
                 }
-                let by_commit = *by_commit;
+                let (by_commit, hide) = (*by_commit, hide.clone());
                 Ok(Answer::Later(Box::new(move || {
                     let mut pulls = Vec::new();
                     for (route, project, number) in wanted {
@@ -2169,7 +2170,7 @@ impl CodeHosts {
                         let head = route.0.pull_ref(&number);
                         pulls.push(read::Pull { head, repo, number });
                     }
-                    read::change(copies, pulls, by_commit)
+                    read::change(copies, pulls, by_commit, hide)
                 })))
             }
             Command::Show { project, path, at } => {
@@ -2187,15 +2188,16 @@ impl CodeHosts {
                 project,
                 pattern,
                 at,
+                hide,
             } => {
                 let route = self.host_for(world, project)?;
                 let (aim, words) = Self::aim(world, project, at.as_ref())?;
                 let copies = self.shared_copies()?;
-                let (pattern, project) = (pattern.clone(), project.clone());
+                let (pattern, project, hide) = (pattern.clone(), project.clone(), hide.clone());
                 Ok(Answer::Later(Box::new(move || {
                     let repo = repo_of(&route, &project)?;
                     let point = aim.point(&route.0);
-                    read::search(copies, repo, pattern, point, words)
+                    read::search(copies, repo, pattern, point, words, hide)
                 })))
             }
             Command::Ci { issue } => {

@@ -536,11 +536,15 @@ fn variant(command: &Command) -> usize {
         Command::Cases { .. } => 62,
         Command::Health => 63,
         Command::ReportProblem { .. } => 64,
+        Command::Offer { .. } => 65,
+        Command::Analysed { .. } => 66,
+        Command::Offerings => 67,
+        Command::OverturnOffering { .. } => 68,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 65;
+const VARIANTS: usize = 69;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -574,6 +578,7 @@ fn one_of_each() -> Vec<Command> {
             issue: ankh_1.clone(),
             project: None,
             by_commit: false,
+            hide: Vec::new(),
         },
         Command::Show {
             project: ankh.clone(),
@@ -584,6 +589,7 @@ fn one_of_each() -> Vec<Command> {
             project: ankh.clone(),
             pattern: "clock".into(),
             at: None,
+            hide: Vec::new(),
         },
         Command::Ci {
             issue: ankh_1.clone(),
@@ -869,6 +875,29 @@ fn one_of_each() -> Vec<Command> {
             project: ankh.clone(),
             key: "git/mac".into(),
             problem: Some("120 git processes a minute".into()),
+        },
+        Command::Offer {
+            offer: Box::new(temet_work_core::offering::Offer {
+                project: ProjectId::new("ankh"),
+                role: temet_work_core::model::Role::Author,
+                pattern: "authors miss the rota's edge cases".into(),
+                change: temet_work_core::offering::Change::Agent {
+                    runtime: None,
+                    model: Some("opus".into()),
+                    effort: None,
+                },
+                expects_fix: vec!["7".into()],
+                expects_break: Vec::new(),
+            }),
+        },
+        Command::Analysed {
+            group: watch.clone(),
+        },
+        Command::Offerings,
+        Command::OverturnOffering {
+            id: temet_work_core::ids::OfferingId(1),
+            gate: temet_work_core::offering::Gate::Working,
+            reason: "the replay ran on the wrong clock".into(),
         },
     ];
     assert_eq!(

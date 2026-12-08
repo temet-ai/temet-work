@@ -38,9 +38,11 @@ impl Probe {
                 issue: issue.clone(),
                 role: Role::Reviewer,
             }),
-            Effect::Investigate { group } => Some(Self::Investigation {
-                group: group.clone(),
-            }),
+            Effect::Investigate { group } | Effect::Analyse { group } => {
+                Some(Self::Investigation {
+                    group: group.clone(),
+                })
+            }
             _ => None,
         }
     }
@@ -51,7 +53,7 @@ impl Probe {
                 agent.issue.as_ref() == Some(issue) && agent.role == *role
             }
             Self::Investigation { group } => {
-                agent.group == *group && agent.role == Role::Investigator
+                agent.group == *group && matches!(agent.role, Role::Investigator | Role::Analyst)
             }
         }
     }

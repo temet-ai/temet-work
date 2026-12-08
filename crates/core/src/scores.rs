@@ -941,7 +941,7 @@ impl Scorer {
                         })
                         .collect();
                 }
-                Role::Investigator => {}
+                Role::Investigator | Role::Analyst => {}
             }
             out.push(score);
         }

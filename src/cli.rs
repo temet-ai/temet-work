@@ -29,7 +29,8 @@ temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus] [--si
                                             issues and steps scored from what happened to them
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
 temet-work cases build PROJECT              a person's: turns PROJECT's merged issues into eval cases
-temet-work cases PROJECT [--holdout] [--case KEY]  a person's: the eval cases, kept or refused with why
+temet-work cases PROJECT [--holdout] [--case KEY]  a person's: the eval cases, kept or refused with why;
+                                            the analyst reads the working set's alone
 temet-work replay --cases PROJECT[:holdout] --stage STAGE --variant FILE --budget DOLLARS [--json]
                                             a person's: runs STAGE (plan, plan-review, review or implement)
                                             of each case with the variant and with the current setup, on a
@@ -128,6 +129,19 @@ temet-work depend ISSUE ON [ON...]          a person's, the issue's refiner's or
                                             tracker as blocked by each ON; its author does not start
                                             until they are done, and one already started carries on
 temet-work investigated GROUP               an investigator's: its group's investigation is done
+temet-work offer FILE                       an analyst's: offer one change, as JSON with project, role,
+                                            pattern, change, expects_fix and expects_break (the
+                                            working-set cases it expects to fix and to break);
+                                            FILE - reads it from standard input
+temet-work analysed GROUP                   an analyst's: its group's analysis is done
+temet-work offerings                        the changes the analyst offered, with what came of each
+temet-work offering overturn ID GATE REASON
+                                            a person's: overturn an offering's step at GATE (offer,
+                                            working or holdout); at offer, a withdrawal
+temet-work steps ISSUE                      the issue's steps, as JSON
+temet-work steps --project PROJECT [--open] every step of the project's issues, with --open only
+                                            those that still run
+temet-work text PROJECT KEY                 the text kept under KEY in PROJECT, as JSON
 temet-work set TARGET [--role ROLE] KEY VALUE
                                             give a setting a value at one level
 temet-work unset TARGET [--role ROLE] KEY   remove it, so the next level answers
@@ -178,7 +192,7 @@ temet-work --version                        the version and the build id
 GROUP is a group's id, as status lists it.
 ISSUE is project#key, such as radar#44. TARGET is global, an area or project id, a
 milestone as project:Milestone name, or an issue. ROLE is refiner, author, reviewer,
-arbiter or investigator. Agents' commands are recorded as theirs
+arbiter, investigator or analyst. Agents' commands are recorded as theirs
 through TEMET_WORK_AGENT and carry the secret in TEMET_WORK_AGENT_TOKEN; the
 daemon sets both when it starts an agent.";
 
@@ -206,6 +220,7 @@ fn has_json(args: &[String]) -> bool {
     let before_text = match word(0) {
         Some("file" | "choose" | "show" | "search" | "refine") => 2,
         Some("set" | "rule" | "overturn") => 3,
+        Some("offering") => 4,
         Some("review") if word(2) == Some("block") => 3,
         Some("ready") => args.iter().position(|a| a == REPLY).unwrap_or(args.len()),
         _ => args.len(),
@@ -318,6 +333,26 @@ fn experiment_start(
         },
         origin: gate.map_or_else(|| Origin::Person("person".into()), Origin::Gate),
         replay,
+    })
+}
+
+/// The analyst's offer from its JSON, whose role may be written as a role's
+/// word (`author`) or as the core writes it (`Author`).
+pub(crate) fn offer(
+    mut value: serde_json::Value,
+) -> Result<temet_work_core::offering::Offer, String> {
+    if let Some(role) = value
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|r| Role::parse(r).ok())
+    {
+        value["role"] = serde_json::to_value(role).map_err(|e| e.to_string())?;
+    }
+    serde_json::from_value(value).map_err(|e| {
+        format!(
+            "the offer is JSON with project, role, pattern, change, expects_fix and \
+             expects_break: {e}"
+        )
     })
 }
 
@@ -469,6 +504,7 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
                 issue: issue(words.first().copied())?,
                 project: words.get(1).map(|p| ProjectId::new(p.as_str())),
                 by_commit,
+                hide: Vec::new(),
             })
         }
         "ci" => {
@@ -500,6 +536,7 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
                     project,
                     pattern: text,
                     at,
+                    hide: Vec::new(),
                 })
             }
         }
@@ -946,6 +983,80 @@ pub fn request_in_session(
         "investigated" => Command::Investigated {
             group: GroupId::new(arg(1, "GROUP")?),
         },
+        "offer" => {
+            if let Some(extra) = args.get(2) {
+                return Err(format!("offer takes one FILE, not also {extra}"));
+            }
+            let text = read(Path::new(arg(1, "FILE")?))?;
+            let value =
+                serde_json::from_str(&text).map_err(|e| format!("the offer is not JSON: {e}"))?;
+            Command::Offer {
+                offer: Box::new(offer(value)?),
+            }
+        }
+        "analysed" => Command::Analysed {
+            group: GroupId::new(arg(1, "GROUP")?),
+        },
+        "offerings" => {
+            if let Some(extra) = args.get(1) {
+                return Err(format!("offerings takes nothing, not {extra}"));
+            }
+            Command::Offerings
+        }
+        "offering" => match arg(1, "overturn")? {
+            "overturn" => {
+                let s = arg(2, "ID")?;
+                let id = s.parse::<u64>().map_err(|_| {
+                    format!("{s} is not an offering's number; `temet-work offerings` lists them")
+                })?;
+                let gate = temet_work_core::offering::Gate::parse(arg(3, "GATE")?)?;
+                let reason = args.get(4..).unwrap_or_default().join(" ");
+                if reason.trim().is_empty() {
+                    return Err(format!("missing REASON\n\n{USAGE}"));
+                }
+                Command::OverturnOffering {
+                    id: temet_work_core::ids::OfferingId(id),
+                    gate,
+                    reason,
+                }
+            }
+            other => return Err(format!("offering takes overturn, not {other}\n\n{USAGE}")),
+        },
+        "steps" => {
+            let (rest, project) = take(args, "--project")?;
+            let open = rest.iter().any(|a| a == "--open");
+            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--open").collect();
+            let issue = rest.get(1).map(|s| parsed_issue(s)).transpose()?;
+            if let Some(extra) = rest.get(2) {
+                return Err(format!("steps takes one ISSUE, not also {extra}"));
+            }
+            match (issue, project) {
+                (Some(issue), None) => Command::Steps {
+                    issue: Some(issue),
+                    project: None,
+                    open,
+                },
+                (None, Some(p)) => Command::Steps {
+                    issue: None,
+                    project: Some(ProjectId::new(p)),
+                    open,
+                },
+                _ => {
+                    return Err(format!(
+                        "steps takes one ISSUE, or --project PROJECT\n\n{USAGE}"
+                    ));
+                }
+            }
+        }
+        "text" => {
+            if let Some(extra) = args.get(3) {
+                return Err(format!("text takes PROJECT and KEY, not also {extra}"));
+            }
+            Command::Text {
+                project: ProjectId::new(arg(1, "PROJECT")?),
+                key: arg(2, "KEY")?.to_string(),
+            }
+        }
         other => return Err(format!("no command {other}\n\n{USAGE}")),
     };
     Ok(Request::new(by, command))
@@ -1150,6 +1261,7 @@ pub(crate) mod tests {
                 issue: IssueId::new("watch", "12"),
                 project: None,
                 by_commit: false,
+                hide: Vec::new(),
             })
         );
         assert_eq!(
@@ -1158,6 +1270,7 @@ pub(crate) mod tests {
                 issue: IssueId::new("city", "12"),
                 project: Some(ProjectId::new("guild")),
                 by_commit: true,
+                hide: Vec::new(),
             })
         );
         assert_eq!(
@@ -1188,6 +1301,7 @@ pub(crate) mod tests {
                 project: ProjectId::new("watch"),
                 pattern: "fn rota --json".into(),
                 at: Some(At::Commit("1a2b3c4d".into())),
+                hide: Vec::new(),
             })
         );
         for (words, refused) in [
@@ -1668,6 +1782,102 @@ pub(crate) mod tests {
                 group: GroupId::new("watch")
             })
         );
+    }
+
+    #[test]
+    fn the_analysts_commands_and_the_step_and_text_reads_become_their_commands() {
+        use temet_work_core::offering::{Change, Gate, Offer};
+        let offer = r#"{"project": "ankh", "role": "author", "pattern": "authors miss the rota's edge cases",
+            "change": {"kind": "agent", "model": "opus"}, "expects_fix": ["7"]}"#;
+        let from_stdin = |p: &Path| {
+            assert_eq!(p, Path::new("-"));
+            Ok(offer.to_string())
+        };
+        assert_eq!(
+            request(&args("offer -"), None, from_stdin).map(|r| r.command),
+            Ok(Command::Offer {
+                offer: Box::new(Offer {
+                    project: ProjectId::new("ankh"),
+                    role: Role::Author,
+                    pattern: "authors miss the rota's edge cases".into(),
+                    change: Change::Agent {
+                        runtime: None,
+                        model: Some("opus".into()),
+                        effort: None,
+                    },
+                    expects_fix: vec!["7".into()],
+                    expects_break: Vec::new(),
+                }),
+            })
+        );
+        assert!(
+            request(&args("offer -"), None, |_| Ok("{}".into()))
+                .is_err_and(|why| why.contains("the offer is JSON")),
+        );
+        assert_eq!(
+            request(&args("analysed watch"), None, no_files).map(|r| r.command),
+            Ok(Command::Analysed {
+                group: GroupId::new("watch")
+            })
+        );
+        assert_eq!(
+            request(&args("offerings"), None, no_files).map(|r| r.command),
+            Ok(Command::Offerings)
+        );
+        assert_eq!(
+            request(
+                &args("offering overturn 3 holdout the replay ran --json on the wrong clock"),
+                None,
+                no_files
+            )
+            .map(|r| r.command),
+            Ok(Command::OverturnOffering {
+                id: temet_work_core::ids::OfferingId(3),
+                gate: Gate::Holdout,
+                reason: "the replay ran --json on the wrong clock".into(),
+            })
+        );
+        for refused in [
+            "offering overturn 3 holdout",
+            "offering overturn three holdout why",
+            "offering overturn 3 tuesday why",
+            "offering keep 3",
+        ] {
+            assert!(
+                request(&args(refused), None, no_files).is_err(),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            request(&args("steps ankh#7"), None, no_files).map(|r| r.command),
+            Ok(Command::Steps {
+                issue: Some(IssueId::new("ankh", "7")),
+                project: None,
+                open: false,
+            })
+        );
+        assert_eq!(
+            request(&args("steps --project ankh --open"), None, no_files).map(|r| r.command),
+            Ok(Command::Steps {
+                issue: None,
+                project: Some(ProjectId::new("ankh")),
+                open: true,
+            })
+        );
+        for refused in ["steps", "steps ankh#7 --project ankh", "steps ankh"] {
+            assert!(
+                request(&args(refused), None, no_files).is_err(),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            request(&args("text ankh step/6/1/gathered"), None, no_files).map(|r| r.command),
+            Ok(Command::Text {
+                project: ProjectId::new("ankh"),
+                key: "step/6/1/gathered".into(),
+            })
+        );
+        assert!(request(&args("text ankh"), None, no_files).is_err());
     }
 
     #[test]

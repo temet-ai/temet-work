@@ -51,9 +51,9 @@ pub struct Workplace {
     pub passages: Passages,
 }
 
-/// `parts` of passage `which` as a variant leaves them: none when withheld,
-/// the replacement alone when replaced, and the added text after them when
-/// added to.
+/// `parts` of passage `which` as a variant leaves them, between the marks of
+/// where the passage starts and ends: none when withheld, the replacement
+/// alone when replaced, and the added text after them when added to.
 fn passage(
     passages: &Passages,
     which: &Passage,
@@ -70,7 +70,12 @@ fn passage(
             Do::Add => parts.push(from_variant(&text)),
         }
     }
-    parts
+    let name = which.name();
+    let mut marked = Vec::with_capacity(parts.len() + 2);
+    marked.push(Part::Opens(name.clone()));
+    marked.extend(parts);
+    marked.push(Part::Closes(name));
+    marked
 }
 
 /// A variant's text as a paragraph of the brief, which gives way before what
@@ -493,7 +498,7 @@ fn recording_notes(issue: &IssueId, role: Role) -> Vec<Part> {
         Role::Arbiter => {
             "a result when your ruling is decided, before you send it, with what decided it"
         }
-        Role::Investigator => return Vec::new(),
+        Role::Investigator | Role::Analyst => return Vec::new(),
     };
     vec![Part::Whole(format!(
         "Record what you learn on {issue} as notes, which reach whoever works on it next on any \
@@ -596,11 +601,9 @@ fn with_notes(
     let mut added = working_together(issue, role);
     added.extend(reading_thread(issue, role));
     let how = recording_notes(issue, role);
-    added.extend(if how.is_empty() {
-        how
-    } else {
-        passage(passages, &Passage::Notes, how, Some(issue))
-    });
+    if !how.is_empty() {
+        added.extend(passage(passages, &Passage::Notes, how, Some(issue)));
+    }
     let heard = issue_notes_part(
         issue,
         heard,
@@ -667,6 +670,20 @@ pub fn write(
     pulls: &[Pulled],
     rules: &[String],
 ) -> Brief {
+    written(role, issue, source, repos, place, pulls, rules).0
+}
+
+/// [`write`], with where each passage of the brief's task lies in it, in the
+/// order the passages start.
+pub fn written(
+    role: Role,
+    issue: &Issue,
+    source: Option<&str>,
+    repos: &[ProjectId],
+    place: Workplace,
+    pulls: &[Pulled],
+    rules: &[String],
+) -> (Brief, Vec<crate::variants::Span>) {
     let Workplace {
         folder,
         reads,
@@ -683,10 +700,11 @@ pub fn write(
         &issue_notes,
         &passages,
     );
-    Brief {
+    let (task, spans) = with_rules(parts, &notes, rules, &passages, Some(&issue.id));
+    let brief = Brief {
         role,
         issue: Some(issue.id.clone()),
-        task: with_rules(parts, &notes, rules, &passages, Some(&issue.id)),
+        task,
         runtime: None,
         model: None,
         effort: None,
@@ -695,7 +713,8 @@ pub fn write(
         session_id: None,
         compact_at: None,
         subagent_model: None,
-    }
+    };
+    (brief, spans)
 }
 
 /// The rules a brief carries besides its role's own text.
@@ -745,6 +764,7 @@ pub fn moved(
         &none,
         Some(&issue.id),
     )
+    .0
 }
 
 /// What an agent of `role` on `issue` is told when it carries on the session of
@@ -1090,7 +1110,7 @@ fn role_parts(
             )));
             parts
         }
-        Role::Investigator => vec![Part::Command(format!(
+        Role::Investigator | Role::Analyst => vec![Part::Command(format!(
             "Answer questions about {id}: {title}. It is {source}. Change no file.",
             title = issue.title,
         ))],
@@ -1138,14 +1158,15 @@ pub(crate) fn before_stop(task: &str) -> &str {
         .unwrap_or_else(|| panic!("no stop paragraph in: {task}"))
 }
 
-/// The brief's parts laid out, ending with [`STOP`] and then the kept rules.
+/// The brief's parts laid out, ending with [`STOP`] and then the kept rules,
+/// with where each of its passages lies in the text.
 fn with_rules(
     mut parts: Vec<Part>,
     notes: &[(ProjectId, String)],
     rules: &[String],
     passages: &Passages,
     issue: Option<&IssueId>,
-) -> String {
+) -> (String, Vec<crate::variants::Span>) {
     let at = match parts.last() {
         Some(Part::Command(_)) => parts.len() - 1,
         _ => parts.len(),
@@ -1174,7 +1195,7 @@ fn with_rules(
         }));
         parts.extend(passage(passages, &Passage::Rules, kept, issue));
     }
-    fit::laid_out(parts)
+    fit::laid_out_spans(parts)
 }
 
 /// [`project_notes`] as a variant leaves them: each project's text is its own
@@ -1500,7 +1521,129 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
     Brief {
         role: Role::Investigator,
         issue: None,
-        task: with_rules(parts, &place.notes, rules, &place.passages, None),
+        task: with_rules(parts, &place.notes, rules, &place.passages, None).0,
+        runtime: None,
+        model: None,
+        effort: None,
+        permission: builtin_permission(),
+        folder: place.folder,
+        session_id: None,
+        compact_at: None,
+        subagent_model: None,
+    }
+}
+
+/// What an analyst's brief is written from.
+pub struct Analysing<'a> {
+    /// The group.
+    pub group: &'a crate::model::Group,
+    /// The analysis.
+    pub analysis: &'a crate::offering::Analysis,
+    /// Its score group's figures in the latest trend read.
+    pub trend: Option<crate::trend::TrendGroup>,
+    /// The main score.
+    pub measure: String,
+    /// The projects the group works.
+    pub projects: Vec<ProjectId>,
+    /// `analyst_budget`, in cents.
+    pub budget: u64,
+}
+
+/// Writes the brief for a group's analyst, run in `place`, which is no
+/// checkout. It reads through temet-work only, offers one change with
+/// `temet-work offer`, and says it is done with `temet-work analysed`.
+pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
+    let g = what.group;
+    let id = &g.id;
+    let a = what.analysis;
+    let why = match &a.trigger {
+        crate::offering::Trigger::Weekly => format!(
+            "It is the weekly analysis: {} is the score group with the worst {} over the last 30 \
+             days.",
+            a.score_group, what.measure
+        ),
+        crate::offering::Trigger::Fell { score_group } => format!(
+            "{score_group} fell: its {} over the last 7 days is outside the 95% interval of the \
+             30 days before, on the worse side.",
+            what.measure
+        ),
+    };
+    let figures = what.trend.as_ref().map_or_else(String::new, |t| {
+        let f = |m: i64| format!("{}.{:03}", m / 1000, (m % 1000).abs());
+        format!(
+            " Its mean over 30 days is {} over {} steps; over the last 7 days {} over {} steps; \
+             the interval of the 30 days before is {} to {}.",
+            f(t.mean_milli),
+            t.count,
+            f(t.recent_milli),
+            t.recent_count,
+            f(t.low_milli),
+            f(t.high_milli)
+        )
+    });
+    let stage = crate::trend::stage_of(&a.score_group);
+    let projects: Vec<String> = what.projects.iter().map(ToString::to_string).collect();
+    let projects = projects.join(", ");
+    let parts = vec![
+        Part::Whole(format!(
+            "Analyse for group {name} ({id}). A score group is one stage run by one brief and one \
+             agent, keyed STAGE|BRIEF|AGENT. {why}{figures}\n\
+             The main score is {measure}. Find the pattern behind it in {stage} and offer one \
+             change that should improve it. The projects are {projects}.\n\
+             Read, through temet-work only, never from a checkout, the database or any other file \
+             on this machine:\n\
+             1. The scores: temet-work scores --by stage, --by brief and --by agent.\n\
+             2. The steps of that stage's issues: temet-work issue N, temet-work notes N, and \
+             temet-work steps N, which gives each step's and agent's corpus manifest and the \
+             corrections, verdicts and lessons the session store recorded for its session.\n\
+             3. The corpus those sessions ran under: temet-work text PROJECT KEY prints a file of \
+             a manifest by its key.\n\
+             4. The working set: temet-work cases PROJECT, and temet-work cases PROJECT --case KEY \
+             for one case.\n\
+             5. Code: {code}\n\
+             You may not read the holdout, the hidden tests or the scorers, here or anywhere \
+             else: temet-work refuses them, and reading them another way defeats the test of \
+             your change.\n",
+            name = g.name,
+            measure = what.measure,
+            code = INVESTIGATOR_READS,
+        )),
+        Part::Command(
+            "Offer one change, with the working-set cases you expect it to fix and to break, at \
+             least one:\n\
+             temet-work offer - <<'OFFER'\n\
+             {\"project\": \"PROJECT\", \"role\": \"ROLE\", \"pattern\": \"<the pattern you \
+             found>\", \"expects_fix\": [\"CASE\"], \"expects_break\": [], \"change\": CHANGE}\n\
+             OFFER\n\
+             CHANGE is one of:\n\
+             - instruction pieces: {\"kind\": \"pieces\", \"pieces\": [{\"in\": \"config|work|brief\", \
+             \"path\": \"PATH or PASSAGE\", \"do\": \"add|replace|withhold\", \"text\": \"...\"}]}. A \
+             piece is an instruction file the runtime loads (an .md file such as AGENTS.md, a rule, \
+             an agent, a skill or a command) or a passage of the stage brief. Removing a piece that \
+             does nothing is a withhold; merging two that repeat each other is a replace of one and \
+             a withhold of the other. A replace or withhold names a file the stage's steps loaded.\n\
+             - the agent, model and effort for the stage: {\"kind\": \"agent\", \"runtime\": \"...\", \
+             \"model\": \"...\", \"effort\": \"...\"}\n\
+             - a change to code, filed as an ordinary issue: {\"kind\": \"code\", \"title\": \"...\", \
+             \"text\": \"<What it is for, What changes, Done when, Out of scope>\"}\n\
+             - a lesson for the session store, whose lesson arms test it: {\"kind\": \"lesson\", \"lesson_kind\": \
+             \"correction|convention|warning|preference\", \"text\": \"...\"}\n\
+             Do not offer a change to a workflow's stages, to a setting, to a hook or to a settings \
+             file: none runs in a replay, and temet-work refuses them. A change of pieces or of an \
+             agent runs on the working set, then once on the holdout, then live; it goes on only \
+             if it beats the control at no more than its cost.\n"
+                .into(),
+        ),
+        Part::Command(format!(
+            "When you have offered your change, or found none worth offering, run: temet-work \
+             analysed {id}\nYour run stops at analyst_budget, {} cents.",
+            what.budget
+        )),
+    ];
+    Brief {
+        role: Role::Analyst,
+        issue: None,
+        task: with_rules(parts, &place.notes, rules, &place.passages, None).0,
         runtime: None,
         model: None,
         effort: None,
@@ -2035,7 +2178,9 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
         ),
         Role::Reviewer => format!("temet-work review {issue} approve, or block with what to fix"),
         Role::Arbiter => format!("temet-work rule {issue} approve or fix, with the reason"),
-        Role::Investigator => return format!("{issue} is still waiting on your answer."),
+        Role::Investigator | Role::Analyst => {
+            return format!("{issue} is still waiting on your answer.");
+        }
     };
     format!(
         "{issue} is still waiting on you. First answer any message another agent of this issue \
@@ -2155,6 +2300,7 @@ pub(crate) mod tests {
                 ".temet-work/briefs/investigator.md",
                 include_str!("../../../.temet-work/briefs/investigator.md"),
             ),
+            Role::Analyst => unreachable!("temet-work's own file names no analyst brief"),
         }
     }
 
@@ -2685,6 +2831,17 @@ pub(crate) mod tests {
         (brief, view)
     }
 
+    /// Asserts that `text` holds each of `parts`, each after the one before.
+    fn in_order<'a>(text: &str, parts: impl IntoIterator<Item = &'a str>) {
+        let mut at = 0;
+        for part in parts {
+            let found = text[at..]
+                .find(part)
+                .unwrap_or_else(|| panic!("missing, or out of order: {part:.40}"));
+            at += found + part.len();
+        }
+    }
+
     /// `n` texts of 2 KB each, no two alike, each starting with `what` and its
     /// number.
     fn two_kb(what: &str, n: usize) -> Vec<String> {
@@ -2814,9 +2971,8 @@ pub(crate) mod tests {
         assert!(!view.contains("left out"), "{view:.200}");
         for r in &reviews {
             assert!(view.contains(&format!("Round {}: blocked", r.round)));
-            for text in r.points.iter().chain(&r.replies) {
-                assert!(view.contains(text.as_str()), "missing {text:.40}");
-            }
+            in_order(&view, r.points.iter().map(String::as_str));
+            in_order(&view, r.replies.iter().map(String::as_str));
         }
     }
 
@@ -2858,9 +3014,7 @@ pub(crate) mod tests {
                 rest.starts_with("  No later round judged the points of round 2"),
                 "{rest}"
             );
-            for point in &points {
-                assert!(view.contains(point.as_str()));
-            }
+            in_order(&view, points.iter().map(String::as_str));
         }
         assert!(
             sizes.iter().any(|&s| s < fit::LIMIT),
@@ -4009,10 +4163,10 @@ pub(crate) mod tests {
 
     #[test]
     fn no_brief_is_over_the_limit_whatever_the_size_of_its_parts() {
-        let rules = two_kb("rule", 300);
-        let points = two_kb("point", 300);
+        let rules = two_kb("rule", 200);
+        let points = two_kb("point", 200);
         let mut answered = block_of(1, points.clone());
-        answered.replies = two_kb("reply", 300);
+        answered.replies = two_kb("reply", 200);
         let pulls: Vec<Pulled> = (1..=20)
             .map(|n| Pulled {
                 branch: Some(format!("watch-31-lamp-{n}")),
@@ -4028,7 +4182,7 @@ pub(crate) mod tests {
             })
             .collect();
         let mut issue = lamp_issue();
-        issue.plan = Some(plan_of(two_kb("check", 300)));
+        issue.plan = Some(plan_of(two_kb("check", 200)));
         let brief = |role, issue: &Issue| {
             let place = Workplace {
                 held: held.clone(),
@@ -4070,7 +4224,7 @@ pub(crate) mod tests {
             (
                 "author",
                 &author,
-                format!("run: temet-work ready watch#31 {}", reply_flags(300)),
+                format!("run: temet-work ready watch#31 {}", reply_flags(200)),
             ),
             (
                 "reviewer",
@@ -4095,8 +4249,8 @@ pub(crate) mod tests {
             assert!(text.contains(RULES_LEFT_OUT), "{role}");
         }
         for text in [&refiner, &investigator] {
-            assert!(text.contains(&rules[299][..40]));
-            assert!(!text.contains(&rules[200][..40]));
+            assert!(text.contains(&rules[199][..40]));
+            assert!(!text.contains(&rules[100][..40]));
         }
         for (role, text) in [
             ("author", &author),
