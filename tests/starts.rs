@@ -37,7 +37,12 @@ fn appended_marks_are_read_back_and_counted() {
 fn the_shipped_unit_stops_where_health_fails_and_tells_the_webhooks() {
     use temet_work_core::starts::{BUDGET, WINDOW_MS};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/systemd");
-    let unit = std::fs::read_to_string(dir.join("temet-workd.service")).expect("the unit");
+    let unit = std::fs::read_to_string(dir.join("temet-workd.service.d/limits.conf"))
+        .expect("the drop-in");
+    let base = std::fs::read_to_string(dir.join("temet-workd.service")).expect("the base unit");
+    for key in ["StartLimit", "OnFailure", "Restart"] {
+        assert!(!base.contains(key), "{key} is only in the drop-in: {base}");
+    }
     let value = |key: &str| {
         unit.lines()
             .find_map(|l| l.strip_prefix(&format!("{key}=")))

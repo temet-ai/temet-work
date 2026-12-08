@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for pre-commit and commit-msg, scripts/scope and scripts/clean-worktrees, in
+# Tests for pre-commit and commit-msg, scripts/scope, scripts/clean-worktrees and the unit
+# steps of scripts/install-daemon, in
 # throwaway repositories with a throwaway word list. Run on Linux and on the Mac.
 set -euo pipefail
 # A session's commits are checked against its branch's folders; the word tests are not.
@@ -231,5 +232,42 @@ for w in squashed open dirty; do old "$work/$w"; done
 for w in open dirty recent; do
     [ -d "$work/$w" ] && echo "ok   keeps $w" || { echo "FAIL keeps $w"; fails=$((fails + 1)); }
 done
+
+# scripts/install-daemon: stub cargo, uname, systemctl and the installed programs, so it runs
+# its unit steps on Linux and on the Mac without building or touching the person's systemd.
+stubs="$work/stubs"
+mkdir -p "$stubs"
+printf '#!/bin/sh\nfor a; do prefix=$a; done\nmkdir -p "$prefix/bin"\nprintf "#!/bin/sh\\nexit 0\\n" > "$prefix/bin/temet-workd"\nprintf "#!/bin/sh\\nexit 0\\n" > "$prefix/bin/temet-work"\nchmod +x "$prefix/bin/temet-workd" "$prefix/bin/temet-work"\n' > "$stubs/cargo"
+printf '#!/bin/sh\necho Linux\n' > "$stubs/uname"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$work/systemctl.log" > "$stubs/systemctl"
+chmod +x "$stubs"/*
+install_daemon() { # CONFIG_HOME PREFIX
+    PATH="$stubs:$PATH" XDG_CONFIG_HOME="$1" XDG_STATE_HOME="$work/state" \
+        "$here/../install-daemon" "$2" > "$work/install.out" 2>&1
+}
+check() { # DESCRIPTION COMMAND...
+    local what=$1
+    shift
+    if "$@"; then echo "ok   $what"; else echo "FAIL $what"; fails=$((fails + 1)); fi
+}
+mine="$work/mine/systemd/user"
+mkdir -p "$mine"
+printf '[Service]\nEnvironment=PATH=/usr/bin\nEnvironment=HTTPS_PROXY=http://proxy.example.com:3128\nWorkingDirectory=%%h\nExecStart=/bin/sh -c "GITHUB_TOKEN=$(cat %%h/token) exec %%h/.local/bin/temet-workd"\n' > "$mine/temet-workd.service"
+cp "$mine/temet-workd.service" "$work/before.service"
+install_daemon "$work/mine" "$work/watch"
+check "install-daemon runs with stubs" grep -q "up and healthy" "$work/install.out"
+check "a machine's own service unit is left byte for byte" cmp -s "$work/before.service" "$mine/temet-workd.service"
+check "and no copy of it is made" test ! -e "$mine/temet-workd.service.bak"
+check "it says it kept the unit" grep -q "kept $mine/temet-workd.service," "$work/install.out"
+check "the drop-in is the shipped one" cmp -s "$here/../systemd/temet-workd.service.d/limits.conf" "$mine/temet-workd.service.d/limits.conf"
+check "the failure unit runs the program from PREFIX" grep -qx "ExecStart=$work/watch/bin/temet-work daemon-failed" "$mine/temet-workd-failed.service"
+check "a missing socket unit is written" test -e "$mine/temet-workd.socket"
+check "it says which files it wrote" grep -q "wrote $mine/temet-workd.service.d/limits.conf" "$work/install.out"
+check "systemd reloads the units" grep -qx -- "--user daemon-reload" "$work/systemctl.log"
+fresh="$work/fresh/systemd/user"
+install_daemon "$work/fresh" "$work/watch"
+check "a missing service unit is written, running PREFIX/bin" grep -qx "ExecStart=$work/watch/bin/temet-workd" "$fresh/temet-workd.service"
+check "it says it wrote the service unit" grep -q "wrote $fresh/temet-workd.service$" "$work/install.out"
+check "and the drop-in beside it" test -e "$fresh/temet-workd.service.d/limits.conf"
 
 [ "$fails" -eq 0 ] && echo "all hook tests pass" || { echo "$fails failed"; exit 1; }
