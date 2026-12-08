@@ -532,7 +532,7 @@ fn recorded_files_come_first_and_a_variants_add_appends_to_their_text() {
     };
     let withhold = Piece {
         place: Place::Config,
-        path: "CLAUDE.md".into(),
+        path: "RULES.md".into(),
         action: Do::Withhold,
         text: None,
     };
