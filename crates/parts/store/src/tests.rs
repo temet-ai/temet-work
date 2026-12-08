@@ -346,21 +346,6 @@ pub fn piece_and_gate() -> (temet_work_core::gate::Piece, temet_work_core::gate:
     (piece, gate)
 }
 
-/// Puts [`piece_and_gate`] in `batch` and in `world`, as a host whose gate ran would.
-fn with_piece_and_gate(batch: &mut Batch, world: &mut World) {
-    let (piece, gate) = piece_and_gate();
-    batch.changes.put.insert(
-        ObjectKey::Piece(piece.key.clone()),
-        Object::Piece(Box::new(piece.clone())),
-    );
-    batch.changes.put.insert(
-        ObjectKey::Gate(gate.id),
-        Object::Gate(Box::new(gate.clone())),
-    );
-    world.pieces.insert(piece.key.clone(), piece);
-    world.gates.insert(gate.id, gate);
-}
-
 /// The batches a host makes of `events`, each event a second after the one
 /// before, and the world they replay to.
 pub fn made(events: Vec<Vec<Event>>) -> (Vec<Batch>, World) {
@@ -405,9 +390,8 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     let events = batches();
     let (_, before_last) = made(events[..events.len() - 1].to_vec());
-    let (mut first, mut whole) = made(events);
-    let mut last = first.pop().expect("a last batch");
-    with_piece_and_gate(&mut last, &mut whole);
+    let (mut first, whole) = made(events);
+    let last = first.pop().expect("a last batch");
     let mut rest = first.split_off(1);
     block_on(store.commit(first)).map_err(|e| format!("a commit failed: {e}"))?;
     let second = rest.remove(0);
