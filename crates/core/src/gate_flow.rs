@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     CORPORA, CacheCheck, Conflict, DAY_MS, DECISION_OPTIONS, DayLoads, EffectSource, Gate,
-    GateChange, GateCost, GateEffect, GateReplay, GateState, GateWrite, HASHES_KEPT, Judgement,
-    LOAD_DAYS, NO_REVIEWER, NearDuplicate, Piece, PieceChange, PieceKey, PieceScope, ProposedText,
-    Proposer, REPLAY_TRIES, REPLAYED_STAGES, REVIEW_TRIES, REVIEWER_START_MS, ReplayState,
-    Resolution, ReviewCheck, ReviewState, ScoreDiff, Seen, TextRef, WriteText, breaks_cache,
-    cache_check, is_final, judge, place_of, role_of_stage, tokens, turned, turned_cache,
+    GateChange, GateCost, GateEffect, GateReplay, GateState, HASHES_KEPT, Judgement, LOAD_DAYS,
+    NO_REVIEWER, NearDuplicate, Piece, PieceChange, PieceKey, PieceScope, ProposedText, Proposer,
+    REPLAY_TRIES, REPLAYED_STAGES, REVIEW_TRIES, REVIEWER_START_MS, ReplayState, Resolution,
+    ReviewCheck, ReviewState, ScoreDiff, Seen, TextRef, WriteText, breaks_cache, cache_check,
+    is_final, judge, place_of, role_of_stage, tokens, turned, turned_cache,
 };
 use crate::corpus::{Half, Side, Subject};
 use crate::effect::{Effect, ReplayFor};
@@ -1729,24 +1729,37 @@ impl World {
         })
     }
 
-    /// The pull request each gate's first write still needs, as after a restart lost the
-    /// one asked for: a work write with no pull request that no start has shown.
+    /// The code-host write each gate's last write still needs, as after a restart lost the
+    /// one asked for: a work write the code host has not carried out and no start has
+    /// shown. A withdrawal is asked for only when the write before it has a pull request.
     pub(crate) fn missing_gate_writes(&self) -> Vec<Effect> {
         if self.held {
             return Vec::new();
         }
-        self.gates
-            .values()
-            .filter(|g| g.offering.is_none() && g.writes.len() == 1)
-            .filter(|g| {
-                g.writes[0].pull.is_none()
-                    && !g.writes[0].applied
-                    && g.changes
-                        .iter()
-                        .any(|c| matches!(c.piece.scope, PieceScope::Work(_)))
-            })
-            .map(|g| Effect::ProposeFiles { gate: g.id })
-            .collect()
+        let mut out = Vec::new();
+        for g in self.gates.values().filter(|g| g.offering.is_none()) {
+            let Some(write) = g.writes.len().checked_sub(1) else {
+                continue;
+            };
+            let w = &g.writes[write];
+            let work = g
+                .changes
+                .iter()
+                .any(|c| matches!(c.piece.scope, PieceScope::Work(_)));
+            if !work || w.carried || w.pull.is_some() || w.applied {
+                continue;
+            }
+            if !w.withdraws {
+                out.push(Effect::ProposeFiles { gate: g.id, write });
+            } else if write
+                .checked_sub(1)
+                .and_then(|b| g.writes.get(b))
+                .is_some_and(|b| b.pull.is_some())
+            {
+                out.push(Effect::Withdraw { gate: g.id, write });
+            }
+        }
+        out
     }
 
     /// The replay's start for gate `g`, try `tries`, or its end where it cannot run.
@@ -2437,9 +2450,14 @@ impl World {
                 }
             }
             Event::GateOverturned { gate, reason, .. } => self.apply_overturned(*gate, reason, out),
-            Event::FilesProposed { gate, pull } => {
-                if let Some(w) = self.gates.get_mut(gate).and_then(|g| g.writes.last_mut()) {
-                    w.pull = Some(pull.clone());
+            Event::FilesProposed { gate, write, pull } => {
+                if let Some(w) = self
+                    .gates
+                    .get_mut(gate)
+                    .and_then(|g| g.writes.get_mut(*write))
+                {
+                    w.pull.clone_from(pull);
+                    w.carried = true;
                 }
             }
             Event::GateWriteApplied { gate, write, .. } => {
@@ -2517,13 +2535,9 @@ impl World {
                 g.state = GateState::Passed;
                 g.why.clone_from(why);
                 if g.offering.is_none() && !trial && files && !g.landed {
-                    g.writes.push(GateWrite {
-                        text: WriteText::After,
-                        pull: None,
-                        applied: false,
-                    });
+                    let write = g.write(WriteText::After, false);
                     if work {
-                        out.push(Effect::ProposeFiles { gate });
+                        out.push(Effect::ProposeFiles { gate, write });
                     }
                 }
             }
@@ -2542,13 +2556,9 @@ impl World {
                 g.state = GateState::Reverted;
                 g.why.clone_from(why);
                 if files {
-                    g.writes.push(GateWrite {
-                        text: WriteText::Before,
-                        pull: None,
-                        applied: false,
-                    });
+                    let write = g.write(WriteText::Before, false);
                     if work {
-                        out.push(Effect::ProposeFiles { gate });
+                        out.push(Effect::ProposeFiles { gate, write });
                     }
                 }
                 if rule.is_some() {
@@ -2591,14 +2601,10 @@ impl World {
             GateState::Reverted => {
                 g.state = GateState::Kept;
                 if work || config {
-                    g.writes.push(GateWrite {
-                        text: WriteText::After,
-                        pull: None,
-                        applied: false,
-                    });
-                }
-                if work {
-                    out.push(Effect::Withdraw { gate });
+                    let write = g.write(WriteText::After, true);
+                    if work {
+                        out.push(Effect::Withdraw { gate, write });
+                    }
                 }
                 if rule.is_some() {
                     rule_state = Some(if keeps_rule {
@@ -2611,26 +2617,18 @@ impl World {
             GateState::Passed => {
                 g.state = GateState::Refused;
                 if !trial && (work || config) && g.offering.is_none() {
-                    g.writes.push(GateWrite {
-                        text: WriteText::Before,
-                        pull: None,
-                        applied: false,
-                    });
+                    let write = g.write(WriteText::Before, true);
                     if work {
-                        out.push(Effect::Withdraw { gate });
+                        out.push(Effect::Withdraw { gate, write });
                     }
                 }
             }
             GateState::Refused => {
                 g.state = GateState::Passed;
                 if !trial && (work || config) && g.offering.is_none() {
-                    g.writes.push(GateWrite {
-                        text: WriteText::After,
-                        pull: None,
-                        applied: false,
-                    });
+                    let write = g.write(WriteText::After, false);
                     if work {
-                        out.push(Effect::ProposeFiles { gate });
+                        out.push(Effect::ProposeFiles { gate, write });
                     }
                 }
             }

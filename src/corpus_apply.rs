@@ -23,9 +23,9 @@ struct Planned {
     text: Option<String>,
 }
 
-/// Writes the text of `gate`'s last write in each file it changes, for the config folders
-/// of `machine`, with `home` for a folder written from `~`. `text` reads a kept text. It
-/// checks every file before it writes any, and returns a line for each file.
+/// Writes `gate`'s last write in its config folder files on `machine`, `~` being `home`,
+/// with `text` reading each kept text; checks every file before writing any. Returns a line
+/// a file, a work folder file's saying its pull request carries it.
 pub fn apply(
     gate: &Gate,
     machine: &str,
@@ -37,7 +37,15 @@ pub fn apply(
         format!("{name} has no text to apply: it has neither passed nor been reverted")
     })?;
     let mut planned = Vec::new();
+    let mut lines = Vec::new();
     for change in &gate.changes {
+        if matches!(change.piece.scope, PieceScope::Work(_)) {
+            lines.push(format!(
+                "{} is in a work folder, so {name}'s pull request carries it",
+                change.piece.path
+            ));
+            continue;
+        }
         let file = file_of(change, machine, home)?;
         let (put, other) = match turn {
             WriteText::After => (&change.after, &change.before),
@@ -63,7 +71,12 @@ pub fn apply(
             text,
         });
     }
-    let mut lines = Vec::new();
+    if planned.is_empty() {
+        return Err(format!(
+            "{name} changes no config folder file: corpus apply writes only those, and a work \
+             folder's file goes in by its pull request"
+        ));
+    }
     let mut due = Vec::new();
     for p in planned {
         let now = held(&p.file)?;
@@ -223,6 +236,8 @@ pub(crate) mod tests {
                 text: turn,
                 pull: None,
                 applied: false,
+                withdraws: false,
+                carried: false,
             }],
             offering: None,
             texts: Default::default(),
@@ -287,6 +302,34 @@ pub(crate) mod tests {
         assert!(
             apply(&outside, "local", &dir, texts).is_err_and(|why| why.contains("inside")),
             "a path out of the config folder is refused"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_gate_that_also_changes_a_work_file_writes_its_config_half() {
+        let dir = scratch("mixed");
+        let file = dir.join("CLAUDE.md");
+        std::fs::write(&file, BEFORE).expect("before");
+        let mut mixed = gate(&dir, Some(AFTER), WriteText::After);
+        let mut work = mixed.changes[0].clone();
+        work.piece = PieceKey {
+            scope: PieceScope::Work(ProjectId::new("ankh-morpork/watch")),
+            path: "AGENTS.md".into(),
+        };
+        mixed.changes.push(work.clone());
+        let lines = apply(&mixed, "local", &dir, texts).expect("applied");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(AFTER));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("AGENTS.md is in a work folder")),
+            "{lines:?}"
+        );
+        mixed.changes = vec![work];
+        assert!(
+            apply(&mixed, "local", &dir, texts).is_err_and(|why| why.contains("no config folder")),
+            "a gate of work files only is refused"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -96,6 +96,16 @@ fn write(text: WriteText, pull: Option<&str>) -> GateWrite {
             address: format!("https://fake.example.com/{REPO}/pull/{n}"),
         }),
         applied: false,
+        withdraws: false,
+        carried: false,
+    }
+}
+
+/// A write of `text` that undoes the write before it.
+fn undoing(text: WriteText) -> GateWrite {
+    GateWrite {
+        withdraws: true,
+        ..write(text, None)
     }
 }
 
@@ -137,32 +147,45 @@ fn part(host: FakeCodeHost, texts: Option<Arc<dyn TextReader>>) -> CodeHosts {
     part
 }
 
-fn file(path: &str, text: Option<&str>) -> FileText {
+fn file(path: &str, text: Option<&str>, replaces: Option<&str>) -> FileText {
     FileText {
         path: path.into(),
         text: text.map(str::to_string),
+        replaces: replaces.map(crate::hash_of),
     }
 }
 
-fn proposed(number: &str) -> Outcome {
+/// Write `write` of gate 7 carried out with pull request `number`, or none.
+fn carried(write: usize, number: Option<&str>) -> Outcome {
     Outcome::Done {
         events: vec![Event::FilesProposed {
             gate: GateId(7),
-            pull: GatePull {
-                number: number.into(),
-                address: format!("https://fake.example.com/{REPO}/pull/{number}"),
-            },
+            write,
+            pull: number.map(|n| GatePull {
+                number: n.into(),
+                address: format!("https://fake.example.com/{REPO}/pull/{n}"),
+            }),
         }],
         effects: Vec::new(),
     }
 }
 
+fn proposed(number: &str) -> Outcome {
+    carried(0, Some(number))
+}
+
 fn propose() -> Effect {
-    Effect::ProposeFiles { gate: GateId(7) }
+    Effect::ProposeFiles {
+        gate: GateId(7),
+        write: 0,
+    }
 }
 
 fn withdraw() -> Effect {
-    Effect::Withdraw { gate: GateId(7) }
+    Effect::Withdraw {
+        gate: GateId(7),
+        write: 1,
+    }
 }
 
 fn open_pull(number: &str, branch: &str, state: PullState) -> (String, Pull) {
@@ -197,7 +220,10 @@ fn a_passed_proposal_puts_its_after_texts_on_its_branch_and_logs_the_pull_reques
             repo: REPO.into(),
             base: None,
             branch: "temet-work/gate-7".into(),
-            files: vec![file("AGENTS.md", Some(AFTER)), file("docs/ORDERS.md", None)],
+            files: vec![
+                file("AGENTS.md", Some(AFTER), Some(BEFORE)),
+                file("docs/ORDERS.md", None, Some(ORDERS))
+            ],
         }]
     );
     assert_eq!(part.problem(), None);
@@ -221,8 +247,8 @@ fn a_revert_puts_the_before_texts_back_on_its_own_branch_and_deletes_an_added_fi
     assert_eq!(
         asked[0].files,
         [
-            file("AGENTS.md", Some(BEFORE)),
-            file("docs/ORDERS.md", None)
+            file("AGENTS.md", Some(BEFORE), Some(AFTER)),
+            file("docs/ORDERS.md", None, Some(ORDERS))
         ]
     );
 }
@@ -258,19 +284,25 @@ fn withdrawing_closes_an_open_pull_request_and_leaves_one_closed_unmerged() {
         .push(open_pull("101", "temet-work/gate-7", PullState::Closed));
     let (closes, asked) = (Arc::clone(&host.closes), Arc::clone(&host.proposed));
     let mut part = part(host, Some(texts()));
-    let w = with(gate(vec![write(WriteText::After, Some("100"))]));
+    let w = with(gate(vec![
+        write(WriteText::After, Some("100")),
+        undoing(WriteText::Before),
+    ]));
     assert_eq!(
         carry_out_here(&mut part, &withdraw(), &w, 5_000),
-        Outcome::done()
+        carried(1, None)
     );
     assert_eq!(
         *closes.lock().expect("closes"),
         [(REPO.to_string(), "100".to_string())]
     );
-    let w = with(gate(vec![write(WriteText::After, Some("101"))]));
+    let w = with(gate(vec![
+        write(WriteText::After, Some("101")),
+        undoing(WriteText::Before),
+    ]));
     assert_eq!(
         carry_out_here(&mut part, &withdraw(), &w, 5_000),
-        Outcome::done()
+        carried(1, None)
     );
     assert_eq!(closes.lock().expect("closes").len(), 1);
     assert!(asked.lock().expect("proposed").is_empty());
@@ -288,29 +320,38 @@ fn withdrawing_a_merged_write_proposes_the_other_text_on_an_undo_or_restore_bran
     ));
     let asked = Arc::clone(&host.proposed);
     let mut part = part(host, Some(texts()));
-    let w = with(gate(vec![write(WriteText::After, Some("57"))]));
+    let w = with(gate(vec![
+        write(WriteText::After, Some("57")),
+        undoing(WriteText::Before),
+    ]));
     assert_eq!(
         carry_out_here(&mut part, &withdraw(), &w, 5_000),
-        proposed("100")
+        carried(1, Some("100"))
     );
-    let w = with(gate(vec![write(WriteText::Before, Some("58"))]));
+    let w = with(gate(vec![
+        write(WriteText::Before, Some("58")),
+        undoing(WriteText::After),
+    ]));
     assert_eq!(
         carry_out_here(&mut part, &withdraw(), &w, 5_000),
-        proposed("101")
+        carried(1, Some("101"))
     );
     let asked = asked.lock().expect("proposed");
     assert_eq!(asked[0].branch, "temet-work/undo-gate-7");
     assert_eq!(
         asked[0].files,
         [
-            file("AGENTS.md", Some(BEFORE)),
-            file("docs/ORDERS.md", Some(ORDERS))
+            file("AGENTS.md", Some(BEFORE), Some(AFTER)),
+            file("docs/ORDERS.md", Some(ORDERS), None)
         ]
     );
     assert_eq!(asked[1].branch, "temet-work/restore-gate-7");
     assert_eq!(
         asked[1].files,
-        [file("AGENTS.md", Some(AFTER)), file("docs/ORDERS.md", None)]
+        [
+            file("AGENTS.md", Some(AFTER), Some(BEFORE)),
+            file("docs/ORDERS.md", None, Some(ORDERS))
+        ]
     );
 }
 
@@ -328,7 +369,7 @@ fn a_failed_proposal_is_a_problem_and_is_tried_again_once_a_minute_later() {
     assert_eq!(
         part.problem().as_deref(),
         Some(
-            "gate-7: opening its pull request failed 1 time(s): GitHub is down; next attempt at 65000 ms"
+            "gate-7: opening the pull request of write 0 failed 1 time(s): GitHub is down; next attempt at 65000 ms"
         )
     );
     let early = part.due(&w, 64_999);
@@ -371,11 +412,11 @@ fn withdrawing_after_the_overturn_added_its_write_undoes_the_write_before_it() {
     let mut part = part(host, Some(texts()));
     let merged = with(gate(vec![
         write(WriteText::After, Some("57")),
-        write(WriteText::Before, None),
+        undoing(WriteText::Before),
     ]));
     assert_eq!(
         carry_out_here(&mut part, &withdraw(), &merged, 5_000),
-        proposed("100")
+        carried(1, Some("100"))
     );
     assert_eq!(
         asked.lock().expect("proposed")[0].branch,
@@ -383,16 +424,55 @@ fn withdrawing_after_the_overturn_added_its_write_undoes_the_write_before_it() {
     );
     let open = with(gate(vec![
         write(WriteText::After, Some("58")),
-        write(WriteText::Before, None),
+        undoing(WriteText::Before),
     ]));
     assert_eq!(
         carry_out_here(&mut part, &withdraw(), &open, 5_000),
-        Outcome::done()
+        carried(1, None)
     );
     assert_eq!(
         *closes.lock().expect("closes"),
         [(REPO.to_string(), "58".to_string())]
     );
+}
+
+#[test]
+fn a_proposal_whose_file_changed_since_the_gates_record_is_refused_by_its_path() {
+    let host = FakeCodeHost::default();
+    host.held.lock().expect("held").insert(
+        REPO.into(),
+        BTreeMap::from([
+            ("AGENTS.md".into(), "Carrot walks the night shift.\n".into()),
+            ("docs/ORDERS.md".into(), ORDERS.into()),
+        ]),
+    );
+    let mut part = part(host, Some(texts()));
+    let w = with(gate(vec![write(WriteText::After, None)]));
+    assert_eq!(
+        carry_out_here(&mut part, &propose(), &w, 5_000),
+        Outcome::done()
+    );
+    let problem = part.problem().expect("a problem");
+    assert!(
+        problem.contains("AGENTS.md changed since the gate's record"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn a_propose_for_a_write_an_overturn_followed_asks_nothing() {
+    let host = FakeCodeHost::default();
+    let asked = Arc::clone(&host.proposed);
+    let mut part = part(host, Some(texts()));
+    let w = with(gate(vec![
+        write(WriteText::After, None),
+        undoing(WriteText::Before),
+    ]));
+    assert_eq!(
+        carry_out_here(&mut part, &propose(), &w, 5_000),
+        Outcome::done()
+    );
+    assert!(asked.lock().expect("proposed").is_empty());
 }
 
 #[test]
@@ -424,7 +504,7 @@ fn a_before_text_kept_under_another_project_is_found_there() {
     );
     assert_eq!(
         asked.lock().expect("proposed")[0].files[0],
-        file("AGENTS.md", Some(BEFORE))
+        file("AGENTS.md", Some(BEFORE), Some(AFTER))
     );
 }
 

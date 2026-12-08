@@ -527,10 +527,10 @@ fn corpus_local(local: cli::CorpusLocal) -> ExitCode {
     let elsewhere = std::env::var(socket::DAEMON_VAR)
         .ok()
         .filter(|v| !v.is_empty());
-    if let (cli::CorpusLocal::Apply(_), Some(daemon)) = (local, elsewhere) {
+    if let (cli::CorpusLocal::Apply(_, None), Some(daemon)) = (&local, elsewhere) {
         eprintln!(
-            "corpus apply writes the files of the machine whose daemon it asks, and {}={daemon} \
-             names a daemon elsewhere: run corpus apply on that machine",
+            "{}={daemon} names a daemon on another machine, so corpus apply needs --machine \
+             NAME: this machine's name in that daemon's [[project.checkout]]",
             socket::DAEMON_VAR
         );
         return ExitCode::from(2);

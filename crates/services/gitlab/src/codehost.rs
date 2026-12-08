@@ -359,17 +359,30 @@ impl BlockingCodeHost for GitLab {
                 .to_string();
         let mut actions = Vec::new();
         for f in files {
-            let held = self
-                .api_if(&format!(
-                    "{at}/repository/files/{}?ref={start}",
-                    encode(&f.path)
-                ))?
-                .is_some();
-            let action = match (&f.text, held) {
+            let held = match self.api_if(&format!(
+                "{at}/repository/files/{}?ref={start}",
+                encode(&f.path)
+            ))? {
+                Some(found) => Some(
+                    found["content_sha256"]
+                        .as_str()
+                        .ok_or_else(|| {
+                            CodeHostError::Other(format!(
+                                "glab api gave no content_sha256 for {}",
+                                f.path
+                            ))
+                        })?
+                        .to_string(),
+                ),
+                None => None,
+            };
+            if !codehost::still_to_write(&f, held.as_deref())? {
+                continue;
+            }
+            let action = match (&f.text, held.is_some()) {
                 (Some(_), true) => "update",
                 (Some(_), false) => "create",
-                (None, true) => "delete",
-                (None, false) => continue,
+                (None, _) => "delete",
             };
             let mut one = json!({ "action": action, "file_path": f.path });
             if let Some(text) = f.text {
@@ -1030,11 +1043,53 @@ mod tests {
         }
     }
 
-    fn file(path: &str, text: Option<&str>) -> FileText {
+    fn file(path: &str, text: Option<&str>, replaces: Option<&str>) -> FileText {
         FileText {
             path: path.into(),
             text: text.map(str::to_string),
+            replaces: replaces.map(codehost::hash_of),
         }
+    }
+
+    #[test]
+    fn a_proposal_over_a_file_that_changed_since_the_gates_record_commits_nothing() {
+        use crate::fixture::{AGENTS, Proposing};
+        let glab = Proposing::default();
+        let mut host = GitLab::with(Box::new(glab.clone()));
+        for (files, path) in [
+            (
+                vec![file(
+                    "AGENTS.md",
+                    Some("Sam Vimes keeps the watch with Nobby.\n"),
+                    Some("Carrot keeps the watch.\n"),
+                )],
+                "AGENTS.md",
+            ),
+            (
+                vec![file(
+                    "docs/ORDERS.md",
+                    Some("Report at dawn.\n"),
+                    Some(AGENTS),
+                )],
+                "docs/ORDERS.md",
+            ),
+        ] {
+            let refused = host.propose_files(REPO, None, "temet-work/gate-7", files, "gate-7", "");
+            assert!(
+                refused.as_ref().is_err_and(|e| e
+                    .to_string()
+                    .contains(&format!("{path} changed since the gate's record"))),
+                "{refused:?}"
+            );
+        }
+        let commits = glab
+            .seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .filter(|a| a.iter().any(|w| w == "--input"))
+            .count();
+        assert_eq!(commits, 0);
     }
 
     #[test]
@@ -1043,9 +1098,17 @@ mod tests {
         let glab = Proposing::default();
         let mut host = GitLab::with(Box::new(glab.clone()));
         let files = vec![
-            file("AGENTS.md", Some("Sam Vimes keeps the watch with Nobby.\n")),
-            file("docs/ORDERS.md", Some("Report to the Yard at dawn.\n")),
-            file("docs/OLD.md", None),
+            file(
+                "AGENTS.md",
+                Some("Sam Vimes keeps the watch with Nobby.\n"),
+                Some(AGENTS),
+            ),
+            file(
+                "docs/ORDERS.md",
+                Some("Report to the Yard at dawn.\n"),
+                None,
+            ),
+            file("docs/OLD.md", None, None),
         ];
         let mut call = || {
             host.propose_files(
@@ -1088,7 +1151,7 @@ mod tests {
 
     #[test]
     fn a_proposal_on_a_branch_with_an_open_merge_request_gives_that_one() {
-        use crate::fixture::{PROPOSED, PROPOSED_BRANCH, Proposing};
+        use crate::fixture::{AGENTS, PROPOSED, PROPOSED_BRANCH, Proposing};
         let glab = Proposing::default();
         let mut host = GitLab::with(Box::new(glab.clone()));
         let proposed = host
@@ -1096,7 +1159,11 @@ mod tests {
                 REPO,
                 Some("main"),
                 PROPOSED_BRANCH,
-                vec![file("AGENTS.md", Some("Carrot keeps the watch.\n"))],
+                vec![file(
+                    "AGENTS.md",
+                    Some("Carrot keeps the watch.\n"),
+                    Some(AGENTS),
+                )],
                 "gate-3: change AGENTS.md",
                 "",
             )

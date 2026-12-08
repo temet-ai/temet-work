@@ -54,7 +54,7 @@ pub struct Proposal {
     pub repo: String,
     /// The branch, which no open pull request comes from yet.
     pub branch: String,
-    /// The files, each different from the default branch's.
+    /// The files, each different from the default branch's and replacing its text there.
     pub files: Vec<FileText>,
 }
 
@@ -208,7 +208,8 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
 }
 
 /// Proposing files gives a pull request, the same proposal again gives the same one, and
-/// closing it closes it, once.
+/// closing it closes it, once; proposing them over a text the base no longer holds is
+/// refused by path.
 fn check_proposal(host: &dyn CodeHost, p: &Proposal) -> Result<(), String> {
     let propose = || {
         block_on(host.propose_files(
@@ -244,7 +245,31 @@ fn check_proposal(host: &dyn CodeHost, p: &Proposal) -> Result<(), String> {
         "a closed pull request reads as closed",
     )?;
     block_on(host.close_pull(&p.repo, &first.number))
-        .map_err(|e| format!("closing a closed pull request: {e}"))
+        .map_err(|e| format!("closing a closed pull request: {e}"))?;
+    let stale: Vec<FileText> = p
+        .files
+        .iter()
+        .map(|f| FileText {
+            replaces: Some(::codehost::hash_of("a text no base holds\n")),
+            ..f.clone()
+        })
+        .collect();
+    let refused = block_on(host.propose_files(
+        &p.repo,
+        None,
+        &p.branch,
+        stale,
+        "Conformance: propose over a changed file",
+        "",
+    ));
+    let first_path = p.files.first().map_or("", |f| f.path.as_str());
+    ensure(
+        refused.is_err_and(|e| {
+            e.to_string()
+                .contains(&format!("{first_path} changed since the gate's record"))
+        }),
+        "a proposal over a file whose text is not the one it replaces is refused by its path",
+    )
 }
 
 /// The listing of the merged pull requests that closed an issue, and the read

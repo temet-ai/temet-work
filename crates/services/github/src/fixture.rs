@@ -540,6 +540,31 @@ mod pulls {
         (404, json!({ "message": "Not Found" }))
     }
 
+    /// `bytes` in standard base64, broken into lines of 60 as GitHub's contents answer is.
+    fn base64(bytes: &[u8]) -> String {
+        const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for (i, chunk) in bytes.chunks(3).enumerate() {
+            if i > 0 && i % 15 == 0 {
+                out.push('\n');
+            }
+            let b = [
+                chunk[0],
+                chunk.get(1).copied().unwrap_or(0),
+                chunk.get(2).copied().unwrap_or(0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for k in 0..4 {
+                if k <= chunk.len() {
+                    out.push(char::from(ABC[((n >> (18 - 6 * k)) & 63) as usize]));
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
     fn invalid(message: &str) -> (u16, Value) {
         (422, json!({ "message": message }))
     }
@@ -632,11 +657,14 @@ mod pulls {
                         .commits
                         .get(at)
                         .and_then(|(tree, _)| self.trees.get(tree))
-                        .is_some_and(|files| files.contains_key(file));
-                    if held {
-                        (200, json!({ "path": file, "type": "file" }))
-                    } else {
-                        not_found()
+                        .and_then(|files| files.get(file));
+                    match held {
+                        Some(text) => (
+                            200,
+                            json!({ "path": file, "type": "file", "encoding": "base64",
+                                    "content": base64(text.as_bytes()) }),
+                        ),
+                        None => not_found(),
                     }
                 }
                 ("POST", "/git/trees") => {

@@ -1,6 +1,6 @@
-//! A gate's writes at the code host: the pull request that puts its last write in place
-//! ([`Effect::ProposeFiles`]), and the undoing of that write ([`Effect::Withdraw`]). A write
-//! that fails is a problem line and is tried again [`GATE_RETRY_AFTER`] later.
+//! A gate's writes at the code host: a write's pull request ([`Effect::ProposeFiles`]), and
+//! the undoing of the write before one ([`Effect::Withdraw`]). A write that fails is a
+//! problem line and is tried again [`GATE_RETRY_AFTER`] later.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -16,13 +16,21 @@ use crate::{CodeHosts, FileText, ProposedPull, PullState, Route, millis, work};
 /// How long after a failed gate write it is tried again.
 pub const GATE_RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// Which of a gate's effects a write carries out.
+/// Which of a gate's effects a write carries out, with the index of the gate's write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// [`temet_work_core::Effect::ProposeFiles`].
-    Propose,
+    Propose(usize),
     /// [`temet_work_core::Effect::Withdraw`].
-    Withdraw,
+    Withdraw(usize),
+}
+
+impl Ask {
+    fn write(self) -> usize {
+        match self {
+            Self::Propose(w) | Self::Withdraw(w) => w,
+        }
+    }
 }
 
 /// A gate write waiting to start: asked while another of the gate's ran, or failed.
@@ -43,11 +51,12 @@ pub(crate) struct Gates {
     pending: BTreeMap<GateId, Pending>,
 }
 
-/// One file of a proposal: its path, and the key and hash of the text it gets, or none to
-/// delete it.
+/// One file of a proposal: its path, the key and hash of the text it gets or none to
+/// delete it, and the hash of the text it replaces, none when there is none.
 struct Wanted {
     path: String,
     text: Option<(String, String)>,
+    replaces: Option<String>,
 }
 
 /// A proposal worked out from a gate, before any text is read.
@@ -68,6 +77,14 @@ struct Proposal {
 pub(crate) struct GateWritten {
     gate: GateId,
     result: Result<Option<ProposedPull>, String>,
+}
+
+/// The other of a write's two texts: the one it replaces.
+fn other(text: WriteText) -> WriteText {
+    match text {
+        WriteText::After => WriteText::Before,
+        WriteText::Before => WriteText::After,
+    }
 }
 
 /// The one project whose work folder `gate` changes; none when it changes none, and an
@@ -92,20 +109,12 @@ fn work_project(gate: &Gate) -> Result<Option<ProjectId>, String> {
     }
 }
 
-/// The pull request a withdrawal undoes and the text that undoes it: the last write's, when
-/// it has one, undone by the other text; else the write before it, undone by the last
-/// write's text. None when neither opened a pull request.
-fn withdrawn(gate: &Gate) -> Option<(GatePull, WriteText)> {
-    let last = gate.writes.last()?;
-    if let Some(pull) = &last.pull {
-        let other = match last.text {
-            WriteText::After => WriteText::Before,
-            WriteText::Before => WriteText::After,
-        };
-        return Some((pull.clone(), other));
-    }
-    let before = gate.writes.get(gate.writes.len().checked_sub(2)?)?;
-    Some((before.pull.clone()?, last.text))
+/// The pull request write `write` withdraws, the one of the write before it, and the text
+/// that undoes it, write `write`'s. None when that write opened no pull request.
+fn withdrawn(gate: &Gate, write: usize) -> Option<(GatePull, WriteText)> {
+    let undoing = gate.writes.get(write)?;
+    let before = gate.writes.get(write.checked_sub(1)?)?;
+    Some((before.pull.clone()?, undoing.text))
 }
 
 /// The branch a write of `text` goes on: `withdrawn` for one that undoes the gate's last
@@ -176,13 +185,14 @@ impl CodeHosts {
             .iter()
             .filter(|c| matches!(c.piece.scope, PieceScope::Work(_)))
             .map(|c| {
-                let kept = match text {
+                let of = |t: WriteText| match t {
                     WriteText::After => &c.after,
                     WriteText::Before => &c.before,
                 };
                 Wanted {
                     path: c.piece.path.clone(),
-                    text: kept.as_ref().map(|t| (t.key.clone(), t.hash.clone())),
+                    text: of(text).as_ref().map(|t| (t.key.clone(), t.hash.clone())),
+                    replaces: of(other(text)).as_ref().map(|t| t.hash.clone()),
                 }
             })
             .collect();
@@ -217,20 +227,23 @@ impl CodeHosts {
         let Some(gate) = world.gates.get(&id) else {
             return Ok(None);
         };
-        let Some(last) = gate.writes.last() else {
+        let Some(asked) = gate.writes.get(ask.write()) else {
             return Ok(None);
         };
+        if asked.carried || asked.pull.is_some() || asked.applied {
+            return Ok(None);
+        }
         let texts = self.texts.clone();
         let lost = move |why: String| GateWritten {
             gate: id,
             result: Err(why),
         };
         match ask {
-            Ask::Propose => {
-                if last.pull.is_some() || last.applied {
+            Ask::Propose(write) => {
+                if write + 1 != gate.writes.len() {
                     return Ok(None);
                 }
-                let Some(proposal) = self.proposal(world, gate, last.text, false)? else {
+                let Some(proposal) = self.proposal(world, gate, asked.text, false)? else {
                     return Ok(None);
                 };
                 let blocks = proposal.route.0.blocks();
@@ -245,11 +258,11 @@ impl CodeHosts {
                     lost,
                 )))
             }
-            Ask::Withdraw => {
-                let Some((pull, other)) = withdrawn(gate) else {
+            Ask::Withdraw(write) => {
+                let Some((pull, undoing)) = withdrawn(gate, write) else {
                     return Ok(None);
                 };
-                let Some(undo) = self.proposal(world, gate, other, true)? else {
+                let Some(undo) = self.proposal(world, gate, undoing, true)? else {
                     return Ok(None);
                 };
                 let blocks = undo.route.0.blocks();
@@ -369,23 +382,19 @@ impl CodeHosts {
     /// gate was asked again while it ran.
     pub(crate) fn gate_written(&mut self, written: GateWritten, now_ms: u64) -> Outcome {
         let GateWritten { gate, result } = written;
-        let (ask, failures) = self
-            .gates
-            .running
-            .remove(&gate)
-            .unwrap_or((Ask::Propose, 0));
+        let Some((ask, failures)) = self.gates.running.remove(&gate) else {
+            return Outcome::done();
+        };
         match result {
             Ok(pull) => Outcome::Done {
-                events: pull
-                    .map(|p| Event::FilesProposed {
-                        gate,
-                        pull: GatePull {
-                            number: p.number,
-                            address: p.address,
-                        },
-                    })
-                    .into_iter()
-                    .collect(),
+                events: vec![Event::FilesProposed {
+                    gate,
+                    write: ask.write(),
+                    pull: pull.map(|p| GatePull {
+                        number: p.number,
+                        address: p.address,
+                    }),
+                }],
                 effects: Vec::new(),
             },
             Err(why) => {
@@ -405,8 +414,8 @@ impl CodeHosts {
             .filter_map(|(id, p)| {
                 let why = p.why.as_ref()?;
                 let what = match p.ask {
-                    Ask::Propose => "opening its pull request",
-                    Ask::Withdraw => "withdrawing its last write",
+                    Ask::Propose(w) => format!("opening the pull request of write {w}"),
+                    Ask::Withdraw(w) => format!("withdrawing the write before write {w}"),
                 };
                 Some(format!(
                     "{}: {what} failed {} time(s): {why}; next attempt at {} ms",
@@ -442,6 +451,7 @@ async fn propose(
         files.push(FileText {
             path: wanted.path,
             text,
+            replaces: wanted.replaces,
         });
     }
     let (host, _, name) = &proposal.route;

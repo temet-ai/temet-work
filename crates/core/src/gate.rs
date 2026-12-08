@@ -479,6 +479,13 @@ pub struct GateWrite {
     /// Whether a start has shown it in place.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub applied: bool,
+    /// Whether it undoes the write before it ([`crate::Effect::Withdraw`]) rather than
+    /// being proposed ([`crate::Effect::ProposeFiles`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdraws: bool,
+    /// Whether the code host carried it out, with or without a pull request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried: bool,
 }
 
 /// One gate: a change to the instructions with every check on it and what came of it.
@@ -536,6 +543,19 @@ impl Gate {
     /// Its name as agent ids and branches use it: `gate-N`.
     pub fn name(&self) -> String {
         name(self.id)
+    }
+
+    /// Adds a write of `text`, one that undoes the write before it when `withdraws`, and
+    /// gives its index.
+    pub fn write(&mut self, text: WriteText, withdraws: bool) -> usize {
+        self.writes.push(GateWrite {
+            text,
+            pull: None,
+            applied: false,
+            withdraws,
+            carried: false,
+        });
+        self.writes.len() - 1
     }
 
     /// Whether it is judged as a direct change: a person's, or a proposal whose text

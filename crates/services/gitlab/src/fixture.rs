@@ -195,7 +195,10 @@ mod code {
                     let (file, at) = r["/repository/files/".len()..].split_once("?ref=")?;
                     let file = decode(file);
                     match repo.commits.get(at).and_then(|c| c.get(&file)) {
-                        Some(_) => found(json!({ "file_path": file, "ref": at })),
+                        Some(text) => found(json!({
+                            "file_path": file, "ref": at,
+                            "content_sha256": codehost::hash_of(text),
+                        })),
                         None => Some(Err("glab: 404 File Not Found (HTTP 404)".into())),
                     }
                 }

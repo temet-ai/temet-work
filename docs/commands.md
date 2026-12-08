@@ -64,7 +64,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work corpus report GATE FILE` | only the gate's running corpus reviewer: its report of the conflicts it found, with the near passages beside it; FILE `-` reads it from standard input (see "Changes to the instructions") | no issue: while the gate's conflict check runs |
 | `temet-work corpus resolve GATE N REASON` | a person only: sets the gate's conflict N, counted from 1 as the gate's page numbers them, aside with REASON (see "Changes to the instructions") | no issue: once the gate's corpus reviewer has reported |
 | `temet-work corpus propose --why TEXT (--file SCOPE PATH FILE \| --remove SCOPE PATH \| --stages PROJECT FILE)...` | only an agent the daemon started: proposes a change to the instructions, which the gate checks before it is put in place; a person changes a file directly, and the gate judges the change after it (see "Changes to the instructions") | no issue |
-| `temet-work corpus apply GATE` | a person only, on the machine of the gate's config folder: writes the text the gate put in place in its files, once each file still holds the text the gate's record expects (see "Changes to the instructions") | no issue: once the gate has a text to put in place |
+| `temet-work corpus apply GATE [--machine NAME]` | a person only, on the machine of the gate's config folder: writes the text the gate put in place in its files, once each file still holds the text the gate's record expects (see "Changes to the instructions") | no issue: once the gate has a text to put in place |
 | `temet-work steps ISSUE` | anyone, an analyst among them: the issue's steps, each with its corpus manifest and what mike recorded for its session (see "An issue's steps") | any |
 | `temet-work text PROJECT KEY` | anyone, an analyst among them: the text kept under KEY, such as a file of a step's corpus manifest (see "A client's records and texts") | no issue |
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
@@ -1441,7 +1441,7 @@ temet-work corpus near GATE
 temet-work corpus report GATE FILE
 temet-work corpus resolve GATE N REASON
 temet-work corpus propose --why TEXT (--file SCOPE PATH FILE | --remove SCOPE PATH | --stages PROJECT FILE)...
-temet-work corpus apply GATE
+temet-work corpus apply GATE [--machine NAME]
 ```
 
 Every change to the instructions sessions run under goes through a gate, which keeps one
@@ -1473,14 +1473,23 @@ that `corpus near` prints along with the report. When those cannot be read, the 
 sent without them and the command line says why.
 
 `corpus apply GATE` writes a config folder's file on the machine it is run on, which must
-be the machine the gate's piece names. It writes the text whose turn it is, the gate's
+be the machine the gate's piece names. The daemon's own machine is named `local`, and any
+other by its `machine` in a `[[project.checkout]]`; on another machine, give that name with
+`--machine NAME`, which `corpus apply` needs when `TEMET_WORK_DAEMON` names a daemon
+elsewhere. A kept text is read from the gate's project, else from each project whose
+sessions load the piece. It writes the text whose turn it is, the gate's
 last write: the text after the change for a passed proposal, the text before it for a
 revert. First it checks that every file still holds the other text, by its SHA-256, with
 a missing file counting as empty. A file that holds anything else refuses the whole apply
 with `PATH changed since the gate's record`, and nothing is written. A text goes in
 through a temporary file beside it that is then renamed, and a removal deletes the file. A
 file that already holds the text is left as it is. A work folder's file goes in by the
-gate's pull request instead.
+gate's pull request instead: a gate that changes both writes its config files and prints a
+line for each work file, and a gate of work files only is refused.
+
+The pull request carries the same check. Each file it writes names the SHA-256 of the text
+it replaces, and the code host refuses the proposal with `PATH changed since the gate's
+record`, writing nothing, when the default branch holds anything else at that path.
 
 ## The analyst and its offerings
 

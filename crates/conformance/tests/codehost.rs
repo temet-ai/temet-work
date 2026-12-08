@@ -25,6 +25,10 @@ struct On {
 
 const BRANCH: &str = "temet-work/gate-7";
 
+/// The text of `AGENTS.md` on the default branch of each repository the contract proposes
+/// to.
+const MAIN_AGENTS: &str = "Sam Vimes keeps the watch.\n";
+
 impl Harness for On {
     fn proposal(&self) -> Option<Proposal> {
         self.proposes.map(|(repo, branch)| Proposal {
@@ -33,6 +37,7 @@ impl Harness for On {
             files: vec![FileText {
                 path: "AGENTS.md".into(),
                 text: Some("Sam Vimes keeps the watch with Nobby.\n".into()),
+                replaces: Some(::codehost::hash_of(MAIN_AGENTS)),
             }],
         })
     }
@@ -86,6 +91,10 @@ fn fake() -> FakeCodeHost {
                 ),
             ),
         ],
+        held: std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::from([(
+            "city/ankh".to_string(),
+            std::collections::BTreeMap::from([("AGENTS.md".to_string(), MAIN_AGENTS.to_string())]),
+        )]))),
         ..Default::default()
     }
 }
@@ -119,6 +128,15 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
         ],
     ));
     assert_eq!(check_blocking(&mut host, &WRITABLE), Ok(()));
+    let held = std::mem::take(&mut *host.held.lock().expect("held"));
+    assert_eq!(
+        check_blocking(&mut host, &WRITABLE),
+        Err(
+            "a proposal over a file whose text is not the one it replaces is refused by its path"
+                .into()
+        )
+    );
+    *host.held.lock().expect("held") = held;
     assert_eq!(
         check_blocking(&mut fake(), &WRITABLE),
         Err("a pull request reports its branch".into())

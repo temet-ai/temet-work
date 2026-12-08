@@ -1131,12 +1131,15 @@ pub enum Event {
         /// When, in milliseconds since the Unix epoch.
         at_ms: u64,
     },
-    /// The code host opened the pull request that carries a gate's last write.
+    /// The code host carried out a gate's write: the pull request that carries it, or none
+    /// when the write closed the pull request before it.
     FilesProposed {
         /// The gate.
         gate: crate::ids::GateId,
-        /// The pull request.
-        pull: crate::gate::GatePull,
+        /// The write, as an index into the gate's writes.
+        write: usize,
+        /// The pull request, when one carries it.
+        pull: Option<crate::gate::GatePull>,
     },
     /// A start showed a gate's write in place.
     GateWriteApplied {

@@ -213,8 +213,8 @@ pub struct MergedPull {
     pub merged_ms: u64,
 }
 
-/// One file a proposal writes: its path in the repository, and its whole text, or none to
-/// delete it.
+/// One file a proposal writes: its path in the repository, its whole text or none to
+/// delete it, and the text it replaces.
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -223,6 +223,31 @@ pub struct FileText {
     pub path: String,
     /// Its whole text; none deletes it.
     pub text: Option<String>,
+    /// The SHA-256 of the text the base must hold at `path`; none when it must hold none.
+    #[serde(default)]
+    pub replaces: Option<String>,
+}
+
+/// The SHA-256 of `text`, in lowercase hex, as [`FileText::replaces`] gives it.
+pub fn hash_of(text: &str) -> String {
+    temet_work_core::corpus::hash_of(text.as_bytes())
+}
+
+/// Whether `file` is still to be written on a base that holds the text whose SHA-256 is
+/// `held` at its path (none when it holds none): not when the base holds the text already,
+/// and an error naming the path when it holds neither that text nor the one replaced.
+pub fn still_to_write(file: &FileText, held: Option<&str>) -> Result<bool, CodeHostError> {
+    let wants = file.text.as_deref().map(hash_of);
+    if held == wants.as_deref() {
+        return Ok(false);
+    }
+    if held != file.replaces.as_deref() {
+        return Err(CodeHostError::Other(format!(
+            "{} changed since the gate's record",
+            file.path
+        )));
+    }
+    Ok(true)
 }
 
 /// The open pull request that carries a proposal ([`CodeHost::propose_files`]).
@@ -814,6 +839,9 @@ pub struct FakeCodeHost {
     pub closes: Arc<Mutex<Vec<(String, String)>>>,
     /// When set, every `propose_files` and `close_pull` fails with it.
     pub writes_fail: Arc<Mutex<Option<CodeHostError>>>,
+    /// The text of each file on the default branch, by repository and path. A proposal to
+    /// a repository named here is checked against it; one to any other is not.
+    pub held: Arc<Mutex<BTreeMap<String, BTreeMap<String, String>>>>,
 }
 
 /// One `propose_files` a [`FakeCodeHost`] was asked for.
@@ -908,6 +936,7 @@ impl FakeCodeHost {
             proposed: Arc::default(),
             closes: Arc::default(),
             writes_fail: Arc::default(),
+            held: Arc::default(),
         }
     }
 
@@ -1150,6 +1179,25 @@ impl BlockingCodeHost for FakeCodeHost {
             });
         if let Some(e) = self.write_failure() {
             return Err(e);
+        }
+        if let Some(held) = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(repo)
+        {
+            let proposed = self.proposed.lock().unwrap_or_else(PoisonError::into_inner);
+            let files = proposed.last().map(|p| p.files.as_slice()).unwrap_or(&[]);
+            let mut writes = false;
+            for f in files {
+                let at = held.get(&f.path).map(|t| hash_of(t));
+                writes |= still_to_write(f, at.as_deref())?;
+            }
+            if !writes {
+                return Err(CodeHostError::Other(
+                    "nothing to propose: the base already holds the files as proposed".into(),
+                ));
+            }
         }
         let mut numbers: Vec<String> = self
             .pulls
@@ -3963,11 +4011,11 @@ impl Part for CodeHosts {
         if let Effect::FindCase { project, key, pull } = effect {
             return self.find_case(world, project, key, pull.as_deref());
         }
-        if let Effect::ProposeFiles { gate } = effect {
-            return self.gate_asked(world, *gate, gates::Ask::Propose, now_ms);
+        if let Effect::ProposeFiles { gate, write } = effect {
+            return self.gate_asked(world, *gate, gates::Ask::Propose(*write), now_ms);
         }
-        if let Effect::Withdraw { gate } = effect {
-            return self.gate_asked(world, *gate, gates::Ask::Withdraw, now_ms);
+        if let Effect::Withdraw { gate, write } = effect {
+            return self.gate_asked(world, *gate, gates::Ask::Withdraw(*write), now_ms);
         }
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;

@@ -178,6 +178,48 @@ fn text_at(v: &Value, pointer: &str) -> Result<String, CodeHostError> {
         .ok_or_else(|| CodeHostError::Other(format!("GitHub gave no {pointer}")))
 }
 
+/// The SHA-256, in lowercase hex, of the file the contents answer `found` gives for `path`.
+fn hash_of_contents(found: &Value, path: &str) -> Result<String, CodeHostError> {
+    use sha2::Digest as _;
+    if found["encoding"].as_str() != Some("base64") {
+        return Err(CodeHostError::Other(format!(
+            "GitHub gave {path} without its text, so it cannot be checked against the gate's record"
+        )));
+    }
+    let bytes = unbase64(found["content"].as_str().unwrap_or_default())
+        .ok_or_else(|| CodeHostError::Other(format!("GitHub gave {path} in broken base64")))?;
+    Ok(sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// The bytes of standard base64 `text`, line breaks and padding allowed.
+pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace() && *c != b'=')
+    {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = ((acc << 6) | u32::from(v)) & 0xffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+        }
+    }
+    Some(out)
+}
+
 /// The pull request a proposal opened or found, from GitHub's answer.
 fn proposed_of(p: &Value) -> Result<ProposedPull, CodeHostError> {
     let number = p
@@ -888,19 +930,27 @@ impl CodeHost for GitHub {
             )?;
             let mut entries = Vec::new();
             for f in files {
-                match f.text {
-                    Some(text) => entries.push(json!({
-                        "path": f.path, "mode": "100644", "type": "blob", "content": text
-                    })),
-                    None => {
-                        let at = format!("/repos/{repo}/contents/{}?ref={start}", f.path);
-                        if api.get_if(&at).await?.is_some() {
-                            entries.push(json!({
-                                "path": f.path, "mode": "100644", "type": "blob", "sha": null
-                            }));
-                        }
-                    }
+                let at = format!("/repos/{repo}/contents/{}?ref={start}", f.path);
+                let held = match api.get_if(&at).await? {
+                    Some(found) => Some(hash_of_contents(&found, &f.path)?),
+                    None => None,
+                };
+                if !codehost::still_to_write(&f, held.as_deref())? {
+                    continue;
                 }
+                entries.push(match f.text {
+                    Some(text) => json!({
+                        "path": f.path, "mode": "100644", "type": "blob", "content": text
+                    }),
+                    None => json!({
+                        "path": f.path, "mode": "100644", "type": "blob", "sha": null
+                    }),
+                });
+            }
+            if entries.is_empty() {
+                return Err(CodeHostError::Other(format!(
+                    "nothing to propose: {base} already holds the files as proposed"
+                )));
             }
             let tree = text_at(
                 &api.post(
@@ -1720,11 +1770,66 @@ mod tests {
         assert!(wait(gh.merged_pull(WATCH, "999999999")).is_err());
     }
 
-    fn file(path: &str, text: Option<&str>) -> FileText {
+    fn file(path: &str, text: Option<&str>, replaces: Option<&str>) -> FileText {
         FileText {
             path: path.into(),
             text: text.map(str::to_string),
+            replaces: replaces.map(codehost::hash_of),
         }
+    }
+
+    #[test]
+    fn a_proposal_over_a_file_that_changed_since_the_gates_record_writes_nothing() {
+        use crate::fixture::WATCH_AGENTS;
+        let fake = Fake::new();
+        let gh = fake.github();
+        let refused = wait(gh.propose_files(
+            WATCH,
+            None,
+            "temet-work/gate-7",
+            vec![file(
+                "AGENTS.md",
+                Some("Sam Vimes keeps the watch with Nobby.\n"),
+                Some("Carrot keeps the watch.\n"),
+            )],
+            "gate-7: change AGENTS.md",
+            "",
+        ));
+        assert!(
+            refused.as_ref().is_err_and(|e| e
+                .to_string()
+                .contains("AGENTS.md changed since the gate's record")),
+            "{refused:?}"
+        );
+        assert_eq!(writes(&fake), []);
+        let absent = wait(gh.propose_files(
+            WATCH,
+            None,
+            "temet-work/gate-7",
+            vec![file(
+                "docs/ORDERS.md",
+                Some("Report at dawn.\n"),
+                Some(WATCH_AGENTS),
+            )],
+            "gate-7: change docs/ORDERS.md",
+            "",
+        ));
+        assert!(
+            absent
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("docs/ORDERS.md changed")),
+            "a file the record says is there and main does not hold is refused: {absent:?}"
+        );
+    }
+
+    #[test]
+    fn base64_with_padding_and_line_breaks_decodes() {
+        assert_eq!(
+            super::unbase64("TWFu\nTWE=").as_deref(),
+            Some(&b"ManMa"[..])
+        );
+        assert_eq!(super::unbase64("TQ==").as_deref(), Some(&b"M"[..]));
+        assert_eq!(super::unbase64("T!=="), None);
     }
 
     /// The writes `fake` was sent, as (method, path), leaving reads out.
@@ -1742,8 +1847,12 @@ mod tests {
         let fake = Fake::new();
         let gh = fake.github();
         let files = vec![
-            file("AGENTS.md", Some("Sam Vimes keeps the watch with Nobby.\n")),
-            file("docs/ORDERS.md", None),
+            file(
+                "AGENTS.md",
+                Some("Sam Vimes keeps the watch with Nobby.\n"),
+                Some(WATCH_AGENTS),
+            ),
+            file("docs/ORDERS.md", None, None),
         ];
         let call = || {
             wait(gh.propose_files(
@@ -1799,14 +1908,18 @@ mod tests {
 
     #[test]
     fn a_proposal_on_a_branch_that_exists_moves_it_with_force_and_gives_its_open_pull_request() {
-        use crate::fixture::{WATCH_BRANCH, WATCH_PROPOSED};
+        use crate::fixture::{WATCH_AGENTS, WATCH_BRANCH, WATCH_PROPOSED};
         let fake = Fake::new();
         let gh = fake.github();
         let proposed = wait(gh.propose_files(
             WATCH,
             Some("main"),
             WATCH_BRANCH,
-            vec![file("AGENTS.md", Some("Carrot keeps the watch.\n"))],
+            vec![file(
+                "AGENTS.md",
+                Some("Carrot keeps the watch.\n"),
+                Some(WATCH_AGENTS),
+            )],
             "gate-3: change AGENTS.md",
             "",
         ))

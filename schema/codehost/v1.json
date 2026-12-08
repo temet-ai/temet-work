@@ -127,11 +127,19 @@
       ]
     },
     "FileText": {
-      "description": "One file a proposal writes: its path in the repository, and its whole text, or none to\ndelete it.",
+      "description": "One file a proposal writes: its path in the repository, its whole text or none to\ndelete it, and the text it replaces.",
       "properties": {
         "path": {
           "description": "Its path from the repository's root.",
           "type": "string"
+        },
+        "replaces": {
+          "default": null,
+          "description": "The SHA-256 of the text the base must hold at `path`; none when it must hold none.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "text": {
           "description": "Its whole text; none deletes it.",

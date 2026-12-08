@@ -83,17 +83,21 @@ pub enum Effect {
         /// The gate.
         gate: crate::ids::GateId,
     },
-    /// Open a pull request that puts a gate's last write in place, reported as
+    /// Open a pull request that puts a gate's write in place, reported as
     /// [`crate::Event::FilesProposed`].
     ProposeFiles {
         /// The gate.
         gate: crate::ids::GateId,
+        /// The write, as an index into the gate's writes.
+        write: usize,
     },
-    /// Undo a gate's last write at the code host: close its open pull request, or
-    /// propose the other text for a merged one.
+    /// Undo the write before a gate's write `write` at the code host: close its open pull
+    /// request, or propose write `write`'s text for a merged one.
     Withdraw {
         /// The gate.
         gate: crate::ids::GateId,
+        /// The write that undoes it, as an index into the gate's writes.
+        write: usize,
     },
     /// File an issue in the tracker of `source`, for `agent`, the investigator of
     /// `group`. The part that does it reports the new issue as synced and filed.
@@ -429,12 +433,14 @@ impl Effect {
             Self::ReviewCorpus { gate } => {
                 format!("start a corpus reviewer for {}", crate::gate::name(*gate))
             }
-            Self::ProposeFiles { gate } => {
-                format!("open the pull request of {}", crate::gate::name(*gate))
-            }
-            Self::Withdraw { gate } => {
-                format!("withdraw the last write of {}", crate::gate::name(*gate))
-            }
+            Self::ProposeFiles { gate, write } => format!(
+                "open the pull request of {}'s write {write}",
+                crate::gate::name(*gate)
+            ),
+            Self::Withdraw { gate, write } => format!(
+                "withdraw the write before {}'s write {write}",
+                crate::gate::name(*gate)
+            ),
             Self::Lesson { offering, .. } => {
                 format!("send offering {}'s lesson to the session store", offering.0)
             }

@@ -155,9 +155,11 @@ temet-work corpus propose --why TEXT (--file SCOPE PATH FILE | --remove SCOPE PA
                                             the gate checks before it is put in place; SCOPE is
                                             work:PROJECT, config:MACHINE:FOLDER or rules, and
                                             --stages takes a JSON list of stages
-temet-work corpus apply GATE                a person's, on the folder's machine: write the text the
+temet-work corpus apply GATE [--machine NAME]
+                                            a person's, on the folder's machine: write the text the
                                             gate put in place in its config folder files, once each
-                                            still holds the gate's other text
+                                            still holds the gate's other text; NAME is the machine's
+                                            name in the daemon's [[project.checkout]], else local
 temet-work steps ISSUE                      the issue's steps, as JSON
 temet-work steps --project PROJECT [--open] every step of the project's issues, with --open only
                                             those that still run
@@ -1095,12 +1097,12 @@ pub fn gate_id(s: &str) -> Result<temet_work_core::ids::GateId, String> {
 }
 
 /// The `corpus` forms the command line runs itself, with more than one request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CorpusLocal {
     /// `corpus near GATE`.
     Near(temet_work_core::ids::GateId),
-    /// `corpus apply GATE`.
-    Apply(temet_work_core::ids::GateId),
+    /// `corpus apply GATE [--machine NAME]`: the machine as the daemon names it, when given.
+    Apply(temet_work_core::ids::GateId, Option<String>),
 }
 
 /// The `corpus near` or `corpus apply` form `args` give; none for any other command.
@@ -1113,14 +1115,15 @@ pub fn corpus_local(args: &[String]) -> Option<Result<CorpusLocal, String>> {
         return None;
     }
     let name = which.unwrap_or_default();
-    Some(match args.get(2..).unwrap_or_default() {
-        [gate] => gate_id(gate).map(|g| {
-            if name == "near" {
-                CorpusLocal::Near(g)
-            } else {
-                CorpusLocal::Apply(g)
-            }
-        }),
+    Some(match (name, args.get(2..).unwrap_or_default()) {
+        ("near", [gate]) => gate_id(gate).map(CorpusLocal::Near),
+        ("apply", [gate]) => gate_id(gate).map(|g| CorpusLocal::Apply(g, None)),
+        ("apply", [gate, flag, machine]) if flag == "--machine" && !machine.is_empty() => {
+            gate_id(gate).map(|g| CorpusLocal::Apply(g, Some(machine.clone())))
+        }
+        ("apply", _) => Err(format!(
+            "corpus apply takes one GATE and --machine NAME\n\n{USAGE}"
+        )),
         _ => Err(format!("corpus {name} takes one GATE\n\n{USAGE}")),
     })
 }
@@ -1305,6 +1308,36 @@ pub fn kept_text(ask: &mut Ask<'_>, project: &ProjectId, key: &str) -> Result<St
     }
 }
 
+/// The text kept under `key` in the first of `projects` that keeps it: a text is kept under
+/// the project whose start first showed it, which need not be the gate's.
+pub fn kept_text_in(
+    ask: &mut Ask<'_>,
+    projects: &[ProjectId],
+    key: &str,
+) -> Result<String, String> {
+    use temet_work_core::Reply;
+    for project in projects {
+        match ask(Command::Text {
+            project: project.clone(),
+            key: key.to_string(),
+        })? {
+            Reply::Text { text: Some(t), .. } => return Ok(t),
+            Reply::Text { text: None, .. } => {}
+            Reply::Refused { why } => return Err(format!("refused: {why}")),
+            _ => {
+                return Err(format!(
+                    "the daemon does not answer text {project} {key} with a text"
+                ));
+            }
+        }
+    }
+    let names: Vec<String> = projects.iter().map(ToString::to_string).collect();
+    Err(format!(
+        "no text is kept under {key} in {}",
+        names.join(", ")
+    ))
+}
+
 /// The passages of `gate`'s changed texts close to a passage of the corpora it is checked
 /// against, each pair once.
 pub fn near(
@@ -1359,7 +1392,8 @@ pub fn near_text(pairs: &[temet_work_core::gate::NearDuplicate]) -> String {
 }
 
 /// Runs `corpus near` or `corpus apply` through `ask`, with `home` for a config folder
-/// written from `~`; returns what to print.
+/// written from `~`; returns what to print. `apply` writes the files of the machine it
+/// names, else of [`temet_work_core::world::LOCAL`], the daemon's own.
 pub fn run_corpus_local(
     local: CorpusLocal,
     home: &Path,
@@ -1367,14 +1401,19 @@ pub fn run_corpus_local(
 ) -> Result<String, String> {
     match local {
         CorpusLocal::Near(gate) => near(ask, gate).map(|pairs| near_text(&pairs)),
-        CorpusLocal::Apply(gate) => {
-            let (record, _) = gate_record(ask, gate)?;
-            let project = record.project.clone();
+        CorpusLocal::Apply(gate, machine) => {
+            let machine = machine.as_deref().unwrap_or(temet_work_core::world::LOCAL);
+            let (record, corpora) = gate_record(ask, gate)?;
+            let mut projects = vec![record.project.clone()];
+            for (p, _) in corpora {
+                if !projects.contains(&p) {
+                    projects.push(p);
+                }
+            }
             let ask = std::cell::RefCell::new(ask);
-            let lines =
-                crate::corpus_apply::apply(&record, temet_work_core::world::LOCAL, home, |r| {
-                    kept_text(&mut **ask.borrow_mut(), &project, &r.key)
-                })?;
+            let lines = crate::corpus_apply::apply(&record, machine, home, |r| {
+                kept_text_in(&mut **ask.borrow_mut(), &projects, &r.key)
+            })?;
             Ok(lines.join("\n"))
         }
     }
@@ -2205,8 +2244,19 @@ pub(crate) mod tests {
         );
         assert_eq!(
             corpus_local(&args("corpus apply gate-7")),
-            Some(Ok(CorpusLocal::Apply(GateId(7))))
+            Some(Ok(CorpusLocal::Apply(GateId(7), None)))
         );
+        assert_eq!(
+            corpus_local(&args("corpus apply 7 --machine pseudopolis")),
+            Some(Ok(CorpusLocal::Apply(
+                GateId(7),
+                Some("pseudopolis".into())
+            )))
+        );
+        assert!(matches!(
+            corpus_local(&args("corpus apply 7 --machine")),
+            Some(Err(_))
+        ));
         assert_eq!(
             corpus_local(&args("corpus near 7")),
             Some(Ok(CorpusLocal::Near(GateId(7))))
@@ -2271,9 +2321,53 @@ pub(crate) mod tests {
             let wire = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
             serde_json::from_str(&wire).map_err(|e| e.to_string())
         };
-        let done = run_corpus_local(CorpusLocal::Apply(record.id), &dir, &mut ask);
+        let done = run_corpus_local(CorpusLocal::Apply(record.id, None), &dir, &mut ask);
         assert!(done.is_ok(), "{done:?}");
         assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(AFTER));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corpus_apply_on_a_named_machine_finds_a_text_kept_under_another_project() {
+        use crate::corpus_apply::tests::{AFTER, BEFORE, gate, scratch};
+        use temet_work_core::gate::{PieceScope, WriteText};
+        use temet_work_core::ids::MachineId;
+        let dir = scratch("cli-apply-named");
+        let file = dir.join("CLAUDE.md");
+        std::fs::write(&file, BEFORE).expect("before");
+        let mut record = gate(&dir, Some(AFTER), WriteText::After);
+        record.changes[0].piece.scope =
+            PieceScope::Config(MachineId::new("pseudopolis"), dir.display().to_string());
+        let guild = ProjectId::new("ankh-morpork/guild");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut ask = |command: Command| -> Result<temet_work_core::Reply, String> {
+            Ok(match command {
+                Command::Corpus { .. } => temet_work_core::Reply::Gate {
+                    gate: Box::new(record.clone()),
+                    page: String::new(),
+                    corpora: vec![(guild.clone(), Vec::new())],
+                },
+                Command::Text { project, key } => {
+                    asked.borrow_mut().push(project.clone());
+                    temet_work_core::Reply::Text {
+                        text: (project == guild).then(|| AFTER.to_string()),
+                        project,
+                        key,
+                        version: 1,
+                        at_ms: 1,
+                    }
+                }
+                other => return Err(format!("not asked here: {other:?}")),
+            })
+        };
+        let done = run_corpus_local(
+            CorpusLocal::Apply(record.id, Some("pseudopolis".into())),
+            &dir,
+            &mut ask,
+        );
+        assert!(done.is_ok(), "{done:?}");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(AFTER));
+        assert_eq!(*asked.borrow(), [record.project.clone(), guild]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

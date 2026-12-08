@@ -515,7 +515,7 @@ fn a_proposal_that_saves_tokens_with_no_score_worse_is_kept() {
     let d = &w.decisions[&e.decision.expect("a decision")];
     assert_eq!(d.chosen, 0);
     assert!(
-        effects.contains(&Effect::ProposeFiles { gate }),
+        effects.contains(&Effect::ProposeFiles { gate, write: 0 }),
         "{effects:?}"
     );
     assert_eq!(
@@ -609,7 +609,7 @@ fn a_persons_change_found_worse_gets_a_revert_decision() {
     assert_eq!(decision.options[decision.chosen], "revert the change");
     assert_eq!(decision.by, AgentId::new("gate-1"));
     assert!(
-        effects.contains(&Effect::ProposeFiles { gate }),
+        effects.contains(&Effect::ProposeFiles { gate, write: 0 }),
         "{effects:?}"
     );
     assert_eq!(
@@ -632,7 +632,10 @@ fn a_persons_change_found_worse_gets_a_revert_decision() {
     );
     assert!(!over.iter().any(|e| matches!(e, Event::RuleProposed { .. })));
     assert_eq!(w.gates[&gate].state, GateState::Kept);
-    assert!(effects.contains(&Effect::Withdraw { gate }), "{effects:?}");
+    assert!(
+        effects.contains(&Effect::Withdraw { gate, write: 1 }),
+        "{effects:?}"
+    );
 
     let (mut w, gate) = direct();
     replayed(&mut w, gate, replay_effect(vec![spanning()]), None);
@@ -1141,17 +1144,8 @@ fn a_proposals_variant_arm_start_opens_no_gate() {
 fn a_passed_work_proposal_opens_its_pull_request_and_is_applied_when_its_text_lands() {
     let (mut w, _, gate) = live_proposal();
     let (_, effects) = live_end(&mut w, gate, [4, 5, 4, 5, 4], [1, 2, 1, 2, 1]);
-    assert!(effects.contains(&Effect::ProposeFiles { gate }));
-    w.apply_at(
-        NOW,
-        &Event::FilesProposed {
-            gate,
-            pull: GatePull {
-                number: "12".into(),
-                address: "https://example.com/city/watch/pull/12".into(),
-            },
-        },
-    );
+    assert!(effects.contains(&Effect::ProposeFiles { gate, write: 0 }));
+    w.apply_at(NOW, &carried(gate, 0, Some("12")));
     let mut n = 10;
     author_shows(&mut w, &mut n, NOW + 2, SHORT);
     let (events, _) = tick(&mut w, NOW + 2);
@@ -1343,21 +1337,71 @@ fn a_passed_work_write_lost_to_a_restart_is_asked_for_again() {
     live_end(&mut w, gate, [4, 5, 4, 5, 4], [1, 2, 1, 2, 1]);
     assert_eq!(w.gates[&gate].state, GateState::Passed);
     assert!(
-        w.missing().start.contains(&Effect::ProposeFiles { gate }),
+        w.missing()
+            .start
+            .contains(&Effect::ProposeFiles { gate, write: 0 }),
         "{:?}",
         w.missing().start
     );
-    w.apply_at(
-        NOW,
-        &Event::FilesProposed {
-            gate,
-            pull: GatePull {
-                number: "12".into(),
-                address: "https://example.com/city/watch/pull/12".into(),
-            },
+    w.apply_at(NOW, &carried(gate, 0, Some("12")));
+    assert!(
+        !w.missing()
+            .start
+            .contains(&Effect::ProposeFiles { gate, write: 0 })
+    );
+}
+
+/// The code host carried out gate `gate`'s write `write`, with pull request `pull`.
+fn carried(gate: GateId, write: usize, pull: Option<&str>) -> Event {
+    Event::FilesProposed {
+        gate,
+        write,
+        pull: pull.map(|n| GatePull {
+            number: n.into(),
+            address: format!("https://example.com/city/watch/pull/{n}"),
+        }),
+    }
+}
+
+#[test]
+fn a_pull_request_opened_while_a_person_overturned_goes_on_its_own_write() {
+    let (mut w, gate) = direct();
+    reviewed_conflict_revert(&mut w, gate);
+    let decision = w.gates[&gate].decision.expect("a decision");
+    let (_, effects) = run(
+        &mut w,
+        None,
+        Command::Overturn {
+            decision,
+            option: 1,
+            reason: "the long rota is what the sergeant reads".into(),
         },
     );
-    assert!(!w.missing().start.contains(&Effect::ProposeFiles { gate }));
+    assert!(
+        effects.contains(&Effect::Withdraw { gate, write: 1 }),
+        "{effects:?}"
+    );
+    w.apply_at(NOW, &carried(gate, 0, Some("12")));
+    let writes = &w.gates[&gate].writes;
+    assert_eq!(
+        writes[0].pull.as_ref().map(|p| p.number.as_str()),
+        Some("12")
+    );
+    assert_eq!(writes[1].pull, None);
+    assert!(
+        w.missing()
+            .start
+            .contains(&Effect::Withdraw { gate, write: 1 }),
+        "a withdrawal lost to a restart is asked for again"
+    );
+    w.apply_at(NOW, &carried(gate, 1, None));
+    assert!(
+        !w.missing()
+            .start
+            .iter()
+            .any(|e| matches!(e, Effect::ProposeFiles { .. } | Effect::Withdraw { .. })),
+        "a withdrawal that closed the pull request is carried out"
+    );
 }
 
 #[test]
@@ -1807,7 +1851,7 @@ fn reviewed_conflict_revert(w: &mut World, gate: GateId) {
         matches!(judged(&events), Some(Judgement::Revert(_))),
         "{events:?}"
     );
-    assert!(effects.contains(&Effect::ProposeFiles { gate }));
+    assert!(effects.contains(&Effect::ProposeFiles { gate, write: 0 }));
 }
 
 #[test]
@@ -1827,7 +1871,10 @@ fn an_overturn_after_the_revert_merged_proposes_the_change_back() {
             reason: "the short rota is enough".into(),
         },
     );
-    assert!(effects.contains(&Effect::Withdraw { gate }), "{effects:?}");
+    assert!(
+        effects.contains(&Effect::Withdraw { gate, write: 1 }),
+        "{effects:?}"
+    );
     assert_eq!(w.gates[&gate].state, GateState::Kept);
     assert_eq!(
         w.gates[&gate].writes.last().map(|x| (x.text, x.applied)),
