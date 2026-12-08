@@ -224,6 +224,8 @@ pub(crate) mod tests {
                 pull: None,
                 applied: false,
             }],
+            offering: None,
+            texts: Default::default(),
         }
     }
 

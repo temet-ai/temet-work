@@ -340,6 +340,8 @@ pub fn piece_and_gate() -> (temet_work_core::gate::Piece, temet_work_core::gate:
         why: "a contradiction with rule 2".into(),
         decision: None,
         writes: vec![],
+        offering: None,
+        texts: [(text("noon").key, "The watch changes at noon.".to_string())].into(),
     };
     (piece, gate)
 }

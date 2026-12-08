@@ -1718,8 +1718,8 @@ pub fn corpus_review(what: &CorpusReview, place: Workplace, rules: &[String]) ->
              contradiction PATH:LINE PATH:LINE WHY\n\
              repeat PATH:LINE PATH:LINE WHY\n\
              REPORT\n\
-             The first place is in the changed text. Write none alone when you found \
-             nothing. Change no file. Your run stops at gate_budget, {} cents.",
+             The first place is in the changed text. A kept rule's place is rule N:LINE, \
+             its line counted within the rule. Write none alone when you found nothing. Change no file. Your run stops at gate_budget, {} cents.",
             what.budget
         )),
     ];

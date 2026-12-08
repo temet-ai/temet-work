@@ -950,35 +950,34 @@ fn similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> u64 {
     a.intersection(b).count() as u64 * 1000 / union
 }
 
-/// The passages of `after` at `path` that `before` did not hold, each paired with every
-/// passage of another file of `corpus` (path, text) at least [`NEAR_MILLI`] alike.
+/// Each passage of the `changed` texts (path, text) paired with every passage of a file
+/// of `corpus` (path, text) at another path at least [`NEAR_MILLI`] alike. The corpus
+/// holds the change applied, so a changed file's own passages are never paired.
 pub fn near_duplicates(
-    path: &str,
-    before: Option<&str>,
-    after: &str,
+    changed: &[(String, String)],
     corpus: &[(String, String)],
 ) -> Vec<NearDuplicate> {
-    let old: BTreeSet<Vec<String>> = before
-        .map(passages)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(_, w)| w)
-        .collect();
-    let changed: Vec<(u64, BTreeSet<String>)> = passages(after)
-        .into_iter()
-        .filter(|(_, w)| !old.contains(w))
-        .map(|(line, w)| (line, shingles(&w)))
+    let ours: Vec<(&str, u64, BTreeSet<String>)> = changed
+        .iter()
+        .flat_map(|(path, text)| {
+            passages(text)
+                .into_iter()
+                .map(move |(line, w)| (path.as_str(), line, shingles(&w)))
+        })
         .collect();
     let mut out = Vec::new();
-    for (other, text) in corpus.iter().filter(|(p, _)| p != path) {
+    for (other, text) in corpus
+        .iter()
+        .filter(|(p, _)| !changed.iter().any(|(c, _)| c == p))
+    {
         for (line, words) in passages(text) {
             let theirs = shingles(&words);
-            for (at, ours) in &changed {
-                let s = similarity(ours, &theirs);
+            for (path, at, mine) in &ours {
+                let s = similarity(mine, &theirs);
                 if s >= NEAR_MILLI {
                     out.push(NearDuplicate {
                         a: Location {
-                            path: path.to_string(),
+                            path: (*path).to_string(),
                             line: *at,
                         },
                         b: Location {

@@ -399,7 +399,10 @@ impl World {
 
     /// The direct gate a change a start showed opens.
     fn direct_gate(&self, id: GateId, p: &Piece, c: &PieceChange, now_ms: u64) -> Option<Gate> {
-        let project = self.gate_project(&p.key, c.issue.as_ref().map(|i| &i.project))?;
+        let project = match (&p.key.scope, &c.issue) {
+            (PieceScope::Config(..), Some(issue)) => issue.project.clone(),
+            _ => self.gate_project(&p.key, c.issue.as_ref().map(|i| &i.project))?,
+        };
         Some(self.new_gate(Opening {
             id,
             project,
@@ -637,18 +640,17 @@ impl World {
                 let ReviewState::Done { conflicts, .. } = &g.review.state else {
                     return Err(format!("{} has no reported conflicts", g.name()));
                 };
-                if *conflict >= conflicts.len() {
+                if *conflict == 0 || *conflict > conflicts.len() {
                     return Err(format!(
-                        "{} has conflicts 1 to {}, not {}",
+                        "{} has conflicts 1 to {}, not {conflict}",
                         g.name(),
-                        conflicts.len(),
-                        conflict + 1
+                        conflicts.len()
                     ));
                 }
-                if !g.open_conflicts().contains(conflict) {
+                let index = conflict - 1;
+                if !g.open_conflicts().contains(&index) {
                     return Err(format!(
-                        "conflict {} of {} is resolved already",
-                        conflict + 1,
+                        "conflict {conflict} of {} is resolved already",
                         g.name()
                     ));
                 }
@@ -658,7 +660,7 @@ impl World {
                 let mut out = vec![Event::ConflictResolved {
                     gate: *gate,
                     resolution: Resolution {
-                        conflict: *conflict,
+                        conflict: index,
                         reason: reason.trim().to_string(),
                         by: crate::command::PERSON.to_string(),
                         at_ms: now_ms,
@@ -1828,10 +1830,17 @@ impl World {
         Some((group.clone(), machine))
     }
 
-    /// The corpora a gate's reviewer reads, the most loaded project first: each project's
-    /// latest manifest with the change applied, as (place:path, text key); and how many
-    /// more projects loaded the pieces.
-    pub fn corpora(&self, g: &Gate) -> (super::Corpora, usize) {
+    /// The corpora gate `gate`'s reviewer reads, the most loaded project first: each
+    /// project's latest manifest with the change applied, as (path, text key).
+    pub fn corpora(&self, gate: GateId) -> super::Corpora {
+        self.gates
+            .get(&gate)
+            .map(|g| self.corpora_of(g).0)
+            .unwrap_or_default()
+    }
+
+    /// [`World::corpora`] of `g`, and how many more projects loaded its pieces.
+    fn corpora_of(&self, g: &Gate) -> (super::Corpora, usize) {
         let mut by: BTreeMap<ProjectId, u64> = BTreeMap::new();
         for c in &g.changes {
             for d in self
@@ -1858,32 +1867,22 @@ impl World {
                 .and_then(|s| s.corpus.clone());
             let mut files: Vec<(String, String)> = Vec::new();
             if let Some(c) = latest {
-                for (side, half) in [("config", &c.config), ("work", &c.work)] {
+                for half in [&c.config, &c.work] {
                     for f in half.iter().flat_map(|h| h.files.iter()) {
-                        files.push((format!("{side}:{}", f.path), f.key()));
+                        files.push((f.path.clone(), f.key()));
                     }
                 }
             }
             for c in &g.changes {
-                let side = match c.piece.scope {
-                    PieceScope::Config(..) => "config",
-                    PieceScope::Work(_) => "work",
-                    PieceScope::Rules => "rules",
-                    PieceScope::Stages(_) => "stages",
-                };
-                let label = format!("{side}:{}", c.piece.path);
-                files.retain(|(l, _)| *l != label);
+                if let Some(b) = &c.before {
+                    files.retain(|(p, k)| !(*p == c.piece.path && *k == b.key));
+                }
                 if let Some(a) = &c.after {
-                    files.push((label, a.key.clone()));
+                    files.push((c.piece.path.clone(), a.key.clone()));
                 }
             }
-            for r in self.rules.values().filter(|r| r.state == RuleState::Kept) {
-                files.push((
-                    format!("rules:rule {}", r.id.0),
-                    crate::records::text_key(&r.text),
-                ));
-            }
             files.sort();
+            files.dedup();
             out.push((project, files));
         }
         (out, more)
@@ -1902,7 +1901,7 @@ impl World {
         let scope = self.agent_scope(group, None);
         let chosen = self.chosen(group, Role::CorpusReviewer, None);
         let account = self.start_account(&scope, Role::CorpusReviewer, &chosen, &machine);
-        let (corpora, more) = self.corpora(g);
+        let (corpora, more) = self.corpora_of(g);
         Some(Launch {
             agent: agent.clone(),
             group: group.clone(),

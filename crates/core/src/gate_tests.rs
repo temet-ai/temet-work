@@ -801,10 +801,23 @@ fn the_corpus_text_shows_a_gate_record_whole() {
         None,
         Command::CorpusResolve {
             gate,
-            conflict: 0,
+            conflict: 1,
             reason: "the desk rule is for the day shift".into(),
         },
     );
+    for n in [0, 2] {
+        let why = w
+            .events(
+                None,
+                &Command::CorpusResolve {
+                    gate,
+                    conflict: n,
+                    reason: "out of range".into(),
+                },
+            )
+            .expect_err("refused");
+        assert!(why.contains("has conflicts 1 to 1"), "{why}");
+    }
     assert!(
         resumed
             .iter()
@@ -1413,13 +1426,16 @@ fn a_reworded_list_item_is_a_near_duplicate_and_an_unrelated_one_is_not() {
                 .to_string(),
         ),
     ];
-    let found = near_duplicates("AGENTS.md", None, after, &corpus);
+    let changed = vec![("AGENTS.md".to_string(), after.to_string())];
+    let mut with_change = corpus.clone();
+    with_change.push(changed[0].clone());
+    let found = near_duplicates(&changed, &with_change);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].a.line, 3);
     assert_eq!(found[0].b.path, "rules/night.md");
     assert_eq!(found[0].b.line, 3);
     assert!(found[0].similarity_milli >= NEAR_MILLI);
-    assert!(near_duplicates("AGENTS.md", Some(after), after, &corpus).is_empty());
+    assert!(near_duplicates(&changed, &with_change[1..]).is_empty());
 }
 
 #[test]

@@ -737,7 +737,7 @@ pub enum Command {
     CorpusResolve {
         /// The gate.
         gate: crate::ids::GateId,
-        /// The conflict, as an index into the report's conflicts.
+        /// The conflict, counted from 1 as the gate's page numbers them.
         conflict: usize,
         /// Why.
         reason: String,
