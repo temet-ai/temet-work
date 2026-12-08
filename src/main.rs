@@ -73,6 +73,14 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
+    match cli::corpus_local(&args) {
+        Some(Ok(local)) => return corpus_local(local),
+        Some(Err(why)) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+        None => {}
+    }
     let by = std::env::var(cli::AGENT_VAR).ok();
     let read = |p: &std::path::Path| {
         if p == std::path::Path::new("-") {
@@ -106,7 +114,7 @@ fn main() -> ExitCode {
         Ok(person) => (person, None),
         Err(why) => (None, Some(why)),
     };
-    let request = temet_work_core::Request { person, ..request };
+    let mut request = temet_work_core::Request { person, ..request };
     let transport = match socket::from_env() {
         Ok(t) => t,
         Err(e) => {
@@ -114,6 +122,22 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let asking = request.clone();
+    if let temet_work_core::Command::CorpusReport { gate, near, .. } = &mut request.command {
+        let mut ask = |command| {
+            socket::send_request(
+                transport.as_ref(),
+                &temet_work_core::Request {
+                    command,
+                    ..asking.clone()
+                },
+            )
+        };
+        match cli::near(&mut ask, *gate) {
+            Ok(found) => *near = found,
+            Err(why) => eprintln!("the report goes without its near passages: {why}"),
+        }
+    }
     match socket::send_request(transport.as_ref(), &request) {
         Ok(Reply::Done { text }) => output(text.trim_end()),
         Ok(Reply::Refused { why }) => {
@@ -123,6 +147,7 @@ fn main() -> ExitCode {
             }
             ExitCode::from(1)
         }
+        Ok(Reply::Gate { page, .. }) => output(page.trim_end()),
         Ok(Reply::View { view }) => match serde_json::to_string_pretty(&view) {
             Ok(json) => output(&json),
             Err(e) => {
@@ -492,6 +517,47 @@ fn window() -> ExitCode {
                 program.display()
             );
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `temet-work corpus near GATE` and `corpus apply GATE`: reads the gate and its texts from
+/// the daemon, then prints the near passages or writes the gate's text in this machine's files.
+fn corpus_local(local: cli::CorpusLocal) -> ExitCode {
+    let transport = match socket::from_env() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let by = std::env::var(cli::AGENT_VAR)
+        .ok()
+        .filter(|b| !b.is_empty())
+        .map(temet_work_core::ids::AgentId::new);
+    let shell = temet_work::token::Shell::here(by.is_some());
+    let person = temet_work::token::person_for_client(&shell, || {
+        let path = temet_work::token::person_path();
+        temet_work::token::read_as(&path, temet_work::token::Kind::Person)
+    })
+    .ok()
+    .flatten();
+    let mut ask = |command| {
+        let request = temet_work_core::Request {
+            secret: secret(),
+            person: person.clone(),
+            ..temet_work_core::Request::new(by.clone(), command)
+        };
+        socket::send_request(transport.as_ref(), &request)
+    };
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    match cli::run_corpus_local(local, &home, &mut ask) {
+        Ok(text) => output(&text),
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
         }
     }
 }

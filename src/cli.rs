@@ -138,6 +138,26 @@ temet-work offerings                        the changes the analyst offered, wit
 temet-work offering overturn ID GATE REASON
                                             a person's: overturn an offering's step at GATE (offer,
                                             working or holdout); at offer, a withdrawal
+temet-work corpus [GATE]                    the pieces of instruction text sessions run under, with
+                                            the gate on each change to them; with GATE (N or
+                                            gate-N), that gate whole
+temet-work corpus near GATE                 the passages of GATE's changed text that are close to a
+                                            passage elsewhere in the corpus it is checked against
+temet-work corpus report GATE FILE          the gate's corpus reviewer's: its report, a line each of
+                                            contradiction PATH:LINE PATH:LINE WHY, repeat PATH:LINE
+                                            PATH:LINE WHY, or none; FILE - reads it from standard
+                                            input, and the near passages go with it
+temet-work corpus resolve GATE N REASON     a person's: set the gate's conflict N (counted from 1, as
+                                            the gate's page numbers them) aside
+temet-work corpus propose --why TEXT (--file SCOPE PATH FILE | --remove SCOPE PATH
+           | --stages PROJECT FILE)...
+                                            an agent's: propose a change to the instructions, which
+                                            the gate checks before it is put in place; SCOPE is
+                                            work:PROJECT, config:MACHINE:FOLDER or rules, and
+                                            --stages takes a JSON list of stages
+temet-work corpus apply GATE                a person's, on the folder's machine: write the text the
+                                            gate put in place in its config folder files, once each
+                                            still holds the gate's other text
 temet-work steps ISSUE                      the issue's steps, as JSON
 temet-work steps --project PROJECT [--open] every step of the project's issues, with --open only
                                             those that still run
@@ -221,6 +241,8 @@ fn has_json(args: &[String]) -> bool {
         Some("file" | "choose" | "show" | "search" | "refine") => 2,
         Some("set" | "rule" | "overturn") => 3,
         Some("offering") => 4,
+        Some("corpus") if word(1) == Some("resolve") => 4,
+        Some("corpus") => 2,
         Some("review") if word(2) == Some("block") => 3,
         Some("ready") => args.iter().position(|a| a == REPLY).unwrap_or(args.len()),
         _ => args.len(),
@@ -1048,6 +1070,7 @@ pub fn request_in_session(
                 }
             }
         }
+        "corpus" => corpus(args, &read)?,
         "text" => {
             if let Some(extra) = args.get(3) {
                 return Err(format!("text takes PROJECT and KEY, not also {extra}"));
@@ -1060,6 +1083,304 @@ pub fn request_in_session(
         other => return Err(format!("no command {other}\n\n{USAGE}")),
     };
     Ok(Request::new(by, command))
+}
+
+/// `s` as a gate's number, written `N` or `gate-N`.
+pub fn gate_id(s: &str) -> Result<temet_work_core::ids::GateId, String> {
+    s.strip_prefix("gate-")
+        .unwrap_or(s)
+        .parse::<u64>()
+        .map(temet_work_core::ids::GateId)
+        .map_err(|_| format!("{s} is not a gate; `temet-work corpus` lists them as gate-N"))
+}
+
+/// The `corpus` forms the command line runs itself, with more than one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorpusLocal {
+    /// `corpus near GATE`.
+    Near(temet_work_core::ids::GateId),
+    /// `corpus apply GATE`.
+    Apply(temet_work_core::ids::GateId),
+}
+
+/// The `corpus near` or `corpus apply` form `args` give; none for any other command.
+pub fn corpus_local(args: &[String]) -> Option<Result<CorpusLocal, String>> {
+    if args.first().map(String::as_str) != Some("corpus") {
+        return None;
+    }
+    let which = args.get(1).map(String::as_str);
+    if !matches!(which, Some("near" | "apply")) {
+        return None;
+    }
+    let name = which.unwrap_or_default();
+    Some(match args.get(2..).unwrap_or_default() {
+        [gate] => gate_id(gate).map(|g| {
+            if name == "near" {
+                CorpusLocal::Near(g)
+            } else {
+                CorpusLocal::Apply(g)
+            }
+        }),
+        _ => Err(format!("corpus {name} takes one GATE\n\n{USAGE}")),
+    })
+}
+
+/// Reads `corpus [GATE]`, `corpus report GATE FILE`, `corpus resolve GATE N REASON` and
+/// `corpus propose ...`; the report goes without its near passages, which the caller adds.
+fn corpus(
+    args: &[String],
+    read: &impl Fn(&Path) -> Result<String, String>,
+) -> Result<Command, String> {
+    let rest = args.get(1..).unwrap_or_default();
+    let gate = |i: usize| {
+        rest.get(i)
+            .ok_or_else(|| format!("missing GATE\n\n{USAGE}"))
+            .and_then(|s| gate_id(s))
+    };
+    match rest.first().map(String::as_str) {
+        None => Ok(Command::Corpus { gate: None }),
+        Some("report") => {
+            if let Some(extra) = rest.get(3) {
+                return Err(format!(
+                    "corpus report takes GATE and FILE, not also {extra}"
+                ));
+            }
+            let file = rest
+                .get(2)
+                .ok_or_else(|| format!("missing FILE\n\n{USAGE}"))?;
+            Ok(Command::CorpusReport {
+                gate: gate(1)?,
+                conflicts: crate::corpus_report::parse(&read(Path::new(file))?)?,
+                near: Vec::new(),
+            })
+        }
+        Some("resolve") => {
+            let s = rest.get(2).ok_or_else(|| format!("missing N\n\n{USAGE}"))?;
+            let conflict = s.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                format!("{s} is not a conflict's number, counted from 1 as the gate's page shows")
+            })?;
+            let reason = rest.get(3..).unwrap_or_default().join(" ");
+            if reason.trim().is_empty() {
+                return Err(format!("missing REASON\n\n{USAGE}"));
+            }
+            Ok(Command::CorpusResolve {
+                gate: gate(1)?,
+                conflict,
+                reason,
+            })
+        }
+        Some("propose") => propose(rest.get(1..).unwrap_or_default(), read),
+        Some(which @ ("near" | "apply")) => Err(format!(
+            "corpus {which} takes one GATE and runs in the command line, not in the daemon"
+        )),
+        Some(_) if rest.len() == 1 => Ok(Command::Corpus {
+            gate: Some(gate(0)?),
+        }),
+        Some(other) => Err(format!(
+            "corpus takes GATE, near, report, resolve, propose or apply, not {other}\n\n{USAGE}"
+        )),
+    }
+}
+
+/// `s` as a piece's scope: `work:PROJECT`, `config:MACHINE:FOLDER` or `rules`.
+fn piece_scope(s: &str) -> Result<temet_work_core::gate::PieceScope, String> {
+    use temet_work_core::gate::PieceScope;
+    let mut parts = s.splitn(3, ':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("work"), Some(p), None) if !p.is_empty() => Ok(PieceScope::Work(ProjectId::new(p))),
+        (Some("config"), Some(m), Some(f)) if !m.is_empty() && !f.is_empty() => Ok(
+            PieceScope::Config(temet_work_core::ids::MachineId::new(m), f.to_string()),
+        ),
+        (Some("rules"), None, None) => Ok(PieceScope::Rules),
+        _ => Err(format!(
+            "{s} is not a scope; write work:PROJECT, config:MACHINE:FOLDER or rules"
+        )),
+    }
+}
+
+/// Reads `--why TEXT` and each `--file SCOPE PATH FILE`, `--remove SCOPE PATH` and
+/// `--stages PROJECT FILE` of `corpus propose`, in any order.
+fn propose(
+    args: &[String],
+    read: &impl Fn(&Path) -> Result<String, String>,
+) -> Result<Command, String> {
+    use temet_work_core::gate::{PieceKey, PieceScope, ProposedText};
+    let mut why = None;
+    let mut texts = Vec::new();
+    let mut it = args.iter();
+    let value = |it: &mut std::slice::Iter<String>, flag: &str, what: &str| {
+        it.next()
+            .cloned()
+            .ok_or_else(|| format!("{flag} needs {what}\n\n{USAGE}"))
+    };
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--why" => {
+                if why.replace(value(&mut it, "--why", "its text")?).is_some() {
+                    return Err("--why is given twice; give it once".into());
+                }
+            }
+            "--file" => {
+                let scope = piece_scope(&value(&mut it, "--file", "SCOPE PATH FILE")?)?;
+                let path = value(&mut it, "--file", "SCOPE PATH FILE")?;
+                let file = value(&mut it, "--file", "SCOPE PATH FILE")?;
+                texts.push(ProposedText {
+                    piece: PieceKey { scope, path },
+                    text: Some(read(Path::new(&file))?),
+                });
+            }
+            "--remove" => {
+                let scope = piece_scope(&value(&mut it, "--remove", "SCOPE PATH")?)?;
+                let path = value(&mut it, "--remove", "SCOPE PATH")?;
+                texts.push(ProposedText {
+                    piece: PieceKey { scope, path },
+                    text: None,
+                });
+            }
+            "--stages" => {
+                let project = value(&mut it, "--stages", "PROJECT FILE")?;
+                let file = value(&mut it, "--stages", "PROJECT FILE")?;
+                let text = read(Path::new(&file))?;
+                serde_json::from_str::<Vec<serde_json::Value>>(&text).map_err(|e| {
+                    format!("--stages takes a file holding a JSON list of stages: {e}")
+                })?;
+                texts.push(ProposedText {
+                    piece: PieceKey {
+                        scope: PieceScope::Stages(ProjectId::new(project)),
+                        path: "stages".into(),
+                    },
+                    text: Some(text),
+                });
+            }
+            other => {
+                return Err(format!(
+                    "corpus propose takes --why, --file, --remove and --stages, not {other}\n\n{USAGE}"
+                ));
+            }
+        }
+    }
+    let why = why
+        .filter(|w| !w.trim().is_empty())
+        .ok_or_else(|| format!("corpus propose needs --why TEXT\n\n{USAGE}"))?;
+    if texts.is_empty() {
+        return Err(format!(
+            "corpus propose needs at least one --file, --remove or --stages\n\n{USAGE}"
+        ));
+    }
+    Ok(Command::Propose { texts, why })
+}
+
+/// What one request to the daemon answered, for the `corpus` forms the command line runs.
+pub type Ask<'a> = dyn FnMut(Command) -> Result<temet_work_core::Reply, String> + 'a;
+
+/// A gate's record and its corpora, read with `corpus GATE`.
+pub fn gate_record(
+    ask: &mut Ask<'_>,
+    gate: temet_work_core::ids::GateId,
+) -> Result<
+    (
+        temet_work_core::gate::Gate,
+        Vec<(ProjectId, Vec<(String, String)>)>,
+    ),
+    String,
+> {
+    use temet_work_core::Reply;
+    match ask(Command::Corpus { gate: Some(gate) })? {
+        Reply::Gate { gate, corpora, .. } => Ok((*gate, corpora)),
+        Reply::Refused { why } => Err(format!("refused: {why}")),
+        _ => Err("the daemon does not answer corpus GATE with the gate's record".into()),
+    }
+}
+
+/// The text kept under `key` in `project`, read with `text`.
+pub fn kept_text(ask: &mut Ask<'_>, project: &ProjectId, key: &str) -> Result<String, String> {
+    use temet_work_core::Reply;
+    match ask(Command::Text {
+        project: project.clone(),
+        key: key.to_string(),
+    })? {
+        Reply::Text { text: Some(t), .. } => Ok(t),
+        Reply::Text { text: None, .. } => Err(format!("no text is kept under {key} in {project}")),
+        Reply::Refused { why } => Err(format!("refused: {why}")),
+        _ => Err(format!(
+            "the daemon does not answer text {project} {key} with a text"
+        )),
+    }
+}
+
+/// The passages of `gate`'s changed texts close to a passage of the corpora it is checked
+/// against, each pair once.
+pub fn near(
+    ask: &mut Ask<'_>,
+    gate: temet_work_core::ids::GateId,
+) -> Result<Vec<temet_work_core::gate::NearDuplicate>, String> {
+    let (record, corpora) = gate_record(ask, gate)?;
+    let mut changed = Vec::new();
+    for change in &record.changes {
+        if let Some(after) = &change.after {
+            changed.push((
+                change.piece.path.clone(),
+                kept_text(ask, &record.project, &after.key)?,
+            ));
+        }
+    }
+    let mut found = Vec::new();
+    for (project, pieces) in &corpora {
+        let mut corpus = Vec::new();
+        for (path, key) in pieces {
+            corpus.push((path.clone(), kept_text(ask, project, key)?));
+        }
+        for pair in temet_work_core::gate::near_duplicates(&changed, &corpus) {
+            if !found.contains(&pair) {
+                found.push(pair);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The lines `corpus near` prints for `pairs`.
+pub fn near_text(pairs: &[temet_work_core::gate::NearDuplicate]) -> String {
+    if pairs.is_empty() {
+        return "no near passages".into();
+    }
+    pairs
+        .iter()
+        .map(|p| {
+            format!(
+                "{}:{} is close to {}:{} ({}.{:03} alike)",
+                p.a.path,
+                p.a.line,
+                p.b.path,
+                p.b.line,
+                p.similarity_milli / 1000,
+                p.similarity_milli % 1000
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Runs `corpus near` or `corpus apply` through `ask`, with `home` for a config folder
+/// written from `~`; returns what to print.
+pub fn run_corpus_local(
+    local: CorpusLocal,
+    home: &Path,
+    ask: &mut Ask<'_>,
+) -> Result<String, String> {
+    match local {
+        CorpusLocal::Near(gate) => near(ask, gate).map(|pairs| near_text(&pairs)),
+        CorpusLocal::Apply(gate) => {
+            let (record, _) = gate_record(ask, gate)?;
+            let project = record.project.clone();
+            let ask = std::cell::RefCell::new(ask);
+            let lines =
+                crate::corpus_apply::apply(&record, temet_work_core::world::LOCAL, home, |r| {
+                    kept_text(&mut **ask.borrow_mut(), &project, &r.key)
+                })?;
+            Ok(lines.join("\n"))
+        }
+    }
 }
 
 /// A new note's id: a version 7 UUID, the milliseconds since 1970 in its first
@@ -1782,6 +2103,144 @@ pub(crate) mod tests {
                 group: GroupId::new("watch")
             })
         );
+    }
+
+    #[test]
+    fn the_corpus_forms_become_their_commands() {
+        use temet_work_core::gate::{
+            Conflict, ConflictKind, Location, PieceKey, PieceScope, ProposedText,
+        };
+        use temet_work_core::ids::{GateId, MachineId};
+        let files = |p: &Path| match p.to_str() {
+            Some("report.txt") => {
+                Ok("contradiction AGENTS.md:3 rule 2:1 dusk against dawn\n".into())
+            }
+            Some("agents.md") => Ok("Patrol the Shades at dawn.\n".into()),
+            Some("stages.json") => Ok("[\"plan\", \"review\"]".into()),
+            _ => Err(format!("no file {}", p.display())),
+        };
+        let read = |line: &[&str]| {
+            let line: Vec<String> = line.iter().map(|s| s.to_string()).collect();
+            request(&line, None, files).map(|r| r.command)
+        };
+        assert_eq!(read(&["corpus"]), Ok(Command::Corpus { gate: None }));
+        assert_eq!(
+            read(&["corpus", "gate-7"]),
+            Ok(Command::Corpus {
+                gate: Some(GateId(7))
+            })
+        );
+        assert_eq!(
+            read(&["corpus", "report", "7", "report.txt"]),
+            Ok(Command::CorpusReport {
+                gate: GateId(7),
+                conflicts: vec![Conflict {
+                    kind: ConflictKind::Contradiction,
+                    a: Location {
+                        path: "AGENTS.md".into(),
+                        line: 3
+                    },
+                    b: Location {
+                        path: "rule 2".into(),
+                        line: 1
+                    },
+                    why: "dusk against dawn".into(),
+                }],
+                near: Vec::new(),
+            })
+        );
+        assert_eq!(
+            read(&[
+                "corpus", "resolve", "7", "1", "the", "rota", "--json", "changed"
+            ]),
+            Ok(Command::CorpusResolve {
+                gate: GateId(7),
+                conflict: 1,
+                reason: "the rota --json changed".into(),
+            })
+        );
+        assert_eq!(
+            read(&[
+                "corpus",
+                "propose",
+                "--why",
+                "the watch starts at dawn",
+                "--file",
+                "work:ankh-morpork/watch",
+                "AGENTS.md",
+                "agents.md",
+                "--remove",
+                "config:pseudopolis:~/.claude",
+                "rules/night.md",
+                "--stages",
+                "ankh-morpork/watch",
+                "stages.json",
+            ]),
+            Ok(Command::Propose {
+                texts: vec![
+                    ProposedText {
+                        piece: PieceKey {
+                            scope: PieceScope::Work(ProjectId::new("ankh-morpork/watch")),
+                            path: "AGENTS.md".into(),
+                        },
+                        text: Some("Patrol the Shades at dawn.\n".into()),
+                    },
+                    ProposedText {
+                        piece: PieceKey {
+                            scope: PieceScope::Config(
+                                MachineId::new("pseudopolis"),
+                                "~/.claude".into()
+                            ),
+                            path: "rules/night.md".into(),
+                        },
+                        text: None,
+                    },
+                    ProposedText {
+                        piece: PieceKey {
+                            scope: PieceScope::Stages(ProjectId::new("ankh-morpork/watch")),
+                            path: "stages".into(),
+                        },
+                        text: Some("[\"plan\", \"review\"]".into()),
+                    },
+                ],
+                why: "the watch starts at dawn".into(),
+            })
+        );
+        assert_eq!(
+            corpus_local(&args("corpus apply gate-7")),
+            Some(Ok(CorpusLocal::Apply(GateId(7))))
+        );
+        assert_eq!(
+            corpus_local(&args("corpus near 7")),
+            Some(Ok(CorpusLocal::Near(GateId(7))))
+        );
+        assert_eq!(corpus_local(&args("corpus 7")), None);
+        for refused in [
+            &["corpus", "resolve", "7", "0", "why"][..],
+            &["corpus", "resolve", "7", "1"],
+            &[
+                "corpus",
+                "propose",
+                "--file",
+                "work:watch",
+                "AGENTS.md",
+                "agents.md",
+            ],
+            &[
+                "corpus",
+                "propose",
+                "--why",
+                "dawn",
+                "--remove",
+                "attic",
+                "AGENTS.md",
+            ],
+            &["corpus", "propose", "--why", "dawn"],
+            &["corpus", "seven"],
+            &["corpus", "--json"],
+        ] {
+            assert!(read(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

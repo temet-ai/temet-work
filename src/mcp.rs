@@ -417,6 +417,14 @@ fn tools() -> Vec<Tool> {
             }, "required": ["id", "gate", "reason"]}),
         },
         Tool {
+            name: "corpus",
+            description: "The pieces of instruction text sessions run under, each with its size, loads and current text, and the gate on each change to them; with gate, that gate whole: who proposed it, its conflicts, cost, replay, live experiment, writes and decision.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "gate": {"type": "integer", "description": "The gate's number, as corpus lists it (gate-N)."}
+            }}),
+        },
+        Tool {
             name: "steps",
             description: "An issue's steps, or with project instead every step of that project's issues (with open, only those that still run), as JSON.",
             acts: false,
@@ -806,6 +814,14 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             gate: temet_work_core::offering::Gate::parse(&text(args, "gate")?)?,
             reason: text(args, "reason")?,
         },
+        "corpus" => Command::Corpus {
+            gate: args
+                .get("gate")
+                .is_some()
+                .then(|| number(args, "gate"))
+                .transpose()?
+                .map(temet_work_core::ids::GateId),
+        },
         "steps" => {
             let issue = maybe(args, "issue")
                 .map(|s| {
@@ -964,6 +980,7 @@ pub fn handle(
                         | Reply::Leases { .. }
                         | Reply::Health { .. }),
                     ) => tool_text(json!(reply).to_string(), false),
+                    Ok(Reply::Gate { page, .. }) => tool_text(page, false),
                     Err(e) => tool_text(e, true),
                 },
             )
@@ -1017,6 +1034,7 @@ mod tests {
                 "change",
                 "ci",
                 "closed",
+                "corpus",
                 "decisions",
                 "experiments",
                 "issue",
@@ -1034,8 +1052,24 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 43);
+        assert_eq!(names(Level::Act).len(), 44);
         assert!(names(Level::Act).contains(&"note".to_string()));
+    }
+
+    #[test]
+    fn corpus_is_a_read_that_sends_the_corpus_command_with_its_gate() {
+        let mut sent = Vec::new();
+        call(Level::Read, "corpus", json!({}), &mut sent);
+        call(Level::Read, "corpus", json!({"gate": 7}), &mut sent);
+        assert_eq!(
+            sent.iter().map(|r| r.command.clone()).collect::<Vec<_>>(),
+            [
+                Command::Corpus { gate: None },
+                Command::Corpus {
+                    gate: Some(temet_work_core::ids::GateId(7))
+                }
+            ]
+        );
     }
 
     #[test]

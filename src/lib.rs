@@ -7,6 +7,8 @@ pub mod check;
 pub mod claimer;
 pub mod cli;
 pub mod config;
+pub mod corpus_apply;
+pub mod corpus_report;
 pub mod daemon;
 #[cfg(feature = "store-postgres")]
 pub mod database;

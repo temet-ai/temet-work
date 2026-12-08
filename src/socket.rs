@@ -1466,6 +1466,10 @@ fn answer_here(
             temet_work_core::Command::Offerings => Reply::Done {
                 text: host.world().offerings_text(),
             },
+            temet_work_core::Command::Corpus { gate: None } => Reply::Done {
+                text: temet_work_core::text::corpus_page(host.world()),
+            },
+            temet_work_core::Command::Corpus { gate: Some(id) } => corpus_gate(host.world(), *id),
             temet_work_core::Command::Cases {
                 project,
                 holdout,
@@ -1703,6 +1707,27 @@ fn offered_reply(world: &temet_work_core::World, id: temet_work_core::ids::Offer
     }
 }
 
+/// The answer to `corpus GATE`: the gate's record, page and corpora, or a refusal for a
+/// gate the world does not hold.
+fn corpus_gate(world: &temet_work_core::World, id: temet_work_core::ids::GateId) -> Reply {
+    match (
+        world.gates.get(&id),
+        temet_work_core::text::gate_page(world, id),
+    ) {
+        (Some(gate), Some(page)) => Reply::Gate {
+            gate: Box::new(gate.clone()),
+            page,
+            corpora: world.corpora(id),
+        },
+        _ => Reply::Refused {
+            why: format!(
+                "there is no {}; `temet-work corpus` lists the gates",
+                temet_work_core::gate::name(id)
+            ),
+        },
+    }
+}
+
 /// Whether a case is listed to the sender: an analyst sees the working set
 /// alone, anyone else every case.
 pub(crate) fn analyst_sees(analyst: bool, case: &temet_work_core::cases::Case) -> bool {
@@ -1929,6 +1954,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Records { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. }
+        | Reply::Gate { .. }
         | Reply::Health { .. } => {
             return None;
         }
@@ -2332,6 +2358,25 @@ mod tests {
         assert_eq!(
             line(None, set, &done).as_deref(),
             Some("request: by=none Set -> done")
+        );
+    }
+
+    #[test]
+    fn the_daemon_answers_corpus_with_its_page_and_refuses_a_gate_it_does_not_hold() {
+        use temet_work_core::ids::GateId;
+        use temet_work_core::{Command, World};
+
+        let mut host = Host::new(World::default(), Vec::new());
+        let mut ask = |gate| {
+            let request = Request::new(None, Command::Corpus { gate });
+            answer(&mut host, 0, &request, &Peer::Person).expect("answered")
+        };
+        assert!(matches!(ask(None), Reply::Done { .. }));
+        assert_eq!(
+            ask(Some(GateId(9))),
+            Reply::Refused {
+                why: "there is no gate-9; `temet-work corpus` lists the gates".into()
+            }
         );
     }
 

@@ -59,12 +59,12 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work analysed GROUP` | only the analyst of GROUP's running analysis: the analysis ends and the analyst's session is stopped | no issue: while GROUP's analysis runs |
 | `temet-work offerings` | anyone: each change an analyst offered, with each gate it went through and where it stands (see "The analyst and its offerings") | no issue |
 | `temet-work offering overturn ID GATE REASON` | a person only: `GATE` `offer` withdraws offering ID; `working` or `holdout` turns that gate's result around (see "The analyst and its offerings") | no issue: while the offering is not withdrawn; for `working` or `holdout`, once it has been judged there and before it is live |
-| `temet-work corpus [GATE]` | anyone: every piece of instruction text the starts showed, with its gates; with GATE, that gate's record whole (see "The gate on changes to the instructions") | no issue |
-| `temet-work corpus propose --why TEXT (--file SCOPE PATH FILE \| --remove SCOPE PATH \| --stages PROJECT FILE)...` | only an agent the daemon started: a change to the instructions, which the gate checks before it goes in; a person changes a file directly, and the gate judges the change after it | no issue: while the agent runs |
-| `temet-work corpus near GATE` | anyone: the passages of GATE's change that are nearly the same as a passage elsewhere in a corpus it lands in | no issue |
-| `temet-work corpus report GATE FILE` | only GATE's running corpus reviewer: the contradictions and repeats it found, once | no issue: while GATE's conflict check runs |
-| `temet-work corpus resolve GATE N REASON` | a person only: sets conflict N of GATE's report aside; a proposal refused for its conflicts goes on once its last one is resolved | no issue: while the conflict is open |
-| `temet-work corpus apply GATE` | a person only, on the machine the file is on: writes the text GATE's last write puts in place into a config folder, once the file still holds the text the gate's record expects | no issue: for a gate with a config write not yet applied |
+| `temet-work corpus [GATE]` | anyone: each piece of instruction text sessions run under, with the gate on each change to it; with GATE (`N` or `gate-N`), that gate whole (see "Changes to the instructions" and "The gate on changes to the instructions") | no issue |
+| `temet-work corpus near GATE` | anyone: the passages of the gate's changed text that are close to a passage elsewhere in the corpus it is checked against (see "Changes to the instructions") | no issue |
+| `temet-work corpus report GATE FILE` | only the gate's running corpus reviewer: its report of the conflicts it found, with the near passages beside it; FILE `-` reads it from standard input (see "Changes to the instructions") | no issue: while the gate's conflict check runs |
+| `temet-work corpus resolve GATE N REASON` | a person only: sets the gate's conflict N, counted from 1 as the gate's page numbers them, aside with REASON (see "Changes to the instructions") | no issue: once the gate's corpus reviewer has reported |
+| `temet-work corpus propose --why TEXT (--file SCOPE PATH FILE \| --remove SCOPE PATH \| --stages PROJECT FILE)...` | only an agent the daemon started: proposes a change to the instructions, which the gate checks before it is put in place; a person changes a file directly, and the gate judges the change after it (see "Changes to the instructions") | no issue |
+| `temet-work corpus apply GATE` | a person only, on the machine of the gate's config folder: writes the text the gate put in place in its files, once each file still holds the text the gate's record expects (see "Changes to the instructions") | no issue: once the gate has a text to put in place |
 | `temet-work steps ISSUE` | anyone, an analyst among them: the issue's steps, each with its corpus manifest and what mike recorded for its session (see "An issue's steps") | any |
 | `temet-work text PROJECT KEY` | anyone, an analyst among them: the text kept under KEY, such as a file of a step's corpus manifest (see "A client's records and texts") | no issue |
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
@@ -104,7 +104,7 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
   there to do. To get a stuck agent moving, a person rules or changes settings with `set`
   and `unset`.
 - `status` (with or without `--json`), `issue`, `closed`, `screen`, `change`, `show`,
-  `search`, `ci`, `settings`, `experiments`, `offerings`, `steps` and `text` are open to
+  `search`, `ci`, `settings`, `experiments`, `offerings`, `corpus`, `steps` and `text` are open to
   anyone and change nothing, but an analyst is refused the holdout, the hidden tests and the
   scorers in them (see "The analyst and its offerings"). `set` and `unset` keep their own
   rule, in the table.
@@ -1432,6 +1432,54 @@ experiment 3 of watch: kept
 
 Rule trials follow, each as `experiment rule-N in group GROUP`, with its rule, its numbers
 and, once it has ended, its outcome decision.
+
+## Changes to the instructions
+
+```
+temet-work corpus [GATE]
+temet-work corpus near GATE
+temet-work corpus report GATE FILE
+temet-work corpus resolve GATE N REASON
+temet-work corpus propose --why TEXT (--file SCOPE PATH FILE | --remove SCOPE PATH | --stages PROJECT FILE)...
+temet-work corpus apply GATE
+```
+
+Every change to the instructions sessions run under goes through a gate, which keeps one
+record per change. `corpus` lists the pieces and their gates, and `corpus GATE` shows one
+gate whole. A gate is written `N` or `gate-N`.
+
+An agent proposes a change with `corpus propose`. Each `--file` gives a piece's whole new
+text from FILE, each `--remove` removes a piece, and `--stages` gives a project's workflow
+stages as a JSON list. SCOPE is `work:PROJECT` for a file of the project's work folder,
+`config:MACHINE:FOLDER` for a file of a config folder on a machine, or `rules` for a kept
+rule, whose path is `rule N`. One proposal may name several pieces, and `--why` is
+required.
+
+The gate's corpus reviewer reports with `corpus report GATE FILE`. Each line of the report
+is one of these:
+
+```
+contradiction PATH:LINE PATH:LINE WHY
+repeat PATH:LINE PATH:LINE WHY
+none
+```
+
+Blank lines and lines that start with `-` are skipped. A place splits at its last colon,
+so a path may hold a colon, and a path of up to three words, such as `rule 3`, may hold
+spaces. A line that cannot be read refuses the whole report, naming its line number.
+`corpus report` also reads the gate's changed text and its corpora, and sends the passages
+that `corpus near` prints along with the report. When those cannot be read, the report is
+sent without them and the command line says why.
+
+`corpus apply GATE` writes a config folder's file on the machine it is run on, which must
+be the machine the gate's piece names. It writes the text whose turn it is, the gate's
+last write: the text after the change for a passed proposal, the text before it for a
+revert. First it checks that every file still holds the other text, by its SHA-256, with
+a missing file counting as empty. A file that holds anything else refuses the whole apply
+with `PATH changed since the gate's record`, and nothing is written. A text goes in
+through a temporary file beside it that is then renamed, and a removal deletes the file. A
+file that already holds the text is left as it is. A work folder's file goes in by the
+gate's pull request instead.
 
 ## The analyst and its offerings
 
