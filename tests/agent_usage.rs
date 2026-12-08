@@ -94,3 +94,23 @@ fn a_session_with_no_transcript_prints_nothing_and_a_runtime_the_build_lacks_fai
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Temporary: the dirty and writeback memory before and after a sync, printed by failing.
+#[cfg(target_os = "linux")]
+#[test]
+fn aaa_dirty_pages_at_the_start_of_the_tests() {
+    let read = || {
+        std::fs::read_to_string("/proc/meminfo")
+            .expect("meminfo")
+            .lines()
+            .filter(|l| l.starts_with("Dirty:") || l.starts_with("Writeback:"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let before = read();
+    let began = std::time::Instant::now();
+    let synced = Command::new("sync").status().expect("sync");
+    let took = began.elapsed();
+    let after = read();
+    panic!("DIRTY before: {before} | sync {synced} took {took:?} | after: {after}");
+}
