@@ -148,20 +148,23 @@ impl Shell for Local {
             .ok()
             .and_then(rustix::process::Pid::from_raw);
         let (ended, waited) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = ended.send(child.wait());
-        });
-        let status = match waited.recv_timeout(limit) {
-            Ok(Ok(status)) => status,
-            Ok(Err(e)) => return Err(ShellError::Other(format!("cannot wait for {program}: {e}"))),
-            Err(_) => {
-                if let Some(pid) = pid {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                }
-                let _ = waited.recv();
-                return Err(ShellError::TimedOut);
-            }
-        };
+        if let Some(pid) = pid {
+            std::thread::spawn(move || {
+                let options =
+                    rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+                let gone =
+                    rustix::process::waitid(rustix::process::WaitId::Pid(pid), options).is_ok();
+                let _ = ended.send(gone);
+            });
+        }
+        if waited.recv_timeout(limit).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ShellError::TimedOut);
+        }
+        let status = child
+            .wait()
+            .map_err(|e| ShellError::Other(format!("cannot wait for {program}: {e}")))?;
         Ok(Ran {
             code: status.code(),
             stdout: out.join().unwrap_or_default(),
