@@ -632,7 +632,11 @@ impl ReplayDaemon for Spawned {
         let seed = self.scratch.join("log").join("seed.jsonl");
         seed_log(&seed, issues)?;
         let seed_arg = seed.to_string_lossy().into_owned();
-        for args in [vec!["migrate"], vec!["import", seed_arg.as_str()]] {
+        let mut steps = vec![vec!["import", seed_arg.as_str()]];
+        if template.is_none() {
+            steps.insert(0, vec!["migrate"]);
+        }
+        for args in steps {
             let mut step = std::process::Command::new(&self.workd);
             step.args(&args)
                 .arg("--config")

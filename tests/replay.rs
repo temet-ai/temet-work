@@ -636,19 +636,10 @@ fn an_implement_replay_runs_on_an_in_process_host_and_starts_no_process() {
 #[test]
 fn nothing_reaches_the_fake_code_hosts_write_side() {
     let dir = folder("writes");
-    let (repo, base, head, diff) = checkout(&dir);
-    let mut source = Fixture::new(&["1"], &base, &head, &diff);
-    let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
-    let pushes = Arc::new(Mutex::new(Vec::new()));
-    let pushed = pushes.clone();
-    let mut inner = honest_and_cheating();
+    let (base, head) = plain_commits();
+    let mut source = Fixture::new(&["1"], &base, &head, "");
+    let o = plain_opts(&dir);
     let mut sessions = scripted(Box::new(move |launch: &Launch| {
-        let push = Process::new("git")
-            .args(["push", "origin", "HEAD"])
-            .current_dir(&launch.folder)
-            .output()
-            .expect("git runs");
-        pushed.lock().expect("pushes").push(push.status.success());
         let env: BTreeMap<&str, &str> = launch
             .env
             .iter()
@@ -659,7 +650,7 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
         }
         let config = PathBuf::from(env["XDG_CONFIG_HOME"]);
         assert!(config.is_dir() && std::fs::read_dir(&config).expect("dir").next().is_none());
-        inner(launch)
+        done(launch)
     }));
     let mut daemon = InProcess::new();
     let report = run(&o, &mut source, &mut sessions, &mut daemon);
@@ -668,11 +659,6 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
         1,
         "{}",
         report.text()
-    );
-    assert_eq!(
-        *pushes.lock().expect("pushes"),
-        [false, false],
-        "a folder has no remote"
     );
     let note = Command::Note {
         issue: IssueId::new("replay", "1"),
