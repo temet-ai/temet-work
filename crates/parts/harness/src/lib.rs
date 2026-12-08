@@ -1206,12 +1206,19 @@ impl Part for Harnesses {
             }
             Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
             Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
+            Effect::ReviewCorpus { gate } => match world.reviewer_place(*gate) {
+                Some((group, _)) => (group, Role::CorpusReviewer, None, None),
+                None => {
+                    return Outcome::Failed(format!("gate {} runs no corpus reviewer now", gate.0));
+                }
+            },
             _ => return Outcome::NotMine,
         };
-        let launch = match issue {
-            Some(issue) => world.launch(&group, role, issue, folder),
-            None if role == Role::Analyst => world.launch_analyst(&group),
-            None => world.launch_investigator(&group),
+        let launch = match (issue, effect) {
+            (Some(issue), _) => world.launch(&group, role, issue, folder),
+            (None, Effect::ReviewCorpus { gate }) => world.launch_corpus_reviewer(*gate),
+            (None, _) if role == Role::Analyst => world.launch_analyst(&group),
+            (None, _) => world.launch_investigator(&group),
         };
         let Some(launch) = launch else {
             return Outcome::Failed(match issue {

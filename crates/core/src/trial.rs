@@ -18,7 +18,13 @@ impl World {
         self.decisions
             .values()
             .filter(|d| &d.issue == issue && d.overturned_to.is_some())
-            .filter(|d| !matches!(d.kind, crate::model::DecisionKind::Experiment { .. }))
+            .filter(|d| {
+                !matches!(
+                    d.kind,
+                    crate::model::DecisionKind::Experiment { .. }
+                        | crate::model::DecisionKind::Gate { .. }
+                )
+            })
             .count() as u64
     }
 
@@ -139,10 +145,17 @@ impl World {
             .collect()
     }
 
-    /// The event that puts `rule` on trial, or why it cannot: it must be proposed, its issue
+    /// The events that put `rule` on trial, or why it cannot: the gate that checks it, and
+    /// the trial's start once the gate's checks allow it ([`World::trial_event`]).
+    pub(crate) fn trial_start(&self, rule: RuleId) -> Result<Vec<Event>, String> {
+        let start = self.trial_event(rule)?;
+        Ok(self.gated_trial(rule, start))
+    }
+
+    /// The event that starts `rule`'s trial, or why it cannot: it must be proposed, its issue
     /// started by a group, that group with no other rule on trial and as many issues merged as
     /// the trial takes (`trial_issues`, read for the rule's issue).
-    pub(crate) fn trial_start(&self, rule: RuleId) -> Result<Event, String> {
+    pub(crate) fn trial_event(&self, rule: RuleId) -> Result<Event, String> {
         let r = self
             .rules
             .get(&rule)

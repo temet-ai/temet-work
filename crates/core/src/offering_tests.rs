@@ -328,11 +328,40 @@ fn offered(w: &mut World, agent: &AgentId, change: Change) -> OfferingId {
         .offer_offering(Some(agent), &offer(change, &k.working[..1]), NOW)
         .expect("offered");
     w.apply(&e);
-    w.offerings
+    let id = w
+        .offerings
         .keys()
         .next_back()
         .copied()
-        .expect("an offering")
+        .expect("an offering");
+    checked(w, id);
+    id
+}
+
+/// Opens offering `id`'s gate, for a change of pieces, and has its corpus reviewer
+/// report no conflict, so the offering goes on past its checks.
+fn checked(w: &mut World, id: OfferingId) {
+    if !matches!(w.offerings[&id].change, Change::Pieces { .. }) {
+        return;
+    }
+    for e in w.gate_events(NOW, NOW) {
+        w.apply(&e);
+    }
+    let gate = w.offering_gate(id).expect("the offering's gate").id;
+    let agent = AgentId::new("corpus-reviewer-1");
+    w.apply(&Event::CorpusReviewStarted {
+        gate,
+        agent: agent.clone(),
+        group: watch(),
+        tries: 1,
+    });
+    w.apply(&Event::CorpusReported {
+        gate,
+        agent,
+        conflicts: Vec::new(),
+        near: Vec::new(),
+    });
+    assert!(w.offering_gate(id).is_some_and(crate::gate::Gate::reviewed));
 }
 
 fn starts(events: &[Event], set: Side) -> usize {
@@ -557,6 +586,68 @@ fn a_pieces_winner_goes_live_as_a_corpus_variant_of_its_own_pieces() {
     assert_eq!(w.offerings[&id].state, OfferingState::Live);
     assert_eq!(w.variant_named(&name).map(|v| v.pieces), Some(vec![piece]));
     assert_eq!(w.variant_named("offering-999"), None);
+}
+
+#[test]
+fn a_pieces_offering_waits_for_its_gate_and_a_conflict_loses_it_at_the_checks() {
+    let mut w = world(500);
+    let agent = analysing(&mut w);
+    let k = keys();
+    let e = w
+        .offer_offering(
+            Some(&agent),
+            &offer(
+                pieces(vec![add("rules/watch.md", "Rota.\n")]),
+                &k.working[..1],
+            ),
+            NOW,
+        )
+        .expect("offered");
+    w.apply(&e);
+    let id = *w.offerings.keys().next_back().expect("an offering");
+    let (events, _) = tick(&mut w, NOW + 1, NOW);
+    assert_eq!(starts(&events, Side::Working), 0, "{events:?}");
+    for e in w.gate_events(NOW + 1, NOW) {
+        w.apply(&e);
+    }
+    let gate = w.offering_gate(id).expect("the offering's gate").clone();
+    assert_eq!(gate.proposer, crate::gate::Proposer::Analyst(agent.clone()));
+    let (events, _) = tick(&mut w, NOW + 2, NOW);
+    assert_eq!(starts(&events, Side::Working), 0, "{events:?}");
+    let reviewer = AgentId::new("corpus-reviewer-1");
+    w.apply(&Event::CorpusReviewStarted {
+        gate: gate.id,
+        agent: reviewer.clone(),
+        group: watch(),
+        tries: 1,
+    });
+    w.apply(&Event::CorpusReported {
+        gate: gate.id,
+        agent: reviewer,
+        conflicts: vec![crate::gate::Conflict {
+            kind: crate::gate::ConflictKind::Repeat,
+            a: crate::gate::Location {
+                path: "rules/watch.md".into(),
+                line: 1,
+            },
+            b: crate::gate::Location {
+                path: "rules/rota.md".into(),
+                line: 2,
+            },
+            why: "both say to check the rota".into(),
+        }],
+        near: Vec::new(),
+    });
+    tick(&mut w, NOW + 3, NOW);
+    assert_eq!(
+        w.offerings[&id].state,
+        OfferingState::Lost { at: Gate::Checks }
+    );
+    assert!(
+        w.offerings[&id].steps[0]
+            .why
+            .contains("unresolved conflict")
+    );
 }
 
 #[test]

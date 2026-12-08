@@ -81,6 +81,12 @@ impl World {
             }
             Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
             Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
+            Effect::ReviewCorpus { gate } => (
+                self.reviewer_place(*gate)?.0,
+                Role::CorpusReviewer,
+                None,
+                None,
+            ),
             _ => return None,
         };
         let machine = self.start_machine(effect)?;

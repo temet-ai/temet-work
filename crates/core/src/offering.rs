@@ -1808,10 +1808,70 @@ impl World {
         })
     }
 
-    /// The conflict and repetition checks an offering meets before any replay:
-    /// A failed one is a loss at [`Gate::Checks`].
-    pub fn pre_checks(&self, _offering: &Offering) -> Vec<Result<(), String>> {
-        Vec::new()
+    /// The conflict and repetition checks an offering meets before any replay: its gate's
+    /// conflict check ([`crate::gate`]). A failed one is a loss at [`Gate::Checks`].
+    pub fn pre_checks(&self, offering: &Offering) -> Vec<Result<(), String>> {
+        match self.offering_gate(offering.id).map(crate::gate::judge) {
+            Some(crate::gate::Judgement::Refuse(why) | crate::gate::Judgement::Revert(why)) => {
+                vec![Err(why)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether `report` wins for offering `o`: no canary passed, its cost within
+    /// `ratio_milli` of the control's, and the gate's judgement of the effect, when the
+    /// offering has a gate; else the offering's own rule ([`judge`]).
+    fn offering_verdict(
+        &self,
+        o: &Offering,
+        report: &ReplayReport,
+        ratio_milli: u64,
+    ) -> (bool, String) {
+        let own = judge(report, ratio_milli);
+        let Some(g) = self.offering_gate(o.id) else {
+            return own;
+        };
+        if report.canary_passed {
+            return own;
+        }
+        let mut g = g.clone();
+        g.effect = Some(Self::report_effect(report));
+        let gate = crate::gate::judge(&g);
+        match gate {
+            crate::gate::Judgement::Pending(why) | crate::gate::Judgement::Pass(why) => {
+                if let (Some(control), Some(cost)) = (report.control_cents, report.offering_cents)
+                    && cost.saturating_mul(1000) > control.saturating_mul(ratio_milli)
+                {
+                    return own;
+                }
+                (true, why)
+            }
+            crate::gate::Judgement::Refuse(why)
+            | crate::gate::Judgement::Keep(why)
+            | crate::gate::Judgement::Revert(why) => (false, why),
+        }
+    }
+
+    /// A replay report as the gate measures it: the difference, positive when better.
+    fn report_effect(report: &ReplayReport) -> crate::gate::GateEffect {
+        let (d, l, h) = if report.lower_better {
+            (-report.diff_milli, -report.high_milli, -report.low_milli)
+        } else {
+            (report.diff_milli, report.low_milli, report.high_milli)
+        };
+        crate::gate::GateEffect {
+            source: crate::gate::EffectSource::Replay,
+            main: report.measure.clone(),
+            diffs: vec![crate::gate::ScoreDiff {
+                score: report.measure.clone(),
+                diff_milli: d,
+                low_milli: l,
+                high_milli: h,
+                n_control: 0,
+                n_variant: 0,
+            }],
+        }
     }
 
     fn gate_step(o: &Offering, gate: Gate, went_on: bool, why: String, at_ms: u64) -> Event {
@@ -1888,7 +1948,32 @@ impl World {
         let mut out = Vec::new();
         for o in self.offerings.values() {
             let ratio = self.cost_ratio_milli(&self.agent_scope(&o.group, None));
+            let gate = self.offering_gate(o.id);
+            if let Some(g) = gate.filter(|g| !g.settled() && g.reviewed()) {
+                let end = match &o.state {
+                    OfferingState::Kept => {
+                        Some(crate::gate::Judgement::Pass("its offering was kept".into()))
+                    }
+                    OfferingState::Reverted
+                    | OfferingState::Lost { .. }
+                    | OfferingState::Withdrawn => Some(crate::gate::Judgement::Refuse(format!(
+                        "its offering {}",
+                        o.state.line()
+                    ))),
+                    _ => None,
+                };
+                if let Some(judgement) = end {
+                    out.push(Event::GateJudged {
+                        gate: g.id,
+                        judgement,
+                        at_ms: now_ms,
+                    });
+                }
+            }
             match &o.state {
+                OfferingState::Checking
+                    if matches!(o.change, Change::Pieces { .. })
+                        && gate.is_none_or(|g| !g.reviewed()) => {}
                 OfferingState::Checking if o.change.replayed() => {
                     if let Some(why) = self.pre_checks(o).into_iter().find_map(Result::err) {
                         out.push(Self::gate_step(o, Gate::Checks, false, why, now_ms));
@@ -1917,7 +2002,7 @@ impl World {
                 }
                 OfferingState::Working => {
                     if let Some(report) = &o.working {
-                        let (win, why) = judge(report, ratio);
+                        let (win, why) = self.offering_verdict(o, report, ratio);
                         out.push(Self::gate_step(o, Gate::Working, win, why, now_ms));
                         if win {
                             out.push(Self::replay_start(o, Side::Holdout, run_ms, 1));
@@ -1956,7 +2041,7 @@ impl World {
                 }
                 OfferingState::Holdout => {
                     if let Some(report) = &o.holdout {
-                        let (win, why) = judge(report, ratio);
+                        let (win, why) = self.offering_verdict(o, report, ratio);
                         out.push(Self::gate_step(o, Gate::Holdout, win, why, now_ms));
                         if win {
                             match self.live_start(o) {

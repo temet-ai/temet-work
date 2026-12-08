@@ -324,9 +324,20 @@ fn ends_with_rule(task: &str) -> bool {
 fn a_trial_that_improves_the_measure_ends_kept() {
     let mut run = before();
     let started = run.trial(1).expect("a person may");
+    let [Event::GateOpened { gate }, rest @ ..] = started.as_slice() else {
+        panic!("the trial's gate opens first: {started:?}");
+    };
+    assert!(matches!(
+        gate.review.state,
+        crate::gate::ReviewState::Skipped { .. }
+    ));
+    assert!(matches!(
+        gate.replay.state,
+        crate::gate::ReplayState::NotReplayed { .. } | crate::gate::ReplayState::Skipped { .. }
+    ));
     assert_eq!(
-        started,
-        vec![Event::RuleTrialStarted {
+        rest,
+        [Event::RuleTrialStarted {
             rule: RuleId(1),
             group: core(),
             size: 2,
@@ -679,4 +690,187 @@ fn trial_issues_is_five_built_in_and_at_least_one() {
     );
     let spec = crate::settings::spec(TRIAL_ISSUES).expect("a setting");
     assert!(matches!(spec.agents, crate::settings::Agents::MayNot(_)));
+}
+
+impl Run {
+    /// The gate events of the clock, applied.
+    fn gates(&mut self) -> Vec<Event> {
+        let due = self.w.gate_events(0, 0);
+        for e in &due {
+            self.apply(e.clone());
+        }
+        due
+    }
+
+    /// The gate of rule `rule`'s trial.
+    fn gate_of(&self, rule: u64) -> &crate::gate::Gate {
+        self.w
+            .gates
+            .values()
+            .find(|g| g.trial() == Some(RuleId(rule)))
+            .expect("the trial's gate")
+    }
+}
+
+#[test]
+fn a_rule_trial_with_gate_budget_zero_is_judged_without_a_conflict_check() {
+    let mut run = before();
+    let started = run.trial(1).expect("a person may");
+    assert!(matches!(
+        started.as_slice(),
+        [Event::GateOpened { .. }, Event::RuleTrialStarted { .. }]
+    ));
+    assert_eq!(run.gate_of(1).state, crate::gate::GateState::Live);
+    run.merged(&watch("3"), 0, 0);
+    run.merged(&watch("4"), 0, 0);
+    let ended = run.end_trials();
+    assert!(matches!(
+        ended.as_slice(),
+        [Event::RuleTrialEnded { kept: true, .. }]
+    ));
+    let judged = run.gates();
+    assert!(
+        judged.iter().any(|e| matches!(
+            e,
+            Event::GateJudged {
+                judgement: crate::gate::Judgement::Pass(_),
+                ..
+            }
+        )),
+        "{judged:?}"
+    );
+    assert_eq!(run.gate_of(1).state, crate::gate::GateState::Passed);
+}
+
+#[test]
+fn a_trial_started_before_the_gate_ends_by_not_worse() {
+    let mut run = before();
+    let size = 2;
+    let start = run.w.trial_event(RuleId(1)).expect("it may start");
+    run.apply(start);
+    assert!(run.w.gates.is_empty());
+    run.merged(&watch("3"), 0, 0);
+    run.merged(&watch("4"), 0, 0);
+    let ended = run.end_trials();
+    assert!(matches!(
+        ended.as_slice(),
+        [Event::RuleTrialEnded { kept: true, issues, .. }] if issues.len() == size
+    ));
+    assert!(run.gates().is_empty());
+    assert_eq!(run.state(1), RuleState::Kept);
+}
+
+#[test]
+fn a_persons_keep_during_a_gated_trial_supersedes_its_gate_and_one_after_it_passed_opens_none() {
+    let mut run = before();
+    run.trial(1).expect("a person may");
+    let kept = run
+        .person(&Command::Proposal {
+            rule: RuleId(1),
+            keep: true,
+        })
+        .expect("a person may");
+    assert!(
+        kept.iter().any(|e| matches!(
+            e,
+            Event::GateSuperseded { why, .. } if why == "a person kept the rule"
+        )),
+        "{kept:?}"
+    );
+    let person = kept
+        .iter()
+        .find_map(|e| match e {
+            Event::GateOpened { gate } => Some(gate.clone()),
+            _ => None,
+        })
+        .expect("a person's gate");
+    assert!(matches!(
+        person.proposer,
+        crate::gate::Proposer::Person { .. }
+    ));
+
+    let mut run = before();
+    run.trial(1).expect("a person may");
+    run.merged(&watch("3"), 0, 0);
+    run.merged(&watch("4"), 0, 0);
+    run.end_trials();
+    run.gates();
+    assert_eq!(run.gate_of(1).state, crate::gate::GateState::Passed);
+    let kept = run
+        .person(&Command::Proposal {
+            rule: RuleId(1),
+            keep: true,
+        })
+        .expect("a person may");
+    assert!(
+        !kept.iter().any(|e| matches!(e, Event::GateOpened { .. })),
+        "{kept:?}"
+    );
+
+    let mut run = before();
+    run.trial(1).expect("a person may");
+    run.merged(&watch("3"), 0, 0);
+    run.merged(&watch("4"), 0, 0);
+    run.end_trials();
+    run.gates();
+    let dropped = run
+        .person(&Command::Proposal {
+            rule: RuleId(1),
+            keep: false,
+        })
+        .expect("a person may");
+    let gate = dropped
+        .iter()
+        .find_map(|e| match e {
+            Event::GateOpened { gate } => Some(gate.clone()),
+            _ => None,
+        })
+        .expect("a drop of a passed rule opens a person's gate");
+    assert!(gate.changes[0].after.is_none());
+}
+
+#[test]
+fn a_rule_trial_replays_before_it_starts() {
+    let mut run = before();
+    run.w.takes_replays = true;
+    run.apply(Event::SettingSet {
+        scope: Scope::Global,
+        role: None,
+        key: "replay_budget".into(),
+        value: Value::Number(1000),
+        by: "person".into(),
+    });
+    let started = run.trial(1).expect("a person may");
+    assert!(matches!(started.as_slice(), [Event::GateOpened { .. }]));
+    let replay = run.gates();
+    let gate = run.gate_of(1).id;
+    assert!(
+        replay
+            .iter()
+            .any(|e| matches!(e, Event::GateReplayStarted { .. })),
+        "{replay:?}"
+    );
+    run.apply(Event::GateReplayed {
+        gate,
+        effect: crate::gate::GateEffect {
+            source: crate::gate::EffectSource::Replay,
+            main: "rounds".into(),
+            diffs: vec![crate::gate::ScoreDiff {
+                score: "rounds".into(),
+                diff_milli: 0,
+                low_milli: -300,
+                high_milli: 300,
+                n_control: 8,
+                n_variant: 8,
+            }],
+        },
+        cache: None,
+    });
+    let next = run.gates();
+    assert!(
+        next.iter()
+            .any(|e| matches!(e, Event::RuleTrialStarted { .. })),
+        "{next:?}"
+    );
+    assert_eq!(run.state(1), RuleState::OnTrial);
 }

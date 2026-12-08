@@ -541,7 +541,12 @@ impl Scorer {
             .decisions
             .values()
             .filter(|d| d.issue == *id && d.overturned_to.is_some())
-            .filter(|d| !matches!(d.kind, DecisionKind::Experiment { .. }))
+            .filter(|d| {
+                !matches!(
+                    d.kind,
+                    DecisionKind::Experiment { .. } | DecisionKind::Gate { .. }
+                )
+            })
             .count();
         let step_rulings = out
             .iter()

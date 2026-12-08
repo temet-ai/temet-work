@@ -25,14 +25,358 @@ pub fn stage(stage: Stage) -> String {
     }
 }
 
-/// The `corpus` page: every piece of instruction text with its gates.
-pub fn corpus_page(_world: &World) -> String {
-    String::new()
+/// Where a piece lives, in words: `work watch`, `config ~/.claude on morpork`.
+fn scope_line(scope: &crate::gate::PieceScope) -> String {
+    use crate::gate::PieceScope;
+    match scope {
+        PieceScope::Work(p) => format!("work {p}"),
+        PieceScope::Config(m, folder) => format!("config {folder} on {m}"),
+        PieceScope::Rules => "rules".into(),
+        PieceScope::Stages(p) => format!("stages of {p}"),
+    }
 }
 
-/// One gate's page, whole; none for a gate the world does not hold.
+/// Who a gate's change came from, in words.
+fn proposer_line(p: &crate::gate::Proposer) -> String {
+    use crate::gate::Proposer;
+    match p {
+        Proposer::Analyst(a) => format!("proposed by {a}, the analyst"),
+        Proposer::Agent(a) => format!("proposed by {a}"),
+        Proposer::Effects {
+            estimate_milli,
+            low_milli,
+            high_milli,
+            sessions,
+        } => format!(
+            "proposed from the measured effects: {}, 95% [{}, {}], over {sessions} sessions",
+            crate::gate::signed(*estimate_milli),
+            crate::gate::signed(*low_milli),
+            crate::gate::signed(*high_milli)
+        ),
+        Proposer::Overturn { rule, decision } => format!(
+            "a person's overturn of decision {}, tried as rule {}",
+            decision.0, rule.0
+        ),
+        Proposer::Person { issue, start } => {
+            let at = match (start, issue) {
+                (Some(s), _) => format!(", seen at the start of {}", s.name()),
+                (None, Some(i)) => format!(", on {i}"),
+                (None, None) => String::new(),
+            };
+            format!("a person: a direct change{at}")
+        }
+    }
+}
+
+/// A gate's state in words.
+fn gate_state(s: crate::gate::GateState) -> &'static str {
+    use crate::gate::GateState;
+    match s {
+        GateState::Checking => "checking",
+        GateState::Replaying => "replaying",
+        GateState::Live => "live",
+        GateState::Passed => "passed",
+        GateState::Refused => "refused by the gate",
+        GateState::Kept => "kept",
+        GateState::Reverted => "reverted",
+        GateState::Superseded => "superseded",
+    }
+}
+
+/// A gate in one line, for the corpus page.
+fn gate_line(world: &World, g: &crate::gate::Gate) -> String {
+    let mut line = format!(
+        "gate {} ({}): {}, {}",
+        g.id.0,
+        g.paths(),
+        gate_state(g.state),
+        proposer_line(&g.proposer)
+    );
+    if !g.why.is_empty() {
+        line.push_str(&format!(": {}", g.why));
+    }
+    if !g.settled()
+        && let Some(w) = world.waits_on(g)
+    {
+        line.push_str(&format!("; waits on {w}"));
+    }
+    line
+}
+
+/// The `corpus` page: every piece of instruction text with its size, loads and gates,
+/// the gates that wait, and the passed config changes a person applies.
+pub fn corpus_page(world: &World) -> String {
+    use crate::gate::{GateState, PieceScope, WriteText};
+    let mut out = String::from("Pieces of instruction text:\n");
+    if world.pieces.is_empty() {
+        out.push_str("none seen yet\n");
+    }
+    for p in world.pieces.values() {
+        let loads: u64 = p.loads.iter().flat_map(|d| d.by_project.values()).sum();
+        let tokens = p
+            .current
+            .as_ref()
+            .and_then(|c| p.hashes.iter().find(|s| &s.hash == c))
+            .map_or(0, |s| s.tokens);
+        let current = p.current.as_deref().map_or("none", |c| {
+            if c.is_empty() {
+                "absent"
+            } else {
+                &c[..c.len().min(12)]
+            }
+        });
+        out.push_str(&format!(
+            "- {} {}: {tokens} tokens, {loads} loads in the last {} days ({}.{} a day), current {current}\n",
+            scope_line(&p.key.scope),
+            p.key.path,
+            crate::gate::LOAD_DAYS,
+            loads / crate::gate::LOAD_DAYS,
+            loads * 10 / crate::gate::LOAD_DAYS % 10,
+        ));
+        for g in world
+            .gates
+            .values()
+            .filter(|g| g.changes.iter().any(|c| c.piece == p.key))
+        {
+            out.push_str(&format!("  {}\n", gate_line(world, g)));
+            out.push_str(&format!(
+                "    {}\n",
+                crate::gate::cache_line(g.cost.cache.as_ref())
+            ));
+        }
+    }
+    let unpieced: Vec<&crate::gate::Gate> = world
+        .gates
+        .values()
+        .filter(|g| {
+            g.changes
+                .iter()
+                .all(|c| !world.pieces.contains_key(&c.piece))
+        })
+        .collect();
+    if !unpieced.is_empty() {
+        out.push_str("Gates on pieces no start has shown:\n");
+        for g in unpieced {
+            out.push_str(&format!("- {}\n", gate_line(world, g)));
+        }
+    }
+    let projects: std::collections::BTreeSet<&crate::ids::ProjectId> = world
+        .gates
+        .values()
+        .filter(|g| !g.settled())
+        .map(|g| &g.project)
+        .collect();
+    for p in projects {
+        let reviews = world.groups.values().any(|g| {
+            !g.leaving && g.does(crate::model::Step::Gate) && world.group_repos(g).contains(p)
+        });
+        if !reviews {
+            out.push_str(&format!("no group reviews the corpus for {p}\n"));
+        }
+    }
+    let apply: Vec<&crate::gate::Gate> = world
+        .gates
+        .values()
+        .filter(|g| {
+            g.writes.last().is_some_and(|w| !w.applied)
+                && matches!(
+                    g.state,
+                    GateState::Passed | GateState::Reverted | GateState::Kept
+                )
+                && g.changes
+                    .iter()
+                    .any(|c| matches!(c.piece.scope, PieceScope::Config(..)))
+        })
+        .collect();
+    if !apply.is_empty() {
+        out.push_str("To apply, on the machine the file is on:\n");
+        for g in apply {
+            let text = match g.writes.last().map(|w| w.text) {
+                Some(WriteText::Before) => "the text before",
+                _ => "the text after",
+            };
+            for c in &g.changes {
+                if let PieceScope::Config(m, folder) = &c.piece.scope {
+                    out.push_str(&format!(
+                        "- {} {} in {folder} on {m}: {text}: temet-work corpus apply {}\n",
+                        g.name(),
+                        c.piece.path,
+                        g.id.0
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One gate's page, whole: who proposed it, each change, its cost and cache shares, its
+/// conflict check, replay, experiment, writes and decision; none for a gate the world
+/// does not hold.
 pub fn gate_page(world: &World, gate: crate::ids::GateId) -> Option<String> {
-    world.gates.get(&gate).map(|_| String::new())
+    use crate::gate::{ReplayState, ReviewState, WriteText};
+    let g = world.gates.get(&gate)?;
+    let mut out = format!("{} on {}: {}\n", g.name(), g.project, gate_state(g.state));
+    out.push_str(&format!("{}\n", proposer_line(&g.proposer)));
+    if !g.reason.is_empty() {
+        out.push_str(&format!("why: {}\n", g.reason));
+    }
+    out.push_str("changes:\n");
+    for c in &g.changes {
+        let key = |t: &Option<crate::gate::TextRef>| {
+            t.as_ref()
+                .map_or_else(|| "absent".to_string(), |t| t.key.clone())
+        };
+        out.push_str(&format!(
+            "- {} {}: before {}, after {}\n",
+            scope_line(&c.piece.scope),
+            c.piece.path,
+            key(&c.before),
+            key(&c.after)
+        ));
+    }
+    let c = &g.cost;
+    out.push_str(&format!(
+        "cost: {} tokens before, {} after ({:+}), {}.{:03} sessions a day load it: {:+} tokens a day\n",
+        c.tokens_before,
+        c.tokens_after,
+        c.delta,
+        c.sessions_per_day_milli / 1000,
+        c.sessions_per_day_milli % 1000,
+        c.per_day
+    ));
+    out.push_str(&format!("{}\n", crate::gate::cache_line(c.cache.as_ref())));
+    let review = match &g.review.state {
+        ReviewState::Waiting { setting } => format!("waits on {setting}"),
+        ReviewState::Skipped { setting } => format!("skipped, as {setting} is 0 or missing"),
+        ReviewState::Queued { tries } => format!("waits for a corpus reviewer ({tries} ended)"),
+        ReviewState::Running { agent, tries, .. } => format!("{agent} reviews it (try {tries})"),
+        ReviewState::Done { conflicts, .. } if conflicts.is_empty() => {
+            "reported no conflict".into()
+        }
+        ReviewState::Done { conflicts, .. } => format!("reported {} conflicts", conflicts.len()),
+        ReviewState::NotReviewed { why } => format!("not reviewed: {why}"),
+    };
+    out.push_str(&format!("conflict check: {review}\n"));
+    let (conflicts, near) = crate::gate::conflicts_of(g);
+    for (n, x) in conflicts.iter().enumerate() {
+        let kind = match x.kind {
+            crate::gate::ConflictKind::Contradiction => "contradiction",
+            crate::gate::ConflictKind::Repeat => "repeat",
+        };
+        let resolved = g
+            .review
+            .resolutions
+            .iter()
+            .find(|r| r.conflict == n)
+            .map_or_else(String::new, |r| {
+                format!(" (resolved by {}: {})", r.by, r.reason)
+            });
+        out.push_str(&format!(
+            "  {}. {kind} {}:{} and {}:{}: {}{resolved}\n",
+            n + 1,
+            x.a.path,
+            x.a.line,
+            x.b.path,
+            x.b.line,
+            x.why
+        ));
+    }
+    for d in near {
+        out.push_str(&format!(
+            "  near: {}:{} and {}:{} ({}.{:03} alike)\n",
+            d.a.path,
+            d.a.line,
+            d.b.path,
+            d.b.line,
+            d.similarity_milli / 1000,
+            d.similarity_milli % 1000
+        ));
+    }
+    let replay = match &g.replay.state {
+        ReplayState::Waiting { setting } => format!("waits on {setting}"),
+        ReplayState::Skipped { setting } => format!("skipped, as {setting} is 0"),
+        ReplayState::NotReplayed { why } => format!("not replayed: {why}"),
+        ReplayState::Queued => "waits for the conflict check".into(),
+        ReplayState::Running { tries, .. } => format!("runs (try {tries})"),
+        ReplayState::Done => "reported".into(),
+        ReplayState::Lost { why, tries } => format!("lost {tries} times: {why}"),
+    };
+    let stage = g
+        .replay
+        .stage
+        .as_ref()
+        .map_or_else(String::new, |s| format!(" on stage {s}"));
+    out.push_str(&format!("replay{stage}: {replay}\n"));
+    for (label, effect) in [
+        ("replay report", &g.replay.effect),
+        ("live effect", &g.effect),
+    ] {
+        let Some(e) = effect else { continue };
+        if label == "live effect" && e.source != crate::gate::EffectSource::Live {
+            continue;
+        }
+        out.push_str(&format!("{label}, main score {}:\n", e.main));
+        for d in &e.diffs {
+            out.push_str(&format!(
+                "  {}: {} ({} and {} scored)\n",
+                d.score,
+                crate::gate::interval_line(d),
+                d.n_control,
+                d.n_variant
+            ));
+        }
+    }
+    let mut decision = g.decision;
+    match g.experiment {
+        Some(crate::experiment::ExperimentRef::Split(id)) => {
+            let e = world.experiments.get(&id);
+            let result = e.and_then(|e| e.result.as_ref()).map_or_else(
+                || "running".to_string(),
+                |r| format!("{}: {}", if r.kept { "kept" } else { "reverted" }, r.why),
+            );
+            out.push_str(&format!("experiment {}: {result}\n", id.0));
+            decision = decision.or(e.and_then(|e| e.decision));
+        }
+        Some(crate::experiment::ExperimentRef::Rule(rule)) => {
+            let state = world.rules.get(&rule).map_or("unknown", |r| r.state.name());
+            out.push_str(&format!("trial of rule {}: {state}\n", rule.0));
+        }
+        None => out.push_str("experiment: none started\n"),
+    }
+    if !g.why.is_empty() {
+        out.push_str(&format!("judgement: {}\n", g.why));
+    }
+    if let Some(w) = world.waits_on(g).filter(|_| !g.settled()) {
+        out.push_str(&format!("waits on {w}\n"));
+    }
+    for w in &g.writes {
+        let text = match w.text {
+            WriteText::After => "the text after",
+            WriteText::Before => "the text before",
+        };
+        let pull = w.pull.as_ref().map_or_else(String::new, |p| {
+            format!(", pull request {} {}", p.number, p.address)
+        });
+        let applied = if w.applied {
+            "applied"
+        } else {
+            "not applied yet"
+        };
+        out.push_str(&format!("write: {text}{pull}, {applied}\n"));
+    }
+    if let Some(d) = decision.and_then(|d| world.decisions.get(&d)) {
+        let chosen = d.options.get(d.chosen).map_or("", String::as_str);
+        let overturn = match d.overturned_to.and_then(|t| d.options.get(t)) {
+            Some(to) => format!("overturned by a person to {to}"),
+            None => "not overturned".into(),
+        };
+        out.push_str(&format!(
+            "decision {} by {}: {chosen}; {overturn}\n",
+            d.id.0, d.by
+        ));
+    }
+    Some(out)
 }
 
 /// The `experiments` page: every experiment, newest first, and each rule on trial

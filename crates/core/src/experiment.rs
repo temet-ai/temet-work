@@ -875,7 +875,7 @@ impl World {
                 counted,
             }
         };
-        let result = match self.counted(e) {
+        let mut result = match self.counted(e) {
             Some((control, variant)) => {
                 let (control, variant) = (arm_result(&control), arm_result(&variant));
                 judge(e, control, variant, spent)
@@ -913,20 +913,25 @@ impl World {
         let Some(issue) = issue else {
             return Vec::new();
         };
+        let first = self.next_decision();
+        let gated = self.gate_end(e, &mut result, scores, self.decision_number(first + 1));
         let decision = outcome_decision(
-            DecisionId(self.next_decision()),
+            DecisionId(first),
             issue,
             ExperimentRef::Split(id),
             result.kept,
             result.why.clone(),
         );
-        vec![
-            Event::ExperimentEnded {
-                experiment: id,
-                result: Box::new(result),
-            },
-            Event::DecisionMade { decision },
-        ]
+        let (gate, own) = gated.unwrap_or((Vec::new(), true));
+        let mut out = vec![Event::ExperimentEnded {
+            experiment: id,
+            result: Box::new(result),
+        }];
+        if own {
+            out.push(Event::DecisionMade { decision });
+        }
+        out.extend(gate);
+        out
     }
 }
 

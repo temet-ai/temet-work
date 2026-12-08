@@ -101,6 +101,7 @@ impl World {
                 Some(self.investigator_place(self.groups.get(group)?).0)
             }
             Effect::Analyse { group } => Some(self.analyst_place(self.groups.get(group)?).0),
+            Effect::ReviewCorpus { gate } => Some(self.reviewer_place(*gate)?.1),
             _ => None,
         }
     }

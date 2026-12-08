@@ -1088,6 +1088,7 @@ impl Host {
         let run_ms = *self.run_ms.get_or_insert(now_ms);
         due.extend(self.world.analysis_events(now_ms, start));
         due.extend(self.world.offering_events(now_ms, run_ms));
+        due.extend(self.world.gate_events(now_ms, run_ms));
         due.extend(self.world.experiment_events());
         due.extend(self.world.limit_events(now_ms));
         if !due.is_empty() {

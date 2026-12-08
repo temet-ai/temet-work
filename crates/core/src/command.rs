@@ -1064,6 +1064,15 @@ impl World {
         let Some(event) = self.check(by, command)? else {
             return Ok(Vec::new());
         };
+        match command {
+            Command::Trial { rule } => return self.trial_start(*rule),
+            Command::Propose { .. }
+            | Command::CorpusReport { .. }
+            | Command::CorpusResolve { .. } => {
+                return self.gate_command(by, command);
+            }
+            _ => {}
+        }
         let mut out = Vec::new();
         if let Event::PlanWritten { issue, plan } = &event {
             let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
@@ -1097,8 +1106,29 @@ impl World {
             } => self.propose(*decision, *to, reason, by),
             _ => None,
         };
+        let gate = match &event {
+            Event::DecisionOverturned {
+                decision, reason, ..
+            } => self
+                .decisions
+                .get(decision)
+                .and_then(|d| self.gate_of_decision(d))
+                .map(|gate| Event::GateOverturned {
+                    gate,
+                    reason: reason.clone(),
+                    by: PERSON.to_string(),
+                    at_ms: self.activity.as_of_ms().unwrap_or(0),
+                }),
+            _ => None,
+        };
+        let answered = match &event {
+            Event::RuleAnswered { rule, keep } => self.rule_answer_events(*rule, *keep),
+            _ => Vec::new(),
+        };
         out.push(event);
         out.extend(rule.map(|rule| Event::RuleProposed { rule }));
+        out.extend(gate);
+        out.extend(answered);
         Ok(out)
     }
 
@@ -1123,7 +1153,11 @@ impl World {
     fn propose(&self, decision: DecisionId, to: usize, reason: &str, by: &str) -> Option<Rule> {
         let d = self.decisions.get(&decision)?;
         if self.rules.values().any(|r| r.decision == decision)
-            || matches!(d.kind, crate::model::DecisionKind::Experiment { .. })
+            || matches!(
+                d.kind,
+                crate::model::DecisionKind::Experiment { .. }
+                    | crate::model::DecisionKind::Gate { .. }
+            )
         {
             return None;
         }
@@ -1892,7 +1926,7 @@ impl World {
             Command::Propose { .. }
             | Command::CorpusReport { .. }
             | Command::CorpusResolve { .. } => {
-                return Err(format!("{} is not built yet", command.name()));
+                return Ok(self.gate_command(by, command)?.into_iter().next());
             }
             Command::Issue { issue }
             | Command::Change { issue, .. }
@@ -2559,7 +2593,7 @@ impl World {
                          through a person"
                     ));
                 }
-                self.trial_start(*rule)?
+                return Ok(self.trial_start(*rule)?.into_iter().next());
             }
             Command::ExperimentStart { start } => {
                 if let Some(by) = by {
@@ -5087,11 +5121,15 @@ mod plan_settings {
         );
         let events = w.events(None, &proposal(1, true)).expect("keep");
         assert_eq!(
-            events,
-            vec![Event::RuleAnswered {
+            events[0],
+            Event::RuleAnswered {
                 rule: RuleId(1),
                 keep: true
-            }]
+            }
+        );
+        assert!(
+            matches!(&events[1..], [Event::GateOpened { gate }] if matches!(gate.proposer, crate::gate::Proposer::Person { .. })),
+            "a keep of a rule never tried opens a person's gate: {events:?}"
         );
         w.apply(&events[0]);
         assert_eq!(w.rules[&RuleId(1)].state, RuleState::Kept);

@@ -1655,6 +1655,89 @@ pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
     }
 }
 
+/// What a corpus reviewer's brief is written from.
+pub struct CorpusReview<'a> {
+    /// The gate whose change it checks.
+    pub gate: &'a crate::gate::Gate,
+    /// Each corpus with the change applied, the most loaded first, as (place:path, key).
+    pub corpora: Vec<(ProjectId, Vec<(String, String)>)>,
+    /// How many more projects loaded the pieces.
+    pub more: usize,
+    /// `gate_budget`, in cents.
+    pub budget: u64,
+}
+
+/// Writes the brief for a gate's corpus reviewer, run in `place`: it reads the change
+/// and every corpus it lands in through temet-work, and reports each contradiction and
+/// repeat it finds with `temet-work corpus report`.
+pub fn corpus_review(what: &CorpusReview, place: Workplace, rules: &[String]) -> Brief {
+    let g = what.gate;
+    let id = g.id.0;
+    let mut change = String::new();
+    for c in &g.changes {
+        let key = |t: &Option<crate::gate::TextRef>| {
+            t.as_ref()
+                .map_or_else(|| "none".to_string(), |t| t.key.clone())
+        };
+        change.push_str(&format!(
+            "- {}: before {}, after {}\n",
+            c.piece.path,
+            key(&c.before),
+            key(&c.after)
+        ));
+    }
+    let mut corpora = String::new();
+    for (project, files) in &what.corpora {
+        corpora.push_str(&format!("Corpus of {project}:\n"));
+        for (path, key) in files {
+            corpora.push_str(&format!("- {path}: {key}\n"));
+        }
+    }
+    if what.more > 0 {
+        corpora.push_str(&format!(
+            "{} more projects loaded these pieces and are left out.\n",
+            what.more
+        ));
+    }
+    let parts = vec![
+        Part::Whole(format!(
+            "Check gate {id}'s change to the instructions sessions run under, for {project}. \
+             Find every place where the changed text contradicts another instruction, or \
+             repeats one, in each corpus below. Each corpus is what one project's sessions \
+             load, with the change applied.\n\
+             The change, with the key of each text:\n{change}\
+             {corpora}\
+             Read a text with temet-work text {project} KEY. temet-work corpus near {id} \
+             lists the passages of the change that are nearly the same as a passage \
+             elsewhere.\n",
+            project = g.project,
+        )),
+        Part::Command(format!(
+            "Report what you found, one line each, then end:\n\
+             temet-work corpus report {id} - <<'REPORT'\n\
+             contradiction PATH:LINE PATH:LINE WHY\n\
+             repeat PATH:LINE PATH:LINE WHY\n\
+             REPORT\n\
+             The first place is in the changed text. Write none alone when you found \
+             nothing. Change no file. Your run stops at gate_budget, {} cents.",
+            what.budget
+        )),
+    ];
+    Brief {
+        role: Role::CorpusReviewer,
+        issue: None,
+        task: with_rules(parts, &place.notes, rules, &place.passages, None).0,
+        runtime: None,
+        model: None,
+        effort: None,
+        permission: builtin_permission(),
+        folder: place.folder,
+        session_id: None,
+        compact_at: None,
+        subagent_model: None,
+    }
+}
+
 /// An issue a person closed, in the words an investigator's brief and
 /// `temet-work closed` give it.
 pub(crate) fn closed_issue(issue: &Issue) -> String {

@@ -458,6 +458,14 @@ impl World {
         self.record_limit(Some(at_ms), event);
         self.record_outage(Some(at_ms), event);
         let mut out = self.change(event);
+        if let Event::CorpusRead {
+            subject,
+            side,
+            half,
+        } = event
+        {
+            self.piece_seen(at_ms, subject, *side, half);
+        }
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
         if *event == Event::Held && self.held_since.is_none() {
@@ -959,6 +967,9 @@ impl World {
                     }
                     _ => folder.iter().cloned().collect(),
                 };
+                let reviewing = (*role == Role::CorpusReviewer)
+                    .then(|| self.reviewing_gate(agent))
+                    .flatten();
                 self.agents.insert(
                     agent.clone(),
                     Agent {
@@ -996,7 +1007,7 @@ impl World {
                         called,
                         worked_since_heard: false,
                         stopped_idle: false,
-                        gate: None,
+                        gate: reviewing,
                     },
                 );
                 if let Some(id) = issue {
@@ -1584,6 +1595,7 @@ impl World {
                 }
                 self.decisions.insert(decision.id, stored);
                 self.counters.last_decision = self.counters.last_decision.max(decision.id.0);
+                self.gate_decided(decision);
                 if let DecisionKind::Experiment {
                     experiment: crate::experiment::ExperimentRef::Split(id),
                 } = decision.kind
@@ -1720,6 +1732,7 @@ impl World {
                         result: None,
                         answered: false,
                     });
+                    self.gate_trial_started(*rule);
                 }
             }
             Event::RuleTrialEnded {
@@ -1749,6 +1762,7 @@ impl World {
                 self.experiments
                     .entry(experiment.id)
                     .or_insert_with(|| (**experiment).clone());
+                self.gate_experiment_started(experiment);
             }
             Event::ExperimentAssigned {
                 experiment,
@@ -2661,6 +2675,7 @@ impl World {
         out.start.extend(self.deliveries_again());
         out.start.extend(self.missing_investigators());
         out.start.extend(self.missing_analysts());
+        out.start.extend(self.missing_corpus_reviewers());
         out.start.extend(self.missing_closes());
         out.start.extend(self.missing_cases());
         for i in self.issues.values().filter(|i| !self.paused(i)) {

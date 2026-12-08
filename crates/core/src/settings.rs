@@ -891,7 +891,6 @@ pub fn builtin(key: &str) -> Option<Value> {
         "effort_cap" => Value::Text("high".into()),
         "fresh_at" => Value::Number(200_000),
         "trial_issues" => Value::Number(5),
-        GATE_BUDGET | EXPERIMENT_BUDGET => Value::Number(0),
         crate::replay::REPLAY_BUDGET => Value::Number(0),
         KEEP_AGENT_CHANGES => Value::Number(30),
         KEEP_WRITES => Value::Number(30),

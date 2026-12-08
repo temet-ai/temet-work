@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{AgentId, DecisionId, GateId, IssueId, MachineId, ProjectId, RuleId};
+use crate::model::Role;
 
 /// Where a piece of instruction text lives.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -142,13 +143,15 @@ pub enum Proposer {
         /// The decision overturned.
         decision: DecisionId,
     },
-    /// A direct change a start showed, made outside any proposal.
+    /// A direct change: one a start showed, made outside any proposal, or a person's keep
+    /// or drop of a rule.
     Person {
-        /// The issue of the start that showed it, if any.
+        /// The issue of the start that showed it, or of the rule, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueId>,
-        /// The start that showed it.
-        start: crate::corpus::Subject,
+        /// The start that showed it; none for a rule a person answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<crate::corpus::Subject>,
     },
 }
 
@@ -243,6 +246,8 @@ pub enum ReviewState {
     Running {
         /// The reviewer.
         agent: AgentId,
+        /// The group it runs for.
+        group: crate::ids::GroupId,
         /// Which try, from 1.
         tries: u32,
     },
@@ -300,10 +305,13 @@ pub enum ReplayState {
     },
     /// The replay reported; its effect is in [`GateReplay::effect`].
     Done,
-    /// The replay was lost on its last try.
+    /// The replay was lost; it runs again until it has been lost [`REPLAY_TRIES`] times.
     Lost {
         /// Why.
         why: String,
+        /// The tries lost so far.
+        #[serde(default)]
+        tries: u32,
     },
 }
 
@@ -513,6 +521,12 @@ pub struct Gate {
     /// The texts it puts in place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<GateWrite>,
+    /// The analyst's offering it checks, whose replays and experiment are its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offering: Option<crate::ids::OfferingId>,
+    /// The texts a proposal or a rule names, by their keys ([`crate::records::text_key`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub texts: BTreeMap<String, String>,
 }
 
 impl Gate {
@@ -520,7 +534,491 @@ impl Gate {
     pub fn name(&self) -> String {
         name(self.id)
     }
+
+    /// Whether it is judged as a direct change: a person's, or a proposal whose text
+    /// was put in place before it was judged.
+    pub fn direct(&self) -> bool {
+        matches!(self.proposer, Proposer::Person { .. }) || self.landed
+    }
+
+    /// The rule it puts on trial, for a person's overturn tried as a rule.
+    pub fn trial(&self) -> Option<RuleId> {
+        match self.proposer {
+            Proposer::Overturn { rule, .. } => Some(rule),
+            _ => None,
+        }
+    }
+
+    /// Whether it has come to its end.
+    pub fn settled(&self) -> bool {
+        matches!(
+            self.state,
+            GateState::Passed
+                | GateState::Refused
+                | GateState::Kept
+                | GateState::Reverted
+                | GateState::Superseded
+        )
+    }
+
+    /// Whether its conflict check is over: reported, skipped or ended with no report.
+    pub fn reviewed(&self) -> bool {
+        matches!(
+            self.review.state,
+            ReviewState::Done { .. }
+                | ReviewState::Skipped { .. }
+                | ReviewState::NotReviewed { .. }
+        ) || (matches!(self.review.state, ReviewState::Waiting { .. })
+            && !self.proposer.is_agents())
+    }
+
+    /// The indexes of the reported conflicts no person has set aside.
+    pub fn open_conflicts(&self) -> Vec<usize> {
+        let ReviewState::Done { conflicts, .. } = &self.review.state else {
+            return Vec::new();
+        };
+        (0..conflicts.len())
+            .filter(|n| !self.review.resolutions.iter().any(|r| r.conflict == *n))
+            .collect()
+    }
+
+    /// Whether it changes a project's workflow stages.
+    pub fn stages(&self) -> bool {
+        self.changes
+            .iter()
+            .any(|c| matches!(c.piece.scope, PieceScope::Stages(_)))
+    }
+
+    /// The paths it changes, joined for a line.
+    pub fn paths(&self) -> String {
+        let all: Vec<&str> = self.changes.iter().map(|c| c.piece.path.as_str()).collect();
+        all.join(", ")
+    }
+
+    /// The hash of `text` for `change`: empty for a text that is absent.
+    pub fn hash_of(change: &GateChange, text: WriteText) -> String {
+        let t = match text {
+            WriteText::After => &change.after,
+            WriteText::Before => &change.before,
+        };
+        t.as_ref().map_or_else(String::new, |t| t.hash.clone())
+    }
+
+    /// The whole text `t` names, when the gate holds it.
+    pub fn text(&self, t: Option<&TextRef>) -> Option<&str> {
+        self.texts.get(&t?.key).map(String::as_str)
+    }
 }
+
+/// The most texts a piece keeps.
+pub const HASHES_KEPT: usize = 64;
+
+/// The days of loads a piece keeps.
+pub const LOAD_DAYS: u64 = 7;
+
+/// A day, in milliseconds.
+pub const DAY_MS: u64 = 86_400_000;
+
+/// The corpus reviewers a gate starts before its check counts as not reviewed.
+pub const REVIEW_TRIES: u32 = 2;
+
+/// The replays a gate starts before its replay counts as not measured.
+pub const REPLAY_TRIES: u32 = 2;
+
+/// The corpora a corpus reviewer is given, the most loaded first.
+pub const CORPORA: usize = 5;
+
+/// The similarity at or over which two passages are near duplicates, in thousandths.
+pub const NEAR_MILLI: u64 = 500;
+
+/// The fewest words a passage has to be compared.
+pub const NEAR_WORDS: usize = 8;
+
+/// The stages a replay runs, in the order a tie goes to.
+pub const REPLAYED_STAGES: [&str; 4] = ["plan", "review", "plan-review", "implement"];
+
+/// The options of a direct change's revert decision, in this order.
+pub const DECISION_OPTIONS: [&str; 2] = ["keep the change", "revert the change"];
+
+/// What a check waits on when no group's corpus reviewer reports a running cost.
+pub const NO_REVIEWER: &str = "a corpus reviewer whose runtime reports its cost";
+
+/// The tokens `bytes` of text come to, estimated at four bytes a token.
+pub fn tokens(bytes: u64) -> u64 {
+    bytes.div_ceil(4)
+}
+
+/// A value in thousandths with its sign, as `+0.120`.
+pub fn signed(v: i64) -> String {
+    let s = crate::experiment::milli(v);
+    if v >= 0 { format!("+{s}") } else { s }
+}
+
+/// A score's difference and interval in words: `+0.120, 95% [-0.050, +0.290]`.
+pub fn interval_line(d: &ScoreDiff) -> String {
+    format!(
+        "{}, 95% [{}, {}]",
+        signed(d.diff_milli),
+        signed(d.low_milli),
+        signed(d.high_milli)
+    )
+}
+
+/// What the gate makes of `g` as it stands: conflicts first, then the latest effect and
+/// cost. Pending means it goes on to its next check, or waits for one to report.
+pub fn judge(g: &Gate) -> Judgement {
+    use Judgement::{Keep, Pass, Pending, Refuse, Revert};
+    let direct = g.direct();
+    let agents = !direct && g.trial().is_none();
+    match &g.review.state {
+        ReviewState::Waiting { setting } if agents => {
+            return Pending(format!("waits on {setting}"));
+        }
+        ReviewState::Queued { .. } | ReviewState::Running { .. } => {
+            return Pending("the conflict check has not reported".into());
+        }
+        ReviewState::NotReviewed { why } if agents => {
+            return Refuse(format!("not reviewed: {why}"));
+        }
+        ReviewState::Done { conflicts, .. } => {
+            let open = g.open_conflicts();
+            if let Some(first) = open.first().map(|n| &conflicts[*n]) {
+                let why = format!(
+                    "{} unresolved conflict{}, the first {} {}:{} against {}:{}: {}",
+                    open.len(),
+                    if open.len() == 1 { "" } else { "s" },
+                    match first.kind {
+                        ConflictKind::Contradiction => "a contradiction of",
+                        ConflictKind::Repeat => "a repeat of",
+                    },
+                    first.a.path,
+                    first.a.line,
+                    first.b.path,
+                    first.b.line,
+                    first.why
+                );
+                return if direct { Revert(why) } else { Refuse(why) };
+            }
+        }
+        _ => {}
+    }
+    let Some(effect) = &g.effect else {
+        return Pending("no effect measured yet".into());
+    };
+    let live = effect.source == EffectSource::Live;
+    let main = effect.diffs.iter().find(|d| d.score == effect.main);
+    let worse_main = main.filter(|m| m.high_milli < 0);
+    if direct {
+        if let Some(m) = worse_main {
+            return Revert(format!(
+                "{} is worse with the change: {}",
+                m.score,
+                interval_line(m)
+            ));
+        }
+        let why = match main {
+            Some(m) => format!(
+                "{} is no worse with the change: {}",
+                m.score,
+                interval_line(m)
+            ),
+            None => format!(
+                "{} was not measured, so nothing shows it worse",
+                effect.main
+            ),
+        };
+        return if live { Keep(why) } else { Pending(why) };
+    }
+    if g.trial().is_some() {
+        if let Some(m) = worse_main {
+            return Refuse(format!(
+                "{} is worse with the rule on the replay: {}",
+                m.score,
+                interval_line(m)
+            ));
+        }
+        return Pending("the trial decides".into());
+    }
+    let pass = if let Some(m) = main.filter(|m| m.low_milli > 0) {
+        format!("{} is better: {}", m.score, interval_line(m))
+    } else if let Some(w) = effect.diffs.iter().find(|d| d.high_milli < 0) {
+        return Refuse(format!("{} is worse: {}", w.score, interval_line(w)));
+    } else if g.cost.per_day < 0 && g.cost.breaks_cache == Some(true) {
+        return Refuse(format!(
+            "it saves {} tokens a day but breaks the prompt cache",
+            -g.cost.per_day
+        ));
+    } else if g.cost.per_day < 0 {
+        format!(
+            "it saves {} tokens a day and no score is worse",
+            -g.cost.per_day
+        )
+    } else {
+        let main_line = main.map_or_else(|| "not measured".to_string(), interval_line);
+        return Refuse(format!(
+            "it saves no tokens and {} is not better: {main_line}",
+            effect.main
+        ));
+    };
+    if live {
+        Pass(pass)
+    } else {
+        Pending(format!("{pass}; it goes live"))
+    }
+}
+
+/// Whether `j` ends the gate.
+pub fn is_final(j: &Judgement) -> bool {
+    !matches!(j, Judgement::Pending(_))
+}
+
+/// One arm's shares of requests sent in full, from each session's `(requests, full)`; a
+/// session with no requests counts as giving no reading.
+pub fn shares(sessions: &[(u64, u64)]) -> Shares {
+    let read: Vec<(u64, u64)> = sessions.iter().copied().filter(|(r, _)| *r > 0).collect();
+    let mean = if read.is_empty() {
+        0
+    } else {
+        read.iter()
+            .map(|(r, f)| f.saturating_mul(1000) / r)
+            .sum::<u64>()
+            / read.len() as u64
+    };
+    Shares {
+        sessions: read.len() as u64,
+        no_reading: (sessions.len() - read.len()) as u64,
+        requests: read.iter().map(|(r, _)| r).sum(),
+        full: read.iter().map(|(_, f)| f).sum(),
+        mean_milli: mean,
+    }
+}
+
+/// The cache check of two arms of sessions, each `(requests, full)`: the difference in
+/// the share sent in full, with less without, and its 95% interval.
+pub fn cache_check(
+    source: EffectSource,
+    without: &[(u64, u64)],
+    with: &[(u64, u64)],
+) -> CacheCheck {
+    let share = |v: &[(u64, u64)]| -> Vec<f64> {
+        v.iter()
+            .filter(|(r, _)| *r > 0)
+            .map(|(r, f)| *f as f64 / *r as f64)
+            .collect()
+    };
+    let (a, b) = (share(with), share(without));
+    let (s_with, s_without) = (shares(with), shares(without));
+    let diff = s_with.mean_milli as i64 - s_without.mean_milli as i64;
+    let (low, high) = crate::experiment::interval(&a, &b).map_or((diff, diff), |(_, l, h)| {
+        ((l * 1000.0).round() as i64, (h * 1000.0).round() as i64)
+    });
+    CacheCheck {
+        source,
+        without: s_without,
+        with: s_with,
+        diff_milli: diff,
+        low_milli: low,
+        high_milli: high,
+    }
+}
+
+/// Whether `c` shows the change breaks the prompt cache: none until each arm has two
+/// sessions with requests.
+pub fn breaks_cache(c: &CacheCheck) -> Option<bool> {
+    (c.without.sessions >= 2 && c.with.sessions >= 2).then_some(c.low_milli > 0)
+}
+
+/// The full-sends line of a cache check, as the pages show it.
+pub fn cache_line(c: Option<&CacheCheck>) -> String {
+    let Some(c) = c else {
+        return "full sends: not measured yet".into();
+    };
+    let pct = |m: u64| (m + 5) / 10;
+    let points = |m: i64| {
+        let p = (m.abs() + 5) / 10;
+        if m < 0 {
+            format!("-{p}")
+        } else {
+            format!("+{p}")
+        }
+    };
+    let verdict = match breaks_cache(c) {
+        Some(true) => ": breaks the prompt cache",
+        Some(false) => ": keeps the prompt cache",
+        None => ": too few sessions to tell",
+    };
+    format!(
+        "full sends: {}% of requests without, {}% with ({} points, 95% [{}, {}], {}, {} and {} \
+         sessions){verdict}",
+        pct(c.without.mean_milli),
+        pct(c.with.mean_milli),
+        points(c.diff_milli),
+        points(c.low_milli),
+        points(c.high_milli),
+        match c.source {
+            EffectSource::Replay => "replay",
+            EffectSource::Live => "live",
+        },
+        c.without.sessions,
+        c.with.sessions
+    )
+}
+
+/// `effect` turned to say what the change does when it was measured with the before
+/// text restored against the change: each difference and interval negated.
+pub fn turned(effect: &GateEffect) -> GateEffect {
+    GateEffect {
+        source: effect.source,
+        main: effect.main.clone(),
+        diffs: effect
+            .diffs
+            .iter()
+            .map(|d| ScoreDiff {
+                score: d.score.clone(),
+                diff_milli: -d.diff_milli,
+                low_milli: -d.high_milli,
+                high_milli: -d.low_milli,
+                n_control: d.n_variant,
+                n_variant: d.n_control,
+            })
+            .collect(),
+    }
+}
+
+/// `c` with its arms swapped, for a change measured with the before text restored.
+pub fn turned_cache(c: &CacheCheck) -> CacheCheck {
+    CacheCheck {
+        source: c.source,
+        without: c.with.clone(),
+        with: c.without.clone(),
+        diff_milli: -c.diff_milli,
+        low_milli: -c.high_milli,
+        high_milli: -c.low_milli,
+    }
+}
+
+/// A passage of a text: its first line, from 1, and its lower-case words.
+fn passages(text: &str) -> Vec<(u64, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut current: Option<(u64, Vec<String>)> = None;
+    let words = |line: &str| -> Vec<String> {
+        line.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    for (n, line) in text.lines().enumerate() {
+        let at = n as u64 + 1;
+        let trimmed = line.trim_start();
+        let item = trimmed.starts_with("- ")
+            || trimmed.starts_with("* ")
+            || trimmed
+                .split_once(". ")
+                .is_some_and(|(d, _)| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if trimmed.is_empty() || item || trimmed.starts_with('#') {
+            if let Some(p) = current.take() {
+                out.push(p);
+            }
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+        }
+        match current.as_mut() {
+            Some((_, w)) => w.extend(words(line)),
+            None => current = Some((at, words(line))),
+        }
+    }
+    out.extend(current);
+    out.retain(|(_, w)| w.len() >= NEAR_WORDS);
+    out
+}
+
+/// The word 3-shingles of `words`.
+fn shingles(words: &[String]) -> BTreeSet<String> {
+    words.windows(3).map(|w| w.join(" ")).collect()
+}
+
+/// The Jaccard similarity of two shingle sets, in thousandths.
+fn similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> u64 {
+    let union = a.union(b).count() as u64;
+    if union == 0 {
+        return 0;
+    }
+    a.intersection(b).count() as u64 * 1000 / union
+}
+
+/// The passages of `after` at `path` that `before` did not hold, each paired with every
+/// passage of another file of `corpus` (path, text) at least [`NEAR_MILLI`] alike.
+pub fn near_duplicates(
+    path: &str,
+    before: Option<&str>,
+    after: &str,
+    corpus: &[(String, String)],
+) -> Vec<NearDuplicate> {
+    let old: BTreeSet<Vec<String>> = before
+        .map(passages)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect();
+    let changed: Vec<(u64, BTreeSet<String>)> = passages(after)
+        .into_iter()
+        .filter(|(_, w)| !old.contains(w))
+        .map(|(line, w)| (line, shingles(&w)))
+        .collect();
+    let mut out = Vec::new();
+    for (other, text) in corpus.iter().filter(|(p, _)| p != path) {
+        for (line, words) in passages(text) {
+            let theirs = shingles(&words);
+            for (at, ours) in &changed {
+                let s = similarity(ours, &theirs);
+                if s >= NEAR_MILLI {
+                    out.push(NearDuplicate {
+                        a: Location {
+                            path: path.to_string(),
+                            line: *at,
+                        },
+                        b: Location {
+                            path: other.clone(),
+                            line,
+                        },
+                        similarity_milli: s,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The variant piece's place for a piece of `scope`; none for workflow stages.
+pub fn place_of(scope: &PieceScope) -> Option<crate::variants::Place> {
+    match scope {
+        PieceScope::Work(_) => Some(crate::variants::Place::Work),
+        PieceScope::Config(..) => Some(crate::variants::Place::Config),
+        PieceScope::Rules => Some(crate::variants::Place::Brief),
+        PieceScope::Stages(_) => None,
+    }
+}
+
+/// The role whose sessions a replay of `stage` runs.
+pub fn role_of_stage(stage: &str) -> Role {
+    match stage {
+        "implement" => Role::Author,
+        "review" | "plan-review" => Role::Reviewer,
+        _ => Role::Refiner,
+    }
+}
+
+#[path = "gate_flow.rs"]
+mod flow;
+
+pub(crate) use flow::conflicts_of;
+pub use flow::replay_event;
+
+#[cfg(test)]
+#[path = "gate_tests.rs"]
+mod tests;
 
 /// A gate's name as agent ids, variants and branches use it: `gate-N`.
 pub fn name(id: GateId) -> String {
@@ -541,29 +1039,6 @@ pub enum Judgement {
     Keep(String),
     /// A direct change is reverted.
     Revert(String),
-}
-
-impl crate::world::World {
-    /// `gate_budget` for `project`, in cents: at 0 no corpus reviewer starts.
-    pub fn gate_budget(&self, project: &ProjectId) -> u64 {
-        let scope = crate::settings::Scope::Project(project.clone());
-        self.count_at(&scope, None, "gate_budget").unwrap_or(0)
-    }
-
-    /// `experiment_budget` for `project`, in cents: at 0 no live experiment starts.
-    pub fn experiment_budget(&self, project: &ProjectId) -> u64 {
-        let scope = crate::settings::Scope::Project(project.clone());
-        self.count_at(&scope, None, "experiment_budget")
-            .unwrap_or(0)
-    }
-
-    /// Applies a gate's event to the pieces and gates, adding the effects it asks for.
-    pub(crate) fn apply_gate(
-        &mut self,
-        _event: &crate::event::Event,
-        _out: &mut Vec<crate::effect::Effect>,
-    ) {
-    }
 }
 
 /// A text a proposal names for a piece: the whole new text, or none for a removal.

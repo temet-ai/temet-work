@@ -1006,6 +1006,8 @@ pub enum Event {
         gate: crate::ids::GateId,
         /// The reviewer.
         agent: AgentId,
+        /// The group it runs for.
+        group: GroupId,
         /// Which try, from 1.
         tries: u32,
     },
