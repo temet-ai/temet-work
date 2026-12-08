@@ -73,6 +73,11 @@ pub trait Session {
     fn state(&mut self) -> State;
     /// What it has cost so far, in cents, when its runtime says.
     fn cost_cents(&mut self) -> Option<u64>;
+    /// The model calls it has made and those that read nothing from the prompt cache,
+    /// from the last reading taken of it; both 0 before one.
+    fn requests(&self) -> (u64, u64) {
+        (0, 0)
+    }
     /// Stops it and its terminal.
     fn stop(&mut self) -> Result<(), String>;
 }
@@ -478,6 +483,8 @@ impl<'a> Replay<'a> {
             outcome: Outcome::Failed(why),
             cost_cents: 0,
             elapsed_ms: 0,
+            requests: 0,
+            full_requests: 0,
         };
         let folder = match opts.workshop.folder(opts, start) {
             Ok(f) => f,
@@ -576,6 +583,7 @@ impl<'a> Replay<'a> {
             dearest_cents: 0,
         };
         let mut cost = 0;
+        let mut counts = (0, 0);
         let outcome = match sessions.start(launch) {
             Err(why) => Outcome::Failed(format!("the session did not start: {why}")),
             Ok(mut session) => {
@@ -599,6 +607,7 @@ impl<'a> Replay<'a> {
                         }
                     };
                     if let Some(outcome) = ended {
+                        counts = session.requests();
                         let _ = session.stop();
                         break outcome;
                     }
@@ -646,6 +655,8 @@ impl<'a> Replay<'a> {
             outcome,
             cost_cents: cost,
             elapsed_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            requests: counts.0,
+            full_requests: counts.1,
         }
     }
 

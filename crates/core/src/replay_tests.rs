@@ -14,6 +14,8 @@ fn run(case: &str, arm: Arm, measure: Measure, score: f64) -> Run {
             outcome: Outcome::Noted("done".into()),
             cost_cents: 100,
             elapsed_ms: 1_000,
+            requests: 0,
+            full_requests: 0,
         }],
     }
 }

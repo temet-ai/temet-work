@@ -22,8 +22,60 @@ pub fn home() -> Option<PathBuf> {
 /// start cannot be told from others and is not read.
 pub fn read(home: &Path, session: &Session) -> Option<Reading> {
     let file = find(home, session)?;
-    let lines = std::io::BufReader::new(std::fs::File::open(file).ok()?).lines();
-    last_count(lines.map_while(Result::ok))
+    let lines = || {
+        std::fs::File::open(&file)
+            .ok()
+            .map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
+    };
+    let reading = last_count(lines()?)?;
+    let (calls, full) = requests(lines()?);
+    Some(Reading {
+        requests: calls,
+        full_requests: full,
+        ..reading
+    })
+}
+
+/// The `info` of a rollout line that is a token count with a non-null `info`.
+fn token_info(line: &str) -> Option<Value> {
+    if !line.contains("token_count") {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("event_msg")
+        || v["payload"]["type"] != "token_count"
+    {
+        return None;
+    }
+    Some(v["payload"]["info"].clone()).filter(|info| !info.is_null())
+}
+
+/// The model calls in a rollout's lines and those of them that read nothing from the
+/// prompt cache: a token count whose total grew is one call, and a full one when its
+/// last call's `cached_input_tokens` is 0.
+pub fn requests(lines: impl IntoIterator<Item = impl AsRef<str>>) -> (u64, u64) {
+    let (mut total, mut calls, mut full) = (0, 0, 0);
+    for line in lines {
+        let Some(info) = token_info(line.as_ref()) else {
+            continue;
+        };
+        let Some(now) = info["total_token_usage"]["total_tokens"].as_u64() else {
+            continue;
+        };
+        if now <= total {
+            continue;
+        }
+        total = now;
+        calls += 1;
+        if info["last_token_usage"]["cached_input_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            == 0
+        {
+            full += 1;
+        }
+    }
+    (calls, full)
 }
 
 /// The rollout of `session` under `home`: the one its id names in `folder`,
@@ -215,19 +267,9 @@ fn first_prompt(line: &str) -> Option<String> {
 pub fn last_count(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading> {
     let mut last = None;
     for line in lines {
-        let line = line.as_ref();
-        if !line.contains("token_count") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+        let Some(info) = token_info(line.as_ref()) else {
             continue;
         };
-        if v.get("type").and_then(Value::as_str) != Some("event_msg")
-            || v["payload"]["type"] != "token_count"
-        {
-            continue;
-        }
-        let info = &v["payload"]["info"];
         let (Some(context), Some(total)) = (
             info["last_token_usage"]["total_tokens"].as_u64(),
             info["total_token_usage"]["total_tokens"].as_u64(),
@@ -346,8 +388,8 @@ mod tests {
                 context_window: Some(258_400),
                 total_tokens: 57_033,
                 cost_cents: None,
-                requests: 0,
-                full_requests: 0,
+                requests: 2,
+                full_requests: 2,
             })
         );
         assert_eq!(
@@ -364,6 +406,25 @@ mod tests {
         };
         assert_eq!(read(&home, &later), None);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn call(total: u64, cached: u64) -> String {
+        format!(
+            r#"{{"type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":100,"cached_input_tokens":{cached},"total_tokens":100}},"total_token_usage":{{"total_tokens":{total}}},"model_context_window":258400}},"rate_limits":null}}}}"#
+        )
+    }
+
+    #[test]
+    fn each_new_token_count_is_a_request_and_one_without_cached_input_is_full() {
+        let lines = [
+            prompt("Ask Nobby about the clock."),
+            call(1_000, 800),
+            call(1_000, 800),
+            NO_INFO.into(),
+            call(2_500, 0),
+            call(4_000, 1_200),
+        ];
+        assert_eq!(requests(&lines), (3, 1));
     }
 
     #[test]

@@ -317,6 +317,12 @@ pub struct SessionEnd {
     pub cost_cents: u64,
     /// How long it ran, in milliseconds.
     pub elapsed_ms: u64,
+    /// The model calls it made, from the last reading taken of it; 0 with no reading.
+    #[serde(default)]
+    pub requests: u64,
+    /// Those of them that read nothing from the prompt cache.
+    #[serde(default)]
+    pub full_requests: u64,
 }
 
 /// A measure a run was left out of, and why.
