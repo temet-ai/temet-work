@@ -169,6 +169,7 @@ impl Command {
             Self::Health => "health",
             Self::ReportProblem { .. } => "report_problem",
             Self::Repo { .. } => "repo",
+            Self::Pull { .. } => "pull",
             Self::Write { .. } => "write",
             Self::Issue { .. } => "issue",
             Self::Closed { .. } => "closed",
@@ -243,6 +244,7 @@ impl Command {
                 | Self::Watch
                 | Self::Health
                 | Self::Repo { .. }
+                | Self::Pull { .. }
                 | Self::ReadRepo { .. }
                 | Self::Issue { .. }
                 | Self::Closed { .. }
@@ -283,10 +285,10 @@ impl Command {
     }
 
     /// Whether a part answers the command away from the loop
-    /// ([`crate::Part::read`]): a read of code, or `repo`, a repository's
-    /// state for an outside client.
+    /// ([`crate::Part::read`]): a read of code, or `repo` and `pull`, a
+    /// repository's state and a pull request's page for an outside client.
     pub fn read_by_a_part(&self) -> bool {
-        self.reads_code() || matches!(self, Self::Repo { .. })
+        self.reads_code() || matches!(self, Self::Repo { .. } | Self::Pull { .. })
     }
 }
 

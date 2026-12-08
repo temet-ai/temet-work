@@ -238,6 +238,7 @@ pub async fn send_with(
         Reply::Refused { why } => Err(Problem::Refused { why }),
         Reply::View { .. }
         | Reply::Repo { .. }
+        | Reply::Pull { .. }
         | Reply::Write { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
@@ -406,6 +407,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             }),
             Ok(
                 Reply::Repo { .. }
+                | Reply::Pull { .. }
                 | Reply::Write { .. }
                 | Reply::Workflow { .. }
                 | Reply::Steps { .. }

@@ -491,6 +491,83 @@ fn the_newest_answers_are_kept_and_the_oldest_let_go() {
 }
 
 #[test]
+fn the_answer_used_least_recently_goes_first() {
+    let mut kept = Kept {
+        most: 3,
+        ..Kept::default()
+    };
+    for url in ["a", "b", "c"] {
+        kept.keep(url, format!("e-{url}"), json!(url), None);
+    }
+    kept.changed.clear();
+    assert!(kept.used("a").is_some());
+    assert!(kept.changed.is_empty(), "a use is no change to store");
+    kept.keep("d", "e-d".into(), json!("d"), None);
+    assert!(kept.get("b").is_none(), "b was used least recently");
+    for url in ["a", "c", "d"] {
+        assert!(kept.get(url).is_some(), "{url}");
+    }
+    assert!(kept.changed.contains("b"), "the drop is marked");
+    kept.forget("c");
+    assert!(kept.get("c").is_none());
+    assert_eq!(kept.order, ["a", "d"]);
+    assert!(kept.changed.contains("c"));
+}
+
+#[test]
+fn a_304_marks_its_answer_used_and_forget_drops_it() {
+    let fake = Fake::new();
+    for n in 0..3 {
+        fake.json(&format!("/r/{n}"), json!(n));
+    }
+    let api = fake.api().keeping(2);
+    wait(api.get("/r/0")).expect("read");
+    wait(api.get("/r/1")).expect("read");
+    wait(api.get("/r/0")).expect("a 304");
+    wait(api.get("/r/2")).expect("read");
+    let kept: Vec<String> = api
+        .take_kept()
+        .into_iter()
+        .filter(|(_, b)| b.is_some())
+        .map(|(u, _)| u)
+        .collect();
+    assert_eq!(
+        kept,
+        [format!("{}/r/0", fake.base), format!("{}/r/2", fake.base)]
+    );
+    api.forget("/r/0");
+    assert_eq!(api.take_kept(), [(format!("{}/r/0", fake.base), None)]);
+    wait(api.get("/r/0")).expect("read");
+    assert!(
+        !fake.seen().last().expect("seen").conditional,
+        "asked in full"
+    );
+}
+
+#[test]
+fn a_read_once_sends_no_etag_and_keeps_nothing() {
+    let fake = Fake::new();
+    fake.json(
+        "/repos/a/b/pulls/12/files?per_page=100",
+        json!([{"filename": "bell.rs"}]),
+    );
+    fake.json("/repos/a/b/compare/main...c0ffee", json!({"ahead_by": 1}));
+    let api = fake.api();
+    for _ in 0..2 {
+        assert_eq!(
+            wait(api.list_once("/repos/a/b/pulls/12/files?per_page=100", None, 100)),
+            Ok(vec![json!({"filename": "bell.rs"})])
+        );
+        assert_eq!(
+            wait(api.get_once("/repos/a/b/compare/main...c0ffee")),
+            Ok(json!({"ahead_by": 1}))
+        );
+    }
+    assert!(fake.seen().iter().all(|s| !s.conditional), "no ETag sent");
+    assert_eq!(api.take_kept(), Vec::new(), "nothing kept");
+}
+
+#[test]
 fn a_304_with_nothing_kept_is_asked_again_in_full() {
     let fake = Fake::new();
     fake.reply(

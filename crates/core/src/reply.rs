@@ -30,6 +30,12 @@ pub enum Reply {
         /// The state.
         state: serde_json::Value,
     },
+    /// A pull request's page at one head commit, for the `pull` command: JSON
+    /// the part that holds repositories made.
+    Pull {
+        /// The page.
+        pull: serde_json::Value,
+    },
     /// Where a write is, for the `write` command.
     Write {
         /// The client's id.

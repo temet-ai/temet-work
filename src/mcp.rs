@@ -955,6 +955,7 @@ pub fn handle(
                     Ok(Reply::View { view }) => tool_text(json!(view).to_string(), false),
                     Ok(
                         reply @ (Reply::Repo { .. }
+                        | Reply::Pull { .. }
                         | Reply::Write { .. }
                         | Reply::Workflow { .. }
                         | Reply::Steps { .. }

@@ -132,6 +132,7 @@ fn main() -> ExitCode {
         },
         Ok(
             reply @ (Reply::Repo { .. }
+            | Reply::Pull { .. }
             | Reply::Write { .. }
             | Reply::Workflow { .. }
             | Reply::Steps { .. }

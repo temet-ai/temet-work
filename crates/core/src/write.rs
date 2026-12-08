@@ -181,6 +181,12 @@ pub fn repo_refusal(repo: &str) -> Option<String> {
     None
 }
 
+/// Why `sha` cannot name a commit, if it cannot: it is 7 to 64 hex digits.
+pub fn sha_refusal(sha: &str) -> Option<String> {
+    let fits = (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    (!fits).then(|| format!("a commit is 7 to 64 hex digits, not {sha:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +287,10 @@ mod tests {
         assert!(repo_refusal("watch").is_some());
         assert!(repo_refusal("a/b/c").is_some());
         assert!(repo_refusal("a/").is_some());
+        assert_eq!(sha_refusal("c0ffee1"), None);
+        assert_eq!(sha_refusal(&"a".repeat(40)), None);
+        assert!(sha_refusal("abc").is_some());
+        assert!(sha_refusal("main..x").is_some());
+        assert!(sha_refusal(&"a".repeat(65)).is_some());
     }
 }

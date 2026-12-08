@@ -1307,11 +1307,18 @@ pub fn answer_or_defer(
         command => host.read(command),
     };
     let repo = matches!(request.command, temet_work_core::Command::Repo { .. });
+    let pull = matches!(request.command, temet_work_core::Command::Pull { .. });
     let reply = move |read: Result<String, String>| match read {
         Ok(text) if repo => match serde_json::from_str(&text) {
             Ok(state) => Reply::Repo { state },
             Err(e) => Reply::Refused {
                 why: format!("the repository's state is not JSON: {e}"),
+            },
+        },
+        Ok(text) if pull => match serde_json::from_str(&text) {
+            Ok(pull) => Reply::Pull { pull },
+            Err(e) => Reply::Refused {
+                why: format!("the pull request's page is not JSON: {e}"),
             },
         },
         Ok(text) => Reply::Done { text },
@@ -1915,7 +1922,11 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
                 .collect();
             format!("leases {}", named.join(", "))
         }
-        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. }
+        Reply::Done { .. }
+        | Reply::View { .. }
+        | Reply::Repo { .. }
+        | Reply::Pull { .. }
+        | Reply::Workflow { .. }
             if request.command.changes() =>
         {
             "done".to_string()
@@ -1923,6 +1934,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         Reply::Done { .. }
         | Reply::View { .. }
         | Reply::Repo { .. }
+        | Reply::Pull { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
         | Reply::Notes { .. }

@@ -101,6 +101,39 @@ fn a_bad_repository_or_id_is_refused() {
     assert!(matches!(ask(&mut host, 2, bad), Reply::Refused { .. }));
 }
 
+#[test]
+fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() {
+    let (mut host, fake) = host();
+    let pull = |sha: &str| Command::Pull {
+        repo: REPO.into(),
+        number: 12,
+        sha: sha.into(),
+    };
+    let reply = ask(&mut host, 1, pull("c0ffee1"));
+    let line = serde_json::to_string(&reply).expect("json");
+    assert!(line.starts_with(r#"{"reply":"pull","pull":{"#), "{line}");
+    let Reply::Pull { pull: page } = reply else {
+        panic!("no page: {reply:?}");
+    };
+    assert_eq!(page["number"], 12);
+    assert_eq!(page["files"][0]["filename"], "src/bell.rs");
+    assert_eq!(fake.pulls(), 1);
+    assert!(matches!(
+        ask(&mut host, 2, pull("main")),
+        Reply::Refused { .. }
+    ));
+    let elsewhere = Command::Pull {
+        repo: "watch".into(),
+        number: 12,
+        sha: "c0ffee1".into(),
+    };
+    assert!(matches!(
+        ask(&mut host, 3, elsewhere),
+        Reply::Refused { .. }
+    ));
+    assert_eq!(fake.pulls(), 1, "a refused ask reaches no service");
+}
+
 /// With every part of the build, `repo` reaches the mirror part, not a part
 /// that reads code; in the sandbox GitHub's service calls nothing and says so.
 #[cfg(all(feature = "codehost", feature = "mirror-github"))]

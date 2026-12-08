@@ -7,6 +7,9 @@ use std::sync::Arc;
 pub mod channel;
 pub mod rest;
 
+#[cfg(any(feature = "codehost", feature = "mirror"))]
+mod actions;
+
 #[cfg(feature = "codehost")]
 pub mod codehost;
 #[cfg(feature = "mirror")]

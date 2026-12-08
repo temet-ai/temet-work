@@ -59,6 +59,17 @@ pub enum Command {
         /// The repository (`OWNER/NAME`).
         repo: String,
     },
+    /// One pull request's page at one head commit, as the part that holds
+    /// repositories reads it once per head: its files, commits, reviews,
+    /// comments, how far it is behind its base, and its failed checks' lines.
+    Pull {
+        /// The repository (`OWNER/NAME`).
+        repo: String,
+        /// The pull request's number.
+        number: u64,
+        /// The head commit the client shows.
+        sha: String,
+    },
     /// A write to a repository under an id the client chose, made once
     /// ([`crate::write`]). The reply comes before anything is sent.
     Write {
@@ -889,6 +900,7 @@ impl Command {
             | Self::Health
             | Self::ReportProblem { .. }
             | Self::Repo { .. }
+            | Self::Pull { .. }
             | Self::Write { .. }
             | Self::ReadRepo { .. }
             | Self::AddProject { .. }
@@ -1768,6 +1780,14 @@ impl World {
             }
             Command::Repo { repo } => {
                 if let Some(why) = crate::write::repo_refusal(repo) {
+                    return Err(why);
+                }
+                return Ok(None);
+            }
+            Command::Pull { repo, sha, .. } => {
+                if let Some(why) =
+                    crate::write::repo_refusal(repo).or_else(|| crate::write::sha_refusal(sha))
+                {
                     return Err(why);
                 }
                 return Ok(None);
@@ -2652,6 +2672,30 @@ mod tests {
 
     const WATCH_BODY: &str = "## What it is for\nSam Vimes needs WATCH-12.\n\n## What changes\nx\n\n\
         ## Done when\n- it works\n\n## Out of scope\nnothing\n";
+
+    #[test]
+    fn a_pull_request_page_needs_a_repository_and_a_commit() {
+        let world = World::default();
+        let pull = |repo: &str, sha: &str| Command::Pull {
+            repo: repo.into(),
+            number: 12,
+            sha: sha.into(),
+        };
+        assert_eq!(
+            world.events(None, &pull("ankh-morpork/watch", "c0ffee1")),
+            Ok(Vec::new())
+        );
+        assert!(world.events(None, &pull("watch", "c0ffee1")).is_err());
+        let bad = world.events(None, &pull("ankh-morpork/watch", "main"));
+        assert!(bad.is_err_and(|why| why.contains("hex digits")));
+        let line = r#"{"command":"pull","repo":"ankh-morpork/watch","number":12,"sha":"c0ffee1"}"#;
+        assert_eq!(
+            serde_json::from_str::<Command>(line).expect("a command"),
+            pull("ankh-morpork/watch", "c0ffee1")
+        );
+        assert!(!pull("a/b", "c0ffee1").changes());
+        assert!(pull("a/b", "c0ffee1").read_by_a_part());
+    }
 
     #[test]
     fn a_body_with_the_sections_has_none_missing() {

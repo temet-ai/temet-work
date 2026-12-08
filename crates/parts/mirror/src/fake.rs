@@ -28,6 +28,8 @@ struct State {
     made: Vec<(String, Write)>,
     /// How many state reads were asked.
     reads: usize,
+    /// How many pull request pages were asked.
+    pulls: usize,
     /// The next writes to make but answer as lost.
     lose: usize,
     /// The next writes to fail without making, and how.
@@ -58,6 +60,11 @@ impl FakeMirror {
     /// How many state reads were asked.
     pub fn reads(&self) -> usize {
         self.state().reads
+    }
+
+    /// How many pull request pages were asked.
+    pub fn pulls(&self) -> usize {
+        self.state().pulls
     }
 
     /// Adds an issue to `repo`, as a person would on the service.
@@ -212,6 +219,24 @@ impl Mirror for FakeMirror {
                 }
                 Write::Labels { .. } | Write::Move { .. } => None,
             })
+        })
+    }
+
+    fn pull<'a>(&'a self, repo: &'a str, number: u64, sha: &'a str) -> Call<'a, Value> {
+        Box::pin(async move {
+            self.state().pulls += 1;
+            Ok(json!({
+                "repo": repo,
+                "number": number,
+                "sha": sha,
+                "files": [{"filename": "src/bell.rs", "status": "modified", "patch": "+ring"}],
+                "commits": [],
+                "reviews": [],
+                "review_comments": [],
+                "comments": [],
+                "compare": {"ahead_by": 1, "behind_by": 0, "status": "ahead"},
+                "failed": [],
+            }))
         })
     }
 }

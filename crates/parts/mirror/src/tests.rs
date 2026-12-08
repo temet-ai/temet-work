@@ -243,6 +243,59 @@ fn a_write_with_no_answer_fails_after_its_tries() {
 }
 
 #[test]
+fn a_pull_request_page_is_asked_of_the_service_that_holds_the_repository() {
+    let (mut part, fake) = part();
+    let world = World::default();
+    let ask = |part: &mut Mirrors, repo: &str| {
+        part.read(
+            &world,
+            &Command::Pull {
+                repo: repo.into(),
+                number: 12,
+                sha: "c0ffee1".into(),
+            },
+        )
+        .expect("the part answers pull")
+        .and_then(|a| a.wait())
+    };
+    let page: Value = serde_json::from_str(&ask(&mut part, REPO).expect("a page")).expect("JSON");
+    assert_eq!(page["number"], 12);
+    assert_eq!(page["sha"], "c0ffee1");
+    assert_eq!(page["files"][0]["filename"], "src/bell.rs");
+    assert_eq!(fake.pulls(), 1);
+    assert_eq!(fake.reads(), 0, "no state read for a page");
+    let other = ask(&mut part, "nowhere:ankh-morpork/watch").expect_err("no such service");
+    assert!(other.contains("no service"), "{other}");
+}
+
+#[test]
+fn a_service_without_pages_refuses_a_pull_request_page() {
+    struct Bare;
+    impl crate::Mirror for Bare {
+        fn id(&self) -> &'static str {
+            "bare"
+        }
+        fn state<'a>(&'a self, _: &'a str) -> crate::Call<'a, Value> {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn write<'a>(&'a self, _: &'a str, _: &'a Write) -> crate::Call<'a, Written> {
+            Box::pin(async { Err(Failure::new(After::Refused, "no", None)) })
+        }
+        fn find<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Write,
+            _: u64,
+        ) -> crate::Call<'a, Option<Written>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+    let refused = block_on(crate::Mirror::pull(&Bare, REPO, 12, "c0ffee1")).expect_err("refused");
+    assert_eq!(refused.after, After::Refused);
+    assert!(refused.why.contains("bare service"), "{}", refused.why);
+}
+
+#[test]
 fn the_state_carries_the_repositorys_writes() {
     let (mut part, fake) = part();
     let mut world = World::default();

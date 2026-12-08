@@ -2,10 +2,10 @@
 //! holds it ([`shape`]), read through [`crate::rest`], and the writes TemeT sends,
 //! each made once. [`Mirror::find`] looks for what a write without an answer made.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
 use ::mirror::{After, Call, Failure, Mirror, Write, Written};
@@ -40,6 +40,8 @@ struct Held {
     /// The state last read, with no `pending`.
     state: Option<Value>,
     read_at_ms: u64,
+    /// How many times the state has been read from GitHub.
+    generation: u64,
     /// A write was made or a delivery came since the last read.
     stale: bool,
     /// The channel's connects at the last take: one more means it dropped,
@@ -154,12 +156,93 @@ fn made_issue(answer: &Value) -> Option<Made> {
     Some(Made::Issue(issue))
 }
 
+/// The most pull request pages kept, and the most bytes they may hold
+/// together; the oldest go first.
+pub const MOST_PAGES: usize = 64;
+/// See [`MOST_PAGES`].
+pub const MOST_PAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// One pull request's page as last read, at its head commit.
+#[derive(Clone, Debug)]
+struct Page {
+    sha: String,
+    answer: Value,
+    /// The check runs its `failed` part was made from ([`shape::run_keys`]).
+    runs: Vec<Value>,
+    /// The repository's [`Held::generation`] when its check runs were read.
+    generation: u64,
+    bytes: usize,
+}
+
+/// The pages of open pull requests, by repository in lower case and number,
+/// at most [`MOST_PAGES`] and [`MOST_PAGE_BYTES`].
+#[derive(Default)]
+struct Pages {
+    kept: HashMap<(String, u64), Page>,
+    order: VecDeque<(String, u64)>,
+    bytes: usize,
+}
+
+impl Pages {
+    fn get(&self, repo: &str, number: u64) -> Option<&Page> {
+        self.kept.get(&(repo.to_string(), number))
+    }
+
+    /// Keeps `page`, in place of any other of the same pull request.
+    fn keep(&mut self, repo: &str, number: u64, page: Page) {
+        if page.bytes > MOST_PAGE_BYTES {
+            return;
+        }
+        let key = (repo.to_string(), number);
+        self.bytes += page.bytes;
+        if let Some(was) = self.kept.insert(key.clone(), page) {
+            self.bytes -= was.bytes;
+            self.order.retain(|k| *k != key);
+        }
+        self.order.push_back(key);
+        while self.order.len() > MOST_PAGES || self.bytes > MOST_PAGE_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.kept.remove(&oldest) {
+                self.bytes -= gone.bytes;
+            }
+        }
+    }
+
+    /// Drops each page of `repo` whose pull request is not open at the head
+    /// `heads` gives it.
+    fn keep_open(&mut self, repo: &str, heads: &BTreeMap<u64, String>) {
+        let gone: Vec<(String, u64)> = self
+            .kept
+            .iter()
+            .filter(|((r, n), page)| r == repo && heads.get(n) != Some(&page.sha))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in gone {
+            if let Some(page) = self.kept.remove(&key) {
+                self.bytes -= page.bytes;
+            }
+            self.order.retain(|k| *k != key);
+        }
+    }
+}
+
+/// Whether the commit `full` is the one `given` names, whole or by its start.
+fn same_commit(full: &str, given: &str) -> bool {
+    !given.is_empty()
+        && full
+            .get(..given.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(given))
+}
+
 /// The service.
 pub struct GitHub {
     /// The API, or why there is none, as in the sandbox.
     api: Result<Arc<Api>, String>,
     channels: Option<Arc<Channels>>,
     held: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Held>>>>,
+    pages: Mutex<Pages>,
     /// The token's user, once read.
     login: tokio::sync::OnceCell<String>,
 }
@@ -171,8 +254,13 @@ impl GitHub {
             api,
             channels,
             held: Mutex::default(),
+            pages: Mutex::default(),
             login: tokio::sync::OnceCell::new(),
         }
+    }
+
+    fn pages(&self) -> MutexGuard<'_, Pages> {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn api(&self) -> Result<Arc<Api>, Failure> {
@@ -378,7 +466,7 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
 
     let working: Vec<(u64, String, Value)> = pulls
         .iter()
-        .filter(|p| p["state"] == "open" && !p["issue"].is_null())
+        .filter(|p| p["state"] == "open")
         .filter_map(|p| {
             Some((
                 p["number"].as_u64()?,
@@ -387,6 +475,17 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
             ))
         })
         .collect();
+    let head = heads.get(&default_branch).cloned();
+    let reading: BTreeSet<&str> = working
+        .iter()
+        .map(|(_, sha, _)| sha.as_str())
+        .chain(head.as_deref())
+        .collect();
+    if let Some(checks) = held.state.as_ref().and_then(|s| s["checks"].as_object()) {
+        for old in checks.keys().filter(|sha| !reading.contains(sha.as_str())) {
+            api.forget(&format!("{r}/commits/{old}/check-runs?per_page=100"));
+        }
+    }
     let mut asks: Vec<Read<'_, Value>> = Vec::new();
     for (n, sha, _) in &working {
         asks.push(Box::pin(get(api, format!("{r}/pulls/{n}"))));
@@ -395,7 +494,6 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
             format!("{r}/commits/{sha}/check-runs?per_page=100"),
         )));
     }
-    let head = heads.get(&default_branch).cloned();
     let head_apart = head
         .as_ref()
         .filter(|sha| !working.iter().any(|(_, s, _)| s == *sha));
@@ -414,6 +512,9 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
             continue;
         };
         p["merge_state"] = json!(pull.as_ref().map_or("unknown", shape::merge_state));
+        if let Some(fields) = p.as_object_mut() {
+            fields.extend(shape::pull_counts(pull.as_ref()));
+        }
         p["checks"] = json!(runs.as_ref().and_then(shape::checks));
         p["failed_checks"] = json!(runs.as_ref().map(shape::failed_checks).unwrap_or_default());
         if let Some(runs) = &runs {
@@ -462,9 +563,213 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
     }))
 }
 
+/// Each failed run of `runs`, the check runs of one commit, with the lines of
+/// its Actions job's log that show the failure; one in `known` whose log was
+/// read is taken from there. A rate limit fails it all.
+async fn failed_runs(api: &Api, r: &str, runs: &Value, known: &Value) -> Result<Vec<Value>, Error> {
+    let mut out = Vec::new();
+    for run in runs["check_runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|run| shape::run_failed(run))
+    {
+        if let Some(old) = known
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|f| !run["id"].is_null() && f["id"] == run["id"] && f["why"].is_null())
+        {
+            out.push(old.clone());
+            continue;
+        }
+        let link = if run["html_url"].is_string() {
+            &run["html_url"]
+        } else {
+            &run["details_url"]
+        };
+        let job = [&run["details_url"], &run["html_url"]]
+            .into_iter()
+            .find_map(|u| u.as_str().and_then(crate::actions::actions_job))
+            .and_then(|j| j.parse::<u64>().ok());
+        let mut entry = json!({
+            "id": run["id"],
+            "name": run["name"],
+            "conclusion": run["conclusion"],
+            "url": link,
+            "job": job,
+            "lines": [],
+            "why": null,
+        });
+        match job {
+            None => entry["why"] = json!("not a GitHub Actions job, so no log is read"),
+            Some(j) => {
+                let steps = api.get_once(&format!("{r}/actions/jobs/{j}")).await;
+                let log = match steps {
+                    Ok(steps) => api
+                        .text(&format!("{r}/actions/jobs/{j}/logs"))
+                        .await
+                        .map(|log| (steps, log)),
+                    Err(e) => Err(e),
+                };
+                match log {
+                    Ok((steps, log)) => entry["lines"] = json!(shape::failing_lines(&steps, &log)),
+                    Err(e) if e.kind == Kind::RateLimit => return Err(e),
+                    Err(e) => entry["why"] = json!(format!("the job's log was not read: {e}")),
+                }
+            }
+        }
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+/// Pull request `number` of `repo` at head `sha`, read whole from GitHub, with
+/// the check runs it was made from.
+async fn read_page(
+    api: &Api,
+    repo: &str,
+    number: u64,
+    sha: &str,
+) -> Result<(Value, Vec<Value>, bool), Failure> {
+    let r = format!("/repos/{repo}");
+    let pr = api
+        .get(&format!("{r}/pulls/{number}"))
+        .await
+        .map_err(failure)?;
+    let head = pr["head"]["sha"].as_str().unwrap_or("").to_string();
+    if !same_commit(&head, sha) {
+        return Err(Failure::new(
+            After::Refused,
+            format!("the head of #{number} is now {head}, not {sha}"),
+            None,
+        ));
+    }
+    let base = pr["base"]["ref"].as_str().unwrap_or("").to_string();
+    let base_part: Vec<String> = base.split('/').map(shape::path_part).collect();
+    let p = format!("{r}/pulls/{number}");
+    let lists = [
+        format!("{p}/files?per_page=100"),
+        format!("{p}/commits?per_page=100"),
+        format!("{p}/reviews?per_page=100"),
+        format!("{p}/comments?per_page=100"),
+        format!("{r}/issues/{number}/comments?per_page=100"),
+    ];
+    let compare = format!("{r}/compare/{}...{head}?per_page=1", base_part.join("/"));
+    let checks = format!("{r}/commits/{head}/check-runs?per_page=100");
+    let mut reads: Vec<Read<'_, Vec<Value>>> = lists
+        .iter()
+        .map(|route| Box::pin(api.list_once(route, None, MOST_ITEMS)) as Read<'_, _>)
+        .collect();
+    reads.push(Box::pin(async {
+        api.get_once(&compare).await.map(|v| vec![v])
+    }));
+    reads.push(Box::pin(async { api.get(&checks).await.map(|v| vec![v]) }));
+    let mut got = all(reads).await.into_iter();
+    let mut next = || {
+        got.next()
+            .unwrap_or_else(|| Ok(Vec::new()))
+            .map_err(failure)
+    };
+    let (files, commits, reviews, review_comments, comments, compare, runs) = (
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+    );
+    let runs = runs.into_iter().next().unwrap_or(Value::Null);
+    let failed = failed_runs(api, &r, &runs, &Value::Null)
+        .await
+        .map_err(failure)?;
+    let state = if pr["merged_at"].is_string() {
+        "merged"
+    } else {
+        pr["state"].as_str().unwrap_or("open")
+    };
+    let answer = json!({
+        "repo": repo,
+        "number": number,
+        "sha": head,
+        "state": state,
+        "base": base,
+        "read_at_ms": now_ms(),
+        "changed_files": pr["changed_files"],
+        "files": shape::files(&files),
+        "commits": shape::commits(&commits),
+        "reviews": shape::reviews(&reviews),
+        "review_comments": shape::review_comments(&review_comments),
+        "comments": shape::comments(&comments),
+        "compare": shape::compare(compare.first().unwrap_or(&Value::Null)),
+        "failed": failed,
+    });
+    Ok((
+        answer,
+        shape::run_keys(&shape::check_runs(&runs)),
+        state == "open",
+    ))
+}
+
 impl Mirror for GitHub {
     fn id(&self) -> &'static str {
         "github"
+    }
+
+    fn pull<'a>(&'a self, repo: &'a str, number: u64, sha: &'a str) -> Call<'a, Value> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let key = repo.to_lowercase();
+            let (generation, seen) = {
+                let slot = self.slot(repo);
+                let held = slot.lock().await;
+                let seen = held.state.as_ref().and_then(|s| {
+                    s["checks"]
+                        .as_object()?
+                        .iter()
+                        .find(|(at, _)| same_commit(at, sha))
+                        .and_then(|(_, c)| c["runs"].as_array().map(|r| shape::run_keys(r)))
+                });
+                (held.generation, seen)
+            };
+            let kept = self
+                .pages()
+                .get(&key, number)
+                .filter(|p| same_commit(&p.sha, sha))
+                .cloned();
+            if let Some(mut page) = kept {
+                if page.generation == generation || seen.is_none_or(|s| s == page.runs) {
+                    return Ok(page.answer);
+                }
+                let r = format!("/repos/{repo}");
+                let runs = api
+                    .get(&format!("{r}/commits/{}/check-runs?per_page=100", page.sha))
+                    .await
+                    .map_err(failure)?;
+                let failed = failed_runs(&api, &r, &runs, &page.answer["failed"])
+                    .await
+                    .map_err(failure)?;
+                page.answer["failed"] = json!(failed);
+                page.runs = shape::run_keys(&shape::check_runs(&runs));
+                page.generation = generation;
+                page.bytes = page.answer.to_string().len();
+                self.pages().keep(&key, number, page.clone());
+                return Ok(page.answer);
+            }
+            let (answer, runs, open) = read_page(&api, repo, number, sha).await?;
+            if open {
+                let page = Page {
+                    sha: answer["sha"].as_str().unwrap_or(sha).to_string(),
+                    bytes: answer.to_string().len(),
+                    answer: answer.clone(),
+                    runs,
+                    generation,
+                };
+                self.pages().keep(&key, number, page);
+            }
+            Ok(answer)
+        })
     }
 
     fn follow(&self, repo: &str, url: &str) {
@@ -502,7 +807,16 @@ impl Mirror for GitHub {
             let mut state = read(&api, repo, &mut held, now).await.map_err(failure)?;
             held.state = Some(state.clone());
             held.read_at_ms = now;
+            held.generation += 1;
             held.stale = false;
+            let heads: BTreeMap<u64, String> = state["pulls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["state"] == "open")
+                .filter_map(|p| Some((p["number"].as_u64()?, p["sha"].as_str()?.to_string())))
+                .collect();
+            self.pages().keep_open(&repo.to_lowercase(), &heads);
             state["following"] = json!(following);
             lay_over(&mut state, &mut held.made, now);
             Ok(state)

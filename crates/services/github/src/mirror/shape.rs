@@ -249,11 +249,156 @@ pub fn pulls(items: &[Value]) -> Vec<Value> {
     out
 }
 
-/// The paths a pull request changed, from `pulls/P/files`.
-pub fn files(items: &[Value]) -> Vec<String> {
+/// What an open pull request's row shows, from GitHub's answer for that one pull
+/// request: its size, its comments and GitHub's `mergeable_state` as GitHub gives
+/// it; each `null` when that answer was not read.
+pub fn pull_counts(pr: Option<&Value>) -> serde_json::Map<String, Value> {
+    [
+        "additions",
+        "deletions",
+        "changed_files",
+        "commits",
+        "comments",
+        "review_comments",
+        "mergeable_state",
+    ]
+    .into_iter()
+    .map(|k| (k.to_string(), pr.map_or(Value::Null, |p| p[k].clone())))
+    .collect()
+}
+
+/// A pull request's files, from `pulls/P/files`, each with its patch, `null`
+/// when GitHub sends none, as for a binary or a large file.
+pub fn files(items: &[Value]) -> Vec<Value> {
     items
         .iter()
-        .filter_map(|f| f["filename"].as_str().map(str::to_string))
+        .map(|f| {
+            json!({
+                "filename": f["filename"],
+                "status": f["status"],
+                "additions": f["additions"],
+                "deletions": f["deletions"],
+                "changes": f["changes"],
+                "previous_filename": f["previous_filename"],
+                "patch": f["patch"],
+            })
+        })
+        .collect()
+}
+
+/// A pull request's commits, from `pulls/P/commits`, oldest first.
+pub fn commits(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|c| {
+            json!({
+                "sha": c["sha"],
+                "message": c["commit"]["message"],
+                "author": if c["author"]["login"].is_string() { &c["author"]["login"] } else { &c["commit"]["author"]["name"] },
+                "date": c["commit"]["author"]["date"],
+            })
+        })
+        .collect()
+}
+
+/// A pull request's reviews, from `pulls/P/reviews`.
+pub fn reviews(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r["id"],
+                "author": r["user"]["login"],
+                "state": r["state"],
+                "body": r["body"].as_str().unwrap_or(""),
+                "submitted_at": r["submitted_at"],
+                "commit_id": r["commit_id"],
+                "url": r["html_url"],
+            })
+        })
+        .collect()
+}
+
+/// The comments on a pull request's lines, from `pulls/P/comments`.
+pub fn review_comments(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c["id"],
+                "author": c["user"]["login"],
+                "body": c["body"].as_str().unwrap_or(""),
+                "path": c["path"],
+                "line": c["line"],
+                "original_line": c["original_line"],
+                "side": c["side"],
+                "commit_id": c["commit_id"],
+                "in_reply_to": c["in_reply_to_id"],
+                "created_at": c["created_at"],
+                "updated_at": c["updated_at"],
+                "url": c["html_url"],
+            })
+        })
+        .collect()
+}
+
+/// A pull request's conversation, from `issues/P/comments`.
+pub fn comments(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c["id"],
+                "author": c["user"]["login"],
+                "body": c["body"].as_str().unwrap_or(""),
+                "created_at": c["created_at"],
+                "updated_at": c["updated_at"],
+                "url": c["html_url"],
+            })
+        })
+        .collect()
+}
+
+/// How far a head is ahead of and behind its base, from `compare/BASE...HEAD`.
+pub fn compare(answer: &Value) -> Value {
+    json!({
+        "ahead_by": answer["ahead_by"],
+        "behind_by": answer["behind_by"],
+        "status": answer["status"],
+    })
+}
+
+/// The most lines of a failed job's log a page keeps.
+pub const FAILING_LINES: usize = 40;
+
+/// The lines that show why `job` failed: the last [`FAILING_LINES`] its failed
+/// steps wrote (of the whole log when it names none), each without its time.
+pub fn failing_lines(job: &Value, log: &str) -> Vec<String> {
+    let steps = crate::actions::failed_steps(job, log);
+    let mut lines: Vec<String> = steps
+        .lines()
+        .map(|l| match crate::actions::line_time(l) {
+            Some(_) => l.split_once(' ').map_or("", |(_, rest)| rest).to_string(),
+            None => l.to_string(),
+        })
+        .collect();
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let from = lines.len().saturating_sub(FAILING_LINES);
+    lines.split_off(from)
+}
+
+/// Whether a check run failed.
+pub fn run_failed(run: &Value) -> bool {
+    failed(run)
+}
+
+/// What says whether a commit's check runs changed: each run's id, status and
+/// conclusion, from [`check_runs`] or GitHub's own runs.
+pub fn run_keys(runs: &[Value]) -> Vec<Value> {
+    runs.iter()
+        .map(|r| json!({"id": r["id"], "status": r["status"], "conclusion": r["conclusion"]}))
         .collect()
 }
 
@@ -374,12 +519,26 @@ pub fn branches(items: &[Value]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// A commit's check runs, each as `{id, name, status, conclusion}`, from
-/// `commits/SHA/check-runs`.
+/// A commit's check runs, each as `{id, name, status, conclusion, started_at,
+/// completed_at, html_url}`, from `commits/SHA/check-runs`.
 pub fn check_runs(runs: &Value) -> Vec<Value> {
     runs["check_runs"]
         .as_array()
-        .map(|list| list.iter().map(|r| json!({"id": r["id"], "name": r["name"], "status": r["status"], "conclusion": r["conclusion"]})).collect())
+        .map(|list| {
+            list.iter()
+                .map(|r| {
+                    json!({
+                        "id": r["id"],
+                        "name": r["name"],
+                        "status": r["status"],
+                        "conclusion": r["conclusion"],
+                        "started_at": r["started_at"],
+                        "completed_at": r["completed_at"],
+                        "html_url": r["html_url"],
+                    })
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -495,6 +654,45 @@ mod tests {
             "https://ci.example/1"
         );
         assert!(failed_checks(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn failing_lines_are_the_last_forty_of_the_failed_steps_without_times() {
+        let line = |s: u32, text: &str| format!("2026-11-23T13:01:{s:02}.1234567Z {text}");
+        let mut log: Vec<String> = (0..50).map(|n| line(0, &format!("built {n}"))).collect();
+        log.extend((0..45).map(|n| line(20, &format!("test {n} failed"))));
+        log.push(line(20, "##[error]Process completed with exit code 101."));
+        let log = log.join("\n");
+        let steps = json!({"steps": [
+            {"conclusion": "success", "started_at": "2026-11-23T13:01:00Z", "completed_at": "2026-11-23T13:01:10Z"},
+            {"conclusion": "failure", "started_at": "2026-11-23T13:01:20Z", "completed_at": "2026-11-23T13:01:20Z"},
+        ]});
+        let lines = failing_lines(&steps, &log);
+        assert_eq!(lines.len(), FAILING_LINES);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("##[error]Process completed with exit code 101.")
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.starts_with("test ") || l.starts_with("##[error]"))
+        );
+        let whole = failing_lines(&json!({"steps": []}), &log);
+        assert_eq!(whole.len(), FAILING_LINES, "the last of the whole log");
+        let short = failing_lines(&json!({}), "2026-11-23T13:01:20.1Z only\n\n");
+        assert_eq!(short, ["only"]);
+    }
+
+    #[test]
+    fn an_open_pull_requests_counts_are_taken_or_null() {
+        let pr = json!({"additions": 12, "deletions": 3, "changed_files": 2, "commits": 4,
+            "comments": 1, "review_comments": 5, "mergeable_state": "behind", "title": "x"});
+        let counts = pull_counts(Some(&pr));
+        assert_eq!(counts.len(), 7);
+        assert_eq!(counts["mergeable_state"], "behind");
+        assert_eq!(counts["review_comments"], 5);
+        assert!(pull_counts(None).values().all(Value::is_null));
     }
 
     #[test]

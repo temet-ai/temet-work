@@ -30,7 +30,43 @@ struct State {
     /// The issues and pull requests the lists answer with while they lag
     /// behind the writes, as GitHub's cached lists do after a write.
     lagging: Option<(Vec<Value>, Vec<Value>)>,
+    /// Pull 12's check has failed, as an Actions job.
+    ccc_failed: bool,
     seen: Vec<Seen>,
+}
+
+/// The Actions job pull 10's `test` check ran as, and pull 12's once it fails.
+const JOB: u64 = 77;
+const LATER_JOB: u64 = 88;
+
+/// An Actions job's address, as a check run's `html_url` gives it.
+fn job_url(job: u64) -> String {
+    format!("https://example.com/{REPO}/actions/runs/5/job/{job}")
+}
+
+/// A job's log: a passing step's 100 lines, then a failed step's 60, the last
+/// GitHub's own error line.
+fn job_log() -> String {
+    let mut lines: Vec<String> = (0..100)
+        .map(|n| format!("2026-11-23T13:00:{:02}.1234567Z compiled crate {n}", n % 60))
+        .collect();
+    lines.extend((0..59).map(|n| {
+        format!(
+            "2026-11-23T13:01:{:02}.1234567Z test bell_{n} failed",
+            n % 60
+        )
+    }));
+    lines
+        .push("2026-11-23T13:01:59.1234567Z ##[error]Process completed with exit code 101.".into());
+    lines.join("\n")
+}
+
+/// A run of a check, at `html_url`.
+fn run(id: u64, name: &str, status: &str, conclusion: Option<&str>, html_url: &str) -> Value {
+    json!({"id": id, "name": name, "status": status, "conclusion": conclusion,
+           "started_at": "2026-11-23T13:00:00Z",
+           "completed_at": conclusion.map(|_| "2026-11-23T13:02:00Z"),
+           "html_url": html_url, "details_url": html_url})
 }
 
 /// A stand-in for GitHub's REST and GraphQL APIs on a local socket, holding
@@ -76,6 +112,13 @@ fn pull(number: u64, branch: &str, sha: &str, state: &str, merged: bool) -> Valu
         "merged": merged,
         "merge_commit_sha": merged.then_some("m3rg3d"),
         "mergeable": true,
+        "mergeable_state": "behind",
+        "additions": 120,
+        "deletions": 7,
+        "changed_files": 2,
+        "commits": 3,
+        "comments": 1,
+        "review_comments": 4,
         "user": {"login": "carrot"},
         "labels": [],
         "created_at": iso(now_ms()),
@@ -106,6 +149,7 @@ impl Stand {
             ],
             lose: false,
             lagging: None,
+            ccc_failed: false,
             seen: Vec::new(),
         }));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -121,12 +165,29 @@ impl Stand {
     }
 
     fn github(&self) -> GitHub {
-        let api = Api::new(&self.base, Some("a-test-token")).expect("api");
+        self.keeping(crate::rest::KEPT)
+    }
+
+    /// The service on an API that keeps at most `most` answers.
+    fn keeping(&self, most: usize) -> GitHub {
+        let api = Api::new(&self.base, Some("a-test-token"))
+            .expect("api")
+            .keeping(most);
         GitHub::on(Ok(Arc::new(api)), None)
     }
 
     fn seen(&self) -> Vec<Seen> {
         self.state.lock().expect("state").seen.clone()
+    }
+
+    /// The requests sent since the first `from`.
+    fn since(&self, from: usize) -> Vec<Seen> {
+        self.seen().into_iter().skip(from).collect()
+    }
+
+    /// Moves pull 10's head to `sha`, as a push to its branch does.
+    fn push_to_10(&self, sha: &str) {
+        self.state.lock().expect("state").pulls[0]["head"]["sha"] = json!(sha);
     }
 
     fn writes(&self) -> Vec<Seen> {
@@ -183,15 +244,16 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
     if unchanged {
         status = 304;
     }
+    let log = path.ends_with("/logs");
     state.seen.push(Seen {
         method,
         path,
         status,
     });
-    let text = if unchanged {
-        String::new()
-    } else {
-        reply.to_string()
+    let text = match &reply {
+        _ if unchanged => String::new(),
+        Value::String(text) if log => text.clone(),
+        _ => reply.to_string(),
     };
     let mut stream = stream;
     let _ = write!(
@@ -290,17 +352,92 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
         ("GET", ["commits", sha, "check-runs"]) => {
             let runs = match *sha {
                 "aaa" => json!([
-                    {"id": 1, "name": "test", "status": "completed", "conclusion": "failure",
-                     "html_url": "https://example.com/runs/1"},
-                    {"id": 2, "name": "lint", "status": "completed", "conclusion": "success",
-                     "html_url": "https://example.com/runs/2"}]),
-                "ccc" => json!([{"id": 3, "name": "test", "status": "in_progress",
-                     "conclusion": null, "html_url": "https://example.com/runs/3"}]),
-                _ => json!([{"id": 4, "name": "test", "status": "completed",
-                     "conclusion": "success", "html_url": "https://example.com/runs/4"}]),
+                    run(1, "test", "completed", Some("failure"), &job_url(JOB)),
+                    run(
+                        2,
+                        "lint",
+                        "completed",
+                        Some("success"),
+                        "https://example.com/runs/2"
+                    ),
+                    run(
+                        5,
+                        "docs",
+                        "completed",
+                        Some("failure"),
+                        "https://ci.example.com/builds/9"
+                    )
+                ]),
+                "ccc" if state.ccc_failed => json!([run(
+                    6,
+                    "test",
+                    "completed",
+                    Some("failure"),
+                    &job_url(LATER_JOB)
+                )]),
+                "ccc" => json!([run(
+                    3,
+                    "test",
+                    "in_progress",
+                    None,
+                    "https://example.com/runs/3"
+                )]),
+                _ => json!([run(
+                    4,
+                    "test",
+                    "completed",
+                    Some("success"),
+                    "https://example.com/runs/4"
+                )]),
             };
             (200, json!({"total_count": 1, "check_runs": runs}))
         }
+        ("GET", ["pulls", n, "files"]) if number(n).is_some() => (
+            200,
+            json!([
+                {"filename": "src/boots.rs", "status": "modified", "additions": 110, "deletions": 7,
+                 "changes": 117, "patch": "@@ -1 +1 @@\n-leak\n+dry"},
+                {"filename": "assets/boot.png", "status": "added", "additions": 10, "deletions": 0,
+                 "changes": 10}
+            ]),
+        ),
+        ("GET", ["pulls", n, "commits"]) if number(n).is_some() => (
+            200,
+            json!([{"sha": "aaa", "author": {"login": "carrot"},
+                    "commit": {"message": "Dry boots", "author": {"name": "Carrot", "date": "2026-11-23T12:00:00Z"}}}]),
+        ),
+        ("GET", ["pulls", n, "reviews"]) if number(n).is_some() => (
+            200,
+            json!([{"id": 31, "user": {"login": "vimes"}, "state": "CHANGES_REQUESTED",
+                    "body": "Still damp.", "submitted_at": "2026-11-23T12:30:00Z", "commit_id": "aaa",
+                    "html_url": format!("https://example.com/{REPO}/pull/10#review-31")}]),
+        ),
+        ("GET", ["pulls", n, "comments"]) if number(n).is_some() => (
+            200,
+            json!([{"id": 41, "user": {"login": "vimes"}, "body": "This sole.", "path": "src/boots.rs",
+                    "line": 1, "original_line": 1, "side": "RIGHT", "commit_id": "aaa",
+                    "created_at": "2026-11-23T12:31:00Z", "updated_at": "2026-11-23T12:31:00Z",
+                    "html_url": format!("https://example.com/{REPO}/pull/10#discussion_r41")}]),
+        ),
+        ("GET", ["issues", n, "comments"]) if number(n).is_some() => (
+            200,
+            json!([{"id": 51, "user": {"login": "nobby"}, "body": "Can I have the old ones?",
+                    "created_at": "2026-11-23T12:40:00Z", "updated_at": "2026-11-23T12:40:00Z",
+                    "html_url": format!("https://example.com/{REPO}/pull/10#issuecomment-51")}]),
+        ),
+        ("GET", ["compare", range]) if range.starts_with("main...") => (
+            200,
+            json!({"ahead_by": 1, "behind_by": 3, "status": "diverged", "commits": []}),
+        ),
+        ("GET", ["actions", "jobs", j]) if number(j).is_some() => (
+            200,
+            json!({"id": number(j), "steps": [
+                {"number": 1, "name": "build", "conclusion": "success",
+                 "started_at": "2026-11-23T13:00:00Z", "completed_at": "2026-11-23T13:00:59Z"},
+                {"number": 2, "name": "test", "conclusion": "failure",
+                 "started_at": "2026-11-23T13:01:00Z", "completed_at": "2026-11-23T13:01:59Z"}]}),
+        ),
+        ("GET", ["actions", "jobs", j, "logs"]) if number(j).is_some() => (200, json!(job_log())),
         ("POST", ["issues"]) => {
             let n = state
                 .issues
@@ -449,13 +586,253 @@ fn the_state_has_the_cache_files_shape() {
     assert_eq!(linked["failed_checks"], json!([]));
     let unlinked = &pulls[1];
     assert_eq!(unlinked["issue"], Value::Null);
-    assert!(unlinked.get("merge_state").is_none());
+    assert_eq!(unlinked["merge_state"], "clean");
+    assert_eq!(unlinked["checks"], "failed");
+    for (field, value) in [
+        ("additions", json!(120)),
+        ("deletions", json!(7)),
+        ("changed_files", json!(2)),
+        ("commits", json!(3)),
+        ("comments", json!(1)),
+        ("review_comments", json!(4)),
+        ("mergeable_state", json!("behind")),
+    ] {
+        assert_eq!(unlinked[field], value, "{field}");
+    }
+    let checks = state["checks"].as_object().expect("checks");
     assert_eq!(
-        state["checks"],
-        json!({
-            "ccc": {"branch": "misc", "runs": [{"id": 3, "name": "test", "status": "in_progress", "conclusion": null}]},
-            "mmm": {"branch": "main", "runs": [{"id": 4, "name": "test", "status": "completed", "conclusion": "success"}]},
+        checks.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["aaa", "ccc", "mmm"]
+    );
+    assert_eq!(
+        state["checks"]["ccc"],
+        json!({"branch": "misc", "runs": [{"id": 3, "name": "test", "status": "in_progress",
+            "conclusion": null, "started_at": "2026-11-23T13:00:00Z", "completed_at": null,
+            "html_url": "https://example.com/runs/3"}]})
+    );
+    let test = &state["checks"]["aaa"]["runs"][0];
+    assert_eq!(test["started_at"], "2026-11-23T13:00:00Z");
+    assert_eq!(test["completed_at"], "2026-11-23T13:02:00Z");
+    assert_eq!(test["html_url"], job_url(JOB));
+}
+
+#[test]
+fn every_open_pull_request_is_read_and_a_second_read_is_all_304() {
+    let stand = Stand::new();
+    let github = stand.github();
+    wait(github.state(REPO)).expect("a state");
+    let paths: Vec<String> = stand.seen().into_iter().map(|s| s.path).collect();
+    for path in [
+        "pulls/10",
+        "pulls/12",
+        "commits/aaa/check-runs",
+        "commits/ccc/check-runs",
+    ] {
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.starts_with(&format!("/repos/{REPO}/{path}"))),
+            "{path} not read: {paths:?}"
+        );
+    }
+    let first = stand.seen().len();
+    wait(github.slot(REPO).lock()).stale = true;
+    wait(github.state(REPO)).expect("a state");
+    let again = stand.since(first);
+    assert!(!again.is_empty());
+    assert!(
+        again.iter().all(|s| s.method == "GET" && s.status == 304),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn an_unchanged_repository_stays_all_304_at_the_stores_bound() {
+    let stand = Stand::new();
+    let measure = stand.github();
+    wait(measure.state(REPO)).expect("a state");
+    let rows = measure.api().expect("api").take_kept().len();
+    let github = stand.keeping(rows);
+    wait(github.state(REPO)).expect("a state");
+    for _ in 0..2 {
+        let from = stand.seen().len();
+        wait(github.slot(REPO).lock()).stale = true;
+        wait(github.state(REPO)).expect("a state");
+        assert!(
+            stand.since(from).iter().all(|s| s.status == 304),
+            "{:?}",
+            stand.since(from)
+        );
+    }
+    stand.push_to_10("ddd");
+    wait(github.slot(REPO).lock()).stale = true;
+    wait(github.state(REPO)).expect("a state");
+    let api = github.api().expect("api");
+    let changed = api.take_kept();
+    let row = |sha: &str| {
+        changed
+            .iter()
+            .find(|(u, _)| u.contains(&format!("/commits/{sha}/check-runs")))
+            .map(|(_, body)| body.is_some())
+    };
+    assert_eq!(row("ddd"), Some(true), "the new head's checks are kept");
+    assert_eq!(row("aaa"), Some(false), "the old head's checks are dropped");
+    let from = stand.seen().len();
+    wait(github.slot(REPO).lock()).stale = true;
+    wait(github.state(REPO)).expect("a state");
+    assert!(
+        stand.since(from).iter().all(|s| s.status == 304),
+        "a row in use was pushed out: {:?}",
+        stand.since(from)
+    );
+}
+
+/// The paths of `seen`, without the repository's prefix.
+fn paths(seen: &[Seen]) -> Vec<String> {
+    seen.iter()
+        .map(|s| {
+            s.path
+                .strip_prefix(&format!("/repos/{REPO}/"))
+                .unwrap_or(&s.path)
+                .to_string()
         })
+        .collect()
+}
+
+#[test]
+fn a_pull_request_page_is_read_once_per_head() {
+    let stand = Stand::new();
+    let github = stand.github();
+    wait(github.state(REPO)).expect("a state");
+    let from = stand.seen().len();
+    let page = wait(github.pull(REPO, 10, "aaa")).expect("a page");
+    let mut read = paths(&stand.since(from));
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            format!("actions/jobs/{JOB}"),
+            format!("actions/jobs/{JOB}/logs"),
+            "commits/aaa/check-runs?per_page=100".into(),
+            "compare/main...aaa?per_page=1".into(),
+            "issues/10/comments?per_page=100".into(),
+            "pulls/10".into(),
+            "pulls/10/comments?per_page=100".into(),
+            "pulls/10/commits?per_page=100".into(),
+            "pulls/10/files?per_page=100".into(),
+            "pulls/10/reviews?per_page=100".into(),
+        ]
+    );
+    assert_eq!(page["sha"], "aaa");
+    assert_eq!(page["base"], "main");
+    assert_eq!(page["changed_files"], 2);
+    assert_eq!(page["files"][0]["patch"], "@@ -1 +1 @@\n-leak\n+dry");
+    assert_eq!(
+        page["files"][1]["patch"],
+        Value::Null,
+        "no patch for a binary"
+    );
+    assert_eq!(page["commits"][0]["message"], "Dry boots");
+    assert_eq!(page["reviews"][0]["state"], "CHANGES_REQUESTED");
+    assert_eq!(page["review_comments"][0]["path"], "src/boots.rs");
+    assert_eq!(page["comments"][0]["author"], "nobby");
+    assert_eq!(
+        page["compare"],
+        json!({"ahead_by": 1, "behind_by": 3, "status": "diverged"})
+    );
+    let failed = page["failed"].as_array().expect("failed");
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0]["job"], JOB);
+    assert_eq!(failed[1]["name"], "docs");
+    assert_eq!(failed[1]["lines"], json!([]));
+    assert!(
+        failed[1]["why"].is_string(),
+        "a check outside Actions has no log"
+    );
+
+    let from = stand.seen().len();
+    assert_eq!(wait(github.pull(REPO, 10, "aaa")), Ok(page.clone()));
+    assert_eq!(stand.since(from).len(), 0, "a second ask sends nothing");
+
+    stand.push_to_10("ddd");
+    wait(github.slot(REPO).lock()).stale = true;
+    wait(github.state(REPO)).expect("a state");
+    assert!(
+        github.pages().get(REPO, 10).is_none(),
+        "the old head's page is dropped"
+    );
+    let from = stand.seen().len();
+    let moved = wait(github.pull(REPO, 10, "ddd")).expect("a page");
+    assert_eq!(moved["sha"], "ddd");
+    assert!(
+        paths(&stand.since(from)).contains(&"pulls/10/files?per_page=100".to_string()),
+        "the new head is read again"
+    );
+    let refused = wait(github.pull(REPO, 10, "aaa")).expect_err("an old head");
+    assert_eq!(refused.after, After::Refused);
+    assert!(refused.why.contains("now ddd"), "{}", refused.why);
+}
+
+#[test]
+fn a_page_reads_only_its_checks_again_when_they_change() {
+    let stand = Stand::new();
+    let github = stand.github();
+    wait(github.state(REPO)).expect("a state");
+    let first = wait(github.pull(REPO, 12, "ccc")).expect("a page");
+    assert_eq!(first["failed"], json!([]));
+    stand.state.lock().expect("state").ccc_failed = true;
+    wait(github.slot(REPO).lock()).stale = true;
+    wait(github.state(REPO)).expect("a state");
+    let from = stand.seen().len();
+    let again = wait(github.pull(REPO, 12, "ccc")).expect("a page");
+    let mut read = paths(&stand.since(from));
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            format!("actions/jobs/{LATER_JOB}"),
+            format!("actions/jobs/{LATER_JOB}/logs"),
+            "commits/ccc/check-runs?per_page=100".into(),
+        ]
+    );
+    assert_eq!(again["failed"][0]["job"], LATER_JOB);
+    assert_eq!(
+        again["failed"][0]["lines"].as_array().map(Vec::len),
+        Some(40)
+    );
+    assert_eq!(again["files"], first["files"]);
+    let from = stand.seen().len();
+    wait(github.pull(REPO, 12, "ccc")).expect("a page");
+    assert_eq!(stand.since(from).len(), 0, "nothing changed since");
+}
+
+#[test]
+fn a_failed_check_gives_its_failing_lines() {
+    let stand = Stand::new();
+    let github = stand.github();
+    let page = wait(github.pull(REPO, 10, "aaa")).expect("a page");
+    let lines: Vec<&str> = page["failed"][0]["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(lines.len(), 40);
+    assert_eq!(
+        lines.last().copied(),
+        Some("##[error]Process completed with exit code 101.")
+    );
+    assert!(
+        lines[..39].iter().all(|l| l.starts_with("test bell_")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("compiled")),
+        "no line of the passing step"
+    );
+    assert!(
+        job_log().lines().count() > 150,
+        "the log is longer than what is kept"
     );
 }
 
