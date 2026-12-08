@@ -143,7 +143,15 @@ impl Variant {
                 p.action.word(),
                 p.path
             );
+            let one_rule = p.place == Place::Brief && p.path.starts_with("rule:");
             match (p.action, &p.text) {
+                (Do::Replace, _) if one_rule => {
+                    return Err(format!("{at}: one rule is withheld or added, not replaced"));
+                }
+                (Do::Withhold, None) if one_rule => {
+                    return Err(format!("{at}: a rule's withhold takes the rule's text"));
+                }
+                (Do::Withhold, Some(_)) if one_rule => {}
                 (Do::Withhold, Some(_)) => {
                     return Err(format!("{at}: a withhold takes no text"));
                 }
@@ -264,6 +272,9 @@ pub enum Passage {
     Project(ProjectId),
     /// The kept rules.
     Rules,
+    /// One rule of the kept rules, `rule:N`: a withhold takes it out, an add puts it in;
+    /// each carries the rule's text. A gate's variant names it ([`crate::gate`]).
+    Rule(crate::ids::RuleId),
     /// A paragraph before STOP: add only.
     End,
 }
@@ -310,6 +321,10 @@ impl Passage {
                  passages are {}",
                 list()
             )),
+            other if other.starts_with("rule:") => other["rule:".len()..]
+                .parse()
+                .map(|n| Self::Rule(crate::ids::RuleId(n)))
+                .map_err(|_| format!("{other} names no rule by its number, as rule:N")),
             other => match other.strip_prefix("project:") {
                 Some(id) if !id.is_empty() && !id.contains(char::is_whitespace) => {
                     Ok(Self::Project(ProjectId::new(id)))
@@ -375,6 +390,30 @@ impl Passages {
             .collect()
     }
 
+    /// Each rule the variant withholds or adds, with the rule's text, in order.
+    pub fn rules(&self) -> Vec<(crate::ids::RuleId, Do, String)> {
+        self.0
+            .iter()
+            .filter_map(|(p, how, text)| match p {
+                Passage::Rule(id) => Some((*id, *how, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `rules`, the kept rules' texts, with each rule the variant names taken out or put
+    /// in.
+    pub fn rules_shaped(&self, mut rules: Vec<String>) -> Vec<String> {
+        for (_, how, text) in self.rules() {
+            match how {
+                Do::Withhold => rules.retain(|r| *r != text),
+                Do::Add if !rules.contains(&text) => rules.push(text),
+                _ => {}
+            }
+        }
+        rules
+    }
+
     /// The paragraph a variant adds before STOP, if any.
     pub fn end(&self, issue: Option<&str>) -> String {
         self.shape(&Passage::End, String::new(), issue)
@@ -415,6 +454,7 @@ impl Passage {
             Self::Heard => "heard".into(),
             Self::Project(id) => format!("project:{id}"),
             Self::Rules => "rules".into(),
+            Self::Rule(id) => format!("rule:{}", id.0),
             Self::End => "end".into(),
         }
     }
@@ -452,6 +492,9 @@ pub fn shaped(
 ) -> Result<(String, Vec<Span>), String> {
     spans_refused(brief, spans)?;
     for which in passages.changed() {
+        if matches!(which, Passage::Rule(_)) {
+            continue;
+        }
         let name = which.name();
         if !spans.iter().any(|s| s.passage == name) {
             return Err(format!(
@@ -467,11 +510,16 @@ pub fn shaped(
         let old = &brief[s.start..s.end];
         let which = Passage::parse(&s.passage)?;
         let start = out.len();
-        if passages.changes(&which, issue).is_empty() {
-            out.push_str(old);
+        let text = if passages.changes(&which, issue).is_empty() {
+            old.to_string()
         } else {
-            out.push_str(&passages.shape(&which, old.to_string(), issue));
-        }
+            passages.shape(&which, old.to_string(), issue)
+        };
+        out.push_str(&if which == Passage::Rules {
+            rules_lines(&text, passages)
+        } else {
+            text
+        });
         moved.push(Span {
             passage: s.passage.clone(),
             start,
@@ -480,7 +528,34 @@ pub fn shaped(
         at = s.end;
     }
     out.push_str(&brief[at..]);
+    if !spans.iter().any(|s| s.passage == "rules") {
+        let added: Vec<String> = passages
+            .rules()
+            .into_iter()
+            .filter(|(_, how, _)| *how == Do::Add)
+            .map(|(_, _, text)| format!("- {text}\n"))
+            .collect();
+        if !added.is_empty() {
+            out.push_str("\n\nRules from overturned decisions:\n");
+            out.push_str(&added.concat());
+        }
+    }
     Ok((out, moved))
+}
+
+/// The kept rules' passage `text` with each rule the variant withholds taken out and each
+/// it adds put at its end, one `- RULE` line each.
+fn rules_lines(text: &str, passages: &Passages) -> String {
+    let mut out = text.to_string();
+    for (_, how, rule) in passages.rules() {
+        let line = format!("- {rule}\n");
+        match how {
+            Do::Withhold => out = out.replacen(&line, "", 1),
+            Do::Add if !out.contains(&line) => out.push_str(&line),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// `text` as a paragraph that ends with a blank line.

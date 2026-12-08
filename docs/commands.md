@@ -1723,6 +1723,8 @@ start's runtime has shown that file before. The first text a piece shows is its 
 opens nothing. After that, a work file's text never seen before, or a config file's text that
 differs from the last at a later start, is a direct change, and the daemon opens a gate for it
 with `a person` as its proposer. A newer change to the same piece supersedes the older gate.
+A person's keep of a rule that was never on trial, and a drop of a rule its gate passed, are
+direct changes of the piece `rule N` too, and go through every check below.
 
 ### What the gate checks
 
@@ -1750,8 +1752,10 @@ with `a person` as its proposer. A newer change to the same piece supersedes the
 3. The replay: the change runs on the project's working set at the stage whose sessions loaded
    the piece most (`plan`, `review`, `plan-review` or `implement`, a tie going to the first),
    as the corpus variant `gate-N`, within `replay_budget`. A direct change is replayed with the
-   text before restored, so its effect is that of the variant turned around. A stages change
-   is not replayed, as it changes which sessions run.
+   text before restored, so its effect is that of the variant turned around. A rule is the
+   brief passage `rule:N`: a kept rule's variant withholds it from the kept rules, a dropped
+   rule's adds it back, and a rule on trial's adds it. A stages change is not replayed, as it
+   changes which sessions run.
 4. Live: the change starts an experiment on half the project's new issues, judged by the main
    score, with `experiment_budget` as its spend, started by `gate-N`.
 
@@ -2404,8 +2408,9 @@ start, so nothing waits on a person.
 first opens a gate on changes to the instructions (see "The gate on changes to the
 instructions"): its conflict check and its replay, each skipped while its budget is 0, run
 before the trial starts, and a conflict or a replay that finds it worse reverts the rule.
-A person's keep or drop while the gated trial runs supersedes its gate, and a keep then opens
-a person's gate that takes over its finished checks. The
+A person's keep or drop while the gated trial runs supersedes its gate. A keep then opens a
+person's gate, which takes over the finished checks and runs the rest, replay and live, as
+any direct change does; a drop opens none, since the rule was live only on trial issues. The
 trial belongs to the group that started the rule's issue, and takes the next `trial_issues`
 issues that group starts (5 unless a setting says otherwise, read for the rule's issue when
 the trial starts). An issue joins when its first agent starts while the trial has room, and

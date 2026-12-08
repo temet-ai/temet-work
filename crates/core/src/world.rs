@@ -2984,6 +2984,7 @@ impl World {
             .as_ref()
             .map(crate::variants::Variant::passages)
             .unwrap_or_default();
+        let rules = passages.rules_shaped(self.rules_for(issue, group));
         let (written, spans) = brief::written(
             role,
             i,
@@ -3003,7 +3004,7 @@ impl World {
                 passages,
             },
             &self.pulled(i),
-            &self.rules_for(issue, group),
+            &rules,
         );
         Some(Launch {
             agent,

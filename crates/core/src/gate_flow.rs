@@ -200,12 +200,10 @@ impl World {
         })
     }
 
-    /// Whether a gate runs a replay of its own: not a workflow-stages change, not an
-    /// offering's, and not a person's answer on a rule.
+    /// Whether a gate runs a replay of its own: not a workflow-stages change, and not an
+    /// offering's.
     fn replays(&self, g: &Gate) -> bool {
-        !g.stages()
-            && g.offering.is_none()
-            && !(g.direct() && g.changes.iter().all(|c| c.piece.scope == PieceScope::Rules))
+        !g.stages() && g.offering.is_none()
     }
 
     /// The setting or the missing reviewer an agent's proposal waits on now; none for a
@@ -265,11 +263,6 @@ impl World {
         if g.offering.is_some() {
             return ReplayState::NotReplayed {
                 why: "the offering's working set and holdout are its replay".into(),
-            };
-        }
-        if !self.replays(g) {
-            return ReplayState::NotReplayed {
-                why: "a person's answer on a rule is not replayed".into(),
             };
         }
         if !self.takes_replays {
@@ -1058,9 +1051,9 @@ impl World {
         })
     }
 
-    /// Gate `id`'s change as a corpus variant, `gate-N`: a proposal's text put in place,
-    /// a direct change's before text restored, a rule added at the brief's end. None for
-    /// a gate the world does not hold, a stages change, or a text it does not hold.
+    /// Gate `id`'s change as a corpus variant, `gate-N`: a proposal's text put in place, a
+    /// direct change's before restored, a rule as the passage `rule:N`. None for a gate the
+    /// world does not hold, a stages change, or a text it does not hold.
     pub fn gate_variant(&self, id: GateId) -> Option<Variant> {
         let g = self.gates.get(&id)?;
         let restore = matches!(g.proposer, Proposer::Person { .. });
@@ -1068,14 +1061,17 @@ impl World {
         for c in &g.changes {
             let place = place_of(&c.piece.scope)?;
             if place == Place::Brief {
-                if restore {
-                    return None;
-                }
+                let rule = rule_of(&c.piece)?;
+                let (action, text) = match (restore, &c.before, &c.after) {
+                    (false, _, Some(t)) | (true, Some(t), None) => (Do::Add, t),
+                    (true, _, Some(t)) | (false, Some(t), None) => (Do::Withhold, t),
+                    (_, None, None) => return None,
+                };
                 pieces.push(VariantPiece {
                     place,
-                    path: "end".into(),
-                    action: Do::Add,
-                    text: Some(self.gate_text(g, c.after.as_ref()?)?),
+                    path: crate::variants::Passage::Rule(rule).name(),
+                    action,
+                    text: Some(self.gate_text(g, text)?),
                 });
                 continue;
             }
@@ -1289,20 +1285,6 @@ impl World {
                     out.extend(self.gate_judged(g, Judgement::Refuse(why), now_ms, decision))
                 }
             }
-            return;
-        }
-        if !self.replays(g) && !g.stages() {
-            out.extend(
-                self.gate_judged(
-                    g,
-                    Judgement::Keep(
-                        "a person's answer on a rule is not tried live, and no conflict was found"
-                            .into(),
-                    ),
-                    now_ms,
-                    decision,
-                ),
-            );
             return;
         }
         let budget = self.experiment_budget(&g.project);

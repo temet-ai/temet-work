@@ -788,6 +788,35 @@ fn a_persons_keep_during_a_gated_trial_supersedes_its_gate_and_one_after_it_pass
         person.proposer,
         crate::gate::Proposer::Person { .. }
     ));
+    assert_ne!(
+        person.replay.state,
+        crate::gate::ReplayState::NotReplayed {
+            why: "a person's answer on a rule is not replayed".into()
+        }
+    );
+
+    let mut run = before();
+    run.trial(1).expect("a person may");
+    let dropped = run
+        .person(&Command::Proposal {
+            rule: RuleId(1),
+            keep: false,
+        })
+        .expect("a person may");
+    assert!(
+        dropped.iter().any(|e| matches!(
+            e,
+            Event::GateSuperseded { why, by: None, .. } if why == "a person dropped the rule"
+        )),
+        "{dropped:?}"
+    );
+    assert!(
+        !dropped
+            .iter()
+            .any(|e| matches!(e, Event::GateOpened { .. })),
+        "{dropped:?}"
+    );
+    assert_eq!(run.gate_of(1).state, crate::gate::GateState::Superseded);
 
     let mut run = before();
     run.trial(1).expect("a person may");

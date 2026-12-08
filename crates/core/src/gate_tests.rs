@@ -767,6 +767,95 @@ fn proposed_rule(w: &mut World) -> RuleId {
 }
 
 #[test]
+fn a_kept_rule_whose_live_effect_is_worse_ends_reverted_by_a_gate_decision() {
+    let mut w = world();
+    let rule = proposed_rule(&mut w);
+    let (events, _) = run(&mut w, None, Command::Proposal { rule, keep: true });
+    let gate = events
+        .iter()
+        .find_map(|e| match e {
+            Event::GateOpened { gate } => Some(gate.id),
+            _ => None,
+        })
+        .expect("a keep opens a person's gate");
+    assert_eq!(w.rules[&rule].state, RuleState::Kept);
+    let text = w.rules[&rule].text.clone();
+    let variant = w.gate_variant(gate).expect("the before state as a variant");
+    assert_eq!(
+        variant.pieces,
+        vec![crate::variants::Piece {
+            place: crate::variants::Place::Brief,
+            path: format!("rule:{}", rule.0),
+            action: crate::variants::Do::Withhold,
+            text: Some(text.clone()),
+        }]
+    );
+    assert_eq!(variant.check(), Ok(()));
+    assert!(
+        variant
+            .passages()
+            .rules_shaped(vec![text.clone()])
+            .is_empty()
+    );
+    reviewed(&mut w, gate, Vec::new());
+    replayed(&mut w, gate, replay_effect(vec![spanning()]), None);
+    let (events, _) = tick(&mut w, NOW);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ExperimentStarted { .. })),
+        "a person's rule goes live: {events:?}"
+    );
+    let (ended, _) = live_end(&mut w, gate, [4, 5, 4, 5, 4], [1, 2, 1, 2, 1]);
+    let made = ended
+        .iter()
+        .find(|e| {
+            matches!(e, Event::DecisionMade { decision } if decision.kind == DecisionKind::Gate { gate })
+        })
+        .unwrap_or_else(|| panic!("a revert decision: {ended:?}"));
+    assert_eq!(w.stream(made), Stream::Global);
+    assert_eq!(w.gates[&gate].state, GateState::Reverted);
+    assert_eq!(w.rules[&rule].state, RuleState::Reverted);
+}
+
+#[test]
+fn a_replayed_brief_withholds_or_adds_one_rule_in_its_rules_passage() {
+    use crate::variants::{Do, Passages, Piece, Place, Span, shaped};
+    let piece = |action, text: &str| Piece {
+        place: Place::Brief,
+        path: "rule:1".into(),
+        action,
+        text: Some(text.into()),
+    };
+    let head = "Review watch#1.\n";
+    let brief =
+        format!("{head}\n\nRules from overturned decisions:\n- Lock the gate.\n- Ring the bell.\n");
+    let spans = vec![Span {
+        passage: "rules".into(),
+        start: head.len(),
+        end: brief.len(),
+    }];
+    let withheld = Passages::of(&[piece(Do::Withhold, "Lock the gate.")]);
+    let (out, moved) = shaped(&brief, &spans, &withheld, None).expect("shaped");
+    assert!(!out.contains("Lock the gate."), "{out}");
+    assert!(out.contains("- Ring the bell.\n"), "{out}");
+    assert_eq!(moved[0].end, out.len());
+    let added = Passages::of(&[piece(Do::Add, "Wake the sergeant.")]);
+    let (out, _) = shaped(head, &[], &added, None).expect("shaped");
+    assert!(
+        out.ends_with("Rules from overturned decisions:\n- Wake the sergeant.\n"),
+        "{out}"
+    );
+    assert_eq!(
+        added.rules_shaped(vec!["Lock the gate.".into()]),
+        vec![
+            "Lock the gate.".to_string(),
+            "Wake the sergeant.".to_string()
+        ]
+    );
+}
+
+#[test]
 fn a_workflow_stage_proposal_goes_live_with_no_replay() {
     let mut w = world();
     let author = agent(&mut w, "author-1", Role::Author, Some("1"));
