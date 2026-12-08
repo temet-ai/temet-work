@@ -53,7 +53,9 @@ struct Wanted {
 /// A proposal worked out from a gate, before any text is read.
 struct Proposal {
     project: ProjectId,
-    also: ProjectId,
+    /// The other projects a text may be kept under, the gate's own first: a content text
+    /// is kept under the project whose start first showed it.
+    also: Vec<ProjectId>,
     route: Route,
     branch: String,
     wanted: Vec<Wanted>,
@@ -192,7 +194,15 @@ impl CodeHosts {
         let (title, body) = words(gate, text, withdrawn, &paths);
         Ok(Some(Proposal {
             branch: branch_of(gate, text, withdrawn),
-            also: gate.project.clone(),
+            also: std::iter::once(gate.project.clone())
+                .chain(
+                    world
+                        .projects
+                        .keys()
+                        .filter(|p| **p != gate.project)
+                        .cloned(),
+                )
+                .collect(),
             project,
             route,
             wanted,
@@ -470,18 +480,22 @@ async fn withdraw(
     }
 }
 
-/// The text kept under `key`, in `project` or else in `also`, checked against `hash`.
+/// The text kept under `key`, in `project` or else in the first of `also` that keeps it,
+/// checked against `hash`.
 async fn read_text(
     texts: Option<&dyn TextReader>,
     project: &ProjectId,
-    also: &ProjectId,
+    also: &[ProjectId],
     key: &str,
     hash: &str,
 ) -> Result<String, String> {
     let texts = texts.ok_or("this daemon keeps no store to read the gate's texts from")?;
     let mut found = texts.text(project.clone(), key.to_string()).await?;
-    if found.is_none() && also != project {
-        found = texts.text(also.clone(), key.to_string()).await?;
+    for other in also.iter().filter(|p| *p != project) {
+        if found.is_some() {
+            break;
+        }
+        found = texts.text(other.clone(), key.to_string()).await?;
     }
     let text = found.ok_or_else(|| format!("the text {key} is not kept"))?;
     let made = temet_work_core::corpus::hash_of(text.as_bytes());

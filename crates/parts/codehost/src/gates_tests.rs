@@ -394,6 +394,39 @@ fn withdrawing_after_the_overturn_added_its_write_undoes_the_write_before_it() {
 }
 
 #[test]
+fn a_before_text_kept_under_another_project_is_found_there() {
+    let host = FakeCodeHost::default();
+    let asked = Arc::clone(&host.proposed);
+    let guild = ProjectId::new("guild");
+    let mut kept = Kept::default();
+    kept.0.insert(
+        (guild.clone(), temet_work_core::records::text_key(BEFORE)),
+        BEFORE.into(),
+    );
+    kept.0.insert(
+        (watch(), temet_work_core::records::text_key(ORDERS)),
+        ORDERS.into(),
+    );
+    let mut part = part(host, Some(Arc::new(kept)));
+    let mut w = with(gate(vec![write(WriteText::Before, None)]));
+    w.apply(&Event::ProjectAdded {
+        project: guild,
+        tracker: "fake".into(),
+        name: "ankh-morpork/guild".into(),
+        code_host: None,
+        repo: None,
+    });
+    assert_eq!(
+        carry_out_here(&mut part, &propose(), &w, 5_000),
+        proposed("100")
+    );
+    assert_eq!(
+        asked.lock().expect("proposed")[0].files[0],
+        file("AGENTS.md", Some(BEFORE))
+    );
+}
+
+#[test]
 fn the_same_effect_again_before_its_retry_makes_no_second_call() {
     let host = FakeCodeHost::default();
     let (asked, fail) = (Arc::clone(&host.proposed), Arc::clone(&host.writes_fail));
