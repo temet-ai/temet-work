@@ -1718,6 +1718,7 @@ fn corpus_gate(world: &temet_work_core::World, id: temet_work_core::ids::GateId)
             gate: Box::new(gate.clone()),
             page,
             corpora: world.corpora(id),
+            projects: world.projects.keys().cloned().collect(),
         },
         _ => Reply::Refused {
             why: format!(

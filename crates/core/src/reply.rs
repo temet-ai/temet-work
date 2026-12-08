@@ -99,6 +99,9 @@ pub enum Reply {
         page: String,
         /// The corpora, by project.
         corpora: Vec<(crate::ids::ProjectId, Vec<(String, String)>)>,
+        /// Every project the daemon holds, any of which may keep one of the gate's texts.
+        #[serde(default)]
+        projects: Vec<crate::ids::ProjectId>,
     },
     /// The daemon's health readings against their budgets, and every problem it lists.
     Health {

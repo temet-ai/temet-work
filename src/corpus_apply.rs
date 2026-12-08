@@ -24,8 +24,8 @@ struct Planned {
 }
 
 /// Writes `gate`'s last write in its config folder files on `machine`, `~` being `home`,
-/// with `text` reading each kept text; checks every file before writing any. Returns a line
-/// a file, a work folder file's saying its pull request carries it.
+/// with `text` reading each kept text; checks every file before writing any. Returns one
+/// line per file; a work folder file's line says its pull request carries it.
 pub fn apply(
     gate: &Gate,
     machine: &str,
@@ -230,6 +230,7 @@ pub(crate) mod tests {
             effect: None,
             state: GateState::Passed,
             landed: false,
+            landed_on: None,
             why: String::new(),
             decision: None,
             writes: vec![GateWrite {

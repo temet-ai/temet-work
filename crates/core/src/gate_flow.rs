@@ -385,6 +385,7 @@ impl World {
             effect: None,
             state: GateState::Checking,
             landed: false,
+            landed_on: None,
             why: String::new(),
             decision: None,
             writes: Vec::new(),
@@ -1004,14 +1005,14 @@ impl World {
             piece.current_ms = piece.current_ms.max(t);
         }
         if let Some(id) = landed {
-            self.land(id);
+            self.land(id, issue.clone());
         }
     }
 
-    /// Marks gate `id`'s proposed text as landed, so it is judged as a direct change: a
-    /// check still waiting goes on as a direct change's does, and a live gate is measured
-    /// again with the text before restored.
-    fn land(&mut self, id: GateId) {
+    /// Marks gate `id`'s proposed text as landed by a start of `issue`, so it is judged as a
+    /// direct change: a check still waiting goes on as a direct change's does, and a live
+    /// gate is measured again with the text before restored.
+    fn land(&mut self, id: GateId, issue: IssueId) {
         let Some(project) = self.gates.get(&id).map(|g| g.project.clone()) else {
             return;
         };
@@ -1037,6 +1038,9 @@ impl World {
             return;
         };
         g.landed = true;
+        if g.landed_on.is_none() {
+            g.landed_on = Some(issue);
+        }
         if matches!(g.review.state, ReviewState::Waiting { .. }) {
             g.review.state = review;
         }
@@ -1150,13 +1154,11 @@ impl World {
         })
     }
 
-    /// The issue a gate's decision and note go on: the start's or the rule's, else the
-    /// issue of the agent that proposed it.
+    /// The issue a gate's decision and note go on: the start's that landed its text, the
+    /// start's or the rule's, else the issue of the agent that proposed it.
     fn gate_issue(&self, g: &Gate) -> Option<IssueId> {
-        if g.landed
-            && let Some(issue) = self.landing_issue(g)
-        {
-            return Some(issue);
+        if let Some(issue) = &g.landed_on {
+            return Some(issue.clone());
         }
         match &g.proposer {
             Proposer::Person { issue, .. } => issue.clone(),
@@ -1166,32 +1168,6 @@ impl World {
             }
             Proposer::Effects { .. } => None,
         }
-    }
-
-    /// The issue of the earliest start whose manifest showed a landed gate's proposed text,
-    /// read from the agents' and steps' manifests the world holds.
-    fn landing_issue(&self, g: &Gate) -> Option<IssueId> {
-        let shows = |c: &crate::corpus::Corpus| {
-            g.changes.iter().any(|x| {
-                let after = Gate::hash_of(x, WriteText::After);
-                !after.is_empty()
-                    && c.files()
-                        .any(|f| f.path == x.piece.path && f.sha256 == after)
-            })
-        };
-        self.agents
-            .values()
-            .filter(|a| a.variant.is_none() && a.corpus.as_ref().is_some_and(shows))
-            .filter_map(|a| Some((a.started, a.issue.clone()?)))
-            .min_by_key(|(at, _)| *at)
-            .map(|(_, issue)| issue)
-            .or_else(|| {
-                self.steps
-                    .values()
-                    .filter(|s| s.corpus.as_ref().is_some_and(shows))
-                    .min_by_key(|s| s.started_ms)
-                    .map(|s| s.issue.clone())
-            })
     }
 
     /// The events judgement `j` of gate `g` becomes: the judgement, and for a revert the
@@ -1522,6 +1498,27 @@ impl World {
                 return name;
             }
         }
+    }
+
+    /// When a corpus reviewer whose agent has not appeared next counts as ended, if after
+    /// `now_ms`. `None` while held, and when no reviewer waits to appear.
+    pub fn gate_due_ms(&self, now_ms: u64) -> Option<u64> {
+        if self.held {
+            return None;
+        }
+        self.gates
+            .values()
+            .filter(|g| !g.settled())
+            .filter_map(|g| match &g.review.state {
+                ReviewState::Running {
+                    agent, since_ms, ..
+                } if !self.agents.contains_key(agent) => {
+                    Some(since_ms.saturating_add(REVIEWER_START_MS))
+                }
+                _ => None,
+            })
+            .filter(|at| *at > now_ms)
+            .min()
     }
 
     /// What the gates make due at `now_ms`, read from state on every round of the daemon

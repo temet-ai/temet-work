@@ -1272,6 +1272,8 @@ fn a_landed_analyst_proposal_reverted_gets_its_decision_on_the_landing_starts_is
         Some("c1"),
     );
     tick(&mut w, NOW + 2);
+    assert_eq!(w.gates[&gate].landed_on, Some(IssueId::new("watch", "5")));
+    w.agents.remove(&landing);
     let ended = restarted_and_reverted(&mut w, gate, first);
     let decision = ended
         .iter()
@@ -1548,6 +1550,11 @@ fn a_reviewer_that_never_appears_counts_as_ended_and_frees_its_group() {
         events
             .iter()
             .any(|e| matches!(e, Event::CorpusReviewStarted { tries: 1, .. }))
+    );
+    assert_eq!(
+        w.gate_due_ms(NOW),
+        Some(NOW + REVIEWER_START_MS),
+        "the daemon wakes when the reviewer's wait ends"
     );
     let (events, _) = tick(&mut w, NOW + REVIEWER_START_MS - 1);
     assert!(events.is_empty(), "{events:?}");

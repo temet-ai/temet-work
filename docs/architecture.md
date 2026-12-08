@@ -488,9 +488,18 @@ the harness part as an investigator's start, in the project's readers' folder), 
 (`Effect::Replay` owned by `ReplayFor::Gate`), and the live experiment started by `gate-N`,
 whose corpus variant `World::variant_named` reads from the gate. `gate::judge` decides each
 step from the gate's record. A passed work change and a work revert go to the code host as a
-pull request (`Effect::ProposeFiles`, `Effect::Withdraw`); a config change is written only by
+pull request (`Effect::ProposeFiles`, `Effect::Withdraw`), each naming the write it carries by
+its index in the gate's writes. Each file names the SHA-256 of the text it replaces, and the
+code host refuses the write when the default branch holds anything else there
+(`codehost::still_to_write`). The code host reports a write carried out with `FilesProposed`,
+with or without a pull request, and `World::missing` asks again for a last work write that is
+neither carried out nor applied, as after a restart. A config change is written only by
 `temet-work corpus apply` on its machine. A direct change's revert is a `DecisionKind::Gate`
-decision in the global stream.
+decision in the global stream. A proposal whose text a start shows before its gate passes is
+judged from then on as a direct change, its experiment ended and run again with the text
+before restored, and its decision goes on that start's issue. A corpus reviewer waits with
+`CorpusReviewWaits` while `gate_budget` is 0, and its try counts as ended when its agent has
+not appeared 10 minutes after `CorpusReviewStarted`.
 
 A group that does `analyse` runs an analyst in the same way, one at a time per group
 (`crates/core/src/offering.rs`), but in an empty folder of its own, `analyst-GROUP` beside the

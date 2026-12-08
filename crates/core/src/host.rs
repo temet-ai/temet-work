@@ -1512,6 +1512,7 @@ impl Host {
             .chain(self.world.outage_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
+            .chain(self.world.gate_due_ms(now_ms))
             .min();
         Ok(Flushed {
             batch,

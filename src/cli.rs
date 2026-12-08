@@ -1279,14 +1279,20 @@ pub type Ask<'a> = dyn FnMut(Command) -> Result<temet_work_core::Reply, String> 
 /// The corpora a gate is checked against: each as (path, text key) pairs, by project.
 pub type Corpora = Vec<(ProjectId, Vec<(String, String)>)>;
 
-/// A gate's record and its corpora, read with `corpus GATE`.
+/// A gate's record, its corpora and every project the daemon holds, read with
+/// `corpus GATE`.
 pub fn gate_record(
     ask: &mut Ask<'_>,
     gate: temet_work_core::ids::GateId,
-) -> Result<(temet_work_core::gate::Gate, Corpora), String> {
+) -> Result<(temet_work_core::gate::Gate, Corpora, Vec<ProjectId>), String> {
     use temet_work_core::Reply;
     match ask(Command::Corpus { gate: Some(gate) })? {
-        Reply::Gate { gate, corpora, .. } => Ok((*gate, corpora)),
+        Reply::Gate {
+            gate,
+            corpora,
+            projects,
+            ..
+        } => Ok((*gate, corpora, projects)),
         Reply::Refused { why } => Err(format!("refused: {why}")),
         _ => Err("the daemon does not answer corpus GATE with the gate's record".into()),
     }
@@ -1344,7 +1350,7 @@ pub fn near(
     ask: &mut Ask<'_>,
     gate: temet_work_core::ids::GateId,
 ) -> Result<Vec<temet_work_core::gate::NearDuplicate>, String> {
-    let (record, corpora) = gate_record(ask, gate)?;
+    let (record, corpora, _) = gate_record(ask, gate)?;
     let mut changed = Vec::new();
     for change in &record.changes {
         if let Some(after) = &change.after {
@@ -1403,16 +1409,19 @@ pub fn run_corpus_local(
         CorpusLocal::Near(gate) => near(ask, gate).map(|pairs| near_text(&pairs)),
         CorpusLocal::Apply(gate, machine) => {
             let machine = machine.as_deref().unwrap_or(temet_work_core::world::LOCAL);
-            let (record, corpora) = gate_record(ask, gate)?;
+            let (record, corpora, all) = gate_record(ask, gate)?;
             let mut projects = vec![record.project.clone()];
-            for (p, _) in corpora {
+            for p in corpora.into_iter().map(|(p, _)| p).chain(all) {
                 if !projects.contains(&p) {
                     projects.push(p);
                 }
             }
             let ask = std::cell::RefCell::new(ask);
             let lines = crate::corpus_apply::apply(&record, machine, home, |r| {
-                kept_text_in(&mut **ask.borrow_mut(), &projects, &r.key)
+                match record.texts.get(&r.key) {
+                    Some(t) => Ok(t.clone()),
+                    None => kept_text_in(&mut **ask.borrow_mut(), &projects, &r.key),
+                }
             })?;
             Ok(lines.join("\n"))
         }
@@ -2339,13 +2348,15 @@ pub(crate) mod tests {
         record.changes[0].piece.scope =
             PieceScope::Config(MachineId::new("pseudopolis"), dir.display().to_string());
         let guild = ProjectId::new("ankh-morpork/guild");
+        let assassins = ProjectId::new("ankh-morpork/assassins");
         let asked = std::cell::RefCell::new(Vec::new());
         let mut ask = |command: Command| -> Result<temet_work_core::Reply, String> {
             Ok(match command {
                 Command::Corpus { .. } => temet_work_core::Reply::Gate {
                     gate: Box::new(record.clone()),
                     page: String::new(),
-                    corpora: vec![(guild.clone(), Vec::new())],
+                    corpora: vec![(assassins.clone(), Vec::new())],
+                    projects: vec![assassins.clone(), guild.clone()],
                 },
                 Command::Text { project, key } => {
                     asked.borrow_mut().push(project.clone());
@@ -2367,7 +2378,7 @@ pub(crate) mod tests {
         );
         assert!(done.is_ok(), "{done:?}");
         assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(AFTER));
-        assert_eq!(*asked.borrow(), [record.project.clone(), guild]);
+        assert_eq!(*asked.borrow(), [record.project.clone(), assassins, guild]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

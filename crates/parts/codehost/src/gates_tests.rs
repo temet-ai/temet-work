@@ -80,6 +80,7 @@ fn gate(writes: Vec<GateWrite>) -> Gate {
         effect: None,
         state: GateState::Passed,
         landed: false,
+        landed_on: None,
         why: String::new(),
         decision: None,
         writes,

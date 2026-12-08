@@ -522,6 +522,9 @@ pub struct Gate {
     /// a direct change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub landed: bool,
+    /// The issue of the start that showed its proposed text in place, once one has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_on: Option<IssueId>,
     /// The reason for the latest judgement.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
