@@ -377,9 +377,30 @@ pub struct Host {
     /// ([`crate::view::shows`]): the daemon builds the view again only when
     /// this moves ([`Host::shown`]).
     shown: u64,
+    /// Whether an event the view shows was applied since the last whole
+    /// comparison of the world with its copy ([`Host::take_batch`]).
+    wide: bool,
+    /// When the world was last compared whole with its copy, on the world's clock.
+    whole_at_ms: u64,
+    /// The comparisons of the world with its copy since [`Host::take_diffs`].
+    diffs: Diffs,
     /// The version and a digest of the body of each record this host set, in
     /// memory only, so a set of the same body at that version makes no event.
     pub(crate) record_bodies: BTreeMap<(crate::ids::ProjectId, String, String), (u64, u64)>,
+}
+
+/// The longest time, in milliseconds on the world's clock, between two whole
+/// comparisons of the world with its copy.
+pub const WHOLE_DIFF_EVERY_MS: u64 = 5_000;
+
+/// How many times the host compared the world with its copy, whole or only
+/// what a client's writes change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Diffs {
+    /// Whole comparisons.
+    pub whole: u64,
+    /// Comparisons of what a client's lease, record and text writes change.
+    pub narrow: u64,
 }
 
 /// What the parts offer for the settings that name a service, by
@@ -469,6 +490,9 @@ impl Host {
             raise_projects: BTreeSet::new(),
             gained: BTreeSet::new(),
             shown: 0,
+            wide: true,
+            whole_at_ms: 0,
+            diffs: Diffs::default(),
             record_bodies: BTreeMap::new(),
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
@@ -697,6 +721,31 @@ impl Host {
         self.shown
     }
 
+    /// Counts `event`, about to be applied, toward [`Host::shown`], and makes the
+    /// next batch compare the whole world when the view shows it.
+    fn note_applied(&mut self, event: &Event) {
+        let shows = crate::view::shows(event);
+        self.shown += u64::from(shows);
+        self.wide |= shows;
+    }
+
+    /// The comparisons of the world with its copy since the last call, which
+    /// start counting again.
+    pub fn take_diffs(&mut self) -> Diffs {
+        std::mem::take(&mut self.diffs)
+    }
+
+    /// Whether nothing waits for the next batch: no event logged, no work queued,
+    /// no record written and nothing set aside.
+    pub fn settled(&self) -> bool {
+        self.logged.is_empty()
+            && self.queued.is_empty()
+            && self.record_changes.is_empty()
+            && self.parked.is_empty()
+            && self.followed_parked.is_empty()
+            && self.gained.is_empty()
+    }
+
     /// Sets this machine's name as other machines reach it over SSH
     /// ([`World::daemon_host`]); an empty name is none.
     pub fn set_daemon_host(&mut self, host: Option<String>) {
@@ -880,6 +929,7 @@ impl Host {
             self.snapshot.with_held_out(issue, rows.clone());
             self.world.with_held_out(issue, rows);
         }
+        self.wide = true;
         self.rows_out.remove(issue);
         self.rows_asked.remove(issue);
         let followed = std::mem::take(&mut self.followed_parked);
@@ -1086,7 +1136,7 @@ impl Host {
                 Step::Effect(effect)
                     if !self.world.acts_on(&effect) || self.world.waits_for_outage(&effect) => {}
                 Step::Followed(at_ms, e) => {
-                    self.shown += u64::from(crate::view::shows(&e));
+                    self.note_applied(&e);
                     let effects = self.world.apply_at(at_ms, &e);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
                 }
@@ -1098,7 +1148,7 @@ impl Host {
                     }
                     self.logged.push((now_ms, e.clone()));
                     let before = self.stages();
-                    self.shown += u64::from(crate::view::shows(&e));
+                    self.note_applied(&e);
                     let effects = self.world.apply_at(now_ms, &e);
                     self.streams.push(self.world.stream(&e));
                     let notices = self.notices_of(&e, before);
@@ -1418,7 +1468,17 @@ impl Host {
     /// objects they changed, found by comparing the world with the copy the
     /// last batch left ([`Snapshot::diff`]).
     pub fn take_batch(&mut self) -> Batch {
-        let mut changes = self.snapshot.diff(&self.world);
+        let now_ms = self.world.clock.now_ms;
+        let whole = self.wide || now_ms.saturating_sub(self.whole_at_ms) >= WHOLE_DIFF_EVERY_MS;
+        let mut changes = if whole {
+            self.wide = false;
+            self.whole_at_ms = now_ms;
+            self.diffs.whole += 1;
+            self.snapshot.diff(&self.world)
+        } else {
+            self.diffs.narrow += 1;
+            self.snapshot.diff_client_writes(&self.world)
+        };
         let records = std::mem::take(&mut self.record_changes);
         changes.put.extend(records.put);
         changes.removed.extend(records.removed);
@@ -1498,6 +1558,7 @@ impl Host {
         self.rows_asked.clear();
         self.record_changes = crate::objects::Changes::default();
         self.record_bodies.clear();
+        self.wide = true;
         std::mem::take(&mut self.queued)
     }
 

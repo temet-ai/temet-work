@@ -210,6 +210,41 @@ impl Part for Follower {
     }
 }
 
+/// A part that counts the flushes that ask it what is due.
+struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Part for Counting {
+    fn id(&self) -> &'static str {
+        "counting"
+    }
+    fn due(&mut self, _world: &World, _now_ms: u64) -> Due {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Due::nothing()
+    }
+}
+
+#[test]
+fn requests_that_only_read_are_answered_without_a_flush_and_a_change_flushes() {
+    use std::sync::atomic::Ordering;
+    let at = path("reads-only");
+    let flushes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    start(&at, vec![Box::new(Counting(Arc::clone(&flushes)))]);
+    timed(&at, Command::Status);
+    let before = flushes.load(Ordering::SeqCst);
+    for _ in 0..20 {
+        let (reply, _) = timed(&at, Command::Status);
+        assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    }
+    assert_eq!(flushes.load(Ordering::SeqCst), before, "a read was flushed");
+    let (reply, _) = timed(&at, Command::Hold);
+    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    assert_eq!(
+        flushes.load(Ordering::SeqCst),
+        before + 1,
+        "the hold was not flushed once"
+    );
+}
+
 #[test]
 fn news_a_part_is_woken_for_reaches_the_world_at_once_and_without_a_wake_waits() {
     let at = path("wake");

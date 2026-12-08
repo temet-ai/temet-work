@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -104,7 +104,15 @@ impl Shell for Local {
             .argv
             .first()
             .ok_or_else(|| ShellError::Other("no program".into()))?;
-        let mut cmd = Command::new(program);
+        let path = call
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        let mut cmd = Command::new(located(program, &path));
         cmd.args(&call.argv[1..])
             .stdin(if call.stdin.is_some() {
                 Stdio::piped()
@@ -136,25 +144,49 @@ impl Shell for Local {
         }
         let out = drain(child.stdout.take());
         let err = drain(child.stderr.take());
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if start.elapsed() >= limit => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(ShellError::TimedOut);
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                Err(e) => return Err(ShellError::Other(format!("cannot wait for {program}: {e}"))),
-            }
-        };
+        let pid = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw);
+        let (ended, waited) = std::sync::mpsc::channel();
+        if let Some(pid) = pid {
+            std::thread::spawn(move || {
+                let options =
+                    rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+                let gone =
+                    rustix::process::waitid(rustix::process::WaitId::Pid(pid), options).is_ok();
+                let _ = ended.send(gone);
+            });
+        }
+        if waited.recv_timeout(limit).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ShellError::TimedOut);
+        }
+        let status = child
+            .wait()
+            .map_err(|e| ShellError::Other(format!("cannot wait for {program}: {e}")))?;
         Ok(Ran {
             code: status.code(),
             stdout: out.join().unwrap_or_default(),
             stderr: err.join().unwrap_or_default(),
         })
     }
+}
+
+/// `program` as a path: itself when it names a folder, else the first executable
+/// file of that name in `path`'s folders, else itself, which the start then fails to find.
+fn located(program: &str, path: &std::ffi::OsStr) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    if program.contains('/') {
+        return PathBuf::from(program);
+    }
+    std::env::split_paths(path)
+        .map(|dir| dir.join(program))
+        .find(|file| {
+            std::fs::metadata(file)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .unwrap_or_else(|| PathBuf::from(program))
 }
 
 fn drain<R: Read + Send + 'static>(from: Option<R>) -> std::thread::JoinHandle<String> {
@@ -336,6 +368,18 @@ mod tests {
         c.env = vec![("WATCH".into(), "night".into())];
         let ran = Local.run(&c, Duration::from_secs(5)).expect("ran");
         assert_eq!(ran.stdout.trim(), "[][night][home]");
+    }
+
+    #[test]
+    fn a_program_on_the_path_is_started_by_its_full_path() {
+        let path = std::env::var_os("PATH").expect("a path");
+        let sh = located("sh", &path);
+        assert!(sh.is_absolute() && sh.ends_with("sh"), "{}", sh.display());
+        assert_eq!(located("./watch", &path), PathBuf::from("./watch"));
+        assert_eq!(
+            located("no-such-clacks-tower", &path),
+            PathBuf::from("no-such-clacks-tower")
+        );
     }
 
     #[test]

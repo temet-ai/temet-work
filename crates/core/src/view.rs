@@ -3024,4 +3024,64 @@ mod tests {
         host.handle(6_000, Event::Held).expect("applied");
         assert_eq!(host.shown(), shown + 1);
     }
+
+    #[test]
+    fn a_clients_write_changes_only_what_the_narrow_comparison_reads() {
+        let mut w = crate::text::stages::split();
+        for event in client_writes() {
+            let mut whole = crate::objects::Snapshot::of(&w);
+            let mut narrow = whole.clone();
+            w.apply_at(5_000, &event);
+            assert_eq!(
+                narrow.diff_client_writes(&w),
+                whole.diff(&w),
+                "{} changed more than the narrow comparison reads",
+                event.kind()
+            );
+        }
+    }
+
+    #[test]
+    fn client_writes_compare_narrowly_until_a_shown_event_or_the_whole_period() {
+        let mut host = Host::new(crate::text::stages::split(), Vec::new());
+        host.flush(10_000).expect("flushed");
+        assert_eq!(
+            host.take_diffs(),
+            crate::host::Diffs {
+                whole: 1,
+                narrow: 0
+            }
+        );
+        for (n, event) in client_writes().into_iter().enumerate() {
+            let at = 10_001 + n as u64;
+            host.handle(at, event).expect("applied");
+            host.flush(at).expect("flushed");
+        }
+        assert_eq!(
+            host.take_diffs(),
+            crate::host::Diffs {
+                whole: 0,
+                narrow: 6
+            }
+        );
+        host.handle(10_100, Event::Held).expect("applied");
+        host.flush(10_100).expect("flushed");
+        host.flush(10_200).expect("flushed");
+        assert_eq!(
+            host.take_diffs(),
+            crate::host::Diffs {
+                whole: 1,
+                narrow: 1
+            }
+        );
+        host.flush(10_100 + crate::host::WHOLE_DIFF_EVERY_MS)
+            .expect("flushed");
+        assert_eq!(
+            host.take_diffs(),
+            crate::host::Diffs {
+                whole: 1,
+                narrow: 0
+            }
+        );
+    }
 }
