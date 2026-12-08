@@ -36,11 +36,25 @@ repeat C:/watch/AGENTS.md:7 rule 3:1 both tell Sam Vimes to log every arrest: tw
         ])
     );
     assert_eq!(parse("- read whole\n\nnone\n"), Ok(Vec::new()));
-    let refused = parse("none\nrepeat AGENTS.md:3 says the same thing twice\n");
+    for (report, line) in [
+        (
+            "- one place\nrepeat AGENTS.md:3 says the same thing twice\n",
+            2,
+        ),
+        ("repeat AGENTS.md:3 see line:5 again\n", 1),
+        ("repeat AGENTS.md b.md:2 c.md:3 the watch\n", 1),
+    ] {
+        let refused = parse(report);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.starts_with(&format!("line {line}:"))),
+            "{report}: {refused:?}"
+        );
+    }
+    assert!(parse("- nothing found\n").is_err(), "an empty report");
     assert!(
-        refused
-            .as_ref()
-            .is_err_and(|why| why.starts_with("line 2:")),
-        "{refused:?}"
+        parse("none\nrepeat AGENTS.md:3 rule 2:1 the same\n").is_err(),
+        "none beside a conflict"
     );
 }

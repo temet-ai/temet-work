@@ -1465,8 +1465,9 @@ none
 ```
 
 Blank lines and lines that start with `-` are skipped. A place splits at its last colon,
-so a path may hold a colon, and a path of up to three words, such as `rule 3`, may hold
-spaces. A line that cannot be read refuses the whole report, naming its line number.
+so a path may hold a colon. A place is one word, except a kept rule's, which is written
+`rule N:LINE`. A line that cannot be read refuses the whole report, naming its line
+number. A report with no line left, or with `none` beside a conflict, is refused too.
 `corpus report` also reads the gate's changed text and its corpora, and sends the passages
 that `corpus near` prints along with the report. When those cannot be read, the report is
 sent without them and the command line says why.

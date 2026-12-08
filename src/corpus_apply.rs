@@ -98,6 +98,14 @@ fn file_of(change: &GateChange, machine: &str, home: &Path) -> Result<PathBuf, S
             "{path} is in a config folder of the machine {on}: run corpus apply there"
         ));
     }
+    let inside = Path::new(path)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if path.is_empty() || !inside {
+        return Err(format!(
+            "{path} is not a path inside its config folder {folder}"
+        ));
+    }
     let folder = match folder.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None => PathBuf::from(folder),
@@ -119,28 +127,34 @@ fn held(file: &Path) -> Result<String, String> {
     }
 }
 
-/// Puts `p`'s text in place through a temporary file beside it, or removes the file.
+/// Puts `p`'s text in place through a temporary file beside the file a link points to,
+/// keeping its mode, or removes the file.
 fn write(p: &Planned, name: &str) -> Result<String, String> {
     let shown = p.file.display();
     let Some(text) = &p.text else {
         std::fs::remove_file(&p.file).map_err(|e| format!("{shown}: {e}"))?;
         return Ok(format!("{shown} removed, as {name} says"));
     };
-    let folder = p.file.parent().unwrap_or(Path::new("."));
+    let target = std::fs::canonicalize(&p.file).unwrap_or_else(|_| p.file.clone());
+    let mode = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    let folder = target.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let file_name = p
-        .file
+    let file_name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let temporary = folder.join(format!(".{file_name}.{name}"));
     std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
-    std::fs::rename(&temporary, &p.file).map_err(|e| format!("{shown}: {e}"))?;
+    if let Some(mode) = mode {
+        std::fs::set_permissions(&temporary, mode)
+            .map_err(|e| format!("{}: {e}", temporary.display()))?;
+    }
+    std::fs::rename(&temporary, &target).map_err(|e| format!("{shown}: {e}"))?;
     Ok(format!("{shown} written with {name}'s text"))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use temet_work_core::gate::{
         GateCost, GateReplay, GateState, GateWrite, PieceKey, Proposer, ReplayState, ReviewCheck,
@@ -148,10 +162,10 @@ mod tests {
     };
     use temet_work_core::ids::{AgentId, GateId, MachineId, ProjectId};
 
-    const BEFORE: &str = "Patrol the Shades at dusk.\n";
-    const AFTER: &str = "Patrol the Shades at dawn.\n";
+    pub(crate) const BEFORE: &str = "Patrol the Shades at dusk.\n";
+    pub(crate) const AFTER: &str = "Patrol the Shades at dawn.\n";
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target/tw-test")
             .join(format!("corpus-apply-{name}-{}", std::process::id()));
@@ -167,7 +181,7 @@ mod tests {
         }
     }
 
-    fn gate(folder: &Path, after: Option<&str>, turn: WriteText) -> Gate {
+    pub(crate) fn gate(folder: &Path, after: Option<&str>, turn: WriteText) -> Gate {
         Gate {
             id: GateId(7),
             project: ProjectId::new("ankh-morpork/watch"),
@@ -265,6 +279,12 @@ mod tests {
         assert!(
             apply(&gate, "pseudopolis", &dir, texts).is_err_and(|why| why.contains("local")),
             "another machine's folder is refused"
+        );
+        let mut outside = gate.clone();
+        outside.changes[0].piece.path = "../CLAUDE.md".into();
+        assert!(
+            apply(&outside, "local", &dir, texts).is_err_and(|why| why.contains("inside")),
+            "a path out of the config folder is refused"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

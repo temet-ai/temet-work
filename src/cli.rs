@@ -2241,6 +2241,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn corpus_apply_reads_a_held_gate_from_the_socket_and_writes_its_text() {
+        use crate::corpus_apply::tests::{AFTER, BEFORE, gate, scratch};
+        use temet_work_core::gate::WriteText;
+        use temet_work_core::{Host, Reply, World};
+        let dir = scratch("cli-apply");
+        let file = dir.join("CLAUDE.md");
+        std::fs::write(&file, BEFORE).expect("before");
+        let record = gate(&dir, Some(AFTER), WriteText::After);
+        let mut world = World::default();
+        world.gates.insert(record.id, record.clone());
+        let mut host = Host::new(world, Vec::new());
+        let mut ask = |command: Command| -> Result<Reply, String> {
+            let reply = match &command {
+                Command::Text { key, .. } => Reply::Text {
+                    project: record.project.clone(),
+                    key: key.clone(),
+                    version: 1,
+                    at_ms: 1,
+                    text: Some(AFTER.into()),
+                },
+                _ => crate::socket::answer(
+                    &mut host,
+                    0,
+                    &Request::new(None, command),
+                    &temet_work_core::Peer::Person,
+                )?,
+            };
+            let wire = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
+            serde_json::from_str(&wire).map_err(|e| e.to_string())
+        };
+        let done = run_corpus_local(CorpusLocal::Apply(record.id), &dir, &mut ask);
+        assert!(done.is_ok(), "{done:?}");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(AFTER));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_analysts_commands_and_the_step_and_text_reads_become_their_commands() {
         use temet_work_core::offering::{Change, Gate, Offer};
         let offer = r#"{"project": "ankh", "role": "author", "pattern": "authors miss the rota's edge cases",

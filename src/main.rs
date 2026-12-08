@@ -524,6 +524,17 @@ fn window() -> ExitCode {
 /// `temet-work corpus near GATE` and `corpus apply GATE`: reads the gate and its texts from
 /// the daemon, then prints the near passages or writes the gate's text in this machine's files.
 fn corpus_local(local: cli::CorpusLocal) -> ExitCode {
+    let elsewhere = std::env::var(socket::DAEMON_VAR)
+        .ok()
+        .filter(|v| !v.is_empty());
+    if let (cli::CorpusLocal::Apply(_), Some(daemon)) = (local, elsewhere) {
+        eprintln!(
+            "corpus apply writes the files of the machine whose daemon it asks, and {}={daemon} \
+             names a daemon elsewhere: run corpus apply on that machine",
+            socket::DAEMON_VAR
+        );
+        return ExitCode::from(2);
+    }
     let transport = match socket::from_env() {
         Ok(t) => t,
         Err(e) => {
