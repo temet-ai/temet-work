@@ -150,13 +150,39 @@ impl Sessions for LiveSessions {
                 .map(PathBuf::from),
             home: PathBuf::from(home),
         };
-        self.harnesses.build_variant(
-            runtime,
-            &config,
-            &base,
-            &launch.pieces,
-            Some(&launch.folder),
-        )?;
+        let mut pieces = launch.pieces.clone();
+        if launch.recorded {
+            let env: Vec<(String, String)> = account
+                .iter()
+                .zip(base.folder.iter())
+                .map(|(var, f)| (var.clone(), f.to_string_lossy().into_owned()))
+                .collect();
+            let spec = self.harnesses.corpus_spec(
+                runtime,
+                &harness::Ask {
+                    subject: harness::Subject::Step {
+                        issue: IssueId::new(super::PROJECT, &launch.case),
+                        step: 0,
+                    },
+                    project: ProjectId::new(super::PROJECT),
+                    runtime: runtime.into(),
+                    machine: MachineId::new("local"),
+                    env,
+                    folder: None,
+                    base: None,
+                },
+            )?;
+            let login = match spec.dir {
+                Some(harness::Dir::Path(p)) => Some(PathBuf::from(p)),
+                Some(harness::Dir::Home(h)) => Some(base.home.join(h)),
+                None => None,
+            };
+            if let Some(login) = login {
+                pieces.extend(unrecorded(&login, &spec.config, &launch.pieces));
+            }
+        }
+        self.harnesses
+            .build_variant(runtime, &config, &base, &pieces, Some(&launch.folder))?;
         crate::harnesses()
             .with_home(&config)
             .trust(runtime, &launch.folder)?;
@@ -279,6 +305,51 @@ impl Session for LiveSession {
     fn stop(&mut self) -> Result<(), String> {
         self.runner.stop(&self.terminal).map_err(|e| e.to_string())
     }
+}
+
+/// A withhold of each instruction file `rules` take in the login folder `login` that is
+/// not among `recorded`: the session then loads only its original step's files.
+pub fn unrecorded(
+    login: &Path,
+    rules: &[harness::Rule],
+    recorded: &[temet_work_core::variants::Piece],
+) -> Vec<temet_work_core::variants::Piece> {
+    use temet_work_core::variants::{Do, Piece, Place};
+    let mut found = std::collections::BTreeSet::new();
+    for rule in rules {
+        let mut todo = vec![login.join(&rule.dir)];
+        while let Some(dir) = todo.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let Ok(rel) = path.strip_prefix(login) else {
+                    continue;
+                };
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                let kind = entry.file_type();
+                if kind.as_ref().is_ok_and(std::fs::FileType::is_dir) {
+                    if rule.deep {
+                        todo.push(path);
+                    }
+                } else if rule.matches(&rel) {
+                    found.insert(rel);
+                }
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|path| {
+            !recorded
+                .iter()
+                .any(|p| p.place == Place::Config && p.path == *path)
+        })
+        .map(|path| Piece {
+            place: Place::Config,
+            path,
+            action: Do::Withhold,
+            text: None,
+        })
+        .collect()
 }
 
 fn append_line(file: &Path, line: &str) {
@@ -750,28 +821,44 @@ impl ReplayDaemon for Spawned {
     }
 }
 
-/// Sets `stop` when Ctrl-C or SIGTERM comes, on a thread of its own.
-pub fn on_signals(stop: Arc<AtomicBool>) {
+/// Sets `stop` when Ctrl-C (SIGINT) or SIGTERM comes, on a thread of its own; it returns
+/// once both are caught, or why they cannot be.
+pub fn on_signals(stop: Arc<AtomicBool>) -> Result<(), String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (ready, caught) = std::sync::mpsc::channel::<Result<(), String>>();
     std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-        else {
-            return;
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                let _ = ready.send(Err(format!("a runtime for signals: {e}")));
+                return;
+            }
         };
         rt.block_on(async {
-            let Ok(mut term) =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            else {
-                return;
+            let (mut int, mut term) = match (
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+            ) {
+                (Ok(i), Ok(t)) => (i, t),
+                (Err(e), _) | (_, Err(e)) => {
+                    let _ = ready.send(Err(format!("catching Ctrl-C and SIGTERM: {e}")));
+                    return;
+                }
             };
+            let _ = ready.send(Ok(()));
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
+                _ = int.recv() => {}
                 _ = term.recv() => {}
             }
+            stop.store(true, Ordering::SeqCst);
         });
-        stop.store(true, Ordering::SeqCst);
     });
+    caught
+        .recv()
+        .map_err(|_| "the signal thread ended".to_string())?
 }
 
 const USAGE: &str = "temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement --variant FILE [--control FILE] [--runs N] [--set V] --budget DOLLARS [--limit MINUTES] [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] [--runner herdr|tmux] [--asked-by person|gate:ID] [--json]";
@@ -896,7 +983,7 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
     let server = crate::database::address(&database)?;
     let state = crate::state_dir();
     let stop = Arc::new(AtomicBool::new(false));
-    on_signals(stop.clone());
+    on_signals(stop.clone())?;
     let spawner: Arc<dyn Spawner> = Arc::new(super::Os);
     let minutes = |k: &str| -> Result<Option<Duration>, String> {
         flags

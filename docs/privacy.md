@@ -337,9 +337,10 @@ A person's `temet-work replay` (`docs/commands.md`, "Replaying a stage") reads, 
 sends the following, only while `replay_budget` is above 0:
 
 - From the live daemon, with the person token: the project's eval cases with their diff,
-  text, plan, review points, rulings and notes; its recorded steps; and the brief texts they
-  name. None of it is written to disk, except each session's brief and task, which its
-  program is started with.
+  text, plan, review points, rulings and notes; its recorded steps; the brief texts they
+  name; and the texts of the config files each case's original step loaded. None of it is
+  written to disk, except each session's brief and task, which its program is started
+  with, and those config files, which are written into the session's config folder.
 - On the database server `--database` names, a database of its own,
   `temet_work_replay_HOST_PID_MS`, which its daemon keeps its events in while it runs. The
   replay holds one connection to it, and drops it when it ends. A replay that was killed

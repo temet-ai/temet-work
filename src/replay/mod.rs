@@ -90,8 +90,12 @@ pub struct Launch {
     pub item: usize,
     /// Its runtime, model, effort, agent and brief.
     pub setup: SetupSession,
-    /// The pieces its config folder is built with: none for the control.
+    /// The pieces its config folder is built with: its original step's config files,
+    /// when recorded, then the variant's; none for a control with no record.
     pub pieces: Vec<Piece>,
+    /// Whether its original step's config files are recorded: its folder then holds
+    /// them and none of this machine's other instruction files.
+    pub recorded: bool,
     /// The task it starts with.
     pub task: String,
     /// Its work folder.
@@ -227,6 +231,8 @@ struct Replay<'a> {
     pieces: Vec<Piece>,
     scorer: Option<Setup>,
     started: std::collections::BTreeSet<(String, String)>,
+    corpora: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    notes: Vec<String>,
     defer_end: bool,
     pending: Option<(IssueId, u32, StepResult)>,
     failures: Vec<String>,
@@ -280,6 +286,35 @@ impl<'a> Replay<'a> {
             _ => None,
         };
         let (variant, pieces) = opts.variant.apply(&control, opts.variant_brief.as_deref());
+        let mut corpora = std::collections::BTreeMap::new();
+        let mut notes = Vec::new();
+        for whole in &cases {
+            let key = &whole.case.key;
+            let Some(half) = temet_work_core::replay::original_config(&steps, key, stage) else {
+                notes.push(format!(
+                    "Case {key}: no step recorded the config files its original {} step ran \
+                     under, so both arms ran under this machine's config folder.",
+                    stage.name()
+                ));
+                continue;
+            };
+            let mut files = Vec::new();
+            let mut lost = Vec::new();
+            for f in &half.files {
+                match f.kept.then(|| source.text(&opts.project, &f.key())) {
+                    Some(Ok(Some(text))) => files.push((f.path.clone(), text)),
+                    _ => lost.push(f.path.clone()),
+                }
+            }
+            if !lost.is_empty() {
+                notes.push(format!(
+                    "Case {key}: its original step's {} kept no text, so this machine's copy \
+                     was used.",
+                    lost.join(", ")
+                ));
+            }
+            corpora.insert(key.clone(), files);
+        }
         Ok(Self {
             opts,
             limit_cents,
@@ -291,6 +326,8 @@ impl<'a> Replay<'a> {
             pieces,
             scorer,
             started: Default::default(),
+            corpora,
+            notes,
             defer_end: false,
             pending: None,
             failures: Vec::new(),
@@ -348,11 +385,7 @@ impl<'a> Replay<'a> {
         );
         report.stopped = stopped;
         report.cleanup.append(&mut self.failures);
-        report.notes.push(
-            "Both arms ran under the config folder this machine has now: no step records the \
-             config files of a case's original step."
-                .into(),
-        );
+        report.notes.append(&mut self.notes);
         report
     }
 
@@ -468,13 +501,17 @@ impl<'a> Replay<'a> {
             result_path: &folder.result.to_string_lossy(),
         }
         .text();
+        let recorded = self.corpora.get(&whole.case.key);
         let launch = Launch {
             case: whole.case.key.clone(),
             arm: p.arm,
             n: p.n,
             item,
             setup: setup.clone(),
-            pieces,
+            pieces: recorded.map_or(pieces.clone(), |r| {
+                temet_work_core::replay::with_recorded(r, &pieces)
+            }),
+            recorded: recorded.is_some(),
             task,
             folder: folder.work.clone(),
             result: folder.result.clone(),

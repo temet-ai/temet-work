@@ -1094,6 +1094,56 @@ pub fn newest_setup(
     })
 }
 
+/// The config half of the instruction files the original step of `stage` loaded on the
+/// issue `key`: its earliest step of that stage whose manifest holds that half.
+pub fn original_config<'a>(
+    steps: &'a [IssueStep],
+    key: &str,
+    stage: ReplayStage,
+) -> Option<&'a crate::corpus::Half> {
+    steps
+        .iter()
+        .filter(|s| s.issue.key == key && s.stage == stage.name())
+        .filter_map(|s| Some((s.started_ms, s.corpus.as_ref()?.config.as_ref()?)))
+        .filter(|(_, h)| h.why.is_none())
+        .min_by_key(|(at, _)| *at)
+        .map(|(_, h)| h)
+}
+
+/// The config pieces of a session that starts under `recorded`, its original step's
+/// config files by path and text, with `variant`'s pieces after them; a variant's add
+/// to a recorded file appends to the recorded text.
+pub fn with_recorded(recorded: &[(String, String)], variant: &[Piece]) -> Vec<Piece> {
+    let mut out: Vec<Piece> = recorded
+        .iter()
+        .map(|(path, text)| Piece {
+            place: Place::Config,
+            path: path.clone(),
+            action: Do::Replace,
+            text: Some(text.clone()),
+        })
+        .collect();
+    for p in variant {
+        let held = recorded.iter().find(|(path, _)| *path == p.path);
+        match (p.place, p.action, held) {
+            (Place::Config, Do::Add, Some((_, text))) => {
+                let sep = if text.ends_with('\n') { "\n" } else { "\n\n" };
+                out.push(Piece {
+                    place: Place::Config,
+                    path: p.path.clone(),
+                    action: Do::Replace,
+                    text: Some(format!(
+                        "{text}{sep}{}",
+                        p.text.as_deref().unwrap_or_default()
+                    )),
+                });
+            }
+            _ => out.push(p.clone()),
+        }
+    }
+    out
+}
+
 /// A point a review made: a path with an optional line, or a `module::name`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Point {

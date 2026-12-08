@@ -1901,10 +1901,14 @@ file's `[store] database` by default), and its own socket and config. It runs ag
 `local` code host and tracker (`docs/configuration.md`), which refuse every write. The session
 runs in a run folder cloned from the project's checkout (`--checkout`, the project's `path` by
 default) at the commit it starts from: the case's base, or for review the change's head. The
-folder's history ends at that commit and it has no remote. Its config folder is built for each
-session, the control's with no pieces, so the arms differ only by the variant. Both arms run
-under the config folder this machine has now, since no step records the original step's
-config files, and the report says so. The session's environment holds an empty person token,
+folder's history ends at that commit and it has no remote, so its work-folder instruction
+files are the ones the case's original step read. Its config folder is built for each session
+from the config files that step loaded, as its manifest records them (`start_step`'s
+`corpus`, above): each kept file's text, and none of this machine's other instruction files.
+The variant's pieces go on top: an add to a recorded file appends to the recorded text. Both
+arms get the same base, so they differ only by the variant. A case whose original step
+recorded no config files runs under this machine's config folder, and a recorded file that
+kept no text stays as this machine has it; the report names each such case. The session's environment holds an empty person token,
 no GitHub token, a config home of its own and the replay's daemon as the one it reaches. It
 writes its result to a file, which the replay records as the step's note. Variant and control
 runs alternate, `--runs` of each per case. Canaries run in implement replays only.

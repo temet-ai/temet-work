@@ -863,6 +863,16 @@ impl Harnesses {
         Ok(program)
     }
 
+    /// What the harness `id` loads for `ask`: its config folder and the rules of each
+    /// half ([`Harness::corpus`]).
+    pub fn corpus_spec(
+        &self,
+        id: &str,
+        ask: &temet_work_core::corpus::Ask,
+    ) -> Result<temet_work_core::corpus::Spec, String> {
+        Ok(self.runtime(id)?.corpus(ask))
+    }
+
     /// Whether the harness `id` gives a session's cost while it runs.
     pub fn reports_cost(&self, id: &str) -> bool {
         self.runtime(id).is_ok_and(|r| r.reports_cost())

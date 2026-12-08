@@ -486,3 +486,64 @@ fn replay_budget_is_0_built_in_a_count_and_a_projects_value_wins() {
     );
     assert_eq!(quirm.expect("resolved").value, Value::Number(200));
 }
+
+fn half(path: &str) -> crate::corpus::Half {
+    crate::corpus::Half {
+        from: "~/.alpha".into(),
+        files: vec![crate::corpus::CorpusFile {
+            path: path.into(),
+            sha256: "a".repeat(64),
+            size: 10,
+            kept: true,
+        }],
+        why: None,
+    }
+}
+
+#[test]
+fn the_original_config_is_the_earliest_step_of_the_stage_on_the_cases_issue() {
+    let mut first = step(1, "implement", 10, 20, Some("alpha"));
+    first.corpus = Some(crate::corpus::Corpus {
+        config: Some(half("rules/first.md")),
+        work: None,
+    });
+    let mut later = step(2, "implement", 30, 40, Some("alpha"));
+    later.corpus = Some(crate::corpus::Corpus {
+        config: Some(half("rules/later.md")),
+        work: None,
+    });
+    let mut plan = step(3, "plan", 0, 5, Some("alpha"));
+    plan.corpus = later.corpus.clone();
+    let steps = vec![later, plan, first];
+    let got = original_config(&steps, "7", ReplayStage::Implement).expect("a half");
+    assert_eq!(got.files[0].path, "rules/first.md");
+    assert!(original_config(&steps, "8", ReplayStage::Implement).is_none());
+    assert!(original_config(&steps, "7", ReplayStage::Review).is_none());
+}
+
+#[test]
+fn recorded_files_come_first_and_a_variants_add_appends_to_their_text() {
+    let recorded = vec![("rules/watch.md".to_string(), "Lamps at dusk.\n".to_string())];
+    let add = Piece {
+        place: Place::Config,
+        path: "rules/watch.md".into(),
+        action: Do::Add,
+        text: Some("And at dawn.".into()),
+    };
+    let withhold = Piece {
+        place: Place::Config,
+        path: "CLAUDE.md".into(),
+        action: Do::Withhold,
+        text: None,
+    };
+    let pieces = with_recorded(&recorded, &[add, withhold.clone()]);
+    assert_eq!(pieces.len(), 3);
+    assert_eq!(pieces[0].action, Do::Replace);
+    assert_eq!(pieces[0].text.as_deref(), Some("Lamps at dusk.\n"));
+    assert_eq!(
+        pieces[1].text.as_deref(),
+        Some("Lamps at dusk.\n\nAnd at dawn.")
+    );
+    assert_eq!(pieces[2], withhold);
+    assert_eq!(with_recorded(&recorded, &[]).len(), 1);
+}

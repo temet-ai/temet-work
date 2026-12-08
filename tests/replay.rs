@@ -115,6 +115,7 @@ fn case(key: &str, base: &str, head: &str, canary_of: Option<&str>) -> Case {
 struct Fixture {
     cases: Vec<CaseWhole>,
     steps: Vec<IssueStep>,
+    texts: BTreeMap<String, String>,
 }
 
 impl Fixture {
@@ -136,6 +137,7 @@ impl Fixture {
         Self {
             cases,
             steps: Vec::new(),
+            texts: BTreeMap::new(),
         }
     }
 }
@@ -154,8 +156,8 @@ impl Source for Fixture {
     fn steps(&mut self, _: &ProjectId) -> Result<Vec<IssueStep>, String> {
         Ok(self.steps.clone())
     }
-    fn text(&mut self, _: &ProjectId, _: &str) -> Result<Option<String>, String> {
-        Ok(None)
+    fn text(&mut self, _: &ProjectId, key: &str) -> Result<Option<String>, String> {
+        Ok(self.texts.get(key).cloned())
     }
 }
 
@@ -603,6 +605,83 @@ fn an_implement_replay_scores_a_passing_and_a_failing_run() {
     assert_eq!(canary_steps.len(), 2);
 }
 
+/// An implement step of ankh#`key` whose config folder held `rules/watch.md` with `text`.
+fn step_under(key: &str, text: &str) -> IssueStep {
+    let sha = temet_work_core::corpus::hash_of(text.as_bytes());
+    serde_json::from_value(serde_json::json!({
+        "issue": IssueId::new("ankh", key),
+        "step": 1,
+        "stage": "implement",
+        "kind": "session",
+        "machine": "omit",
+        "started_ms": 10,
+        "ended_ms": 20,
+        "until_ms": null,
+        "result": {"note": "n-1"},
+        "version": 2,
+        "was": null,
+        "body": {},
+        "corpus": {"config": {"from": "~/.claude", "files": [
+            {"path": "rules/watch.md", "sha256": sha, "size": text.len(), "kept": true}
+        ]}},
+    }))
+    .expect("a step")
+}
+
+#[test]
+fn each_arm_starts_under_its_cases_recorded_config_files() {
+    let dir = folder("recorded");
+    let (base, head) = plain_commits();
+    let mut source = Fixture::new(&["1", "2"], &base, &head, "");
+    let text = "Lamps are lit at dusk.\n";
+    source.steps.push(step_under("1", text));
+    source.texts.insert(
+        temet_work_core::records::key_of(&temet_work_core::corpus::hash_of(text.as_bytes())),
+        text.into(),
+    );
+    let mut o = plain_opts(&dir);
+    o.variant = Variant::Pieces(vec![temet_work_core::variants::Piece {
+        place: temet_work_core::variants::Place::Config,
+        path: "rules/watch.md".into(),
+        action: temet_work_core::variants::Do::Add,
+        text: Some("And put out at dawn.".into()),
+    }]);
+    let mut sessions = scripted(Box::new(done));
+    let started = sessions.started.clone();
+    let report = run(&o, &mut source, &mut sessions, &mut InProcess::new());
+    let launches = started.lock().expect("started").clone();
+    let watch = |l: &Launch| -> Option<String> {
+        l.pieces
+            .iter()
+            .rev()
+            .find(|p| p.path == "rules/watch.md")
+            .and_then(|p| p.text.clone())
+    };
+    for l in launches.iter().filter(|l| l.case == "1") {
+        assert!(l.recorded, "{l:?}");
+        let want = match l.arm {
+            Arm::Variant => "Lamps are lit at dusk.\n\nAnd put out at dawn.",
+            Arm::Control => "Lamps are lit at dusk.\n",
+        };
+        assert_eq!(watch(l).as_deref(), Some(want), "{:?}", l.arm);
+    }
+    for l in launches.iter().filter(|l| l.case == "2") {
+        assert!(!l.recorded);
+    }
+    assert!(
+        report
+            .text()
+            .contains("Case 2: no step recorded the config files"),
+        "{}",
+        report.text()
+    );
+    assert!(
+        !report.text().contains("Case 1: no step"),
+        "{}",
+        report.text()
+    );
+}
+
 fn run_root_has_source(work: &Path) -> bool {
     work.parent()
         .is_some_and(|run| run.join("source.git").exists())
@@ -964,14 +1043,15 @@ mod spawned {
             .expect("a runtime")
     }
 
-    /// A replay's daemon under `state`, named for a host of the test's own.
-    fn bare(state: &Path, host: &str) -> Spawned {
+    /// A replay's daemon under `state`, named for a host of the test's own, that stops a
+    /// swept terminal with `stop`.
+    fn bare(state: &Path, host: &str, stop: temet_work::replay::live::StopTerminal) -> Spawned {
         Spawned::new(
             state,
             server(),
             host.into(),
             Arc::new(temet_work::replay::Os),
-            Box::new(|_| Ok(())),
+            stop,
             PathBuf::from(env!("CARGO_BIN_EXE_temet-workd")),
         )
     }
@@ -979,7 +1059,7 @@ mod spawned {
     /// [`bare`], copying the migrated template, which it makes first when need be.
     fn daemon(state: &Path, host: &str) -> Spawned {
         let _template = with_database::Database::new();
-        let mut d = bare(state, host);
+        let mut d = bare(state, host, Box::new(|_| Ok(())));
         d.template = Some(postgres::store::testdb::template());
         d.wait = Duration::from_secs(5);
         d
@@ -1112,8 +1192,23 @@ mod spawned {
         let left_dir = state.join("replays").join(format!("{gone}-{now}"));
         std::fs::create_dir_all(&left_dir).expect("a dead replay's folder");
         std::fs::write(left_dir.join("database-name"), &mine).expect("written");
-        let mut d = bare(&state, &here);
+        std::fs::write(left_dir.join("terminals"), "term-7\nterm-8\n").expect("written");
+        let stopped = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stops = stopped.clone();
+        let mut d = bare(
+            &state,
+            &here,
+            Box::new(move |t| {
+                stops.lock().expect("stops").push(t.to_string());
+                Ok(())
+            }),
+        );
         let failed = d.sweep();
+        assert_eq!(
+            *stopped.lock().expect("stops"),
+            ["term-7", "term-8"],
+            "the dead replay's terminals are stopped"
+        );
         let names: Vec<String> = rt
             .block_on(postgres::replay::left_behind(&server))
             .expect("listed")
@@ -1142,5 +1237,55 @@ mod spawned {
             rt.block_on(postgres::replay::drop(&server, name))
                 .expect("dropped");
         }
+    }
+
+    #[test]
+    fn ctrl_c_and_sigterm_set_the_stop_flag() {
+        use rustix::process::{Signal, getpid, kill_process};
+        for signal in [Signal::INT, Signal::TERM] {
+            let stop = Arc::new(AtomicBool::new(false));
+            temet_work::replay::live::on_signals(stop.clone()).expect("signals caught");
+            kill_process(getpid(), signal).expect("raised");
+            let began = std::time::Instant::now();
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(
+                    began.elapsed() < Duration::from_secs(5),
+                    "{signal:?} did not set the stop flag"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn todays_instruction_files_the_record_lacks_are_withheld() {
+        use temet_work_core::variants::{Do, Piece, Place};
+        let login = folder("login");
+        for (path, text) in [
+            ("CLAUDE.md", "Today's own rules"),
+            ("rules/watch.md", "Today's watch rules"),
+            ("rules/deep/night.md", "Today's night rules"),
+            ("projects/x/transcript.jsonl", "{}"),
+        ] {
+            let file = login.join(path);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+            std::fs::write(file, text).expect("written");
+        }
+        let rules = [
+            harness::Rule::at("", "CLAUDE.md"),
+            harness::Rule::below("rules", "*.md"),
+        ];
+        let recorded = [Piece {
+            place: Place::Config,
+            path: "rules/watch.md".into(),
+            action: Do::Replace,
+            text: Some("Lamps are lit at dusk.".into()),
+        }];
+        let withheld: Vec<String> = temet_work::replay::live::unrecorded(&login, &rules, &recorded)
+            .into_iter()
+            .inspect(|p| assert_eq!((p.place, p.action), (Place::Config, Do::Withhold)))
+            .map(|p| p.path)
+            .collect();
+        assert_eq!(withheld, ["CLAUDE.md", "rules/deep/night.md"]);
     }
 }
