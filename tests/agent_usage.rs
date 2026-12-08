@@ -66,6 +66,7 @@ fn a_claude_session_is_read_from_its_transcript_and_printed_as_one_json_line() {
             "context_tokens": 16_450,
             "context_window": 1_000_000,
             "total_tokens": 16_103 + 16_450,
+            "requests": 2,
         })
     );
     let _ = std::fs::remove_dir_all(&dir);
