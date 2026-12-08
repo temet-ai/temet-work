@@ -405,7 +405,7 @@ fn live_end(
     let mut scores = Vec::new();
     for (arm, rounds, tag) in [(Arm::Control, control, "c"), (Arm::Variant, variant, "v")] {
         for (n, r) in rounds.iter().enumerate() {
-            let issue = IssueId::new("watch", &format!("{tag}{n}"));
+            let issue = IssueId::new("watch", format!("{tag}{n}"));
             w.apply_at(
                 NOW,
                 &Event::ExperimentAssigned {

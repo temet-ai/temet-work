@@ -115,10 +115,10 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 id = "core"  # a short name
 projects = ["temet-work"]  # the projects it takes issues from
 milestones = ["Next"]  # the milestones it works through, first to last; every issue when left out
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 refining_at_once = 5  # how many issues it refines at once
 agent = "sonnet"  # the [[agent]] each role it runs is started as
-agents = { refiner = "opus" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
+agents = { refiner = "opus" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst, corpus-reviewer
 ```
 
 ### A Python project with its own CI
@@ -160,7 +160,7 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
 
@@ -188,7 +188,7 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
 
@@ -239,21 +239,21 @@ effort = "medium"  # how hard it thinks, as the runtime names it; left out for a
 id = "planning"  # a short name
 projects = ["rota"]  # the projects it takes issues from
 milestones = ["Next"]  # the milestones it works through, first to last; every issue when left out
-does = ["refine"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["refine"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 refining_at_once = 3  # how many issues it refines at once
 agent = "deep"  # the [[agent]] each role it runs is started as
 
 [[group]]
 id = "build"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 agent = "quick"  # the [[agent]] each role it runs is started as
-agents = { reviewer = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
+agents = { reviewer = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst, corpus-reviewer
 
 [[group]]
 id = "research"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 queue_low = 4  # below how many open issues it starts an investigator; 0 for never
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
@@ -308,8 +308,8 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
-agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "deep", investigator = "wide" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
+does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
+agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "deep", investigator = "wide" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst, corpus-reviewer
 ```
 
 The `gemini` agent has no effort, because Gemini CLI takes none. "Agents", below, says what
@@ -489,12 +489,12 @@ id = "night"  # a short name
 name = "Night watch"  # its name as shown; the id when left out
 areas = ["city"]  # the areas it takes issues from: each area's own and its projects'
 milestones = ["Hogswatch release", "Later"]  # the milestones it works through, first to last; every issue when left out
-does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 refining_at_once = 2  # how many issues it refines at once
 queue_low = 4  # below how many open issues it starts an investigator; 0 for never
 investigate_every = 120  # minutes from one investigation's end before the next may start
 agent = "quick"  # the [[agent]] each role it runs is started as
-agents = { refiner = "deep", arbiter = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
+agents = { refiner = "deep", arbiter = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst, corpus-reviewer
 ```
 
 ### Projects
@@ -945,6 +945,7 @@ out. It does only the stages in `does`:
 | `arbitrate` | Starts the arbiter when the review rounds run out |
 | `investigate` | Starts an investigator when its queue runs short, which reads the projects and files issues |
 | `analyse` | Starts an analyst once every `analyse_every` days and when a score group's main score falls below its interval, while `analyst_budget` is above 0; it reads the scores and offers one change to try (see "Analyses" below) |
+| `gate` | Starts a corpus reviewer for each change to the instructions of its projects, while `gate_budget` is above 0; it reads the change and every corpus it lands in and reports each contradiction and repeat (see "The corpus reviewer" below) |
 
 A group without `does` is refused. Two groups that do the same stage for the same project and
 milestone are refused when the file is read, since only one group's agent can run a stage:
@@ -1119,6 +1120,30 @@ come. What it reads, what it may offer and the gates an offering goes through ar
 `docs/commands.md`, "The analyst and its offerings"; `eval_main_score` and `eval_cost_ratio`
 set what the analyst works on and what an offering may cost, and `replay_budget` what each of
 its replays may spend (`docs/settings.md`).
+
+### The corpus reviewer
+
+A group whose `does` names `gate` checks each change to the instructions its projects' sessions
+run under: an agent's proposal, an analyst's offering of pieces, a rule put on trial, and a
+person's own edit that a start shows. Its corpus reviewer reads the change and the corpora of
+the projects that load the changed file, and reports every contradiction and repeat with
+`temet-work corpus report`. One runs per group at a time. It starts only while `gate_budget`,
+in cents, is above 0, and only on a runtime that reports a running cost; it is stopped when its
+cost reaches `gate_budget`, and a second starts when the first ends without a report. An
+agent's proposal also waits while `replay_budget` or `experiment_budget` is 0. Set them under
+`[settings]`:
+
+```toml
+# ~/.config/temet-work/config.toml
+[settings]
+gate_budget = 150  # cents one conflict check of a gated change to the instructions may spend: 0, at which an agent's proposal waits, when left out
+experiment_budget = 1000  # cents one live experiment a gate starts may spend: 0, at which an agent's proposal waits, when left out
+```
+
+The corpus reviewer runs on the agent the group names for it, as
+`agents = { corpus-reviewer = "deep" }`. It holds no folder and runs in the readers' folder of
+the gate's project. What the gate does with its report is in `docs/commands.md`, "The gate on
+changes to the instructions".
 
 ## CI and merging
 
@@ -1754,7 +1779,7 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
 

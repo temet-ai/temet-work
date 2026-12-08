@@ -384,6 +384,34 @@ its standard output into the offering's events; nothing else of it is kept. A pi
 that goes live is run by its experiment's agents from the offering's facts, as the corpus
 variant `offering-N`.
 
+### Pieces and gates
+
+The daemon that decides the global stream keeps a piece for each instruction file a start's
+manifest shows, in `facts` (kind `piece`, keyed by its scope and path as JSON): the project, or
+the machine and config folder, and the path; the SHA-256, size and estimated tokens of the
+latest 64 texts it held, with when each was first seen; the text in force; how many starts of
+each project loaded it on each of the last 7 days; the runtimes that showed it; and the changes
+seen whose gates have not opened, each with the issue and the start that showed it. It keeps
+no text of a piece.
+
+Each gate on a change to the instructions is logged as events in the global stream
+(`GateOpened`, `CorpusReviewStarted`, `CorpusReported`, `CorpusReviewEnded`,
+`CorpusReviewStopped`, `ConflictResolved`, `GateResumed`, `GateReplayStarted`, `GateReplayed`,
+`GateReplayLost`, `GateMeasured`, `GateJudged`, `GateSuperseded`, `GateOverturned`,
+`FilesProposed`, `GateWriteApplied`) and kept in `facts` (kind `gate`, keyed by its number).
+They hold the pieces it changes with the hash and key of each text before and after, who
+proposed it (an agent's id, a rule and decision, or the issue and start of a person's change),
+the proposer's reason, the whole text of an agent's proposal or of a rule, its cost in tokens,
+the prompt-cache shares of its arms (sessions, requests and requests sent in full), the corpus
+reviewer's conflicts and near duplicates with their paths, lines and reasons, a person's
+resolutions with who and why, each score's difference and interval from its replay and its
+live experiment, its judgement and why, and each write with its pull request's number and
+address. A proposal's text is also kept as a content text under its key. A direct change's
+revert is a decision of kind `gate` in `decisions`, and a config file's revert writes a note
+on the issue naming both texts' keys, which goes to mike as any note does. The corpus reviewer
+reads texts through `temet-work text` and sends only its report. Nothing deletes a piece or a
+gate. They go to whoever runs `temet-work corpus` on the daemon's socket.
+
 ### Replays
 
 A person's `temet-work replay` (`docs/commands.md`, "Replaying a stage") reads, keeps and

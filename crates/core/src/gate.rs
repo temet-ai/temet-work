@@ -610,6 +610,9 @@ impl Gate {
     }
 }
 
+/// Each corpus a corpus reviewer reads, by project: its files as (place:path, text key).
+pub type Corpora = Vec<(ProjectId, Vec<(String, String)>)>;
+
 /// The most texts a piece keeps.
 pub const HASHES_KEPT: usize = 64;
 

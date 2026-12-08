@@ -59,6 +59,12 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work analysed GROUP` | only the analyst of GROUP's running analysis: the analysis ends and the analyst's session is stopped | no issue: while GROUP's analysis runs |
 | `temet-work offerings` | anyone: each change an analyst offered, with each gate it went through and where it stands (see "The analyst and its offerings") | no issue |
 | `temet-work offering overturn ID GATE REASON` | a person only: `GATE` `offer` withdraws offering ID; `working` or `holdout` turns that gate's result around (see "The analyst and its offerings") | no issue: while the offering is not withdrawn; for `working` or `holdout`, once it has been judged there and before it is live |
+| `temet-work corpus [GATE]` | anyone: every piece of instruction text the starts showed, with its gates; with GATE, that gate's record whole (see "The gate on changes to the instructions") | no issue |
+| `temet-work corpus propose --why TEXT (--file SCOPE PATH FILE \| --remove SCOPE PATH \| --stages PROJECT FILE)...` | only an agent the daemon started: a change to the instructions, which the gate checks before it goes in; a person changes a file directly, and the gate judges the change after it | no issue: while the agent runs |
+| `temet-work corpus near GATE` | anyone: the passages of GATE's change that are nearly the same as a passage elsewhere in a corpus it lands in | no issue |
+| `temet-work corpus report GATE FILE` | only GATE's running corpus reviewer: the contradictions and repeats it found, once | no issue: while GATE's conflict check runs |
+| `temet-work corpus resolve GATE N REASON` | a person only: sets conflict N of GATE's report aside; a proposal refused for its conflicts goes on once its last one is resolved | no issue: while the conflict is open |
+| `temet-work corpus apply GATE` | a person only, on the machine the file is on: writes the text GATE's last write puts in place into a config folder, once the file still holds the text the gate's record expects | no issue: for a gate with a config write not yet applied |
 | `temet-work steps ISSUE` | anyone, an analyst among them: the issue's steps, each with its corpus manifest and what mike recorded for its session (see "An issue's steps") | any |
 | `temet-work text PROJECT KEY` | anyone, an analyst among them: the text kept under KEY, such as a file of a step's corpus manifest (see "A client's records and texts") | no issue |
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
@@ -1581,8 +1587,10 @@ A change to a workflow's stages or to a setting is not offered: neither runs in 
 A change of pieces or of an agent goes through these gates, one after the other, by one
 function whatever its pieces:
 
-1. `checks`: the conflict and repetition checks. This build has none, so every offering
-   passes them.
+1. `checks`: the conflict and repetition checks. An offering of pieces opens a gate on
+   changes to the instructions, and waits until its corpus reviewer has reported; an
+   unresolved conflict, or a check that ended with no report, is a loss here (see "The gate
+   on changes to the instructions"). An agent change holds no instruction text and passes.
 2. `working`: a replay of the offering's stage on the project's working set, the offering
    against the control ("Replaying a stage"). The daemon that decides the global stream runs
    `temet-work replay --cases PROJECT --stage STAGE --variant FILE --budget DOLLARS
@@ -1603,11 +1611,13 @@ function whatever its pieces:
    others. The offering is kept or reverted as its experiment is. An offering whose
    experiment cannot start stays won, with why.
 
-A replay wins on its stage's first measure (hidden tests for `implement`, plan review passes
-for `plan`, points found for `plan-review` and `review`) when the 95% interval of the
-difference, offering less control, lies wholly on the better side of zero; the offering cost
-at most `eval_cost_ratio` times the control's (1.0 unless set); and no canary passed in the
-offering's arm. `eval_main_score` picks the score group the analyst works on; the replay
+A replay of an agent change wins on its stage's first measure (hidden tests for `implement`,
+plan review passes for `plan`, points found for `plan-review` and `review`) when the 95%
+interval of the difference, offering less control, lies wholly on the better side of zero;
+the offering cost at most `eval_cost_ratio` times the control's (1.0 unless set); and no
+canary passed in the offering's arm. A replay of pieces is judged by the gate instead: it
+wins when that interval lies on the better side, or when the pieces save tokens and the
+measure is not worse beyond its interval, with the same cost and canary rules. `eval_main_score` picks the score group the analyst works on; the replay
 measures the stage by its own measures.
 
 A code change is kept when its issue merges, and lost at `outcome` when the issue is closed
@@ -1645,6 +1655,94 @@ An overturn is refused for a gate the offering has not been through, for an offe
 withdrawn, and without a reason. A live or settled offering's outcome is its experiment's
 decision, which `temet-work overturn` overturns; `live` names it. `checks` and `outcome` are
 not overturned: withdraw the offering instead.
+
+## The gate on changes to the instructions
+
+Every change to the instructions sessions run under goes through one gate record: an agent's
+proposal, an analyst's offering of pieces, a rule a person puts on trial, and a person's own
+edit that a start shows. A piece is one instruction file of a project's work folder (`work
+PROJECT`), one file of a config folder on a machine (`config FOLDER on MACHINE`), one kept rule
+(`rules`, path `rule N`), or a project's workflow stages (`stages of PROJECT`).
+
+### Pieces and direct changes
+
+Each start's manifest updates the pieces it shows. A work half counts only when it was read at
+the default branch's head the daemon holds; a start on an older base adds loads only. A start
+that runs a corpus variant adds loads only for the pieces the variant touches, so an
+experiment's own arms open no gate. A file missing from a half counts as removed only when the
+start's runtime has shown that file before. The first text a piece shows is its baseline and
+opens nothing. After that, a work file's text never seen before, or a config file's text that
+differs from the last at a later start, is a direct change, and the daemon opens a gate for it
+with `a person` as its proposer. A newer change to the same piece supersedes the older gate.
+
+### What the gate checks
+
+1. The conflict check: a group that does `gate` starts its corpus reviewer, which reads the
+   change and the latest corpus of each project that loads it (up to five) and reports each
+   contradiction and repeat. `temet-work corpus report GATE FILE` takes one line each:
+
+   ```text
+   contradiction PATH:LINE PATH:LINE WHY
+   repeat PATH:LINE PATH:LINE WHY
+   none
+   ```
+
+   A location splits at its last colon; `-` lines and blank lines are skipped. `temet-work
+   corpus near GATE` lists the changed passages (paragraphs and list items of 8 words or more)
+   whose word 3-shingles are at least half the same as a passage of another file; those block
+   nothing on their own. A reviewer that ends with no report is started once more; a second
+   such end leaves the change not reviewed. A reviewer is stopped when its cost reaches
+   `gate_budget`.
+2. The cost: the changed pieces' tokens before and after, times the sessions a day that load
+   them over the last 7 days. The prompt cache is measured on the same arms as the effect: a
+   request sent in full is a model call that read nothing from the prompt cache, and a change
+   breaks the cache when the sessions run under it send a larger share of their requests in
+   full, the 95% interval of the difference lying above zero.
+3. The replay: the change runs on the project's working set at the stage whose sessions loaded
+   the piece most (`plan`, `review`, `plan-review` or `implement`, a tie going to the first),
+   as the corpus variant `gate-N`, within `replay_budget`. A direct change is replayed with the
+   text before restored, so its effect is that of the variant turned around. A stages change
+   is not replayed, as it changes which sessions run.
+4. Live: the change starts an experiment on half the project's new issues, judged by the main
+   score, with `experiment_budget` as its spend, started by `gate-N`.
+
+An agent's proposal waits while `gate_budget`, `replay_budget` or `experiment_budget` is 0, or
+while no group's corpus reviewer runs on a runtime that reports a running cost; `temet-work
+corpus` says what it waits on. A direct change and a rule trial wait on nothing: a check whose
+budget is 0 is skipped.
+
+### The judgement
+
+- An agent's proposal is refused on an unresolved conflict or a check with no report. It
+  passes when the main score's 95% interval lies above zero, or when it saves tokens a day,
+  does not break the prompt cache, and no score is worse beyond its interval; anything else is
+  refused. One refused at the replay goes no further; one that passes it goes live, which
+  gives the final judgement. A proposal refused for its conflicts goes on once a person
+  resolves the last of them with `temet-work corpus resolve`.
+- A direct change is reverted on an unresolved conflict, or when the main score's interval
+  lies below zero, at the replay or live; otherwise it is kept. A change not measured is kept.
+- A rule trial is refused, and the rule reverted, on an unresolved conflict or a replay that
+  finds it worse; otherwise its trial starts and ends by its own rule, no worse on overturns
+  and review rounds.
+- A proposal whose text a start shows before it is judged has landed, and is judged as a
+  direct change from then on.
+
+### Going live, and the revert decision
+
+A passed proposal for a work file opens a pull request on `temet-work/gate-N` that puts the
+text in place, which the project's own review merges. A passed proposal for a config file is
+listed under "To apply" on `temet-work corpus`; the person runs `temet-work corpus apply GATE`
+on the folder's machine, which writes the text only while the file holds the text the gate
+expects. The daemon writes nothing in a config folder. A write is applied once a start shows
+its text.
+
+A direct change that is reverted is a decision, `DecisionKind` `gate`, made by `gate-N` in the
+global stream, with the options "keep the change" and "revert the change". A work file's
+revert opens a pull request with the text before; a config file's leaves a note on the issue
+naming both texts and `temet-work corpus apply GATE`; a rule's sets the rule reverted.
+Overturning the decision keeps the change: an open revert pull request is closed, a merged one
+is followed by one that puts the change back, and a rule is kept again. A passed proposal's
+outcome is its experiment's decision; overturning it withdraws the change the same way.
 
 ## An issue's workflow
 
@@ -2253,7 +2351,12 @@ start, so nothing waits on a person.
 
 ### Rules on trial
 
-`proposal RULE trial` puts a proposed rule on trial instead of keeping it outright. The
+`proposal RULE trial` puts a proposed rule on trial instead of keeping it outright. The rule
+first opens a gate on changes to the instructions (see "The gate on changes to the
+instructions"): its conflict check and its replay, each skipped while its budget is 0, run
+before the trial starts, and a conflict or a replay that finds it worse reverts the rule.
+A person's keep or drop while the gated trial runs supersedes its gate, and a keep then opens
+a person's gate that takes over its finished checks. The
 trial belongs to the group that started the rule's issue, and takes the next `trial_issues`
 issues that group starts (5 unless a setting says otherwise, read for the rule's issue when
 the trial starts). An issue joins when its first agent starts while the trial has room, and

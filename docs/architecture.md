@@ -77,7 +77,7 @@ for `temet-work ext test`. This table is the design; the one after it says what 
 
 | Crate | Depends on | Holds |
 |---|---|---|
-| `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, experiment), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The scores of issues and steps (`scores`), a pure fold of the event log with the build's catalog. Experiments (`experiment`): which arm each issue that joins one gets, which experiments are due, and whether a variant is kept, judged from the scores the daemon folds from the stored log and hands it. The `Part` contract. Eval cases (`cases.rs`): the split by a hash of each case's id, the judge of a case's runs, its versions and canaries, and the slot a case's run takes after every issue. Analyses and offerings (`offering.rs`, `trend.rs`): which score groups fell in a trend read, when a group's analysis starts and ends, what an offering may name, the gates it goes through, and what an analyst may not read. No I/O, no tool or service names, no UI types. |
+| `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, experiment), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The scores of issues and steps (`scores`), a pure fold of the event log with the build's catalog. Experiments (`experiment`): which arm each issue that joins one gets, which experiments are due, and whether a variant is kept, judged from the scores the daemon folds from the stored log and hands it. The `Part` contract. Eval cases (`cases.rs`): the split by a hash of each case's id, the judge of a case's runs, its versions and canaries, and the slot a case's run takes after every issue. Analyses and offerings (`offering.rs`, `trend.rs`): which score groups fell in a trend read, when a group's analysis starts and ends, what an offering may name, the gates it goes through, and what an analyst may not read. The gate on changes to the instructions (`gate.rs`, `gate_flow.rs`): the pieces each start shows, the gate each change opens, its checks, its judgement and its revert decision. No I/O, no tool or service names, no UI types. |
 | `tracker` | core | The tracker contract, its wire types and the schema made from them (`tracker::wire`, `schema/tracker/v1.json`), and a fake. Its contract tests are in `temet-work-conformance`. |
 | `runner` | core | The runner contract: start a labelled terminal, read it, send to it, wait on it, follow its events. Its wire types and schema (`runner::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
 | `harness` | core | The harness contract: start an agent's session in a harness (Claude Code, Codex, Gemini CLI, opencode) with a brief, a model and an effort, say which models, efforts and permissions each takes, which paths each loads as instructions, tell working from idle, start a session as an agent file where the harness takes one (`agent_args`) and say whether its usage reading gives a running cost (`reports_cost`). Its wire types and schema (`harness::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
@@ -477,6 +477,21 @@ the group's projects and files the next issues through `temet-work file`
 and waits `investigate_every` between investigations; the clock comes into the core as the
 time `Host::advance` takes, and the loop is called when the next one may start (`World::investigation_due_ms`), and each investigation's start and end times are on its events.
 
+Every change to the instructions sessions run under goes through a gate
+(`crates/core/src/gate.rs`, `gate_flow.rs`). `World::apply_at` keeps a `Piece` for each
+instruction file a start's manifest shows (`CorpusRead`), and a text a counted start shows for
+the first time is a direct change. `World::gate_events`, called beside the analyses and
+offerings under the `global` claim, opens a `Gate` for each direct change, for each offering of
+pieces, and takes an agent's `corpus propose` and a rule's trial in from their commands. It
+starts the corpus reviewer of a group that does `gate` (`Effect::ReviewCorpus`, carried out by
+the harness part as an investigator's start, in the project's readers' folder), the replay
+(`Effect::Replay` owned by `ReplayFor::Gate`), and the live experiment started by `gate-N`,
+whose corpus variant `World::variant_named` reads from the gate. `gate::judge` decides each
+step from the gate's record. A passed work change and a work revert go to the code host as a
+pull request (`Effect::ProposeFiles`, `Effect::Withdraw`); a config change is written only by
+`temet-work corpus apply` on its machine. A direct change's revert is a `DecisionKind::Gate`
+decision in the global stream.
+
 A group that does `analyse` runs an analyst in the same way, one at a time per group
 (`crates/core/src/offering.rs`), but in an empty folder of its own, `analyst-GROUP` beside the
 readers' folders, which never becomes a checkout (`World::analyst_place`). Once a
@@ -568,9 +583,9 @@ one. What it holds goes to the loop (`Input::Claims`) and into the world (`World
 
 The core decides only under those claims and applies every event. An issue's agents, merges,
 reviews, fixes and closes go out only under the issue's own claim; investigations, filed
-issues, trend reads, analyses, replays and lessons under `global`; worktree upkeep under the folder's project (`World::acts_on`). An analyst's start, a replay, a
-lesson and a filed issue are carried out only by the daemon that logged the event that asked
-for them (`Effect::committer_only`); a daemon that follows that event applies it and carries
+issues, trend reads, analyses, replays, lessons, pieces and gates under `global`; worktree upkeep under the folder's project (`World::acts_on`). An analyst's start, a replay, a
+lesson, a filed issue and a gate's pull request or its withdrawal are carried out only by the
+daemon that logged the event that asked for them (`Effect::committer_only`); a daemon that follows that event applies it and carries
 out none of them. The
 runner reminds, stops and continues after a usage limit only the agents of issues its daemon
 decides for (`World::looks_after`), though it sees every agent waiting. An event

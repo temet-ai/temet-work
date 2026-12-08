@@ -624,7 +624,7 @@ pub const KEYS: &[Key] = &[
         Machine,
         "group",
         "does",
-        "the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent",
+        "the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent",
     ),
     key(
         Machine,
@@ -654,7 +654,7 @@ pub const KEYS: &[Key] = &[
         Machine,
         "group",
         "agents",
-        "an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst",
+        "an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst, corpus-reviewer",
     ),
 ];
 

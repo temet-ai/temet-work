@@ -1660,7 +1660,7 @@ pub struct CorpusReview<'a> {
     /// The gate whose change it checks.
     pub gate: &'a crate::gate::Gate,
     /// Each corpus with the change applied, the most loaded first, as (place:path, key).
-    pub corpora: Vec<(ProjectId, Vec<(String, String)>)>,
+    pub corpora: crate::gate::Corpora,
     /// How many more projects loaded the pieces.
     pub more: usize,
     /// `gate_budget`, in cents.

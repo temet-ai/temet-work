@@ -98,7 +98,7 @@ effort = "medium"  # how hard it thinks, as the runtime names it; left out for a
 [[group]]
 id = "group-1"  # a short name
 projects = ["watch"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate, analyse and gate; it starts no other agent
 agent = "sonnet"  # the [[agent]] each role it runs is started as
 ```
 
@@ -181,8 +181,8 @@ REASON` changes one: before the merge the issue goes back to its author or merge
 the merge the loop leaves it as it is. Every overturn proposes a rule, and `temet-work
 proposal RULE keep` adds the rule to every brief written afterwards. The daemon checks who
 sent each command: an agent may run only its own role's step on the issue it works on, and
-none of the commands that are a person's. [Commands](docs/commands.md) lists who may run
-each one.
+propose a change to the instructions to the gate, and none of the commands that are a
+person's. [Commands](docs/commands.md) lists who may run each one.
 
 ## Privacy
 

@@ -1773,7 +1773,7 @@ impl World {
     /// The corpora a gate's reviewer reads, the most loaded project first: each project's
     /// latest manifest with the change applied, as (place:path, text key); and how many
     /// more projects loaded the pieces.
-    pub fn corpora(&self, g: &Gate) -> (Vec<(ProjectId, Vec<(String, String)>)>, usize) {
+    pub fn corpora(&self, g: &Gate) -> (super::Corpora, usize) {
         let mut by: BTreeMap<ProjectId, u64> = BTreeMap::new();
         for c in &g.changes {
             for d in self

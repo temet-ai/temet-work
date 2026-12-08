@@ -1330,7 +1330,7 @@ impl Config {
         if does.is_empty() {
             return Err(format!(
                 "{at} does nothing: name its stages, from refine, author, review, arbitrate, \
-                 investigate and analyse"
+                 investigate, analyse and gate"
             ));
         }
         let mut agents = BTreeMap::new();
