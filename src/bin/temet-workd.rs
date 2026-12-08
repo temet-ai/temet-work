@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use temet_work::config::{self, Config};
 use temet_work::daemon::{Daemon, now_ms};
 use temet_work::socket;
+use temet_work_core::starts::Mark;
 
 /// `$var/rest`, or `$HOME/fallback/rest` when the variable is unset.
 fn xdg(var: &str, fallback: &str, rest: &str) -> PathBuf {
@@ -66,6 +67,20 @@ fn run() -> Result<(), String> {
                 ));
             }
         }
+    }
+    if command.is_none() && !once {
+        let records = temet_work::starts::beside(&log_path);
+        let started = Mark::Started {
+            at_ms: now_ms(),
+            build: temet_work::BUILD.to_string(),
+        };
+        if let Err(e) = temet_work::starts::append(&records, &started) {
+            eprintln!(
+                "temet-workd: cannot write its start to {}: {e}",
+                records.display()
+            );
+        }
+        let _ = START_RECORDS.set(records);
     }
     config::set_machine_file(config_path.clone());
     let text = std::fs::read_to_string(&config_path).map_err(|e| {
@@ -306,11 +321,21 @@ async fn store_for(_: &Config, _: &std::path::Path) -> Result<temet_work::Keep, 
     Ok(temet_work::Keep::nothing())
 }
 
+/// The start records this run writes to, once it is a daemon's run.
+static START_RECORDS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("temet-workd: {e}");
+            if let Some(records) = START_RECORDS.get() {
+                let failed = Mark::Failed {
+                    at_ms: now_ms(),
+                    why: e,
+                };
+                let _ = temet_work::starts::append(records, &failed);
+            }
             ExitCode::FAILURE
         }
     }

@@ -1,6 +1,6 @@
-//! The daemon keeps its state in PostgreSQL: it does not start without a migrated
-//! database, `temet-workd import` moves an event log in and `verify` agrees with it,
-//! and a daemon starts from what the database holds without reading its events.
+//! The daemon keeps its state in PostgreSQL: it applies the migrations a database lacks
+//! and records each start and why one failed, `temet-workd import` moves an event log in
+//! and `verify` agrees with it, and a daemon starts from the database without reading events.
 
 #![cfg(all(feature = "store-jsonl", feature = "store-postgres"))]
 
@@ -84,16 +84,37 @@ fn a_daemon_without_a_database_named_does_not_start_and_names_the_key() {
 }
 
 #[test]
-fn a_daemon_on_a_database_missing_a_migration_does_not_start_and_names_it() {
+fn a_daemon_applies_the_migrations_a_database_lacks_and_says_why_it_cannot() {
     let db = Database::new();
     db.forget_migrations();
     let dir = dir("database-unmigrated");
     let out = db.workd(&dir, "", &["--once"]);
     assert!(!out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("lacks the migration 2026"), "{said}");
-    assert!(said.contains("temet-workd migrate"), "{said}");
+    assert!(
+        said.contains("the database's migrations could not be applied"),
+        "{said}"
+    );
     assert_eq!(db.events_of("Held"), 0);
+}
+
+#[test]
+fn a_daemon_that_fails_to_start_records_the_start_and_why_beside_its_log() {
+    let db = Database::new();
+    db.forget_migrations();
+    let dir = dir("database-start-records");
+    let out = db.workd(&dir, "", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    let records = std::fs::read_to_string(temet_work::starts::beside(&dir.join("events.jsonl")))
+        .expect("the start records");
+    let marks: Vec<_> = records
+        .lines()
+        .filter_map(temet_work_core::starts::Mark::parse)
+        .collect();
+    assert!(
+        matches!(marks.as_slice(), [temet_work_core::starts::Mark::Started { .. }, temet_work_core::starts::Mark::Failed { why, .. }] if why.contains("could not be applied")),
+        "{records}"
+    );
 }
 
 /// An imported log verifies, a second import is refused, and a daemon then starts

@@ -569,3 +569,39 @@ fn an_unset_variable_gives_the_line_at_once() {
         )
     );
 }
+
+#[test]
+fn a_stopped_daemon_tells_each_distinct_notify_address_once() {
+    let hook = listen(&[]);
+    let dir = log("notify-daemon-failed")
+        .parent()
+        .expect("a folder")
+        .to_path_buf();
+    let address = dir.join("hook");
+    std::fs::write(&address, &hook.address).expect("the address file");
+    std::fs::set_permissions(
+        &address,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .expect("0600");
+    let machine = format!(
+        "[[project]]\nid = \"watch\"\nrepo = \"github:ankh-morpork/watch\"\npath = \"/srv/watch\"\n\
+         notify = \"file:{0}\"\n\n[[project]]\nid = \"clocks\"\nrepo = \"github:ankh-morpork/clocks\"\n\
+         path = \"/srv/clocks\"\nnotify = \"file:{0}\"\n",
+        address.display()
+    );
+    let restarts = temet_work_core::starts::Restarts::of(
+        "1000\tstarted\tabc\n1001\tfailed\tthe clacks are down\n",
+        2_000,
+    );
+    let text = temet_work::starts::stopped_text("pseudopolis", Some(&restarts));
+    assert_eq!(temet_work::starts::tell(&machine, &text), Ok(1));
+    let told = hook.requests();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0]
+            .text()
+            .contains("temet-workd on pseudopolis has stopped")
+    );
+    assert!(told[0].text().contains("the clacks are down"));
+}

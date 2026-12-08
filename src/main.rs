@@ -26,6 +26,8 @@ fn main() -> ExitCode {
         Some("signed-in") => return signed_in(&args[1..]),
         Some("corpus-folder") => return corpus_folder(&args[1..]),
         Some("check") => return check(&args[1..]),
+        Some("health") => return health(&args[1..]),
+        Some("daemon-failed") => return daemon_failed(&args[1..]),
         Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
@@ -148,6 +150,106 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// `temet-work health [--wait SECONDS]`: how often this machine's daemon started lately
+/// and whether the daemon answers, waiting up to SECONDS for it; exits 1 when it restarts
+/// over its budget or does not answer.
+fn health(args: &[String]) -> ExitCode {
+    let wait_s = match args {
+        [] => 0,
+        [flag, s] if flag == "--wait" && s.parse::<u64>().is_ok() => s.parse().unwrap_or(0),
+        _ => {
+            eprintln!("usage: temet-work health [--wait SECONDS]");
+            return ExitCode::from(2);
+        }
+    };
+    let transport = match socket::from_env() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_s);
+    let request = temet_work_core::Request::new(None, temet_work_core::Command::Status);
+    let answered = loop {
+        match socket::send_request(transport.as_ref(), &request) {
+            Ok(Reply::Refused { why }) => break Err(format!("it refused: {why}")),
+            Ok(_) => break Ok(()),
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let records = temet_work::starts::default_path();
+    let restarts = temet_work::starts::read(&records, temet_work::daemon::now_ms());
+    let mut lines = Vec::new();
+    let mut over = false;
+    match &answered {
+        Ok(()) => lines.push("ok    temet-workd answers".to_string()),
+        Err(why) => {
+            over = true;
+            lines.push(format!("FAIL  temet-workd does not answer: {why}"));
+        }
+    }
+    if let Some(restarts) = restarts {
+        over |= restarts.over();
+        let mark = if restarts.over() { "FAIL" } else { "ok  " };
+        lines.push(format!(
+            "{mark}  {} ({})",
+            restarts.text(),
+            records.display()
+        ));
+    }
+    let code = output(&lines.join("\n"));
+    if over { ExitCode::from(1) } else { code }
+}
+
+/// `temet-work daemon-failed [--config FILE]`: tells each project's notify webhook that
+/// systemd stopped the daemon, with its start records; run by `temet-workd-failed.service`.
+fn daemon_failed(args: &[String]) -> ExitCode {
+    let path = match args {
+        [] => temet_work::config::default_config(),
+        [flag, file] if flag == "--config" => std::path::PathBuf::from(file),
+        _ => {
+            eprintln!("usage: temet-work daemon-failed [--config FILE]");
+            return ExitCode::from(2);
+        }
+    };
+    let host = std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this machine".into());
+    let records = temet_work::starts::default_path();
+    let restarts = temet_work::starts::read(&records, temet_work::daemon::now_ms());
+    let text = temet_work::starts::stopped_text(&host, restarts.as_ref());
+    eprintln!("{text}");
+    #[cfg(feature = "notify-webhook")]
+    {
+        let told = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|config| temet_work::starts::tell(&config, &text));
+        match told {
+            Ok(n) => output(&format!(
+                "told {n} notify address{}",
+                if n == 1 { "" } else { "es" }
+            )),
+            Err(why) => {
+                eprintln!("could not tell the notify webhooks: {why}");
+                ExitCode::from(1)
+            }
+        }
+    }
+    #[cfg(not(feature = "notify-webhook"))]
+    {
+        let _ = path;
+        eprintln!("this build has no notify webhooks to tell");
+        ExitCode::from(1)
     }
 }
 

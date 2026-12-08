@@ -1,0 +1,6 @@
+[Unit]
+Description=Tell the temet-work notify webhooks that temet-workd has stopped
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/temet-work daemon-failed
