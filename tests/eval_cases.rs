@@ -67,10 +67,12 @@ fn test_folder(name: &str) -> PathBuf {
     dir
 }
 
+/// Runs git in `dir` with `args`, with nothing flushed to disk: its output.
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Process::new("git")
         .arg("-C")
         .arg(dir)
+        .args(["-c", "core.fsync=none"])
         .args(args)
         .env("GIT_AUTHOR_NAME", "Sam Vimes")
         .env("GIT_AUTHOR_EMAIL", "vimes@example.com")
@@ -136,7 +138,7 @@ fn commit(
 
 /// A repository whose main starts with [`LIB`], then takes each of `changes` in turn:
 /// its head is a commit on main's tip, kept as `refs/pull/KEY/head`, and main moves on
-/// by a squash of it. One `git fast-import` writes the history into the bare origin.
+/// by a squash of it, written by one `git fast-import`; the checkout keeps core.fsync=none.
 fn repo(dir: &Path, changes: &[Change]) -> Repo {
     let origin = dir.join("origin.git");
     let to = origin.to_string_lossy().into_owned();
@@ -173,7 +175,7 @@ fn repo(dir: &Path, changes: &[Change]) -> Repo {
     let mut import = Process::new("git")
         .arg("-C")
         .arg(&origin)
-        .args(["fast-import", "--quiet"])
+        .args(["-c", "core.fsync=none", "fast-import", "--quiet"])
         .arg(format!("--export-marks={}", exported.display()))
         .stdin(std::process::Stdio::piped())
         .spawn()
@@ -209,7 +211,17 @@ fn repo(dir: &Path, changes: &[Change]) -> Repo {
         .collect();
     let checkout = dir.join("checkout");
     let into = checkout.to_string_lossy();
-    git(dir, &["clone", "--quiet", &to, &into]);
+    git(
+        dir,
+        &[
+            "clone",
+            "--quiet",
+            "--config",
+            "core.fsync=none",
+            &to,
+            &into,
+        ],
+    );
     Repo {
         origin,
         checkout,

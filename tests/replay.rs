@@ -47,7 +47,7 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Process::new("git")
+    let out = unsynced(&mut Process::new("git"))
         .args([
             "-c",
             "user.name=Sam Vimes",
@@ -405,7 +405,24 @@ fn scripted(act: Act) -> Scripted {
     }
 }
 
-/// Every child the replay started, by program.
+/// `command` with git's `core.fsync=none`, for it and every git it starts.
+fn unsynced(command: &mut Process) -> &mut Process {
+    command
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.fsync")
+        .env("GIT_CONFIG_VALUE_0", "none")
+}
+
+/// Starts each child [`unsynced`].
+struct Unsynced;
+
+impl Spawner for Unsynced {
+    fn spawn(&self, command: &mut Process) -> std::io::Result<std::process::Child> {
+        unsynced(command).spawn()
+    }
+}
+
+/// Every child the replay started, by program, each [`unsynced`].
 #[derive(Default)]
 struct Recording(Mutex<Vec<String>>);
 
@@ -415,7 +432,7 @@ impl Spawner for Recording {
             .lock()
             .expect("spawns")
             .push(command.get_program().to_string_lossy().into_owned());
-        command.spawn()
+        unsynced(command).spawn()
     }
 }
 
@@ -497,7 +514,7 @@ impl temet_work::replay::work::Workshop for Plain {
 
 /// [`opts`] on [`Plain`] folders, for cases at a made-up base and head.
 fn plain_opts(dir: &Path) -> Opts {
-    let mut o = opts(dir, dir, Arc::new(temet_work::replay::Os));
+    let mut o = opts(dir, dir, Arc::new(Unsynced));
     o.workshop = Arc::new(Plain);
     o
 }
@@ -565,7 +582,7 @@ fn an_implement_replay_scores_a_passing_and_a_failing_run() {
     let dir = folder("scores");
     let (repo, base, head, diff) = checkout(&dir);
     let mut source = Fixture::new(&["1", "canary-1"], &base, &head, &diff);
-    let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let o = opts(&dir, &repo, Arc::new(Unsynced));
     let run_root = o.state.join("replays/run");
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let looked = seen.clone();
@@ -1141,7 +1158,7 @@ mod spawned {
             state,
             server(),
             host.into(),
-            Arc::new(temet_work::replay::Os),
+            Arc::new(Unsynced),
             stop,
             PathBuf::from(env!("CARGO_BIN_EXE_temet-workd")),
         )
@@ -1192,7 +1209,7 @@ mod spawned {
         let pidfile = dir.join("sleep.pid");
         let mut source = Fixture::new(&["1"], &base, &head, &diff);
         source.cases[0].case.command = Some(format!("echo $$ > {}; sleep 30", pidfile.display()));
-        let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+        let mut o = opts(&dir, &repo, Arc::new(Unsynced));
         o.runs = 1;
         let stop = o.stop.clone();
         let state = o.state.clone();

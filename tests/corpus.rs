@@ -37,6 +37,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "commit.gpgsign=false",
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsync=none",
         ])
         .args(args)
         .output()

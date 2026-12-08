@@ -70,6 +70,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Process::new("git")
         .arg("-C")
         .arg(dir)
+        .args(["-c", "core.fsync=none"])
         .args(args)
         .env("GIT_AUTHOR_NAME", "Sam Vimes")
         .env("GIT_AUTHOR_EMAIL", "vimes@example.com")

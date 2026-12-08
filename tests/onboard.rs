@@ -51,6 +51,7 @@ fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(["-c", "core.fsync=none"])
         .args(args)
         .output()
         .expect("git runs");

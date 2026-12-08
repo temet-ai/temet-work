@@ -3777,6 +3777,8 @@ mod reads {
                 "commit.gpgsign=false",
                 "-c",
                 "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsync=none",
             ])
             .args(args)
             .output()
