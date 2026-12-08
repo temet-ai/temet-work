@@ -2167,12 +2167,18 @@ stopped, can crash or can be restarting, and the next request still finds the so
 no daemon is running, that request starts one. The request waits in the socket's queue
 until the daemon has read its log, then gets its answer.
 
-The units are in `scripts/systemd`: `temet-workd.socket`, `temet-workd.service` and
-`temet-workd-failed.service`. `scripts/install-daemon` copies them to
-`~/.config/systemd/user`, keeping a unit it replaces as `NAME.bak`, and enables the socket and
-the service. `scripts/install-daemon PREFIX` installs the programs in `PREFIX/bin` and writes that
-folder into the units in place of `~/.local/bin`.
+The units are in `scripts/systemd`: `temet-workd.socket`, `temet-workd.service`, the drop-in
+`temet-workd.service.d/limits.conf` and `temet-workd-failed.service`. `scripts/install-daemon`
+installs them in `~/.config/systemd/user` and enables the socket and the service. It always
+writes the drop-in and the failure unit, keeping a file it replaces as `NAME.bak`. It writes
+`temet-workd.service` and `temet-workd.socket` only when the machine has none, and never
+replaces one that is there, because a machine's own service unit carries what the shipped one
+does not: its `PATH` and proxy variables, a working folder, or an `ExecStart` that wraps the
+daemon to hand it a token. The script prints each file it wrote and each it kept.
+`scripts/install-daemon PREFIX` installs the programs in `PREFIX/bin` and writes that folder
+in place of `~/.local/bin` into the units it writes.
 
+The restart rules are all in the drop-in, so they apply to the machine's own service unit too.
 The service restarts the daemon when it stops, after 5 s and then after a longer wait each
 time, up to 2 minutes (`RestartSec`, `RestartSteps`, `RestartMaxDelaySec`). After 5 starts in
 10 minutes (`StartLimitBurst`, `StartLimitIntervalSec`) systemd stops starting it, the unit
