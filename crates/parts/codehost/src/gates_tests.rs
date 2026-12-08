@@ -83,6 +83,8 @@ fn gate(writes: Vec<GateWrite>) -> Gate {
         why: String::new(),
         decision: None,
         writes,
+        offering: None,
+        texts: Default::default(),
     }
 }
 
