@@ -118,7 +118,11 @@ impl World {
             | E::PullClosed { issue: i, .. }
             | E::MergeRefused { issue: i, .. } => issue(i),
             E::DecisionMade { decision }
-                if matches!(decision.kind, crate::model::DecisionKind::Experiment { .. }) =>
+                if matches!(
+                    decision.kind,
+                    crate::model::DecisionKind::Experiment { .. }
+                        | crate::model::DecisionKind::Gate { .. }
+                ) =>
             {
                 Stream::Global
             }
@@ -153,7 +157,13 @@ impl World {
             E::DecisionOverturned { decision, .. } => self
                 .decisions
                 .get(decision)
-                .filter(|d| !matches!(d.kind, crate::model::DecisionKind::Experiment { .. }))
+                .filter(|d| {
+                    !matches!(
+                        d.kind,
+                        crate::model::DecisionKind::Experiment { .. }
+                            | crate::model::DecisionKind::Gate { .. }
+                    )
+                })
                 .map_or(Stream::Global, |d| issue(&d.issue)),
             E::AgentStarted { issue: i, .. } => i.as_ref().map_or(Stream::Global, issue),
             E::AgentChanged { agent: a, .. }
@@ -216,6 +226,22 @@ impl World {
             | E::OfferingLessonSent { .. }
             | E::OfferingLessonFailed { .. }
             | E::OfferingOverturned { .. }
+            | E::GateOpened { .. }
+            | E::CorpusReviewStarted { .. }
+            | E::CorpusReported { .. }
+            | E::CorpusReviewEnded { .. }
+            | E::CorpusReviewStopped { .. }
+            | E::ConflictResolved { .. }
+            | E::GateResumed { .. }
+            | E::GateReplayStarted { .. }
+            | E::GateReplayed { .. }
+            | E::GateReplayLost { .. }
+            | E::GateMeasured { .. }
+            | E::GateJudged { .. }
+            | E::GateSuperseded { .. }
+            | E::GateOverturned { .. }
+            | E::FilesProposed { .. }
+            | E::GateWriteApplied { .. }
             | E::WriteAsked { .. }
             | E::WriteDone { .. }
             | E::WriteFailed { .. }

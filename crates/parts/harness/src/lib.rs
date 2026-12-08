@@ -936,6 +936,7 @@ impl Harnesses {
                         from: "no config folder".into(),
                         files: Vec::new(),
                         why: Some("the runtime names no config folder".into()),
+                        commit: None,
                     },
                 }),
             }
@@ -955,6 +956,7 @@ impl Harnesses {
                         from: "no base commit".into(),
                         files: Vec::new(),
                         why: Some("no base commit is known for the work folder".into()),
+                        commit: None,
                     },
                 }),
             }

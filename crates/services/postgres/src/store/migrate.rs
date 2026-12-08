@@ -95,6 +95,10 @@ pub const MIGRATIONS: &[Migration] = &[
         file: "20261207130000_offering_facts.sql",
         sql: include_str!("../../migrations/20261207130000_offering_facts.sql"),
     },
+    Migration {
+        file: "20261208120000_gate_facts.sql",
+        sql: include_str!("../../migrations/20261208120000_gate_facts.sql"),
+    },
 ];
 
 /// The digest of every migration together: a database made from them is the

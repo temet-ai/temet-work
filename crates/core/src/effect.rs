@@ -31,12 +31,12 @@ pub enum Effect {
         /// The group.
         group: GroupId,
     },
-    /// Replay an offering's stage on a case set against the control, reported as
-    /// [`crate::Event::OfferingReplayed`], [`crate::Event::OfferingHoldoutReplayed`]
-    /// or [`crate::Event::OfferingReplayLost`].
+    /// Replay a stage on a case set against the control, for an offering or a gate. An
+    /// offering's is reported as [`crate::Event::OfferingReplayed`],
+    /// [`crate::Event::OfferingHoldoutReplayed`] or [`crate::Event::OfferingReplayLost`].
     Replay {
-        /// The offering.
-        offering: crate::ids::OfferingId,
+        /// Whose replay it is.
+        owner: ReplayFor,
         /// Its project, whose cases are replayed.
         project: ProjectId,
         /// The role the change applies to.
@@ -70,6 +70,24 @@ pub enum Effect {
         offering: crate::ids::OfferingId,
         /// The session store's id for the lesson.
         lesson: String,
+    },
+    /// Start a corpus reviewer on a gate's conflict check. It holds no work folder
+    /// and works on no issue.
+    ReviewCorpus {
+        /// The gate.
+        gate: crate::ids::GateId,
+    },
+    /// Open a pull request that puts a gate's last write in place, reported as
+    /// [`crate::Event::FilesProposed`].
+    ProposeFiles {
+        /// The gate.
+        gate: crate::ids::GateId,
+    },
+    /// Undo a gate's last write at the code host: close its open pull request, or
+    /// propose the other text for a merged one.
+    Withdraw {
+        /// The gate.
+        gate: crate::ids::GateId,
     },
     /// File an issue in the tracker of `source`, for `agent`, the investigator of
     /// `group`. The part that does it reports the new issue as synced and filed.
@@ -356,6 +374,25 @@ pub enum Effect {
     },
 }
 
+/// Whose replay an [`Effect::Replay`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayFor {
+    /// An offering's.
+    Offering(crate::ids::OfferingId),
+    /// A gate's.
+    Gate(crate::ids::GateId),
+}
+
+impl ReplayFor {
+    /// The owner in a few words: `offering 3`, `gate-3`.
+    pub fn describe(self) -> String {
+        match self {
+            Self::Offering(id) => format!("offering {}", id.0),
+            Self::Gate(id) => crate::gate::name(id),
+        }
+    }
+}
+
 impl Effect {
     /// Whether only the daemon that logged the event it came from carries it
     /// out: an analyst's start, a replay, a lesson and an offering's filing,
@@ -368,6 +405,8 @@ impl Effect {
                 | Self::Lesson { .. }
                 | Self::ForgetLesson { .. }
                 | Self::File { .. }
+                | Self::ProposeFiles { .. }
+                | Self::Withdraw { .. }
         )
     }
 
@@ -377,8 +416,17 @@ impl Effect {
             Self::StartAgent { role, issue, .. } => format!("start a {} on {issue}", role.name()),
             Self::Investigate { group } => format!("start an investigator for {group}"),
             Self::Analyse { group } => format!("start an analyst for {group}"),
-            Self::Replay { offering, set, .. } => {
-                format!("replay offering {} on the {}", offering.0, set.word())
+            Self::Replay { owner, set, .. } => {
+                format!("replay {} on the {}", owner.describe(), set.word())
+            }
+            Self::ReviewCorpus { gate } => {
+                format!("start a corpus reviewer for {}", crate::gate::name(*gate))
+            }
+            Self::ProposeFiles { gate } => {
+                format!("open the pull request of {}", crate::gate::name(*gate))
+            }
+            Self::Withdraw { gate } => {
+                format!("withdraw the last write of {}", crate::gate::name(*gate))
             }
             Self::Lesson { offering, .. } => {
                 format!("send offering {}'s lesson to the session store", offering.0)

@@ -122,7 +122,10 @@ impl World {
             | Effect::Analyse { .. }
             | Effect::Replay { .. }
             | Effect::Lesson { .. }
-            | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
+            | Effect::ForgetLesson { .. }
+            | Effect::ReviewCorpus { .. }
+            | Effect::ProposeFiles { .. }
+            | Effect::Withdraw { .. } => self.decides(&Stream::Global),
             Effect::RemoveWorktree { project, .. } | Effect::RemoveReaders { project, .. } => {
                 self.decides(&Stream::Project(project.clone()))
             }
@@ -223,6 +226,8 @@ impl World {
             | ObjectKey::Offering(_)
             | ObjectKey::Fall(_)
             | ObjectKey::Trends
+            | ObjectKey::Piece(_)
+            | ObjectKey::Gate(_)
             | ObjectKey::Setting(_)
             | ObjectKey::MachineSlots(_)
             | ObjectKey::Limit(_)
@@ -260,7 +265,8 @@ impl World {
             },
             ObjectKey::Decision(d) => {
                 let of = |x: &crate::model::Decision| match x.kind {
-                    crate::model::DecisionKind::Experiment { .. } => Stream::Global,
+                    crate::model::DecisionKind::Experiment { .. }
+                    | crate::model::DecisionKind::Gate { .. } => Stream::Global,
                     _ => issue(&x.issue),
                 };
                 match object {

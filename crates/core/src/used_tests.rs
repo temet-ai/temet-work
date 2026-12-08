@@ -26,6 +26,8 @@ fn reading(total_tokens: u64, cost_cents: Option<u64>) -> Reading {
         context_window: Some(200_000),
         total_tokens,
         cost_cents,
+        requests: 0,
+        full_requests: 0,
     }
 }
 
@@ -87,6 +89,8 @@ fn used(id: &str, tokens: u64, cost_cents: Option<u64>) -> Event {
         agent: agent(id),
         tokens,
         cost_cents,
+        requests: 0,
+        full_requests: 0,
     }
 }
 

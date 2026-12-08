@@ -1618,6 +1618,7 @@ impl Part for Probe {
                     from: format!("the {} half", side.name()),
                     files,
                     why: None,
+                    commit: None,
                 },
             });
         }

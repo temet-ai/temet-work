@@ -212,6 +212,7 @@ fn a_manifest_read_marks_its_texts_and_a_second_agent_sends_none() {
             kept: true,
         }],
         why: None,
+        commit: None,
     };
     let agent = AgentId::new("refiner-1");
     h.handle(

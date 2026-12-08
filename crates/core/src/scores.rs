@@ -937,11 +937,13 @@ impl Scorer {
                                     Some(false)
                                 },
                             }),
-                            DecisionKind::Choice | DecisionKind::Experiment { .. } => None,
+                            DecisionKind::Choice
+                            | DecisionKind::Experiment { .. }
+                            | DecisionKind::Gate { .. } => None,
                         })
                         .collect();
                 }
-                Role::Investigator | Role::Analyst => {}
+                Role::Investigator | Role::Analyst | Role::CorpusReviewer => {}
             }
             out.push(score);
         }

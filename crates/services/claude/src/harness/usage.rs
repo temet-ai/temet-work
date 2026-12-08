@@ -120,6 +120,8 @@ pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading>
         context_window: model.and_then(|m| window(&m)),
         total_tokens: total,
         cost_cents: None,
+        requests: 0,
+        full_requests: 0,
     })
 }
 
@@ -154,6 +156,8 @@ mod tests {
                 context_window: Some(1_000_000),
                 total_tokens: 16_103 + 16_450,
                 cost_cents: None,
+                requests: 0,
+                full_requests: 0,
             }
         );
     }

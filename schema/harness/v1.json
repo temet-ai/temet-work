@@ -177,6 +177,18 @@
             "null"
           ]
         },
+        "full_requests": {
+          "description": "Those of them that read nothing from the prompt cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requests": {
+          "description": "The model calls the session has made; 0 where its runtime's file is not counted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "total_tokens": {
           "description": "The tokens it has used in all, cached input included.",
           "format": "uint64",
@@ -887,6 +899,11 @@
           "const": "Analyst",
           "description": "Reads the scores and offers one change to try.",
           "type": "string"
+        },
+        {
+          "const": "CorpusReviewer",
+          "description": "Reviews the instructions a gated change touches for contradictions and repeats.",
+          "type": "string"
         }
       ]
     },
@@ -1000,5 +1017,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.6"
+  "version": "1.7"
 }

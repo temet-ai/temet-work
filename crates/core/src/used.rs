@@ -54,6 +54,8 @@ pub(crate) fn at_end(world: &World, event: &Event) -> Option<Event> {
         agent: agent.clone(),
         tokens: reading.total_tokens,
         cost_cents: reading.cost_cents,
+        requests: reading.requests,
+        full_requests: reading.full_requests,
     })
 }
 
@@ -81,6 +83,8 @@ pub(crate) fn record(world: &mut World, agent: &AgentId, tokens: u64, cost_cents
             cost_cents,
             added_tokens,
             added_cents,
+            requests: 0,
+            full_requests: 0,
         });
     }
 }

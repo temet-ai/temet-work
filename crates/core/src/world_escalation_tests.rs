@@ -773,6 +773,8 @@ fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
                 context_window: Some(1_000_000),
                 total_tokens: tokens * 20,
                 cost_cents: None,
+                requests: 0,
+                full_requests: 0,
             },
         );
     }

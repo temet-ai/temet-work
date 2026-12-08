@@ -190,7 +190,7 @@ impl World {
             Role::Reviewer => &[Role::Author],
             Role::Arbiter => &[Role::Author, Role::Reviewer],
             Role::Refiner => &[Role::Refiner],
-            Role::Author | Role::Investigator | Role::Analyst => &[],
+            Role::Author | Role::Investigator | Role::Analyst | Role::CorpusReviewer => &[],
         };
         handoff
             .into_iter()

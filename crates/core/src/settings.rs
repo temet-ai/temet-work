@@ -298,6 +298,12 @@ pub fn ratio_milli(text: &str) -> Option<u64> {
     whole.checked_mul(1000)?.checked_add(frac)
 }
 
+/// The setting a gate's conflict check spends within, in cents.
+pub const GATE_BUDGET: &str = "gate_budget";
+
+/// The setting a gate's live experiment spends within, in cents.
+pub const EXPERIMENT_BUDGET: &str = "experiment_budget";
+
 /// The step measures the analyst's main score may be (`eval_main_score`):
 /// those the step scores give each step a value of ([`crate::trend::step_value`]).
 pub const MAIN_SCORES: &[&str] = &[
@@ -374,7 +380,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 35] = [
+pub const SPECS: [Spec; 37] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -598,6 +604,25 @@ pub const SPECS: [Spec; 35] = [
             "it decides how long a rule an agent did not choose is tried on later agents, and \
              what its outcome is measured against",
         ),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: GATE_BUDGET,
+        kind: Kind::Count(0),
+        about: "cents one conflict check of a gated change to the instructions may spend on its \
+                corpus reviewer; at 0 an agent's proposal waits and a direct change goes on \
+                unchecked",
+        agents: Agents::MayNot("it decides what the gate's corpus reviewer may spend"),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: EXPERIMENT_BUDGET,
+        kind: Kind::Count(0),
+        about: "cents one live experiment a gate starts may spend on its variant arm; at 0 an \
+                agent's proposal waits",
+        agents: Agents::MayNot("it decides what a gate's live experiment may spend"),
         per_role: false,
         levels: EVERY_LEVEL,
     },
@@ -866,6 +891,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "effort_cap" => Value::Text("high".into()),
         "fresh_at" => Value::Number(200_000),
         "trial_issues" => Value::Number(5),
+        GATE_BUDGET | EXPERIMENT_BUDGET => Value::Number(0),
         crate::replay::REPLAY_BUDGET => Value::Number(0),
         KEEP_AGENT_CHANGES => Value::Number(30),
         KEEP_WRITES => Value::Number(30),
@@ -1869,7 +1895,9 @@ mod level {
                 "effort_cap",
                 "eval_cost_ratio",
                 "eval_main_score",
+                "experiment_budget",
                 "fresh_at",
+                "gate_budget",
                 "investigate",
                 "keep_agent_changes",
                 "keep_writes",
@@ -1930,6 +1958,8 @@ mod level {
             "effort_cap",
             "fresh_at",
             "trial_issues",
+            "gate_budget",
+            "experiment_budget",
             "replay_budget",
             "analyse_every",
             "analyst_budget",

@@ -615,6 +615,7 @@ fn half(path: &str) -> crate::corpus::Half {
             kept: true,
         }],
         why: None,
+        commit: None,
     }
 }
 

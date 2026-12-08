@@ -231,6 +231,8 @@ impl Log {
                 agent: AgentId::new(id),
                 tokens,
                 cost_cents: Some(cents),
+                requests: 0,
+                full_requests: 0,
             });
         }
         self.log(Event::AgentChanged {
@@ -463,6 +465,7 @@ fn corpus(bytes: u64) -> Corpus {
                 kept: false,
             }],
             why: None,
+            commit: None,
         }),
         work: None,
     }

@@ -540,11 +540,15 @@ fn variant(command: &Command) -> usize {
         Command::Analysed { .. } => 66,
         Command::Offerings => 67,
         Command::OverturnOffering { .. } => 68,
+        Command::Corpus { .. } => 69,
+        Command::Propose { .. } => 70,
+        Command::CorpusReport { .. } => 71,
+        Command::CorpusResolve { .. } => 72,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 69;
+const VARIANTS: usize = 73;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -898,6 +902,31 @@ fn one_of_each() -> Vec<Command> {
             id: temet_work_core::ids::OfferingId(1),
             gate: temet_work_core::offering::Gate::Working,
             reason: "the replay ran on the wrong clock".into(),
+        },
+        Command::Corpus {
+            gate: Some(temet_work_core::ids::GateId(1)),
+        },
+        Command::Propose {
+            texts: vec![temet_work_core::gate::ProposedText {
+                piece: temet_work_core::gate::PieceKey {
+                    scope: temet_work_core::gate::PieceScope::Work(
+                        temet_work_core::ids::ProjectId::new("watch"),
+                    ),
+                    path: "AGENTS.md".into(),
+                },
+                text: Some("Sam Vimes walks the beat\n".into()),
+            }],
+            why: "the night shift forgets the beat".into(),
+        },
+        Command::CorpusReport {
+            gate: temet_work_core::ids::GateId(1),
+            conflicts: Vec::new(),
+            near: Vec::new(),
+        },
+        Command::CorpusResolve {
+            gate: temet_work_core::ids::GateId(1),
+            conflict: 0,
+            reason: "the two lines speak of different watches".into(),
         },
     ];
     assert_eq!(

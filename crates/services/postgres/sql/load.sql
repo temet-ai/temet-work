@@ -23,7 +23,7 @@ UNION ALL SELECT 'agents', a.kind, a.key, NULL, a.body::text FROM temet_work.age
     WHERE a.body -> 'state' IS DISTINCT FROM '"Ended"'::jsonb
         OR NOT EXISTS (SELECT 1 FROM temet_work.issues i WHERE i.key = a.issue AND i.done)
 UNION ALL SELECT 'decisions', d.kind, d.key, NULL, d.body::text FROM temet_work.decisions d
-    WHERE d.kind = 'experiment'
+    WHERE d.kind IN ('experiment', 'gate')
         OR NOT EXISTS (SELECT 1 FROM temet_work.issues i WHERE i.key = d.issue AND i.done)
 UNION ALL SELECT 'rules', '', key, NULL, body::text FROM temet_work.rules
 UNION ALL SELECT 'experiments', '', key, NULL, body::text FROM temet_work.experiments

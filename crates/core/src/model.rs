@@ -522,6 +522,8 @@ pub enum Role {
     Investigator,
     /// Reads the scores and offers one change to try.
     Analyst,
+    /// Reviews the instructions a gated change touches for contradictions and repeats.
+    CorpusReviewer,
 }
 
 impl Role {
@@ -534,13 +536,14 @@ impl Role {
             Self::Arbiter,
             Self::Investigator,
             Self::Analyst,
+            Self::CorpusReviewer,
         ]
         .into_iter()
         .find(|r| r.name() == s)
         .ok_or_else(|| {
             format!(
                 "no role {s}; the roles are refiner, author, reviewer, arbiter, investigator, \
-                 analyst"
+                 analyst, corpus-reviewer"
             )
         })
     }
@@ -554,6 +557,7 @@ impl Role {
             Self::Arbiter => "arbiter",
             Self::Investigator => "investigator",
             Self::Analyst => "analyst",
+            Self::CorpusReviewer => "corpus-reviewer",
         }
     }
 }
@@ -726,6 +730,9 @@ pub struct Agent {
     /// starts fresh rather than resuming its session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped_idle: bool,
+    /// The gate whose conflict check it runs, for a corpus reviewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<crate::ids::GateId>,
 }
 
 /// What an ended agent used: its last reading, and what that adds to its
@@ -749,6 +756,12 @@ pub struct Used {
     /// both are known, and `cost_cents` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_cents: Option<u64>,
+    /// The model calls its last reading counted.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub requests: u64,
+    /// Those of them that read nothing from the prompt cache.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub full_requests: u64,
 }
 
 /// A message one agent of an issue sent the agent of another role on the same
@@ -892,6 +905,12 @@ pub struct Reading {
     /// reports a cost while the session runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_cents: Option<u64>,
+    /// The model calls the session has made; 0 where its runtime's file is not counted.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub requests: u64,
+    /// Those of them that read nothing from the prompt cache.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub full_requests: u64,
 }
 
 impl AgentState {
@@ -979,11 +998,11 @@ impl Group {
 }
 
 /// Every step, for a group from an older log or one that names none, but
-/// `analyse`: a group analyses only when its `does` names it.
+/// `analyse` and `gate`: a group does those only when its `does` names them.
 pub fn every_step() -> Vec<Step> {
     Step::ALL
         .into_iter()
-        .filter(|s| *s != Step::Analyse)
+        .filter(|s| !matches!(s, Step::Analyse | Step::Gate))
         .collect()
 }
 
@@ -1007,17 +1026,20 @@ pub enum Step {
     Investigate,
     /// Reads the scores and offers one change to try: an analyst.
     Analyse,
+    /// Reviews the instructions a gated change touches: a corpus reviewer.
+    Gate,
 }
 
 impl Step {
     /// Every step, in the order an issue meets them.
-    pub const ALL: [Step; 6] = [
+    pub const ALL: [Step; 7] = [
         Self::Refine,
         Self::Author,
         Self::Review,
         Self::Arbitrate,
         Self::Investigate,
         Self::Analyse,
+        Self::Gate,
     ];
 
     /// Reads a step from its word.
@@ -1028,7 +1050,7 @@ impl Step {
             .ok_or_else(|| {
                 format!(
                     "no stage {s}; the stages are refine, author, review, arbitrate, investigate, \
-                     analyse"
+                     analyse, gate"
                 )
             })
     }
@@ -1042,6 +1064,7 @@ impl Step {
             Self::Arbitrate => "arbitrate",
             Self::Investigate => "investigate",
             Self::Analyse => "analyse",
+            Self::Gate => "gate",
         }
     }
 
@@ -1054,6 +1077,7 @@ impl Step {
             Self::Arbitrate => "arbitrates",
             Self::Investigate => "investigates",
             Self::Analyse => "analyses",
+            Self::Gate => "reviews the corpus for",
         }
     }
 
@@ -1066,6 +1090,7 @@ impl Step {
             Self::Arbitrate => Role::Arbiter,
             Self::Investigate => Role::Investigator,
             Self::Analyse => Role::Analyst,
+            Self::Gate => Role::CorpusReviewer,
         }
     }
 
@@ -1078,6 +1103,7 @@ impl Step {
             Role::Arbiter => Self::Arbitrate,
             Role::Investigator => Self::Investigate,
             Role::Analyst => Self::Analyse,
+            Role::CorpusReviewer => Self::Gate,
         }
     }
 }
@@ -1310,6 +1336,13 @@ pub enum DecisionKind {
     Experiment {
         /// The experiment.
         experiment: crate::experiment::ExperimentRef,
+    },
+    /// Whether to revert a direct change to the instructions a gate found worse or in
+    /// conflict ([`crate::gate`]): option 0 keeps it, option 1 reverts it. Kept in the
+    /// global stream.
+    Gate {
+        /// The gate.
+        gate: crate::ids::GateId,
     },
 }
 

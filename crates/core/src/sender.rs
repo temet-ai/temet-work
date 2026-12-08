@@ -222,6 +222,10 @@ impl Command {
             Self::Analysed { .. } => "analysed",
             Self::Offerings => "offerings",
             Self::OverturnOffering { .. } => "offering overturn",
+            Self::Corpus { .. } => "corpus",
+            Self::Propose { .. } => "corpus propose",
+            Self::CorpusReport { .. } => "corpus report",
+            Self::CorpusResolve { .. } => "corpus resolve",
             Self::Refine { .. } => "refine",
             Self::Hold => "hold",
             Self::Resume => "resume",
@@ -264,6 +268,7 @@ impl Command {
                 | Self::Decisions { .. }
                 | Self::Cases { .. }
                 | Self::Offerings
+                | Self::Corpus { .. }
         )
     }
 

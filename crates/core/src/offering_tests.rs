@@ -289,6 +289,7 @@ fn loaded(w: &mut World, paths: &[&str]) {
             from: "~/.clacks".into(),
             files,
             why: None,
+            commit: None,
         }),
         work: None,
     });
@@ -381,8 +382,8 @@ fn a_variant_that_names_no_expected_cases_is_refused() {
     assert_eq!(working.len(), 1, "{effects:?}");
     assert!(matches!(
         &working[0],
-        Effect::Replay { offering, change: ReplayChange::Agent { model: Some(m), .. }, .. }
-            if *offering == id && m == "opus"
+        Effect::Replay { owner, change: ReplayChange::Agent { model: Some(m), .. }, .. }
+            if *owner == crate::effect::ReplayFor::Offering(id) && m == "opus"
     ));
     let (again, _) = tick(&mut w, NOW + 2, NOW);
     assert_eq!(starts(&again, Side::Working), 0, "{again:?}");
@@ -1403,6 +1404,8 @@ fn an_analyst_over_its_budget_or_with_no_cost_is_stopped() {
         context_window: None,
         total_tokens: 1,
         cost_cents: cents,
+        requests: 0,
+        full_requests: 0,
     };
     w.readings.insert(agent.clone(), reading(Some(450)));
     assert!(w.analysis_events(NOW + 1, false).is_empty());

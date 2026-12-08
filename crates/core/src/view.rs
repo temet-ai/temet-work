@@ -1595,6 +1595,8 @@ mod tests {
             context_window,
             total_tokens,
             cost_cents,
+            requests: 0,
+            full_requests: 0,
         };
         w.readings = [
             (

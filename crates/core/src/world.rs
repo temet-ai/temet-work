@@ -307,6 +307,10 @@ pub struct World {
     pub takes_lessons: bool,
     /// Whether a part runs replays; not stored.
     pub takes_replays: bool,
+    /// The pieces of instruction text the starts showed ([`crate::gate`]).
+    pub pieces: BTreeMap<crate::gate::PieceKey, crate::gate::Piece>,
+    /// The gates on changes to the instructions.
+    pub gates: BTreeMap<crate::ids::GateId, crate::gate::Gate>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -992,6 +996,7 @@ impl World {
                         called,
                         worked_since_heard: false,
                         stopped_idle: false,
+                        gate: None,
                     },
                 );
                 if let Some(id) = issue {
@@ -1230,6 +1235,8 @@ impl World {
                 agent,
                 tokens,
                 cost_cents,
+                requests,
+                full_requests,
             } => {
                 let added = |w: &Self| {
                     w.agents
@@ -1240,6 +1247,10 @@ impl World {
                 };
                 let before = added(self);
                 crate::used::record(self, agent, *tokens, *cost_cents);
+                if let Some(u) = self.agents.get_mut(agent).and_then(|a| a.used.as_mut()) {
+                    u.requests = *requests;
+                    u.full_requests = *full_requests;
+                }
                 let issue = self.agents.get(agent).and_then(|a| a.issue.clone());
                 if let Some(issue) = issue {
                     let change = added(self) - before;
@@ -2182,6 +2193,22 @@ impl World {
             | Event::OfferingLessonSent { .. }
             | Event::OfferingLessonFailed { .. }
             | Event::OfferingOverturned { .. } => self.apply_offering(event, &mut out),
+            Event::GateOpened { .. }
+            | Event::CorpusReviewStarted { .. }
+            | Event::CorpusReported { .. }
+            | Event::CorpusReviewEnded { .. }
+            | Event::CorpusReviewStopped { .. }
+            | Event::ConflictResolved { .. }
+            | Event::GateResumed { .. }
+            | Event::GateReplayStarted { .. }
+            | Event::GateReplayed { .. }
+            | Event::GateReplayLost { .. }
+            | Event::GateMeasured { .. }
+            | Event::GateJudged { .. }
+            | Event::GateSuperseded { .. }
+            | Event::GateOverturned { .. }
+            | Event::FilesProposed { .. }
+            | Event::GateWriteApplied { .. } => self.apply_gate(event, &mut out),
         }
         if matches!(
             event,

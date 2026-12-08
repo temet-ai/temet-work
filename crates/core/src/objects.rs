@@ -127,6 +127,10 @@ pub enum ObjectKey {
     Fall(String),
     /// The latest trend read ([`World::trends`]).
     Trends,
+    /// A piece of instruction text ([`World::pieces`]).
+    Piece(crate::gate::PieceKey),
+    /// A gate on a change to the instructions ([`World::gates`]).
+    Gate(crate::ids::GateId),
 }
 
 /// An object's value, of the kind its key names.
@@ -239,6 +243,10 @@ pub enum Object {
     Fall(crate::offering::Fall),
     /// [`ObjectKey::Trends`]; none before the first read.
     Trends(Option<Box<crate::trend::TrendsRead>>),
+    /// [`ObjectKey::Piece`].
+    Piece(Box<crate::gate::Piece>),
+    /// [`ObjectKey::Gate`].
+    Gate(Box<crate::gate::Gate>),
 }
 
 /// What a batch changed: each object it changed or added, with its new value,
@@ -366,7 +374,11 @@ impl Loaded {
             }
             (ObjectKey::Decision(_), Object::Decision(d)) => {
                 !done.contains(&d.issue)
-                    || matches!(d.kind, crate::model::DecisionKind::Experiment { .. })
+                    || matches!(
+                        d.kind,
+                        crate::model::DecisionKind::Experiment { .. }
+                            | crate::model::DecisionKind::Gate { .. }
+                    )
             }
             _ => true,
         });
@@ -565,6 +577,8 @@ impl World {
             cost_runtimes: _,
             takes_lessons: _,
             takes_replays: _,
+            pieces: _,
+            gates: _,
         } = self;
         let mut o = BTreeMap::new();
         o.insert(ObjectKey::Log, Object::Log(self.log.clone()));
@@ -730,6 +744,15 @@ impl World {
         if let Some(t) = &self.trends {
             o.insert(ObjectKey::Trends, Object::Trends(Some(Box::new(t.clone()))));
         }
+        each(&self.pieces, &mut o, |k, v| {
+            (
+                ObjectKey::Piece(k.clone()),
+                Object::Piece(Box::new(v.clone())),
+            )
+        });
+        each(&self.gates, &mut o, |k, v| {
+            (ObjectKey::Gate(*k), Object::Gate(Box::new(v.clone())))
+        });
         Loaded {
             objects: o,
             held_out: BTreeMap::new(),
@@ -887,6 +910,12 @@ impl World {
                 }
                 (ObjectKey::Trends, Object::Trends(v)) => {
                     w.trends = v.map(|t| *t);
+                }
+                (ObjectKey::Piece(k), Object::Piece(v)) => {
+                    w.pieces.insert(k, *v);
+                }
+                (ObjectKey::Gate(k), Object::Gate(v)) => {
+                    w.gates.insert(k, *v);
                 }
                 _ => {}
             }
@@ -1266,6 +1295,20 @@ impl Snapshot {
             &mut old.trends,
             &now.trends,
             |t| Object::Trends(t.map(Box::new)),
+        );
+        walk(
+            &mut c,
+            &mut old.pieces,
+            &now.pieces,
+            |k| ObjectKey::Piece(k.clone()),
+            |v| Object::Piece(Box::new(v.clone())),
+        );
+        walk(
+            &mut c,
+            &mut old.gates,
+            &now.gates,
+            |k| ObjectKey::Gate(*k),
+            |v| Object::Gate(Box::new(v.clone())),
         );
         c
     }

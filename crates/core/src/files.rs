@@ -283,6 +283,20 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "gate_budget",
+        "gate_budget",
+        "cents one conflict check of a gated change to the instructions may spend: 0, at which an agent's proposal waits, when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "experiment_budget",
+        "experiment_budget",
+        "cents one live experiment a gate starts may spend: 0, at which an agent's proposal waits, when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
         "replay_budget",
         "replay_budget",
         "cents a replay of the project's eval cases may spend on agents: 0 when left out, and at 0 a replay starts no agent",

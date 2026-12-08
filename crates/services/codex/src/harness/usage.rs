@@ -239,6 +239,8 @@ pub fn last_count(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Re
             context_window: info["model_context_window"].as_u64(),
             total_tokens: total,
             cost_cents: None,
+            requests: 0,
+            full_requests: 0,
         });
     }
     last
@@ -344,6 +346,8 @@ mod tests {
                 context_window: Some(258_400),
                 total_tokens: 57_033,
                 cost_cents: None,
+                requests: 0,
+                full_requests: 0,
             })
         );
         assert_eq!(

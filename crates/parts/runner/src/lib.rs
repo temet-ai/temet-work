@@ -7125,6 +7125,8 @@ mod tests {
                 context_window: Some(200_000),
                 total_tokens: 1_250_000,
                 cost_cents: None,
+                requests: 0,
+                full_requests: 0,
             }
         );
         for now in [1_001, 30_000, 60_999] {

@@ -478,6 +478,8 @@ fn a_changed_reading_sends_a_new_view_with_no_event() {
         context_window: Some(1_000_000),
         total_tokens: 2 * context_tokens,
         cost_cents: None,
+        requests: 0,
+        full_requests: 0,
     };
     let latest = Arc::new(Mutex::new(Some(reading(10_000))));
     let wake = Arc::new(Mutex::new(Wake::none()));

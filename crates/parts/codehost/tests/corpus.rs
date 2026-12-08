@@ -231,6 +231,7 @@ fn a_commit_lists_the_files_the_rules_take_each_text_once() {
                 file("CLAUDE.md", BOTH, true),
             ],
             why: None,
+            commit: Some(id.to_string()),
         }
     );
     assert_eq!(
@@ -298,6 +299,7 @@ fn rules_that_match_nothing_list_nothing_and_send_no_text() {
             from: format!("watch at {id}"),
             files: vec![],
             why: None,
+            commit: Some(id.to_string()),
         }
     );
     assert_eq!(effects, vec![]);

@@ -262,6 +262,7 @@ pub fn read(dir: &Dir, place: &str, result: Result<&str, String>, limit: usize) 
             from: from.clone(),
             files: Vec::new(),
             why: Some(why),
+            commit: None,
         },
         texts: BTreeMap::new(),
     };
@@ -297,6 +298,7 @@ pub fn read(dir: &Dir, place: &str, result: Result<&str, String>, limit: usize) 
             from,
             files,
             why: None,
+            commit: None,
         },
         texts,
     }

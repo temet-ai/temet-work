@@ -25,6 +25,16 @@ pub fn stage(stage: Stage) -> String {
     }
 }
 
+/// The `corpus` page: every piece of instruction text with its gates.
+pub fn corpus_page(_world: &World) -> String {
+    String::new()
+}
+
+/// One gate's page, whole; none for a gate the world does not hold.
+pub fn gate_page(world: &World, gate: crate::ids::GateId) -> Option<String> {
+    world.gates.get(&gate).map(|_| String::new())
+}
+
 /// The `experiments` page: every experiment, newest first, and each rule on trial
 /// or tried as one. A running experiment shows its arms, with each arm's score
 /// when `scores` are given; a finished one shows its result and outcome decision.

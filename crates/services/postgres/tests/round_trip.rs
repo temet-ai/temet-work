@@ -1020,6 +1020,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
             kept: true,
         }],
         why: None,
+        commit: None,
     };
     let step = IssueStep {
         issue: twelve.clone(),

@@ -708,6 +708,40 @@ pub enum Command {
         /// Why.
         reason: String,
     },
+    /// The pieces of instruction text and their gates, or one gate whole. It
+    /// changes nothing.
+    Corpus {
+        /// The gate; every piece and gate when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate: Option<crate::ids::GateId>,
+    },
+    /// An agent's: proposes a change to the instructions, which the gate checks
+    /// before it is put in place ([`crate::gate`]).
+    Propose {
+        /// The texts it proposes, one per piece.
+        texts: Vec<crate::gate::ProposedText>,
+        /// Why.
+        why: String,
+    },
+    /// A gate's corpus reviewer reports the conflicts it found.
+    CorpusReport {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The conflicts; none for a report of `none`.
+        conflicts: Vec<crate::gate::Conflict>,
+        /// The near duplicates found beside the report.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        near: Vec<crate::gate::NearDuplicate>,
+    },
+    /// A person's: sets one of a gate's conflicts aside.
+    CorpusResolve {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The conflict, as an index into the report's conflicts.
+        conflict: usize,
+        /// Why.
+        reason: String,
+    },
     /// A person's change to an issue's title and to the checks they hold it to,
     /// and whether to send it to a refiner now. A new title is written to the
     /// issue in its tracker before anything is logged.
@@ -910,6 +944,10 @@ impl Command {
             | Self::Analysed { .. }
             | Self::Offerings
             | Self::OverturnOffering { .. }
+            | Self::Corpus { .. }
+            | Self::Propose { .. }
+            | Self::CorpusReport { .. }
+            | Self::CorpusResolve { .. }
             | Self::Hold
             | Self::Resume
             | Self::RenewSteps { .. }
@@ -1850,6 +1888,12 @@ impl World {
                 reason,
                 self.activity.as_of_ms().unwrap_or(0),
             )?,
+            Command::Corpus { .. } => return Ok(None),
+            Command::Propose { .. }
+            | Command::CorpusReport { .. }
+            | Command::CorpusResolve { .. } => {
+                return Err(format!("{} is not built yet", command.name()));
+            }
             Command::Issue { issue }
             | Command::Change { issue, .. }
             | Command::Ci { issue }
@@ -4712,7 +4756,8 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, variant, permission, review_rounds, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, trial_issues, replay_budget, analyse_every, analyst_budget, \
+                 compact_at, subagent_model, fresh_at, trial_issues, gate_budget, experiment_budget, \
+                 replay_budget, analyse_every, analyst_budget, \
                  eval_main_score, eval_cost_ratio, case_test, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
                  keep_writes:"

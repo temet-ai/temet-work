@@ -498,7 +498,7 @@ fn recording_notes(issue: &IssueId, role: Role) -> Vec<Part> {
         Role::Arbiter => {
             "a result when your ruling is decided, before you send it, with what decided it"
         }
-        Role::Investigator | Role::Analyst => return Vec::new(),
+        Role::Investigator | Role::Analyst | Role::CorpusReviewer => return Vec::new(),
     };
     vec![Part::Whole(format!(
         "Record what you learn on {issue} as notes, which reach whoever works on it next on any \
@@ -1110,7 +1110,7 @@ fn role_parts(
             )));
             parts
         }
-        Role::Investigator | Role::Analyst => vec![Part::Command(format!(
+        Role::Investigator | Role::Analyst | Role::CorpusReviewer => vec![Part::Command(format!(
             "Answer questions about {id}: {title}. It is {source}. Change no file.",
             title = issue.title,
         ))],
@@ -2178,7 +2178,7 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
         ),
         Role::Reviewer => format!("temet-work review {issue} approve, or block with what to fix"),
         Role::Arbiter => format!("temet-work rule {issue} approve or fix, with the reason"),
-        Role::Investigator | Role::Analyst => {
+        Role::Investigator | Role::Analyst | Role::CorpusReviewer => {
             return format!("{issue} is still waiting on your answer.");
         }
     };
@@ -2300,7 +2300,9 @@ pub(crate) mod tests {
                 ".temet-work/briefs/investigator.md",
                 include_str!("../../../.temet-work/briefs/investigator.md"),
             ),
-            Role::Analyst => unreachable!("temet-work's own file names no analyst brief"),
+            Role::Analyst | Role::CorpusReviewer => {
+                unreachable!("temet-work's own file names no brief for {}", role.name())
+            }
         }
     }
 

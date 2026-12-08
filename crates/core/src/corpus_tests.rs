@@ -56,11 +56,13 @@ fn a_manifest_adds_its_files_in_tokens_rounded_up_per_file() {
             from: "~/.night".into(),
             files: vec![file("NIGHT.md", "12345"), file("rules/a.md", "1234")],
             why: None,
+            commit: None,
         }),
         work: Some(Half {
             from: "ankh at abc".into(),
             files: vec![file("AGENTS.md", "x")],
             why: None,
+            commit: None,
         }),
     };
     assert_eq!(corpus.tokens(), 4);
@@ -87,6 +89,7 @@ fn a_manifest_event_and_a_keep_texts_effect_hold_no_text() {
         from: "~/.night".into(),
         files: vec![file("NIGHT.md", MARKER)],
         why: None,
+        commit: None,
     };
     let event = Event::CorpusRead {
         subject: Subject::Step {

@@ -274,6 +274,8 @@ impl Run {
                 agent: author.clone(),
                 tokens: 1000,
                 cost_cents: Some(c),
+                requests: 0,
+                full_requests: 0,
             });
         }
         for agent in [refiner, author] {

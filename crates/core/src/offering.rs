@@ -2280,7 +2280,7 @@ impl World {
                 let o = o.clone();
                 if let Some(change) = o.replay_change() {
                     out.push(Effect::Replay {
-                        offering: o.id,
+                        owner: crate::effect::ReplayFor::Offering(o.id),
                         project: o.project.clone(),
                         role: o.role,
                         stage: o.stage.clone(),

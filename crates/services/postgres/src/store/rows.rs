@@ -9,7 +9,7 @@ use ::store::core::cases::{Case, CaseBody, CaseProject};
 use ::store::core::experiment::Experiment;
 use ::store::core::files::ProjectFileState;
 use ::store::core::ids::{
-    AgentId, DecisionId, ExperimentId, FolderId, GroupId, IssueId, MachineId, MilestoneId,
+    AgentId, DecisionId, ExperimentId, FolderId, GateId, GroupId, IssueId, MachineId, MilestoneId,
     OfferingId, ProjectId, RuleId,
 };
 use ::store::core::model::{
@@ -110,6 +110,11 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Offering(o) => fact("offering", o.0),
         ObjectKey::Fall(group) => fact("fall", group),
         ObjectKey::Trends => fact("trends", ""),
+        ObjectKey::Piece(k) => fact(
+            "piece",
+            serde_json::to_string(k).unwrap_or_else(|_| String::new()),
+        ),
+        ObjectKey::Gate(g) => fact("gate", g.0),
         ObjectKey::Agent(a) => row("agents", a),
         ObjectKey::Activity(a) => fact("activity", a),
         ObjectKey::PersonStop(a) => fact("person_stop", a),
@@ -160,6 +165,7 @@ fn kind_of(object: &Object) -> Option<String> {
                 DecisionKind::Ruling { .. } => "ruling",
                 DecisionKind::Choice => "choice",
                 DecisionKind::Experiment { .. } => "experiment",
+                DecisionKind::Gate { .. } => "gate",
             }
             .to_string(),
         ),
@@ -226,6 +232,8 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Offering(v) => to(v)?,
         Object::Fall(v) => to(v)?,
         Object::Trends(v) => to(v)?,
+        Object::Piece(v) => to(v)?,
+        Object::Gate(v) => to(v)?,
         Object::Agent(v) => to(v)?,
         Object::Activity(v) => to(v)?,
         Object::PersonStop(v) => to(v)?,
@@ -359,6 +367,14 @@ pub(crate) fn get(
         ("facts", "trends") => (
             ObjectKey::Trends,
             Object::Trends(from::<Option<TrendsRead>>(v)?.map(Box::new)),
+        ),
+        ("facts", "piece") => (
+            ObjectKey::Piece(serde_json::from_str(key).map_err(|_| bad())?),
+            Object::Piece(Box::new(from::<::store::core::gate::Piece>(v)?)),
+        ),
+        ("facts", "gate") => (
+            ObjectKey::Gate(GateId(key.parse().map_err(|_| bad())?)),
+            Object::Gate(Box::new(from::<::store::core::gate::Gate>(v)?)),
         ),
         ("facts", "activity") => (
             ObjectKey::Activity(AgentId::new(key)),

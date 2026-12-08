@@ -1307,6 +1307,8 @@ struct WorkRead {
     project: ProjectId,
     /// Where it was read, in words.
     from: String,
+    /// The commit it was read at.
+    commit: String,
     found: Result<Vec<read::Instruction>, String>,
 }
 
@@ -1319,6 +1321,7 @@ fn work_read(world: &World, read: WorkRead) -> Outcome {
         subject,
         project,
         from,
+        commit,
         found,
     } = read;
     let (files, texts, why) = match found {
@@ -1351,7 +1354,12 @@ fn work_read(world: &World, read: WorkRead) -> Outcome {
         events: vec![Event::CorpusRead {
             subject,
             side: Side::Work,
-            half: Half { from, files, why },
+            half: Half {
+                from,
+                files,
+                why,
+                commit: Some(commit),
+            },
         }],
         effects,
     }
@@ -2885,16 +2893,22 @@ impl CodeHosts {
             commit.to_string(),
             rules.to_vec(),
         );
-        let (lost_subject, lost_project, lost_from) =
-            (subject.clone(), project.clone(), from.clone());
+        let (lost_subject, lost_project, lost_from, lost_commit) = (
+            subject.clone(),
+            project.clone(),
+            from.clone(),
+            commit.clone(),
+        );
         Outcome::later(Work::blocking_or(
             move || {
+                let at = commit.clone();
                 let found = repo_of(&route, &project)
                     .and_then(|repo| read::instructions(copies, repo, commit, &rules));
                 WorkRead {
                     subject,
                     project,
                     from,
+                    commit: at,
                     found,
                 }
             },
@@ -2902,6 +2916,7 @@ impl CodeHosts {
                 subject: lost_subject,
                 project: lost_project,
                 from: lost_from,
+                commit: lost_commit,
                 found: Err(why),
             },
         ))

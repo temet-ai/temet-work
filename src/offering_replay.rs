@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use temet_work_core::cases::Side;
+use temet_work_core::effect::ReplayFor;
 use temet_work_core::host::Outcome;
 use temet_work_core::ids::OfferingId;
 use temet_work_core::replay::Report;
@@ -113,7 +114,7 @@ impl Part for Replays {
 
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let Effect::Replay {
-            offering,
+            owner: ReplayFor::Offering(id),
             project,
             role,
             stage,
@@ -126,7 +127,7 @@ impl Part for Replays {
         else {
             return Outcome::NotMine;
         };
-        let (id, set) = (*offering, *set);
+        let (id, set) = (*id, *set);
         let lost = |why: String| Outcome::Done {
             events: vec![Event::OfferingReplayLost { id, set, why }],
             effects: Vec::new(),
@@ -217,7 +218,7 @@ mod tests {
 
     fn replay(change: ReplayChange, set: Side) -> Effect {
         Effect::Replay {
-            offering: OfferingId(4),
+            owner: ReplayFor::Offering(OfferingId(4)),
             project: ProjectId::new("ankh"),
             role: Role::Reviewer,
             stage: "review".into(),

@@ -92,6 +92,9 @@ pub struct Half {
     /// Why the read failed, when it did: the half then lists nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The commit a work half was read at; none for a config half.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// A manifest: what each half read, none for a half not read yet.

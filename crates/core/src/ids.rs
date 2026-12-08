@@ -121,3 +121,10 @@ pub struct ExperimentId(pub u64);
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct OfferingId(pub u64);
+
+/// A gate on a change to the instructions, numbered in the order they opened
+/// ([`crate::gate`]).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct GateId(pub u64);

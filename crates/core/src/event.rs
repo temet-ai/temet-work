@@ -391,6 +391,12 @@ pub enum Event {
         /// What it had cost, in cents, where its runtime reports a cost.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_cents: Option<u64>,
+        /// The model calls it had made ([`crate::model::Reading::requests`]).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        requests: u64,
+        /// Those of them that read nothing from the prompt cache.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        full_requests: u64,
     },
     /// The terminal of an agent the daemon recorded as started did not start,
     /// as when its runner could not be reached: the agent ends, counting toward
@@ -989,6 +995,145 @@ pub enum Event {
         /// When, in milliseconds since the Unix epoch.
         at_ms: u64,
     },
+    /// A gate opened on a change to the instructions ([`crate::gate`]).
+    GateOpened {
+        /// The gate, as opened.
+        gate: Box<crate::gate::Gate>,
+    },
+    /// A corpus reviewer started on a gate's conflict check.
+    CorpusReviewStarted {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The reviewer.
+        agent: AgentId,
+        /// Which try, from 1.
+        tries: u32,
+    },
+    /// A gate's corpus reviewer reported the conflicts it found.
+    CorpusReported {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The reviewer.
+        agent: AgentId,
+        /// The conflicts.
+        conflicts: Vec<crate::gate::Conflict>,
+        /// The near duplicates the report came with.
+        near: Vec<crate::gate::NearDuplicate>,
+    },
+    /// A gate's corpus reviewer ended without a report.
+    CorpusReviewEnded {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The reviewers that have ended without a report, this one included.
+        tries: u32,
+    },
+    /// A gate's corpus reviewer was stopped at `gate_budget`.
+    CorpusReviewStopped {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// What it had cost, in cents.
+        spent_cents: u64,
+    },
+    /// A person set one of a gate's conflicts aside.
+    ConflictResolved {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The resolution.
+        resolution: crate::gate::Resolution,
+    },
+    /// A proposal refused for conflicts goes on, its last conflict resolved.
+    GateResumed {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// The daemon asked for a gate's replay.
+    GateReplayStarted {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The stage replayed.
+        stage: String,
+        /// The run of the daemon that asked.
+        run_ms: u64,
+        /// Which try, from 1.
+        tries: u32,
+    },
+    /// A gate's replay reported.
+    GateReplayed {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// What it measured.
+        effect: crate::gate::GateEffect,
+        /// The prompt-cache shares of its arms.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache: Option<crate::gate::CacheCheck>,
+    },
+    /// A gate's replay was lost: it failed, or ended with no report.
+    GateReplayLost {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// Why.
+        why: String,
+    },
+    /// A gate's live experiment ended and was measured.
+    GateMeasured {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// What it measured.
+        effect: crate::gate::GateEffect,
+        /// The prompt-cache shares of its arms.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache: Option<crate::gate::CacheCheck>,
+    },
+    /// A gate judged its change at one of its checks.
+    GateJudged {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The judgement.
+        judgement: crate::gate::Judgement,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// A newer change or a person's answer took a gate's place.
+    GateSuperseded {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The gate that took its place, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<crate::ids::GateId>,
+        /// Why.
+        why: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// A person overturned the decision that recorded a gate's outcome.
+    GateOverturned {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// Why.
+        reason: String,
+        /// Who.
+        by: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// The code host opened the pull request that carries a gate's last write.
+    FilesProposed {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The pull request.
+        pull: crate::gate::GatePull,
+    },
+    /// A start showed a gate's write in place.
+    GateWriteApplied {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The write, as an index into the gate's writes.
+        write: usize,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
     /// The code host read the branch of one of an issue's pull requests. Logged
     /// the first time a read finds it, and again only when it changes.
     PullBranch {
@@ -1358,6 +1503,22 @@ kinds!(
     OfferingLessonSent,
     OfferingLessonFailed,
     OfferingOverturned,
+    GateOpened,
+    CorpusReviewStarted,
+    CorpusReported,
+    CorpusReviewEnded,
+    CorpusReviewStopped,
+    ConflictResolved,
+    GateResumed,
+    GateReplayStarted,
+    GateReplayed,
+    GateReplayLost,
+    GateMeasured,
+    GateJudged,
+    GateSuperseded,
+    GateOverturned,
+    FilesProposed,
+    GateWriteApplied,
     PullBranch,
     PullHead,
     PullClosed,
