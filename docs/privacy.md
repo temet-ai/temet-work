@@ -407,8 +407,11 @@ the proposer's reason, the whole text of an agent's proposal or of a rule, its c
 the prompt-cache shares of its arms (sessions, requests and requests sent in full), the corpus
 reviewer's conflicts and near duplicates with their paths, lines and reasons, a person's
 resolutions with who and why, each score's difference and interval from its replay and its
-live experiment, its judgement and why, and each write with its pull request's number and
-address. A proposal's text is also kept as a content text under its key. A direct change's
+live experiment, its judgement and why, the issue of the start that showed a proposal's text
+in place before it was judged, the setting a conflict check waits on, and each write with
+whether it undoes the one before it, whether the code host carried it out, and its pull
+request's number and address. A proposal's text is also kept as a content text under its
+key. A direct change's
 revert is a decision of kind `gate` in `decisions`, and a config file's revert writes a note
 on the issue naming both texts' keys, which goes to mike as any note does. The corpus reviewer
 reads texts through `temet-work text` and sends only its report. Nothing deletes a piece or a
