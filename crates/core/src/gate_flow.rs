@@ -8,9 +8,9 @@ use super::{
     CORPORA, CacheCheck, Conflict, DAY_MS, DECISION_OPTIONS, DayLoads, EffectSource, Gate,
     GateChange, GateCost, GateEffect, GateReplay, GateState, GateWrite, HASHES_KEPT, Judgement,
     LOAD_DAYS, NO_REVIEWER, NearDuplicate, Piece, PieceChange, PieceKey, PieceScope, ProposedText,
-    Proposer, REPLAY_TRIES, REPLAYED_STAGES, REVIEW_TRIES, ReplayState, Resolution, ReviewCheck,
-    ReviewState, ScoreDiff, Seen, TextRef, WriteText, breaks_cache, cache_check, is_final, judge,
-    place_of, role_of_stage, tokens, turned, turned_cache,
+    Proposer, REPLAY_TRIES, REPLAYED_STAGES, REVIEW_TRIES, REVIEWER_START_MS, ReplayState,
+    Resolution, ReviewCheck, ReviewState, ScoreDiff, Seen, TextRef, WriteText, breaks_cache,
+    cache_check, is_final, judge, place_of, role_of_stage, tokens, turned, turned_cache,
 };
 use crate::corpus::{Half, Side, Subject};
 use crate::effect::{Effect, ReplayFor};
@@ -479,6 +479,17 @@ impl World {
     ) -> Result<Event, String> {
         if texts.is_empty() {
             return Err("a proposal names at least one piece".into());
+        }
+        let stages = texts
+            .iter()
+            .filter(|t| matches!(t.piece.scope, PieceScope::Stages(_)))
+            .count();
+        if stages > 0 && texts.len() > 1 {
+            return Err(
+                "a change of a workflow's stages is proposed alone, since it is measured live \
+                 only and the other pieces are replayed"
+                    .into(),
+            );
         }
         if why.trim().is_empty() {
             return Err("a proposal gives its reason".into());
@@ -992,10 +1003,48 @@ impl World {
             }
             piece.current_ms = piece.current_ms.max(t);
         }
-        if let Some(id) = landed
-            && let Some(g) = self.gates.get_mut(&id)
-        {
-            g.landed = true;
+        if let Some(id) = landed {
+            self.land(id);
+        }
+    }
+
+    /// Marks gate `id`'s proposed text as landed, so it is judged as a direct change: a
+    /// check still waiting goes on as a direct change's does, and a live gate is measured
+    /// again with the text before restored.
+    fn land(&mut self, id: GateId) {
+        let Some(project) = self.gates.get(&id).map(|g| g.project.clone()) else {
+            return;
+        };
+        let review = if self.gate_budget(&project) == 0 {
+            ReviewState::Skipped {
+                setting: "gate_budget".into(),
+            }
+        } else if self.reviewer_group(&project).is_none() {
+            ReviewState::Skipped {
+                setting: NO_REVIEWER.into(),
+            }
+        } else {
+            ReviewState::Queued { tries: 0 }
+        };
+        let replay = if self.gate_replay_budget(&project) == 0 {
+            ReplayState::Skipped {
+                setting: "replay_budget".into(),
+            }
+        } else {
+            ReplayState::Queued
+        };
+        let Some(g) = self.gates.get_mut(&id) else {
+            return;
+        };
+        g.landed = true;
+        if matches!(g.review.state, ReviewState::Waiting { .. }) {
+            g.review.state = review;
+        }
+        if matches!(g.replay.state, ReplayState::Waiting { .. }) {
+            g.replay.state = replay;
+        }
+        if g.state == GateState::Live {
+            g.state = GateState::Checking;
         }
     }
 
@@ -1056,7 +1105,7 @@ impl World {
     /// world does not hold, a stages change, or a text it does not hold.
     pub fn gate_variant(&self, id: GateId) -> Option<Variant> {
         let g = self.gates.get(&id)?;
-        let restore = matches!(g.proposer, Proposer::Person { .. });
+        let restore = g.direct();
         let mut pieces = Vec::new();
         for c in &g.changes {
             let place = place_of(&c.piece.scope)?;
@@ -1104,6 +1153,11 @@ impl World {
     /// The issue a gate's decision and note go on: the start's or the rule's, else the
     /// issue of the agent that proposed it.
     fn gate_issue(&self, g: &Gate) -> Option<IssueId> {
+        if g.landed
+            && let Some(issue) = self.landing_issue(g)
+        {
+            return Some(issue);
+        }
         match &g.proposer {
             Proposer::Person { issue, .. } => issue.clone(),
             Proposer::Overturn { rule, .. } => self.rules.get(rule).map(|r| r.issue.clone()),
@@ -1112,6 +1166,32 @@ impl World {
             }
             Proposer::Effects { .. } => None,
         }
+    }
+
+    /// The issue of the earliest start whose manifest showed a landed gate's proposed text,
+    /// read from the agents' and steps' manifests the world holds.
+    fn landing_issue(&self, g: &Gate) -> Option<IssueId> {
+        let shows = |c: &crate::corpus::Corpus| {
+            g.changes.iter().any(|x| {
+                let after = Gate::hash_of(x, WriteText::After);
+                !after.is_empty()
+                    && c.files()
+                        .any(|f| f.path == x.piece.path && f.sha256 == after)
+            })
+        };
+        self.agents
+            .values()
+            .filter(|a| a.variant.is_none() && a.corpus.as_ref().is_some_and(shows))
+            .filter_map(|a| Some((a.started, a.issue.clone()?)))
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, issue)| issue)
+            .or_else(|| {
+                self.steps
+                    .values()
+                    .filter(|s| s.corpus.as_ref().is_some_and(shows))
+                    .min_by_key(|s| s.started_ms)
+                    .map(|s| s.issue.clone())
+            })
     }
 
     /// The events judgement `j` of gate `g` becomes: the judgement, and for a revert the
@@ -1279,8 +1359,16 @@ impl World {
         out: &mut Vec<Event>,
     ) {
         if let Some(rule) = g.trial() {
+            if *started {
+                return;
+            }
             match self.trial_event(rule) {
-                Ok(e) => out.push(e),
+                Ok(e) => {
+                    out.push(e);
+                    *started = true;
+                }
+                Err(why)
+                    if why.contains("is on trial in") || why.contains("one change at a time") => {}
                 Err(why) => {
                     out.extend(self.gate_judged(g, Judgement::Refuse(why), now_ms, decision))
                 }
@@ -1316,6 +1404,7 @@ impl World {
     fn review_events(
         &self,
         g: &Gate,
+        now_ms: u64,
         busy: &mut BTreeSet<GroupId>,
         names: &mut Vec<String>,
         out: &mut Vec<Event>,
@@ -1340,17 +1429,46 @@ impl World {
                 agent: AgentId::new(agent),
                 group,
                 tries: tries + 1,
+                at_ms: now_ms,
             });
         };
+        let blocked = if self.gate_budget(&g.project) == 0 {
+            Some("gate_budget".to_string())
+        } else if self.reviewer_group(&g.project).is_none() {
+            Some(NO_REVIEWER.to_string())
+        } else {
+            None
+        };
         match &g.review.state {
-            ReviewState::Waiting { .. } if g.proposer.is_agents() && !g.landed => {
+            ReviewState::Waiting { .. } => {
                 if self.waits_on(g).is_none() {
                     start(0, busy, names, out);
                 }
                 false
             }
+            ReviewState::Queued { .. } if blocked.is_some() => {
+                out.push(Event::CorpusReviewWaits {
+                    gate: g.id,
+                    setting: blocked.unwrap_or_default(),
+                });
+                false
+            }
             ReviewState::Queued { tries } => {
                 start(*tries, busy, names, out);
+                false
+            }
+            ReviewState::Running {
+                agent,
+                tries,
+                since_ms,
+                ..
+            } if !self.agents.contains_key(agent) => {
+                if now_ms >= since_ms.saturating_add(REVIEWER_START_MS) {
+                    out.push(Event::CorpusReviewEnded {
+                        gate: g.id,
+                        tries: *tries,
+                    });
+                }
                 false
             }
             ReviewState::Running { agent, tries, .. } => {
@@ -1483,10 +1601,24 @@ impl World {
                     at_ms: now_ms,
                 });
             }
+            if g.settled() || (g.landed && g.state == GateState::Checking) {
+                let why = if g.settled() {
+                    format!("{} ended: {}", g.name(), g.why)
+                } else {
+                    format!(
+                        "{}'s text landed, so it is measured again with the text before restored",
+                        g.name()
+                    )
+                };
+                if let Some(e) = self.end_gate_experiment(g, why) {
+                    out.push(e);
+                    continue;
+                }
+            }
             if g.settled() {
                 continue;
             }
-            if !self.review_events(g, &mut busy, &mut names, &mut out) {
+            if !self.review_events(g, now_ms, &mut busy, &mut names, &mut out) {
                 continue;
             }
             if g.offering.is_some() {
@@ -1571,6 +1703,50 @@ impl World {
             }
         }
         out
+    }
+
+    /// The end of gate `g`'s running split experiment, for `why`: not kept, and with no
+    /// decision, since the gate records its outcome.
+    fn end_gate_experiment(&self, g: &Gate, why: String) -> Option<Event> {
+        let Some(ExperimentRef::Split(id)) = g.experiment else {
+            return None;
+        };
+        let e = self
+            .experiments
+            .get(&id)
+            .filter(|e| e.state == crate::experiment::State::Running)?;
+        Some(Event::ExperimentEnded {
+            experiment: id,
+            result: Box::new(ExperimentResult {
+                control: Default::default(),
+                variant: Default::default(),
+                difference: None,
+                interval: None,
+                spent_cents: e.spent_cents,
+                kept: false,
+                why,
+            }),
+        })
+    }
+
+    /// The pull request each gate's first write still needs, as after a restart lost the
+    /// one asked for: a work write with no pull request that no start has shown.
+    pub(crate) fn missing_gate_writes(&self) -> Vec<Effect> {
+        if self.held {
+            return Vec::new();
+        }
+        self.gates
+            .values()
+            .filter(|g| g.offering.is_none() && g.writes.len() == 1)
+            .filter(|g| {
+                g.writes[0].pull.is_none()
+                    && !g.writes[0].applied
+                    && g.changes
+                        .iter()
+                        .any(|c| matches!(c.piece.scope, PieceScope::Work(_)))
+            })
+            .map(|g| Effect::ProposeFiles { gate: g.id })
+            .collect()
     }
 
     /// The replay's start for gate `g`, try `tries`, or its end where it cannot run.
@@ -1735,10 +1911,15 @@ impl World {
         };
         let id: u64 = origin.strip_prefix("gate-")?.parse().ok()?;
         let g = self.gates.get(&GateId(id))?;
+        if g.settled() {
+            result.kept = false;
+            result.why = format!("{} ended before its experiment: {}", g.name(), g.why);
+            return Some((Vec::new(), false));
+        }
         let now_ms = self.activity.as_of_ms().unwrap_or(0);
         let (effect, cache) = self.effect_of(e, scores);
         let mut after = g.clone();
-        let restore = matches!(g.proposer, Proposer::Person { .. });
+        let restore = g.direct();
         after.effect = Some(if restore {
             turned(&effect)
         } else {
@@ -2051,6 +2232,7 @@ impl World {
                 agent,
                 group,
                 tries,
+                at_ms,
             } => {
                 if let Some(g) = self.gates.get_mut(gate)
                     && !g.settled()
@@ -2059,8 +2241,21 @@ impl World {
                         agent: agent.clone(),
                         group: group.clone(),
                         tries: *tries,
+                        since_ms: *at_ms,
                     };
                     out.push(Effect::ReviewCorpus { gate: *gate });
+                }
+            }
+            Event::CorpusReviewWaits { gate, setting } => {
+                if let Some(g) = self.gates.get_mut(gate)
+                    && matches!(g.review.state, ReviewState::Queued { .. })
+                {
+                    let setting = setting.clone();
+                    g.review.state = if g.proposer.is_agents() && !g.landed {
+                        ReviewState::Waiting { setting }
+                    } else {
+                        ReviewState::Skipped { setting }
+                    };
                 }
             }
             Event::CorpusReported {
@@ -2176,7 +2371,7 @@ impl World {
                 cache,
             } => {
                 if let Some(g) = self.gates.get_mut(gate) {
-                    let restore = matches!(g.proposer, Proposer::Person { .. });
+                    let restore = g.direct();
                     let effect = if restore {
                         turned(effect)
                     } else {
@@ -2216,7 +2411,7 @@ impl World {
                 cache,
             } => {
                 if let Some(g) = self.gates.get_mut(gate) {
-                    let restore = matches!(g.proposer, Proposer::Person { .. });
+                    let restore = g.direct();
                     g.effect = Some(if restore {
                         turned(effect)
                     } else {

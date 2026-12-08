@@ -228,6 +228,7 @@ impl World {
             | E::OfferingOverturned { .. }
             | E::GateOpened { .. }
             | E::CorpusReviewStarted { .. }
+            | E::CorpusReviewWaits { .. }
             | E::CorpusReported { .. }
             | E::CorpusReviewEnded { .. }
             | E::CorpusReviewStopped { .. }

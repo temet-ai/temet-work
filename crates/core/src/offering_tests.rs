@@ -354,6 +354,7 @@ fn checked(w: &mut World, id: OfferingId) {
         agent: agent.clone(),
         group: watch(),
         tries: 1,
+        at_ms: NOW,
     });
     w.apply(&Event::CorpusReported {
         gate,
@@ -620,6 +621,7 @@ fn a_pieces_offering_waits_for_its_gate_and_a_conflict_loses_it_at_the_checks() 
         agent: reviewer.clone(),
         group: watch(),
         tries: 1,
+        at_ms: NOW,
     });
     w.apply(&Event::CorpusReported {
         gate: gate.id,

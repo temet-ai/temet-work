@@ -859,6 +859,72 @@ fn a_persons_keep_during_a_gated_trial_supersedes_its_gate_and_one_after_it_pass
 }
 
 #[test]
+fn a_second_gated_trial_waits_while_another_rule_is_on_trial() {
+    let mut run = before();
+    run.propose(2, &watch("2"));
+    run.w.takes_replays = true;
+    run.apply(Event::SettingSet {
+        scope: Scope::Global,
+        role: None,
+        key: "replay_budget".into(),
+        value: Value::Number(1000),
+        by: "person".into(),
+    });
+    run.trial(1).expect("a person may");
+    run.trial(2).expect("no rule is on trial yet");
+    let replays = run.gates();
+    let gates: Vec<crate::ids::GateId> = replays
+        .iter()
+        .filter_map(|e| match e {
+            Event::GateReplayStarted { gate, .. } => Some(*gate),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gates.len(), 2, "{replays:?}");
+    for gate in gates {
+        run.apply(Event::GateReplayed {
+            gate,
+            effect: crate::gate::GateEffect {
+                source: crate::gate::EffectSource::Replay,
+                main: "rounds".into(),
+                diffs: vec![crate::gate::ScoreDiff {
+                    score: "rounds".into(),
+                    diff_milli: 0,
+                    low_milli: -300,
+                    high_milli: 300,
+                    n_control: 8,
+                    n_variant: 8,
+                }],
+            },
+            cache: None,
+        });
+    }
+    for _ in 0..2 {
+        let next = run.gates();
+        assert!(
+            next.iter()
+                .filter(|e| matches!(e, Event::RuleTrialStarted { .. }))
+                .count()
+                <= 1,
+            "{next:?}"
+        );
+        assert!(
+            !next.iter().any(|e| matches!(e, Event::GateJudged { .. })),
+            "the second trial waits, unjudged: {next:?}"
+        );
+    }
+    let on_trial = run
+        .w
+        .rules
+        .values()
+        .filter(|r| r.state == RuleState::OnTrial)
+        .count();
+    assert_eq!(on_trial, 1);
+    let waiting = run.gate_of(2);
+    assert!(!waiting.settled(), "{:?}", waiting.state);
+}
+
+#[test]
 fn a_rule_trial_replays_before_it_starts() {
     let mut run = before();
     run.w.takes_replays = true;

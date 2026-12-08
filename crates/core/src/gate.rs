@@ -250,6 +250,9 @@ pub enum ReviewState {
         group: crate::ids::GroupId,
         /// Which try, from 1.
         tries: u32,
+        /// When it was asked for, in milliseconds since the Unix epoch.
+        #[serde(default)]
+        since_ms: u64,
     },
     /// The reviewer reported.
     Done {
@@ -568,8 +571,7 @@ impl Gate {
             ReviewState::Done { .. }
                 | ReviewState::Skipped { .. }
                 | ReviewState::NotReviewed { .. }
-        ) || (matches!(self.review.state, ReviewState::Waiting { .. })
-            && !self.proposer.is_agents())
+        )
     }
 
     /// The indexes of the reported conflicts no person has set aside.
@@ -621,6 +623,10 @@ pub const LOAD_DAYS: u64 = 7;
 
 /// A day, in milliseconds.
 pub const DAY_MS: u64 = 86_400_000;
+
+/// How long a corpus reviewer asked for may take to appear as an agent before its try
+/// counts as ended, in milliseconds.
+pub const REVIEWER_START_MS: u64 = 10 * 60 * 1000;
 
 /// The corpus reviewers a gate starts before its check counts as not reviewed.
 pub const REVIEW_TRIES: u32 = 2;
@@ -674,7 +680,7 @@ pub fn judge(g: &Gate) -> Judgement {
     let direct = g.direct();
     let agents = !direct && g.trial().is_none();
     match &g.review.state {
-        ReviewState::Waiting { setting } if agents => {
+        ReviewState::Waiting { setting } => {
             return Pending(format!("waits on {setting}"));
         }
         ReviewState::Queued { .. } | ReviewState::Running { .. } => {

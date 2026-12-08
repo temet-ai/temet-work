@@ -2209,6 +2209,7 @@ impl World {
             | Event::OfferingOverturned { .. } => self.apply_offering(event, &mut out),
             Event::GateOpened { .. }
             | Event::CorpusReviewStarted { .. }
+            | Event::CorpusReviewWaits { .. }
             | Event::CorpusReported { .. }
             | Event::CorpusReviewEnded { .. }
             | Event::CorpusReviewStopped { .. }
@@ -2676,6 +2677,7 @@ impl World {
         out.start.extend(self.missing_investigators());
         out.start.extend(self.missing_analysts());
         out.start.extend(self.missing_corpus_reviewers());
+        out.start.extend(self.missing_gate_writes());
         out.start.extend(self.missing_closes());
         out.start.extend(self.missing_cases());
         for i in self.issues.values().filter(|i| !self.paused(i)) {

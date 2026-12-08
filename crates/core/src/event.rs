@@ -1010,6 +1010,17 @@ pub enum Event {
         group: GroupId,
         /// Which try, from 1.
         tries: u32,
+        /// When it was asked for, in milliseconds since the Unix epoch.
+        #[serde(default)]
+        at_ms: u64,
+    },
+    /// A gate's conflict check cannot start: an agent's proposal waits on `setting`, and a
+    /// direct change's check is skipped.
+    CorpusReviewWaits {
+        /// The gate.
+        gate: crate::ids::GateId,
+        /// The setting that is 0, or the reviewer that is missing.
+        setting: String,
     },
     /// A gate's corpus reviewer reported the conflicts it found.
     CorpusReported {
@@ -1507,6 +1518,7 @@ kinds!(
     OfferingOverturned,
     GateOpened,
     CorpusReviewStarted,
+    CorpusReviewWaits,
     CorpusReported,
     CorpusReviewEnded,
     CorpusReviewStopped,

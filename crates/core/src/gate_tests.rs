@@ -1185,23 +1185,342 @@ fn a_passed_work_proposal_opens_its_pull_request_and_is_applied_when_its_text_la
 #[test]
 fn a_proposed_text_that_lands_before_the_gate_passes_is_judged_as_a_direct_change() {
     let (mut w, _, gate) = live_proposal();
+    keep_text(&mut w, LONG);
+    let first = experiment_of(&w, gate);
     let mut n = 20;
     author_shows(&mut w, &mut n, NOW + 2, SHORT);
+    assert!(w.gates[&gate].landed);
     let (events, _) = tick(&mut w, NOW + 2);
     assert!(
         !events.iter().any(|e| matches!(e, Event::GateOpened { .. })),
         "{events:?}"
     );
-    assert!(w.gates[&gate].landed);
-    let (ended, _) = live_end(&mut w, gate, [1, 2, 1, 2, 1], [4, 5, 4, 5, 4]);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ExperimentEnded { experiment, result } if *experiment == first && !result.kept
+        )),
+        "the experiment that measured the proposal ends: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::DecisionMade { .. }))
+    );
+    restarted_and_reverted(&mut w, gate, first);
+}
+
+/// Gate `gate`, landed, starts an experiment after `first` whose variant puts LONG back
+/// in place, and a live effect that finds the landed text worse reverts it by a gate
+/// decision.
+fn restarted_and_reverted(w: &mut World, gate: GateId, first: ExperimentId) -> Vec<Event> {
+    let (events, _) = tick(w, NOW + 3);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ExperimentStarted { .. })),
+        "{events:?}"
+    );
+    assert_ne!(experiment_of(w, gate), first);
+    let variant = w.gate_variant(gate).expect("a variant");
+    assert_eq!(
+        variant.pieces,
+        vec![crate::variants::Piece {
+            place: crate::variants::Place::Work,
+            path: "AGENTS.md".into(),
+            action: crate::variants::Do::Replace,
+            text: Some(LONG.into()),
+        }]
+    );
+    let (ended, _) = live_end(w, gate, [4, 5, 4, 5, 4], [1, 2, 1, 2, 1]);
     assert!(
         matches!(judged(&ended), Some(Judgement::Revert(_))),
         "{ended:?}"
     );
-    assert!(ended.iter().any(|e| matches!(
-        e,
-        Event::DecisionMade { decision } if matches!(decision.kind, DecisionKind::Gate { .. })
-    )));
+    ended
+}
+
+#[test]
+fn a_landed_analyst_proposal_reverted_gets_its_decision_on_the_landing_starts_issue() {
+    let mut w = world();
+    let mut n = 0;
+    author_shows(&mut w, &mut n, NOW, LONG);
+    keep_text(&mut w, LONG);
+    let analyst = agent(&mut w, "analyst-1", Role::Analyst, None);
+    let gate = propose(&mut w, &analyst, work_piece("AGENTS.md"), SHORT);
+    reviewed(&mut w, gate, Vec::new());
+    replayed(
+        &mut w,
+        gate,
+        replay_effect(vec![diff("rounds", 900, 300, 1500)]),
+        None,
+    );
+    tick(&mut w, NOW);
+    let first = experiment_of(&w, gate);
+    w.apply_at(
+        NOW + 2,
+        &Event::IssueSynced {
+            issue: IssueId::new("watch", "5"),
+            title: "Ring the bells".into(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 5,
+            closed: false,
+        },
+    );
+    let landing = agent(&mut w, "author-50", Role::Author, Some("5"));
+    shows(
+        &mut w,
+        NOW + 2,
+        &landing,
+        Side::Work,
+        &[("AGENTS.md", SHORT)],
+        Some("c1"),
+    );
+    tick(&mut w, NOW + 2);
+    let ended = restarted_and_reverted(&mut w, gate, first);
+    let decision = ended
+        .iter()
+        .find_map(|e| match e {
+            Event::DecisionMade { decision } if decision.kind == DecisionKind::Gate { gate } => {
+                Some(decision)
+            }
+            _ => None,
+        })
+        .expect("a gate decision");
+    assert_eq!(decision.issue, IssueId::new("watch", "5"));
+}
+
+#[test]
+fn a_proposal_waiting_on_replay_budget_that_lands_goes_on_as_a_direct_change() {
+    let mut w = world_with(500, 1000, 0);
+    let mut n = 0;
+    let author = author_shows(&mut w, &mut n, NOW, LONG);
+    keep_text(&mut w, LONG);
+    let gate = propose(&mut w, &author, work_piece("AGENTS.md"), SHORT);
+    let (events, _) = tick(&mut w, NOW);
+    assert!(events.is_empty(), "it waits on replay_budget: {events:?}");
+    assert!(matches!(
+        w.gates[&gate].review.state,
+        ReviewState::Waiting { .. }
+    ));
+    author_shows(&mut w, &mut n, NOW + 1, SHORT);
+    assert!(w.gates[&gate].landed);
+    assert_eq!(
+        w.gates[&gate].review.state,
+        ReviewState::Queued { tries: 0 }
+    );
+    assert!(matches!(
+        w.gates[&gate].replay.state,
+        ReplayState::Skipped { .. }
+    ));
+    reviewed(&mut w, gate, Vec::new());
+    let (events, _) = tick(&mut w, NOW + 2);
+    let started = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ExperimentStarted { experiment } => Some(experiment.variant.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("it goes live: {events:?}"));
+    assert_eq!(
+        started,
+        crate::experiment::Variant::Corpus {
+            role: Role::Author,
+            name: name(gate),
+        },
+        "the authors loaded AGENTS.md, so the implement stage's role runs it"
+    );
+    assert_eq!(
+        w.gate_variant(gate).map(|v| v.pieces[0].text.clone()),
+        Some(Some(LONG.to_string()))
+    );
+}
+
+#[test]
+fn a_passed_work_write_lost_to_a_restart_is_asked_for_again() {
+    let (mut w, _, gate) = live_proposal();
+    live_end(&mut w, gate, [4, 5, 4, 5, 4], [1, 2, 1, 2, 1]);
+    assert_eq!(w.gates[&gate].state, GateState::Passed);
+    assert!(
+        w.missing().start.contains(&Effect::ProposeFiles { gate }),
+        "{:?}",
+        w.missing().start
+    );
+    w.apply_at(
+        NOW,
+        &Event::FilesProposed {
+            gate,
+            pull: GatePull {
+                number: "12".into(),
+                address: "https://example.com/city/watch/pull/12".into(),
+            },
+        },
+    );
+    assert!(!w.missing().start.contains(&Effect::ProposeFiles { gate }));
+}
+
+#[test]
+fn a_superseded_gates_experiment_ends_and_gets_no_judgement() {
+    let (mut w, gate) = direct();
+    keep_text(&mut w, SHORT);
+    replayed(&mut w, gate, replay_effect(vec![spanning()]), None);
+    tick(&mut w, NOW);
+    let id = experiment_of(&w, gate);
+    let mut n = 60;
+    author_shows(&mut w, &mut n, NOW + 2, "A third beat.\n");
+    let (events, _) = tick(&mut w, NOW + 2);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::GateSuperseded { gate: g, .. } if *g == gate))
+    );
+    let mut scores = Vec::new();
+    for (arm, tag) in [(Arm::Control, "c"), (Arm::Variant, "v")] {
+        for k in 0..5 {
+            let issue = IssueId::new("watch", format!("{tag}{k}"));
+            w.apply_at(
+                NOW + 2,
+                &Event::ExperimentAssigned {
+                    experiment: id,
+                    issue: issue.clone(),
+                    arm,
+                },
+            );
+            scores.push(score(&issue, if tag == "c" { 4 } else { 1 }));
+        }
+    }
+    let late = w.experiment_end(id, &scores);
+    assert!(
+        late.iter()
+            .any(|e| matches!(e, Event::ExperimentEnded { result, .. } if !result.kept)),
+        "{late:?}"
+    );
+    assert!(
+        !late.iter().any(|e| matches!(
+            e,
+            Event::GateJudged { .. } | Event::GateMeasured { .. }
+        ) || matches!(e, Event::DecisionMade { decision } if decision.kind == DecisionKind::Gate { gate })),
+        "{late:?}"
+    );
+    let (events, _) = tick(&mut w, NOW + 3);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ExperimentEnded { experiment, result } if *experiment == id && !result.kept
+        )),
+        "{events:?}"
+    );
+    assert_eq!(w.experiments[&id].state, crate::experiment::State::Reverted);
+}
+
+#[test]
+fn a_check_whose_gate_budget_went_to_zero_waits_or_is_skipped() {
+    let (mut w, _, gate) = proposed(SHORT);
+    assert_eq!(
+        w.gates[&gate].review.state,
+        ReviewState::Queued { tries: 0 }
+    );
+    w.apply_at(NOW, &set("gate_budget", 0));
+    let (events, effects) = tick(&mut w, NOW);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ReviewCorpus { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::CorpusReviewWaits { .. }))
+    );
+    assert_eq!(
+        w.gates[&gate].review.state,
+        ReviewState::Waiting {
+            setting: "gate_budget".into()
+        }
+    );
+
+    let mut w = world();
+    let mut n = 0;
+    author_shows(&mut w, &mut n, NOW, LONG);
+    author_shows(&mut w, &mut n, NOW + 1, SHORT);
+    let (events, _) = tick(&mut w, NOW + 1);
+    let gate = events
+        .iter()
+        .find_map(|e| match e {
+            Event::GateOpened { gate } => Some(gate.id),
+            _ => None,
+        })
+        .expect("a gate");
+    w.apply_at(NOW + 1, &set("gate_budget", 0));
+    let (_, effects) = tick(&mut w, NOW + 1);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ReviewCorpus { .. }))
+    );
+    assert_eq!(
+        w.gates[&gate].review.state,
+        ReviewState::Skipped {
+            setting: "gate_budget".into()
+        }
+    );
+}
+
+#[test]
+fn a_proposal_that_mixes_stages_with_other_pieces_is_refused() {
+    let mut w = world();
+    let mut n = 0;
+    let author = author_shows(&mut w, &mut n, NOW, LONG);
+    let why = w
+        .events(
+            Some(&author),
+            &Command::Propose {
+                texts: vec![
+                    ProposedText {
+                        piece: work_piece("AGENTS.md"),
+                        text: Some(SHORT.into()),
+                    },
+                    ProposedText {
+                        piece: PieceKey {
+                            scope: PieceScope::Stages(watch()),
+                            path: "stages".into(),
+                        },
+                        text: Some(r#"[{"name":"plan"}]"#.into()),
+                    },
+                ],
+                why: "plan first".into(),
+            },
+        )
+        .expect_err("refused");
+    assert!(why.contains("proposed alone"), "{why}");
+}
+
+#[test]
+fn a_reviewer_that_never_appears_counts_as_ended_and_frees_its_group() {
+    let (mut w, _, gate) = proposed(SHORT);
+    let (events, _) = tick(&mut w, NOW);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::CorpusReviewStarted { tries: 1, .. }))
+    );
+    let (events, _) = tick(&mut w, NOW + REVIEWER_START_MS - 1);
+    assert!(events.is_empty(), "{events:?}");
+    let (events, _) = tick(&mut w, NOW + REVIEWER_START_MS);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::CorpusReviewEnded { gate: g, tries: 1 } if *g == gate)),
+        "{events:?}"
+    );
+    let (events, _) = tick(&mut w, NOW + REVIEWER_START_MS);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::CorpusReviewStarted { tries: 2, .. })),
+        "{events:?}"
+    );
 }
 
 #[test]
