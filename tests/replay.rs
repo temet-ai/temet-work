@@ -16,6 +16,9 @@ mod common;
 #[path = "with_database/mod.rs"]
 mod with_database;
 
+#[cfg(all(feature = "store-postgres", feature = "store-jsonl"))]
+mod short_dir;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -1167,8 +1170,8 @@ mod spawned {
 
     #[test]
     fn the_replays_case_read_needs_the_person_token() {
-        let dir = folder("person-token");
-        let mut d = daemon(&dir.join("state"), &host("token"));
+        let short = super::short_dir::ShortDir::new();
+        let mut d = daemon(&short.path().join("s"), &host("token"));
         d.start(&[("1".into(), "Case 1".into(), "The night watch.".into())])
             .expect("the replay's daemon started");
         let socket = d.socket().expect("a socket");
@@ -1199,6 +1202,8 @@ mod spawned {
         source.cases[0].case.command = Some(format!("echo $$ > {}; sleep 30", pidfile.display()));
         let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
         o.runs = 1;
+        let short = super::short_dir::ShortDir::new();
+        o.state = short.path().join("s");
         let stop = o.stop.clone();
         let state = o.state.clone();
         let mut d = daemon(&state, &host("stopped"));
