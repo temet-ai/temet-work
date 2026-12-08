@@ -761,6 +761,60 @@ fn a_trial_started_before_the_gate_ends_by_not_worse() {
 }
 
 #[test]
+fn a_persons_keep_during_a_gated_trial_takes_over_its_finished_report_and_replay() {
+    use crate::gate::{EffectSource, GateEffect, ReplayState, ReviewState, ScoreDiff};
+    let mut run = before();
+    run.trial(1).expect("a person may");
+    let id = run.gate_of(1).id;
+    let effect = GateEffect {
+        source: EffectSource::Replay,
+        main: "rounds".into(),
+        diffs: vec![ScoreDiff {
+            score: "rounds".into(),
+            diff_milli: 100,
+            low_milli: -200,
+            high_milli: 400,
+            n_control: 12,
+            n_variant: 12,
+        }],
+    };
+    let trial = run.w.gates.get_mut(&id).expect("the trial's gate");
+    trial.review.state = ReviewState::Done {
+        conflicts: Vec::new(),
+        near: Vec::new(),
+    };
+    trial.replay.state = ReplayState::Done;
+    trial.replay.effect = Some(effect.clone());
+    let kept = run
+        .person(&Command::Proposal {
+            rule: RuleId(1),
+            keep: true,
+        })
+        .expect("a person may");
+    let person = kept
+        .iter()
+        .find_map(|e| match e {
+            Event::GateOpened { gate } => Some(gate.clone()),
+            _ => None,
+        })
+        .expect("a person's gate");
+    assert_eq!(
+        person.review.state,
+        ReviewState::Done {
+            conflicts: Vec::new(),
+            near: Vec::new(),
+        },
+        "the finished conflict report is not run again"
+    );
+    assert_eq!(person.replay.state, ReplayState::Done);
+    assert_eq!(
+        person.replay.effect,
+        Some(effect),
+        "the replay is not run again"
+    );
+}
+
+#[test]
 fn a_persons_keep_during_a_gated_trial_supersedes_its_gate_and_one_after_it_passed_opens_none() {
     let mut run = before();
     run.trial(1).expect("a person may");
