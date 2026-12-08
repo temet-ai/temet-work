@@ -81,7 +81,8 @@ pub use issues::{Issues, State};
 
 #[cfg(feature = "codehost")]
 pub use pulls::{
-    NO_COMMIT, Pulls, Reply, WATCH, WATCH_CLOSERS, WATCH_UNMERGED, closers_key, references_key,
+    Git, NO_COMMIT, Pulls, Reply, WATCH, WATCH_AGENTS, WATCH_BRANCH, WATCH_CLOSERS, WATCH_PROPOSED,
+    WATCH_UNMERGED, closers_key, references_key,
 };
 
 #[cfg(feature = "tracker")]
@@ -501,6 +502,229 @@ mod pulls {
         })
     }
 
+    /// The branch of [`WATCH`] that a proposal already put files on, with an open pull
+    /// request from it ([`WATCH_PROPOSED`]).
+    pub const WATCH_BRANCH: &str = "temet-work/gate-3";
+
+    /// The open pull request from [`WATCH_BRANCH`].
+    pub const WATCH_PROPOSED: &str = "69";
+
+    /// The text of `AGENTS.md` on [`WATCH`]'s default branch, `main`.
+    pub const WATCH_AGENTS: &str = "Sam Vimes keeps the watch.\n";
+
+    /// A made-up 40-digit id for `text`, the same for the same text.
+    fn sha_of(text: &str) -> String {
+        use std::hash::{Hash, Hasher};
+        let part = |salt: u8| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (salt, text).hash(&mut h);
+            h.finish()
+        };
+        format!("{:016x}{:016x}{:08x}", part(1), part(2), part(3) as u32)
+    }
+
+    /// [`WATCH`]'s git data and the pull requests proposals open, which GitHub's Git Data
+    /// API and pull request writes change.
+    pub struct Git {
+        /// Each tree's files, path to text, by the tree's id.
+        pub trees: BTreeMap<String, BTreeMap<String, String>>,
+        /// Each commit's tree and parents, by its id.
+        pub commits: BTreeMap<String, (String, Vec<String>)>,
+        /// The commit at the head of each branch.
+        pub refs: BTreeMap<String, String>,
+        /// The pull requests from proposals, by number.
+        pub pulls: BTreeMap<u64, Value>,
+    }
+
+    fn not_found() -> (u16, Value) {
+        (404, json!({ "message": "Not Found" }))
+    }
+
+    fn invalid(message: &str) -> (u16, Value) {
+        (422, json!({ "message": message }))
+    }
+
+    impl Git {
+        /// `main` holding `AGENTS.md`, and [`WATCH_BRANCH`] one commit on from it with an
+        /// open pull request.
+        fn watch() -> Self {
+            let mut git = Self {
+                trees: BTreeMap::new(),
+                commits: BTreeMap::new(),
+                refs: BTreeMap::new(),
+                pulls: BTreeMap::new(),
+            };
+            let main = git.tree_of(BTreeMap::from([("AGENTS.md".into(), WATCH_AGENTS.into())]));
+            let first = git.commit_of(&main, Vec::new(), "The watch begins");
+            git.refs.insert("main".into(), first.clone());
+            let older = git.tree_of(BTreeMap::from([(
+                "AGENTS.md".into(),
+                "Fred Colon keeps the watch.\n".into(),
+            )]));
+            let proposed = git.commit_of(&older, vec![first], "An older proposal");
+            git.refs.insert(WATCH_BRANCH.into(), proposed);
+            let number = WATCH_PROPOSED.parse().expect("a number");
+            let pull = git.pull_of(number, "An older proposal", WATCH_BRANCH, "main");
+            git.pulls.insert(number, pull);
+            git
+        }
+
+        fn tree_of(&mut self, files: BTreeMap<String, String>) -> String {
+            let sha = sha_of(&serde_json::to_string(&files).expect("files"));
+            self.trees.insert(sha.clone(), files);
+            sha
+        }
+
+        fn commit_of(&mut self, tree: &str, parents: Vec<String>, message: &str) -> String {
+            let sha = sha_of(&format!("{tree} {parents:?} {message}"));
+            self.commits.insert(sha.clone(), (tree.into(), parents));
+            sha
+        }
+
+        fn pull_of(&self, number: u64, title: &str, head: &str, base: &str) -> Value {
+            json!({
+                "number": number, "state": "open", "merged": false, "title": title,
+                "html_url": format!("https://github.com/{WATCH}/pull/{number}"),
+                "head": { "ref": head, "sha": self.refs.get(head) },
+                "base": { "ref": base },
+            })
+        }
+
+        /// The text of `path` at the head of `branch`.
+        pub fn file_on(&self, branch: &str, path: &str) -> Option<String> {
+            let (tree, _) = self.commits.get(self.refs.get(branch)?)?;
+            self.trees.get(tree)?.get(path).cloned()
+        }
+
+        /// GitHub's answer to a request about [`WATCH`]'s git data or proposals; none for
+        /// any other, which the recorded answers take.
+        fn route(&mut self, method: &str, path: &str, body: &Value) -> Option<(u16, Value)> {
+            let rest = path.strip_prefix(&format!("/repos/{WATCH}"))?;
+            let text = |k: &str| body[k].as_str().unwrap_or_default().to_string();
+            Some(match (method, rest) {
+                ("GET", "") => (200, json!({ "full_name": WATCH, "default_branch": "main" })),
+                ("GET", r) if r.starts_with("/git/ref/heads/") => {
+                    let branch = &r["/git/ref/heads/".len()..];
+                    match self.refs.get(branch) {
+                        Some(sha) => (
+                            200,
+                            json!({ "ref": format!("refs/heads/{branch}"),
+                                    "object": { "sha": sha, "type": "commit" } }),
+                        ),
+                        None => not_found(),
+                    }
+                }
+                ("GET", r) if r.starts_with("/git/commits/") => {
+                    let sha = &r["/git/commits/".len()..];
+                    match self.commits.get(sha) {
+                        Some((tree, parents)) => (
+                            200,
+                            json!({ "sha": sha, "tree": { "sha": tree },
+                                    "parents": parents.iter().map(|p| json!({ "sha": p }))
+                                        .collect::<Vec<_>>() }),
+                        ),
+                        None => not_found(),
+                    }
+                }
+                ("GET", r) if r.starts_with("/contents/") => {
+                    let (file, at) = r["/contents/".len()..].split_once("?ref=")?;
+                    let held = self
+                        .commits
+                        .get(at)
+                        .and_then(|(tree, _)| self.trees.get(tree))
+                        .is_some_and(|files| files.contains_key(file));
+                    if held {
+                        (200, json!({ "path": file, "type": "file" }))
+                    } else {
+                        not_found()
+                    }
+                }
+                ("POST", "/git/trees") => {
+                    let Some(mut files) = self.trees.get(&text("base_tree")).cloned() else {
+                        return Some(invalid("base_tree is not a tree"));
+                    };
+                    for entry in body["tree"].as_array().into_iter().flatten() {
+                        let file = entry["path"].as_str().unwrap_or_default().to_string();
+                        match entry["content"].as_str() {
+                            Some(content) => {
+                                files.insert(file, content.into());
+                            }
+                            None if files.remove(&file).is_some() => {}
+                            None => return Some(invalid("GitHub tree path not found")),
+                        }
+                    }
+                    (201, json!({ "sha": self.tree_of(files) }))
+                }
+                ("POST", "/git/commits") => {
+                    let parents = body["parents"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p.as_str().map(str::to_string))
+                        .collect();
+                    let sha = self.commit_of(&text("tree"), parents, &text("message"));
+                    (201, json!({ "sha": sha }))
+                }
+                ("POST", "/git/refs") => {
+                    let name = text("ref");
+                    let Some(branch) = name.strip_prefix("refs/heads/") else {
+                        return Some(invalid("ref must start with refs/heads/"));
+                    };
+                    if self.refs.contains_key(branch) {
+                        return Some(invalid("Reference already exists"));
+                    }
+                    self.refs.insert(branch.into(), text("sha"));
+                    (
+                        201,
+                        json!({ "ref": name, "object": { "sha": text("sha") } }),
+                    )
+                }
+                ("PATCH", r) if r.starts_with("/git/refs/heads/") => {
+                    let branch = &r["/git/refs/heads/".len()..];
+                    if !self.refs.contains_key(branch) || body["force"] != true {
+                        return Some(invalid("Update is not a fast forward"));
+                    }
+                    self.refs.insert(branch.into(), text("sha"));
+                    (200, json!({ "ref": format!("refs/heads/{branch}") }))
+                }
+                ("GET", r) if r.starts_with("/pulls?head=") => {
+                    let query = &r["/pulls?head=".len()..];
+                    let (head, _) = query.split_once("&state=open")?;
+                    let branch = head.split_once(':').map_or(head, |(_, b)| b);
+                    let open: Vec<&Value> = self
+                        .pulls
+                        .values()
+                        .filter(|p| p["state"] == "open" && p["head"]["ref"] == branch)
+                        .collect();
+                    (200, json!(open))
+                }
+                ("POST", "/pulls") => {
+                    let head = text("head");
+                    if self
+                        .pulls
+                        .values()
+                        .any(|p| p["state"] == "open" && p["head"]["ref"] == head.as_str())
+                    {
+                        return Some(invalid("A pull request already exists"));
+                    }
+                    let number = self.pulls.keys().max().map_or(70, |n| (*n).max(69) + 1);
+                    let pull = self.pull_of(number, &text("title"), &head, &text("base"));
+                    self.pulls.insert(number, pull.clone());
+                    (201, pull)
+                }
+                (_, r) if r.starts_with("/pulls/") => {
+                    let number: u64 = r["/pulls/".len()..].parse().ok()?;
+                    let pull = self.pulls.get_mut(&number)?;
+                    if method == "PATCH" && body["state"] == "closed" {
+                        pull["state"] = "closed".into();
+                    }
+                    (200, pull.clone())
+                }
+                _ => return None,
+            })
+        }
+    }
+
     /// An answer: JSON, text, or a redirect to another path on the fake.
     #[derive(Clone)]
     pub enum Reply {
@@ -519,6 +743,7 @@ mod pulls {
         replies: Arc<Mutex<BTreeMap<String, Reply>>>,
         seen: Arc<Mutex<Vec<Seen>>>,
         base: String,
+        git: Arc<Mutex<Git>>,
     }
 
     fn recorded(text: &str) -> Value {
@@ -627,6 +852,7 @@ mod pulls {
                 replies: Arc::new(Mutex::new(replies)),
                 seen: Arc::new(Mutex::new(Vec::new())),
                 base: String::new(),
+                git: Arc::new(Mutex::new(Git::watch())),
             };
             let served = fake.clone();
             let base = serve(move |stream| served.answer(stream));
@@ -649,6 +875,11 @@ mod pulls {
         /// Every request it was sent, in order.
         pub fn seen(&self) -> Vec<Seen> {
             self.seen.lock().expect("seen").clone()
+        }
+
+        /// [`WATCH`]'s git data and proposals as they stand.
+        pub fn git(&self) -> std::sync::MutexGuard<'_, Git> {
+            self.git.lock().expect("git")
         }
 
         /// Reads one request from `stream`, answers it, and closes the connection.
@@ -675,7 +906,13 @@ mod pulls {
             } else {
                 path.clone()
             };
-            let reply = self.replies.lock().expect("replies").get(&key).cloned();
+            let routed = self
+                .git
+                .lock()
+                .expect("git")
+                .route(&method, &path, &body)
+                .map(|(status, v)| Reply::Json(status, v));
+            let reply = routed.or_else(|| self.replies.lock().expect("replies").get(&key).cloned());
             let (mut status, kind, text, location) = match reply {
                 Some(Reply::Json(status, v)) => (status, "application/json", v.to_string(), None),
                 Some(Reply::Text(text)) => (200, "text/plain", text, None),

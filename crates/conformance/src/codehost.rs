@@ -1,7 +1,7 @@
 //! The contract every code host runs: the fake, each service in this
 //! repository, and a code host outside it through its bridge.
 
-use ::codehost::{Blocked, BlockingCodeHost, CodeHost, PullState, RunState};
+use ::codehost::{Blocked, BlockingCodeHost, CodeHost, FileText, PullState, RunState};
 
 /// What the harness of a code host that says which pull request closed an
 /// issue supplies, for eval cases.
@@ -39,6 +39,23 @@ pub trait Harness {
     fn closed(&self) -> Option<Closed> {
         None
     }
+
+    /// Files the contract may propose and the pull request it then closes, when the
+    /// harness allows writes. A live code host's harness answers `None`.
+    fn proposal(&self) -> Option<Proposal> {
+        None
+    }
+}
+
+/// Files to propose on a branch of a repository.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    /// The repository.
+    pub repo: String,
+    /// The branch, which no open pull request comes from yet.
+    pub branch: String,
+    /// The files, each different from the default branch's.
+    pub files: Vec<FileText>,
 }
 
 /// A commit no repository has.
@@ -169,6 +186,9 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
     if let Some(closed) = harness.closed() {
         check_closed(host, &closed)?;
     }
+    if let Some(proposal) = harness.proposal() {
+        check_proposal(host, &proposal)?;
+    }
     if let Some(n) = harness.mergeable() {
         block_on(host.merge(&repo, &n, "squash", None)).map_err(|e| format!("merge: {e}"))?;
         let after =
@@ -185,6 +205,46 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+/// Proposing files gives a pull request, the same proposal again gives the same one, and
+/// closing it closes it, once.
+fn check_proposal(host: &dyn CodeHost, p: &Proposal) -> Result<(), String> {
+    let propose = || {
+        block_on(host.propose_files(
+            &p.repo,
+            None,
+            &p.branch,
+            p.files.clone(),
+            "Conformance: propose files",
+            "Opened by the code-host contract.",
+        ))
+        .map_err(|e| format!("propose files: {e}"))
+    };
+    let first = propose()?;
+    ensure(
+        !first.number.is_empty() && first.address.starts_with("https://"),
+        "a proposal gives a pull request with its number and an https address",
+    )?;
+    ensure(
+        propose()? == first,
+        "the same proposal again gives the same pull request",
+    )?;
+    let read = block_on(host.pull(&p.repo, &first.number, false))
+        .map_err(|e| format!("pull of a proposal: {e}"))?;
+    ensure(
+        read.state == PullState::Open && read.branch == p.branch,
+        "a proposed pull request reads as open, from its branch",
+    )?;
+    block_on(host.close_pull(&p.repo, &first.number)).map_err(|e| format!("close pull: {e}"))?;
+    let closed = block_on(host.pull(&p.repo, &first.number, false))
+        .map_err(|e| format!("pull after close: {e}"))?;
+    ensure(
+        closed.state == PullState::Closed,
+        "a closed pull request reads as closed",
+    )?;
+    block_on(host.close_pull(&p.repo, &first.number))
+        .map_err(|e| format!("closing a closed pull request: {e}"))
 }
 
 /// The listing of the merged pull requests that closed an issue, and the read

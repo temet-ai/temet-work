@@ -5,8 +5,8 @@
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::codehost::{
-    Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, Heard, MergedPull, Pull,
-    PullOfCommit, PullState, RunState, Wake,
+    Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, FileText, Heard, MergedPull,
+    ProposedPull, Pull, PullOfCommit, PullState, RunState, Wake,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -33,6 +33,51 @@ impl Calls {
 
     async fn put(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
         self.0.put(route, body).await.map_err(error)
+    }
+
+    async fn post(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
+        self.0.post(route, body).await.map_err(error)
+    }
+
+    async fn patch(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
+        self.0.patch(route, body).await.map_err(error)
+    }
+
+    /// The JSON at `route`; none when GitHub has nothing there.
+    async fn get_if(&self, route: &str) -> Result<Option<Value>, CodeHostError> {
+        match self.0.get(route).await {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.kind == Kind::NotFound => Ok(None),
+            Err(e) => Err(error(e)),
+        }
+    }
+
+    /// The commit at the head of `branch` of `repo`; none when there is no such branch.
+    async fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, CodeHostError> {
+        let Some(found) = self
+            .get_if(&format!("/repos/{repo}/git/ref/heads/{branch}"))
+            .await?
+        else {
+            return Ok(None);
+        };
+        text_at(&found, "/object/sha").map(Some)
+    }
+
+    /// A commit of `tree` on `parent`, with `message`.
+    async fn commit(
+        &self,
+        repo: &str,
+        message: &str,
+        tree: &str,
+        parent: &str,
+    ) -> Result<String, CodeHostError> {
+        let made = self
+            .post(
+                &format!("/repos/{repo}/git/commits"),
+                &json!({ "message": message, "tree": tree, "parents": [parent] }),
+            )
+            .await?;
+        text_at(&made, "/sha")
     }
 
     /// The pull requests GitHub links to commit `sha` of `repo`; none when
@@ -123,6 +168,26 @@ impl Logs {
             }
         }
     }
+}
+
+/// The text at `pointer` in GitHub's answer `v`, or an error naming it.
+fn text_at(v: &Value, pointer: &str) -> Result<String, CodeHostError> {
+    v.pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| CodeHostError::Other(format!("GitHub gave no {pointer}")))
+}
+
+/// The pull request a proposal opened or found, from GitHub's answer.
+fn proposed_of(p: &Value) -> Result<ProposedPull, CodeHostError> {
+    let number = p
+        .get("number")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| CodeHostError::Other("GitHub gave no number for the pull request".into()))?;
+    Ok(ProposedPull {
+        number: number.to_string(),
+        address: text_at(p, "/html_url")?,
+    })
 }
 
 /// What GitHub's answer means for the code host: no such repository or pull
@@ -789,6 +854,126 @@ impl CodeHost for GitHub {
 
     fn pull_ref(&self, number: &str) -> String {
         format!("refs/pull/{number}/head")
+    }
+
+    /// Through the Git Data API: a tree on the base head's tree, a commit of it on the base
+    /// head, and the branch made or moved to it with force, unless it already holds that tree
+    /// on that head. An open pull request from the branch is given before one is opened.
+    fn propose_files<'a>(
+        &'a self,
+        repo: &'a str,
+        base: Option<&'a str>,
+        branch: &'a str,
+        files: Vec<FileText>,
+        title: &'a str,
+        body: &'a str,
+    ) -> Call<'a, ProposedPull> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let base = match base {
+                Some(b) => b.to_string(),
+                None => text_at(
+                    &api.get(&format!("/repos/{repo}")).await?,
+                    "/default_branch",
+                )?,
+            };
+            let start = api
+                .branch_head(repo, &base)
+                .await?
+                .ok_or_else(|| CodeHostError::NotFound(format!("{repo} has no branch {base}")))?;
+            let start_tree = text_at(
+                &api.get(&format!("/repos/{repo}/git/commits/{start}"))
+                    .await?,
+                "/tree/sha",
+            )?;
+            let mut entries = Vec::new();
+            for f in files {
+                match f.text {
+                    Some(text) => entries.push(json!({
+                        "path": f.path, "mode": "100644", "type": "blob", "content": text
+                    })),
+                    None => {
+                        let at = format!("/repos/{repo}/contents/{}?ref={start}", f.path);
+                        if api.get_if(&at).await?.is_some() {
+                            entries.push(json!({
+                                "path": f.path, "mode": "100644", "type": "blob", "sha": null
+                            }));
+                        }
+                    }
+                }
+            }
+            let tree = text_at(
+                &api.post(
+                    &format!("/repos/{repo}/git/trees"),
+                    &json!({ "base_tree": start_tree, "tree": entries }),
+                )
+                .await?,
+                "/sha",
+            )?;
+            if tree == start_tree {
+                return Err(CodeHostError::Other(format!(
+                    "nothing to propose: {base} already holds the files as proposed"
+                )));
+            }
+            match api.branch_head(repo, branch).await? {
+                Some(old) => {
+                    let held = api.get(&format!("/repos/{repo}/git/commits/{old}")).await?;
+                    let parents: Vec<&str> = held["parents"]
+                        .as_array()
+                        .map(|ps| ps.iter().filter_map(|p| p["sha"].as_str()).collect())
+                        .unwrap_or_default();
+                    if text_at(&held, "/tree/sha")? != tree || parents != [start.as_str()] {
+                        let sha = api.commit(repo, title, &tree, &start).await?;
+                        api.patch(
+                            &format!("/repos/{repo}/git/refs/heads/{branch}"),
+                            &json!({ "sha": sha, "force": true }),
+                        )
+                        .await?;
+                    }
+                }
+                None => {
+                    let sha = api.commit(repo, title, &tree, &start).await?;
+                    api.post(
+                        &format!("/repos/{repo}/git/refs"),
+                        &json!({ "ref": format!("refs/heads/{branch}"), "sha": sha }),
+                    )
+                    .await?;
+                }
+            }
+            let owner = repo.split('/').next().unwrap_or_default();
+            let open = api
+                .get(&format!(
+                    "/repos/{repo}/pulls?head={owner}:{branch}&state=open"
+                ))
+                .await?;
+            if let Some(p) = open.as_array().and_then(|ps| ps.first()) {
+                return proposed_of(p);
+            }
+            let made = api
+                .post(
+                    &format!("/repos/{repo}/pulls"),
+                    &json!({ "title": title, "head": branch, "base": base, "body": body }),
+                )
+                .await?;
+            proposed_of(&made)
+        })
+    }
+
+    fn close_pull<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let route = format!("/repos/{repo}/pulls/{number}");
+            match pull_of(&api.get(&route).await?, None)?.state {
+                PullState::Merged => Err(CodeHostError::Other(format!(
+                    "pull request {number} has merged"
+                ))),
+                PullState::Closed => Ok(()),
+                PullState::Open => api
+                    .patch(&route, &json!({ "state": "closed" }))
+                    .await
+                    .map(|_| ()),
+            }
+        })
     }
 
     fn ci<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Vec<CheckRun>> {
@@ -1533,5 +1718,129 @@ mod tests {
                 .is_err_and(|e| e.to_string().contains("has not merged"))
         );
         assert!(wait(gh.merged_pull(WATCH, "999999999")).is_err());
+    }
+
+    fn file(path: &str, text: Option<&str>) -> FileText {
+        FileText {
+            path: path.into(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    /// The writes `fake` was sent, as (method, path), leaving reads out.
+    fn writes(fake: &Fake) -> Vec<(String, String)> {
+        fake.seen()
+            .into_iter()
+            .filter(|s| s.method != "GET")
+            .map(|s| (s.method, s.path))
+            .collect()
+    }
+
+    #[test]
+    fn a_proposal_commits_on_the_default_branchs_head_and_opens_one_pull_request() {
+        use crate::fixture::WATCH_AGENTS;
+        let fake = Fake::new();
+        let gh = fake.github();
+        let files = vec![
+            file("AGENTS.md", Some("Sam Vimes keeps the watch with Nobby.\n")),
+            file("docs/ORDERS.md", None),
+        ];
+        let call = || {
+            wait(gh.propose_files(
+                WATCH,
+                None,
+                "temet-work/gate-7",
+                files.clone(),
+                "gate-7: change AGENTS.md",
+                "The watch grows.",
+            ))
+        };
+        let first = call().expect("proposed");
+        assert_eq!(first.number, "70");
+        assert_eq!(first.address, format!("https://github.com/{WATCH}/pull/70"));
+        let repo = format!("/repos/{WATCH}");
+        assert_eq!(
+            writes(&fake),
+            [
+                ("POST".to_string(), format!("{repo}/git/trees")),
+                ("POST".to_string(), format!("{repo}/git/commits")),
+                ("POST".to_string(), format!("{repo}/git/refs")),
+                ("POST".to_string(), format!("{repo}/pulls")),
+            ]
+        );
+        let tree = fake
+            .seen()
+            .into_iter()
+            .find(|s| s.method == "POST")
+            .expect("a tree")
+            .body;
+        assert_eq!(
+            tree["tree"].as_array().map(Vec::len),
+            Some(1),
+            "a file main does not have is not deleted: {tree}"
+        );
+        assert_eq!(
+            fake.git()
+                .file_on("temet-work/gate-7", "AGENTS.md")
+                .as_deref(),
+            Some("Sam Vimes keeps the watch with Nobby.\n")
+        );
+        assert_eq!(
+            fake.git().file_on("main", "AGENTS.md").as_deref(),
+            Some(WATCH_AGENTS)
+        );
+        assert_eq!(call().expect("proposed again"), first);
+        assert_eq!(
+            writes(&fake).len(),
+            5,
+            "the same files again make a tree and no commit, branch or pull request"
+        );
+    }
+
+    #[test]
+    fn a_proposal_on_a_branch_that_exists_moves_it_with_force_and_gives_its_open_pull_request() {
+        use crate::fixture::{WATCH_BRANCH, WATCH_PROPOSED};
+        let fake = Fake::new();
+        let gh = fake.github();
+        let proposed = wait(gh.propose_files(
+            WATCH,
+            Some("main"),
+            WATCH_BRANCH,
+            vec![file("AGENTS.md", Some("Carrot keeps the watch.\n"))],
+            "gate-3: change AGENTS.md",
+            "",
+        ))
+        .expect("proposed");
+        assert_eq!(proposed.number, WATCH_PROPOSED);
+        let moved = fake
+            .seen()
+            .into_iter()
+            .find(|s| s.method == "PATCH")
+            .expect("the branch moved");
+        assert_eq!(
+            moved.path,
+            format!("/repos/{WATCH}/git/refs/heads/{WATCH_BRANCH}")
+        );
+        assert_eq!(moved.body["force"], true);
+        assert!(!writes(&fake).iter().any(|(_, p)| p.ends_with("/pulls")));
+        assert_eq!(
+            fake.git().file_on(WATCH_BRANCH, "AGENTS.md").as_deref(),
+            Some("Carrot keeps the watch.\n")
+        );
+    }
+
+    #[test]
+    fn closing_a_pull_request_closes_an_open_one_once_and_refuses_a_merged_one() {
+        use crate::fixture::WATCH_PROPOSED;
+        let fake = Fake::new();
+        let gh = fake.github();
+        wait(gh.close_pull(WATCH, WATCH_PROPOSED)).expect("closed");
+        let read = wait(gh.pull(WATCH, WATCH_PROPOSED, false)).expect("read");
+        assert_eq!(read.state, PullState::Closed);
+        wait(gh.close_pull(WATCH, WATCH_PROPOSED)).expect("closed again");
+        assert_eq!(writes(&fake).len(), 1);
+        assert!(
+            wait(gh.close_pull(WATCH, "57")).is_err_and(|e| e.to_string().contains("has merged"))
+        );
     }
 }

@@ -4,9 +4,10 @@
 pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};
 use ::codehost::{
-    BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullOfCommit, PullState, RunState,
+    BlockingCodeHost, CheckRun, Checks, CodeHostError, FileText, ProposedPull, Pull, PullOfCommit,
+    PullState, RunState,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The GitLab service.
 pub struct GitLab {
@@ -42,12 +43,49 @@ impl GitLab {
     }
 
     fn run(&mut self, args: &[&str]) -> Result<String, CodeHostError> {
-        self.transport.glab(args).map_err(|e| match classify(e) {
-            Failure::NotFound(e) => CodeHostError::NotFound(e),
-            Failure::Denied(e) => CodeHostError::Denied(e),
-            Failure::Other(e) => CodeHostError::Other(e),
-        })
+        self.transport.glab(args).map_err(failure)
     }
+
+    /// `glab api` at `path` with `args` after it, read as JSON.
+    fn api(&mut self, path: &str, args: &[&str]) -> Result<Value, CodeHostError> {
+        let mut all = vec!["api", path];
+        all.extend_from_slice(args);
+        let out = self.run(&all)?;
+        serde_json::from_str(&out).map_err(|e| parse_error("glab api", e))
+    }
+
+    /// `glab api` at `path`; none when GitLab has nothing there.
+    fn api_if(&mut self, path: &str) -> Result<Option<Value>, CodeHostError> {
+        match self.api(path, &[]) {
+            Ok(v) => Ok(Some(v)),
+            Err(CodeHostError::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn failure(e: String) -> CodeHostError {
+    match classify(e) {
+        Failure::NotFound(e) => CodeHostError::NotFound(e),
+        Failure::Denied(e) => CodeHostError::Denied(e),
+        Failure::Other(e) => CodeHostError::Other(e),
+    }
+}
+
+/// The merge request a proposal opened or found, from GitLab's answer.
+fn proposed_of(m: &Value) -> Result<ProposedPull, CodeHostError> {
+    let number = m
+        .get("iid")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| CodeHostError::Other("glab api gave no iid".into()))?;
+    let address = m
+        .get("web_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CodeHostError::Other("glab api gave no web_url".into()))?;
+    Ok(ProposedPull {
+        number: number.to_string(),
+        address: address.to_string(),
+    })
 }
 
 /// What a pipeline's status and jobs say. A failure is reported as soon as one
@@ -291,6 +329,124 @@ impl BlockingCodeHost for GitLab {
 
     fn pull_ref(&self, number: &str) -> String {
         format!("refs/merge-requests/{number}/head")
+    }
+
+    /// One commit through `repository/commits` on the base head, with `force` so the branch
+    /// is made or moved there, each file created, updated or deleted as the base head holds
+    /// it. An open merge request from the branch is given before one is opened.
+    fn propose_files(
+        &mut self,
+        repo: &str,
+        base: Option<&str>,
+        branch: &str,
+        files: Vec<FileText>,
+        title: &str,
+        body: &str,
+    ) -> Result<ProposedPull, CodeHostError> {
+        let project = encode(repo);
+        let at = format!("projects/{project}");
+        let base = match base {
+            Some(b) => b.to_string(),
+            None => self.api(&at, &[])?["default_branch"]
+                .as_str()
+                .ok_or_else(|| CodeHostError::Other("glab api gave no default_branch".into()))?
+                .to_string(),
+        };
+        let start =
+            self.api(&format!("{at}/repository/branches/{}", encode(&base)), &[])?["commit"]["id"]
+                .as_str()
+                .ok_or_else(|| CodeHostError::Other(format!("glab api gave no head of {base}")))?
+                .to_string();
+        let mut actions = Vec::new();
+        for f in files {
+            let held = self
+                .api_if(&format!(
+                    "{at}/repository/files/{}?ref={start}",
+                    encode(&f.path)
+                ))?
+                .is_some();
+            let action = match (&f.text, held) {
+                (Some(_), true) => "update",
+                (Some(_), false) => "create",
+                (None, true) => "delete",
+                (None, false) => continue,
+            };
+            let mut one = json!({ "action": action, "file_path": f.path });
+            if let Some(text) = f.text {
+                one["content"] = text.into();
+            }
+            actions.push(one);
+        }
+        if actions.is_empty() {
+            return Err(CodeHostError::Other(format!(
+                "nothing to propose: {base} already holds the files as proposed"
+            )));
+        }
+        let commit = json!({
+            "branch": branch, "start_sha": start, "force": true,
+            "commit_message": title, "actions": actions,
+        });
+        let path = format!("{at}/repository/commits");
+        self.transport
+            .glab_input(
+                &[
+                    "api",
+                    "-X",
+                    "POST",
+                    &path,
+                    "-H",
+                    "Content-Type: application/json",
+                    "--input",
+                    "-",
+                ],
+                &commit.to_string(),
+            )
+            .map_err(failure)?;
+        let open = self.api(
+            &format!(
+                "{at}/merge_requests?state=opened&source_branch={}",
+                encode(branch)
+            ),
+            &[],
+        )?;
+        if let Some(m) = open.as_array().and_then(|ms| ms.first()) {
+            return proposed_of(m);
+        }
+        let field = |k: &str, v: &str| format!("{k}={v}");
+        let made = self.api(
+            &format!("{at}/merge_requests"),
+            &[
+                "-X",
+                "POST",
+                "--raw-field",
+                &field("source_branch", branch),
+                "--raw-field",
+                &field("target_branch", &base),
+                "--raw-field",
+                &field("title", title),
+                "--raw-field",
+                &field("description", body),
+                "--raw-field",
+                "remove_source_branch=true",
+            ],
+        )?;
+        proposed_of(&made)
+    }
+
+    fn close_pull(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        let project = encode(repo);
+        match self.pull(repo, number, false)?.state {
+            PullState::Merged => Err(CodeHostError::Other(format!(
+                "merge request {number} has merged"
+            ))),
+            PullState::Closed => Ok(()),
+            PullState::Open => self
+                .api(
+                    &format!("projects/{project}/merge_requests/{number}"),
+                    &["-X", "PUT", "--raw-field", "state_event=close"],
+                )
+                .map(|_| ()),
+        }
     }
 
     fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError> {
@@ -870,6 +1026,112 @@ mod tests {
     fn runs_nothing_in_the_sandbox() {
         if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
             assert!(Cli.glab(&["--version"]).is_err());
+            assert!(Cli.glab_input(&["--version"], "{}").is_err());
         }
+    }
+
+    fn file(path: &str, text: Option<&str>) -> FileText {
+        FileText {
+            path: path.into(),
+            text: text.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_proposal_commits_with_force_from_the_default_branchs_head_and_opens_one_merge_request() {
+        use crate::fixture::{AGENTS, Proposing};
+        let glab = Proposing::default();
+        let mut host = GitLab::with(Box::new(glab.clone()));
+        let files = vec![
+            file("AGENTS.md", Some("Sam Vimes keeps the watch with Nobby.\n")),
+            file("docs/ORDERS.md", Some("Report to the Yard at dawn.\n")),
+            file("docs/OLD.md", None),
+        ];
+        let mut call = || {
+            host.propose_files(
+                REPO,
+                None,
+                "temet-work/gate-7",
+                files.clone(),
+                "gate-7: change AGENTS.md",
+                "The watch grows.",
+            )
+        };
+        let first = call().expect("proposed");
+        assert_eq!(first.number, "13");
+        assert_eq!(
+            first.address,
+            format!("https://gitlab.com/{REPO}/-/merge_requests/13")
+        );
+        assert_eq!(call().expect("proposed again"), first);
+        let repo = glab.repo.lock().expect("repo");
+        assert_eq!(repo.requests.len(), 2, "the older proposal's and this one");
+        assert_eq!(
+            repo.file_on("temet-work/gate-7", "AGENTS.md").as_deref(),
+            Some("Sam Vimes keeps the watch with Nobby.\n")
+        );
+        assert_eq!(
+            repo.file_on("temet-work/gate-7", "docs/ORDERS.md")
+                .as_deref(),
+            Some("Report to the Yard at dawn.\n")
+        );
+        assert_eq!(repo.file_on("main", "AGENTS.md").as_deref(), Some(AGENTS));
+        let commits = glab
+            .seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .filter(|a| a.iter().any(|w| w == "--input"))
+            .count();
+        assert_eq!(commits, 2, "each call commits once");
+    }
+
+    #[test]
+    fn a_proposal_on_a_branch_with_an_open_merge_request_gives_that_one() {
+        use crate::fixture::{PROPOSED, PROPOSED_BRANCH, Proposing};
+        let glab = Proposing::default();
+        let mut host = GitLab::with(Box::new(glab.clone()));
+        let proposed = host
+            .propose_files(
+                REPO,
+                Some("main"),
+                PROPOSED_BRANCH,
+                vec![file("AGENTS.md", Some("Carrot keeps the watch.\n"))],
+                "gate-3: change AGENTS.md",
+                "",
+            )
+            .expect("proposed");
+        assert_eq!(proposed.number, PROPOSED);
+        let repo = glab.repo.lock().expect("repo");
+        assert_eq!(repo.requests.len(), 1);
+        assert_eq!(
+            repo.file_on(PROPOSED_BRANCH, "AGENTS.md").as_deref(),
+            Some("Carrot keeps the watch.\n")
+        );
+    }
+
+    #[test]
+    fn closing_a_merge_request_closes_an_open_one_once_and_refuses_a_merged_one() {
+        use crate::fixture::{PROPOSED, Proposing};
+        let glab = Proposing::default();
+        let mut host = GitLab::with(Box::new(glab.clone()));
+        host.close_pull(REPO, PROPOSED).expect("closed");
+        assert_eq!(
+            host.pull(REPO, PROPOSED, false).expect("read").state,
+            PullState::Closed
+        );
+        host.close_pull(REPO, PROPOSED).expect("closed again");
+        let puts = glab
+            .seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .filter(|a| a.iter().any(|w| w == "PUT"))
+            .count();
+        assert_eq!(puts, 1);
+        assert!(
+            host.close_pull(REPO, "7")
+                .is_err_and(|e| e.to_string().contains("has merged"))
+        );
     }
 }

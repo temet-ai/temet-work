@@ -126,6 +126,44 @@
         }
       ]
     },
+    "FileText": {
+      "description": "One file a proposal writes: its path in the repository, and its whole text, or none to\ndelete it.",
+      "properties": {
+        "path": {
+          "description": "Its path from the repository's root.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Its whole text; none deletes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "ProposedPull": {
+      "description": "The open pull request that carries a proposal ([`CodeHost::propose_files`]).",
+      "properties": {
+        "address": {
+          "description": "Its web address.",
+          "type": "string"
+        },
+        "number": {
+          "description": "Its number.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "address"
+      ],
+      "type": "object"
+    },
     "Pull": {
       "description": "A pull request as its code host reports it.",
       "properties": {
@@ -411,6 +449,36 @@
           "required": [
             "method",
             "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The open pull request that carries the files.",
+          "properties": {
+            "method": {
+              "const": "propose_files",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/ProposedPull"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It is closed.",
+          "properties": {
+            "method": {
+              "const": "close_pull",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
           ],
           "type": "object"
         }
@@ -728,6 +796,93 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Puts files on a branch in one commit on the head of a base branch, and gives the open\npull request from it, opening one when there is none.",
+          "properties": {
+            "method": {
+              "const": "propose_files",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "base": {
+                  "description": "The branch the commit starts from and the pull request merges into; none for the\ndefault branch.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "body": {
+                  "description": "The pull request's description, when one is opened.",
+                  "type": "string"
+                },
+                "branch": {
+                  "description": "The branch the commit goes on.",
+                  "type": "string"
+                },
+                "files": {
+                  "description": "The files the commit writes or deletes.",
+                  "items": {
+                    "$ref": "#/$defs/FileText"
+                  },
+                  "type": "array"
+                },
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                },
+                "title": {
+                  "description": "The pull request's title, when one is opened.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "branch",
+                "files",
+                "title",
+                "body"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closes a pull request without merging it.",
+          "properties": {
+            "method": {
+              "const": "close_pull",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "number": {
+                  "description": "The pull request's number.",
+                  "type": "string"
+                },
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "number"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -787,5 +942,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work codehost contract",
-  "version": "1.2"
+  "version": "1.3"
 }

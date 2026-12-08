@@ -6,6 +6,33 @@
 pub trait Transport: Send {
     /// Runs `glab args…`; the error is what `glab` printed to stderr.
     fn glab(&mut self, args: &[&str]) -> Result<String, String>;
+
+    /// Runs `glab args…` with `input` on its standard input, for a request body
+    /// `--input -` reads.
+    fn glab_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
+        let _ = (args, input);
+        Err("this glab transport sends no request body".into())
+    }
+}
+
+/// What a finished `glab` run printed, or its error: stderr, else stdout.
+fn printed(out: &std::process::Output) -> Result<String, String> {
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = if err.trim().is_empty() {
+            String::from_utf8_lossy(&out.stdout)
+        } else {
+            err
+        };
+        Err(err.trim().to_string())
+    }
+}
+
+/// Whether the sandbox forbids running `glab`.
+fn sandboxed() -> bool {
+    std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty())
 }
 
 /// The real `glab`.
@@ -13,24 +40,39 @@ pub struct Cli;
 
 impl Transport for Cli {
     fn glab(&mut self, args: &[&str]) -> Result<String, String> {
-        if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
+        if sandboxed() {
             return Err("TEMET_WORK_SANDBOX is set: glab is not run".into());
         }
         let out = std::process::Command::new("glab")
             .args(args)
             .output()
             .map_err(|e| format!("cannot run glab: {e}"))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let err = if err.trim().is_empty() {
-                String::from_utf8_lossy(&out.stdout)
-            } else {
-                err
-            };
-            Err(err.trim().to_string())
+        printed(&out)
+    }
+
+    fn glab_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
+        use std::io::Write as _;
+        if sandboxed() {
+            return Err("TEMET_WORK_SANDBOX is set: glab is not run".into());
         }
+        let mut child = std::process::Command::new("glab")
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run glab: {e}"))?;
+        let written = child
+            .stdin
+            .take()
+            .map(|mut stdin| stdin.write_all(input.as_bytes()));
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("cannot run glab: {e}"))?;
+        if let Some(Err(e)) = written {
+            return Err(format!("cannot send glab its request body: {e}"));
+        }
+        printed(&out)
     }
 }
 
