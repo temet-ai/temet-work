@@ -675,6 +675,11 @@ fn each_arm_starts_under_its_cases_recorded_config_files() {
         "{}",
         report.text()
     );
+    let json = serde_json::to_string(&report).expect("json");
+    assert!(
+        json.contains("Case 2: no step recorded the config files"),
+        "{json}"
+    );
     assert!(
         !report.text().contains("Case 1: no step"),
         "{}",
