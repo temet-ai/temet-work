@@ -28,16 +28,6 @@ fn socket_folder() -> short_dir::ShortDir {
     short_dir::ShortDir::new()
 }
 
-/// A folder for one test's files, its sockets among them: under /tmp on macOS, named
-/// for the test's process, and under cargo's folder for test files elsewhere.
-fn test_folder(name: &str) -> std::path::PathBuf {
-    if cfg!(target_os = "macos") {
-        std::path::PathBuf::from(format!("/tmp/temet-work-{}-{name}", std::process::id()))
-    } else {
-        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
-    }
-}
-
 /// The machine file: ankh on the fake code host, one author at a time in a
 /// worktree of its checkout, and a group that does every stage as the fake
 /// runtime's agent. The group comes last, so a test can add a key to it.
@@ -616,9 +606,8 @@ fn an_issue_syncs_and_closes_through_the_example_tracker() {
     use temet_work_core::Event;
     use temet_work_core::ids::ProjectId;
 
-    let dir = test_folder("clacks-tracker");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a folder");
+    let folder = socket_folder();
+    let dir = folder.path();
     let file = dir.join("watch.json");
     std::fs::copy(
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ext/tracker/watch.json"),
@@ -700,7 +689,6 @@ fn an_issue_syncs_and_closes_through_the_example_tracker() {
     ] {
         assert!(!text.contains("octarine"), "a {what} holds the token");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A person keeps the project's agents in plan mode. A refiner cannot move the
@@ -2799,7 +2787,7 @@ fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
 /// from another machine and over TCP, with no process read.
 mod senders {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::Output;
     use std::sync::mpsc::Receiver;
     use temet_work::socket::{self, Pending, Reply, answer};
@@ -2808,14 +2796,6 @@ mod senders {
     use temet_work_core::model::{Decision, DecisionKind, Role, Rule, RuleState};
 
     const PLAN: &str = "checks:\n  - done_when: the clock strikes thirteen\n    proven_by: listening at midnight\n";
-
-    /// A fresh folder for one test, under cargo's folder for test files.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = crate::test_folder(&format!("senders-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch");
-        dir
-    }
 
     /// Answers what reaches `requests`, with the peer the socket read, until
     /// `client` ends; returns what it returned.
@@ -2924,7 +2904,8 @@ agent = "clerk"
     #[cfg(feature = "store-jsonl")]
     #[test]
     fn every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown() {
-        let log = scratch("log").join("events.jsonl");
+        let dir = crate::socket_folder();
+        let log = dir.path().join("events.jsonl");
         let _ = std::fs::remove_file(&log);
         let keep = temet_work::keep(&log, Default::default()).expect("log");
         let (mut host, starts) = host_from(
@@ -3001,9 +2982,9 @@ agent = "clerk"
 
     #[test]
     fn a_request_naming_an_agent_needs_that_agents_own_secret_through_the_command_line() {
-        let dir = scratch("cli");
-        let sock = dir.join("daemon.sock");
-        let plan = dir.join("plan.yaml");
+        let dir = crate::socket_folder();
+        let sock = dir.path().join("daemon.sock");
+        let plan = dir.path().join("plan.yaml");
         std::fs::write(&plan, PLAN).expect("plan");
         let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let (mut host, starts) = host();
@@ -3077,7 +3058,8 @@ agent = "clerk"
     #[test]
     fn an_agent_acts_through_mcp_with_its_secret_and_is_refused_without_it() {
         use std::io::Write;
-        let sock = scratch("mcp").join("daemon.sock");
+        let dir = crate::socket_folder();
+        let sock = dir.path().join("daemon.sock");
         let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let (mut host, starts) = host();
         host.advance(0).expect("sync");
@@ -3312,7 +3294,8 @@ agent = "clerk"
 
     #[test]
     fn a_person_command_from_an_agent_with_its_variables_unset_is_refused_and_a_persons_is_done() {
-        let sock = scratch("tree").join("daemon.sock");
+        let dir = crate::socket_folder();
+        let sock = dir.path().join("daemon.sock");
         let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let mut host = tree_host(
             &[("author-1", Role::Author, "carrot-secret")],
@@ -3371,9 +3354,9 @@ agent = "clerk"
 
     #[test]
     fn an_agent_without_its_variables_is_refused_a_persons_commands_on_every_transport() {
-        let dir = scratch("every");
-        let sock = dir.join("daemon.sock");
-        let xdg = dir.join("xdg");
+        let dir = crate::socket_folder();
+        let sock = dir.path().join("daemon.sock");
+        let xdg = dir.path().join("xdg");
         let file = xdg.join("temet-work/person-token");
         temet_work::token::make_person(&file, false).expect("person token");
         let person = temet_work::token::read_as(&file, temet_work::token::Kind::Person)
@@ -3464,7 +3447,8 @@ agent = "clerk"
 
     #[test]
     fn a_person_command_through_the_relay_needs_the_person_token_and_reads_pass() {
-        let sock = scratch("relay").join("daemon.sock");
+        let dir = crate::socket_folder();
+        let sock = dir.path().join("daemon.sock");
         let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let stub = stub_ssh("senders-relay", &sock, None);
         let mut host = tree_host(&[], Stage::Arbitration { round: 3 });
@@ -3905,7 +3889,11 @@ mod reads {
     /// A test's own folder, removed when the test ends. Its git repositories
     /// live on tmpfs (`/dev/shm`) where the machine has it: on a disk other
     /// tests are writing to, as on CI, each git command can wait seconds.
-    struct Scratch(PathBuf);
+    struct Scratch(
+        PathBuf,
+        #[expect(dead_code, reason = "removes the folder when dropped")]
+        Option<crate::short_dir::ShortDir>,
+    );
 
     impl std::ops::Deref for Scratch {
         type Target = PathBuf;
@@ -3922,17 +3910,17 @@ mod reads {
 
     fn scratch(name: &str) -> Scratch {
         let shm = Path::new("/dev/shm");
-        let dir = if shm.is_dir() {
-            shm.join(format!(
-                "temet-work-daemon-reads-{}-{name}",
-                std::process::id()
-            ))
-        } else {
-            crate::test_folder(&format!("daemon-reads-{name}"))
-        };
+        if !shm.is_dir() {
+            let short = crate::socket_folder();
+            return Scratch(short.path().to_path_buf(), Some(short));
+        }
+        let dir = shm.join(format!(
+            "temet-work-daemon-reads-{}-{name}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
-        Scratch(dir)
+        Scratch(dir, None)
     }
 
     /// Answers `n` requests from `requests` as the daemon does: a read of code

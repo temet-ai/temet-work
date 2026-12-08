@@ -216,9 +216,15 @@ fn shim_dir(t: &Tree, with_shasum: bool) -> (PathBuf, PathBuf) {
     (bin, log)
 }
 
+/// A tool in the repository that prints a path and fails.
+const FAILS_AFTER_A_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/tools/fails-after-a-path"
+);
+
 #[test]
 fn failed_listing_hashing_sizing_or_reading_never_reports_a_complete_corpus() {
-    use std::os::unix::fs::PermissionsExt as _;
+    let path = system_path();
     for (tool, why) in [
         ("find", "cannot list"),
         ("wc", "cannot size"),
@@ -227,13 +233,16 @@ fn failed_listing_hashing_sizing_or_reading_never_reports_a_complete_corpus() {
     ] {
         let t = Tree::new(&format!("failed-{tool}"));
         t.put("CLAUDE.md", b"Sam Vimes walks the beat\n");
-        let (bin, _) = shim_dir(&t, true);
-        let shim = bin.join(tool);
-        std::fs::remove_file(&shim).expect("remove the shim, never its target");
-        std::fs::write(&shim, "#!/bin/sh\nprintf './CLAUDE.md\\n'\nexit 1\n")
-            .expect("failing tool");
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
+        let bin = t.root.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        for linked in ["find", "sort", "wc", "tr", "cut", "base64", "sha256sum"] {
+            if linked == tool || (linked == "sha256sum" && tool == "shasum") {
+                continue;
+            }
+            let real = on_path(linked, &path).unwrap_or_else(|| panic!("{linked} is on PATH"));
+            std::os::unix::fs::symlink(real, bin.join(linked)).expect("link");
+        }
+        std::os::unix::fs::symlink(FAILS_AFTER_A_PATH, bin.join(tool)).expect("failing tool");
         let dir = Dir::Path(t.config().display().to_string());
         let out = sh(
             &corpus::script(&dir, &rules()),

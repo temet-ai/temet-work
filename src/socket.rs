@@ -2129,6 +2129,10 @@ fn changed_setting(
 }
 
 #[cfg(test)]
+#[path = "../tests/short_dir/mod.rs"]
+mod short_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2470,13 +2474,29 @@ mod tests {
         );
     }
 
-    /// A short, process-specific socket path, also in deeply nested worktrees.
-    fn socket_at(name: &str) -> PathBuf {
-        let dir = PathBuf::from("/tmp");
-        std::fs::create_dir_all(&dir).expect("scratch");
-        let path = dir.join(format!("{}-{name}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        path
+    /// A socket path in a [`short_dir::ShortDir`] of its own, removed with it.
+    struct Socket(
+        PathBuf,
+        #[expect(dead_code, reason = "removes the folder when dropped")] short_dir::ShortDir,
+    );
+
+    impl std::ops::Deref for Socket {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Socket {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    /// A short socket path of its own, also in deeply nested worktrees.
+    fn socket_at(name: &str) -> Socket {
+        let dir = short_dir::ShortDir::new();
+        Socket(dir.path().join(format!("{name}.sock")), dir)
     }
 
     const STATUS: &str = r#"{"by":null,"command":{"command":"status"}}"#;
@@ -2617,7 +2637,9 @@ mod tests {
         let id = "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b";
         let path = socket_at("note-lost-once");
         let daemon = dropping(&path, 1);
-        let local = Local { path: path.clone() };
+        let local = Local {
+            path: path.to_path_buf(),
+        };
         let reply = send_request(&local, &note(id));
         let lines = daemon.join().expect("daemon");
         let _ = std::fs::remove_file(&path);
@@ -2633,7 +2655,9 @@ mod tests {
 
         let path = socket_at("note-lost-twice");
         let daemon = dropping(&path, 2);
-        let local = Local { path: path.clone() };
+        let local = Local {
+            path: path.to_path_buf(),
+        };
         let why = send_request(&local, &note(id)).expect_err("lost twice");
         drop(UnixStream::connect(&path));
         let lines = daemon.join().expect("daemon");
@@ -2644,7 +2668,9 @@ mod tests {
 
         let path = socket_at("status-lost");
         let daemon = dropping(&path, 1);
-        let local = Local { path: path.clone() };
+        let local = Local {
+            path: path.to_path_buf(),
+        };
         let why = send_request(&local, &status(None)).expect_err("lost");
         drop(UnixStream::connect(&path));
         let lines = daemon.join().expect("daemon");

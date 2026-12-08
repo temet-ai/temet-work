@@ -24,19 +24,31 @@ const AT_ONCE: Duration = Duration::from_secs(1);
 /// each wait adds this much to the crate's time under the test budget.
 const QUIET: Duration = Duration::from_millis(20);
 
+mod short_dir;
+
+/// A socket path in a [`short_dir::ShortDir`] of its own, removed with it.
+struct Socket(
+    PathBuf,
+    #[expect(dead_code, reason = "removes the folder when dropped")] short_dir::ShortDir,
+);
+
+impl std::ops::Deref for Socket {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Socket {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// A socket path of its own for one test.
-fn path(name: &str) -> PathBuf {
-    let near = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("event-loop");
-    let long = near.join(format!("{name}.sock")).as_os_str().len() >= 104;
-    let dir = if cfg!(target_os = "macos") || long {
-        PathBuf::from(format!("/tmp/temet-work-{}-event-loop", std::process::id()))
-    } else {
-        near
-    };
-    std::fs::create_dir_all(&dir).expect("test folder");
-    let p = dir.join(format!("{name}.sock"));
-    let _ = std::fs::remove_file(&p);
-    p
+fn path(name: &str) -> Socket {
+    let dir = short_dir::ShortDir::new();
+    Socket(dir.path().join(format!("{name}.sock")), dir)
 }
 
 /// The person token every request here carries.

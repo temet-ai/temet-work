@@ -18,6 +18,7 @@ struct Two {
     herdr: FakeRunner,
     emulated: Emulated,
     tmux: Tmux,
+    _scripts: short_dir::ShortDir,
 }
 
 /// [`CONFIG`] with the group refining two issues at once and `extra` added
@@ -30,7 +31,7 @@ fn config(global: &str, project: &str) -> String {
     format!("{global}\n{with_project}refining_at_once = 2\n")
 }
 
-fn two(name: &str, config: &str) -> Two {
+fn two(config: &str) -> Two {
     let mut trackers = tracker::Trackers::default();
     trackers.add(Box::new(FakeTracker {
         issues: vec![tracked("city/ankh", "1", 1), tracked("city/ankh", "2", 2)],
@@ -38,8 +39,7 @@ fn two(name: &str, config: &str) -> Two {
     }));
     let herdr = FakeRunner::named("herdr").prints("-c", "done\n");
     let emulated = Emulated::default();
-    let scripts = test_folder(&format!("tmux-{name}"));
-    let _ = std::fs::remove_dir_all(&scripts);
+    let scripts = socket_folder();
     let tmux = Tmux::default()
         .shell(Arc::new(emulated.clone()))
         .scripts(&scripts)
@@ -65,6 +65,7 @@ fn two(name: &str, config: &str) -> Two {
         herdr,
         emulated,
         tmux,
+        _scripts: scripts,
     }
 }
 
@@ -97,7 +98,7 @@ fn status(t: &Two) -> String {
 
 #[test]
 fn a_runner_set_to_tmux_globally_starts_every_agent_in_tmux() {
-    let mut t = two("global", &config("[settings]\nrunner = \"tmux\"\n", ""));
+    let mut t = two(&config("[settings]\nrunner = \"tmux\"\n", ""));
     t.host.advance(0).expect("sync");
     let (herdr, tmux) = started(&t);
     assert_eq!(herdr, Vec::<String>::new());
@@ -112,10 +113,7 @@ fn a_runner_set_to_tmux_globally_starts_every_agent_in_tmux() {
 
 #[test]
 fn a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux() {
-    let mut t = two(
-        "project",
-        &config("", "\n[project.settings]\nrunner = \"tmux\"\n"),
-    );
+    let mut t = two(&config("", "\n[project.settings]\nrunner = \"tmux\"\n"));
     t.host.advance(0).expect("sync");
     let (herdr, tmux) = started(&t);
     assert_eq!(herdr, Vec::<String>::new());
@@ -124,7 +122,7 @@ fn a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux() {
 
 #[test]
 fn with_no_runner_set_every_agent_starts_on_the_builds_default() {
-    let mut t = two("default", &config("", ""));
+    let mut t = two(&config("", ""));
     t.host.advance(0).expect("sync");
     let (herdr, tmux) = started(&t);
     assert_eq!(
@@ -143,8 +141,8 @@ fn person(t: &mut Two, command: Command) {
 
 /// Two issues, with a person's `runner = "tmux"` for ankh#2 only, set while
 /// the daemon is held after the first sync, before any agent starts.
-fn one_each(name: &str) -> Two {
-    let mut t = two(name, &config("", ""));
+fn one_each() -> Two {
+    let mut t = two(&config("", ""));
     person(&mut t, Command::Hold);
     t.host.advance(0).expect("sync");
     person(
@@ -163,7 +161,7 @@ fn one_each(name: &str) -> Two {
 
 #[test]
 fn a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux() {
-    let t = one_each("task");
+    let t = one_each();
     let (herdr, tmux) = started(&t);
     assert_eq!(herdr, vec!["refiner-1".to_string()]);
     assert_eq!(
@@ -176,7 +174,7 @@ fn a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux() {
 
 #[test]
 fn two_issues_run_at_once_one_on_herdr_and_one_on_tmux() {
-    let mut t = one_each("both");
+    let mut t = one_each();
     let (one, two) = (AgentId::new("refiner-1"), AgentId::new("refiner-2"));
     let live = |t: &Two| {
         t.host
@@ -224,7 +222,7 @@ fn two_issues_run_at_once_one_on_herdr_and_one_on_tmux() {
 
 #[test]
 fn an_unreadable_tmux_screen_shows_unknown_in_status() {
-    let mut t = two("unknown", &config("[settings]\nrunner = \"tmux\"\n", ""));
+    let mut t = two(&config("[settings]\nrunner = \"tmux\"\n", ""));
     t.host.advance(0).expect("sync");
     t.emulated
         .set_screen("refiner-1-1", "✢ Thinking… (2s)\n  esc to interrupt\n");
