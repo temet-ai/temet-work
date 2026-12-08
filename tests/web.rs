@@ -577,7 +577,6 @@ fn commands() -> Vec<Command> {
         },
         Command::StartStep {
             brief: None,
-            spans: Vec::new(),
             runtime: None,
             model: None,
             effort: None,

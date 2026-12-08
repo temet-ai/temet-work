@@ -486,7 +486,6 @@ fn step(n: u32, stage: &str, started: u64, ended: u64, runtime: Option<&str>) ->
         was: None,
         body: serde_json::Map::new(),
         brief: Some("brief-key".into()),
-        spans: Vec::new(),
         runtime: runtime.map(String::from),
         model: Some("sonnet".into()),
         effort: None,

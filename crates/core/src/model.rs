@@ -1774,10 +1774,6 @@ pub struct IssueStep {
     /// ([`crate::records::text_key`]); none when the client sent none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
-    /// Where each passage of that brief lies in it, as the client sent them;
-    /// none when it sent none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub spans: Vec<crate::variants::Span>,
     /// The runtime the step ran under, as the client named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,

@@ -692,7 +692,6 @@ mod tests {
                 Object::Step(IssueStep {
                     model: None,
                     brief: None,
-                    spans: Vec::new(),
                     runtime: None,
                     effort: None,
                     session: None,

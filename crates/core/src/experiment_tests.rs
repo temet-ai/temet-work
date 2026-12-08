@@ -191,7 +191,6 @@ impl Run {
     fn step(&mut self, issue: &IssueId) {
         let step = IssueStep {
             brief: None,
-            spans: Vec::new(),
             runtime: None,
             model: None,
             effort: None,

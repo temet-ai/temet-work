@@ -111,10 +111,11 @@ impl Part for Replays {
         true
     }
 
-    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let Effect::Replay {
             offering,
             project,
+            role,
             stage,
             set,
             change,
@@ -126,16 +127,25 @@ impl Part for Replays {
             return Outcome::NotMine;
         };
         let (id, set) = (*offering, *set);
+        let lost = |why: String| Outcome::Done {
+            events: vec![Event::OfferingReplayLost { id, set, why }],
+            effects: Vec::new(),
+        };
         let variant = match change.variant_file() {
             Ok(v) => v,
-            Err(why) => {
-                return Outcome::Done {
-                    events: vec![Event::OfferingReplayLost { id, set, why }],
-                    effects: Vec::new(),
-                };
-            }
+            Err(why) => return lost(why),
         };
-        let args = args(&project.to_string(), stage, set, *budget_cents, id);
+        let mut args = args(&project.to_string(), stage, set, *budget_cents, id);
+        if change.changes_brief() {
+            let control = match world.agent_control(project, *role) {
+                Ok(c) => c,
+                Err(why) => return lost(format!("the replay started no agent: {why}")),
+            };
+            match serde_json::to_string(&control) {
+                Ok(json) => args.extend(["--control-agent".to_string(), json]),
+                Err(e) => return lost(format!("the agent control: {e}")),
+            }
+        }
         let named = cases.clone();
         let lost_named = named.clone();
         let replayer = self.replayer.clone();
@@ -220,12 +230,15 @@ mod tests {
     }
 
     fn run(part: &mut Replays, effect: &Effect) -> Vec<Event> {
-        let w = World::default();
-        match part.carry_out(effect, &w, 0) {
+        run_on(part, effect, &World::default())
+    }
+
+    fn run_on(part: &mut Replays, effect: &Effect, w: &World) -> Vec<Event> {
+        match part.carry_out(effect, w, 0) {
             Outcome::Later {
                 work: Work::Blocking(call),
                 ..
-            } => match part.settled(call.run(), &w, 0) {
+            } => match part.settled(call.run(), w, 0) {
                 Outcome::Done { events, .. } => events,
                 other => panic!("{other:?}"),
             },
@@ -269,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_brief_passage_change_runs_the_command_with_its_piece_in_the_variant_file() {
+    fn a_brief_passage_change_runs_on_the_newest_agent_with_spans_and_none_without_one() {
         let fake = Arc::new(Fake::default());
         let mut part = Replays::new(fake.clone());
         let rules = ReplayChange::Corpus(temet_work_core::variants::Variant {
@@ -281,14 +294,39 @@ mod tests {
                 text: Some("One rule.".into()),
             }],
         });
-        let events = run(&mut part, &replay(rules, Side::Working));
+        let effect = replay(rules, Side::Working);
+        let events = run(&mut part, &effect);
         assert!(matches!(
             events.as_slice(),
-            [Event::OfferingReplayLost {
-                set: Side::Working,
-                ..
-            }]
+            [Event::OfferingReplayLost { set: Side::Working, why, .. }]
+                if why.contains("no reviewer agent of ankh")
         ));
+        assert!(fake.calls.lock().expect("calls").is_empty());
+
+        let mut w = World::default();
+        w.apply(&Event::TextKept {
+            project: ProjectId::new("ankh"),
+            key: temet_work_core::records::spans_key("sha256:beat"),
+            version: 1,
+            at_ms: 0,
+        });
+        w.apply(&Event::AgentStarted {
+            effort: None,
+            brief: Some("sha256:beat".into()),
+            base: None,
+            issue_text: None,
+            agent: temet_work_core::ids::AgentId::new("reviewer-3"),
+            group: temet_work_core::ids::GroupId::new("watch"),
+            role: Role::Reviewer,
+            issue: Some(temet_work_core::ids::IssueId::new("ankh", "7")),
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            folder: None,
+            secret_digest: None,
+            runtime: Some("clacks".into()),
+            model: Some("sonnet".into()),
+            session_id: None,
+        });
+        run_on(&mut part, &effect, &w);
         let calls = fake.calls.lock().expect("calls");
         assert_eq!(calls.len(), 1);
         assert!(
@@ -296,6 +334,15 @@ mod tests {
             "{}",
             calls[0].1
         );
+        let at = calls[0]
+            .0
+            .iter()
+            .position(|a| a == "--control-agent")
+            .expect("the agent control");
+        let control: temet_work_core::replay::AgentControl =
+            serde_json::from_str(&calls[0].0[at + 1]).expect("its JSON");
+        assert_eq!(control.agent, "reviewer-3");
+        assert_eq!(control.brief, "sha256:beat");
         drop(calls);
         assert!(part.takes_replays());
         assert!(matches!(

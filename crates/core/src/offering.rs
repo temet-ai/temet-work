@@ -584,6 +584,15 @@ pub enum ReplayChange {
 }
 
 impl ReplayChange {
+    /// Whether it changes passages of the brief, so its replay's control is an
+    /// agent's recorded launch text ([`World::agent_control`]).
+    pub fn changes_brief(&self) -> bool {
+        match self {
+            Self::Corpus(v) => v.pieces.iter().any(|p| p.place == Place::Brief),
+            Self::Agent { .. } => false,
+        }
+    }
+
     /// The variant file `temet-work replay --variant` reads for it, or why it cannot
     /// be written.
     pub fn variant_file(&self) -> Result<String, String> {
@@ -1265,6 +1274,7 @@ impl World {
             account,
             variant: None,
             variant_folder: None,
+            spans: Vec::new(),
             brief: crate::launch::Brief {
                 runtime: chosen.runtime,
                 model: chosen.model,
@@ -1480,6 +1490,40 @@ impl World {
             _ => {}
         }
         command
+    }
+
+    /// The control of a replay of a change to `role`'s brief passages on `project`: the
+    /// newest agent of that role there with a runtime, model and launch text whose spans
+    /// are kept ([`crate::records::spans_key`]); or why there is none.
+    pub fn agent_control(
+        &self,
+        project: &ProjectId,
+        role: Role,
+    ) -> Result<crate::replay::AgentControl, String> {
+        self.agents
+            .values()
+            .filter(|a| a.role == role && a.issue.as_ref().is_some_and(|i| i.project == *project))
+            .filter_map(|a| {
+                let brief = a.brief.clone()?;
+                self.text_mark(project, &crate::records::spans_key(&brief))?;
+                let control = crate::replay::AgentControl {
+                    agent: a.id.to_string(),
+                    runtime: a.runtime.clone()?,
+                    model: a.model.clone()?,
+                    effort: a.effort.clone(),
+                    brief,
+                };
+                Some((a.started, control))
+            })
+            .max_by_key(|(started, _)| *started)
+            .map(|(_, control)| control)
+            .ok_or_else(|| {
+                format!(
+                    "no {} agent of {project} recorded its runtime, model and a brief whose \
+                     passage spans are kept, so a brief piece has no recorded brief to go into",
+                    role.name()
+                )
+            })
     }
 
     /// The paths a corpus record names for `stage`: every file of a step of

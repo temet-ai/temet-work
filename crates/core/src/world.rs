@@ -2942,6 +2942,27 @@ impl World {
             .as_ref()
             .map(crate::variants::Variant::passages)
             .unwrap_or_default();
+        let (written, spans) = brief::written(
+            role,
+            i,
+            self.source_name(issue),
+            &self.area_repos(issue),
+            brief::Workplace {
+                folder: path,
+                shared: false,
+                reads,
+                held,
+                notes: self.brief_notes_on(issue, &self.repos_of(i), role),
+                issue_notes: self
+                    .brief_notes_for(issue, role)
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+                passages,
+            },
+            &self.pulled(i),
+            &self.rules_for(issue, group),
+        );
         Some(Launch {
             agent,
             group: group.clone(),
@@ -2951,39 +2972,18 @@ impl World {
             account,
             variant,
             variant_folder,
-            brief: {
-                crate::launch::Brief {
-                    runtime: chosen.runtime,
-                    model: chosen.model,
-                    effort: chosen.effort,
-                    permission: self
-                        .setting_text(issue, Some(role), "permission")
-                        .unwrap_or_default(),
-                    compact_at: self.setting_count(issue, Some(role), "compact_at"),
-                    subagent_model: self.setting_text(issue, Some(role), "subagent_model"),
-                    ..brief::write(
-                        role,
-                        i,
-                        self.source_name(issue),
-                        &self.area_repos(issue),
-                        brief::Workplace {
-                            folder: path,
-                            shared: false,
-                            reads,
-                            held,
-                            notes: self.brief_notes_on(issue, &self.repos_of(i), role),
-                            issue_notes: self
-                                .brief_notes_for(issue, role)
-                                .into_iter()
-                                .cloned()
-                                .collect(),
-                            passages,
-                        },
-                        &self.pulled(i),
-                        &self.rules_for(issue, group),
-                    )
-                }
+            brief: crate::launch::Brief {
+                runtime: chosen.runtime,
+                model: chosen.model,
+                effort: chosen.effort,
+                permission: self
+                    .setting_text(issue, Some(role), "permission")
+                    .unwrap_or_default(),
+                compact_at: self.setting_count(issue, Some(role), "compact_at"),
+                subagent_model: self.setting_text(issue, Some(role), "subagent_model"),
+                ..written
             },
+            spans,
         })
     }
 

@@ -243,8 +243,17 @@ fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
     assert_eq!(agent.machine, MachineId::new(crate::world::LOCAL));
     assert!(h.problems().is_empty(), "{:?}", h.problems());
     let logged = logged(&h);
-    assert_eq!(logged.len(), 5);
-    assert!(matches!(logged[4], Event::AgentStarted { .. }));
+    assert_eq!(logged.len(), 6);
+    let Event::AgentStarted {
+        brief: Some(brief), ..
+    } = &logged[4]
+    else {
+        panic!("{:?}", logged[4]);
+    };
+    assert!(matches!(
+        &logged[5],
+        Event::TextKept { key, .. } if *key == crate::records::spans_key(brief)
+    ));
 }
 
 #[test]

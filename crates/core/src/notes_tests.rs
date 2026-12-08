@@ -594,7 +594,6 @@ fn with_steps() -> World {
     for stage in ["plan", "implement", "review"] {
         let start = Command::StartStep {
             brief: None,
-            spans: Vec::new(),
             runtime: None,
             model: None,
             effort: None,
@@ -703,7 +702,6 @@ fn a_note_may_not_name_an_imported_step_an_import_can_renumber() {
         None,
         &Command::StartStep {
             brief: None,
-            spans: Vec::new(),
             runtime: None,
             model: None,
             effort: None,

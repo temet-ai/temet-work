@@ -281,9 +281,22 @@ impl<'a> Replay<'a> {
         }
         let texts = |key: &str| briefs.get(key).cloned();
         let recorded = |s: ReplayStage| newest_setup(&steps, &texts, s);
-        let control = match &opts.control.stage {
-            Some(s) => s.clone(),
-            None => recorded(stage)?,
+        let control = match (&opts.control.stage, &opts.control.agent) {
+            (Some(s), _) => s.clone(),
+            (None, Some(a)) => {
+                let mut kept = |key: &str| -> Result<String, String> {
+                    source.text(&opts.project, key)?.ok_or_else(|| {
+                        format!(
+                            "agent {}'s text {key} is not kept, so it gives no control",
+                            a.agent
+                        )
+                    })
+                };
+                let brief = kept(&a.brief)?;
+                let spans = kept(&temet_work_core::records::spans_key(&a.brief))?;
+                a.setup(brief, &spans)?
+            }
+            (None, None) => recorded(stage)?,
         };
         let scorer = match (stage, &opts.control.scorer) {
             (ReplayStage::Plan, Some(s)) => Some(s.clone()),
@@ -488,7 +501,6 @@ impl<'a> Replay<'a> {
             again,
             expect: None,
             brief: Some(setup.brief.clone()),
-            spans: setup.spans.clone(),
             runtime: Some(setup.runtime.clone()),
             model: Some(setup.model.clone()),
             effort: setup.effort.clone(),

@@ -151,6 +151,7 @@ impl crate::Host {
             _ => return Vec::new(),
         };
         let mut asks = Vec::new();
+        let mut kept = Vec::new();
         for event in events.iter_mut() {
             let Event::AgentStarted {
                 agent,
@@ -168,8 +169,21 @@ impl crate::Host {
             }
             let mut texts = Vec::new();
             let task = launch.brief.task.clone();
-            *brief = Some(records::text_key(&task));
-            texts.push((records::text_key(&task), task));
+            let key = records::text_key(&task);
+            *brief = Some(key.clone());
+            if !launch.spans.is_empty()
+                && let Ok(json) = serde_json::to_string(&launch.spans)
+            {
+                let spans = records::spans_key(&key);
+                kept.push(Event::TextKept {
+                    project: issue.project.clone(),
+                    key: spans.clone(),
+                    version: 1,
+                    at_ms: 0,
+                });
+                texts.push((spans, json));
+            }
+            texts.push((key, task));
             *base = self.world().base_of(issue, launch.folder.as_ref());
             if let Some((key, text)) = self.issue_text_kept(issue) {
                 *issue_text = Some(key.clone());
@@ -199,6 +213,7 @@ impl crate::Host {
                 }),
             });
         }
+        events.extend(kept);
         asks
     }
 }

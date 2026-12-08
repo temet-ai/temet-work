@@ -258,7 +258,6 @@ fn loaded(w: &mut World, paths: &[&str]) {
         .collect();
     let mut step = crate::model::IssueStep {
         brief: None,
-        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -1567,10 +1566,79 @@ fn in_the_brief(passage: &str, text: &str) -> Piece {
     }
 }
 
+/// The start of author `id` on ankh#7 with the launch text key `brief`, and, when
+/// `spans`, the mark of that text's kept passage spans.
+fn author_started(w: &mut World, id: &str, brief: &str, spans: bool) {
+    if spans {
+        w.apply(&Event::TextKept {
+            project: ankh(),
+            key: crate::records::spans_key(brief),
+            version: 1,
+            at_ms: 0,
+        });
+    }
+    w.apply(&Event::AgentStarted {
+        effort: Some("high".into()),
+        brief: Some(brief.into()),
+        base: None,
+        issue_text: None,
+        agent: AgentId::new(id),
+        group: watch(),
+        role: Role::Author,
+        issue: Some(crate::ids::IssueId::new("ankh", "7")),
+        machine: MachineId::new(LOCAL),
+        folder: None,
+        secret_digest: None,
+        runtime: Some("clacks".into()),
+        model: Some("sonnet".into()),
+        session_id: None,
+    });
+}
+
 #[test]
-fn a_brief_passage_no_working_case_marks_loses_at_the_working_set_with_why() {
-    use crate::replay::{AskedBy, ReplayStage, Report, Session, Setup};
+fn a_brief_change_is_replayed_on_the_newest_agents_recorded_brief_at_its_spans() {
     let mut w = world(500);
+    author_started(&mut w, "author-1", "sha256:old", true);
+    author_started(&mut w, "author-2", "sha256:new", true);
+    author_started(&mut w, "author-3", "sha256:plain", false);
+    let control = w
+        .agent_control(&ankh(), Role::Author)
+        .expect("an author with spans");
+    assert_eq!(
+        (control.agent.as_str(), control.brief.as_str()),
+        ("author-2", "sha256:new")
+    );
+    let (head, notes, rules) = ("Walk the beat.\n", "Record notes.\n\n", "\n\nRule one.\n");
+    let brief = format!("{head}{notes}{rules}");
+    let at = head.len() + notes.len();
+    let spans = format!(
+        r#"[{{"passage":"notes","start":{},"end":{at}}},{{"passage":"rules","start":{at},"end":{}}}]"#,
+        head.len(),
+        brief.len()
+    );
+    let setup = control.setup(brief, &spans).expect("a setup");
+    let notes_out = Piece {
+        place: Place::Brief,
+        path: "notes".into(),
+        action: Do::Withhold,
+        text: None,
+    };
+    let variant =
+        crate::replay::Variant::Pieces(vec![notes_out, in_the_brief("rules", "One rule.")]);
+    let (shaped, _) = variant.apply(&setup, None).expect("applied");
+    let s = &shaped.sessions[0];
+    assert_eq!(s.brief, format!("{head}One rule.\n\n"));
+    assert_eq!(
+        (s.runtime.as_str(), s.model.as_str(), s.effort.as_deref()),
+        ("clacks", "sonnet", Some("high"))
+    );
+    assert!(control.setup("short".into(), &spans).is_err());
+}
+
+#[test]
+fn a_brief_change_with_no_agent_whose_spans_are_kept_loses_at_the_working_set_with_why() {
+    let mut w = world(500);
+    author_started(&mut w, "author-1", "sha256:plain", false);
     let agent = analysing(&mut w);
     let id = offered(
         &mut w,
@@ -1585,35 +1653,18 @@ fn a_brief_passage_no_working_case_marks_loses_at_the_working_set_with_why() {
             _ => None,
         })
         .expect("a working-set replay");
-    let read = |_: &str| -> Result<String, String> { Err("no file".into()) };
-    let variant = crate::replay::Variant::parse(
-        &change.variant_file().expect("a file"),
-        ReplayStage::Implement,
-        &read,
-    )
-    .expect("the replay reads it");
-    let control = Setup {
-        sessions: vec![Session {
-            runtime: "clacks".into(),
-            model: "sonnet".into(),
-            effort: None,
-            agent: None,
-            brief: "Walk the beat.".into(),
-            spans: Vec::new(),
-        }],
-    };
-    let why = variant
-        .apply(&control, None)
-        .expect_err("no span for rules");
-    let report = Report::refused(
-        "ankh",
-        ReplayStage::Implement,
-        AskedBy::Gate(format!("offering-{}", id.0)),
-        why,
-    );
+    assert!(change.changes_brief());
+    let why = w
+        .agent_control(&ankh(), Role::Author)
+        .expect_err("no author's spans are kept");
+    assert!(why.contains("no author agent of ankh"), "{why}");
     let mut at = NOW + 2;
     while w.offerings[&id].state == OfferingState::Working && at < NOW + 20 {
-        w.apply(&replay_event(id, Side::Working, &[], &report));
+        w.apply(&Event::OfferingReplayLost {
+            id,
+            set: Side::Working,
+            why: why.clone(),
+        });
         tick(&mut w, at, NOW);
         at += 1;
     }
@@ -1625,7 +1676,7 @@ fn a_brief_passage_no_working_case_marks_loses_at_the_working_set_with_why() {
         w.offerings[&id]
             .steps
             .iter()
-            .any(|s| s.why.contains("marks no passage rules")),
+            .any(|s| s.why.contains("no author agent of ankh")),
         "{:?}",
         w.offerings[&id].steps
     );

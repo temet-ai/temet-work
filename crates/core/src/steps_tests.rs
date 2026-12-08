@@ -66,7 +66,6 @@ fn body(v: Value) -> Map<String, Value> {
 fn start(on: &IssueId, stage: &str, from: &str, again: bool) -> Command {
     Command::StartStep {
         brief: None,
-        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -440,7 +439,6 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
 
     let big = Command::StartStep {
         brief: None,
-        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -570,7 +568,6 @@ fn the_wire_forms_are_the_contracts() {
 
     let step = IssueStep {
         brief: None,
-        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -667,7 +664,6 @@ fn start_in(
 ) -> Command {
     Command::StartStep {
         brief: None,
-        spans: Vec::new(),
         runtime: None,
         model: None,
         effort: None,
@@ -1690,7 +1686,6 @@ fn setup_start(on: &IssueId, stage: &str, brief: &str) -> Command {
         again,
         expect,
         brief: Some(brief.into()),
-        spans: Vec::new(),
         runtime: Some("night".into()),
         model: Some("deep".into()),
         effort: Some("high".into()),

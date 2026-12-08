@@ -1553,12 +1553,12 @@ The change is one of these, by its `kind`:
   file `paths`. A skill or a command may not run a shell command, and an `@` import names a
   relative `.md` file the runtime loads. The pieces also meet the checks a corpus variant
   meets (`docs/settings.md`, "Variants"). A brief piece names a passage of the stage brief
-  (`docs/configuration.md`, "Variants"). The replay puts it into the brief its control's step
-  recorded, at the spans that step recorded (`start_step`'s `spans`). When that step recorded
-  no span for the passage, the replay starts no agent and says why, and the offering loses at
-  the working set with that reason; an add to `end` alone goes before STOP when no span
-  marks `end`. Only a client that sends `spans` with its steps can have a brief piece
-  replayed, and TemeT does not send them yet.
+  (`docs/configuration.md`, "Variants"). A change with a brief piece is replayed on the
+  newest agent of the offering's role in the project whose start recorded its runtime, model,
+  launch text and that text's passage spans: the replay's control is that agent's setup and
+  brief, and each piece goes into its spans (`--control-agent`, "Replaying a stage"). When no
+  such agent exists, the replay starts no agent and says why, and the offering loses at the
+  working set with that reason.
 - `agent`: the `runtime`, `model` or `effort` the role runs, at least one. A replay refuses a
   runtime that gives no running cost, since it could not keep the replay within its budget.
 
@@ -1753,13 +1753,6 @@ the instruction files the runtime loads: `config` and `work`, each with where it
 is over 16,000,000 bytes) and `why` when it could not be read. The manifest arrives a moment after the start's
 answer, so a `steps` read right after may not hold it yet. Nothing is started, and no setting turns it off. The text of each file is kept by
 its key in `texts`; `keep_text` refuses every key that starts with `sha256:`.
-
-A start that sends `brief` may also send `spans`, where each passage of that brief lies in it:
-a list of `{"passage": NAME, "start": N, "end": N}`, in bytes, in order, each within the brief
-on character boundaries and naming a passage (`docs/configuration.md`, "Variants"), as the
-daemon's own briefs mark them. The step keeps them as sent, and leaves them out when none were
-sent; a start whose spans do not fit its brief is refused. A replay puts a brief piece into
-the spans of the brief its control's step recorded ("Replaying a stage").
 
 A start may also name `agent`, the agent file its session starts as (1 to 100 of
 `A-Za-z0-9._:-`), and `base`, the commit it works from when the client knows it (40 or 64 hex
@@ -2129,10 +2122,11 @@ cause:
   `"replace"` or `"withhold"`, and `text` or `from = "FILE"`, or `in = "brief"` with a
   passage's name as its `path`. A brief piece changes each session's brief as a corpus
   variant changes it at launch: a withhold or replace takes the span of the brief the passage
-  lies in, and an add goes at that span's end. The spans are the ones the control's step
-  recorded (`start_step`'s `spans`); when a session's step recorded none for the passage, the
-  replay is refused with that reason, for every case, since every case runs the same control.
-  An add to `end` alone goes before the brief's STOP paragraph when no span marks `end`;
+  lies in, and an add goes at that span's end. The spans are the ones kept for the control
+  agent's launch text (`--control-agent`, below); when a session's brief has none for the
+  passage, the replay is refused with that reason, for every case, since every case runs the
+  same control. An add to `end` alone goes before the brief's STOP paragraph when no span
+  marks `end`;
 - any of `runtime`, `agent` (plan and implement), `reviewers = [...]` (plan review and review, one session
   per agent file), `model` and `effort`.
 
@@ -2143,7 +2137,12 @@ its step recorded. `--control FILE` gives it instead, with `runtime`, `model` an
 is scored by plan review: its control file may hold a `[scorer]` table in the same form, else
 the newest plan-review round is the scorer, else the replay is refused. A step records an
 agent only when its client sends one (`start_step`, above). Until TemeT sends it, a replay that
-needs one takes it from `--control`.
+needs one takes it from `--control`. `--control-agent JSON` gives the stage one session from an
+agent's start record instead, as the analyst's gate passes it for a change of brief passages:
+`{"agent": ID, "runtime": R, "model": M, "effort": E, "brief": KEY}`, with `effort` optional.
+The session runs that runtime, model and effort under the launch text `KEY` names, and its brief
+pieces go into the passage spans kept under `KEY/spans`, both read with `text`. `--control
+FILE`'s stage setup takes precedence over it.
 
 **Each run** is a step on a `temet-workd` of the replay's own. That daemon has its own
 database, `temet_work_replay_HOST_PID_MS`, made on the server `--database` names (the machine

@@ -410,7 +410,6 @@ impl World {
             again,
             expect,
             brief,
-            spans,
             runtime,
             model,
             effort,
@@ -421,12 +420,6 @@ impl World {
         else {
             return Err(format!("{} is not start_step", command.name()));
         };
-        if !spans.is_empty() {
-            let Some(text) = brief else {
-                return Err("a step's spans mark passages of its brief, and it sends none".into());
-            };
-            crate::variants::spans_refused(text, spans)?;
-        }
         if let Some(agent) = agent
             && !crate::replay::id_ok(agent)
         {
@@ -522,7 +515,6 @@ impl World {
             was: None,
             body: body.clone(),
             brief: brief.as_deref().map(crate::records::text_key),
-            spans: spans.clone(),
             runtime: runtime.clone(),
             model: model.clone(),
             effort: effort.clone(),
@@ -657,7 +649,6 @@ impl World {
             }),
             body: s.body.clone(),
             brief: None,
-            spans: Vec::new(),
             runtime: None,
             model: None,
             effort: None,

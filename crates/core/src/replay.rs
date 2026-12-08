@@ -1019,6 +1019,48 @@ pub struct ControlSpec {
     pub stage: Option<Setup>,
     /// For plan, the plan review setup that scores it.
     pub scorer: Option<Setup>,
+    /// The agent whose recorded launch text and spans the stage's one session
+    /// starts from, when the stage's setup is not given (`--control-agent`).
+    pub agent: Option<AgentControl>,
+}
+
+/// The control of a replay whose variant changes brief passages: an agent of the
+/// offering's role, with the key of the launch text it started with, whose passage
+/// spans are kept under [`crate::records::spans_key`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentControl {
+    /// The agent's id.
+    pub agent: String,
+    /// Its runtime.
+    pub runtime: String,
+    /// Its model.
+    pub model: String,
+    /// Its effort, when its brief named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The key of its launch text, kept whole in `texts`.
+    pub brief: String,
+}
+
+impl AgentControl {
+    /// The one-session setup it makes from its launch text `brief` and that text's
+    /// `spans`, as their kept texts hold them; or why the spans text cannot be read.
+    pub fn setup(&self, brief: String, spans: &str) -> Result<Setup, String> {
+        let spans: Vec<crate::variants::Span> = serde_json::from_str(spans)
+            .map_err(|e| format!("agent {}'s passage spans: {e}", self.agent))?;
+        crate::variants::spans_refused(&brief, &spans)
+            .map_err(|why| format!("agent {}'s passage spans: {why}", self.agent))?;
+        Ok(Setup {
+            sessions: vec![Session {
+                runtime: self.runtime.clone(),
+                model: self.model.clone(),
+                effort: self.effort.clone(),
+                agent: None,
+                brief,
+                spans,
+            }],
+        })
+    }
 }
 
 impl ControlSpec {
@@ -1044,6 +1086,7 @@ impl ControlSpec {
         Ok(Self {
             stage: setup_of(&f, stage, read)?,
             scorer,
+            agent: None,
         })
     }
 }
@@ -1164,7 +1207,7 @@ pub fn newest_setup(
             effort: s.effort.clone(),
             agent: s.agent.clone(),
             brief: text(key).ok_or_else(|| missing("brief text"))?,
-            spans: s.spans.clone(),
+            spans: Vec::new(),
         })
     };
     let finished = |s: &&IssueStep| matches!(s.result, Some(StepResult::Note(_)));
