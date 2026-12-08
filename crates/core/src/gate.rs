@@ -1016,7 +1016,7 @@ pub fn role_of_stage(stage: &str) -> Role {
 mod flow;
 
 pub(crate) use flow::conflicts_of;
-pub use flow::replay_event;
+pub use flow::{replay_cache, replay_event};
 
 #[cfg(test)]
 #[path = "gate_tests.rs"]

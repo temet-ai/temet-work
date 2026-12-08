@@ -25,7 +25,7 @@ pub fn stage(stage: Stage) -> String {
     }
 }
 
-/// Where a piece lives, in words: `work watch`, `config ~/.claude on morpork`.
+/// Where a piece lives, in words: `work watch`, `config ~/.clacks on morpork`.
 fn scope_line(scope: &crate::gate::PieceScope) -> String {
     use crate::gate::PieceScope;
     match scope {

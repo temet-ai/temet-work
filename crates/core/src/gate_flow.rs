@@ -99,6 +99,15 @@ struct Opening {
     now_ms: u64,
 }
 
+/// The prompt-cache shares of a replay's arms, from each session's request counts; none
+/// when no session counted a request.
+pub fn replay_cache(report: &crate::replay::Report) -> Option<CacheCheck> {
+    let r = &report.requests;
+    let counted = |v: &[(u64, u64)]| v.iter().any(|(n, _)| *n > 0);
+    (counted(&r.control) || counted(&r.variant))
+        .then(|| cache_check(EffectSource::Replay, &r.control, &r.variant))
+}
+
 /// Whether a lower value of the issue score `key` is better.
 fn lower_better(key: &str) -> bool {
     key != "merged"
@@ -1136,14 +1145,6 @@ impl World {
                     ran_as: None,
                 },
             });
-            if g.changes
-                .iter()
-                .any(|c| matches!(c.piece.scope, PieceScope::Config(..)))
-            {
-                out.push(Event::NoteWritten {
-                    note: self.revert_note(g, &issue, why),
-                });
-            }
         }
         out.insert(
             0,
@@ -1831,7 +1832,8 @@ impl World {
     }
 
     /// The corpora gate `gate`'s reviewer reads, the most loaded project first: each
-    /// project's latest manifest with the change applied, as (path, text key).
+    /// project's latest manifest as (path, text key), each key kept under that project, the
+    /// changed paths taken out and, in the gate's project, the changed texts put in.
     pub fn corpora(&self, gate: GateId) -> super::Corpora {
         self.gates
             .get(&gate)
@@ -1877,7 +1879,7 @@ impl World {
                 if let Some(b) = &c.before {
                     files.retain(|(p, k)| !(*p == c.piece.path && *k == b.key));
                 }
-                if let Some(a) = &c.after {
+                if let Some(a) = c.after.as_ref().filter(|_| project == g.project) {
                     files.push((c.piece.path.clone(), a.key.clone()));
                 }
             }
@@ -2291,6 +2293,19 @@ impl World {
     fn apply_judged(&mut self, gate: GateId, judgement: &Judgement, out: &mut Vec<Effect>) {
         if is_final(judgement) {
             self.stop_reviewer(gate, out);
+        }
+        if let Judgement::Revert(why) = judgement
+            && let Some(g) = self.gates.get(&gate).filter(|g| !g.settled())
+            && g.changes
+                .iter()
+                .any(|c| matches!(c.piece.scope, PieceScope::Config(..)))
+            && let Some(issue) = self.gate_issue(g)
+        {
+            out.push(Effect::Log {
+                event: Box::new(Event::NoteWritten {
+                    note: self.revert_note(g, &issue, why),
+                }),
+            });
         }
         let Some(g) = self.gates.get_mut(&gate) else {
             return;

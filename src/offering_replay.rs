@@ -7,7 +7,6 @@ use std::sync::Arc;
 use temet_work_core::cases::Side;
 use temet_work_core::effect::ReplayFor;
 use temet_work_core::host::Outcome;
-use temet_work_core::ids::OfferingId;
 use temet_work_core::replay::Report;
 use temet_work_core::work::{Note, Work};
 use temet_work_core::{Effect, Event, Part, World};
@@ -71,20 +70,36 @@ impl Replays {
 
 /// What a replay brought back.
 struct Replayed {
-    id: OfferingId,
+    owner: ReplayFor,
     set: Side,
     named: Vec<String>,
     report: Result<Report, String>,
 }
 
+/// The gate record a replay for `owner` is asked for by: `offering-N` or `gate-N`.
+pub fn asked_by(owner: ReplayFor) -> String {
+    match owner {
+        ReplayFor::Offering(id) => format!("offering-{}", id.0),
+        ReplayFor::Gate(id) => temet_work_core::gate::name(id),
+    }
+}
+
+/// The event a replay for `owner` that brought nothing back becomes.
+fn lost_event(owner: ReplayFor, set: Side, why: String) -> Event {
+    match owner {
+        ReplayFor::Offering(id) => Event::OfferingReplayLost { id, set, why },
+        ReplayFor::Gate(gate) => Event::GateReplayLost { gate, why },
+    }
+}
+
 /// The arguments of a replay of `stage` on `project`'s `set` within `budget_cents`,
-/// asked for by offering `id`'s gate.
+/// asked for by `owner`'s gate record.
 pub fn args(
     project: &str,
     stage: &str,
     set: Side,
     budget_cents: u64,
-    id: OfferingId,
+    owner: ReplayFor,
 ) -> Vec<String> {
     let cases = match set {
         Side::Holdout => format!("{project}:holdout"),
@@ -98,7 +113,7 @@ pub fn args(
         "--budget".into(),
         format!("{}.{:02}", budget_cents / 100, budget_cents % 100),
         "--asked-by".into(),
-        format!("gate:offering-{}", id.0),
+        format!("gate:{}", asked_by(owner)),
         "--json".into(),
     ]
 }
@@ -114,7 +129,7 @@ impl Part for Replays {
 
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let Effect::Replay {
-            owner: ReplayFor::Offering(id),
+            owner,
             project,
             role,
             stage,
@@ -127,16 +142,16 @@ impl Part for Replays {
         else {
             return Outcome::NotMine;
         };
-        let (id, set) = (*id, *set);
+        let (owner, set) = (*owner, *set);
         let lost = |why: String| Outcome::Done {
-            events: vec![Event::OfferingReplayLost { id, set, why }],
+            events: vec![lost_event(owner, set, why)],
             effects: Vec::new(),
         };
         let variant = match change.variant_file() {
             Ok(v) => v,
             Err(why) => return lost(why),
         };
-        let mut args = args(&project.to_string(), stage, set, *budget_cents, id);
+        let mut args = args(&project.to_string(), stage, set, *budget_cents, owner);
         if change.changes_brief() {
             let control = match world.agent_control(project, *role) {
                 Ok(c) => c,
@@ -152,13 +167,13 @@ impl Part for Replays {
         let replayer = self.replayer.clone();
         Outcome::later(Work::blocking_or(
             move || Replayed {
-                id,
+                owner,
                 set,
                 named,
                 report: replayer.replay(&args, &variant),
             },
             move |why| Replayed {
-                id,
+                owner,
                 set,
                 named: lost_named,
                 report: Err(why),
@@ -170,13 +185,16 @@ impl Part for Replays {
         let Ok(r) = note.downcast::<Replayed>() else {
             return Outcome::done();
         };
-        let event = match &r.report {
-            Ok(report) => temet_work_core::offering::replay_event(r.id, r.set, &r.named, report),
-            Err(why) => Event::OfferingReplayLost {
-                id: r.id,
-                set: r.set,
-                why: why.clone(),
-            },
+        let event = match (&r.report, r.owner) {
+            (Ok(report), ReplayFor::Offering(id)) => {
+                temet_work_core::offering::replay_event(id, r.set, &r.named, report)
+            }
+            (Ok(report), ReplayFor::Gate(gate)) => temet_work_core::gate::replay_event(
+                gate,
+                report,
+                temet_work_core::gate::replay_cache(report),
+            ),
+            (Err(why), owner) => lost_event(owner, r.set, why.clone()),
         };
         Outcome::Done {
             events: vec![event],
@@ -189,7 +207,7 @@ impl Part for Replays {
 mod tests {
     use std::sync::Mutex;
 
-    use temet_work_core::ids::ProjectId;
+    use temet_work_core::ids::{OfferingId, ProjectId};
     use temet_work_core::model::Role;
     use temet_work_core::offering::ReplayChange;
     use temet_work_core::replay::{AskedBy, ReplayStage};
@@ -280,6 +298,102 @@ mod tests {
             ]
         );
         assert_eq!(calls[0].1, "model = \"opus\"\n");
+    }
+
+    /// A replayer that gives back one report.
+    struct Gives(Report);
+
+    impl Replayer for Gives {
+        fn replay(&self, _args: &[String], _variant: &str) -> Result<Report, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_gates_replay_runs_as_the_gate_and_reports_its_effect_and_cache_shares() {
+        let gate = temet_work_core::ids::GateId(3);
+        let change = ReplayChange::Corpus(temet_work_core::variants::Variant {
+            id: "gate-3".into(),
+            pieces: vec![temet_work_core::variants::Piece {
+                place: temet_work_core::variants::Place::Work,
+                path: "AGENTS.md".into(),
+                action: temet_work_core::variants::Do::Replace,
+                text: Some("Walk the beat.\n".into()),
+            }],
+        });
+        let effect = Effect::Replay {
+            owner: ReplayFor::Gate(gate),
+            project: ProjectId::new("ankh"),
+            role: Role::Reviewer,
+            stage: "review".into(),
+            set: Side::Working,
+            change,
+            cases: Vec::new(),
+            budget_cents: 900,
+            run_ms: 1,
+        };
+        let fake = Arc::new(Fake::default());
+        let events = run(&mut Replays::new(fake.clone()), &effect);
+        assert!(matches!(
+            events.as_slice(),
+            [Event::GateReplayLost { gate: g, why }] if *g == gate && why.contains("replay_budget is 0")
+        ));
+        let calls = fake.calls.lock().expect("calls");
+        assert!(
+            calls[0].0.contains(&"gate:gate-3".to_string()),
+            "{:?}",
+            calls[0].0
+        );
+        assert!(
+            calls[0].1.contains("path = \"AGENTS.md\""),
+            "{}",
+            calls[0].1
+        );
+        drop(calls);
+
+        let mut report = Report::refused(
+            "ankh",
+            ReplayStage::Review,
+            AskedBy::Gate("gate-3".into()),
+            String::new(),
+        );
+        report.refused = None;
+        report.measures = vec![temet_work_core::replay::MeasureResult {
+            measure: temet_work_core::replay::Measure::PointsFound,
+            variant: Some(0.8),
+            control: Some(0.5),
+            n: 6,
+            difference: Some(0.3),
+            interval: Some((0.1, 0.5)),
+            finding: temet_work_core::replay::Finding::Better,
+        }];
+        report.requests = temet_work_core::replay::ArmRequests {
+            variant: vec![(10, 6), (10, 5), (0, 0)],
+            control: vec![(10, 2), (10, 3)],
+        };
+        let events = run(&mut Replays::new(Arc::new(Gives(report))), &effect);
+        let [
+            Event::GateReplayed {
+                gate: g,
+                effect,
+                cache,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*g, gate);
+        assert_eq!(effect.main, "points found");
+        assert_eq!(
+            (effect.diffs[0].diff_milli, effect.diffs[0].low_milli),
+            (300, 100)
+        );
+        let cache = cache.as_ref().expect("cache shares");
+        assert_eq!((cache.with.sessions, cache.with.no_reading), (2, 1));
+        assert_eq!(
+            (cache.without.mean_milli, cache.with.mean_milli),
+            (250, 550)
+        );
     }
 
     #[test]

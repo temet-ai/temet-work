@@ -653,14 +653,14 @@ fn a_persons_change_found_worse_gets_a_revert_decision() {
 fn a_persons_config_change_found_in_conflict_leaves_a_note_and_a_rule_is_reverted() {
     let mut w = world();
     let a = agent(&mut w, "author-1", Role::Author, Some("1"));
-    shows(&mut w, NOW, &a, Side::Config, &[("CLAUDE.md", LONG)], None);
+    shows(&mut w, NOW, &a, Side::Config, &[("WATCH.md", LONG)], None);
     let b = agent(&mut w, "author-2", Role::Author, Some("1"));
     shows(
         &mut w,
         NOW + 1,
         &b,
         Side::Config,
-        &[("CLAUDE.md", SHORT)],
+        &[("WATCH.md", SHORT)],
         None,
     );
     let (events, _) = tick(&mut w, NOW + 1);
@@ -672,18 +672,34 @@ fn a_persons_config_change_found_in_conflict_leaves_a_note_and_a_rule_is_reverte
         })
         .expect("a gate opens");
     reviewed(&mut w, gate, vec![contradiction()]);
+    let mut host = crate::host::Host::new(w.clone(), Vec::new());
+    host.handle(NOW + 1, Event::Resumed).expect("logged");
+    assert!(
+        host.logged()
+            .iter()
+            .any(|(_, e)| matches!(e, Event::NoteWritten { note } if note.id == "gate-1-revert")),
+        "the host logs the note on the issue: {:?}",
+        host.logged()
+    );
     let (events, effects) = tick(&mut w, NOW + 1);
     assert!(
         matches!(judged(&events), Some(Judgement::Revert(_))),
         "{events:?}"
     );
-    let note = events
+    let logged = effects
         .iter()
         .find_map(|e| match e {
-            Event::NoteWritten { note } => Some(note),
+            Effect::Log { event } => Some(event.as_ref().clone()),
             _ => None,
         })
-        .expect("a note to the person");
+        .expect("a note for the issue's holder to log");
+    let Event::NoteWritten { note } = &logged else {
+        panic!("{logged:?}");
+    };
+    assert_eq!(w.stream(&logged), Stream::Issue(IssueId::new("watch", "1")));
+    assert!(w.acts_on(&Effect::Log {
+        event: Box::new(logged.clone())
+    }));
     assert!(
         note.text.contains("temet-work corpus apply 1"),
         "{}",
@@ -885,11 +901,11 @@ fn the_corpus_text_shows_a_gate_record_whole() {
 fn a_passed_config_proposal_is_listed_to_apply() {
     let mut w = world();
     let a = agent(&mut w, "author-1", Role::Author, Some("1"));
-    shows(&mut w, NOW, &a, Side::Config, &[("CLAUDE.md", LONG)], None);
+    shows(&mut w, NOW, &a, Side::Config, &[("WATCH.md", LONG)], None);
     keep_text(&mut w, LONG);
     let piece = PieceKey {
         scope: PieceScope::Config(MachineId::new("morpork"), CONFIG.into()),
-        path: "CLAUDE.md".into(),
+        path: "WATCH.md".into(),
     };
     let gate = propose(&mut w, &a, piece, SHORT);
     reviewed(&mut w, gate, Vec::new());
@@ -1156,11 +1172,11 @@ fn a_known_hash_from_an_older_base_does_not_move_current() {
 fn a_config_text_put_back_by_hand_is_seen_and_an_older_start_moves_nothing() {
     let start = |w: &mut World, id: &str, t: u64, text: &str| {
         let a = agent(w, id, Role::Author, Some("1"));
-        shows(w, t, &a, Side::Config, &[("CLAUDE.md", text)], None);
+        shows(w, t, &a, Side::Config, &[("WATCH.md", text)], None);
     };
     let piece = PieceKey {
         scope: PieceScope::Config(MachineId::new("morpork"), CONFIG.into()),
-        path: "CLAUDE.md".into(),
+        path: "WATCH.md".into(),
     };
     let mut w = world();
     start(&mut w, "author-1", NOW + 1, "A");
@@ -1461,7 +1477,7 @@ fn a_proposal_of_a_file_or_text_a_variant_may_not_hold_is_refused() {
     assert!(why.contains("over the 102400 a variant holds"), "{why}");
     let other = PieceKey {
         scope: PieceScope::Config(MachineId::new("morpork"), "/home/vimes/.other".into()),
-        path: "CLAUDE.md".into(),
+        path: "WATCH.md".into(),
     };
     assert!(refused(other, "x").contains("no start has shown that config folder"));
 }

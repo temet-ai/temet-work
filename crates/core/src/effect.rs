@@ -71,6 +71,12 @@ pub enum Effect {
         /// The session store's id for the lesson.
         lesson: String,
     },
+    /// Log `event` on its own stream: carried out by the daemon that decides that stream,
+    /// for an event another stream's decision brings about, as a gate's note on an issue.
+    Log {
+        /// The event.
+        event: Box<crate::Event>,
+    },
     /// Start a corpus reviewer on a gate's conflict check. It holds no work folder
     /// and works on no issue.
     ReviewCorpus {
@@ -419,6 +425,7 @@ impl Effect {
             Self::Replay { owner, set, .. } => {
                 format!("replay {} on the {}", owner.describe(), set.word())
             }
+            Self::Log { event } => format!("log {} on its stream", event.kind()),
             Self::ReviewCorpus { gate } => {
                 format!("start a corpus reviewer for {}", crate::gate::name(*gate))
             }
@@ -494,6 +501,7 @@ impl Effect {
         !matches!(
             self,
             Self::ReleaseFolder { .. }
+                | Self::Log { .. }
                 | Self::Notify { .. }
                 | Self::Noted { .. }
                 | Self::KeepTexts { .. }

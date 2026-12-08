@@ -1707,9 +1707,10 @@ pub fn corpus_review(what: &CorpusReview, place: Workplace, rules: &[String]) ->
              load, with the change applied.\n\
              The change, with the key of each text:\n{change}\
              {corpora}\
-             Read a text with temet-work text {project} KEY. temet-work corpus near {id} \
-             lists the passages of the change that are nearly the same as a passage \
-             elsewhere.\n",
+             The change applies to every corpus. Read a text of the change with \
+             temet-work text {project} KEY, and a file of a corpus with temet-work text \
+             PROJECT KEY, naming that corpus's project. temet-work corpus near {id} lists the \
+             passages of the change that are nearly the same as a passage elsewhere.\n",
             project = g.project,
         )),
         Part::Command(format!(

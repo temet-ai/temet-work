@@ -1176,6 +1176,7 @@ impl Host {
                 Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
                 Step::Effect(effect)
                     if !self.world.acts_on(&effect) || self.world.waits_for_outage(&effect) => {}
+                Step::Effect(Effect::Log { event }) => stack.push(Step::Event(*event)),
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
                     let effects = self.world.apply_at(at_ms, &e);

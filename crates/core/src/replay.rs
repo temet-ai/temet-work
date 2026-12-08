@@ -502,6 +502,27 @@ pub struct Report {
     /// Each scored case's mean on the stage's first measure in each arm.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cases: Vec<CaseScores>,
+    /// Each session's model calls and those sent in full, by arm.
+    #[serde(default, skip_serializing_if = "ArmRequests::is_empty")]
+    pub requests: ArmRequests,
+}
+
+/// Each session's `(requests, full_requests)` of a replay's arms, as its sessions ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmRequests {
+    /// The variant's sessions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant: Vec<(u64, u64)>,
+    /// The control's sessions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control: Vec<(u64, u64)>,
+}
+
+impl ArmRequests {
+    /// Whether neither arm has a session.
+    pub fn is_empty(&self) -> bool {
+        self.variant.is_empty() && self.control.is_empty()
+    }
 }
 
 /// One case's mean on its stage's first measure in each arm, over its scored runs.
@@ -557,6 +578,7 @@ impl Report {
             cleanup: Vec::new(),
             notes: Vec::new(),
             cases: Vec::new(),
+            requests: ArmRequests::default(),
         }
     }
 
@@ -581,6 +603,15 @@ impl Report {
                 Arm::Control => &mut report.control,
             };
             cost.runs += 1;
+            let requests = match run.arm {
+                Arm::Variant => &mut report.requests.variant,
+                Arm::Control => &mut report.requests.control,
+            };
+            requests.extend(run.sessions.iter().map(|s| (s.requests, s.full_requests)));
+            let cost = match run.arm {
+                Arm::Variant => &mut report.variant,
+                Arm::Control => &mut report.control,
+            };
             for s in &run.sessions {
                 cost.sessions += 1;
                 cost.cost_cents += s.cost_cents;
