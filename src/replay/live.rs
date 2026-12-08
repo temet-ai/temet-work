@@ -120,6 +120,7 @@ struct LiveSession {
     cost: Option<Program>,
     read_at: Option<Instant>,
     last_cost: Option<u64>,
+    last_requests: (u64, u64),
     spawner: Arc<dyn Spawner>,
 }
 
@@ -262,6 +263,7 @@ impl Sessions for LiveSessions {
             cost: Some(cost),
             read_at: None,
             last_cost: None,
+            last_requests: (0, 0),
             spawner: self.spawner.clone(),
         }))
     }
@@ -305,7 +307,14 @@ impl Session for LiveSession {
         if reading.cost_cents.is_some() {
             self.last_cost = reading.cost_cents;
         }
+        if reading.requests > 0 {
+            self.last_requests = (reading.requests, reading.full_requests);
+        }
         self.last_cost
+    }
+
+    fn requests(&self) -> (u64, u64) {
+        self.last_requests
     }
 
     fn stop(&mut self) -> Result<(), String> {

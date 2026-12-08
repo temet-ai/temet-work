@@ -76,6 +76,8 @@ pub fn read_file(file: &Path) -> Option<Reading> {
 pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut total: u64 = 0;
+    let mut requests: u64 = 0;
+    let mut full_requests: u64 = 0;
     let mut last: Option<(u64, Option<String>)> = None;
     for line in lines {
         let line = line.as_ref();
@@ -111,6 +113,14 @@ pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading>
         };
         if first {
             total = total.saturating_add(tokens);
+            requests += 1;
+            let cached = usage
+                .get("cache_read_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if cached == 0 {
+                full_requests += 1;
+            }
         }
         last = Some((tokens, model.map(String::from)));
     }
@@ -120,8 +130,8 @@ pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading>
         context_window: model.and_then(|m| window(&m)),
         total_tokens: total,
         cost_cents: None,
-        requests: 0,
-        full_requests: 0,
+        requests,
+        full_requests,
     })
 }
 
@@ -156,10 +166,22 @@ mod tests {
                 context_window: Some(1_000_000),
                 total_tokens: 16_103 + 16_450,
                 cost_cents: None,
-                requests: 0,
+                requests: 2,
                 full_requests: 0,
             }
         );
+    }
+
+    #[test]
+    fn each_message_counts_once_and_one_without_cache_reads_counts_full() {
+        let lines = [
+            r#"{"type":"assistant","message":{"id":"msg_carrot","model":"claude-opus-5-5","usage":{"input_tokens":3,"cache_read_input_tokens":500,"output_tokens":10}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_carrot","model":"claude-opus-5-5","usage":{"input_tokens":3,"cache_read_input_tokens":500,"output_tokens":10}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_angua","model":"claude-opus-5-5","usage":{"input_tokens":4000,"cache_read_input_tokens":0,"output_tokens":20}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_cheery","model":"claude-opus-5-5","usage":{"input_tokens":5,"cache_read_input_tokens":4000,"output_tokens":30}}}"#,
+        ];
+        let reading = read(lines).expect("a reading");
+        assert_eq!((reading.requests, reading.full_requests), (3, 1));
     }
 
     #[test]
