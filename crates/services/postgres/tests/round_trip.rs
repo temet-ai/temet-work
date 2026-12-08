@@ -207,6 +207,33 @@ fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
 }
 
 #[test]
+fn a_piece_and_a_gate_round_trip() {
+    use store::core::Object;
+    let db = Db::new();
+    let store = db.store("vimes");
+    let (mut made_ones, mut world) = made(batches());
+    let (piece, gate) = store::tests::piece_and_gate();
+    let last = made_ones.last_mut().expect("a last batch");
+    last.changes.put.insert(
+        ObjectKey::Piece(piece.key.clone()),
+        Object::Piece(Box::new(piece.clone())),
+    );
+    last.changes.put.insert(
+        ObjectKey::Gate(gate.id),
+        Object::Gate(Box::new(gate.clone())),
+    );
+    world.pieces.insert(piece.key.clone(), piece.clone());
+    world.gates.insert(gate.id, gate.clone());
+    block_on(store.commit(made_ones)).expect("a commit with a piece and a gate");
+    let kept = loaded(&store).expect("a load");
+    assert_eq!(kept.pieces.get(&piece.key), Some(&piece));
+    assert_eq!(kept.gates.get(&gate.id), Some(&gate));
+    assert_eq!(kept, world);
+    let again = db.store("vimes");
+    assert_eq!(loaded(&again).expect("a load after a reopen"), world);
+}
+
+#[test]
 fn variant_round_trips() {
     use store::core::ids::{AgentId, GroupId, MachineId};
     use store::core::model::Role;

@@ -237,6 +237,128 @@ fn analysed() -> Vec<Event> {
     ]
 }
 
+/// A piece of the watch's instruction text with a pending change, and the gate on an
+/// agent's proposal to rewrite it, refused for one conflict.
+pub fn piece_and_gate() -> (temet_work_core::gate::Piece, temet_work_core::gate::Gate) {
+    use temet_work_core::corpus::Subject;
+    use temet_work_core::gate::{
+        Conflict, ConflictKind, DayLoads, Gate, GateChange, GateCost, GateReplay, GateState,
+        Location, Piece, PieceChange, PieceKey, PieceScope, Proposer, ReplayState, ReviewCheck,
+        ReviewState, Seen, TextRef,
+    };
+    use temet_work_core::ids::GateId;
+
+    let key = PieceKey {
+        scope: PieceScope::Work(ankh()),
+        path: "AGENTS.md".into(),
+    };
+    let text = |hash: &str| TextRef {
+        hash: hash.into(),
+        key: format!("text/{hash}"),
+    };
+    let piece = Piece {
+        key: key.clone(),
+        hashes: vec![
+            Seen {
+                hash: "dusk".into(),
+                bytes: 400,
+                tokens: 100,
+                first_ms: 1_700_000_000_000,
+            },
+            Seen {
+                hash: "dawn".into(),
+                bytes: 480,
+                tokens: 120,
+                first_ms: 1_700_000_100_000,
+            },
+        ],
+        current: Some("dawn".into()),
+        current_ms: 1_700_000_100_000,
+        loads: vec![DayLoads {
+            day: 19_675,
+            by_project: [(ankh(), 3)].into(),
+        }],
+        pending: vec![PieceChange {
+            before: "dusk".into(),
+            after: "dawn".into(),
+            at_ms: 1_700_000_100_000,
+            issue: Some(twelve()),
+            start: Subject::Agent {
+                agent: AgentId::new("author-1"),
+            },
+        }],
+        runtimes: ["claude".to_string()].into(),
+    };
+    let gate = Gate {
+        id: GateId(1),
+        project: ankh(),
+        changes: vec![GateChange {
+            piece: key,
+            before: Some(text("dawn")),
+            after: Some(text("noon")),
+        }],
+        proposer: Proposer::Agent(AgentId::new("author-1")),
+        reason: "the watch changes at noon".into(),
+        opened_ms: 1_700_000_200_000,
+        cost: GateCost {
+            tokens_before: 120,
+            tokens_after: 110,
+            delta: -10,
+            sessions_per_day_milli: 3_000,
+            per_day: -30,
+            cache: None,
+            breaks_cache: None,
+        },
+        review: ReviewCheck {
+            state: ReviewState::Done {
+                conflicts: vec![Conflict {
+                    kind: ConflictKind::Contradiction,
+                    a: Location {
+                        path: "AGENTS.md".into(),
+                        line: 4,
+                    },
+                    b: Location {
+                        path: "rule 2".into(),
+                        line: 1,
+                    },
+                    why: "one says dawn, the other noon".into(),
+                }],
+                near: vec![],
+            },
+            resolutions: vec![],
+        },
+        replay: GateReplay {
+            state: ReplayState::Queued,
+            stage: None,
+            effect: None,
+            cache: None,
+        },
+        experiment: None,
+        effect: None,
+        state: GateState::Refused,
+        landed: false,
+        why: "a contradiction with rule 2".into(),
+        decision: None,
+        writes: vec![],
+    };
+    (piece, gate)
+}
+
+/// Puts [`piece_and_gate`] in `batch` and in `world`, as a host whose gate ran would.
+fn with_piece_and_gate(batch: &mut Batch, world: &mut World) {
+    let (piece, gate) = piece_and_gate();
+    batch.changes.put.insert(
+        ObjectKey::Piece(piece.key.clone()),
+        Object::Piece(Box::new(piece.clone())),
+    );
+    batch.changes.put.insert(
+        ObjectKey::Gate(gate.id),
+        Object::Gate(Box::new(gate.clone())),
+    );
+    world.pieces.insert(piece.key.clone(), piece);
+    world.gates.insert(gate.id, gate);
+}
+
 /// The batches a host makes of `events`, each event a second after the one
 /// before, and the world they replay to.
 pub fn made(events: Vec<Vec<Event>>) -> (Vec<Batch>, World) {
@@ -281,8 +403,9 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     let events = batches();
     let (_, before_last) = made(events[..events.len() - 1].to_vec());
-    let (mut first, whole) = made(events);
-    let last = first.pop().expect("a last batch");
+    let (mut first, mut whole) = made(events);
+    let mut last = first.pop().expect("a last batch");
+    with_piece_and_gate(&mut last, &mut whole);
     let mut rest = first.split_off(1);
     block_on(store.commit(first)).map_err(|e| format!("a commit failed: {e}"))?;
     let second = rest.remove(0);

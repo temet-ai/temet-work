@@ -1273,17 +1273,14 @@ fn propose(
 /// What one request to the daemon answered, for the `corpus` forms the command line runs.
 pub type Ask<'a> = dyn FnMut(Command) -> Result<temet_work_core::Reply, String> + 'a;
 
+/// The corpora a gate is checked against: each as (path, text key) pairs, by project.
+pub type Corpora = Vec<(ProjectId, Vec<(String, String)>)>;
+
 /// A gate's record and its corpora, read with `corpus GATE`.
 pub fn gate_record(
     ask: &mut Ask<'_>,
     gate: temet_work_core::ids::GateId,
-) -> Result<
-    (
-        temet_work_core::gate::Gate,
-        Vec<(ProjectId, Vec<(String, String)>)>,
-    ),
-    String,
-> {
+) -> Result<(temet_work_core::gate::Gate, Corpora), String> {
     use temet_work_core::Reply;
     match ask(Command::Corpus { gate: Some(gate) })? {
         Reply::Gate { gate, corpora, .. } => Ok((*gate, corpora)),
