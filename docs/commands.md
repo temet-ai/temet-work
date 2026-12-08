@@ -457,26 +457,54 @@ author's `ready` for one is refused (above).
 
 ## Repositories for other clients
 
-`repo` and `write` let a client that would otherwise read GitHub itself, such as TemeT on
-herdr, read a repository's state from the daemon and send it the changes it makes. There
-is then one reader per machine, however many of the client's processes are open, and a
-change sent twice is made once. The mirror part answers both (`crates/parts/mirror`), on
-GitHub's service (`github::mirror`). Neither needs the repository to be a project: the
-daemon holds any repository a client asks for.
+`repo`, `pull` and `write` let a client that would otherwise read GitHub itself, such as
+TemeT on herdr, read a repository's state and a pull request's page from the daemon and
+send it the changes it makes. There is then one reader per machine, however many of the
+client's processes are open, and a change sent twice is made once. The mirror part answers
+all three (`crates/parts/mirror`), on GitHub's service (`github::mirror`). None needs the
+repository to be a project: the daemon holds any repository a client asks for.
 
 ```json
 {"by":null,"command":{"command":"repo","repo":"ankh-morpork/watch"}}
+{"by":null,"command":{"command":"pull","repo":"ankh-morpork/watch","number":12,"sha":"c0ffee1"}}
 {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-1796201000000-4211","write":{"kind":"issue","title":"The Watch needs a new kettle","body":"","labels":["area: watch"],"milestone":3}}}
 ```
 
 - `repo` answers `{"reply":"repo","state":{...}}`. The state is what TemeT's cache file
   holds (`~/.cache/temet/github/OWNER/NAME.json`), field for field: `milestones`,
   `issues` (each with `depends`, `related` and `linked_branches`), `closed` (every issue
-  closed since the start of the day a week ago), `pulls` (each open one on an issue with
-  `merge_state`, `checks` and `failed_checks`) and `labels`. Beside them it has `repo`, `url`,
-  `default_branch`, `branches` (each branch's head), `checks` (each read commit's check
-  runs, by commit), `read_at_ms` (when the daemon last read GitHub for it), `following`
-  (whether its webhook channel is connected) and `pending`.
+  closed since the start of the day a week ago), `pulls` and `labels`. Every open pull
+  request in `pulls` has `merge_state`, `checks` and `failed_checks`, and, from GitHub's
+  answer for that one pull request, `additions`, `deletions`, `changed_files`, `commits`,
+  `comments`, `review_comments` and `mergeable_state` as GitHub gives it (`clean`,
+  `behind`, `dirty`, `unstable`, `blocked`, `draft`, and `unknown` while GitHub works it
+  out); each of the seven is `null` when that answer could not be read. A closed or merged
+  pull request has none of them. Beside them the state has `repo`, `url`,
+  `default_branch`, `branches` (each branch's head), `checks` (the check runs of each open
+  pull request's head and of the default branch's head, by commit, each run with `id`,
+  `name`, `status`, `conclusion`, `started_at`, `completed_at` and `html_url`),
+  `read_at_ms` (when the daemon last read GitHub for it), `following` (whether its webhook
+  channel is connected) and `pending`.
+- `pull` answers `{"reply":"pull","pull":{...}}`, one pull request at the head commit
+  `sha` (7 to 64 hex digits, the whole commit or its start): `repo`, `number`, `sha` (the
+  whole commit), `state`, `base`, `read_at_ms`, `changed_files`, `files` (each with
+  `filename`, `status`, `additions`, `deletions`, `changes`, `previous_filename` and
+  `patch`, `null` for a binary or a large file; at most 2,000 files, so a list shorter than
+  `changed_files` stopped there), `commits` (`sha`, `message`, `author`, `date`), `reviews`
+  (`id`, `author`, `state`, `body`, `submitted_at`, `commit_id`, `url`),
+  `review_comments` (the comments on its lines, with `path`, `line`, `side` and
+  `in_reply_to`), `comments` (its conversation), `compare` (`ahead_by` and `behind_by`
+  its base branch, and `status`) and `failed`: each failed check run with `id`, `name`,
+  `conclusion`, `url`, `job` (its Actions job, when it is one), `lines` (the last 40 lines
+  its job's failed steps wrote, without their times) and `why` (why it has no lines: not
+  an Actions job, or the log could not be read). An ask for a head the pull request is no
+  longer at is refused, naming the head it is at.
+- The daemon reads a page once for each head. A second ask for the same head is answered
+  from memory with nothing sent, unless a `repo` read since the page's check runs were read
+  saw them change: then only the check runs and the job and log of each newly failed run
+  are read again. The page is kept while the pull request is open at that head, and dropped
+  when a `repo` read finds it closed or at another head. At most 64 pages and 64 MB are
+  kept, the oldest dropped first, and none is kept for a closed or merged pull request.
 - The daemon reads the repository again only when what it holds can have changed: after a
   minute, or, while the webhook channel a project's `webhook_channel` names for it is
   connected, when a delivery or a reconnect came, or ten minutes passed. Every read goes

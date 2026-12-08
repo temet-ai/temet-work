@@ -18,8 +18,8 @@ use serde_json::Value;
 /// The host GitHub is on when `GH_HOST` names none.
 pub const GITHUB: &str = "github.com";
 
-/// How many answers are kept with their ETags. A pull request's checks are read
-/// at a new address for each commit, so the oldest go first.
+/// How many answers are kept with their ETags; the one used least recently goes
+/// first.
 pub const KEPT: usize = 512;
 
 /// The most a JSON answer may hold.
@@ -107,13 +107,25 @@ struct Answer {
     body: Vec<u8>,
 }
 
-/// The answers kept with their ETags, the newest [`KEPT`].
-#[derive(Default)]
+/// The answers kept with their ETags, at most `most`, in the order they were
+/// last used, the least recent first.
 struct Kept {
     answers: HashMap<String, (String, Value, Option<String>)>,
     order: VecDeque<String>,
     /// The addresses kept or dropped since [`Api::take_kept`] last asked.
     changed: BTreeSet<String>,
+    most: usize,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            answers: HashMap::new(),
+            order: VecDeque::new(),
+            changed: BTreeSet::new(),
+            most: KEPT,
+        }
+    }
 }
 
 impl Kept {
@@ -122,26 +134,45 @@ impl Kept {
         self.answers.get(url)
     }
 
+    /// The answer kept for `url`, marked as used now, so it goes last.
+    fn used(&mut self, url: &str) -> Option<&(String, Value, Option<String>)> {
+        if self.answers.contains_key(url) {
+            self.last_used(url);
+        }
+        self.answers.get(url)
+    }
+
+    /// Puts `url` at the end of the order, as the one used last.
+    fn last_used(&mut self, url: &str) {
+        if let Some(at) = self.order.iter().position(|u| u == url) {
+            self.order.remove(at);
+        }
+        self.order.push_back(url.to_string());
+    }
+
     fn keep(&mut self, url: &str, etag: String, value: Value, next: Option<String>) {
         self.changed.insert(url.to_string());
         self.put(url, etag, value, next);
     }
 
-    /// Keeps an answer without marking it changed, dropping the oldest past
-    /// [`KEPT`], each marked.
+    /// Keeps an answer without marking it changed, as used now, dropping the
+    /// least recently used past `most`, each marked.
     fn put(&mut self, url: &str, etag: String, value: Value, next: Option<String>) {
-        if self
-            .answers
-            .insert(url.to_string(), (etag, value, next))
-            .is_none()
-        {
-            self.order.push_back(url.to_string());
-        }
-        while self.order.len() > KEPT {
+        self.answers.insert(url.to_string(), (etag, value, next));
+        self.last_used(url);
+        while self.order.len() > self.most {
             if let Some(oldest) = self.order.pop_front() {
                 self.answers.remove(&oldest);
                 self.changed.insert(oldest);
             }
+        }
+    }
+
+    /// Drops the answer kept for `url`, marked, if one is.
+    fn forget(&mut self, url: &str) {
+        if self.answers.remove(url).is_some() {
+            self.order.retain(|u| u != url);
+            self.changed.insert(url.to_string());
         }
     }
 }
@@ -325,11 +356,42 @@ impl Api {
         Self::new(&base, token.as_deref())
     }
 
+    /// The same API keeping at most `most` answers with their ETags.
+    #[must_use]
+    pub fn keeping(self, most: usize) -> Self {
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .most = most;
+        self
+    }
+
+    /// Drops the answer kept for `route`, as for a commit no head is at any more.
+    pub fn forget(&self, route: &str) {
+        let url = format!("{}{route}", self.base);
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .forget(&url);
+    }
+
     /// The JSON at `route` (`/repos/OWNER/NAME/...`, with its query), asked with
     /// the ETag of the last answer kept for it.
     pub async fn get(&self, route: &str) -> Result<Value, Error> {
         let url = format!("{}{route}", self.base);
-        self.rt.within(self.read(&url)).await.map(|got| got.value)
+        self.rt
+            .within(self.read(&url, true))
+            .await
+            .map(|got| got.value)
+    }
+
+    /// The JSON at `route`, asked with no ETag and kept nowhere.
+    pub async fn get_once(&self, route: &str) -> Result<Value, Error> {
+        let url = format!("{}{route}", self.base);
+        self.rt
+            .within(self.read(&url, false))
+            .await
+            .map(|got| got.value)
     }
 
     /// Every item of the list at `route`, page by page, up to `most`: the answer's
@@ -340,15 +402,36 @@ impl Api {
         key: Option<&str>,
         most: usize,
     ) -> Result<Vec<Value>, Error> {
+        self.list_kept(route, key, most, true).await
+    }
+
+    /// The list at `route` as [`Api::list`] reads it, asked with no ETag and kept
+    /// nowhere.
+    pub async fn list_once(
+        &self,
+        route: &str,
+        key: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Value>, Error> {
+        self.list_kept(route, key, most, false).await
+    }
+
+    async fn list_kept(
+        &self,
+        route: &str,
+        key: Option<&str>,
+        most: usize,
+        keep: bool,
+    ) -> Result<Vec<Value>, Error> {
         let first = format!("{}{route}", self.base);
         self.rt
             .within(async {
                 for _ in 0..2 {
-                    let (items, pages, etag) = self.pages(&first, key, most).await?;
+                    let (items, pages, etag) = self.pages(&first, key, most, keep).await?;
                     if pages < 2 {
                         return Ok(items);
                     }
-                    let again = self.read(&first).await?.etag;
+                    let again = self.read(&first, keep).await?.etag;
                     if again == etag {
                         return Ok(items);
                     }
@@ -368,6 +451,7 @@ impl Api {
         first: &str,
         key: Option<&str>,
         most: usize,
+        keep: bool,
     ) -> Result<(Vec<Value>, usize, Option<String>), Error> {
         let mut items = Vec::new();
         let mut url = Some(first.to_string());
@@ -380,7 +464,7 @@ impl Api {
                     format!("{first} has more than {MAX_PAGES} pages"),
                 ));
             }
-            let Got { value, etag, next } = self.read(&at).await?;
+            let Got { value, etag, next } = self.read(&at, keep).await?;
             if pages == 0 {
                 first_etag = etag;
             }
@@ -434,13 +518,15 @@ impl Api {
         }
     }
 
-    /// The JSON at `url` with its ETag, asked with the ETag of the answer kept
-    /// for it; a 304 gives that answer. A 304 with nothing kept, as when it was
-    /// let go meanwhile, is asked again without the ETag.
-    async fn read(&self, url: &str) -> Result<Got, Error> {
-        let held = {
+    /// The JSON at `url` with its ETag, asked with the kept answer's ETag when
+    /// `keep` asks, a 304 giving that answer; a 304 with nothing kept is asked
+    /// again in full. Without `keep`, nothing is sent with it or kept of it.
+    async fn read(&self, url: &str, keep: bool) -> Result<Got, Error> {
+        let held = if keep {
             let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
             kept.get(url).map(|(etag, ..)| etag.clone())
+        } else {
+            None
         };
         let mut headers = HeaderMap::new();
         if let Some(etag) = &held
@@ -453,8 +539,8 @@ impl Api {
             .await?;
         if answer.status == StatusCode::NOT_MODIFIED {
             let held = {
-                let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.get(url).map(|(etag, value, next)| Got {
+                let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.used(url).map(|(etag, value, next)| Got {
                     value: value.clone(),
                     etag: Some(etag.clone()),
                     next: next.clone(),
@@ -473,14 +559,14 @@ impl Api {
                     TIMEOUT,
                 )
                 .await?;
-            return self.take(url, answer);
+            return self.take(url, answer, keep);
         }
-        self.take(url, answer)
+        self.take(url, answer, keep)
     }
 
     /// The JSON of a read's answer, kept with its ETag and next page when it
-    /// came whole and parsed; a failure is an error.
-    fn take(&self, url: &str, answer: Answer) -> Result<Got, Error> {
+    /// came whole and parsed and `keep` asks; a failure is an error.
+    fn take(&self, url: &str, answer: Answer, keep: bool) -> Result<Got, Error> {
         if !answer.status.is_success() {
             return Err(failed(&answer));
         }
@@ -492,7 +578,7 @@ impl Api {
             .and_then(|v| v.to_str().ok())
             .map(String::from);
         let next = next_page(&answer.headers);
-        if let Some(etag) = &etag {
+        if keep && let Some(etag) = &etag {
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
             kept.keep(url, etag.clone(), value.clone(), next.clone());
         }

@@ -86,6 +86,14 @@ pub trait Mirror: Send + Sync {
         write: &'a Write,
         since_ms: u64,
     ) -> Call<'a, Option<Written>>;
+
+    /// Pull request `number`'s page at head `sha`, as JSON (`docs/commands.md`,
+    /// "Repositories for other clients"); a service that reads none refuses.
+    fn pull<'a>(&'a self, repo: &'a str, number: u64, sha: &'a str) -> Call<'a, Value> {
+        let _ = (repo, number, sha);
+        let why = format!("the {} service reads no pull request's page", self.id());
+        Box::pin(async move { Err(Failure::new(After::Refused, why, None)) })
+    }
 }
 
 /// How many times a write that may have been made is looked for and sent
@@ -405,13 +413,21 @@ impl Part for Mirrors {
     }
 
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
-        let Command::Repo { repo } = command else {
-            return None;
+        let repo = match command {
+            Command::Repo { repo } | Command::Pull { repo, .. } => repo,
+            _ => return None,
         };
         let Some((i, name)) = self.service(repo) else {
             return Some(Err(format!("no service in this build holds {repo}")));
         };
         let service = Arc::clone(&self.services[i]);
+        if let Command::Pull { number, sha, .. } = command {
+            let (number, sha) = (*number, sha.clone());
+            return Some(Ok(Answer::Future(Box::pin(async move {
+                let page = service.pull(&name, number, &sha).await.map_err(|f| f.why)?;
+                Ok(page.to_string())
+            }))));
+        }
         let pending = pending(world, repo, self.now_ms);
         Some(Ok(Answer::Future(Box::pin(async move {
             let mut state = service.state(&name).await.map_err(|f| f.why)?;

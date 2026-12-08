@@ -889,11 +889,11 @@ impl Host {
             .find_map(|p| p.read(world, command))
             .unwrap_or_else(|| {
                 Err(match command {
-                    crate::Command::Repo { .. } => {
-                        "no part in this build answers repo: it holds repositories through the \
-                         mirror part"
-                            .to_string()
-                    }
+                    crate::Command::Repo { .. } | crate::Command::Pull { .. } => format!(
+                        "no part in this build answers {}: it holds repositories through the \
+                         mirror part",
+                        command.name()
+                    ),
                     _ => format!(
                         "no part in this build answers {}: it reads code and CI through the \
                          code-host part",

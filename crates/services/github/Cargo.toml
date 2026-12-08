@@ -13,7 +13,7 @@ publish.workspace = true
 default = ["tracker", "codehost", "mirror"]
 tracker = ["dep:tracker", "dep:jiff"]
 codehost = ["dep:codehost", "dep:jiff"]
-mirror = ["dep:mirror"]
+mirror = ["dep:mirror", "dep:jiff"]
 # The fakes of GitHub's REST API the service's tests and the conformance crate
 # run the tracker and the code host against (src/fixture.rs). Never on in a
 # build of temet-work.
