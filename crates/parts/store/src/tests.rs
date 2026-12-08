@@ -66,8 +66,8 @@ fn twelve() -> IssueId {
 }
 
 /// The events of each batch: a project, its folder and group; an issue refined and
-/// worked on; its pull request blocked in review; and the analyst offering a change for
-/// the review that fell.
+/// worked on; its pull request blocked in review; the analyst offering a change for the
+/// review that fell; and a piece of instruction text and a gate.
 pub fn batches() -> Vec<Vec<Event>> {
     let started = |agent: &str, role, folder: Option<&str>| Event::AgentStarted {
         effort: None,
@@ -163,7 +163,38 @@ pub fn batches() -> Vec<Vec<Event>> {
         ]
         .into_iter()
         .chain(analysed())
+        .chain(gated())
         .collect(),
+    ]
+}
+
+/// The gate's events, at the end of the last batch: the author's start shows its config
+/// folder's WATCH.md, which seeds a piece, and an agent's proposal opens a gate.
+fn gated() -> Vec<Event> {
+    use temet_work_core::corpus::{CorpusFile, Half, Side, Subject};
+    let mut gate = piece_and_gate().1;
+    gate.texts.clear();
+    vec![
+        Event::CorpusRead {
+            subject: Subject::Agent {
+                agent: AgentId::new("author-1"),
+            },
+            side: Side::Config,
+            half: Half {
+                from: "/home/vimes/.night".into(),
+                files: vec![CorpusFile {
+                    path: "WATCH.md".into(),
+                    sha256: "ab".repeat(32),
+                    size: 48,
+                    kept: false,
+                }],
+                why: None,
+                commit: None,
+            },
+        },
+        Event::GateOpened {
+            gate: Box::new(gate),
+        },
     ]
 }
 

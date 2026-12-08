@@ -1410,6 +1410,12 @@ impl World {
     /// deciding the global stream: a gate for each direct change seen, each check's start
     /// and end, the live step, the judgement and its decision, and each write shown.
     pub fn gate_events(&self, now_ms: u64, run_ms: u64) -> Vec<Event> {
+        if self.gates.is_empty()
+            && self.offerings.is_empty()
+            && self.pieces.values().all(|p| p.pending.is_empty())
+        {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let mut next = self.next_gate().0;
         let mut decision = self.next_decision();
