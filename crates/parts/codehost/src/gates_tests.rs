@@ -357,3 +357,73 @@ fn a_text_the_store_does_not_keep_is_a_problem_that_names_its_key() {
         "{problem}"
     );
 }
+
+#[test]
+fn withdrawing_after_the_overturn_added_its_write_undoes_the_write_before_it() {
+    let mut host = FakeCodeHost::default();
+    host.pulls
+        .push(open_pull("57", "temet-work/gate-7", PullState::Merged));
+    host.pulls
+        .push(open_pull("58", "temet-work/gate-7", PullState::Open));
+    let (asked, closes) = (Arc::clone(&host.proposed), Arc::clone(&host.closes));
+    let mut part = part(host, Some(texts()));
+    let merged = with(gate(vec![
+        write(WriteText::After, Some("57")),
+        write(WriteText::Before, None),
+    ]));
+    assert_eq!(
+        carry_out_here(&mut part, &withdraw(), &merged, 5_000),
+        proposed("100")
+    );
+    assert_eq!(
+        asked.lock().expect("proposed")[0].branch,
+        "temet-work/undo-gate-7"
+    );
+    let open = with(gate(vec![
+        write(WriteText::After, Some("58")),
+        write(WriteText::Before, None),
+    ]));
+    assert_eq!(
+        carry_out_here(&mut part, &withdraw(), &open, 5_000),
+        Outcome::done()
+    );
+    assert_eq!(
+        *closes.lock().expect("closes"),
+        [(REPO.to_string(), "58".to_string())]
+    );
+}
+
+#[test]
+fn the_same_effect_again_before_its_retry_makes_no_second_call() {
+    let host = FakeCodeHost::default();
+    let (asked, fail) = (Arc::clone(&host.proposed), Arc::clone(&host.writes_fail));
+    *fail.lock().expect("fail") = Some(CodeHostError::Other("GitHub is down".into()));
+    let mut part = part(host, Some(texts()));
+    let w = with(gate(vec![write(WriteText::After, None)]));
+    carry_out_here(&mut part, &propose(), &w, 5_000);
+    assert_eq!(
+        carry_out_here(&mut part, &propose(), &w, 30_000),
+        Outcome::done()
+    );
+    assert_eq!(asked.lock().expect("proposed").len(), 1);
+}
+
+#[test]
+fn an_applied_write_or_a_gate_that_is_gone_asks_nothing_and_is_no_problem() {
+    let host = FakeCodeHost::default();
+    let asked = Arc::clone(&host.proposed);
+    let mut part = part(host, Some(texts()));
+    let mut applied = write(WriteText::After, None);
+    applied.applied = true;
+    let w = with(gate(vec![applied]));
+    assert_eq!(
+        carry_out_here(&mut part, &propose(), &w, 5_000),
+        Outcome::done()
+    );
+    assert_eq!(
+        carry_out_here(&mut part, &propose(), &world(), 5_000),
+        Outcome::done()
+    );
+    assert!(asked.lock().expect("proposed").is_empty());
+    assert_eq!(part.problem(), None);
+}

@@ -90,6 +90,22 @@ fn work_project(gate: &Gate) -> Result<Option<ProjectId>, String> {
     }
 }
 
+/// The pull request a withdrawal undoes and the text that undoes it: the last write's, when
+/// it has one, undone by the other text; else the write before it, undone by the last
+/// write's text. None when neither opened a pull request.
+fn withdrawn(gate: &Gate) -> Option<(GatePull, WriteText)> {
+    let last = gate.writes.last()?;
+    if let Some(pull) = &last.pull {
+        let other = match last.text {
+            WriteText::After => WriteText::Before,
+            WriteText::Before => WriteText::After,
+        };
+        return Some((pull.clone(), other));
+    }
+    let before = gate.writes.get(gate.writes.len().checked_sub(2)?)?;
+    Some((before.pull.clone()?, last.text))
+}
+
 /// The branch a write of `text` goes on: `withdrawn` for one that undoes the gate's last
 /// write, which put the other text in place.
 fn branch_of(gate: &Gate, text: WriteText, withdrawn: bool) -> String {
@@ -188,10 +204,9 @@ impl CodeHosts {
     /// The work that carries out `ask` for gate `id`; none when there is nothing to do at
     /// the code host, and why when it cannot start.
     fn gate_work(&self, world: &World, id: GateId, ask: Ask) -> Result<Option<Work>, String> {
-        let gate = world
-            .gates
-            .get(&id)
-            .ok_or_else(|| format!("{} is not known", gate::name(id)))?;
+        let Some(gate) = world.gates.get(&id) else {
+            return Ok(None);
+        };
         let Some(last) = gate.writes.last() else {
             return Ok(None);
         };
@@ -202,7 +217,7 @@ impl CodeHosts {
         };
         match ask {
             Ask::Propose => {
-                if last.pull.is_some() {
+                if last.pull.is_some() || last.applied {
                     return Ok(None);
                 }
                 let Some(proposal) = self.proposal(world, gate, last.text, false)? else {
@@ -221,12 +236,8 @@ impl CodeHosts {
                 )))
             }
             Ask::Withdraw => {
-                let Some(pull) = last.pull.clone() else {
+                let Some((pull, other)) = withdrawn(gate) else {
                     return Ok(None);
-                };
-                let other = match last.text {
-                    WriteText::After => WriteText::Before,
-                    WriteText::Before => WriteText::After,
                 };
                 let Some(undo) = self.proposal(world, gate, other, true)? else {
                     return Ok(None);
@@ -246,7 +257,8 @@ impl CodeHosts {
         }
     }
 
-    /// Starts `ask` for gate `id` now, or once the one running for it ends.
+    /// Starts `ask` for gate `id` now, or once the one running for it ends. The same ask
+    /// again while it runs, or before its failure is tried again, changes nothing.
     pub(crate) fn gate_asked(
         &mut self,
         world: &World,
@@ -254,7 +266,18 @@ impl CodeHosts {
         ask: Ask,
         now_ms: u64,
     ) -> Outcome {
-        if self.gates.running.contains_key(&id) {
+        let waiting = self
+            .gates
+            .pending
+            .get(&id)
+            .is_some_and(|p| p.ask == ask && p.why.is_some() && p.next_ms > now_ms);
+        if waiting {
+            return Outcome::done();
+        }
+        if let Some((running, _)) = self.gates.running.get(&id) {
+            if *running == ask {
+                return Outcome::done();
+            }
             self.gates.pending.insert(
                 id,
                 Pending {

@@ -931,6 +931,40 @@ fn without_files(diff: &str, paths: &[String]) -> String {
 }
 
 #[cfg(all(test, feature = "store"))]
+mod texts_tests {
+    use super::*;
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::records::{Text, text_key};
+    use temet_work_core::{Loaded, Object, ObjectKey};
+
+    #[tokio::test]
+    async fn a_text_the_store_keeps_is_read_whole_through_the_parts_reader() {
+        let watch = ProjectId::new("watch");
+        let orders = "Sam Vimes walks the night shift.\n";
+        let key = text_key(orders);
+        let mut loaded = Loaded::default();
+        loaded.objects.insert(
+            ObjectKey::Text(watch.clone(), key.clone()),
+            Object::Text(Text {
+                project: watch.clone(),
+                key: key.clone(),
+                version: 1,
+                at_ms: 0,
+                text: Some(orders.into()),
+            }),
+        );
+        let keep = Keep::store(Arc::new(store::Fake::holding(loaded)));
+        let texts = keep.texts().expect("a reader");
+        assert_eq!(
+            texts.text(watch.clone(), key).await,
+            Ok(Some(orders.to_string()))
+        );
+        assert_eq!(texts.text(watch, "sha256:none".into()).await, Ok(None));
+        assert!(Keep::nothing().texts().is_none());
+    }
+}
+
+#[cfg(all(test, feature = "store"))]
 mod retry_tests {
     use super::*;
 
