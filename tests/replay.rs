@@ -605,13 +605,19 @@ fn an_implement_replay_scores_a_passing_and_a_failing_run() {
     assert_eq!(canary_steps.len(), 2);
 }
 
-/// An implement step of ankh#`key` whose config folder held `rules/watch.md` with `text`.
+/// An implement step of ankh#`key` whose config folder held `rules/watch.md` with `text`
+/// and `rules/lamp.md`, whose text was not kept.
 fn step_under(key: &str, text: &str) -> IssueStep {
+    stage_under("implement", key, text)
+}
+
+/// A `stage` step of ankh#`key`, as [`step_under`] records it.
+fn stage_under(stage: &str, key: &str, text: &str) -> IssueStep {
     let sha = temet_work_core::corpus::hash_of(text.as_bytes());
     serde_json::from_value(serde_json::json!({
         "issue": IssueId::new("ankh", key),
         "step": 1,
-        "stage": "implement",
+        "stage": stage,
         "kind": "session",
         "machine": "omit",
         "started_ms": 10,
@@ -622,7 +628,8 @@ fn step_under(key: &str, text: &str) -> IssueStep {
         "was": null,
         "body": {},
         "corpus": {"config": {"from": "~/.claude", "files": [
-            {"path": "rules/watch.md", "sha256": sha, "size": text.len(), "kept": true}
+            {"path": "rules/watch.md", "sha256": sha, "size": text.len(), "kept": true},
+            {"path": "rules/lamp.md", "sha256": "0".repeat(64), "size": 12, "kept": false}
         ]}},
     }))
     .expect("a step")
@@ -658,7 +665,12 @@ fn each_arm_starts_under_its_cases_recorded_config_files() {
             .and_then(|p| p.text.clone())
     };
     for l in launches.iter().filter(|l| l.case == "1") {
-        assert!(l.recorded, "{l:?}");
+        assert_eq!(
+            l.recorded.as_deref(),
+            Some(&["rules/watch.md".to_string(), "rules/lamp.md".to_string()][..]),
+            "a recorded file that kept no text is still named, so it is not withheld"
+        );
+        assert!(!l.pieces.iter().any(|p| p.path == "rules/lamp.md"), "{l:?}");
         let want = match l.arm {
             Arm::Variant => "Lamps are lit at dusk.\n\nAnd put out at dawn.",
             Arm::Control => "Lamps are lit at dusk.\n",
@@ -666,8 +678,15 @@ fn each_arm_starts_under_its_cases_recorded_config_files() {
         assert_eq!(watch(l).as_deref(), Some(want), "{:?}", l.arm);
     }
     for l in launches.iter().filter(|l| l.case == "2") {
-        assert!(!l.recorded);
+        assert_eq!(l.recorded, None);
     }
+    assert!(
+        report
+            .text()
+            .contains("Case 1: its original step's rules/lamp.md kept no text"),
+        "{}",
+        report.text()
+    );
     assert!(
         report
             .text()
@@ -685,6 +704,73 @@ fn each_arm_starts_under_its_cases_recorded_config_files() {
         "{}",
         report.text()
     );
+}
+
+#[test]
+fn a_plan_replays_scorer_runs_under_todays_config() {
+    let dir = folder("plan-scorer");
+    let (base, head) = plain_commits();
+    let mut source = Fixture::new(&["1"], &base, &head, "");
+    let text = "Lamps are lit at dusk.\n";
+    source.steps.push(stage_under("plan", "1", text));
+    source
+        .steps
+        .push(stage_under("plan-review", "1", "Review by lamplight.\n"));
+    source.texts.insert(
+        temet_work_core::records::key_of(&temet_work_core::corpus::hash_of(text.as_bytes())),
+        text.into(),
+    );
+    let mut o = plain_opts(&dir);
+    o.stage = ReplayStage::Plan;
+    let session = |brief: &str| Setup {
+        runtime: "fake".into(),
+        model: "hex".into(),
+        effort: None,
+        agent: None,
+        brief: brief.into(),
+    };
+    o.control = ControlSpec {
+        stage: Some(SetupList {
+            sessions: vec![session("Plan the night watch.")],
+        }),
+        scorer: Some(SetupList {
+            sessions: vec![session("Review the plan.")],
+        }),
+    };
+    let mut sessions = scripted(Box::new(|launch: &Launch| {
+        let said = match launch.stage {
+            ReplayStage::Plan => "Put the night watch on the rota.",
+            _ => "Verdict: PASS",
+        };
+        std::fs::write(&launch.result, said).expect("result");
+        Script {
+            states: vec![State::Working, State::Idle],
+            costs: vec![10],
+        }
+    }));
+    let started = sessions.started.clone();
+    let report = run(&o, &mut source, &mut sessions, &mut InProcess::new());
+    assert_eq!(report.refused, None, "{}", report.text());
+    let launches = started.lock().expect("started").clone();
+    let stages: Vec<ReplayStage> = launches.iter().map(|l| l.stage).collect();
+    assert_eq!(
+        stages,
+        [
+            ReplayStage::Plan,
+            ReplayStage::PlanReview,
+            ReplayStage::Plan,
+            ReplayStage::PlanReview
+        ]
+    );
+    for l in &launches {
+        if l.stage == ReplayStage::Plan {
+            assert!(l.recorded.is_some(), "{l:?}");
+            assert!(l.pieces.iter().any(|p| p.path == "rules/watch.md"), "{l:?}");
+        } else {
+            assert_eq!(l.recorded, None, "the scorer runs under today's setup");
+            assert!(l.pieces.is_empty(), "{l:?}");
+        }
+    }
 }
 
 fn run_root_has_source(work: &Path) -> bool {
@@ -1264,11 +1350,15 @@ mod spawned {
 
     #[test]
     fn todays_instruction_files_the_record_lacks_are_withheld() {
-        use temet_work_core::variants::{Do, Piece, Place};
+        use temet_work_core::variants::{Do, Place};
         let login = folder("login");
         for (path, text) in [
             ("CLAUDE.md", "Today's own rules"),
             ("rules/watch.md", "Today's watch rules"),
+            (
+                "rules/lamp.md",
+                "Today's lamp rules, whose recorded text was not kept",
+            ),
             ("rules/deep/night.md", "Today's night rules"),
             ("projects/x/transcript.jsonl", "{}"),
         ] {
@@ -1280,12 +1370,7 @@ mod spawned {
             harness::Rule::at("", "CLAUDE.md"),
             harness::Rule::below("rules", "*.md"),
         ];
-        let recorded = [Piece {
-            place: Place::Config,
-            path: "rules/watch.md".into(),
-            action: Do::Replace,
-            text: Some("Lamps are lit at dusk.".into()),
-        }];
+        let recorded = ["rules/watch.md".to_string(), "rules/lamp.md".to_string()];
         let withheld: Vec<String> = temet_work::replay::live::unrecorded(&login, &rules, &recorded)
             .into_iter()
             .inspect(|p| assert_eq!((p.place, p.action), (Place::Config, Do::Withhold)))

@@ -88,14 +88,16 @@ pub struct Launch {
     pub n: u32,
     /// The session's place in its run, from 0.
     pub item: usize,
+    /// Its stage, which names its role.
+    pub stage: ReplayStage,
     /// Its runtime, model, effort, agent and brief.
     pub setup: SetupSession,
     /// The pieces its config folder is built with: its original step's config files,
     /// when recorded, then the variant's; none for a control with no record.
     pub pieces: Vec<Piece>,
-    /// Whether its original step's config files are recorded: its folder then holds
-    /// them and none of this machine's other instruction files.
-    pub recorded: bool,
+    /// Every path its original step's config record names, kept text or not, when the
+    /// session replays that step: its folder then holds no other instruction file.
+    pub recorded: Option<Vec<String>>,
     /// The task it starts with.
     pub task: String,
     /// Its work folder.
@@ -220,6 +222,13 @@ pub fn run(
     report
 }
 
+/// A case's original step's config files: those that kept text, by path and text, and
+/// every path the record names.
+struct Corpus {
+    files: Vec<(String, String)>,
+    paths: Vec<String>,
+}
+
 struct Replay<'a> {
     opts: &'a Opts,
     limit_cents: u64,
@@ -231,7 +240,7 @@ struct Replay<'a> {
     pieces: Vec<Piece>,
     scorer: Option<Setup>,
     started: std::collections::BTreeSet<(String, String)>,
-    corpora: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    corpora: std::collections::BTreeMap<String, Corpus>,
     notes: Vec<String>,
     defer_end: bool,
     pending: Option<(IssueId, u32, StepResult)>,
@@ -313,7 +322,8 @@ impl<'a> Replay<'a> {
                     lost.join(", ")
                 ));
             }
-            corpora.insert(key.clone(), files);
+            let paths = half.files.iter().map(|f| f.path.clone()).collect();
+            corpora.insert(key.clone(), Corpus { files, paths });
         }
         Ok(Self {
             opts,
@@ -501,17 +511,20 @@ impl<'a> Replay<'a> {
             result_path: &folder.result.to_string_lossy(),
         }
         .text();
-        let recorded = self.corpora.get(&whole.case.key);
+        let recorded = (stage == opts.stage)
+            .then(|| self.corpora.get(&whole.case.key))
+            .flatten();
         let launch = Launch {
             case: whole.case.key.clone(),
             arm: p.arm,
             n: p.n,
             item,
+            stage,
             setup: setup.clone(),
             pieces: recorded.map_or(pieces.clone(), |r| {
-                temet_work_core::replay::with_recorded(r, &pieces)
+                temet_work_core::replay::with_recorded(&r.files, &pieces)
             }),
-            recorded: recorded.is_some(),
+            recorded: recorded.map(|r| r.paths.clone()),
             task,
             folder: folder.work.clone(),
             result: folder.result.clone(),

@@ -105,8 +105,6 @@ pub struct LiveSessions {
     pub runner: Arc<dyn runner::Runner>,
     /// The runtimes.
     pub harnesses: harness::Harnesses,
-    /// The stage, which names the sessions' role.
-    pub stage: ReplayStage,
     /// The file each started terminal's id is added to, for a later sweep.
     pub terminals: PathBuf,
     /// This replay's pid, as a label.
@@ -151,7 +149,7 @@ impl Sessions for LiveSessions {
             home: PathBuf::from(home),
         };
         let mut pieces = launch.pieces.clone();
-        if launch.recorded {
+        if let Some(recorded) = &launch.recorded {
             let env: Vec<(String, String)> = account
                 .iter()
                 .zip(base.folder.iter())
@@ -178,7 +176,15 @@ impl Sessions for LiveSessions {
                 None => None,
             };
             if let Some(login) = login {
-                pieces.extend(unrecorded(&login, &spec.config, &launch.pieces));
+                let mut keep = recorded.clone();
+                keep.extend(
+                    launch
+                        .pieces
+                        .iter()
+                        .filter(|p| p.place == temet_work_core::variants::Place::Config)
+                        .map(|p| p.path.clone()),
+                );
+                pieces.extend(unrecorded(&login, &spec.config, &keep));
             }
         }
         self.harnesses
@@ -188,7 +194,7 @@ impl Sessions for LiveSessions {
             .trust(runtime, &launch.folder)?;
         let session_id = crate::cli::fresh_id()?;
         let brief = temet_work_core::launch::Brief {
-            role: self.stage.role(),
+            role: launch.stage.role(),
             issue: None,
             task: launch.task.clone(),
             runtime: Some(runtime.into()),
@@ -307,12 +313,12 @@ impl Session for LiveSession {
     }
 }
 
-/// A withhold of each instruction file `rules` take in the login folder `login` that is
-/// not among `recorded`: the session then loads only its original step's files.
+/// A withhold of each instruction file `rules` take in the login folder `login` whose
+/// path is not in `keep`: the session then loads only its original step's files.
 pub fn unrecorded(
     login: &Path,
     rules: &[harness::Rule],
-    recorded: &[temet_work_core::variants::Piece],
+    keep: &[String],
 ) -> Vec<temet_work_core::variants::Piece> {
     use temet_work_core::variants::{Do, Piece, Place};
     let mut found = std::collections::BTreeSet::new();
@@ -338,11 +344,7 @@ pub fn unrecorded(
     }
     found
         .into_iter()
-        .filter(|path| {
-            !recorded
-                .iter()
-                .any(|p| p.place == Place::Config && p.path == *path)
-        })
+        .filter(|path| !keep.contains(path))
         .map(|path| Piece {
             place: Place::Config,
             path,
@@ -1053,7 +1055,6 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
     let mut sessions = LiveSessions {
         runner,
         harnesses: crate::harnesses(),
-        stage,
         terminals: daemon.scratch.join("terminals"),
         replay: std::process::id(),
         spawner,
