@@ -2620,6 +2620,16 @@ impl World {
                     o.expects_break.join(", ")
                 ));
             }
+            if o.state == OfferingState::Checking && matches!(o.change, Change::Pieces { .. }) {
+                let line = match self.offering_gate(o.id) {
+                    None => "its gate opens on the next round".to_string(),
+                    Some(g) => match self.waits_on(g) {
+                        Some(w) => format!("{} waits on {w}", g.name()),
+                        None => format!("{} checks it for conflicts", g.name()),
+                    },
+                };
+                out.push_str(&format!("  checks: {line}\n"));
+            }
             let score = |s: Option<i64>| {
                 s.map_or_else(
                     || "no score".to_string(),

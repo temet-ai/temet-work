@@ -1088,11 +1088,14 @@ impl Host {
         let run_ms = *self.run_ms.get_or_insert(now_ms);
         due.extend(self.world.analysis_events(now_ms, start));
         due.extend(self.world.offering_events(now_ms, run_ms));
-        due.extend(self.world.gate_events(now_ms, run_ms));
         due.extend(self.world.experiment_events());
         due.extend(self.world.limit_events(now_ms));
         if !due.is_empty() {
             self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())?;
+        }
+        let gates = self.world.gate_events(now_ms, run_ms);
+        if !gates.is_empty() {
+            self.run(now_ms, gates.into_iter().rev().map(Step::Event).collect())?;
         }
         let probes = self.world.outage_events(now_ms);
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())

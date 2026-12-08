@@ -1423,6 +1423,95 @@ fn a_reworded_list_item_is_a_near_duplicate_and_an_unrelated_one_is_not() {
 }
 
 #[test]
+fn a_proposal_of_a_file_or_text_a_variant_may_not_hold_is_refused() {
+    let (w, author, _) = proposed(SHORT);
+    let refused = |piece: PieceKey, text: &str| {
+        w.events(
+            Some(&author),
+            &Command::Propose {
+                texts: vec![ProposedText {
+                    piece,
+                    text: Some(text.into()),
+                }],
+                why: "the night shift forgets the beat".into(),
+            },
+        )
+        .expect_err("refused")
+    };
+    assert!(refused(work_piece("settings.json"), "{}").contains("no file a runtime loads"));
+    assert!(refused(work_piece("../escape.md"), "x").contains("no file a runtime loads"));
+    let big = "x".repeat(200 * 1024);
+    let why = refused(work_piece("AGENTS.md"), &big);
+    assert!(why.contains("over the 102400 a variant holds"), "{why}");
+    let other = PieceKey {
+        scope: PieceScope::Config(MachineId::new("morpork"), "/home/vimes/.other".into()),
+        path: "CLAUDE.md".into(),
+    };
+    assert!(refused(other, "x").contains("no start has shown that config folder"));
+}
+
+#[test]
+fn a_host_opens_a_gate_for_a_change_two_starts_show() {
+    let mut host = crate::host::Host::new(world(), Vec::new());
+    host.handle(
+        NOW,
+        Event::IssueSynced {
+            issue: IssueId::new("watch", "1"),
+            title: "Mend the gate".into(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 1,
+            closed: false,
+        },
+    )
+    .expect("logged");
+    for (n, at, text) in [(1, NOW, LONG), (2, NOW + 1, SHORT)] {
+        let agent = AgentId::new(format!("author-{n}"));
+        host.handle(
+            at,
+            Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+                agent: agent.clone(),
+                group: night(),
+                role: Role::Author,
+                issue: Some(IssueId::new("watch", "1")),
+                machine: MachineId::new("morpork"),
+                folder: None,
+                secret_digest: None,
+                runtime: Some("clacks".into()),
+                model: None,
+                session_id: None,
+            },
+        )
+        .expect("logged");
+        host.handle(
+            at,
+            Event::CorpusRead {
+                subject: Subject::Agent { agent },
+                side: Side::Work,
+                half: Half {
+                    from: "watch at c1".into(),
+                    files: vec![file("AGENTS.md", text)],
+                    why: None,
+                    commit: Some("c1".into()),
+                },
+            },
+        )
+        .expect("logged");
+    }
+    let logged = host.logged();
+    assert!(
+        logged
+            .iter()
+            .any(|(_, e)| matches!(e, Event::GateOpened { gate } if matches!(gate.proposer, Proposer::Person { .. }))),
+        "{logged:?}"
+    );
+}
+
+#[test]
 fn the_gate_events_and_a_gate_decision_go_to_the_global_stream() {
     let (mut w, _, gate) = proposed(SHORT);
     let opened = Event::GateJudged {

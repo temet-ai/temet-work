@@ -87,6 +87,18 @@ pub fn replay_event(
     }
 }
 
+/// What a new gate is opened with: everything but its cost and where its checks start.
+struct Opening {
+    id: GateId,
+    project: ProjectId,
+    changes: Vec<GateChange>,
+    proposer: Proposer,
+    reason: String,
+    texts: BTreeMap<String, String>,
+    offering: Option<crate::ids::OfferingId>,
+    now_ms: u64,
+}
+
 /// Whether a lower value of the issue score `key` is better.
 fn lower_better(key: &str) -> bool {
     key != "merged"
@@ -338,18 +350,17 @@ impl World {
     }
 
     /// A new gate, its checks where they start.
-    #[allow(clippy::too_many_arguments)]
-    fn new_gate(
-        &self,
-        id: GateId,
-        project: ProjectId,
-        changes: Vec<GateChange>,
-        proposer: Proposer,
-        reason: String,
-        texts: BTreeMap<String, String>,
-        offering: Option<crate::ids::OfferingId>,
-        now_ms: u64,
-    ) -> Gate {
+    fn new_gate(&self, o: Opening) -> Gate {
+        let Opening {
+            id,
+            project,
+            changes,
+            proposer,
+            reason,
+            texts,
+            offering,
+            now_ms,
+        } = o;
         let mut g = Gate {
             id,
             project,
@@ -389,23 +400,68 @@ impl World {
     /// The direct gate a change a start showed opens.
     fn direct_gate(&self, id: GateId, p: &Piece, c: &PieceChange, now_ms: u64) -> Option<Gate> {
         let project = self.gate_project(&p.key, c.issue.as_ref().map(|i| &i.project))?;
-        Some(self.new_gate(
+        Some(self.new_gate(Opening {
             id,
             project,
-            vec![GateChange {
+            changes: vec![GateChange {
                 piece: p.key.clone(),
                 before: hash_ref(&c.before),
                 after: hash_ref(&c.after),
             }],
-            Proposer::Person {
+            proposer: Proposer::Person {
                 issue: c.issue.clone(),
                 start: Some(c.start.clone()),
             },
-            String::new(),
-            BTreeMap::new(),
-            None,
+            reason: String::new(),
+            texts: BTreeMap::new(),
+            offering: None,
             now_ms,
-        ))
+        }))
+    }
+
+    /// Why a proposed file is refused, if it is: a config folder no start has shown, a
+    /// file no runtime loads as instructions that no start has shown, or a path or text a
+    /// corpus variant may not hold ([`Variant::check`]).
+    fn proposed_file_refused(&self, t: &ProposedText) -> Result<(), String> {
+        let Some(place) = place_of(&t.piece.scope) else {
+            return Ok(());
+        };
+        if let PieceScope::Config(..) = &t.piece.scope
+            && !self.pieces.keys().any(|k| k.scope == t.piece.scope)
+        {
+            return Err(format!(
+                "no start has shown that config folder, so {} is not a piece the gate knows",
+                t.piece.path
+            ));
+        }
+        let shown = self.pieces.contains_key(&t.piece);
+        let loaded = self.instruction_rules.values().any(|r| {
+            let rules = match place {
+                Place::Config => &r.config,
+                _ => &r.work,
+            };
+            crate::corpus::matches(rules, &t.piece.path)
+        });
+        if !shown && !loaded {
+            return Err(format!(
+                "{} is no file a runtime loads as instructions",
+                t.piece.path
+            ));
+        }
+        Variant {
+            id: "proposal".into(),
+            pieces: vec![VariantPiece {
+                place,
+                path: t.piece.path.clone(),
+                action: if t.text.is_some() {
+                    Do::Replace
+                } else {
+                    Do::Withhold
+                },
+                text: t.text.clone(),
+            }],
+        }
+        .check()
     }
 
     /// The gate a proposal of `texts` by `proposer` opens, or why it is refused.
@@ -459,6 +515,7 @@ impl World {
             {
                 return Err(format!("there is no project {p}"));
             }
+            self.proposed_file_refused(t)?;
             let before = self
                 .pieces
                 .get(&t.piece)
@@ -495,16 +552,16 @@ impl World {
             .gate_project(&changes[0].piece, fallback.as_ref())
             .ok_or("there is no project to measure the change on")?;
         Ok(Event::GateOpened {
-            gate: Box::new(self.new_gate(
-                self.next_gate(),
+            gate: Box::new(self.new_gate(Opening {
+                id: self.next_gate(),
                 project,
                 changes,
                 proposer,
-                why.trim().to_string(),
-                kept,
-                None,
+                reason: why.trim().to_string(),
+                texts: kept,
+                offering: None,
                 now_ms,
-            )),
+            })),
         })
     }
 
@@ -628,10 +685,10 @@ impl World {
     fn trial_gate(&self, id: GateId, rule: &crate::model::Rule, now_ms: u64) -> Gate {
         let after = text_ref(&rule.text);
         let texts = BTreeMap::from([(after.key.clone(), rule.text.clone())]);
-        self.new_gate(
+        self.new_gate(Opening {
             id,
-            rule.issue.project.clone(),
-            vec![GateChange {
+            project: rule.issue.project.clone(),
+            changes: vec![GateChange {
                 piece: PieceKey {
                     scope: PieceScope::Rules,
                     path: format!("rule {}", rule.id.0),
@@ -639,15 +696,15 @@ impl World {
                 before: None,
                 after: Some(after),
             }],
-            Proposer::Overturn {
+            proposer: Proposer::Overturn {
                 rule: rule.id,
                 decision: rule.decision,
             },
-            String::new(),
+            reason: String::new(),
             texts,
-            None,
+            offering: None,
             now_ms,
-        )
+        })
     }
 
     /// The events a person's overturn tried as rule `rule` starts with: its gate, and the
@@ -698,19 +755,19 @@ impl World {
                 before: (!keep).then(|| text.clone()),
                 after: keep.then(|| text.clone()),
             };
-            let mut g = self.new_gate(
+            let mut g = self.new_gate(Opening {
                 id,
-                r.issue.project.clone(),
-                vec![change],
-                Proposer::Person {
+                project: r.issue.project.clone(),
+                changes: vec![change],
+                proposer: Proposer::Person {
                     issue: Some(r.issue.clone()),
                     start: None,
                 },
-                String::new(),
-                BTreeMap::from([(text.key.clone(), r.text.clone())]),
-                None,
+                reason: String::new(),
+                texts: BTreeMap::from([(text.key.clone(), r.text.clone())]),
+                offering: None,
                 now_ms,
-            );
+            });
             if let Some(f) = from {
                 if matches!(f.review.state, ReviewState::Done { .. }) {
                     g.review = f.review.clone();
@@ -1716,7 +1773,8 @@ impl World {
             | Judgement::Keep(w)
             | Judgement::Revert(w) => w.clone(),
         };
-        result.kept = matches!(j, Judgement::Pass(_));
+        result.kept =
+            matches!(j, Judgement::Pass(_)) || (matches!(j, Judgement::Keep(_)) && !restore);
         result.why = format!("{}: {why}", g.name());
         let mut events = vec![Event::GateMeasured {
             gate: g.id,
@@ -2018,10 +2076,17 @@ impl World {
             }
             Event::CorpusReported {
                 gate,
+                agent,
                 conflicts,
                 near,
-                ..
             } => {
+                if self
+                    .gates
+                    .get(gate)
+                    .is_some_and(|g| matches!(g.review.state, ReviewState::Running { .. }))
+                {
+                    out.extend(self.stop_agent(agent));
+                }
                 if let Some(g) = self.gates.get_mut(gate)
                     && matches!(g.review.state, ReviewState::Running { .. })
                 {
@@ -2179,6 +2244,7 @@ impl World {
                 gate, judgement, ..
             } => self.apply_judged(*gate, judgement, out),
             Event::GateSuperseded { gate, why, .. } => {
+                self.stop_reviewer(*gate, out);
                 if let Some(g) = self.gates.get_mut(gate)
                     && !g.settled()
                 {
@@ -2205,9 +2271,28 @@ impl World {
         }
     }
 
+    /// Stops the corpus reviewer of a gate that ends while it runs, whose check then ends
+    /// with no report.
+    fn stop_reviewer(&mut self, gate: GateId, out: &mut Vec<Effect>) {
+        let Some(ReviewState::Running { agent, .. }) =
+            self.gates.get(&gate).map(|g| g.review.state.clone())
+        else {
+            return;
+        };
+        out.extend(self.stop_agent(&agent));
+        if let Some(g) = self.gates.get_mut(&gate) {
+            g.review.state = ReviewState::NotReviewed {
+                why: "the gate ended before its corpus reviewer reported".into(),
+            };
+        }
+    }
+
     /// Applies a gate's judgement: its state, and on an end its write and the effect that
     /// carries it, or its rule's state.
     fn apply_judged(&mut self, gate: GateId, judgement: &Judgement, out: &mut Vec<Effect>) {
+        if is_final(judgement) {
+            self.stop_reviewer(gate, out);
+        }
         let Some(g) = self.gates.get_mut(&gate) else {
             return;
         };
@@ -2412,16 +2497,16 @@ impl World {
             });
         }
         Some(Event::GateOpened {
-            gate: Box::new(self.new_gate(
+            gate: Box::new(self.new_gate(Opening {
                 id,
-                o.project.clone(),
+                project: o.project.clone(),
                 changes,
-                Proposer::Analyst(o.analyst.clone()),
-                o.pattern.clone(),
+                proposer: Proposer::Analyst(o.analyst.clone()),
+                reason: o.pattern.clone(),
                 texts,
-                Some(o.id),
+                offering: Some(o.id),
                 now_ms,
-            )),
+            })),
         })
     }
 }
