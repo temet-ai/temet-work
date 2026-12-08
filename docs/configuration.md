@@ -2170,7 +2170,8 @@ until the daemon has read its log, then gets its answer.
 The units are in `scripts/systemd`: `temet-workd.socket`, `temet-workd.service` and
 `temet-workd-failed.service`. `scripts/install-daemon` copies them to
 `~/.config/systemd/user`, keeping a unit it replaces as `NAME.bak`, and enables the socket and
-the service.
+the service. `scripts/install-daemon PREFIX` installs the programs in `PREFIX/bin` and writes that
+folder into the units in place of `~/.local/bin`.
 
 The service restarts the daemon when it stops, after 5 s and then after a longer wait each
 time, up to 2 minutes (`RestartSec`, `RestartSteps`, `RestartMaxDelaySec`). After 5 starts in
