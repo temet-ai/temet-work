@@ -4956,13 +4956,13 @@ mod plan_settings {
     fn a_person_lifts_a_recorded_usage_limit_and_starts_wait_on_it_no_more() {
         let mut w = refining();
         let agent = AgentId::new("author-1");
-        let account = crate::model::Account::of("claude", MachineId::new("local"));
+        let account = crate::model::Account::of("alpha", MachineId::new("local"));
         let lift = Command::Lift {
             account: account.clone(),
         };
         assert_eq!(
             w.events(None, &lift).expect_err("nothing to lift"),
-            "no usage limit is recorded on claude on local"
+            "no usage limit is recorded on alpha on local"
         );
         let opens_ms = 1_797_217_260_000;
         w.limits.insert(
@@ -4978,11 +4978,11 @@ mod plan_settings {
                 .starts_with("lift is a person's: author-1 is an agent")
         );
         let other = Command::Lift {
-            account: crate::model::Account::of("claude", MachineId::new("mac")),
+            account: crate::model::Account::of("alpha", MachineId::new("mac")),
         };
         assert_eq!(
             w.events(None, &other).expect_err("another machine's"),
-            "no usage limit is recorded on claude on mac"
+            "no usage limit is recorded on alpha on mac"
         );
         let events = w.events(None, &lift).expect("a person's lift");
         assert_eq!(

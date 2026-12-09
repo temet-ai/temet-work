@@ -372,7 +372,7 @@ mod tests {
             Command::Hold,
             Command::Resume,
             Command::Lift {
-                account: crate::model::Account::of("claude", MachineId::new("local")),
+                account: crate::model::Account::of("alpha", MachineId::new("local")),
             },
             Command::Move {
                 issue: issue.clone(),
