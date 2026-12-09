@@ -6,6 +6,7 @@ use std::path::Path;
 
 use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
+pub mod hook;
 pub mod input;
 pub mod statusline;
 pub mod usage;
@@ -465,7 +466,21 @@ impl ::harness::StatusLines for Claude {
         let nested = std::env::var_os(statusline::NESTED_VAR).is_some();
         Some(statusline::run(input, state, &home, nested))
     }
+
+    /// Prints the told messages as context for the next request ([`hook::run`]).
+    fn hook(&self, input: &[u8], hear: &mut dyn FnMut() -> Option<String>) -> Option<String> {
+        Some(hook::run(input, hear))
+    }
 }
+
+/// The roles whose agents are handed a told message in the middle of a turn: those of an
+/// issue's team.
+const HEARERS: [::harness::Role; 4] = [
+    ::harness::Role::Refiner,
+    ::harness::Role::Author,
+    ::harness::Role::Reviewer,
+    ::harness::Role::Arbiter,
+];
 
 /// The roles that read and change no code: their briefs say to read through
 /// temet-work, make no checkout, build nothing and run no tests.
@@ -488,11 +503,13 @@ pub const READER_DENY: [&str; 6] = [
     "Bash(gh pr checkout *)",
 ];
 
-/// The value of `--settings` for `brief`: temet-work's status line
-/// ([`statusline::settings`]), and for a reader its denied commands
-/// ([`READER_DENY`]).
+/// The value of `--settings` for `brief`: the status line ([`statusline::settings`]), for
+/// an issue's team the hook ([`hook::settings`]), and for a reader its denied commands.
 fn settings_arg(brief: &Brief) -> String {
     let mut settings = statusline::settings();
+    if HEARERS.contains(&brief.role) {
+        settings["hooks"] = hook::settings()["hooks"].clone();
+    }
     if READERS.contains(&brief.role) {
         settings["permissions"] = serde_json::json!({ "deny": READER_DENY });
     }
@@ -811,8 +828,8 @@ mod tests {
         }
     }
 
-    /// The `--settings` every agent starts with: temet-work's status line.
-    const STATUS_LINE: &str = r#"{"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
+    /// The `--settings` an author starts with: temet-work's hook and status line.
+    const STATUS_LINE: &str = r#"{"hooks":{"PostToolBatch":[{"hooks":[{"command":"\"${TEMET_WORK_BIN:-temet-work}\" hook claude","timeout":5,"type":"command"}]}]},"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
 
     /// The `--settings` value of `argv`, parsed.
     fn settings_of(argv: &[String]) -> serde_json::Value {
@@ -844,6 +861,15 @@ mod tests {
             for argv in [started, resumed] {
                 let settings = settings_of(&argv);
                 assert_eq!(settings["statusLine"], statusline::settings()["statusLine"]);
+                if HEARERS.contains(&role) {
+                    assert_eq!(settings["hooks"], hook::settings()["hooks"], "{role:?}");
+                    assert_eq!(
+                        settings["hooks"]["PostToolBatch"][0]["hooks"][0]["timeout"],
+                        5
+                    );
+                } else {
+                    assert!(settings["hooks"].is_null(), "{role:?}: {settings}");
+                }
                 let denied = &settings["permissions"]["deny"];
                 if READERS.contains(&role) {
                     let denied: Vec<&str> = denied

@@ -28,6 +28,8 @@ Say REVISE only for one of these, and name which one each point is:
 5. The change adds tests that build a fixture an existing test already builds, or several tests that differ only in their inputs, where an assertion in the existing test or one test over a list of cases would check the same.
 4. The change adds a substantial piece of work that the plan does not ask for.
 
+A fix you propose names the path and line where you checked who writes the data it relies on and who reads it. A fix you have not checked that way is asked as a question and is not a Must change point.
+
 Anything else you notice goes under Advice: naming, style, comments, a helper that could be reused, a design you would prefer, a risk the plan accepted. Advice never makes the verdict REVISE. The implementer takes it or leaves it.
 
 ## A later round

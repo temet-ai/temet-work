@@ -262,7 +262,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "tell",
-            description: "An agent's: send a message to the agent of another role on the issue you work on: refiner, author, reviewer or arbiter. Ask the one who knows instead of guessing, answer a question another agent of this issue sent you, or tell it what you changed that it relies on or will judge. It arrives once that agent's turn ends; one that has ended is resumed to read it. A message moves no stage. Agents of other issues, investigators and people are not reached, and cannot send one.",
+            description: "An agent's: send a message to the agent of another role on the issue you work on: refiner, author, reviewer or arbiter. Ask the one who knows instead of guessing, answer a question another agent of this issue sent you, or tell it what you changed that it relies on or will judge. It arrives before that agent's next model request when it runs Claude Code, else once its turn ends; one that has ended is resumed to read it. A message moves no stage. Agents of other issues, investigators and people are not reached, and cannot send one.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),

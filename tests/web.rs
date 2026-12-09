@@ -392,6 +392,7 @@ fn index(c: &Command) -> usize {
         Command::Offerings => 67,
         Command::OverturnOffering { .. } => 68,
         Command::Pull { .. } => 69,
+        Command::Hear => 70,
     }
 }
 

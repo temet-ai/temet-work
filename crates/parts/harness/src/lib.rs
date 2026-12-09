@@ -248,6 +248,13 @@ pub trait StatusLines: Send {
     fn status_line(&self, _input: &[u8], _state: &Path, _now_ms: u64) -> Option<StatusLine> {
         None
     }
+
+    /// What the runtime's hook command prints for `input` so told messages reach the agent
+    /// mid-turn; `hear` takes their text, at most once. `None`, the default, for a runtime
+    /// with no such hook.
+    fn hook(&self, _input: &[u8], _hear: &mut dyn FnMut() -> Option<String>) -> Option<String> {
+        None
+    }
 }
 
 /// What a person's own status line command gave ([`StatusLines::status_line`]): its
@@ -804,6 +811,20 @@ impl Harnesses {
         self.status_lines_of(id)?
             .status_line(input, state, now_ms)
             .ok_or_else(|| format!("{id} runs no status line of temet-work's"))
+    }
+
+    /// What the hook command of the harness `id` prints for `input`
+    /// ([`StatusLines::hook`]): an error for a runtime that runs none.
+    /// `temet-work hook` runs this.
+    pub fn hook(
+        &self,
+        id: &str,
+        input: &[u8],
+        hear: &mut dyn FnMut() -> Option<String>,
+    ) -> Result<String, String> {
+        self.status_lines_of(id)?
+            .hook(input, hear)
+            .ok_or_else(|| format!("{id} runs no hook of temet-work's"))
     }
 
     /// The program the runtime `id` starts for `brief`, with no session id

@@ -488,6 +488,54 @@ pub fn status_line(runtime: &str, input: &[u8]) -> Result<harness::StatusLine, S
     harnesses().status_line(runtime, input, &state_dir(), now_ms())
 }
 
+/// What the hook command of `runtime` prints for `input` when agent `by` runs it: the messages
+/// told to it, from one request over `transport`. `temet-work hook` runs this.
+#[cfg(feature = "harness")]
+pub fn hook(
+    runtime: &str,
+    input: &[u8],
+    by: Option<&str>,
+    secret: Option<String>,
+    transport: &dyn socket::Transport,
+) -> Result<String, String> {
+    let mut hear = || {
+        let request = temet_work_core::Request {
+            secret: secret.clone(),
+            ..temet_work_core::Request::new(
+                Some(temet_work_core::ids::AgentId::new(by?)),
+                temet_work_core::Command::Hear,
+            )
+        };
+        match socket::send_request(transport, &request) {
+            Ok(socket::Reply::Done { text }) => Some(text),
+            Ok(socket::Reply::Refused { why }) => {
+                eprintln!("temet-work hook: refused: {why}");
+                None
+            }
+            Ok(_) => None,
+            Err(e) => {
+                eprintln!("temet-work hook: {e}");
+                None
+            }
+        }
+    };
+    harnesses().hook(runtime, input, &mut hear)
+}
+
+/// Without runtimes there is no hook.
+#[cfg(not(feature = "harness"))]
+pub fn hook(
+    runtime: &str,
+    _input: &[u8],
+    _by: Option<&str>,
+    _secret: Option<String>,
+    _transport: &dyn socket::Transport,
+) -> Result<String, String> {
+    Err(format!(
+        "no runtime \"{runtime}\" in this build: it was built without runtimes"
+    ))
+}
+
 /// Without runtimes there is no status line.
 #[cfg(not(feature = "harness"))]
 pub fn status_line(runtime: &str, _input: &[u8]) -> Result<StatusLineOut, String> {

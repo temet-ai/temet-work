@@ -1538,6 +1538,13 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
+            if let (Some(n), Some(issue)) = (m.hears, &m.issue)
+                && world
+                    .message(issue, n)
+                    .is_some_and(|told| told.heard_by.is_some())
+            {
+                continue;
+            }
             if world
                 .agents
                 .get(&AgentId::new(m.agent.clone()))
@@ -4909,11 +4916,44 @@ mod tests {
         carry(&mut part, &tell, &w);
         assert_eq!(part.waiting(), 1, "it waits once, for the turn to end");
         assert!(!screen_of(&terminals).contains("Hogswatch"));
+        w.apply(&Event::MessageSent {
+            message: temet_work_core::model::Message {
+                n: 2,
+                issue: issue.clone(),
+                from: AgentId::new("reviewer-9"),
+                from_role: Role::Reviewer,
+                to: Role::Author,
+                text: "Mind the Patrician's clock".into(),
+                at: 0,
+                heard_by: None,
+                not_heard: None,
+            },
+        });
+        carry(
+            &mut part,
+            &Effect::Tell {
+                agent: author.clone(),
+                issue: issue.clone(),
+                message: 2,
+            },
+            &w,
+        );
+        w.apply(&Event::MessageHeard {
+            issue: issue.clone(),
+            message: 2,
+            agent: author.clone(),
+            resumed: false,
+        });
         terminals
             .lock()
             .expect("lock")
             .unblock(&TerminalId("t1".into()));
         let polled = step(&mut part, &mut w, 1);
+        assert!(
+            !format!("{polled:?}").contains("message: 2")
+                && !screen_of(&terminals).contains("Patrician"),
+            "a message the world records as heard is not typed: {polled:?}"
+        );
         assert!(
             polled.contains(&Event::MessageHeard {
                 issue,

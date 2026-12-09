@@ -1207,7 +1207,10 @@ impl World {
                 if let Some(m) = heard {
                     m.heard_by = Some(agent.clone());
                     m.not_heard = None;
-                    if !resumed && let Some(a) = self.agents.get_mut(agent) {
+                    if !resumed
+                        && let Some(a) = self.agents.get_mut(agent)
+                        && !matches!(a.state, AgentState::Working { .. })
+                    {
                         a.worked_since_heard = false;
                     }
                 }

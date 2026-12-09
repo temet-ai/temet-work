@@ -32,6 +32,7 @@ fn main() -> ExitCode {
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
         Some("statusline") => return statusline(&args[1..]),
+        Some("hook") => return hook(&args[1..]),
         Some("has-session") => return has_session(&args[1..]),
         Some("ext") => return ext(&args[1..]),
         Some("replay") => return replay(&args[1..]),
@@ -705,6 +706,39 @@ fn statusline(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `temet-work hook RUNTIME` (hidden): the hook command each agent of an issue's team starts
+/// with. It prints the messages told to the agent, as its runtime wants them, and exits 0
+/// whatever happens, so the agent's work goes on.
+fn hook(args: &[String]) -> ExitCode {
+    use std::io::{Read, Write};
+    let [runtime] = args else {
+        eprintln!("temet-work hook RUNTIME");
+        return ExitCode::SUCCESS;
+    };
+    let mut input = Vec::new();
+    if std::io::stdin().read_to_end(&mut input).is_err() {
+        return ExitCode::SUCCESS;
+    }
+    let by = std::env::var(cli::AGENT_VAR).ok().filter(|b| !b.is_empty());
+    let transport = match socket::from_env() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("temet-work hook: {e}");
+            return ExitCode::SUCCESS;
+        }
+    };
+    if by.is_none() {
+        return ExitCode::SUCCESS;
+    }
+    match temet_work::hook(runtime, &input, by.as_deref(), secret(), transport.as_ref()) {
+        Ok(text) => {
+            let _ = std::io::stdout().write_all(text.as_bytes());
+        }
+        Err(e) => eprintln!("temet-work hook: {e}"),
+    }
+    ExitCode::SUCCESS
 }
 
 /// Serves MCP on standard input and output until the client closes it.

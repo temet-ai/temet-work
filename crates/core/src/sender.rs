@@ -187,6 +187,7 @@ impl Command {
             Self::Rule { .. } => "rule",
             Self::Choose { .. } => "choose",
             Self::Tell { .. } => "tell",
+            Self::Hear => "hear",
             Self::Note { .. } => "note",
             Self::Notes { .. } => "notes",
             Self::SetWorkflow { .. } => "set_workflow",
