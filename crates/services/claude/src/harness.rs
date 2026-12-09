@@ -503,16 +503,22 @@ pub const READER_DENY: [&str; 6] = [
     "Bash(gh pr checkout *)",
 ];
 
+/// What no agent may run: the tool that asks a person a question and waits
+/// for the answer.
+pub const AGENT_DENY: [&str; 1] = ["AskUserQuestion"];
+
 /// The value of `--settings` for `brief`: the status line ([`statusline::settings`]), for
-/// an issue's team the hook ([`hook::settings`]), and for a reader its denied commands.
+/// an issue's team the hook ([`hook::settings`]), and its denied tools and commands.
 fn settings_arg(brief: &Brief) -> String {
     let mut settings = statusline::settings();
     if HEARERS.contains(&brief.role) {
         settings["hooks"] = hook::settings()["hooks"].clone();
     }
+    let mut deny = AGENT_DENY.to_vec();
     if READERS.contains(&brief.role) {
-        settings["permissions"] = serde_json::json!({ "deny": READER_DENY });
+        deny.extend(READER_DENY);
     }
+    settings["permissions"] = serde_json::json!({ "deny": deny });
     settings.to_string()
 }
 
@@ -828,8 +834,8 @@ mod tests {
         }
     }
 
-    /// The `--settings` an author starts with: temet-work's hook and status line.
-    const STATUS_LINE: &str = r#"{"hooks":{"PostToolBatch":[{"hooks":[{"command":"\"${TEMET_WORK_BIN:-temet-work}\" hook claude","timeout":5,"type":"command"}]}]},"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
+    /// The `--settings` an author starts with: temet-work's hook, its denied tool and status line.
+    const STATUS_LINE: &str = r#"{"hooks":{"PostToolBatch":[{"hooks":[{"command":"\"${TEMET_WORK_BIN:-temet-work}\" hook claude","timeout":5,"type":"command"}]}]},"permissions":{"deny":["AskUserQuestion"]},"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
 
     /// The `--settings` value of `argv`, parsed.
     fn settings_of(argv: &[String]) -> serde_json::Value {
@@ -841,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reader_is_denied_every_command_that_checks_code_out_and_no_other_role_is() {
+    fn no_role_may_ask_a_person_and_only_a_reader_is_denied_every_command_that_checks_code_out() {
         use ::harness::Role;
         let resume = resume();
         for role in [
@@ -870,18 +876,17 @@ mod tests {
                 } else {
                     assert!(settings["hooks"].is_null(), "{role:?}: {settings}");
                 }
-                let denied = &settings["permissions"]["deny"];
+                let denied: Vec<&str> = settings["permissions"]["deny"]
+                    .as_array()
+                    .expect("a deny list")
+                    .iter()
+                    .filter_map(|d| d.as_str())
+                    .collect();
+                let mut expected = vec!["AskUserQuestion"];
                 if READERS.contains(&role) {
-                    let denied: Vec<&str> = denied
-                        .as_array()
-                        .expect("a deny list")
-                        .iter()
-                        .filter_map(|d| d.as_str())
-                        .collect();
-                    assert_eq!(denied, READER_DENY, "{role:?}");
-                } else {
-                    assert!(denied.is_null(), "{role:?}: {settings}");
+                    expected.extend(READER_DENY);
                 }
+                assert_eq!(denied, expected, "{role:?}");
             }
         }
     }
