@@ -371,8 +371,22 @@ pub fn compare(answer: &Value) -> Value {
 /// The most lines of a failed job's log a page keeps.
 pub const FAILING_LINES: usize = 40;
 
+/// Whether a log line only says a test passed or is slow (nextest's `PASS [`
+/// and `SLOW [`, libtest's `... ok`, node's `✔`, TAP's `ok N`): a run prints
+/// those after its failure, so they are left out of the failing lines.
+fn passing(line: &str) -> bool {
+    let l = line.trim_start();
+    l.starts_with("PASS [")
+        || l.starts_with("SLOW [")
+        || (l.starts_with("test ") && (l.ends_with(" ... ok") || l.ends_with(" ... ignored")))
+        || l.starts_with("✔ ")
+        || l.strip_prefix("ok ")
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// The lines that show why `job` failed: the last [`FAILING_LINES`] its failed
-/// steps wrote (of the whole log when it names none), each without its time.
+/// steps wrote (of the whole log when it names none), each without its time,
+/// leaving out blank lines and the lines of tests that passed.
 pub fn failing_lines(job: &Value, log: &str) -> Vec<String> {
     let steps = crate::actions::failed_steps(job, log);
     let mut lines: Vec<String> = steps
@@ -381,10 +395,8 @@ pub fn failing_lines(job: &Value, log: &str) -> Vec<String> {
             Some(_) => l.split_once(' ').map_or("", |(_, rest)| rest).to_string(),
             None => l.to_string(),
         })
+        .filter(|l| !l.trim().is_empty() && !passing(l))
         .collect();
-    while lines.last().is_some_and(|l| l.trim().is_empty()) {
-        lines.pop();
-    }
     let from = lines.len().saturating_sub(FAILING_LINES);
     lines.split_off(from)
 }
@@ -682,6 +694,45 @@ mod tests {
         assert_eq!(whole.len(), FAILING_LINES, "the last of the whole log");
         let short = failing_lines(&json!({}), "2026-11-23T13:01:20.1Z only\n\n");
         assert_eq!(short, ["only"]);
+    }
+
+    #[test]
+    fn failing_lines_pass_over_the_tests_that_passed_to_reach_the_panic() {
+        let mut log: Vec<String> = vec![
+            "        FAIL [   8.278s] (174/446) temet-work::agent_usage dirty".into(),
+            "  stderr ───".into(),
+            String::new(),
+            "    thread 'dirty' (4905) panicked at tests/agent_usage.rs:115:5:".into(),
+        ];
+        log.extend(
+            (175..=446)
+                .map(|i| format!("        PASS [   0.008s] ({i}/446) temet-work::cases c{i}")),
+        );
+        log.extend((0..20).map(|i| format!("        SLOW [>  2.000s] (───────) slow_{i}")));
+        log.extend([
+            "test lib::it_works ... ok".into(),
+            "test lib::later ... ignored".into(),
+            "✔ draws (1.2ms)".into(),
+            "ok 3 - draws".into(),
+            "     Summary [  18.654s] 446 tests run: 445 passed, 1 failed, 0 skipped".into(),
+            "error: test run failed".into(),
+            "##[error]Process completed with exit code 100.".into(),
+        ]);
+        let log: String = log
+            .iter()
+            .map(|l| format!("2026-12-08T08:03:05.7015004Z {l}\n"))
+            .collect();
+        let lines = failing_lines(&json!({}), &log);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("panicked at tests/agent_usage.rs:115:5"))
+        );
+        assert!(
+            lines.iter().all(|l| !l.trim().is_empty() && !passing(l)),
+            "{lines:?}"
+        );
+        assert_eq!(lines.len(), 6, "{lines:?}");
     }
 
     #[test]
