@@ -139,6 +139,15 @@ fn next(w: &mut World, now_ms: u64) -> Launch {
 }
 
 #[test]
+fn the_queue_counts_untaken_and_filed_issues_against_queue_low_which_defaults_to_twice_the_work_folders()
+ {
+    a_group_below_queue_low_starts_one_investigator();
+    untaken_new_issues_count_toward_the_queue();
+    queue_low_defaults_to_twice_the_groups_work_folders();
+    no_investigator_at_or_above_queue_low();
+    a_filed_issue_counts_toward_the_queue_and_reaches_the_group();
+}
+
 fn a_group_below_queue_low_starts_one_investigator() {
     let mut w = short(None);
     assert_eq!(
@@ -163,7 +172,6 @@ fn a_group_below_queue_low_starts_one_investigator() {
     assert!(tick(&mut w, 1).is_empty(), "exactly one");
 }
 
-#[test]
 fn untaken_new_issues_count_toward_the_queue() {
     let mut w = short(Some(2));
     for e in [
@@ -210,6 +218,12 @@ fn queued(w: &World) -> usize {
 }
 
 #[test]
+fn issues_out_of_scope_by_project_or_area_leave_the_queue_and_count_again_back_in_scope() {
+    out_of_scope_issues_leave_the_queue();
+    out_of_scope_by_project_or_area_leaves_the_queue();
+    issues_back_in_scope_count_again();
+}
+
 fn out_of_scope_issues_leave_the_queue() {
     let w = refined(2, 10);
     assert_eq!(queued(&w), 2, "not 12");
@@ -226,7 +240,6 @@ fn out_of_scope_issues_leave_the_queue() {
     assert_eq!(enough.investigation_events(0, true), []);
 }
 
-#[test]
 fn out_of_scope_by_project_or_area_leaves_the_queue() {
     let takes = |projects: &[&str], areas: &[&str], milestones: &[&str]| Event::GroupCreated {
         group: watch(),
@@ -300,7 +313,6 @@ fn out_of_scope_by_project_or_area_leaves_the_queue() {
     assert_eq!(queued(&w), 0, "its area left the list");
 }
 
-#[test]
 fn issues_back_in_scope_count_again() {
     let mut w = refined(2, 10);
     let mut wider = w.clone();
@@ -412,6 +424,14 @@ fn status(w: &World) -> String {
 }
 
 #[test]
+fn a_ready_issue_on_a_dependency_out_of_scope_directly_or_through_another_issue_leaves_the_queue() {
+    ready_issues_on_an_out_of_scope_dependency_leave_the_queue();
+    a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue();
+    a_dependency_on_a_repository_nothing_matches_keeps_a_ready_issue_out_of_the_queue();
+    a_dependency_in_a_milestone_another_group_takes_keeps_it_out_too();
+    an_out_of_scope_dependency_through_another_issue_leaves_the_queue();
+}
+
 fn ready_issues_on_an_out_of_scope_dependency_leave_the_queue() {
     let mut w = unstaffed_beside_day_watch();
     let later = ankh_issue("100");
@@ -447,7 +467,6 @@ fn ready_issues_on_an_out_of_scope_dependency_leave_the_queue() {
     );
 }
 
-#[test]
 fn a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue() {
     let klatch = IssueId::new("klatch", "3");
     for (on, milestone) in [(&klatch, None), (&klatch, Some("First"))] {
@@ -467,6 +486,13 @@ fn a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue() {
 }
 
 #[test]
+fn done_closed_or_dropped_dependencies_count_a_ready_issue_and_one_no_milestone_takes_is_refined_first()
+ {
+    a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on();
+    done_dependencies_keep_a_ready_issue_in_the_queue();
+    closing_the_dependency_or_dropping_the_line_counts_the_issue_again();
+}
+
 fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
     let mut w = unstaffed();
     let (later, one) = (ankh_issue("100"), ankh_issue("1"));
@@ -512,7 +538,6 @@ fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
     assert!(w.out_of_scope(&w.issues[&later]));
 }
 
-#[test]
 fn a_dependency_on_a_repository_nothing_matches_keeps_a_ready_issue_out_of_the_queue() {
     let (short, long) = (ankh_issue("nowhere#5"), ankh_issue("desert/elsewhere#12"));
     let mut w = unstaffed();
@@ -538,7 +563,6 @@ fn a_dependency_on_a_repository_nothing_matches_keeps_a_ready_issue_out_of_the_q
     assert_eq!(queued(&w), 1);
 }
 
-#[test]
 fn a_dependency_in_a_milestone_another_group_takes_keeps_it_out_too() {
     let mut w = unstaffed();
     let guard = GroupId::new("guard");
@@ -564,7 +588,6 @@ fn a_dependency_in_a_milestone_another_group_takes_keeps_it_out_too() {
     assert_eq!(waits(&w), [wait("ankh#1", "ankh#100")]);
 }
 
-#[test]
 fn done_dependencies_keep_a_ready_issue_in_the_queue() {
     let mut w = unstaffed_beside_day_watch();
     let (working, done, later) = (ankh_issue("7"), ankh_issue("50"), ankh_issue("100"));
@@ -624,7 +647,6 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
     );
 }
 
-#[test]
 fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
     let mut w = unstaffed_beside_day_watch();
     let later = ankh_issue("100");
@@ -664,7 +686,6 @@ fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
     }
 }
 
-#[test]
 fn an_out_of_scope_dependency_through_another_issue_leaves_the_queue() {
     let mut w = unstaffed_beside_day_watch();
     let (near, far, later) = (ankh_issue("5"), ankh_issue("6"), ankh_issue("100"));
@@ -744,6 +765,13 @@ fn named(status: &str) -> BTreeSet<String> {
 }
 
 #[test]
+fn a_never_synced_dependency_keeps_its_ready_issues_and_chains_out_of_the_queue_and_is_named() {
+    a_never_synced_dependency_keeps_a_ready_issue_out_of_the_queue();
+    the_status_names_a_never_synced_dependency();
+    a_chain_onto_a_never_synced_dependency_leaves_the_queue();
+    eight_ready_issues_on_a_never_synced_dependency_start_an_investigator();
+}
+
 fn a_never_synced_dependency_keeps_a_ready_issue_out_of_the_queue() {
     let mut w = unstaffed();
     w.apply(&project("klatch", "desert/klatch"));
@@ -772,7 +800,6 @@ fn a_never_synced_dependency_keeps_a_ready_issue_out_of_the_queue() {
     assert_eq!(queued(&w), 0);
 }
 
-#[test]
 fn the_status_names_a_never_synced_dependency() {
     let mut w = unstaffed();
     w.apply(&project("klatch", "desert/klatch"));
@@ -787,7 +814,6 @@ fn the_status_names_a_never_synced_dependency() {
     }
 }
 
-#[test]
 fn a_chain_onto_a_never_synced_dependency_leaves_the_queue() {
     let mut w = unstaffed();
     w.apply(&project("klatch", "desert/klatch"));
@@ -802,7 +828,6 @@ fn a_chain_onto_a_never_synced_dependency_leaves_the_queue() {
     );
 }
 
-#[test]
 fn eight_ready_issues_on_a_never_synced_dependency_start_an_investigator() {
     let mut w = unstaffed();
     w.apply(&project("klatch", "desert/klatch"));
@@ -833,6 +858,12 @@ fn eight_ready_issues_on_a_never_synced_dependency_start_an_investigator() {
 }
 
 #[test]
+fn a_ready_issue_starts_once_a_folder_is_free_or_says_why_it_waits() {
+    a_ready_issue_on_an_open_dependency_in_scope_waits();
+    a_ready_issue_out_of_scope_says_so_under_waiting();
+    every_ready_issue_starts_once_a_folder_is_free_or_says_why();
+}
+
 fn a_ready_issue_on_an_open_dependency_in_scope_waits() {
     let mut w = unstaffed();
     make_ready(&mut w, "7", &[]);
@@ -869,7 +900,6 @@ fn a_ready_issue_on_an_open_dependency_in_scope_waits() {
     assert_eq!(waits(&w).len(), 8, "{status}");
 }
 
-#[test]
 fn a_ready_issue_out_of_scope_says_so_under_waiting() {
     let mut w = unstaffed();
     make_ready(&mut w, "3", &[]);
@@ -934,7 +964,6 @@ fn a_ready_issue_out_of_scope_says_so_under_waiting() {
     assert!(!status(&w).contains("Waiting"), "{}", status(&w));
 }
 
-#[test]
 fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     let (mut w, _) = World::replay(&[
         project("ankh", "city/ankh"),
@@ -1052,7 +1081,6 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     );
 }
 
-#[test]
 fn queue_low_defaults_to_twice_the_groups_work_folders() {
     let g = |w: &World| w.groups[&watch()].clone();
     let none = World::replay(&[project("ankh", "city/ankh"), group(&[], None, None)]).0;
@@ -1099,6 +1127,11 @@ fn queue_low_defaults_to_twice_the_groups_work_folders() {
 }
 
 #[test]
+fn investigators_hold_no_folder_and_each_short_group_gets_its_own() {
+    the_investigator_holds_no_folder();
+    two_groups_short_at_once_get_investigators_of_their_own();
+}
+
 fn the_investigator_holds_no_folder() {
     let mut w = World {
         readers: Some("/srv/readers".into()),
@@ -1131,6 +1164,15 @@ fn the_investigator_holds_no_folder() {
 }
 
 #[test]
+fn one_investigator_runs_at_a_time_none_while_held_and_the_next_only_after_investigate_every() {
+    no_second_investigator_while_one_runs();
+    no_investigator_within_investigate_every_of_the_last_end();
+    one_starts_again_after_investigate_every_when_still_short();
+    the_next_investigation_is_due_when_investigate_every_has_passed_since_the_last_end();
+    utc_writes_a_date_and_time();
+    no_investigation_or_investigator_starts_while_the_daemon_is_held();
+}
+
 fn no_second_investigator_while_one_runs() {
     let mut w = short(None);
     assert_eq!(tick(&mut w, 0).len(), 1);
@@ -1144,7 +1186,6 @@ fn no_second_investigator_while_one_runs() {
     assert!(w.waiting_on(agent));
 }
 
-#[test]
 fn no_investigator_within_investigate_every_of_the_last_end() {
     let mut w = short(None);
     tick(&mut w, 0);
@@ -1168,7 +1209,6 @@ fn no_investigator_within_investigate_every_of_the_last_end() {
     assert!(tick(&mut every, 30 * MINUTE - 1).is_empty());
 }
 
-#[test]
 fn one_starts_again_after_investigate_every_when_still_short() {
     let mut w = short(None);
     tick(&mut w, 0);
@@ -1185,7 +1225,6 @@ fn one_starts_again_after_investigate_every_when_still_short() {
     assert_eq!(w.investigations[&watch()].started_ms, 130 * MINUTE);
 }
 
-#[test]
 fn the_next_investigation_is_due_when_investigate_every_has_passed_since_the_last_end() {
     let mut w = short(None);
     assert_eq!(
@@ -1214,7 +1253,6 @@ fn the_next_investigation_is_due_when_investigate_every_has_passed_since_the_las
     assert_eq!(full.investigation_due_ms(0), None, "not short of work");
 }
 
-#[test]
 fn no_investigator_at_or_above_queue_low() {
     let mut w = short(Some(1));
     w.apply(&sync("1", Some("First")));
@@ -1233,6 +1271,11 @@ fn no_investigator_at_or_above_queue_low() {
 }
 
 #[test]
+fn investigated_or_the_investigators_end_ends_the_investigation() {
+    investigated_ends_the_investigation_and_stops_it();
+    an_ended_investigator_ends_the_investigation();
+}
+
 fn investigated_ends_the_investigation_and_stops_it() {
     let mut w = short(None);
     tick(&mut w, 0);
@@ -1282,7 +1325,6 @@ fn investigated_ends_the_investigation_and_stops_it() {
     assert!(other.contains("not guild"), "{other}");
 }
 
-#[test]
 fn an_ended_investigator_ends_the_investigation() {
     let mut w = short(None);
     tick(&mut w, 0);
@@ -1310,6 +1352,14 @@ fn an_ended_investigator_ends_the_investigation() {
 }
 
 #[test]
+fn an_investigator_that_never_started_is_asked_for_again_and_other_agents_leave_the_investigation_alone()
+ {
+    an_investigation_whose_investigator_never_started_asks_for_it_again();
+    an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_same_investigation(
+    );
+    a_not_started_agent_that_was_no_investigator_leaves_the_investigation_alone();
+}
+
 fn an_investigation_whose_investigator_never_started_asks_for_it_again() {
     let mut w = short(None);
     for e in w.investigation_events(0, true) {
@@ -1328,7 +1378,6 @@ fn an_investigation_whose_investigator_never_started_asks_for_it_again() {
     );
 }
 
-#[test]
 fn an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_same_investigation()
 {
     let mut w = short(None);
@@ -1387,7 +1436,6 @@ fn an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_
     assert_eq!(replayed.investigations, w.investigations);
 }
 
-#[test]
 fn a_not_started_agent_that_was_no_investigator_leaves_the_investigation_alone() {
     let mut w = short(None);
     let investigator = next(&mut w, 0).agent;
@@ -1411,7 +1459,6 @@ fn a_not_started_agent_that_was_no_investigator_leaves_the_investigation_alone()
     );
 }
 
-#[test]
 fn two_groups_short_at_once_get_investigators_of_their_own() {
     let mut w = short(None);
     w.apply(&Event::GroupCreated {
@@ -1480,6 +1527,12 @@ fn file(project: &str, title: &str, milestone: Option<&str>) -> Command {
 }
 
 #[test]
+fn file_takes_the_last_milestone_and_links_only_what_its_investigation_filed_or_waits_for() {
+    file_takes_the_groups_last_milestone_by_default();
+    the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_other();
+    file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name();
+}
+
 fn file_takes_the_groups_last_milestone_by_default() {
     let w = investigating();
     let me = AgentId::new("investigator-1");
@@ -1514,7 +1567,6 @@ fn file_takes_the_groups_last_milestone_by_default() {
     ));
 }
 
-#[test]
 fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_other() {
     let mut w = investigating();
     let me = AgentId::new("investigator-1");
@@ -1578,7 +1630,6 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
     );
 }
 
-#[test]
 fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name() {
     let w = investigating();
     let me = AgentId::new("investigator-1");
@@ -1607,6 +1658,14 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
 }
 
 #[test]
+fn file_and_investigate_are_refused_to_people_other_agents_and_what_the_group_does_not_take() {
+    file_is_refused_for_a_person_and_for_another_agent();
+    file_is_refused_for_a_project_the_group_does_not_take();
+    file_is_refused_for_a_milestone_the_group_does_not_take();
+    file_is_refused_for_an_open_issue_with_the_same_title();
+    an_agent_may_not_set_investigate();
+}
+
 fn file_is_refused_for_a_person_and_for_another_agent() {
     let w = investigating();
     let command = file("ankh", "Wind the clock", None);
@@ -1634,7 +1693,6 @@ fn file_is_refused_for_a_person_and_for_another_agent() {
     assert!(ended.contains("is over"), "{ended}");
 }
 
-#[test]
 fn file_is_refused_for_a_project_the_group_does_not_take() {
     let w = investigating();
     let why = w
@@ -1646,7 +1704,6 @@ fn file_is_refused_for_a_project_the_group_does_not_take() {
     assert_eq!(why, "watch takes no issues from klatch; it files in: ankh");
 }
 
-#[test]
 fn file_is_refused_for_a_milestone_the_group_does_not_take() {
     let w = investigating();
     let why = w
@@ -1661,7 +1718,6 @@ fn file_is_refused_for_a_milestone_the_group_does_not_take() {
     );
 }
 
-#[test]
 fn file_is_refused_for_an_open_issue_with_the_same_title() {
     let w = investigating();
     let me = AgentId::new("investigator-1");
@@ -1727,6 +1783,12 @@ fn closed_list(brief: &str) -> Option<Vec<&str>> {
 }
 
 #[test]
+fn the_brief_lists_a_persons_closes_in_the_groups_projects_and_areas_cut_as_any_item() {
+    the_brief_lists_the_issues_a_person_closed();
+    the_brief_lists_a_persons_closes_in_the_groups_areas();
+    a_closed_title_is_cleaned_indented_and_cut_as_any_item();
+}
+
 fn the_brief_lists_the_issues_a_person_closed() {
     let mut w = investigating();
     let none = brief_of(&w);
@@ -1766,7 +1828,6 @@ fn the_brief_lists_the_issues_a_person_closed() {
     }
 }
 
-#[test]
 fn the_brief_lists_a_persons_closes_in_the_groups_areas() {
     let mut w = investigating();
     w.apply(&Event::AreaDefined {
@@ -1803,6 +1864,12 @@ fn the_brief_lists_a_persons_closes_in_the_groups_areas() {
 }
 
 #[test]
+fn file_is_refused_for_a_persons_close_in_later_investigations_and_a_merge_close_is_none() {
+    file_is_refused_for_an_issue_a_person_closed();
+    an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close();
+    a_person_closed_issue_stays_refused_in_later_investigations();
+}
+
 fn file_is_refused_for_an_issue_a_person_closed() {
     let mut w = investigating();
     let me = AgentId::new("investigator-1");
@@ -1828,7 +1895,6 @@ fn file_is_refused_for_an_issue_a_person_closed() {
     );
 }
 
-#[test]
 fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
     let mut w = short(None);
     tick(&mut w, 0);
@@ -1894,7 +1960,6 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
     assert_eq!(closed_list(&brief), None, "{brief}");
 }
 
-#[test]
 fn a_person_closed_issue_stays_refused_in_later_investigations() {
     let mut w = short(None);
     close_by_person(&mut w, "ankh", "3", "Wind the clock", 3);
@@ -1940,6 +2005,11 @@ fn keep_rules(w: &mut World, texts: &[String]) {
 }
 
 #[test]
+fn the_projects_investigate_lines_and_the_kept_rules_reach_the_brief_past_a_long_closed_list() {
+    a_long_closed_list_leaves_the_kept_rules_their_room();
+    a_projects_investigate_lines_end_up_in_the_brief();
+}
+
 fn a_long_closed_list_leaves_the_kept_rules_their_room() {
     let mut w = investigating();
     close_by_person(&mut w, "ankh", "3", "Wind the clock", 3);
@@ -2018,7 +2088,6 @@ fn a_long_closed_list_leaves_the_kept_rules_their_room() {
     }
 }
 
-#[test]
 fn a_closed_title_is_cleaned_indented_and_cut_as_any_item() {
     let mut w = investigating();
     close_by_person(&mut w, "ankh", "3", "Wind\x1b\0 it\r\n- ankh#99 Fake", 3);
@@ -2032,7 +2101,6 @@ fn a_closed_title_is_cleaned_indented_and_cut_as_any_item() {
     assert!(brief.contains(&list), "{brief}");
 }
 
-#[test]
 fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
     let mut w = investigating();
     let g = w.groups[&watch()].clone();
@@ -2064,7 +2132,6 @@ fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
     );
 }
 
-#[test]
 fn an_agent_may_not_set_investigate() {
     let w = investigating();
     let set = Command::Set {
@@ -2090,7 +2157,6 @@ fn an_agent_may_not_set_investigate() {
     assert!(w.events(None, &person).is_ok());
 }
 
-#[test]
 fn a_projects_investigate_lines_end_up_in_the_brief() {
     let mut w = investigating();
     for (scope, text) in [
@@ -2121,14 +2187,12 @@ fn a_projects_investigate_lines_end_up_in_the_brief() {
     );
 }
 
-#[test]
 fn utc_writes_a_date_and_time() {
     assert_eq!(utc(0), "1970-01-01 00:00 UTC");
     assert_eq!(utc(1_795_784_700_000), "2026-11-27 13:05 UTC");
     assert_eq!(utc(951_825_600_000), "2000-02-29 12:00 UTC");
 }
 
-#[test]
 fn no_investigation_or_investigator_starts_while_the_daemon_is_held() {
     let mut w = short(None);
     w.apply(&Event::Held);

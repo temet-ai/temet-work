@@ -350,6 +350,12 @@ fn replays(effects: &[Effect], set: Side) -> Vec<Effect> {
 }
 
 #[test]
+fn a_variant_naming_no_cases_a_scorers_source_or_no_way_to_send_its_lesson_is_refused() {
+    a_variant_that_names_no_expected_cases_is_refused();
+    a_variant_that_names_a_scorers_source_file_is_refused();
+    a_lesson_variant_is_refused_without_a_part_to_send_it_or_a_checkout_path();
+}
+
 fn a_variant_that_names_no_expected_cases_is_refused() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -417,6 +423,14 @@ fn through_working(w: &mut World, id: OfferingId, report: ReplayReport) -> Vec<E
 }
 
 #[test]
+fn a_variant_goes_live_only_after_winning_the_working_set_and_the_holdout() {
+    a_variant_that_loses_on_the_working_set_never_reaches_the_holdout();
+    a_variant_that_wins_the_working_set_but_not_the_holdout_never_reaches_live_work();
+    a_holdout_winner_goes_live_as_an_experiment_on_its_role();
+    a_pieces_winner_goes_live_as_a_corpus_variant_of_its_own_pieces();
+    a_variant_that_removes_a_piece_goes_through_the_same_gates_as_one_that_adds_a_piece();
+}
+
 fn a_variant_that_loses_on_the_working_set_never_reaches_the_holdout() {
     let costly = ReplayReport {
         offering_cents: Some(1200),
@@ -461,7 +475,6 @@ fn a_variant_that_loses_on_the_working_set_never_reaches_the_holdout() {
     }
 }
 
-#[test]
 fn a_variant_that_wins_the_working_set_but_not_the_holdout_never_reaches_live_work() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -506,7 +519,6 @@ fn a_variant_that_wins_the_working_set_but_not_the_holdout_never_reaches_live_wo
     assert!(w.experiments.is_empty());
 }
 
-#[test]
 fn a_holdout_winner_goes_live_as_an_experiment_on_its_role() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -532,7 +544,6 @@ fn a_holdout_winner_goes_live_as_an_experiment_on_its_role() {
     assert!(w.role_in_flight(Role::Author));
 }
 
-#[test]
 fn a_pieces_winner_goes_live_as_a_corpus_variant_of_its_own_pieces() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -559,6 +570,14 @@ fn a_pieces_winner_goes_live_as_a_corpus_variant_of_its_own_pieces() {
 }
 
 #[test]
+fn an_offering_is_lost_without_budget_or_a_replay_part_and_a_lost_replay_runs_again_only_on_the_working_set()
+ {
+    with_replay_budget_at_zero_an_offering_is_lost_before_any_replay();
+    with_no_part_that_runs_replays_an_offering_is_lost_with_that_reason();
+    a_holdout_replay_started_in_an_earlier_run_is_lost_and_never_run_again();
+    a_working_set_replay_lost_to_a_restart_runs_once_more();
+}
+
 fn with_replay_budget_at_zero_an_offering_is_lost_before_any_replay() {
     let mut w = world(500);
     w.apply(&set(
@@ -613,7 +632,6 @@ fn gate_run(change: Change, setup: impl Fn(&mut World)) -> (Vec<String>, Vec<Eff
     (kinds, effects)
 }
 
-#[test]
 fn a_variant_that_removes_a_piece_goes_through_the_same_gates_as_one_that_adds_a_piece() {
     let rules = |w: &mut World| loaded(w, &["rules/testing.md", "rules/rota.md"]);
     let (added, add_fx) = gate_run(
@@ -697,6 +715,12 @@ fn a_variant_that_removes_a_piece_goes_through_the_same_gates_as_one_that_adds_a
 }
 
 #[test]
+fn the_analyst_works_in_an_empty_folder_from_a_brief_of_its_reads_and_is_refused_the_holdout() {
+    the_analyst_runs_in_an_empty_folder_of_its_own_that_never_becomes_a_checkout();
+    the_analysts_brief_names_its_reads_and_no_stage_change();
+    an_analyst_is_refused_the_holdout_and_the_hidden_paths();
+}
+
 fn the_analyst_runs_in_an_empty_folder_of_its_own_that_never_becomes_a_checkout() {
     let mut w = world(500);
     w.readers = Some("/srv/readers".into());
@@ -723,6 +747,15 @@ fn the_analyst_runs_in_an_empty_folder_of_its_own_that_never_becomes_a_checkout(
 }
 
 #[test]
+fn the_analyst_starts_on_a_fall_or_weekly_and_not_without_budget_or_a_cost_reader() {
+    a_fall_below_the_interval_starts_the_analyst_and_one_inside_it_does_not();
+    a_fall_that_recovers_and_falls_again_starts_another();
+    a_week_after_the_last_analysis_starts_another();
+    a_fallen_group_is_still_fallen_after_a_reload();
+    with_analyst_budget_at_zero_neither_the_weekly_run_nor_a_fall_starts_the_analyst();
+    an_analyst_on_a_runtime_with_no_cost_reader_is_not_started();
+}
+
 fn a_fall_below_the_interval_starts_the_analyst_and_one_inside_it_does_not() {
     let mut w = world(500);
     read(&mut w, &[4, 5, 4]);
@@ -772,7 +805,6 @@ fn a_fall_below_the_interval_starts_the_analyst_and_one_inside_it_does_not() {
     assert!(none.is_empty(), "{none:?}");
 }
 
-#[test]
 fn a_fall_that_recovers_and_falls_again_starts_another() {
     let mut w = world(500);
     read(&mut w, &[4, 5, 4]);
@@ -799,7 +831,6 @@ fn a_fall_that_recovers_and_falls_again_starts_another() {
     );
 }
 
-#[test]
 fn a_week_after_the_last_analysis_starts_another() {
     let mut w = world(500);
     read(&mut w, &[1, 2, 2, 1]);
@@ -828,7 +859,6 @@ fn a_week_after_the_last_analysis_starts_another() {
     );
 }
 
-#[test]
 fn a_fallen_group_is_still_fallen_after_a_reload() {
     let mut w = world(500);
     read(&mut w, &[4, 5, 4]);
@@ -851,7 +881,6 @@ fn a_fallen_group_is_still_fallen_after_a_reload() {
     );
 }
 
-#[test]
 fn with_analyst_budget_at_zero_neither_the_weekly_run_nor_a_fall_starts_the_analyst() {
     let mut w = world(0);
     read(&mut w, &[4, 5, 4]);
@@ -879,7 +908,6 @@ fn with_analyst_budget_at_zero_neither_the_weekly_run_nor_a_fall_starts_the_anal
     );
 }
 
-#[test]
 fn an_analyst_on_a_runtime_with_no_cost_reader_is_not_started() {
     let mut w = world(500);
     w.cost_runtimes.clear();
@@ -894,7 +922,6 @@ fn an_analyst_on_a_runtime_with_no_cost_reader_is_not_started() {
     );
 }
 
-#[test]
 fn a_variant_that_names_a_scorers_source_file_is_refused() {
     let k = keys();
     let hidden_test = format!("tests/case_{}.rs", k.holdout);
@@ -1006,7 +1033,6 @@ fn a_variant_that_names_a_scorers_source_file_is_refused() {
     );
 }
 
-#[test]
 fn the_analysts_brief_names_its_reads_and_no_stage_change() {
     let mut w = world(500);
     analysing(&mut w);
@@ -1028,7 +1054,6 @@ fn the_analysts_brief_names_its_reads_and_no_stage_change() {
     assert_eq!(launch.brief.role, Role::Analyst);
 }
 
-#[test]
 fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1128,6 +1153,12 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
 }
 
 #[test]
+fn a_code_variant_files_one_issue_and_only_a_person_overturns_a_win() {
+    a_code_variant_files_one_issue_and_is_kept_when_it_merges();
+    missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_done();
+    only_a_person_overturns_and_an_overturned_working_win_never_reaches_the_holdout();
+}
+
 fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1182,7 +1213,6 @@ fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
     assert_eq!(w.offerings[&id].filed, Some(issue));
 }
 
-#[test]
 fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_done() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1247,7 +1277,6 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
     assert!(w.missing_closes().is_empty(), "its issue is done");
 }
 
-#[test]
 fn only_a_person_overturns_and_an_overturned_working_win_never_reaches_the_holdout() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1288,7 +1317,6 @@ fn only_a_person_overturns_and_an_overturned_working_win_never_reaches_the_holdo
     assert_eq!(starts(&events, Side::Holdout), 0, "{events:?}");
 }
 
-#[test]
 fn a_holdout_replay_started_in_an_earlier_run_is_lost_and_never_run_again() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1310,7 +1338,6 @@ fn a_holdout_replay_started_in_an_earlier_run_is_lost_and_never_run_again() {
     );
 }
 
-#[test]
 fn a_working_set_replay_lost_to_a_restart_runs_once_more() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1334,7 +1361,6 @@ fn a_working_set_replay_lost_to_a_restart_runs_once_more() {
     );
 }
 
-#[test]
 fn with_no_part_that_runs_replays_an_offering_is_lost_with_that_reason() {
     let mut w = world(500);
     w.takes_replays = false;
@@ -1360,7 +1386,6 @@ fn with_no_part_that_runs_replays_an_offering_is_lost_with_that_reason() {
     );
 }
 
-#[test]
 fn a_lesson_variant_is_refused_without_a_part_to_send_it_or_a_checkout_path() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1395,6 +1420,12 @@ fn a_lesson_variant_is_refused_without_a_part_to_send_it_or_a_checkout_path() {
 }
 
 #[test]
+fn an_analyst_is_held_to_its_cost_and_time_allowance() {
+    an_analyst_over_its_budget_or_with_no_cost_is_stopped();
+    eval_cost_ratio_reads_in_thousandths();
+    a_ten_minute_allowance_needs_a_started_agent();
+}
+
 fn an_analyst_over_its_budget_or_with_no_cost_is_stopped() {
     let mut w = world(500);
     let agent = analysing(&mut w);
@@ -1440,7 +1471,6 @@ fn an_analyst_over_its_budget_or_with_no_cost_is_stopped() {
     );
 }
 
-#[test]
 fn eval_cost_ratio_reads_in_thousandths() {
     assert_eq!(crate::settings::ratio_milli("1.0"), Some(1000));
     assert_eq!(crate::settings::ratio_milli("1.25"), Some(1250));
@@ -1460,7 +1490,6 @@ fn eval_cost_ratio_reads_in_thousandths() {
     assert_eq!(w.analyse_every(&watch()), 7);
 }
 
-#[test]
 fn a_ten_minute_allowance_needs_a_started_agent() {
     let mut w = world(500);
     read(&mut w, &[4, 5, 4]);
@@ -1470,6 +1499,14 @@ fn a_ten_minute_allowance_needs_a_started_agent() {
 }
 
 #[test]
+fn a_change_is_replayed_from_its_variant_file_and_recorded_brief_and_its_report_becomes_the_event()
+{
+    a_change_of_pieces_or_model_is_written_as_the_replays_variant_file();
+    a_brief_change_is_replayed_on_the_newest_agents_recorded_brief_at_its_spans();
+    a_brief_change_with_no_agent_whose_spans_are_kept_loses_at_the_working_set_with_why();
+    a_replays_report_becomes_the_offerings_event_on_its_stages_first_measure();
+}
+
 fn a_change_of_pieces_or_model_is_written_as_the_replays_variant_file() {
     let change = Change::Pieces {
         pieces: vec![
@@ -1595,7 +1632,6 @@ fn author_started(w: &mut World, id: &str, brief: &str, spans: bool) {
     });
 }
 
-#[test]
 fn a_brief_change_is_replayed_on_the_newest_agents_recorded_brief_at_its_spans() {
     let mut w = world(500);
     author_started(&mut w, "author-1", "sha256:old", true);
@@ -1635,7 +1671,6 @@ fn a_brief_change_is_replayed_on_the_newest_agents_recorded_brief_at_its_spans()
     assert!(control.setup("short".into(), &spans).is_err());
 }
 
-#[test]
 fn a_brief_change_with_no_agent_whose_spans_are_kept_loses_at_the_working_set_with_why() {
     let mut w = world(500);
     author_started(&mut w, "author-1", "sha256:plain", false);
@@ -1682,7 +1717,6 @@ fn a_brief_change_with_no_agent_whose_spans_are_kept_loses_at_the_working_set_wi
     );
 }
 
-#[test]
 fn a_replays_report_becomes_the_offerings_event_on_its_stages_first_measure() {
     use crate::replay::{ArmCost, AskedBy, CaseScores, Finding, MeasureResult, Report};
     let mut report = Report::refused(

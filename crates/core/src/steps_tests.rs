@@ -100,6 +100,12 @@ fn started(w: &mut World, command: &Command) -> IssueStep {
 }
 
 #[test]
+fn a_stages_start_is_refused_after_another_machines_a_recent_or_one_newer_than_the_client_read() {
+    two_starts_of_one_stage_from_two_machines_give_one_step_and_one_refusal();
+    a_start_within_a_minute_of_the_stages_last_is_refused_unless_again();
+    a_start_is_refused_unless_the_stages_last_step_is_the_one_the_client_read();
+}
+
 fn two_starts_of_one_stage_from_two_machines_give_one_step_and_one_refusal() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -115,7 +121,6 @@ fn two_starts_of_one_stage_from_two_machines_give_one_step_and_one_refusal() {
     assert_eq!(w.steps_of(Some(&six), None, false), vec![first]);
 }
 
-#[test]
 fn a_start_within_a_minute_of_the_stages_last_is_refused_unless_again() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -141,6 +146,12 @@ fn a_start_within_a_minute_of_the_stages_last_is_refused_unless_again() {
 }
 
 #[test]
+fn step_ids_follow_on_and_a_change_keeps_the_other_fields_at_the_version_the_client_read() {
+    ids_follow_on_per_issue();
+    a_change_to_one_field_keeps_the_others_and_applies_after_the_end();
+    a_change_or_an_end_is_refused_unless_the_step_is_at_the_version_the_client_read();
+}
+
 fn ids_follow_on_per_issue() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -170,7 +181,6 @@ fn ids_follow_on_per_issue() {
     );
 }
 
-#[test]
 fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -234,6 +244,12 @@ fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
 }
 
 #[test]
+fn a_step_its_machine_does_not_renew_ends_as_lost_once() {
+    a_step_not_renewed_for_three_minutes_ends_as_lost();
+    a_renewal_from_another_machine_or_of_an_ended_step_renews_nothing();
+    the_lease_loop_is_called_when_a_lease_passes_and_loses_its_step_once();
+}
+
 fn a_step_not_renewed_for_three_minutes_ends_as_lost() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -285,7 +301,6 @@ fn a_step_not_renewed_for_three_minutes_ends_as_lost() {
     assert_eq!(w.lapsed_steps(T0 + 120_000 + STEP_LEASE_MS).len(), 1);
 }
 
-#[test]
 fn a_renewal_from_another_machine_or_of_an_ended_step_renews_nothing() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -345,6 +360,13 @@ fn imported(step: u32, stage: &str, started_ms: u64) -> ImportedStep {
 }
 
 #[test]
+fn imports_number_and_version_steps_after_what_the_issue_held() {
+    two_machines_imports_with_colliding_ids_end_numbered_in_started_order();
+    an_import_gives_versions_above_any_the_issue_held_and_refuses_a_step_that_disagrees();
+    an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again();
+    an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matches();
+}
+
 fn two_machines_imports_with_colliding_ids_end_numbered_in_started_order() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -404,6 +426,13 @@ fn two_machines_imports_with_colliding_ids_end_numbered_in_started_order() {
 }
 
 #[test]
+fn a_start_is_refused_for_an_agent_an_unheld_issue_a_bad_seat_or_a_field_over_its_cap() {
+    an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap();
+    a_step_keeps_a_body_as_large_as_a_stages_gathered_context();
+    a_seat_is_refused_when_empty_or_too_long();
+    a_brief_or_setup_field_over_its_limit_is_refused();
+}
+
 fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -460,7 +489,6 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
     assert!(w.steps.is_empty(), "nothing kept");
 }
 
-#[test]
 fn a_step_keeps_a_body_as_large_as_a_stages_gathered_context() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -483,6 +511,12 @@ fn a_step_keeps_a_body_as_large_as_a_stages_gathered_context() {
 }
 
 #[test]
+fn steps_are_objects_a_project_reads_in_one_answer_in_their_wire_forms() {
+    a_projects_open_steps_are_read_in_one_answer();
+    the_steps_are_kept_as_objects_and_a_loaded_world_holds_them();
+    the_wire_forms_are_the_contracts();
+}
+
 fn a_projects_open_steps_are_read_in_one_answer() {
     let mut w = world();
     for (project, key) in [("ankh", "6"), ("ankh", "7"), ("quirm", "1")] {
@@ -518,7 +552,6 @@ fn a_projects_open_steps_are_read_in_one_answer() {
     assert!(w.check(None, &both).is_err());
 }
 
-#[test]
 fn the_steps_are_kept_as_objects_and_a_loaded_world_holds_them() {
     let mut w = world();
     started(
@@ -529,7 +562,6 @@ fn the_steps_are_kept_as_objects_and_a_loaded_world_holds_them() {
     assert_eq!(loaded.steps, w.steps);
 }
 
-#[test]
 fn the_wire_forms_are_the_contracts() {
     let i = r#"{"project":"ankh","key":"6"}"#;
     for line in [
@@ -623,7 +655,6 @@ fn the_wire_forms_are_the_contracts() {
     );
 }
 
-#[test]
 fn a_start_is_refused_unless_the_stages_last_step_is_the_one_the_client_read() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -695,6 +726,11 @@ fn end(w: &mut World, on: &IssueId, step: u32) {
 }
 
 #[test]
+fn seats_of_one_stage_start_their_own_steps_and_a_check_is_no_second_start() {
+    two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time();
+    a_stages_check_is_no_second_start_of_its_session();
+}
+
 fn two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -750,7 +786,6 @@ fn two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time() {
     assert_eq!(three.step, 3);
 }
 
-#[test]
 fn a_stages_check_is_no_second_start_of_its_session() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -779,7 +814,6 @@ fn a_stages_check_is_no_second_start_of_its_session() {
     );
 }
 
-#[test]
 fn a_seat_is_refused_when_empty_or_too_long() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -817,7 +851,6 @@ fn a_seat_is_refused_when_empty_or_too_long() {
     );
 }
 
-#[test]
 fn a_change_or_an_end_is_refused_unless_the_step_is_at_the_version_the_client_read() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -900,7 +933,6 @@ fn lost(events: &[Event]) -> usize {
         .count()
 }
 
-#[test]
 fn the_lease_loop_is_called_when_a_lease_passes_and_loses_its_step_once() {
     let mut host = Host::new(world(), Vec::new());
     let six = issue("ankh", "6");
@@ -926,6 +958,12 @@ fn the_lease_loop_is_called_when_a_lease_passes_and_loses_its_step_once() {
 }
 
 #[test]
+fn a_daemon_takes_steps_with_an_issues_claim_and_refuses_a_write_before_its_rows() {
+    a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease();
+    a_daemon_that_does_not_decide_for_an_issue_neither_takes_nor_lapses_its_steps();
+    a_step_written_while_its_issues_events_wait_for_its_rows_is_refused();
+}
+
 fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
     let six = issue("ankh", "6");
     let renew = [StepRef {
@@ -1001,7 +1039,6 @@ fn refused_in_the_way(host: &mut Host, now_ms: u64) {
     );
 }
 
-#[test]
 fn a_daemon_that_does_not_decide_for_an_issue_neither_takes_nor_lapses_its_steps() {
     let six = issue("ankh", "6");
     let mut w = world();
@@ -1030,7 +1067,6 @@ fn a_daemon_that_does_not_decide_for_an_issue_neither_takes_nor_lapses_its_steps
     assert!(run(&mut w, &end).expect("taken").is_some());
 }
 
-#[test]
 fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
     let seven = issue("ankh", "7");
     let mut w = world();
@@ -1068,6 +1104,12 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
 }
 
 #[test]
+fn a_done_or_never_taken_issues_steps_are_kept_under_its_projects_holder() {
+    a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_none_starts_there();
+    an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone();
+    history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tracker();
+}
+
 fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_none_starts_there() {
     let seven = issue("ankh", "7");
     let ankh = ProjectId::new("ankh");
@@ -1160,7 +1202,6 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
     assert!(why.contains("does not hold the claim on ankh#7"), "{why}");
 }
 
-#[test]
 fn an_import_gives_versions_above_any_the_issue_held_and_refuses_a_step_that_disagrees() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -1229,7 +1270,6 @@ fn numbered(w: &World) -> Vec<Numbered> {
         .collect()
 }
 
-#[test]
 fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -1297,7 +1337,6 @@ fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
     .expect("renewed");
 }
 
-#[test]
 fn an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matches() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -1344,6 +1383,11 @@ fn an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matche
 }
 
 #[test]
+fn an_imported_open_step_holds_a_lease_that_moves_with_it() {
+    an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed();
+    an_import_that_moves_a_renewed_step_moves_its_lease_with_it();
+}
+
 fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -1376,7 +1420,6 @@ fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
     );
 }
 
-#[test]
 fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
     let seven = issue("ankh", "7");
     let ankh = ProjectId::new("ankh");
@@ -1420,7 +1463,6 @@ fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
     assert!(host.world().steps_of(Some(&seven), None, true).is_empty());
 }
 
-#[test]
 fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
     let six = issue("ankh", "6");
     let mut host = Host::new(world(), Vec::new());
@@ -1473,7 +1515,6 @@ fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
     assert!(host.world().steps[&(six, 2)].is_open());
 }
 
-#[test]
 fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tracker() {
     use crate::effect::Effect;
 
@@ -1720,6 +1761,13 @@ fn texts_put(host: &mut Host) -> std::collections::BTreeMap<String, String> {
 }
 
 #[test]
+fn a_steps_setup_and_texts_are_kept_and_shared_between_steps() {
+    a_step_start_keeps_its_setup();
+    two_steps_with_one_brief_share_one_text();
+    two_steps_that_loaded_one_file_share_one_text();
+    a_daemon_that_holds_only_the_issue_keeps_its_texts();
+}
+
 fn a_step_start_keeps_its_setup() {
     let (mut host, _, _) = probed();
     let six = issue("ankh", "6");
@@ -1748,7 +1796,6 @@ fn a_step_start_keeps_its_setup() {
     assert_eq!(texts.len(), 4, "{:?}", texts.keys());
 }
 
-#[test]
 fn two_steps_with_one_brief_share_one_text() {
     let (mut host, _, _) = probed();
     let six = issue("ankh", "6");
@@ -1772,7 +1819,6 @@ fn two_steps_with_one_brief_share_one_text() {
     );
 }
 
-#[test]
 fn two_steps_that_loaded_one_file_share_one_text() {
     let (mut host, _, sent) = probed();
     let six = issue("ankh", "6");
@@ -1802,7 +1848,6 @@ fn two_steps_that_loaded_one_file_share_one_text() {
     assert_eq!(names(one.step), names(two.step));
 }
 
-#[test]
 fn a_daemon_that_holds_only_the_issue_keeps_its_texts() {
     let (mut host, _, _) = probed();
     let six = issue("ankh", "6");
@@ -1826,6 +1871,12 @@ fn a_daemon_that_holds_only_the_issue_keeps_its_texts() {
 }
 
 #[test]
+fn a_step_start_keeps_the_clients_agent_and_base_and_starts_no_agent() {
+    a_step_start_and_its_manifest_start_no_agent();
+    a_step_with_no_runtime_reads_no_manifest();
+    a_step_start_keeps_the_clients_agent_and_base();
+}
+
 fn a_step_start_and_its_manifest_start_no_agent() {
     let (mut host, offered, _) = probed();
     let six = issue("ankh", "6");
@@ -1841,7 +1892,6 @@ fn a_step_start_and_its_manifest_start_no_agent() {
     );
 }
 
-#[test]
 fn a_step_with_no_runtime_reads_no_manifest() {
     let (mut host, offered, _) = probed();
     let six = issue("ankh", "6");
@@ -1851,7 +1901,6 @@ fn a_step_with_no_runtime_reads_no_manifest() {
     assert!(offered.lock().expect("lock").is_empty());
 }
 
-#[test]
 fn a_brief_or_setup_field_over_its_limit_is_refused() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -1870,6 +1919,13 @@ fn a_brief_or_setup_field_over_its_limit_is_refused() {
 fn unused(_: Agent) {}
 
 #[test]
+fn a_steps_outcome_and_feedback_are_counted_and_kept_where_this_daemon_keeps_the_steps() {
+    a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats();
+    a_steps_feedback_is_kept_on_its_record_and_a_replay_gives_the_same();
+    sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps();
+    a_steps_outcome_counts_its_issues_steps();
+}
+
 fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
     let seven = issue("ankh", "7");
     let mut w = world();
@@ -1950,7 +2006,6 @@ fn feedback(read_ms: u64) -> crate::model::SessionFeedback {
     }
 }
 
-#[test]
 fn a_steps_feedback_is_kept_on_its_record_and_a_replay_gives_the_same() {
     let six = issue("ankh", "6");
     let mut w = world();
@@ -2009,7 +2064,6 @@ fn a_steps_feedback_is_kept_on_its_record_and_a_replay_gives_the_same() {
     assert_eq!(w.steps_on(&six).collect::<Vec<_>>(), vec![&kept]);
 }
 
-#[test]
 fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps() {
     let six = issue("ankh", "6");
     let mut w = world();
@@ -2056,7 +2110,6 @@ fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps()
     assert_eq!(numbers(w.outcomes_to_send().collect()), Vec::<u32>::new());
 }
 
-#[test]
 fn a_steps_outcome_counts_its_issues_steps() {
     let seven = issue("ankh", "7");
     let mut w = world();
@@ -2103,7 +2156,6 @@ fn a_steps_outcome_counts_its_issues_steps() {
     );
 }
 
-#[test]
 fn a_step_start_keeps_the_clients_agent_and_base() {
     let mut w = world();
     let six = issue("ankh", "6");

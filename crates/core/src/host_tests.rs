@@ -154,6 +154,12 @@ fn host(parts: Vec<Box<dyn Part>>) -> Host {
 }
 
 #[test]
+fn events_are_applied_at_their_logged_time_in_a_batch_a_reload_drops() {
+    each_event_is_applied_at_the_time_it_is_logged_with();
+    a_batch_holds_its_events_with_their_times_and_the_objects_they_changed();
+    a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on();
+}
+
 fn each_event_is_applied_at_the_time_it_is_logged_with() {
     let mut h = host(Vec::new());
     let issue = IssueId::new("ankh", "1");
@@ -205,6 +211,12 @@ impl Part for Places {
 }
 
 #[test]
+fn the_parts_start_agents_in_their_folders_and_the_first_part_wins() {
+    each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins();
+    a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it();
+    an_author_runs_in_its_folder_and_a_refiner_in_the_readers_folder_of_the_project();
+}
+
 fn each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins() {
     let parts: Vec<Box<dyn Part>> = vec![
         Box::new(Places {
@@ -230,7 +242,6 @@ fn each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins()
     );
 }
 
-#[test]
 fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
     let mut h = host(vec![Box::new(Brains), Box::new(Terms::default())]);
     h.handle(1, synced("1")).expect("handle");
@@ -257,6 +268,12 @@ fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
 }
 
 #[test]
+fn agents_start_numbered_by_role_together_after_one_sync() {
+    a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_and_end();
+    agents_are_numbered_by_role_in_the_order_they_start();
+    five_starts_in_one_batch_get_five_ids_and_their_work_starts_together_after_one_sync();
+}
+
 fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_and_end() {
     let mut h = host(vec![Box::new(Brains), Box::new(Terms::default())]);
     h.advance(1_000).expect("tick");
@@ -310,7 +327,6 @@ fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_a
     );
 }
 
-#[test]
 fn agents_are_numbered_by_role_in_the_order_they_start() {
     let mut h = host(vec![Box::new(Brains), Box::new(Terms::default())]);
     h.handle(1, synced("1")).expect("one");
@@ -320,6 +336,13 @@ fn agents_are_numbered_by_role_in_the_order_they_start() {
 }
 
 #[test]
+fn work_no_part_takes_or_that_fails_is_a_problem_until_it_is_done() {
+    an_effect_no_part_takes_is_a_problem();
+    issue_text_no_part_reads_is_refused_with_the_reason();
+    a_parts_problem_is_listed_until_it_reports_none();
+    work_that_fails_lists_its_effect_as_a_problem_until_it_is_done();
+}
+
 fn an_effect_no_part_takes_is_a_problem() {
     let mut h = host(vec![]);
     h.handle(1, synced("1")).expect("handle");
@@ -331,7 +354,6 @@ fn an_effect_no_part_takes_is_a_problem() {
     );
 }
 
-#[test]
 fn issue_text_no_part_reads_is_refused_with_the_reason() {
     let mut h = host(vec![Box::new(Terms::default())]);
     h.handle(1, synced("1")).expect("handle");
@@ -341,7 +363,6 @@ fn issue_text_no_part_reads_is_refused_with_the_reason() {
     );
 }
 
-#[test]
 fn a_parts_problem_is_listed_until_it_reports_none() {
     let terms = Terms {
         reports: vec![
@@ -370,7 +391,6 @@ fn a_parts_problem_is_listed_until_it_reports_none() {
     assert!(h.problems().get("terms").is_none());
 }
 
-#[test]
 fn a_batch_holds_its_events_with_their_times_and_the_objects_they_changed() {
     let mut h = host(vec![]);
     h.take_batch();
@@ -385,7 +405,6 @@ fn a_batch_holds_its_events_with_their_times_and_the_objects_they_changed() {
     );
 }
 
-#[test]
 fn a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on() {
     let slow = Slow::default();
     let mut h = deferred(&slow);
@@ -420,6 +439,12 @@ fn a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on() {
 }
 
 #[test]
+fn work_runs_in_place_or_deferred_to_the_earliest_time_asked_and_endless_work_is_stopped() {
+    a_part_that_keeps_asking_for_more_is_stopped();
+    a_host_that_does_not_defer_runs_work_in_place_depth_first();
+    flush_names_the_earliest_time_a_part_asked_for();
+}
+
 fn a_part_that_keeps_asking_for_more_is_stopped() {
     struct Echo;
     impl Part for Echo {
@@ -448,7 +473,6 @@ fn a_part_that_keeps_asking_for_more_is_stopped() {
     );
 }
 
-#[test]
 fn an_author_runs_in_its_folder_and_a_refiner_in_the_readers_folder_of_the_project() {
     let mut w = World {
         readers: Some("/srv/readers".into()),
@@ -555,6 +579,11 @@ impl Part for Unstoppable {
 }
 
 #[test]
+fn a_failing_stop_is_a_problem_until_the_agent_ends() {
+    stop_problem_goes_when_the_agent_ends();
+    an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_ends();
+}
+
 fn stop_problem_goes_when_the_agent_ends() {
     let author_ends = Reported {
         events: vec![Event::AgentChanged {
@@ -611,7 +640,6 @@ fn stop_problem_goes_when_the_agent_ends() {
     assert!(status.contains("stop refiner-1"), "{status}");
 }
 
-#[test]
 fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_ends() {
     let author_ends = Reported {
         events: vec![Event::AgentChanged {
@@ -805,7 +833,6 @@ fn deferred(slow: &Slow) -> Host {
     h
 }
 
-#[test]
 fn five_starts_in_one_batch_get_five_ids_and_their_work_starts_together_after_one_sync() {
     let slow = Slow::default();
     let mut h = deferred(&slow);
@@ -857,6 +884,12 @@ fn five_starts_in_one_batch_get_five_ids_and_their_work_starts_together_after_on
 }
 
 #[test]
+fn a_command_that_waits_on_work_is_answered_when_it_comes_back_is_lost_or_fails() {
+    a_command_that_waits_on_work_is_answered_when_the_work_comes_back();
+    a_command_whose_work_is_lost_with_a_reload_is_answered_with_why();
+    a_command_whose_work_fails_is_answered_with_why_and_lists_no_problem();
+}
+
 fn a_command_that_waits_on_work_is_answered_when_the_work_comes_back() {
     let slow = Slow::default();
     let mut h = deferred(&slow);
@@ -885,7 +918,6 @@ fn a_command_that_waits_on_work_is_answered_when_the_work_comes_back() {
     );
 }
 
-#[test]
 fn a_command_whose_work_is_lost_with_a_reload_is_answered_with_why() {
     let slow = Slow::default();
     let mut h = deferred(&slow);
@@ -911,7 +943,6 @@ fn a_command_whose_work_is_lost_with_a_reload_is_answered_with_why() {
     assert!(slow.ran.lock().expect("ran").is_empty(), "nothing ran");
 }
 
-#[test]
 fn a_command_whose_work_fails_is_answered_with_why_and_lists_no_problem() {
     let slow = Slow::default();
     let mut h = deferred(&slow);
@@ -932,7 +963,6 @@ fn a_command_whose_work_fails_is_answered_with_why_and_lists_no_problem() {
     assert!(h.problems().is_empty(), "{:?}", h.problems());
 }
 
-#[test]
 fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
     let slow = Slow::default();
     let mut h = deferred(&slow);
@@ -961,7 +991,6 @@ fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
     );
 }
 
-#[test]
 fn a_host_that_does_not_defer_runs_work_in_place_depth_first() {
     let slow = Slow::default();
     let mut h = Host::new(
@@ -999,7 +1028,6 @@ fn a_host_that_does_not_defer_runs_work_in_place_depth_first() {
     );
 }
 
-#[test]
 fn flush_names_the_earliest_time_a_part_asked_for() {
     struct Later(u64);
     impl Part for Later {
@@ -1031,6 +1059,12 @@ fn flush_names_the_earliest_time_a_part_asked_for() {
 }
 
 #[test]
+fn an_unapplied_project_file_a_failed_removal_and_a_full_disk_are_listed_until_resolved() {
+    a_project_file_that_was_not_applied_is_listed_until_one_is();
+    a_failed_removal_is_listed_while_it_is_asked_for_and_goes_once_its_project_leaves();
+    a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_again();
+}
+
 fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
     let mut h = host(Vec::new());
     let read = |commit: &str, text: &str| Event::ProjectFileRead {
@@ -1089,7 +1123,6 @@ impl Part for Unremovable {
     }
 }
 
-#[test]
 fn a_failed_removal_is_listed_while_it_is_asked_for_and_goes_once_its_project_leaves() {
     let mut h = host(vec![Box::new(Unremovable)]);
     let removal = Effect::RemoveWorktree {
@@ -1317,6 +1350,14 @@ fn moves(told: &[crate::notice::Notice]) -> Vec<(Stage, Stage)> {
 use crate::model::Stage;
 
 #[test]
+fn each_stage_change_after_the_start_is_one_notice_where_a_project_sends_them() {
+    each_stage_change_is_one_notice_in_order();
+    one_batch_that_moves_an_issue_twice_gives_two_notices();
+    an_issue_first_seen_by_a_sync_gives_no_notice();
+    a_host_started_on_a_log_gives_no_notice_for_what_it_holds();
+    with_no_project_sending_notices_no_stage_change_is_told();
+}
+
 fn each_stage_change_is_one_notice_in_order() {
     let bell = Bell::default();
     let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
@@ -1338,7 +1379,6 @@ fn each_stage_change_is_one_notice_in_order() {
     );
 }
 
-#[test]
 fn one_batch_that_moves_an_issue_twice_gives_two_notices() {
     let (bell, feed) = (Bell::default(), Feed::default());
     let mut h = Host::new(
@@ -1364,7 +1404,6 @@ fn one_batch_that_moves_an_issue_twice_gives_two_notices() {
     );
 }
 
-#[test]
 fn an_issue_first_seen_by_a_sync_gives_no_notice() {
     let bell = Bell::default();
     let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
@@ -1380,7 +1419,6 @@ fn an_issue_first_seen_by_a_sync_gives_no_notice() {
     assert!(bell.told().is_empty(), "{:?}", bell.told());
 }
 
-#[test]
 fn a_host_started_on_a_log_gives_no_notice_for_what_it_holds() {
     let bell = Bell::default();
     let (world, _) = World::replay(&new_to_done());
@@ -1390,7 +1428,6 @@ fn a_host_started_on_a_log_gives_no_notice_for_what_it_holds() {
     assert!(bell.told().is_empty(), "{:?}", bell.told());
 }
 
-#[test]
 fn with_no_project_sending_notices_no_stage_change_is_told() {
     let bell = Bell::default();
     let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
@@ -1404,6 +1441,13 @@ fn with_no_project_sending_notices_no_stage_change_is_told() {
 }
 
 #[test]
+fn a_choice_a_new_problem_and_a_wait_on_a_merge_each_give_one_notice() {
+    a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken();
+    a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none();
+    problems_there_when_the_host_starts_give_no_notice();
+    an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice();
+}
+
 fn a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken() {
     let bell = Bell::default();
     let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
@@ -1440,7 +1484,6 @@ fn a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken() {
     );
 }
 
-#[test]
 fn a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none() {
     let (bell, feed) = (Bell::default(), Feed::default());
     let mut h = Host::new(
@@ -1481,7 +1524,6 @@ fn a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none() {
     assert!(h.problems().contains_key("bell"));
 }
 
-#[test]
 fn problems_there_when_the_host_starts_give_no_notice() {
     let (bell, feed) = (Bell::default(), Feed::default());
     *feed.problem.lock().expect("problem") = Some("the tracker cannot be reached".into());
@@ -1494,7 +1536,6 @@ fn problems_there_when_the_host_starts_give_no_notice() {
     assert!(bell.told().is_empty());
 }
 
-#[test]
 fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
     let bell = Bell::default();
     let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
@@ -1565,7 +1606,6 @@ impl Part for Disk {
     }
 }
 
-#[test]
 fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_again() {
     let free = Arc::new(Mutex::new(5 * crate::disk::GB));
     let mut h = Host::new(World::default(), vec![Box::new(Disk(Arc::clone(&free)))]);
@@ -1793,6 +1833,13 @@ fn is_analyse(e: &Effect) -> bool {
 }
 
 #[test]
+fn a_daemon_that_follows_runs_no_analysis_or_replay_and_files_only_as_holder() {
+    a_daemon_without_the_global_claim_starts_no_analysis_wants_no_trend_read_and_runs_no_replay();
+    a_daemon_that_follows_a_holdout_start_runs_no_replay();
+    a_daemon_that_follows_a_code_variant_files_no_issue();
+    a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_its_next_holder();
+}
+
 fn a_daemon_without_the_global_claim_starts_no_analysis_wants_no_trend_read_and_runs_no_replay() {
     let mut world = analysing_world(500);
     world.apply(&fallen_read());
@@ -1832,7 +1879,6 @@ fn a_daemon_without_the_global_claim_starts_no_analysis_wants_no_trend_read_and_
     assert!(ankh.trends_wanted(now).is_some());
 }
 
-#[test]
 fn a_daemon_that_follows_a_holdout_start_runs_no_replay() {
     let mut world = analysing_world(500);
     world.apply(&offering_of(
@@ -1859,7 +1905,6 @@ fn a_daemon_that_follows_a_holdout_start_runs_no_replay() {
     assert!(logged(&lancre).is_empty(), "{:?}", logged(&lancre));
 }
 
-#[test]
 fn a_daemon_that_follows_a_code_variant_files_no_issue() {
     let (mut lancre, seen) = recorded(analysing_world(500), Some(claims_of("lancre", true, &[])));
     lancre
@@ -1882,7 +1927,6 @@ fn a_daemon_that_follows_a_code_variant_files_no_issue() {
     assert!(Recorder::offered(&seen, |e| matches!(e, Effect::File { .. })).is_empty());
 }
 
-#[test]
 fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_its_next_holder() {
     let issue = IssueId::new("ankh", "77");
     let mut world = analysing_world(500);
@@ -1947,6 +1991,11 @@ fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_i
 }
 
 #[test]
+fn an_analyst_over_budget_is_stopped_and_a_trend_read_is_wanted_once_a_day() {
+    an_analyst_over_its_budget_is_stopped();
+    a_trend_read_is_wanted_once_a_day_and_again_only_an_hour_after_no_read_came();
+}
+
 fn an_analyst_over_its_budget_is_stopped() {
     let mut world = analysing_world(500);
     world.apply(&fallen_read());
@@ -2034,7 +2083,6 @@ fn an_analyst_over_its_budget_is_stopped() {
     assert_eq!(Recorder::offered(&seen, stop).len(), 1);
 }
 
-#[test]
 fn a_trend_read_is_wanted_once_a_day_and_again_only_an_hour_after_no_read_came() {
     let (mut h, _) = recorded(analysing_world(500), None);
     let hour = crate::offering::TRENDS_RETRY_MS;
