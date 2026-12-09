@@ -1017,11 +1017,7 @@ fn role_parts(
                 title = issue.title,
             ))];
             parts.extend(to_judge(issue, round, &pointer));
-            parts.extend(person_checks(
-                issue,
-                "The person's checks:\n",
-                &pointer,
-            ));
+            parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
             parts.extend(passage_text(
                 passages,
                 &Passage::Review,
@@ -2253,10 +2249,7 @@ pub(crate) mod tests {
 
     /// temet-work's own stage file, by path.
     fn own_stage_files() -> [(&'static str, &'static str); 1] {
-        [(
-            crate::flow::FILE,
-            include_str!("../../../.temet/flow.toml"),
-        )]
+        [(crate::flow::FILE, include_str!("../../../.temet/flow.toml"))]
     }
 
     /// A read of `project`'s own files that finds temet-work's own stage file.
@@ -2341,7 +2334,10 @@ pub(crate) mod tests {
                     .unwrap_or_default();
                 let step_of = |r| matches!(r, Role::Reviewer | Role::Arbiter);
                 if !said.is_empty() && !(step_of(role) && step_of(other)) {
-                    assert!(!ruled.contains(said.trim()), "{role:?} holds {other:?}'s text");
+                    assert!(
+                        !ruled.contains(said.trim()),
+                        "{role:?} holds {other:?}'s text"
+                    );
                 }
             }
         }
@@ -3585,7 +3581,9 @@ pub(crate) mod tests {
             "{brief}"
         );
         assert!(
-            brief.contains(&format!("{WATCH_RULES}For each loop, timer or event handler")),
+            brief.contains(&format!(
+                "{WATCH_RULES}For each loop, timer or event handler"
+            )),
             "{brief}"
         );
         assert!(!lamp_task(Role::Refiner, &lamp_issue()).contains(WATCH_RULES));

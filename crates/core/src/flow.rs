@@ -430,14 +430,20 @@ impl World {
         if !said.is_empty() {
             parts.push(said);
         }
-        if matches!(role, Role::Refiner | Role::Author | Role::Reviewer | Role::Arbiter) {
+        if matches!(
+            role,
+            Role::Refiner | Role::Author | Role::Reviewer | Role::Arbiter
+        ) {
             let facts = if default {
                 Facts::default()
             } else {
                 flow.facts.clone()
             };
             if role == Role::Author {
-                parts.push(format!("This issue's branch is {}.", facts.branch(&issue.key)));
+                parts.push(format!(
+                    "This issue's branch is {}.",
+                    facts.branch(&issue.key)
+                ));
             }
             parts.extend(facts.defaults_line(&issue.key, false));
         }

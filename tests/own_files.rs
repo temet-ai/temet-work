@@ -312,7 +312,10 @@ fn temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage(
     let w = world_with(None, &review_project());
     let reviewer = brief(&w, Role::Reviewer);
     assert!(
-        reviewer.contains(&format!("temet-work's own instructions:\n{}", expected.trim())),
+        reviewer.contains(&format!(
+            "temet-work's own instructions:\n{}",
+            expected.trim()
+        )),
         "{reviewer}"
     );
     let (flow, agents, default) = w.flow_of(&ProjectId::new("temet-work"));

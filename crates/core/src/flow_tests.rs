@@ -218,7 +218,10 @@ fn a_project_with_no_stage_file_runs_on_the_default_set_and_says_so() {
     let (flow, _, default) = w.flow_of(&ankh());
     assert!(default);
     assert_eq!(
-        flow.stages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        flow.stages
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
         ["plan", "plan-review", "implement", "review", "merge"]
     );
     w.apply(&sync());
@@ -271,10 +274,16 @@ fn an_issues_worktree_and_branch_come_from_the_projects_facts_or_the_defaults() 
 fn a_flow_whose_author_works_in_no_worktree_keeps_its_review_and_a_broken_one_is_a_problem() {
     let folder = "[[stage]]\nname = \"build\"\ncheckout = \"folder\"\n[[stage]]\nname = \"merge\"\nmerge = \"squash\"\n";
     let w = watch(Some(&[(FILE.to_string(), folder.to_string())]));
-    assert!(!w.skips_review(&ankh()), "no author stage found, so review is not skipped");
+    assert!(
+        !w.skips_review(&ankh()),
+        "no author stage found, so review is not skipped"
+    );
     let w = watch(Some(&own()));
     assert!(w.skips_review(&ankh()));
-    let mut w = watch(Some(&[(FILE.to_string(), "[[stage]\nname = \"plan\"\n".to_string())]));
+    let mut w = watch(Some(&[(
+        FILE.to_string(),
+        "[[stage]\nname = \"plan\"\n".to_string(),
+    )]));
     let problems = w.project_file_problems();
     assert!(
         problems
@@ -283,7 +292,10 @@ fn a_flow_whose_author_works_in_no_worktree_keeps_its_review_and_a_broken_one_is
                 && why.ends_with("it runs on the default stages until the file reads")),
         "{problems:?}"
     );
-    assert!(w.flow_of(&ankh()).2, "a broken file runs on the default set");
+    assert!(
+        w.flow_of(&ankh()).2,
+        "a broken file runs on the default set"
+    );
     w.apply(&read(&own()));
     assert!(w.project_file_problems().is_empty());
 }
