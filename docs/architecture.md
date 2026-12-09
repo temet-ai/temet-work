@@ -42,7 +42,7 @@ them. Nothing in the loop waits on a person.
 | herdr-core, or a tmux server of the daemon's own | The terminals agents run in. They outlive the daemon too. |
 | The desktop app (GPUI) | Nothing. It draws the daemon's view data and sends commands. |
 | `temet-work`, the CLI, and its MCP server | Nothing. They send the same commands and read the same view data as the app, so an agent sees what a person sees. |
-| The status page, inside the daemon (`src/web.rs`) | Nothing. Served over HTTP only when the machine file sets `web`, it reads a public view the loop publishes (`PublicView`, `crates/core/src/public.rs`) and holds no sender to the loop's inbox, so it runs no command (`docs/commands.md`, "The status page"). |
+| The status page, inside the daemon (`src/web.rs`) | Nothing. Served over HTTP only when the machine file sets `web`, it reads a public view the loop publishes (`PublicView`, `crates/core/src/public.rs`) and holds no sender to the loop's inbox, so it runs no command. It also holds a read-only store ping for `/health` (`docs/commands.md`, "The status page"). |
 
 The app, the CLI and the MCP server reach the daemon through one transport interface
 (`Transport` in `src/socket.rs`): a client sends a request and gets a reply, and has no

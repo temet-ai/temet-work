@@ -865,6 +865,18 @@ impl Store for PgStore {
         })
     }
 
+    fn ping(&self) -> Call<'_, Result<(), StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            sqlx::query("SELECT 1")
+                .execute(&me.0.pools.read)
+                .await
+                .map(|_| ())
+                .map_err(db("pinging"))
+        })
+    }
+
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>> {
         if batches.iter().all(Batch::is_empty) {
             return Box::pin(async { Ok(()) });

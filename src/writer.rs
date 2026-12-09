@@ -17,6 +17,9 @@ use crate::socket::Pending;
 /// A store's answer, for a task of its own.
 pub type Kept<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
 
+/// What starts one round trip to the store: [`Keep::pinger`].
+pub type Pinger = Arc<dyn Fn() -> Kept<()> + Send + Sync>;
+
 /// Where the daemon keeps what it applied: the store the build has, or none,
 /// for a build without one, which keeps nothing between runs.
 #[derive(Clone, Default)]
@@ -343,6 +346,18 @@ impl Keep {
             return Box::pin(async move { store.figures().await.map_err(|e| e.to_string()) });
         }
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// A round trip to the store that writes nothing; Ok at once without a store.
+    pub fn pinger(&self) -> Pinger {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            return Arc::new(move || {
+                let store = Arc::clone(&store);
+                Box::pin(async move { store.ping().await.map_err(|e| e.to_string()) })
+            });
+        }
+        Arc::new(|| Box::pin(async { Ok(()) }))
     }
 
     /// The store, for the claimer of a daemon that shares it.

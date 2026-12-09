@@ -222,12 +222,10 @@ fn run() -> Result<(), String> {
         );
     }
     if let Some((web, token, at)) = web {
-        temet_work::web::serve(
-            web,
-            temet_work::web::Serving::new(token),
-            daemon.public_views(),
-        )
-        .map_err(|e| format!("the web page cannot start: {e}"))?;
+        let mut serving = temet_work::web::Serving::new(token);
+        serving.health = Some(daemon.store_check());
+        temet_work::web::serve(web, serving, daemon.public_views())
+            .map_err(|e| format!("the web page cannot start: {e}"))?;
         eprintln!("temet-workd: the status page is at http://{at}/");
     }
     daemon.take_requests(socket::listen_on_both(

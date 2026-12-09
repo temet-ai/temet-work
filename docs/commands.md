@@ -753,10 +753,13 @@ same address without it.
 | `/` | The page |
 | `/events` | The page's body as a server-sent event stream (`page` events): sent at once, and again each time it changes; and an `alive` event whenever 15 s pass with nothing else sent on it, whose data is that time in milliseconds |
 | `/view.json` | What the page is made from, as JSON |
+| `/health` | For a monitor, and the one path that needs no token: `{"store":"ok"}` with 200 while the daemon's store answers a round trip that writes nothing, and `{"store":"no answer"}` with 503 when it has not answered within 2 s or the check before it has not ended |
 | `/page.js`, `/page.css` | The page's script and style |
 | `/archivo-regular.ttf`, `/archivo-semibold.ttf` | Archivo, the typeface the desktop app uses |
 
-A request without the token gets 401 and an empty body. A client has 10 s to send its whole
+`/health` takes GET or HEAD, with no query. A request to it starts one store round trip, and
+no other starts until that one has ended, so a store that hangs is asked once. An idle daemon
+makes none. Any other path without the token gets 401 and an empty body. A client has 10 s to send its whole
 request head, however slowly it sends it; at 10 s it is answered as one without the token.
 The page answers at most 64 connections at once, each event stream among them; one past that
 is closed unanswered, and a stream whose reader has gone frees its place at its next

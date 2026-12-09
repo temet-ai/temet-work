@@ -84,6 +84,12 @@ struct Inner {
     following: Vec<Waker>,
     /// Why the next commit fails, when a test said it should.
     fail: Option<String>,
+    /// Whether pings wait until [`Fake::unhang`].
+    hung: bool,
+    /// The pings waiting while it hangs.
+    pinging: Vec<Waker>,
+    /// How many pings have been called.
+    pings: usize,
 }
 
 impl Fake {
@@ -119,6 +125,28 @@ impl Fake {
     /// Holds every commit from now on: each waits until [`Fake::release`].
     pub fn hold(&self) {
         self.inner().held = true;
+    }
+
+    /// Makes every ping from now on wait, and never answer, until [`Fake::unhang`].
+    pub fn hang(&self) {
+        self.inner().hung = true;
+    }
+
+    /// Lets every waiting ping answer, and those after it.
+    pub fn unhang(&self) {
+        let waiting = {
+            let mut inner = self.inner();
+            inner.hung = false;
+            std::mem::take(&mut inner.pinging)
+        };
+        for w in waiting {
+            w.wake();
+        }
+    }
+
+    /// How many pings have been called, answered or not.
+    pub fn pings(&self) -> usize {
+        self.inner().pings
     }
 
     /// Lets every held commit go on, and those after it.
@@ -337,6 +365,15 @@ impl Store for Fake {
         Box::pin(async move { Ok(pruned) })
     }
 
+    fn ping(&self) -> Call<'_, Result<(), StoreError>> {
+        self.inner().pings += 1;
+        let store = self.clone();
+        Box::pin(async move {
+            Unhung(store).await;
+            Ok(())
+        })
+    }
+
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>> {
         self.inner().commits.push(batches.len());
         let store = self.clone();
@@ -540,6 +577,23 @@ impl Follower for FakeFollower {
             self.cursor = got.next;
             Poll::Ready(Ok(got))
         }))
+    }
+}
+
+/// Ready once the fake does not hang.
+struct Unhung(Fake);
+
+impl Future for Unhung {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut inner = self.0.inner();
+        if inner.hung {
+            inner.pinging.push(cx.waker().clone());
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
     }
 }
 

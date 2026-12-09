@@ -276,6 +276,10 @@ pub fn check(harness: &mut dyn Harness) -> Result<(), String> {
 pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
     let store = harness.empty();
     ensure(
+        block_on(store.ping()).is_ok(),
+        "a store that answers did not answer a ping",
+    )?;
+    ensure(
         loaded(store.as_ref())? == World::default(),
         "an empty store loads something",
     )?;

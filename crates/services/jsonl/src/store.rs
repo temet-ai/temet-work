@@ -280,6 +280,10 @@ impl Inner {
         Ok(replay_onto(world, &entries).objects())
     }
 
+    fn ping(&self) {
+        drop(self.log.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
     fn commit(&self, batches: &[Batch]) -> Result<(), LogError> {
         let fail = self.fail.swap(false, Ordering::SeqCst);
         let mut held = self.log.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,6 +319,14 @@ impl Store for LogStore {
     fn load(&self) -> Call<'_, Result<Loaded, StoreError>> {
         let inner = Arc::clone(&self.0);
         blocking(move || inner.load().map_err(StoreError::from))
+    }
+
+    fn ping(&self) -> Call<'_, Result<(), StoreError>> {
+        let inner = Arc::clone(&self.0);
+        blocking(move || {
+            inner.ping();
+            Ok(())
+        })
     }
 
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>> {

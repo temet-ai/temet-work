@@ -135,7 +135,7 @@ fn start(name: &str) -> Running {
 
 /// Starts the loop over [`world`], on `serving`'s clock, and the page's listener on
 /// 127.0.0.1:0, built from the loop's public view receiver and `serving` alone.
-fn start_with(serving: web::Serving) -> Running {
+fn start_with(mut serving: web::Serving) -> Running {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let wake = Arc::new(Mutex::new(Wake::none()));
     let store = Fake::default();
@@ -146,6 +146,7 @@ fn start_with(serving: web::Serving) -> Running {
     let host = Host::new(world(), vec![Box::new(part)]);
     let mut daemon = Daemon::new(host, Keep::store(Arc::new(store.clone())), serving.clock);
     daemon.view_every(0);
+    serving.health = Some(daemon.store_check());
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let at = listener.local_addr().expect("address");
     let token = web::read_token(&serving.token).expect("the token file");
@@ -1821,6 +1822,49 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
     let text = String::from_utf8_lossy(&status.stdout);
     assert!(text.contains("Database\n  database round trip: "), "{text}");
     assert!(text.contains("  statements "), "{text}");
+}
+
+#[test]
+fn the_health_route_answers_a_monitor_without_a_token() {
+    assert_eq!(
+        web::Serving::new(token_file("health-limit")).health_within,
+        Duration::from_secs(2)
+    );
+    let r = start_with(web::Serving {
+        health_within: Duration::from_millis(200),
+        ..web::Serving::new(token_file("page-health"))
+    });
+    assert_eq!(r.store.pings(), 0, "the page pings nothing while idle");
+    let ok = get(r.at, "/health", None);
+    assert_eq!((ok.status, ok.body.as_str()), (200, r#"{"store":"ok"}"#));
+    assert_eq!(ok.header("Content-Type"), Some("application/json"));
+    assert_eq!(ok.header("Cache-Control"), Some("no-store"));
+    assert_eq!(r.store.pings(), 1);
+    assert_eq!(get(r.at, "/health?x=1", None).status, 404);
+    let post = send(r.at, "POST /health HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(post.status, 405);
+    assert_eq!(get(r.at, "/view.json", None).status, 401);
+    assert_eq!(r.store.pings(), 1, "only a GET of /health pings");
+
+    r.store.hang();
+    let down = get(r.at, "/health", None);
+    assert_eq!(
+        (down.status, down.body.as_str()),
+        (503, r#"{"store":"no answer"}"#)
+    );
+    assert_eq!(r.store.pings(), 2);
+    let again = get(r.at, "/health", None);
+    assert_eq!(again.status, 503);
+    assert_eq!(r.store.pings(), 2, "no new ping while one has not ended");
+    assert_eq!(get(r.at, "/view.json", None).status, 401);
+    assert_eq!(get(r.at, "/view.json", Some(TOKEN)).status, 200);
+
+    r.store.unhang();
+    let began = Instant::now();
+    while get(r.at, "/health", None).status != 200 {
+        assert!(began.elapsed() < Duration::from_secs(5), "never recovered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
