@@ -62,7 +62,7 @@ impl Probe {
 /// Consecutive failed turns and, once failing, the account's recovery attempt.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Health {
-    /// Failed turns without a reset time, capped at the threshold of three.
+    /// Failed turns not on a usage limit, capped at the threshold of three.
     pub failures: u8,
     /// Up to two distinct issues in the streak; investigators add none.
     pub issues: BTreeSet<IssueId>,
@@ -122,13 +122,13 @@ impl World {
             }
             return;
         }
-        let AgentState::Errored { line, resets_ms } = state else {
+        let AgentState::Errored { line, limit } = state else {
             return;
         };
         if matches!(a.state, AgentState::Errored { .. }) {
             return;
         }
-        if resets_ms.is_some() && !self.account_failing(&account) {
+        if *limit && !self.account_failing(&account) {
             self.health.remove(&account);
             return;
         }

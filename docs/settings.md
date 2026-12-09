@@ -67,7 +67,7 @@ which is the one in effect.
 | `model` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's model | the agent's brief, so the harness. A model belongs to one runtime: `model.<runtime>` names it, and a plain `model` is recorded for the runtime of the issue's agent ("Runtime, model and effort", below) |
 | `effort` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's effort | the harness part, for a runtime that takes one ("What each runtime takes", below) |
 | `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux") |
-| `account` | the machine file, `[settings] account`, a list of `[[account]]` ids | yes | every level | none: every agent starts on the daemon's own sign-in | the loop, when an agent starts: the first listed account of the agent's runtime and machine that is not at its usage limit ("Accounts", below) |
+| `account` | the machine file, `[settings] account`, a list of `[[account]]` ids | yes | every level | none: every agent starts on the daemon's own sign-in | the loop, when an agent starts: the first listed account of the agent's runtime and machine ("Accounts", below) |
 | `variant` | the machine file, `[settings] variant`, the id of a `[[variant]]` | yes | every level | none: the corpus is as it is | the loop, when an agent starts: the brief's passages the variant changes, and the config folder the harness part builds for its session ("Variants", below) |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
@@ -353,11 +353,10 @@ the agent keeps the accounts of its own runtime and machine, so one plain `accou
 both Claude Code and Codex accounts. A value that names an account the machine file does not
 declare is refused, and so is an `account.<runtime>` that names an account of another runtime.
 
-The agent starts under the first of those accounts that is not at its usage limit, which a
-limit error on that account's agents records ("An account at its usage limit" in
-`docs/commands.md`); its account's limit is held apart from the other accounts' and from the
-daemon's own sign-in. When all are limited, the issue waits until the first of them opens.
-With no account left, the agent starts on the daemon's own sign-in. `docs/configuration.md`
+The agent starts under the first of those accounts. The daemon keeps no usage limit, so no
+start waits on one: an agent that meets a limit is sent `continue` later ("An agent at its
+usage limit" in `docs/commands.md`). With no account left, the agent starts on the daemon's
+own sign-in. `docs/configuration.md`
 ("Accounts") says how an account is declared and signed in.
 
 ## Variants

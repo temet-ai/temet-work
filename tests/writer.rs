@@ -226,11 +226,14 @@ fn queued_batches_go_in_one_commit() {
         replies.push(daemon.send(command));
         daemon.until(held);
     }
+    let refused_resume = daemon.send(Command::Resume);
+    daemon.until(false);
     let _status = daemon.send(Command::Status);
     fake.release();
     for reply in &replies {
         done(reply);
     }
+    refused(&refused_resume);
     assert_eq!(fake.commits(), [1, 3], "the three queued batches in one");
     let events: Vec<_> = fake.events().into_iter().map(|(_, e)| e).collect();
     use temet_work_core::Event::{Held, Resumed};

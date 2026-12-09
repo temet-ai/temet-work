@@ -1,13 +1,12 @@
 //! Accounts kept in separate config folders, through the daemon on the fake runner:
-//! an agent starts under the first listed account that is not limited, with that
-//! account's folder in the runtime's variable and trusted in its files.
+//! an agent starts under the first listed account, with that account's folder in the
+//! runtime's variable and trusted in its files.
 
 use std::collections::BTreeMap;
 
 use runner::fake::Call;
 use temet_work_core::Event;
-use temet_work_core::ids::MachineId;
-use temet_work_core::model::{Account, AgentAccount, Limit};
+use temet_work_core::model::AgentAccount;
 
 use super::*;
 
@@ -52,24 +51,10 @@ folder = \"{DAY}\"
     )
 }
 
-/// A world in which `limited`, an account of `runtime` on this machine, is at
-/// its usage limit for the whole test.
-fn world_limiting(limited: Option<(&str, &str)>) -> World {
+/// The test world, with a folder for the readers.
+fn with_readers() -> World {
     let mut w = world();
     w.readers = Some("/srv/temet-work/readers".into());
-    if let Some((runtime, name)) = limited {
-        w.limits.insert(
-            Account {
-                runtime: runtime.into(),
-                machine: MachineId::new("local"),
-                name: Some(name.into()),
-            },
-            Limit {
-                resets_ms: u64::MAX / 4,
-                opens_ms: u64::MAX / 4,
-            },
-        );
-    }
     w
 }
 
@@ -146,27 +131,28 @@ fn var<'a>(program: &'a runner::Program, name: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn a_claude_agent_starts_under_the_first_listed_account_that_is_not_limited() {
+fn a_claude_agent_starts_under_the_first_listed_account() {
     let file = config("claude", "opus", "account = [\"work\", \"home\"]");
-    let free = refiner_on(&file, world_limiting(None));
+    let work = refiner_on(&file, with_readers());
     assert_eq!(
-        free.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+        work.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
         Some(WORK)
     );
-    let limited = refiner_on(&file, world_limiting(Some(("claude", "work"))));
+    let file = config("claude", "opus", "account = [\"home\", \"work\"]");
+    let home = refiner_on(&file, with_readers());
     assert_eq!(
-        limited.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+        home.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
         Some(HOME)
     );
     assert_eq!(
-        limited.account,
+        home.account,
         Some(AgentAccount {
             name: "home".into(),
             folder: HOME.into()
         })
     );
-    assert!(!limited.execs.is_empty());
-    for trust in &limited.execs {
+    assert!(!home.execs.is_empty());
+    for trust in &home.execs {
         assert!(trust.argv.iter().any(|a| a == "claude"), "{:?}", trust.argv);
         assert_eq!(var(trust, "CLAUDE_CONFIG_DIR"), Some(HOME));
     }
@@ -177,9 +163,9 @@ fn a_codex_agent_starts_under_its_runtimes_own_list_and_is_trusted_in_that_folde
     let file = config(
         "codex",
         "gpt-5-codex",
-        "\"account.codex\" = [\"night\", \"day\"]",
+        "\"account.codex\" = [\"day\", \"night\"]",
     );
-    let started = refiner_on(&file, world_limiting(Some(("codex", "night"))));
+    let started = refiner_on(&file, with_readers());
     assert_eq!(started.env.get("CODEX_HOME").map(String::as_str), Some(DAY));
     assert_eq!(started.account.map(|a| a.name), Some("day".into()));
     assert!(!started.execs.is_empty());
@@ -194,14 +180,14 @@ fn with_no_account_set_agents_start_on_the_daemons_own_sign_in() {
     let own = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|v| !v.is_empty());
-    let claude = refiner_on(&config("claude", "opus", ""), world_limiting(None));
+    let claude = refiner_on(&config("claude", "opus", ""), with_readers());
     assert_eq!(claude.account, None);
     assert_eq!(claude.env.get("CLAUDE_CONFIG_DIR").cloned(), own);
     assert!(!claude.execs.is_empty());
     for trust in &claude.execs {
         assert_eq!(var(trust, "CLAUDE_CONFIG_DIR").map(String::from), own);
     }
-    let codex = refiner_on(&config("codex", "gpt-5-codex", ""), world_limiting(None));
+    let codex = refiner_on(&config("codex", "gpt-5-codex", ""), with_readers());
     assert_eq!(codex.account, None);
     assert!(!codex.env.contains_key("CODEX_HOME"));
     assert!(codex.execs.is_empty(), "{:?}", codex.execs);

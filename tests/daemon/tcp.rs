@@ -541,12 +541,11 @@ fn variant(command: &Command) -> usize {
         Command::Offerings => 67,
         Command::OverturnOffering { .. } => 68,
         Command::Pull { .. } => 69,
-        Command::Lift { .. } => 70,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 71;
+const VARIANTS: usize = 70;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -905,12 +904,6 @@ fn one_of_each() -> Vec<Command> {
             repo: "ankh-morpork/watch".into(),
             number: 12,
             sha: "c0ffee1".into(),
-        },
-        Command::Lift {
-            account: temet_work_core::model::Account::of(
-                "claude",
-                temet_work_core::ids::MachineId::new("local"),
-            ),
         },
     ];
     assert_eq!(

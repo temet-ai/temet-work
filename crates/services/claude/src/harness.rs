@@ -447,35 +447,23 @@ pub fn judge_auth_status(json: &str, folder: Option<&str>) -> Result<::harness::
     Ok(::harness::SignIn::yes())
 }
 
-/// Claude Code's accounts are read from the file its agents' status lines keep
-/// ([`statusline`]).
-impl ::harness::AccountReader for Claude {
+/// Claude Code's status line keeps each session's cost ([`statusline`]).
+impl ::harness::StatusLines for Claude {
     fn id(&self) -> &'static str {
         "claude"
     }
 
-    /// The windows the agents' status lines last kept for the Claude home of
-    /// this machine (`CLAUDE_CONFIG_DIR`, else `~/.claude`), under `state`.
-    fn limits(&self, state: &Path, _now_ms: u64) -> Result<Vec<::harness::RawReading>, String> {
-        let home = usage::home().ok_or("neither CLAUDE_CONFIG_DIR nor HOME is set")?;
-        Ok(statusline::read(&statusline::readings_file(state, &home)))
-    }
-
-    /// Keeps the windows of `input` and runs the person's own status line
-    /// command ([`statusline::run`]). The login is read from `.claude.json` in
-    /// the folder `CLAUDE_CONFIG_DIR` names, else in the home folder.
+    /// Keeps the session's cost of `input` and runs the person's own status
+    /// line command ([`statusline::run`]).
     fn status_line(
         &self,
         input: &[u8],
         state: &Path,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Option<::harness::StatusLine> {
         let home = statusline::status_folder(|k| std::env::var(k).ok())?;
-        let user_file = statusline::claude_json(|k| std::env::var(k).ok())?;
         let nested = std::env::var_os(statusline::NESTED_VAR).is_some();
-        Some(statusline::run(
-            input, state, &home, &user_file, nested, now_ms,
-        ))
+        Some(statusline::run(input, state, &home, nested))
     }
 }
 

@@ -192,16 +192,8 @@ pub struct World {
     /// work folders, put in by the host after each batch and not logged. Below its
     /// limit a machine starts no new agent (`World::waits_for_disk`).
     pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
-    /// The usage limits accounts have hit, by account: recorded from an agent's
-    /// limit error ([`Event::AgentChanged`]) and ended by [`Event::LimitReset`].
-    /// No agent starts on a limited account (`World::waits_for_limit`).
-    pub limits: BTreeMap<crate::model::Account, crate::model::Limit>,
     /// Account turn failures and recovery attempts, rebuilt from events and stored.
     pub health: BTreeMap<crate::model::Account, crate::outage::Health>,
-    /// The usage windows each account's runtime last reported, by account and
-    /// by the window's length in minutes ([`Event::UsageRead`]), built from the
-    /// log and kept in the store ([`crate::usage`]).
-    pub usage: BTreeMap<crate::model::Account, crate::usage::Windows>,
     /// The accounts the machine file declares, by name ([`Event::AccountSet`],
     /// [`Event::AccountRemoved`]). The `account` setting names those an agent may
     /// start under ([`crate::accounts`]).
@@ -218,18 +210,10 @@ pub struct World {
     /// for an account whose runtime has a check, put in by the host after each
     /// batch from [`crate::Part::sign_in_programs`].
     pub sign_in_programs: BTreeMap<crate::model::Account, Program>,
-    /// The program that reads each account's usage windows on its machine, for
-    /// each account with a live agent whose runtime has a reader, put in by the
-    /// host after each batch from [`crate::Part::account_programs`].
-    pub account_programs: BTreeMap<crate::model::Account, Program>,
-    /// When the runtime last gave each account's window
-    /// ([`crate::Part::usage_confirmed`]), by account and the window's length in
-    /// minutes. Put in by the host after each batch and not logged.
-    pub usage_confirmed: BTreeMap<(crate::model::Account, u32), u64>,
     /// The daemon's clock at the latest batch, with its time zone's offset,
-    /// for what `status` shows ([`crate::usage::Clock`]). It is not built from
+    /// for what `status` shows ([`crate::model::Clock`]). It is not built from
     /// events.
-    pub clock: crate::usage::Clock,
+    pub clock: crate::model::Clock,
     /// Each machine's build slots, from the machine file's `[[machine]]`
     /// ([`Event::MachineSet`]): the most issues whose author or reviewer builds
     /// there at once. A machine not listed has no limit.
@@ -433,9 +417,10 @@ impl World {
     /// Applies one event and returns what the daemon must do. It gives no issue
     /// a time it changed: [`World::apply_at`] does.
     pub fn apply(&mut self, event: &Event) -> Vec<Effect> {
-        self.record_limit(None, event);
         self.record_outage(None, event);
+        let before = self.on_limit_before(event);
         let out = self.change(event);
+        self.note_limit(before, None);
         self.updated.note(&self.issues, None);
         self.note_activity(event, None);
         out
@@ -451,9 +436,10 @@ impl World {
             }
             _ => None,
         };
-        self.record_limit(Some(at_ms), event);
         self.record_outage(Some(at_ms), event);
+        let before = self.on_limit_before(event);
         let mut out = self.change(event);
+        self.note_limit(before, Some(at_ms));
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
         if *event == Event::Held && self.held_since.is_none() {
@@ -968,7 +954,8 @@ impl World {
                         state: AgentState::Idle,
                         started: self.applied,
                         secret_digest: secret_digest.clone(),
-                        continued: None,
+                        limits_in_row: 0,
+                        limited_ms: None,
                         ended_waited_on: false,
                         lost_waited_on: false,
                         runtime: runtime.clone(),
@@ -1253,14 +1240,13 @@ impl World {
                     a.session_id = Some(session_id.clone());
                 }
             }
-            Event::Continued { agent, resets_ms } => {
+            Event::Continued { agent, .. } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
                 {
                     a.state = AgentState::Working {
                         doing: String::new(),
                     };
-                    a.continued = Some(*resets_ms);
                 }
             }
             Event::AccountProbe {
@@ -1275,7 +1261,6 @@ impl World {
                     h.probe.clone_from(probe);
                 }
             }
-            Event::UsageRead { account, window } => self.keep_usage(account, window),
             Event::AgentAccount { agent, account } => {
                 if let Some(a) = self.agents.get_mut(agent) {
                     a.account = Some(account.clone());
@@ -1296,6 +1281,7 @@ impl World {
                     },
                 );
             }
+            Event::LimitReset { .. } | Event::UsageRead { .. } => {}
             Event::AccountRemoved { account } => {
                 self.account_folders.remove(account);
             }
@@ -1309,15 +1295,6 @@ impl World {
             }
             Event::VariantRemoved { id } => {
                 self.variants.remove(id);
-            }
-            Event::LimitReset { account, opens_ms } => {
-                if self
-                    .limits
-                    .get(account)
-                    .is_some_and(|l| l.opens_ms <= *opens_ms)
-                {
-                    self.limits.remove(account);
-                }
             }
             Event::PlanWritten { issue, plan } => {
                 let done = self.stop(issue, &[Role::Refiner]);
@@ -2200,7 +2177,7 @@ impl World {
                 && !self.waits_for_bug_test(e)
         });
         let mut out = self.retarget(out);
-        out.retain(|e| !self.waits_for_limit(e) && !self.waits_for_outage(e));
+        out.retain(|e| !self.waits_for_outage(e));
         self.follow_scope();
         out.extend(self.drop_left());
         let due = self.switch_backs_due();
@@ -2211,9 +2188,11 @@ impl World {
         );
         self.settle_slots();
         let placed = self.place();
-        out.extend(placed.into_iter().filter(|e| {
-            !self.waits_for_disk(e) && !self.waits_for_limit(e) && !self.waits_for_outage(e)
-        }));
+        out.extend(
+            placed
+                .into_iter()
+                .filter(|e| !self.waits_for_disk(e) && !self.waits_for_outage(e)),
+        );
         let done_after = self.done_in_case_projects();
         for (project, n) in done_after {
             if done_before.get(&project).is_some_and(|before| n > *before)
@@ -2778,7 +2757,6 @@ impl World {
                 && !self.waits_for_bug_test(e)
         });
         out.start = self.retarget(std::mem::take(&mut out.start));
-        out.start.retain(|e| !self.waits_for_limit(e));
         out
     }
 

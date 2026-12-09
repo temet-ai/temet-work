@@ -1,5 +1,5 @@
 //! MeterList: a titled group of meters in a side column, such as every
-//! machine's build slots or every account's limits.
+//! machine's build slots.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Window, div};
 
@@ -23,7 +23,7 @@ pub struct MeterList {
 }
 
 impl MeterList {
-    /// A list headed `title`, such as Machines or Limits.
+    /// A list headed `title`, such as Machines.
     pub fn new(title: impl Into<SharedString>, meters: Vec<MeterListItem>) -> Self {
         Self {
             title: title.into(),

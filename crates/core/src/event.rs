@@ -407,14 +407,12 @@ pub enum Event {
         /// The agent.
         agent: AgentId,
     },
-    /// An account's usage limit is over: agents start on it again. Made from
-    /// the clock once the time it opens has come ([`crate::World::limit_events`]);
-    /// the limit was recorded from the agent's error ([`Event::AgentChanged`]).
+    /// The end of a usage limit an older build recorded on an account. It is
+    /// read from older logs and changes nothing.
     LimitReset {
         /// The account: a runtime on a machine.
         account: crate::model::Account,
-        /// When it opened, in milliseconds since 1970. A limit recorded later,
-        /// that opens after this, stays.
+        /// When it opened, in milliseconds since 1970.
         opens_ms: u64,
     },
     /// Admit one recovery start after an account outage cooldown.
@@ -426,14 +424,13 @@ pub enum Event {
         /// The eligible start, or none when its issue no longer needs it.
         probe: Option<crate::outage::Probe>,
     },
-    /// An account's runtime reported a usage window with figures the world
-    /// did not hold ([`crate::World::usage_news`]). A full window records a
-    /// limit until its reset.
+    /// A usage window an older build read for an account. It is read from
+    /// older logs and changes nothing.
     UsageRead {
         /// The account: a runtime on a machine.
         account: crate::model::Account,
-        /// The window, with its percent used and its reset.
-        window: crate::usage::Window,
+        /// The window as that build wrote it.
+        window: serde_json::Value,
     },
     /// An agent started in place of one whose program was lost carries on that
     /// agent's session: its program resumed `session_id` rather than starting
@@ -465,13 +462,16 @@ pub enum Event {
         /// The id.
         session_id: String,
     },
-    /// The daemon typed `continue` into an agent whose turn ended on a limit,
-    /// once that limit had reset; the agent is working again.
+    /// The daemon typed `continue` into an agent whose turn ended on a usage
+    /// limit, once its wait was over ([`crate::model::Agent::continue_ms`]); the
+    /// agent is working again.
     Continued {
         /// The agent.
         agent: AgentId,
-        /// When the limit it waited on reset, in milliseconds since 1970.
-        resets_ms: u64,
+        /// When the daemon was due to send it, in milliseconds since 1970; in
+        /// older logs, when the limit reset.
+        #[serde(alias = "resets_ms")]
+        due_ms: u64,
     },
     /// The refiner wrote an issue's plan.
     PlanWritten {

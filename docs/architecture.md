@@ -262,21 +262,20 @@ a limit, or one its issue no longer waits on, is not stopped, and the rules belo
 count is kept; the problem goes when the stop works or the count is dropped. An agent whose turn
 ends in an error, such as a usage limit, is listed under Problems with the line its turn ended on:
 the terminal's status message, or else the line on its screen that names the error, read once. When
-that line gives a
-reset time the runner part can read (`resets 5pm`, `resets 5:40pm` or `resets 17:40`, in the
-daemon's time zone; am or pm may follow a space in any case, as in `resets 5:40 PM`), the daemon
-types `continue` one minute after it, without starting a new agent, and text waiting for the agent
-goes after that. A time up to an hour past counts as passed, whether it is yesterday's, today's or
-tomorrow's, so a limit seen just after its reset is continued at once. The reset time is kept in the
-event log, so a restart does not lose it. A time more than six hours ahead is not read, and the
-agent is treated as idle: reminded, then stopped. The same happens when an error has no reset time
-the daemon can read, or comes back with a reset time no later than the one already continued after.
-A reminder starts a turn, which may end on the same error, or on another with no reset time to
-wait for. When the daemon saw that turn working for at least `remind_after` (ten minutes by
+that line names a usage limit (it says `limit` and not the context), the daemon types `continue`
+15 minutes later, without starting a new agent, and text waiting for the agent goes after that.
+Each turn in a row that ends on a limit again waits longer: 30 minutes, then 60, then 2 hours each
+time (`crates/core/src/limit.rs`). A turn that goes through starts the count again. The reset time
+in the line is not read, since the login may change before it. The agent counts the limit errors
+in a row and keeps the time of the last (`Agent::limits_in_row`, `Agent::limited_ms`), built from
+the logged events, so a replay or a restart sends `continue` at the same time. The daemon keeps
+no usage limit of an account and reads no usage: every start goes ahead under the login current
+on its machine. An error that is not a usage limit is treated as idle: reminded, then stopped.
+A reminder starts a turn, which may end on the same error, or on another. When the daemon saw that turn working for at least `remind_after` (ten minutes by
 default) before the error came back, the turn counts as recovery and a new count starts at that
 error. A shorter turn counts toward the stop: the next reminder or the stop is still timed from
 the last reminder. The count also starts again when such a turn ends between turns, when the
-agent stops at a prompt or on a limit with a reset time, when it ends, and when its issue stops
+agent stops at a prompt or on a usage limit, when it ends, and when its issue stops
 waiting on it. A reviewer starts only once CI has passed on its round's change, so red CI goes
 back to the author before any reviewer sees the round. A commit pushed to a pull request while
 its issue is in review, by the author answering a reviewer's point or by anyone else, keeps the
@@ -300,7 +299,7 @@ No second arbiter starts as long as one whose stop failed still runs. The daemon
 round to stop one that has ruled, since nothing reminds it, and starts a fresh one once it has
 ended. An approval by ruling is not replaced while the checks run. The author and reviewer stop once the issue's last pull request merges.
 
-Three consecutive turns ending in errors without reset times, across at least two issues
+Three consecutive turns ending in errors that are not usage limits, across at least two issues
 on one account, mark that account failing (`crates/core/src/outage.rs`). A successful turn
 on any agent on that account clears the streak and the mark. Duplicate error readings and
 working updates are not completed turns. While failing, the account starts no agent and

@@ -1,4 +1,4 @@
-//! Milestones and the meters of machines and limits.
+//! Milestones and the meters of machines.
 
 pub mod meter_list;
 pub mod milestone_panel;

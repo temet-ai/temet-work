@@ -53,7 +53,6 @@ pub mod tests_changed;
 pub mod text;
 pub mod trend;
 pub mod trial;
-pub mod usage;
 pub mod used;
 pub mod variants;
 pub mod view;
@@ -268,17 +267,6 @@ pub trait Part: Send {
         std::collections::BTreeMap::new()
     }
 
-    /// The program that reads each account's usage windows on its machine
-    /// ([`usage::RawReading`] lines), for each account with a live agent whose
-    /// runtime has a reader ([`World::account_programs`]).
-    fn account_programs(
-        &self,
-        world: &World,
-    ) -> std::collections::BTreeMap<model::Account, launch::Program> {
-        let _ = world;
-        std::collections::BTreeMap::new()
-    }
-
     /// The program that checks each declared account's sign-in on its machine
     /// ([`World::account_folders`]), for each account whose runtime has a
     /// check: it prints one [`launch::SignIn`] as JSON.
@@ -287,13 +275,6 @@ pub trait Part: Send {
         world: &World,
     ) -> std::collections::BTreeMap<model::Account, launch::Program> {
         let _ = world;
-        std::collections::BTreeMap::new()
-    }
-
-    /// When the runtime last gave each account's usage window, as this part's
-    /// reads of [`World::account_programs`] found it, by account and the
-    /// window's length in minutes ([`World::usage_confirmed`]).
-    fn usage_confirmed(&self) -> std::collections::BTreeMap<(model::Account, u32), u64> {
         std::collections::BTreeMap::new()
     }
 

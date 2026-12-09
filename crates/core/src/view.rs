@@ -48,19 +48,15 @@ pub struct View {
     /// without times, and when the daemon does not send it.
     #[serde(default)]
     pub as_of_ms: Option<u64>,
-    /// Each account's limits and usage windows, as the fields `limits` and
-    /// `usage` of the view's JSON. Boxed, since a view travels inside every
-    /// reply: the lists cost a reply one pointer.
-    #[serde(flatten)]
-    pub accounts: Box<Accounts>,
     /// What came of the reviews and rulings, as the field `outcomes` of the
-    /// view's JSON; boxed like `accounts`.
+    /// view's JSON. Boxed, since a view travels inside every reply: the list
+    /// costs a reply one pointer.
     #[serde(flatten)]
     pub judged: Box<Judged>,
 }
 
 /// What came of the review verdicts and arbiter rulings, the part of a [`View`]
-/// that follows the accounts'.
+/// that follows its other fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Judged {
     /// How many verdicts and rulings came to each outcome, by role and by the
@@ -102,58 +98,6 @@ fn outcomes(world: &World) -> Vec<OutcomeCount> {
             count,
         })
         .collect()
-}
-
-/// The accounts' part of a [`View`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Accounts {
-    /// Each account whose usage limit has not reset, by account: no agent
-    /// starts on it until `opens_ms`. Empty in a view from a daemon that does
-    /// not send it.
-    #[serde(default)]
-    pub limits: Vec<Limit>,
-    /// Each account's usage windows as its runtime last reported them
-    /// ([`crate::World::usage`]), by account and length. Empty in a view from a
-    /// daemon that does not send it.
-    #[serde(default)]
-    pub usage: Vec<UsageWindow>,
-}
-
-/// One usage window of an account ([`crate::World::usage`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UsageWindow {
-    /// The account's runtime.
-    pub runtime: String,
-    /// The account's machine.
-    pub machine: MachineId,
-    /// The declared account's name; none for the daemon's own sign-in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    /// The window's length in minutes.
-    pub mins: u32,
-    /// The whole percent used.
-    pub used: u16,
-    /// When it resets, in milliseconds since 1970.
-    pub resets_ms: u64,
-    /// When the runtime last gave these figures, in milliseconds since 1970.
-    pub seen_ms: u64,
-}
-
-/// An account's usage limit ([`crate::World::limits`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Limit {
-    /// The account's runtime.
-    pub runtime: String,
-    /// The account's machine.
-    pub machine: MachineId,
-    /// The declared account's name; none for the daemon's own sign-in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    /// When the limit resets, as the agent's error line gave it, in
-    /// milliseconds since 1970.
-    pub resets_ms: u64,
-    /// When agents start on the account again, in milliseconds since 1970.
-    pub opens_ms: u64,
 }
 
 /// A project.
@@ -830,34 +774,6 @@ impl View {
             held: world.held,
             held_since: world.held_since,
             as_of_ms: world.activity.as_of_ms(),
-            accounts: Box::new(Accounts {
-                limits: world
-                    .limits
-                    .iter()
-                    .map(|(a, l)| Limit {
-                        runtime: a.runtime.clone(),
-                        machine: a.machine.clone(),
-                        account: a.name.clone(),
-                        resets_ms: l.resets_ms,
-                        opens_ms: l.opens_ms,
-                    })
-                    .collect(),
-                usage: world
-                    .usage
-                    .iter()
-                    .flat_map(|(a, windows)| {
-                        windows.values().map(|w| UsageWindow {
-                            runtime: a.runtime.clone(),
-                            machine: a.machine.clone(),
-                            account: a.name.clone(),
-                            mins: w.window_mins,
-                            used: w.used,
-                            resets_ms: w.resets_ms,
-                            seen_ms: world.usage_confirmed_ms(a, w),
-                        })
-                    })
-                    .collect(),
-            }),
             judged: Box::new(Judged {
                 outcomes: outcomes(world),
             }),
@@ -1155,9 +1071,6 @@ mod tests {
     use crate::sender::Digest;
     use crate::settings::{Scope, Value};
 
-    /// When the errored agent's limit resets.
-    const RESETS_MS: u64 = 1_795_784_700_123;
-
     #[test]
     fn a_group_shows_the_stages_it_does_and_an_issue_why_no_group_moves_it_on() {
         let w = crate::text::stages::split();
@@ -1201,8 +1114,8 @@ mod tests {
         assert!(older.groups.iter().all(|g| g.does.is_empty()));
         assert!(older.issues.iter().all(|i| i.waits.is_none()));
     }
-    /// The reset time another agent was last continued after.
-    const CONTINUED_MS: u64 = 1_795_700_000_456;
+    /// When another agent's last turn ended on a usage limit.
+    const LIMITED_MS: u64 = 1_795_700_000_456;
     /// The runtime the test's agents run, and the model most of them were
     /// started with.
     const RUNTIME: &str = "hex";
@@ -1288,7 +1201,7 @@ mod tests {
                 "5",
                 AgentState::Errored {
                     line: "usage limit reached".into(),
-                    resets_ms: Some(RESETS_MS),
+                    limit: true,
                 },
                 Some(RUNTIME),
                 Some(MODEL),
@@ -1589,7 +1502,7 @@ mod tests {
         w.agents
             .get_mut(&AgentId::new("author-2"))
             .expect("started")
-            .continued = Some(CONTINUED_MS);
+            .limited_ms = Some(LIMITED_MS);
         let reading = |context_tokens, context_window, total_tokens, cost_cents| model::Reading {
             context_tokens,
             context_window,
@@ -1611,25 +1524,6 @@ mod tests {
             ),
         ]
         .into();
-        w.usage.insert(
-            model::Account {
-                runtime: "hex".into(),
-                machine: MachineId::new("pseudopolis"),
-                name: None,
-            },
-            [(
-                300,
-                crate::usage::Window {
-                    window_mins: 300,
-                    used: 42,
-                    resets_ms: 1_795_784_700_000,
-                    seen_ms: 1_795_002_000_000,
-                    source: "lamp".into(),
-                    identity: None,
-                },
-            )]
-            .into(),
-        );
         w
     }
 
@@ -1749,7 +1643,7 @@ mod tests {
         assert_eq!(
             view.problems["errored: author-4"],
             "author-4 stopped on an error: usage limit reached; \
-             the daemon sends continue after it resets"
+             the daemon sends continue 15 min after it"
         );
         let digests: Vec<String> = w
             .agents
@@ -1757,23 +1651,11 @@ mod tests {
             .map(|a| a.secret_digest.clone().expect("every agent has one").0)
             .collect();
         assert_eq!(digests.len(), 5);
-        let reset = w.agents[&AgentId::new("author-4")]
-            .limit_reset()
-            .expect("the errored agent has a reset time");
-        assert_eq!(
-            view.accounts
-                .limits
-                .iter()
-                .map(|l| l.resets_ms)
-                .collect::<Vec<_>>(),
-            [reset]
-        );
-        assert_eq!(json.matches(&reset.to_string()).count(), 1, "{json}");
         for line in ["the clock strikes thirteen", "listening at midnight"] {
             assert!(json.contains(line), "{line} is not in {json}");
         }
         let left_out = [
-            CONTINUED_MS.to_string(),
+            LIMITED_MS.to_string(),
             FOLDER_PATH.into(),
             READERS_PATH.into(),
             "the-luggage".into(),
@@ -1902,7 +1784,7 @@ mod tests {
             "author-4",
             AgentState::Errored {
                 line: String::new(),
-                resets_ms: None,
+                limit: false,
             },
         );
         let view = View::new(&w, &BTreeMap::new());
@@ -2837,7 +2719,7 @@ mod tests {
             },
             AgentState::Errored {
                 line: String::new(),
-                resets_ms: None,
+                limit: false,
             },
             AgentState::Ended,
             AgentState::Unknown,

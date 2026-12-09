@@ -208,8 +208,8 @@ impl Variant {
 const CREDENTIALS: [&str; 2] = [".credentials.json", "auth.json"];
 
 /// The folders a runtime keeps its sessions in, under its config folder: a
-/// variant never moves them, since the readers of usage, limits and resumes
-/// look for the session's transcripts there.
+/// variant never moves them, since the readers of usage and resumes look for
+/// the session's transcripts there.
 const SESSION_FOLDERS: [&str; 2] = ["projects", "sessions"];
 
 /// Why `path` cannot be a piece's path, when it cannot.
@@ -239,7 +239,7 @@ fn path_refused(path: &str, place: Place) -> Result<(), String> {
         if SESSION_FOLDERS.contains(&parts[0]) {
             return Err(format!(
                 "{} is a session folder, where the session's transcripts live; a variant must \
-                 not move them out of the reach of the usage, limit and resume readers",
+                 not move them out of the reach of the usage and resume readers",
                 parts[0]
             ));
         }

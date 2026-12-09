@@ -52,7 +52,7 @@ fn error(id: &str) -> Event {
         id,
         AgentState::Errored {
             line: ERROR.into(),
-            resets_ms: None,
+            limit: false,
         },
     )
 }
@@ -248,7 +248,7 @@ fn duplicate_errors_and_working_updates_are_not_completed_turns() {
             "refiner-1",
             AgentState::Errored {
                 line: "Still overloaded".into(),
-                resets_ms: None,
+                limit: false,
             },
         ),
     );
@@ -359,30 +359,6 @@ fn a_named_account_waits_and_its_probe_keeps_the_named_account() {
 }
 
 #[test]
-fn a_usage_limit_expiring_also_admits_the_due_outage_probe() {
-    let mut w = world(&outage_events());
-    end(&mut w, "refiner-1");
-    end(&mut w, "refiner-2");
-    w.limits.insert(
-        account(),
-        crate::model::Limit {
-            resets_ms: AT + 19 * MINUTE,
-            opens_ms: AT + 20 * MINUTE,
-        },
-    );
-    let mut host = Host::new(w, vec![Box::new(Starter)]);
-    host.flush(AT + 10 * MINUTE).unwrap();
-    assert_eq!(host.world().agents.len(), 2);
-    host.flush(AT + 20 * MINUTE).unwrap();
-    assert_eq!(
-        host.world().agents.len(),
-        3,
-        "starts in the batch that opens the usage limit"
-    );
-    assert!(host.world().account_failing(&account()));
-}
-
-#[test]
 fn a_probe_that_never_started_or_lost_its_program_releases_the_attempt_after_a_wait() {
     for end in [
         Event::AgentNotStarted {
@@ -414,7 +390,7 @@ fn a_probe_that_never_started_or_lost_its_program_releases_the_attempt_after_a_w
 }
 
 #[test]
-fn a_failed_turn_uses_its_roles_reminder_setting_and_a_timed_error_breaks_the_streak() {
+fn a_failed_turn_uses_its_roles_reminder_setting_and_a_usage_limit_error_breaks_the_streak() {
     use crate::settings::{Scope, Value};
     let mut w = world(&events());
     w.apply_at(AT, &error("refiner-1"));
@@ -426,7 +402,7 @@ fn a_failed_turn_uses_its_roles_reminder_setting_and_a_timed_error_breaks_the_st
             "refiner-1",
             AgentState::Errored {
                 line: "Usage limit".into(),
-                resets_ms: Some(AT + MINUTE),
+                limit: true,
             },
         ),
     );
