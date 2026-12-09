@@ -395,6 +395,7 @@ fn index(c: &Command) -> usize {
         Command::Offerings => 67,
         Command::OverturnOffering { .. } => 68,
         Command::Pull { .. } => 69,
+        Command::Lift { .. } => 70,
     }
 }
 
@@ -510,6 +511,12 @@ fn commands() -> Vec<Command> {
         },
         Command::Hold,
         Command::Resume,
+        Command::Lift {
+            account: temet_work_core::model::Account::of(
+                "claude",
+                temet_work_core::ids::MachineId::new("local"),
+            ),
+        },
         Command::Move {
             issue: issue(),
             stage: StageWord::New,

@@ -64,6 +64,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
+| `temet-work lift RUNTIME [MACHINE [ACCOUNT]]` | a person only: ends the usage limit recorded on RUNTIME's sign-in on MACHINE (`local` when left out), or on its `[[account]]` ACCOUNT, at once, and agents start there again (see "An account at its usage limit") | no issue: while that account has a limit recorded |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is one of the view's stage words: `new`, `refining`, `ready`, `working`, `in_review`, `fixing`, `arbitration`, `merging`, `done`; another word is refused with a list of them. Back to new the issue is refined again; back to ready a new author does it again from its plan (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
@@ -823,6 +824,12 @@ keeps its place, its refining slot or its work folder, and its agent starts at t
 round after that, in the usual order. Agents of other runtimes, and of the same runtime on
 other machines, start as before. The agent that hit the limit is sent `continue` at the
 same time.
+
+A limit is held until its reset even when the sign-in behind it changes, because the daemon
+reads usage only while an agent of the account runs, and none starts while it is held. Once
+the machine's runtime is signed in to a login with usage left, a person ends it with
+`temet-work lift RUNTIME [MACHINE [ACCOUNT]]`, such as `temet-work lift claude mac`: the
+daemon logs the limit's end as its reset would, and agents start on the account at once.
 
 The daemon also reads each account's usage windows before any agent meets the limit. Once
 a minute while an agent of a Claude Code or Codex account runs, it runs `temet-work

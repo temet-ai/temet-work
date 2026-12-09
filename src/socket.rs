@@ -1624,6 +1624,11 @@ fn answer_here(
                         text: "resumed: work starts again".into(),
                     });
                 }
+                temet_work_core::Command::Lift { account } => {
+                    return Ok(Reply::Done {
+                        text: format!("lifted: agents start on {account} again"),
+                    });
+                }
                 temet_work_core::Command::BuildCases { project } => {
                     let w = host.world();
                     return Ok(Reply::Done {

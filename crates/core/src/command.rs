@@ -742,6 +742,14 @@ pub enum Command {
     Hold,
     /// A person lifts the hold, so work starts again.
     Resume,
+    /// A person ends the usage limit recorded on one account before it resets,
+    /// such as once the machine's sign-in has moved to a login with usage left,
+    /// so agents start on the account again ([`World::limits`]).
+    Lift {
+        /// The account: a runtime on a machine, and the declared account's name,
+        /// none for the daemon's own sign-in.
+        account: crate::model::Account,
+    },
     /// A person moves an issue to another stage: back to new, to be refined
     /// again, or back to ready, for a new author ([`World::may_move`]).
     Move {
@@ -924,6 +932,7 @@ impl Command {
             | Self::OverturnOffering { .. }
             | Self::Hold
             | Self::Resume
+            | Self::Lift { .. }
             | Self::RenewSteps { .. }
             | Self::SetRecord { .. }
             | Self::RemoveRecord { .. }
@@ -2371,6 +2380,20 @@ impl World {
                     return Err("the daemon is not held; temet-work hold holds it".into());
                 }
                 Event::Resumed
+            }
+            Command::Lift { account } => {
+                if let Some(by) = by {
+                    return Err(format!(
+                        "lift is a person's: {by} is an agent, and only a person ends a usage limit"
+                    ));
+                }
+                let Some(limit) = self.limits.get(account) else {
+                    return Err(format!("no usage limit is recorded on {account}"));
+                };
+                Event::LimitReset {
+                    account: account.clone(),
+                    opens_ms: limit.opens_ms,
+                }
             }
             Command::Stop { agent } => {
                 if let Some(by) = by {
@@ -4927,6 +4950,57 @@ mod plan_settings {
         assert_eq!(w.events(None, &Command::Resume), Ok(vec![Event::Resumed]));
         let refiner = AgentId::new("refiner-1");
         assert!(w.events(Some(&refiner), &plan(&[])).is_ok());
+    }
+
+    #[test]
+    fn a_person_lifts_a_recorded_usage_limit_and_starts_wait_on_it_no_more() {
+        let mut w = refining();
+        let agent = AgentId::new("author-1");
+        let account = crate::model::Account::of("claude", MachineId::new("local"));
+        let lift = Command::Lift {
+            account: account.clone(),
+        };
+        assert_eq!(
+            w.events(None, &lift).expect_err("nothing to lift"),
+            "no usage limit is recorded on claude on local"
+        );
+        let opens_ms = 1_797_217_260_000;
+        w.limits.insert(
+            account.clone(),
+            crate::model::Limit {
+                resets_ms: 1_797_217_200_000,
+                opens_ms,
+            },
+        );
+        assert!(
+            w.events(Some(&agent), &lift)
+                .expect_err("an agent's")
+                .starts_with("lift is a person's: author-1 is an agent")
+        );
+        let other = Command::Lift {
+            account: crate::model::Account::of("claude", MachineId::new("mac")),
+        };
+        assert_eq!(
+            w.events(None, &other).expect_err("another machine's"),
+            "no usage limit is recorded on claude on mac"
+        );
+        let events = w.events(None, &lift).expect("a person's lift");
+        assert_eq!(
+            events,
+            vec![Event::LimitReset {
+                account: account.clone(),
+                opens_ms,
+            }]
+        );
+        w.apply_at(1_796_790_000_000, &events[0]);
+        assert!(
+            w.limits.is_empty(),
+            "the limit ends at once, days before it opens"
+        );
+        assert!(
+            w.events(None, &lift).is_err(),
+            "a second lift has nothing to end"
+        );
     }
 
     /// A world with decision 1: refiner-1 chose option 2 of 3 for ankh#1.

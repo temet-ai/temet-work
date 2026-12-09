@@ -226,6 +226,7 @@ impl Command {
             Self::Refine { .. } => "refine",
             Self::Hold => "hold",
             Self::Resume => "resume",
+            Self::Lift { .. } => "lift",
             Self::Move { .. } => "move",
             Self::Stop { .. } => "stop",
             Self::Start { .. } => "start",
@@ -370,6 +371,9 @@ mod tests {
         vec![
             Command::Hold,
             Command::Resume,
+            Command::Lift {
+                account: crate::model::Account::of("claude", MachineId::new("local")),
+            },
             Command::Move {
                 issue: issue.clone(),
                 stage: crate::view::StageWord::New,

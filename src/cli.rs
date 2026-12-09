@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use temet_work_core::command::body_filed_by;
-use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
-use temet_work_core::model::{Plan, Role};
+use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, MachineId, ProjectId, RuleId};
+use temet_work_core::model::{Account, Plan, Role};
 use temet_work_core::settings::Target;
 use temet_work_core::view::StageWord;
 use temet_work_core::{At, Command, Request, Verdict};
@@ -101,6 +101,11 @@ temet-work hold                             a person's: hold the daemon, so no i
                                             gets no new agent, fix, review or merge; agents at
                                             work finish their turn
 temet-work resume                           a person's: lift the hold, so work starts again
+temet-work lift RUNTIME [MACHINE [ACCOUNT]]  a person's: end the usage limit recorded on
+                                            RUNTIME's sign-in on MACHINE (local when left out),
+                                            or on its [[account]] ACCOUNT, before it resets, such
+                                            as once the sign-in has moved to a login with usage
+                                            left; agents start there again
 temet-work move ISSUE STAGE                 a person's: move an issue back to new, to be refined
                                             again, or to ready, for a new author; STAGE is one of
                                             new, refining, ready, working, in_review, fixing,
@@ -871,6 +876,18 @@ pub fn request_in_session(
         },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
+        "lift" if !(2..=4).contains(&args.len()) => {
+            return Err(format!(
+                "lift takes a RUNTIME, then a MACHINE and an ACCOUNT if you name them\n\n{USAGE}"
+            ));
+        }
+        "lift" => Command::Lift {
+            account: Account {
+                runtime: arg(1, "RUNTIME")?.to_string(),
+                machine: MachineId::new(args.get(2).map_or("local", String::as_str)),
+                name: args.get(3).cloned(),
+            },
+        },
         "stop" | "start" if args.len() != 2 => {
             let what = if name == "stop" { "AGENT" } else { "ISSUE" };
             return Err(format!("{name} takes exactly one {what}\n\n{USAGE}"));
@@ -1476,6 +1493,24 @@ pub(crate) mod tests {
             "--json goes with status and replay only"
         );
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
+    }
+
+    #[test]
+    fn lift_reads_a_runtime_and_a_machine_and_account_if_named() {
+        let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
+        let lift = |machine: &str, name: Option<&str>| Command::Lift {
+            account: Account {
+                runtime: "claude".into(),
+                machine: MachineId::new(machine),
+                name: name.map(str::to_string),
+            },
+        };
+        assert_eq!(read("lift claude"), Ok(lift("local", None)));
+        assert_eq!(read("lift claude mac"), Ok(lift("mac", None)));
+        assert_eq!(read("lift claude mac work"), Ok(lift("mac", Some("work"))));
+        assert!(read("lift").is_err_and(|e| e.starts_with("lift takes a RUNTIME")));
+        assert!(read("lift claude mac work more").is_err());
+        assert!(USAGE.contains("temet-work lift RUNTIME [MACHINE [ACCOUNT]]"));
     }
 
     #[test]
