@@ -4,7 +4,10 @@ fn watch() -> ProjectId {
     ProjectId::new("watch")
 }
 
-fn listed(diff: &str) -> Vec<(TestChangeKind, String, String)> {
+/// A listed change: its kind, its path and its text.
+type Listed = (TestChangeKind, String, String);
+
+fn listed(diff: &str) -> Vec<Listed> {
     test_changes(&watch(), diff)
         .into_iter()
         .map(|c| {
@@ -14,7 +17,7 @@ fn listed(diff: &str) -> Vec<(TestChangeKind, String, String)> {
         .collect()
 }
 
-fn entry(kind: TestChangeKind, path: &str, text: &str) -> (TestChangeKind, String, String) {
+fn entry(kind: TestChangeKind, path: &str, text: &str) -> Listed {
     (kind, path.into(), text.into())
 }
 
@@ -45,32 +48,32 @@ index 1111111..2222222 100644
 ";
 
 #[test]
-fn a_deleted_test_and_a_removed_assertion_are_listed_by_name_and_line() {
-    assert_eq!(
-        listed(DELETES_A_TEST_AND_AN_ASSERTION),
-        [
-            entry(
-                TestRemoved,
-                "tests/watch.rs",
-                "ankh_morpork_watch_counts_patrols"
-            ),
-            entry(
-                AssertionRemoved,
-                "tests/watch.rs",
-                "assert!(rota::patrols() > 0);"
-            ),
-            entry(
-                AssertionRemoved,
-                "tests/watch.rs",
-                "assert_eq!(bell.hour(), 0);"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn deleting_one_test_and_adding_another_lists_the_deleted_one() {
-    let diff = "\
+fn each_diff_lists_its_removed_tests_and_assertions_and_its_added_skips() {
+    let cases: Vec<(&str, &str, Vec<Listed>)> = vec![
+        (
+            "a deleted test and a removed assertion are listed by name and line",
+            DELETES_A_TEST_AND_AN_ASSERTION,
+            vec![
+                entry(
+                    TestRemoved,
+                    "tests/watch.rs",
+                    "ankh_morpork_watch_counts_patrols",
+                ),
+                entry(
+                    AssertionRemoved,
+                    "tests/watch.rs",
+                    "assert!(rota::patrols() > 0);",
+                ),
+                entry(
+                    AssertionRemoved,
+                    "tests/watch.rs",
+                    "assert_eq!(bell.hour(), 0);",
+                ),
+            ],
+        ),
+        (
+            "deleting one test and adding another lists the deleted one",
+            "\
 diff --git a/src/rota.rs b/src/rota.rs
 index 1111111..2222222 100644
 --- a/src/rota.rs
@@ -86,23 +89,19 @@ index 1111111..2222222 100644
 +        assert_eq!(start(Shift::Night), 18);
      }
  }
-";
-    assert_eq!(
-        listed(diff),
-        [
-            entry(TestRemoved, "src/rota.rs", "the_day_shift_starts_at_dawn"),
-            entry(
-                AssertionRemoved,
-                "src/rota.rs",
-                "assert_eq!(start(Shift::Day), 6);"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_test_moved_to_another_file_is_not_listed() {
-    let diff = "\
+",
+            vec![
+                entry(TestRemoved, "src/rota.rs", "the_day_shift_starts_at_dawn"),
+                entry(
+                    AssertionRemoved,
+                    "src/rota.rs",
+                    "assert_eq!(start(Shift::Day), 6);",
+                ),
+            ],
+        ),
+        (
+            "a test moved to another file is not listed",
+            "\
 diff --git a/tests/watch.rs b/tests/watch.rs
 index 1111111..2222222 100644
 --- a/tests/watch.rs
@@ -126,13 +125,12 @@ index 0000000..3333333
 +fn the_bell_rings_at_midnight() {
 +    assert!(rota::bell().rings());
 +}
-";
-    assert_eq!(listed(diff), []);
-}
-
-#[test]
-fn a_renamed_test_file_with_its_tests_unchanged_lists_nothing() {
-    let diff = "\
+",
+            vec![],
+        ),
+        (
+            "a renamed test file with its tests unchanged lists nothing",
+            "\
 diff --git a/tests/watch.rs b/tests/night_watch.rs
 similarity 80%
 rename from tests/watch.rs
@@ -147,14 +145,12 @@ index 1111111..2222222 100644
  fn the_bell_rings_at_midnight() {
 -    assert!(rota::bell().rings());
 +    assert!(rota::bell().rings());
-";
-    assert_eq!(listed(diff), []);
-}
-
-#[test]
-fn an_assertion_removed_outside_a_test_in_a_source_file_is_not_listed_and_debug_asserts_never_are()
-{
-    let diff = "\
+",
+            vec![],
+        ),
+        (
+            "an assertion removed outside a test in a source file is not listed and debug asserts never are",
+            "\
 diff --git a/src/lib.rs b/src/lib.rs
 index 1111111..2222222 100644
 --- a/src/lib.rs
@@ -175,13 +171,12 @@ index 1111111..2222222 100644
 -    debug_assert!(watch::patrols(2) == 4);
      assert_eq!(watch::patrols(2), 4);
  }
-";
-    assert_eq!(listed(diff), []);
-}
-
-#[test]
-fn a_removed_python_test_and_an_added_skip_are_listed() {
-    let diff = "\
+",
+            vec![],
+        ),
+        (
+            "a removed python test and an added skip are listed",
+            "\
 diff --git a/watch/test_rota.py b/watch/test_rota.py
 index 1111111..2222222 100644
 --- a/watch/test_rota.py
@@ -198,33 +193,29 @@ index 1111111..2222222 100644
  def test_bell_rings():
 -    self.assertTrue(rota.bell().rings())
      assert rota.bell()
-";
-    assert_eq!(
-        listed(diff),
-        [
-            entry(TestRemoved, "watch/test_rota.py", "test_patrols_counted"),
-            entry(
-                AssertionRemoved,
-                "watch/test_rota.py",
-                "assert rota.patrols() == 3"
-            ),
-            entry(
-                TestSkipped,
-                "watch/test_rota.py",
-                "@pytest.mark.skip(reason=\"the bell is broken\")"
-            ),
-            entry(
-                AssertionRemoved,
-                "watch/test_rota.py",
-                "self.assertTrue(rota.bell().rings())"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn an_added_ignore_and_a_pytest_skip_call_are_listed_and_other_files_are_not_read() {
-    let diff = "\
+",
+            vec![
+                entry(TestRemoved, "watch/test_rota.py", "test_patrols_counted"),
+                entry(
+                    AssertionRemoved,
+                    "watch/test_rota.py",
+                    "assert rota.patrols() == 3",
+                ),
+                entry(
+                    TestSkipped,
+                    "watch/test_rota.py",
+                    "@pytest.mark.skip(reason=\"the bell is broken\")",
+                ),
+                entry(
+                    AssertionRemoved,
+                    "watch/test_rota.py",
+                    "self.assertTrue(rota.bell().rings())",
+                ),
+            ],
+        ),
+        (
+            "an added ignore and a pytest skip call are listed and other files are not read",
+            "\
 diff --git a/src/bell.rs b/src/bell.rs
 index 1111111..2222222 100644
 --- a/src/bell.rs
@@ -251,23 +242,19 @@ index 1111111..2222222 100644
 -#[test]
 -fn not_code() { assert!(true) }
 +#[ignore]
-";
-    assert_eq!(
-        listed(diff),
-        [
-            entry(
-                TestSkipped,
-                "src/bell.rs",
-                "#[ignore = \"flaky at midnight\"]"
-            ),
-            entry(TestSkipped, "conftest.py", "pytest.skip(\"no bell\")"),
-        ]
-    );
-}
-
-#[test]
-fn a_deleted_test_file_lists_each_test_under_its_old_path() {
-    let diff = "\
+",
+            vec![
+                entry(
+                    TestSkipped,
+                    "src/bell.rs",
+                    "#[ignore = \"flaky at midnight\"]",
+                ),
+                entry(TestSkipped, "conftest.py", "pytest.skip(\"no bell\")"),
+            ],
+        ),
+        (
+            "a deleted test file lists each test under its old path",
+            "\
 diff --git a/tests/gate.rs b/tests/gate.rs
 deleted file mode 100644
 index 1111111..0000000
@@ -278,23 +265,19 @@ index 1111111..0000000
 -fn the_gate_shuts_at_dusk() {
 -    assert!(gate::shut(18));
 -}
-";
-    assert_eq!(
-        listed(diff),
-        [
-            entry(TestRemoved, "tests/gate.rs", "the_gate_shuts_at_dusk"),
-            entry(
-                AssertionRemoved,
-                "tests/gate.rs",
-                "assert!(gate::shut(18));"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn removed_tokio_and_path_tests_and_removed_assert_ne_and_assert_matches_are_listed() {
-    let diff = "\
+",
+            vec![
+                entry(TestRemoved, "tests/gate.rs", "the_gate_shuts_at_dusk"),
+                entry(
+                    AssertionRemoved,
+                    "tests/gate.rs",
+                    "assert!(gate::shut(18));",
+                ),
+            ],
+        ),
+        (
+            "removed tokio and path tests and removed assert ne and assert matches are listed",
+            "\
 diff --git a/tests/night.rs b/tests/night.rs
 index 1111111..2222222 100644
 --- a/tests/night.rs
@@ -318,39 +301,35 @@ index 1111111..2222222 100644
 -    assert_matches!(rota::guard(), Guard::Nobby);
      assert!(rota::watched());
  }
-";
-    assert_eq!(
-        listed(diff),
-        [
-            entry(TestRemoved, "tests/night.rs", "the_night_watch_turns_out"),
-            entry(
-                AssertionRemoved,
-                "tests/night.rs",
-                "assert!(rota::turn_out().await);"
-            ),
-            entry(TestRemoved, "tests/night.rs", "the_lamps_are_lit"),
-            entry(
-                AssertionRemoved,
-                "tests/night.rs",
-                "assert!(rota::lamps().await);"
-            ),
-            entry(
-                AssertionRemoved,
-                "tests/night.rs",
-                "assert_ne!(rota::gate(), Gate::Open);"
-            ),
-            entry(
-                AssertionRemoved,
-                "tests/night.rs",
-                "assert_matches!(rota::guard(), Guard::Nobby);"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn added_unittest_skips_and_pytest_skipifs_are_listed() {
-    let diff = "\
+",
+            vec![
+                entry(TestRemoved, "tests/night.rs", "the_night_watch_turns_out"),
+                entry(
+                    AssertionRemoved,
+                    "tests/night.rs",
+                    "assert!(rota::turn_out().await);",
+                ),
+                entry(TestRemoved, "tests/night.rs", "the_lamps_are_lit"),
+                entry(
+                    AssertionRemoved,
+                    "tests/night.rs",
+                    "assert!(rota::lamps().await);",
+                ),
+                entry(
+                    AssertionRemoved,
+                    "tests/night.rs",
+                    "assert_ne!(rota::gate(), Gate::Open);",
+                ),
+                entry(
+                    AssertionRemoved,
+                    "tests/night.rs",
+                    "assert_matches!(rota::guard(), Guard::Nobby);",
+                ),
+            ],
+        ),
+        (
+            "added unittest skips and pytest skipifs are listed",
+            "\
 diff --git a/watch/test_bell.py b/watch/test_bell.py
 index 1111111..2222222 100644
 --- a/watch/test_bell.py
@@ -368,32 +347,28 @@ index 1111111..2222222 100644
 +    @pytest.mark.skipif(not bell.loud(), reason=\"quiet bell\")
      def test_rings_loudly(self):
          self.assertTrue(bell.loud())
-";
-    assert_eq!(
-        listed(diff),
-        [
-            entry(
-                TestSkipped,
-                "watch/test_bell.py",
-                "@unittest.skip(\"the bell is broken\")"
-            ),
-            entry(
-                TestSkipped,
-                "watch/test_bell.py",
-                "@unittest.skipIf(sys.platform == \"win32\", \"no bell on Klatch\")"
-            ),
-            entry(
-                TestSkipped,
-                "watch/test_bell.py",
-                "@pytest.mark.skipif(not bell.loud(), reason=\"quiet bell\")"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_removed_test_attribute_over_a_function_that_stays_lists_the_function() {
-    let diff = "\
+",
+            vec![
+                entry(
+                    TestSkipped,
+                    "watch/test_bell.py",
+                    "@unittest.skip(\"the bell is broken\")",
+                ),
+                entry(
+                    TestSkipped,
+                    "watch/test_bell.py",
+                    "@unittest.skipIf(sys.platform == \"win32\", \"no bell on Klatch\")",
+                ),
+                entry(
+                    TestSkipped,
+                    "watch/test_bell.py",
+                    "@pytest.mark.skipif(not bell.loud(), reason=\"quiet bell\")",
+                ),
+            ],
+        ),
+        (
+            "a removed test attribute over a function that stays lists the function",
+            "\
 diff --git a/src/rota.rs b/src/rota.rs
 index 1111111..2222222 100644
 --- a/src/rota.rs
@@ -415,19 +390,15 @@ index 1111111..2222222 100644
 +    fn rings() -> bool {
          bell::rings()
      }
-";
-    assert_eq!(
-        listed(diff),
-        [
-            entry(TestRemoved, "src/rota.rs", "kept"),
-            entry(TestRemoved, "src/bell.rs", "rings"),
-        ]
-    );
-}
-
-#[test]
-fn a_test_attribute_replaced_by_another_over_the_same_function_lists_nothing() {
-    let diff = "\
+",
+            vec![
+                entry(TestRemoved, "src/rota.rs", "kept"),
+                entry(TestRemoved, "src/bell.rs", "rings"),
+            ],
+        ),
+        (
+            "a test attribute replaced by another over the same function lists nothing",
+            "\
 diff --git a/src/rota.rs b/src/rota.rs
 index 1111111..2222222 100644
 --- a/src/rota.rs
@@ -440,13 +411,12 @@ index 1111111..2222222 100644
      async fn kept() {
          assert!(rota::kept().await);
      }
-";
-    assert_eq!(listed(diff), []);
-}
-
-#[test]
-fn a_diff_with_no_test_change_lists_nothing() {
-    let diff = "\
+",
+            vec![],
+        ),
+        (
+            "a diff with no test change lists nothing",
+            "\
 diff --git a/src/rota.rs b/src/rota.rs
 index 1111111..2222222 100644
 --- a/src/rota.rs
@@ -454,7 +424,12 @@ index 1111111..2222222 100644
 @@ -1 +1 @@
 -pub fn rota() -> &'static str { \"day\" }
 +pub fn rota() -> &'static str { \"night\" }
-";
-    assert_eq!(listed(diff), []);
-    assert_eq!(listed(""), []);
+",
+            vec![],
+        ),
+        ("a diff with no test change lists nothing", "", vec![]),
+    ];
+    for (name, diff, want) in cases {
+        assert_eq!(listed(diff), want, "{name}");
+    }
 }
