@@ -12,9 +12,151 @@ use sqlx::Row;
 use store::Store;
 use store::block_on;
 use store::contract::{Cursor, Followed};
-use store::core::ids::{IssueId, ProjectId};
+use store::core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
+use store::core::model::{Channel, IssueStep, Role, StepKind};
 use store::core::{Event, ObjectKey, Stream};
 use store::tests::{batches, loaded, made};
+
+#[test]
+fn what_one_daemon_commits_loads_back() {
+    Db::new().each(&[
+        (
+            "an older build's limit and usage events and rows load and change nothing",
+            an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing,
+        ),
+        ("a variant round trips", variant_round_trips),
+        (
+            "a stage change rewrites neither the issue's plan nor its rounds",
+            a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds,
+        ),
+        (
+            "an object put again with the body it has leaves its row as it is",
+            an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is,
+        ),
+        (
+            "an issue's first start keeps its wall-clock time",
+            an_issues_first_start_keeps_its_wall_clock_time,
+        ),
+        (
+            "a step's setup, an agent's and a folder's read back and older rows read back as none",
+            a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_none,
+        ),
+        (
+            "a lease survives a restart and its holder keeps it with a whole term",
+            a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term,
+        ),
+        (
+            "a running experiment's members in both arms and an experiment's decision on a done issue round trip",
+            experiments_round_trip,
+        ),
+        (
+            "workflows set before a restart are read after it and a project's come in one query",
+            workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_query,
+        ),
+        (
+            "steps survive a restart and a project's open steps come in one query",
+            steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query,
+        ),
+    ]);
+}
+
+#[test]
+fn readers_and_writers_side_by_side_see_each_commit_once_and_refuse_a_stale_one() {
+    Db::new().each(&[
+        (
+            "batches cut and committed at random load as their events replay",
+            batches_cut_and_committed_at_random_load_as_their_events_replay,
+        ),
+        (
+            "a reader never passes an event whose transaction is still open",
+            a_reader_never_passes_an_event_whose_transaction_is_still_open,
+        ),
+        (
+            "a daemon that takes a claim over before following its last event is refused until it loads",
+            a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_until_it_loads,
+        ),
+        (
+            "a commit waits on a stream another writer holds and reads its number after",
+            a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after,
+        ),
+        (
+            "a step written on an issue another daemon wrote past keeps no row",
+            a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row,
+        ),
+    ]);
+}
+
+/// The project ankh's channel set to `channel`.
+fn channel(channel: Channel) -> Event {
+    Event::ChannelChanged {
+        project: ProjectId::new("ankh"),
+        channel,
+    }
+}
+
+/// The issue `project#key`, synced from its tracker.
+fn synced(project: &str, key: &str) -> Event {
+    Event::IssueSynced {
+        issue: IssueId::new(project, key),
+        title: "The bell in the Watch House".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 9,
+        closed: false,
+    }
+}
+
+/// The agent `agent` started as `role` on ankh#12 under the runtime hex.
+fn started(agent: &str, role: Role) -> Event {
+    Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: AgentId::new(agent),
+        group: GroupId::new("watch"),
+        role,
+        issue: Some(IssueId::new("ankh", "12")),
+        machine: MachineId::new("local"),
+        folder: None,
+        secret_digest: None,
+        runtime: Some("hex".into()),
+        model: None,
+        session_id: None,
+    }
+}
+
+/// Step `n` of `issue` at `stage`, started on morpork and still open.
+fn step(issue: IssueId, n: u32, stage: &str) -> IssueStep {
+    IssueStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
+        base: None,
+        base_given: false,
+        agent: None,
+        issue_text: None,
+        corpus: None,
+        feedback: None,
+        outcome_sent: None,
+        issue,
+        step: n,
+        stage: stage.into(),
+        seat: None,
+        kind: StepKind::Session,
+        machine: MachineId::new("morpork"),
+        started_ms: 1_764_770_000_000,
+        ended_ms: None,
+        until_ms: Some(1_764_770_180_000),
+        result: None,
+        version: 1,
+        again: false,
+        was: None,
+        body: serde_json::Map::new(),
+    }
+}
 
 /// A small generator with a fixed seed, so a failure repeats.
 struct Dice(u64);
@@ -53,20 +195,12 @@ fn read_all(store: &PgStore, mut after: Cursor) -> Vec<Followed> {
     }
 }
 
-const EMPTY: &str = "TRUNCATE temet_work.events, temet_work.streams, temet_work.claims,
-    temet_work.facts, temet_work.issues, temet_work.plans, temet_work.rounds,
-    temet_work.agents, temet_work.decisions, temet_work.rules, temet_work.experiments,
-    temet_work.writes,
-    temet_work.projects, temet_work.groups, temet_work.folders";
-
-#[test]
-fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
-    let db = Db::new();
+fn batches_cut_and_committed_at_random_load_as_their_events_replay(db: &Db) {
     let store = db.store("vimes");
     let events: Vec<Event> = batches().into_iter().flatten().collect();
     let mut dice = Dice(312);
     for round in 0..6 {
-        db.run(EMPTY);
+        db.empty();
         loaded(&store).expect("a load");
         let mut cut: Vec<Vec<Event>> = vec![vec![]];
         for e in &events {
@@ -118,9 +252,7 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
     }
 }
 
-#[test]
-fn a_reader_never_passes_an_event_whose_transaction_is_still_open() {
-    let db = Db::new();
+fn a_reader_never_passes_an_event_whose_transaction_is_still_open(db: &Db) {
     let store = db.store("vimes");
     let mut held = db.conn();
     let early = serde_json::to_string(&Event::Held).expect("json");
@@ -153,11 +285,8 @@ fn a_reader_never_passes_an_event_whose_transaction_is_still_open() {
     );
 }
 
-#[test]
-fn an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing() {
-    use store::core::ids::{AgentId, GroupId, MachineId};
-    use store::core::model::{AgentState, Role};
-    let db = Db::new();
+fn an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing(db: &Db) {
+    use store::core::model::AgentState;
     let store = db.store("vimes");
     let account = serde_json::json!({"runtime": "hex", "machine": "local"});
     let older = |json: serde_json::Value| -> Event {
@@ -165,22 +294,7 @@ fn an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing() {
     };
     let mut events = batches();
     events.push(vec![
-        Event::AgentStarted {
-            effort: None,
-            brief: None,
-            base: None,
-            issue_text: None,
-            agent: AgentId::new("arbiter-1"),
-            group: GroupId::new("watch"),
-            role: Role::Arbiter,
-            issue: Some(IssueId::new("ankh", "12")),
-            machine: MachineId::new("local"),
-            folder: None,
-            secret_digest: None,
-            runtime: Some("hex".into()),
-            model: None,
-            session_id: None,
-        },
+        started("arbiter-1", Role::Arbiter),
         older(serde_json::json!({"AgentChanged": {
             "agent": "arbiter-1",
             "state": {"Errored": {
@@ -232,12 +346,8 @@ fn an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing() {
     assert_eq!(loaded(&store).expect("a load"), world);
 }
 
-#[test]
-fn variant_round_trips() {
-    use store::core::ids::{AgentId, GroupId, MachineId};
-    use store::core::model::Role;
+fn variant_round_trips(db: &Db) {
     use store::core::variants::{Do, Piece, Place, Variant, VariantUsed};
-    let db = Db::new();
     let store = db.store("vimes");
     let lamp = Variant {
         id: "lamp".into(),
@@ -268,22 +378,7 @@ fn variant_round_trips() {
             id: lamp.id.clone(),
             variant: lamp.clone(),
         },
-        Event::AgentStarted {
-            agent: AgentId::new("author-1"),
-            group: GroupId::new("watch"),
-            role: Role::Author,
-            issue: Some(IssueId::new("ankh", "12")),
-            machine: MachineId::new("local"),
-            folder: None,
-            secret_digest: None,
-            runtime: Some("hex".into()),
-            model: None,
-            session_id: None,
-            effort: None,
-            brief: None,
-            base: None,
-            issue_text: None,
-        },
+        started("author-1", Role::Author),
         Event::AgentVariant {
             agent: AgentId::new("author-1"),
             variant: VariantUsed::of(&lamp),
@@ -308,9 +403,7 @@ fn variant_round_trips() {
     assert_eq!(loaded(&store).expect("a load"), world);
 }
 
-#[test]
-fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
-    let db = Db::new();
+fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds(db: &Db) {
     let store = db.store("vimes");
     let mut events = batches();
     for e in events.iter_mut().flatten() {
@@ -376,9 +469,7 @@ fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
     assert_eq!(positions("rounds"), rounds, "a round's row was rewritten");
 }
 
-#[test]
-fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is() {
-    let db = Db::new();
+fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is(db: &Db) {
     let store = db.store("vimes");
     let (made, _) = made(batches());
     let mut again = store::Batch::default();
@@ -441,20 +532,10 @@ fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is() {
     assert_ne!(versions(), before, "a changed issue was not written");
 }
 
-#[test]
-fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_query() {
+fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_query(db: &Db) {
     use store::core::model::IssueWorkflow;
-    let db = Db::new();
     let store = db.store("vimes");
     let mut events = batches();
-    let synced = |project: &str, key: &str| Event::IssueSynced {
-        issue: IssueId::new(project, key),
-        title: "The bell in the Watch House".into(),
-        milestone: None,
-        depends_on: Vec::new(),
-        order: 9,
-        closed: false,
-    };
     let set = |project: &str, key: &str, runs: bool, until: Option<&str>, at_ms: u64| {
         Event::WorkflowSet {
             workflow: IssueWorkflow {
@@ -483,23 +564,9 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
 
     let again = db.store("vimes");
     block_on(again.load()).expect("the pools connect");
-    let mut conn = db.conn();
-    db.rt
-        .block_on(sqlx::raw_sql("SELECT pg_stat_statements_reset()").execute(&mut conn))
-        .expect("the counts reset");
+    db.count_from_now();
     let kept = loaded(&again).expect("a load");
-    let n: i64 = db
-        .rt
-        .block_on(
-            sqlx::query(
-                "SELECT coalesce(sum(calls), 0)::bigint AS n FROM pg_stat_statements
-                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND query NOT LIKE '%pg_stat_statements%'",
-            )
-            .fetch_one(&mut conn),
-        )
-        .expect("the count")
-        .get("n");
+    let n = db.sent();
     assert_eq!(n, 1, "the load sent {n} statements");
     assert_eq!(kept.workflows, world.workflows);
     let ankh = kept.workflows_of(None, Some(&ProjectId::new("ankh")));
@@ -517,28 +584,22 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
         vec![None, Some("plan")],
         "the stop set before the restart is read after it"
     );
-    let rows: i64 = db
-        .rt
-        .block_on(
-            sqlx::query("SELECT count(*) AS n FROM temet_work.workflows WHERE project = 'ankh'")
-                .fetch_one(&mut conn),
-        )
-        .expect("the rows")
-        .get("n");
-    assert_eq!(rows, 2, "one row for each of ankh's issues");
+    assert_eq!(
+        one(
+            db,
+            "SELECT count(*)::text AS n FROM temet_work.workflows WHERE project = 'ankh'"
+        ),
+        "2",
+        "one row for each of ankh's issues"
+    );
 }
 
-#[test]
-fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_until_it_loads() {
-    let db = Db::new();
+fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_until_it_loads(
+    db: &Db,
+) {
     let vimes = db.store("vimes");
     let carrot = db.store("carrot");
     let ankh = Stream::Project(ProjectId::new("ankh"));
-    let channel = |channel| Event::ChannelChanged {
-        project: ProjectId::new("ankh"),
-        channel,
-    };
-    use store::core::model::Channel;
     let (made, _) = made(vec![
         vec![channel(Channel::Off)],
         vec![channel(Channel::Lost)],
@@ -551,10 +612,7 @@ fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_u
     block_on(vimes.commit(made[..1].to_vec())).expect("a commit under the claim");
     block_on(vimes.commit(made[1..2].to_vec())).expect("a commit under the claim");
 
-    db.run(
-        "UPDATE temet_work.claims SET until = now() - interval '1 second'
-         WHERE kind = 'project' AND key = 'ankh'",
-    );
+    db.expire(&ankh);
     let seen = block_on(carrot.claims())
         .expect("the claims")
         .held
@@ -595,16 +653,9 @@ fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_u
     );
 }
 
-#[test]
-fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after() {
-    let db = Db::new();
+fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after(db: &Db) {
     let carrot = db.store("carrot");
     let ankh = Stream::Project(ProjectId::new("ankh"));
-    use store::core::model::Channel;
-    let channel = |channel| Event::ChannelChanged {
-        project: ProjectId::new("ankh"),
-        channel,
-    };
     let (made, _) = made(vec![
         vec![channel(Channel::Off)],
         vec![channel(Channel::Lost)],
@@ -665,42 +716,10 @@ fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after() 
     );
 }
 
-#[test]
-fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row() {
-    use store::core::ids::MachineId;
-    use store::core::model::{IssueStep, StepKind};
-    let db = Db::new();
+fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row(db: &Db) {
     let vimes = db.store("vimes");
     let carrot = db.store("carrot");
-    let twelve = IssueId::new("ankh", "12");
-    let started = IssueStep {
-        brief: None,
-        runtime: None,
-        model: None,
-        effort: None,
-        session: None,
-        base: None,
-        base_given: false,
-        agent: None,
-        issue_text: None,
-        corpus: None,
-        feedback: None,
-        outcome_sent: None,
-        issue: twelve.clone(),
-        step: 1,
-        stage: "plan".into(),
-        seat: None,
-        kind: StepKind::Session,
-        machine: MachineId::new("morpork"),
-        started_ms: 1_764_770_000_000,
-        ended_ms: None,
-        until_ms: Some(1_764_770_180_000),
-        result: None,
-        version: 1,
-        again: false,
-        was: None,
-        body: serde_json::Map::new(),
-    };
+    let started = step(IssueId::new("ankh", "12"), 1, "plan");
     let mut changed = started.clone();
     changed.body.insert("acted".into(), serde_json::json!(true));
     changed.version = 2;
@@ -715,91 +734,55 @@ fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row() {
         refused.0.contains("stale") && refused.0.contains("issue ankh#12 is at 1, not at 0"),
         "{refused}"
     );
-    let mut conn = db.conn();
-    let version: i64 = db
-        .rt
-        .block_on(
-            sqlx::query(
-                "SELECT (body ->> 'version')::bigint AS v FROM temet_work.steps
-                 WHERE issue = 'ankh#12' AND step = 1",
-            )
-            .fetch_one(&mut conn),
-        )
-        .expect("the row")
-        .get("v");
-    assert_eq!(version, 1, "a stale commit wrote the steps row");
+    assert_eq!(
+        one(
+            db,
+            "SELECT body ->> 'version' AS n FROM temet_work.steps
+             WHERE issue = 'ankh#12' AND step = 1"
+        ),
+        "1",
+        "a stale commit wrote the steps row"
+    );
 }
 
-#[test]
-fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
-    use store::core::ids::MachineId;
-    use store::core::model::{IssueStep, StepKind, StepResult};
-    let db = Db::new();
+fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) {
+    use store::core::model::StepResult;
     let store = db.store("vimes");
     let mut events = batches();
-    let synced = |project: &str, key: &str| Event::IssueSynced {
-        issue: IssueId::new(project, key),
-        title: "The bell in the Watch House".into(),
-        milestone: None,
-        depends_on: Vec::new(),
-        order: 9,
-        closed: false,
-    };
-    let step = |project: &str, key: &str, n: u32, stage: &str| IssueStep {
-        brief: None,
-        runtime: None,
-        model: None,
-        effort: None,
-        session: None,
-        base: None,
-        base_given: false,
-        agent: None,
-        issue_text: None,
-        corpus: None,
-        feedback: None,
-        outcome_sent: None,
-        issue: IssueId::new(project, key),
-        step: n,
-        stage: stage.into(),
+    let open = |project: &str, key: &str, n: u32, stage: &str| IssueStep {
         seat: (n == 2).then(|| "reviewer-2".to_string()),
-        kind: StepKind::Session,
-        machine: MachineId::new("morpork"),
         started_ms: 1_764_770_000_000 + u64::from(n),
-        ended_ms: None,
         until_ms: Some(1_764_770_180_000 + u64::from(n)),
-        result: None,
-        version: 1,
-        again: false,
-        was: None,
         body: serde_json::json!({"prompt": "Sam Vimes walks the beat"})
             .as_object()
             .cloned()
             .unwrap_or_default(),
+        ..step(IssueId::new(project, key), n, stage)
     };
-    let mut ended = step("ankh", "12", 1, "plan");
+    let mut ended = open("ankh", "12", 1, "plan");
     ended.ended_ms = Some(1_764_770_060_000);
     ended.result = Some(StepResult::Note(
         "0193a0c4-5b6e-7f00-8000-000000000001".into(),
     ));
     let mut changed = ended.clone();
     changed.body.insert("acted".into(), serde_json::json!(true));
-    let mut lost = step("quirm", "1", 1, "plan");
+    let mut lost = open("quirm", "1", 1, "plan");
     lost.ended_ms = Some(1_764_770_180_001);
     lost.result = Some(StepResult::Lost(()));
     events.push(vec![
         synced("ankh", "13"),
         synced("quirm", "1"),
         Event::StepStarted {
-            step: step("ankh", "12", 1, "plan"),
+            step: open("ankh", "12", 1, "plan"),
         },
         Event::StepStarted {
-            step: step("ankh", "12", 2, "build"),
+            step: open("ankh", "12", 2, "build"),
         },
         Event::StepStarted {
-            step: step("ankh", "13", 1, "plan"),
+            step: open("ankh", "13", 1, "plan"),
         },
         Event::StepStarted {
-            step: step("quirm", "1", 1, "plan"),
+            step: open("quirm", "1", 1, "plan"),
         },
     ]);
     events.push(vec![
@@ -847,24 +830,11 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
 
     let again = db.store("vimes");
     block_on(again.load()).expect("the pools connect");
-    let mut conn = db.conn();
-    db.rt
-        .block_on(sqlx::raw_sql("SELECT pg_stat_statements_reset()").execute(&mut conn))
-        .expect("the counts reset");
+    db.count_from_now();
     let kept = loaded(&again).expect("a load");
-    let n: i64 = db
-        .rt
-        .block_on(
-            sqlx::query(
-                "SELECT coalesce(sum(calls), 0)::bigint AS n FROM pg_stat_statements
-                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND query NOT LIKE '%pg_stat_statements%'",
-            )
-            .fetch_one(&mut conn),
-        )
-        .expect("the count")
-        .get("n");
+    let n = db.sent();
     assert_eq!(n, 1, "the load sent {n} statements");
+    let mut conn = db.conn();
     assert_eq!(kept.steps, world.steps);
     let read = &kept.steps[&(twelve, 1)];
     assert!(
@@ -900,14 +870,12 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
     );
 }
 
-#[test]
-fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term() {
+fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term(db: &Db) {
     use store::core::Host;
     use store::core::command::Command;
     use store::core::ids::MachineId;
     use store::core::model::{ClientLease, LEASE_MOST_MS, LeaseHolder};
     use store::core::reply::Reply;
-    let db = Db::new();
     let store = db.store("vimes");
     let lease = |kind: &str, key: &str, holder: Option<(&str, u32)>, epoch| ClientLease {
         project: ProjectId::new("ankh"),
@@ -1011,12 +979,9 @@ fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term() {
     );
 }
 
-#[test]
-fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_none() {
+fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_none(db: &Db) {
     use store::core::corpus::{CorpusFile, Half, Side, Subject, hash_of};
-    use store::core::ids::{AgentId, FolderId, MachineId};
-    use store::core::model::{IssueStep, StepKind};
-    let db = Db::new();
+    use store::core::ids::FolderId;
     let store = db.store("vimes");
     let twelve = IssueId::new("ankh", "12");
     let mut events = batches();
@@ -1047,36 +1012,18 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
         }],
         why: None,
     };
-    let step = IssueStep {
-        issue: twelve.clone(),
-        step: 1,
-        stage: "plan".into(),
-        seat: None,
-        kind: StepKind::Session,
-        machine: MachineId::new("morpork"),
-        started_ms: 1_764_770_000_000,
-        ended_ms: None,
-        until_ms: Some(1_764_770_180_000),
-        result: None,
-        version: 1,
-        again: false,
-        was: None,
-        body: serde_json::Map::new(),
+    let set_up = IssueStep {
         brief: Some(format!("sha256:{}", hash_of(b"Walk the beat"))),
         runtime: Some("claude".into()),
         model: Some("opus".into()),
         effort: Some("high".into()),
         session: Some("vimes-1".into()),
         base: Some("c0ffee0000000000000000000000000000000000".into()),
-        base_given: false,
-        agent: None,
         issue_text: Some(format!("sha256:{}", hash_of(b"Find who rang the bell"))),
-        corpus: None,
-        feedback: None,
-        outcome_sent: None,
+        ..step(twelve.clone(), 1, "plan")
     };
     events.push(vec![
-        Event::StepStarted { step },
+        Event::StepStarted { step: set_up },
         Event::CorpusRead {
             subject: Subject::Step {
                 issue: twelve.clone(),
@@ -1172,64 +1119,44 @@ fn one(db: &Db, sql: &'static str) -> String {
         .get("n")
 }
 
-#[test]
-fn a_running_experiments_members_in_both_arms_round_trip() {
+fn experiments_round_trip(db: &Db) {
     use store::core::experiment::{Arm, State};
-    use store::core::ids::ExperimentId;
-    let db = Db::new();
+    use store::core::ids::{DecisionId, ExperimentId};
+    use store::core::model::Stage;
     let store = db.store("vimes");
     let (made, world) = made(store::tests::experimented());
-    block_on(store.commit(made)).expect("a commit with experiments");
+    let twelve = IssueId::new("ankh", "12");
     let running = &world.experiments[&ExperimentId(1)];
     assert_eq!(running.state, State::Running);
-    assert_eq!(
-        running.arm(Arm::Variant).collect::<Vec<_>>(),
-        [&IssueId::new("ankh", "12")]
-    );
+    assert_eq!(running.arm(Arm::Variant).collect::<Vec<_>>(), [&twelve]);
     assert_eq!(
         running.arm(Arm::Control).collect::<Vec<_>>(),
         [&IssueId::new("ankh", "13")]
     );
     assert_ne!(running.started_ms, 0, "its start is on the wall clock");
+    assert_eq!(world.issues[&twelve].stage, Stage::Done);
+    block_on(store.commit(made)).expect("a commit with experiments and a decision");
     assert_eq!(
-        one(
-            &db,
-            "SELECT count(*)::text AS n FROM temet_work.experiments"
-        ),
+        one(db, "SELECT count(*)::text AS n FROM temet_work.experiments"),
         "2",
         "one row for each experiment"
+    );
+    assert_eq!(
+        one(
+            db,
+            "SELECT kind || ' ' || issue AS n FROM temet_work.decisions WHERE key = '40'"
+        ),
+        "experiment ankh#12"
     );
     assert_eq!(
         loaded(&store).expect("a load").experiments,
         world.experiments
     );
-    let again = db.store("vimes");
+    let kept = loaded(&db.store("vimes")).expect("a load");
     assert_eq!(
-        loaded(&again).expect("a load").experiments,
-        world.experiments,
+        kept.experiments, world.experiments,
         "a daemon that starts again loads the same experiments"
     );
-}
-
-#[test]
-fn an_experiments_decision_on_a_done_issue_loads_at_start() {
-    use store::core::ids::DecisionId;
-    use store::core::model::Stage;
-    let db = Db::new();
-    let store = db.store("vimes");
-    let (made, world) = made(store::tests::experimented());
-    let twelve = IssueId::new("ankh", "12");
-    assert_eq!(world.issues[&twelve].stage, Stage::Done);
-    block_on(store.commit(made)).expect("a commit with an experiment's decision");
-    assert_eq!(
-        one(
-            &db,
-            "SELECT kind || ' ' || issue AS n FROM temet_work.decisions WHERE key = '40'"
-        ),
-        "experiment ankh#12"
-    );
-    let again = db.store("vimes");
-    let kept = loaded(&again).expect("a load");
     assert_eq!(kept.issues[&twelve].stage, Stage::Done);
     assert_eq!(
         kept.decisions.get(&DecisionId(40)),
@@ -1237,14 +1164,12 @@ fn an_experiments_decision_on_a_done_issue_loads_at_start() {
         "the decision loads although its issue is done"
     );
     assert!(
-        kept.experiments[&store::core::ids::ExperimentId(2)].decision == Some(DecisionId(40)),
+        kept.experiments[&ExperimentId(2)].decision == Some(DecisionId(40)),
         "the ended experiment names its decision"
     );
 }
 
-#[test]
-fn an_issues_first_start_keeps_its_wall_clock_time() {
-    let db = Db::new();
+fn an_issues_first_start_keeps_its_wall_clock_time(db: &Db) {
     let store = db.store("vimes");
     let (made, world) = made(batches());
     let twelve = IssueId::new("ankh", "12");
@@ -1253,7 +1178,7 @@ fn an_issues_first_start_keeps_its_wall_clock_time() {
     block_on(store.commit(made)).expect("a commit");
     assert_eq!(
         one(
-            &db,
+            db,
             "SELECT body -> 'issue' -> 'started_by' ->> 'at_ms' AS n
              FROM temet_work.issues WHERE key = 'ankh#12'"
         ),

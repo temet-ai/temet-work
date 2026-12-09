@@ -1,6 +1,6 @@
 //! The migrations: every file is embedded in order with its recorded digest, every
-//! role and the database bound how long a transaction may last, and a migration
-//! that waits on a lock gives up.
+//! role and the database bound how long a transaction may last, the reader reads only
+//! its schema, and a migration gives up on a lock another holds.
 
 mod common;
 
@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use common::Db;
 use postgres::store::migrate::{
-    MIGRATIONS, Migration, checksum, migrate_waiting, migrate_with, ready, ready_with,
+    LOCK_WAIT, MIGRATIONS, Migration, TABLE_WAIT, checksum, migrate_waiting, migrate_with, ready,
+    ready_with,
 };
 use postgres::store::testdb::{admin, template};
 use sqlx::Connection;
@@ -69,10 +70,10 @@ fn every_migration_is_embedded_in_order_with_its_recorded_digest() {
 }
 
 #[test]
-fn every_role_and_the_database_bound_a_transaction() {
+fn every_role_and_the_database_bound_a_transaction_and_the_reader_reads_only_the_read_schema() {
     let db = Db::new();
-    let rt = &db.rt;
-    let settings: Vec<(String, Vec<String>)> = rt
+    let settings: Vec<(String, Vec<String>)> = db
+        .rt
         .block_on(async {
             let mut conn = PgConnection::connect_with(&admin().expect("the test server")).await?;
             sqlx::query_as(
@@ -88,35 +89,19 @@ fn every_role_and_the_database_bound_a_transaction() {
             .await
         })
         .expect("the settings");
-    let bounded = |who: &str| {
-        settings
-            .iter()
-            .any(|(w, s)| w == who && s.iter().any(|c| c.starts_with("transaction_timeout=")))
-    };
-    assert!(
-        bounded("temet_work"),
-        "the writer role has no transaction_timeout: {settings:?}"
-    );
-    assert!(
-        bounded("temet_work_read"),
-        "the reader role has no transaction_timeout: {settings:?}"
-    );
-    assert!(
-        bounded(&format!("database {}", template())),
-        "the migrated database has no transaction_timeout: {settings:?}"
-    );
-}
+    for who in [
+        "temet_work".to_string(),
+        "temet_work_read".to_string(),
+        format!("database {}", template()),
+    ] {
+        assert!(
+            settings
+                .iter()
+                .any(|(w, s)| *w == who && s.iter().any(|c| c.starts_with("transaction_timeout="))),
+            "{who} has no transaction_timeout: {settings:?}"
+        );
+    }
 
-const WAITS: Migration = Migration {
-    file: "20991231000000_waits.sql",
-    sql: "ALTER TABLE temet_work.issues ADD COLUMN waited int",
-};
-
-const WITH_WAITS: &[Migration] = &[MIGRATIONS[0], MIGRATIONS[1], WAITS];
-
-#[test]
-fn the_reader_role_reads_only_the_read_schema_and_writes_nothing() {
-    let db = Db::new();
     let mut conn = db.conn();
     let try_as_reader = |conn: &mut sqlx::PgConnection, sql: &str| -> Result<(), String> {
         db.rt.block_on(async {
@@ -169,70 +154,15 @@ fn the_reader_role_reads_only_the_read_schema_and_writes_nothing() {
     }
 }
 
-#[test]
-fn a_migration_waiting_on_a_lock_gives_up_after_a_second() {
-    let db = Db::new();
-    let mut reader = db.conn();
-    db.rt
-        .block_on(
-            sqlx::raw_sql("BEGIN; SELECT count(*) FROM temet_work.issues").execute(&mut reader),
-        )
-        .expect("a reader holds the table");
-    let started = Instant::now();
-    let failed = db.rt.block_on(migrate_with(&db.options(), WITH_WAITS));
-    let took = started.elapsed();
-    let err = failed
-        .expect_err("the migration waited for the reader")
-        .to_string();
-    assert!(err.contains("lock timeout"), "{err}");
-    assert!(
-        took >= Duration::from_millis(900) && took < Duration::from_secs(3),
-        "it gave up after {took:?}"
-    );
-    db.rt
-        .block_on(sqlx::raw_sql("ROLLBACK").execute(&mut reader))
-        .expect("the reader lets go");
-    let _ = db.rt.block_on(reader.close());
-    let applied = db
-        .rt
-        .block_on(migrate_with(&db.options(), WITH_WAITS))
-        .expect("it applies");
-    assert_eq!(applied, [WAITS.file]);
-}
+const WAITS: Migration = Migration {
+    file: "20991231000000_waits.sql",
+    sql: "ALTER TABLE temet_work.issues ADD COLUMN waited int",
+};
+
+const WITH_WAITS: &[Migration] = &[MIGRATIONS[0], MIGRATIONS[1], WAITS];
 
 #[test]
-fn a_migrate_gives_up_when_another_holds_the_migrations_lock() {
-    let db = Db::new();
-    let mut holder = db.conn();
-    db.rt
-        .block_on(
-            sqlx::raw_sql("SELECT pg_advisory_lock(hashtext('temet_work_migrations'))")
-                .execute(&mut holder),
-        )
-        .expect("another process holds the lock");
-    let started = Instant::now();
-    let err = db
-        .rt
-        .block_on(migrate_waiting(
-            &db.options(),
-            WITH_WAITS,
-            Duration::from_secs(1),
-        ))
-        .expect_err("it gave up")
-        .to_string();
-    let took = started.elapsed();
-    assert!(err.contains("held the migrations lock"), "{err}");
-    assert!(took < Duration::from_secs(3), "it gave up after {took:?}");
-    let _ = db.rt.block_on(holder.close());
-    let applied = db
-        .rt
-        .block_on(migrate_with(&db.options(), WITH_WAITS))
-        .expect("it applies once the lock is free");
-    assert_eq!(applied, [WAITS.file]);
-}
-
-#[test]
-fn a_database_missing_a_migration_is_refused_by_name_until_migrated() {
+fn a_database_missing_a_migration_is_refused_by_name_and_migrated_once_no_lock_holds_it_back() {
     let db = Db::new();
     db.rt
         .block_on(ready(&db.options()))
@@ -244,9 +174,68 @@ fn a_database_missing_a_migration_is_refused_by_name_until_migrated() {
         .to_string();
     assert!(err.contains(WAITS.file), "{err}");
     assert!(err.contains("temet-workd migrate"), "{err}");
+
+    let mut holder = db.conn();
     db.rt
+        .block_on(
+            sqlx::raw_sql("SELECT pg_advisory_lock(hashtext('temet_work_migrations'))")
+                .execute(&mut holder),
+        )
+        .expect("another process holds the migrations lock");
+    let started = Instant::now();
+    let err = db
+        .rt
+        .block_on(migrate_waiting(
+            &db.options(),
+            WITH_WAITS,
+            Duration::ZERO,
+            TABLE_WAIT,
+        ))
+        .expect_err("it gave up")
+        .to_string();
+    let took = started.elapsed();
+    assert!(err.contains("held the migrations lock"), "{err}");
+    assert!(took < Duration::from_secs(3), "it gave up after {took:?}");
+    let _ = db.rt.block_on(holder.close());
+
+    let mut reader = db.conn();
+    db.rt
+        .block_on(
+            sqlx::raw_sql("BEGIN; SELECT count(*) FROM temet_work.issues").execute(&mut reader),
+        )
+        .expect("a reader holds the table");
+    assert_eq!(
+        TABLE_WAIT,
+        Duration::from_secs(1),
+        "a migration waits a second for a table"
+    );
+    let table_wait = Duration::from_millis(100);
+    let started = Instant::now();
+    let failed = db.rt.block_on(migrate_waiting(
+        &db.options(),
+        WITH_WAITS,
+        LOCK_WAIT,
+        table_wait,
+    ));
+    let took = started.elapsed();
+    let err = failed
+        .expect_err("the migration waited for the reader")
+        .to_string();
+    assert!(err.contains("lock timeout"), "{err}");
+    assert!(
+        took >= table_wait && took < Duration::from_secs(3),
+        "it gave up after {took:?}"
+    );
+    db.rt
+        .block_on(sqlx::raw_sql("ROLLBACK").execute(&mut reader))
+        .expect("the reader lets go");
+    let _ = db.rt.block_on(reader.close());
+
+    let applied = db
+        .rt
         .block_on(migrate_with(&db.options(), WITH_WAITS))
-        .expect("it applies");
+        .expect("it applies once no lock holds it back");
+    assert_eq!(applied, [WAITS.file]);
     db.rt
         .block_on(ready_with(&db.options(), WITH_WAITS))
         .expect("ready once migrated");
