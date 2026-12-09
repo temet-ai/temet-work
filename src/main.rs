@@ -713,7 +713,7 @@ fn statusline(args: &[String]) -> ExitCode {
 /// with. It prints the messages told to the agent, as its runtime wants them, and exits 0
 /// whatever happens, so the agent's work goes on.
 fn hook(args: &[String]) -> ExitCode {
-    use std::io::{Read, Write};
+    use std::io::Read;
     let [runtime] = args else {
         eprintln!("temet-work hook RUNTIME");
         return ExitCode::SUCCESS;
