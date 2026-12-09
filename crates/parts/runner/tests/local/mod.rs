@@ -1,12 +1,13 @@
-//! A runner that runs each program to its end on this machine, wherever it was
-//! sent, as herdr-core runs one there: what the tests of the runner part's
-//! git programs run them with, on real repositories in a temporary folder.
+//! What the runner part's tests on real programs share: a runner that runs each
+//! program on this machine, git run hermetically, and the test's repositories
+//! in a temporary folder.
+#![allow(dead_code, reason = "each test file uses a part of it")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use runner::{Feed, Program, Runner, RunnerError, Start, TerminalId, Update};
+use runner::{Feed, Program, Runner, RunnerError, Runners, Start, TerminalId, Update};
 
 /// The environment every git command here runs with: no configuration but the
 /// repository's own, and a home of the test's own. `XDG_CONFIG_HOME` is that
@@ -22,6 +23,139 @@ pub fn hermetic(command: &mut Command, home: &Path) {
         .env("GIT_COMMITTER_NAME", "Sam Vimes")
         .env("GIT_COMMITTER_EMAIL", "vimes@example.com")
         .stdin(Stdio::null());
+}
+
+/// Runs git in `dir` and returns what it printed, trimmed; panics when it fails.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let (ok, out, err) = git_status(dir, args);
+    assert!(
+        ok,
+        "git {} in {} failed: {err}",
+        args.join(" "),
+        dir.display()
+    );
+    out
+}
+
+/// Runs git in `dir`: whether it exited 0, its standard output trimmed, and
+/// its standard error.
+pub fn git_status(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    hermetic(&mut command, dir);
+    let out = command.output().expect("git runs");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Writes `text` at `rel` under `dir`, making its folders.
+pub fn put(dir: &Path, rel: &str, text: impl AsRef<[u8]>) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(path, text).expect("write");
+}
+
+/// What the file at `rel` under `dir` holds, if it is there.
+pub fn read(dir: &Path, rel: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(rel)).ok()
+}
+
+/// The runner part with `runner` as its one runner.
+pub fn part(runner: impl Runner + 'static) -> Runners {
+    let mut part = Runners::default();
+    part.add(Box::new(runner));
+    part
+}
+
+/// A folder of the test's own, empty at the start and removed when it is dropped.
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    /// The folder for the test file `file` and its case `case`, in memory where
+    /// the machine has `/dev/shm`.
+    pub fn new(file: &str, case: &str) -> Self {
+        let shm = Path::new("/dev/shm");
+        let name = format!("temet-work-{file}-{}-{case}", std::process::id());
+        let root = if shm.is_dir() {
+            shm.join(name)
+        } else {
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
+        };
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the test's folder");
+        Self(root)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A test's repositories: `seed` with one commit on `main`, the bare
+/// `origin.git` cloned from it and the person's clone `watch`.
+pub struct Repos {
+    /// The test's folder, which holds the rest.
+    pub root: PathBuf,
+    /// Where commits are made and pushed to `origin.git` from.
+    pub seed: PathBuf,
+    /// The bare repository every clone fetches from.
+    pub origin: PathBuf,
+    /// The person's own clone.
+    pub watch: PathBuf,
+    _scratch: Scratch,
+}
+
+impl Repos {
+    /// The repositories of the test file `file` and its case `case`. The one
+    /// commit holds a README, a `.gitignore` of `target/` and `src/watch.txt`
+    /// saying broken.
+    pub fn new(file: &str, case: &str) -> Self {
+        let scratch = Scratch::new(file, case);
+        let root = scratch.0.clone();
+        let r = Repos {
+            seed: root.join("seed"),
+            origin: root.join("origin.git"),
+            watch: root.join("watch"),
+            root,
+            _scratch: scratch,
+        };
+        git(&r.root, &["init", "--quiet", "-b", "main", "seed"]);
+        put(&r.seed, "README", "The Night Watch\n");
+        put(&r.seed, ".gitignore", "target/\n");
+        put(&r.seed, "src/watch.txt", "broken\n");
+        git(&r.seed, &["add", "."]);
+        git(&r.seed, &["commit", "--quiet", "-m", "The watch house"]);
+        git(
+            &r.root,
+            &["clone", "--quiet", "--bare", "seed", "origin.git"],
+        );
+        r.clone_watch();
+        r
+    }
+
+    /// Clones `origin.git` as the person's `watch`, which is not there.
+    pub fn clone_watch(&self) {
+        git(&self.root, &["clone", "--quiet", "origin.git", "watch"]);
+    }
+
+    /// Commits `text` as the README in `seed` and pushes it to `origin.git`'s
+    /// `main`, which is then at that commit.
+    pub fn push_to_origin(&self, text: &str) -> String {
+        put(&self.seed, "README", text);
+        git(&self.seed, &["commit", "--quiet", "-am", text.trim()]);
+        git(&self.seed, &["push", "--quiet", "../origin.git", "main"]);
+        self.origin_main()
+    }
+
+    /// The commit `origin.git`'s `main` is at.
+    pub fn origin_main(&self) -> String {
+        git(&self.origin, &["rev-parse", "main"])
+    }
 }
 
 /// A runner that runs each program to its end on this machine, wherever it
@@ -42,13 +176,11 @@ impl Local {
     }
 
     /// How many programs it has run.
-    #[allow(dead_code, reason = "not every test file counts its programs")]
     pub fn runs(&self) -> usize {
         self.sent.lock().expect("lock").len()
     }
 
     /// The machines its programs were sent to.
-    #[allow(dead_code, reason = "not every test file sends to another machine")]
     pub fn machines(&self) -> Vec<Option<String>> {
         self.sent.lock().expect("lock").clone()
     }
