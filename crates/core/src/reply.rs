@@ -96,6 +96,14 @@ pub enum Reply {
         /// The leases, by kind and key; empty when there are none.
         leases: Vec<crate::model::ClientLease>,
     },
+    /// What `hear` hands an agent: the text of its waiting messages and their numbers,
+    /// which the agent sends back with `heard` once it has printed the text.
+    Heard {
+        /// The messages' text, as it is shown to the agent; empty when none waits.
+        text: String,
+        /// The messages' numbers, oldest first.
+        messages: Vec<u32>,
+    },
     /// The daemon's health readings against their budgets, and every problem it lists.
     Health {
         /// The readings, by measure, the highest first.

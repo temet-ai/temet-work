@@ -239,8 +239,16 @@ pub enum Command {
         text: String,
     },
     /// An agent takes the messages waiting for it on its issue while its turn
-    /// goes on; each becomes heard. The reply is their text, empty when none waits.
+    /// goes on. The reply is their text and numbers, empty when none waits; none becomes
+    /// heard until [`Command::Heard`] confirms it.
     Hear,
+    /// An agent confirms it printed the messages `messages` of its issue, which
+    /// [`Command::Hear`] handed out; each still waiting becomes heard.
+    Heard {
+        /// The messages' numbers.
+        #[serde(default)]
+        messages: Vec<u32>,
+    },
     /// An agent records a choice it made on the issue it works on, as a decision
     /// a person can overturn later. The reply names the new decision.
     Choose {
@@ -927,6 +935,7 @@ impl Command {
             | Self::OverturnOffering { .. }
             | Self::Hold
             | Self::Hear
+            | Self::Heard { .. }
             | Self::Resume
             | Self::RenewSteps { .. }
             | Self::SetRecord { .. }
@@ -1039,10 +1048,20 @@ impl World {
     /// The events a command becomes, in the order they are applied: a plan's
     /// settings come before the plan, so they hold when its author starts.
     pub fn events(&self, by: Option<&AgentId>, command: &Command) -> Result<Vec<Event>, String> {
-        if let (Command::Hear, Some(agent)) = (command, by.and_then(|b| self.agents.get(b))) {
+        if let Command::Heard { messages } = command {
+            let Some(agent) = by.and_then(|b| self.agents.get(b)) else {
+                return Err("heard is for the agents that work on an issue".into());
+            };
+            let Some(issue) = agent.issue.as_ref() else {
+                return Ok(Vec::new());
+            };
+            if self.person_stops.contains_key(&agent.id) {
+                return Ok(Vec::new());
+            }
             return Ok(self
-                .hear(agent)
+                .unheard(issue, agent.role)
                 .into_iter()
+                .filter(|m| messages.contains(&m.n))
                 .map(|m| Event::MessageHeard {
                     issue: m.issue.clone(),
                     message: m.n,
@@ -1858,7 +1877,7 @@ impl World {
         }
         let event = match command {
             Command::ReadRepo { .. } => return Ok(None),
-            Command::Hear => {
+            Command::Hear | Command::Heard { .. } => {
                 return match by {
                     Some(_) => Ok(None),
                     None => Err(

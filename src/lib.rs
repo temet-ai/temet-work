@@ -488,8 +488,9 @@ pub fn status_line(runtime: &str, input: &[u8]) -> Result<harness::StatusLine, S
     harnesses().status_line(runtime, input, &state_dir(), now_ms())
 }
 
-/// What the hook command of `runtime` prints for `input` when agent `by` runs it: the messages
-/// told to it, from one request over `transport`. `temet-work hook` runs this.
+/// Writes to `out` what the hook of `runtime` prints for `input` when agent `by` runs it: the
+/// messages one `hear` over `transport` hands out. After the text is written and flushed, one
+/// `heard` confirms them. `temet-work hook` runs this.
 #[cfg(feature = "harness")]
 pub fn hook(
     runtime: &str,
@@ -497,17 +498,17 @@ pub fn hook(
     by: Option<&str>,
     secret: Option<String>,
     transport: &dyn socket::Transport,
-) -> Result<String, String> {
-    let mut hear = || {
+    out: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let send = |command| {
         let request = temet_work_core::Request {
             secret: secret.clone(),
-            ..temet_work_core::Request::new(
-                Some(temet_work_core::ids::AgentId::new(by?)),
-                temet_work_core::Command::Hear,
-            )
+            ..temet_work_core::Request::new(Some(temet_work_core::ids::AgentId::new(by?)), command)
         };
         match socket::send_request(transport, &request) {
-            Ok(socket::Reply::Done { text }) => Some(text),
+            Ok(reply @ socket::Reply::Done { .. } | reply @ socket::Reply::Heard { .. }) => {
+                Some(reply)
+            }
             Ok(socket::Reply::Refused { why }) => {
                 eprintln!("temet-work hook: refused: {why}");
                 None
@@ -519,7 +520,23 @@ pub fn hook(
             }
         }
     };
-    harnesses().hook(runtime, input, &mut hear)
+    let mut handed = Vec::new();
+    let mut hear = || match send(temet_work_core::Command::Hear)? {
+        socket::Reply::Heard { text, messages } => {
+            handed = messages;
+            Some(text)
+        }
+        _ => None,
+    };
+    let printed = harnesses().hook(runtime, input, &mut hear)?;
+    if printed.is_empty() || handed.is_empty() {
+        return Ok(());
+    }
+    out.write_all(printed.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("the hook's text was not written: {e}"))?;
+    send(temet_work_core::Command::Heard { messages: handed });
+    Ok(())
 }
 
 /// Without runtimes there is no hook.
@@ -530,7 +547,8 @@ pub fn hook(
     _by: Option<&str>,
     _secret: Option<String>,
     _transport: &dyn socket::Transport,
-) -> Result<String, String> {
+    _out: &mut dyn std::io::Write,
+) -> Result<(), String> {
     Err(format!(
         "no runtime \"{runtime}\" in this build: it was built without runtimes"
     ))

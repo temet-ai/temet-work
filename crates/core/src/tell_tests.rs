@@ -563,7 +563,18 @@ fn a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_wa
     let author = agent("author-1");
     w.apply(&working("author-1"));
     let hear = |w: &World, by: &str| w.events(Some(&agent(by)), &Command::Hear);
-    assert_eq!(hear(&w, "author-1"), Ok(Vec::new()), "nothing waits");
+    let handed = |w: &World, by: &str| -> Vec<u32> {
+        w.hear(&w.agents[&agent(by)]).iter().map(|m| m.n).collect()
+    };
+    let heard = |w: &World, by: &str, messages: &[u32]| {
+        w.events(
+            Some(&agent(by)),
+            &Command::Heard {
+                messages: messages.to_vec(),
+            },
+        )
+    };
+    assert_eq!(handed(&w, "author-1"), Vec::<u32>::new(), "nothing waits");
     told(
         &mut w,
         &mut log,
@@ -586,22 +597,55 @@ fn a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_wa
         resumed: false,
     };
     assert_eq!(
-        hear(&w, "reviewer-1"),
-        Ok(vec![heard_by(3, &agent("reviewer-1"))]),
-        "each role takes only the messages for it"
+        handed(&w, "reviewer-1"),
+        [3],
+        "each role is handed only its own"
     );
-    let events = hear(&w, "author-1").expect("a hear");
-    assert_eq!(events, [heard_by(1, &author), heard_by(2, &author)]);
-    let text = w.heard_text(&events);
+    assert_eq!(
+        hear(&w, "reviewer-1"),
+        Ok(Vec::new()),
+        "a hear records nothing"
+    );
+    assert_eq!(handed(&w, "author-1"), [1, 2], "oldest first");
+    let taken = w.hear(&w.agents[&author]);
+    let text = w.heard_text(&taken);
     assert!(
         text.find("Mend the Hogswatch rota") < text.find("And the Watch clock")
             && text.contains("Message 2 on watch#12 from reviewer-1, its reviewer:"),
         "{text}"
     );
+    assert_eq!(
+        hear(&w, "author-1"),
+        Ok(Vec::new()),
+        "a hear records nothing"
+    );
+    assert_eq!(
+        handed(&w, "author-1"),
+        [1, 2],
+        "with no confirmation they are handed out again"
+    );
+    assert_eq!(w.unheard(&watch_12(), Role::Author).len(), 2);
+    assert_eq!(
+        heard(&w, "author-1", &[9]),
+        Ok(Vec::new()),
+        "a message that does not wait gives nothing"
+    );
+    assert_eq!(
+        heard(&w, "reviewer-1", &[1]),
+        Ok(Vec::new()),
+        "a message for another role gives nothing"
+    );
+    let events = heard(&w, "author-1", &[1, 2]).expect("a confirmation");
+    assert_eq!(events, [heard_by(1, &author), heard_by(2, &author)]);
     for e in &events {
         w.apply(e);
     }
-    assert_eq!(hear(&w, "author-1"), Ok(Vec::new()), "heard once");
+    assert_eq!(
+        heard(&w, "author-1", &[1, 2]),
+        Ok(Vec::new()),
+        "a second confirmation records nothing"
+    );
+    assert_eq!(handed(&w, "author-1"), Vec::<u32>::new(), "heard once");
     assert_eq!(
         w.unheard(&watch_12(), Role::Author)
             .iter()
@@ -610,7 +654,11 @@ fn a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_wa
         Vec::<u32>::new()
     );
     told(&mut w, &mut log, "reviewer-1", "author", &"x".repeat(9_500));
-    assert_eq!(hear(&w, "author-1"), Ok(Vec::new()), "left to be typed");
+    assert_eq!(
+        handed(&w, "author-1"),
+        Vec::<u32>::new(),
+        "left to be typed"
+    );
     assert_eq!(w.unheard(&watch_12(), Role::Author).len(), 1);
     assert!(w.events(None, &Command::Hear).is_err(), "a person has none");
 }

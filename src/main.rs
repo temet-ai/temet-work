@@ -140,6 +140,7 @@ fn main() -> ExitCode {
             | Reply::Records { .. }
             | Reply::Text { .. }
             | Reply::Leases { .. }
+            | Reply::Heard { .. }
             | Reply::Health { .. }),
         ) => match serde_json::to_string(&reply) {
             Ok(json) => output(&json),
@@ -732,11 +733,16 @@ fn hook(args: &[String]) -> ExitCode {
     if by.is_none() {
         return ExitCode::SUCCESS;
     }
-    match temet_work::hook(runtime, &input, by.as_deref(), secret(), transport.as_ref()) {
-        Ok(text) => {
-            let _ = std::io::stdout().write_all(text.as_bytes());
-        }
-        Err(e) => eprintln!("temet-work hook: {e}"),
+    let mut out = std::io::stdout();
+    if let Err(e) = temet_work::hook(
+        runtime,
+        &input,
+        by.as_deref(),
+        secret(),
+        transport.as_ref(),
+        &mut out,
+    ) {
+        eprintln!("temet-work hook: {e}");
     }
     ExitCode::SUCCESS
 }

@@ -539,6 +539,7 @@ fn variant(command: &Command) -> usize {
         Command::OverturnOffering { .. } => 68,
         Command::Pull { .. } => 69,
         Command::Hear => 70,
+        Command::Heard { .. } => 71,
     }
 }
 
