@@ -44,6 +44,15 @@ fn points(r: &Report) -> &MeasureResult {
 }
 
 #[test]
+fn a_report_counts_and_scores_each_arms_runs_on_the_stages_first_measure() {
+    an_interval_that_spans_zero_says_no_difference();
+    a_report_gives_each_cases_mean_on_the_stages_first_measure_in_each_arm();
+    a_lower_is_better_measure_reads_a_rise_as_worse();
+    a_canary_pair_adds_nothing_to_a_measures_n();
+    stopped_runs_are_counted_apart_and_not_scored();
+    failed_and_timed_out_sessions_are_counted_per_arm();
+}
+
 fn an_interval_that_spans_zero_says_no_difference() {
     let r = report(ReplayStage::Review, &paired(&[0.2, -0.1, 0.1, -0.2]));
     assert_eq!(points(&r).finding, Finding::NoDifference);
@@ -65,7 +74,6 @@ fn an_interval_that_spans_zero_says_no_difference() {
     assert_eq!(points(&r).interval, None);
 }
 
-#[test]
 fn a_report_gives_each_cases_mean_on_the_stages_first_measure_in_each_arm() {
     let mut runs = paired(&[0.2, 0.4]);
     runs.push(run("1", Arm::Variant, Measure::PointsFound, 0.9));
@@ -80,7 +88,6 @@ fn a_report_gives_each_cases_mean_on_the_stages_first_measure_in_each_arm() {
     assert_eq!(r.cases.len(), 3);
 }
 
-#[test]
 fn a_lower_is_better_measure_reads_a_rise_as_worse() {
     let diffs = [0.3, 0.4, 0.35, 0.3];
     assert_eq!(finding(Measure::BlocksMerged, &diffs), Finding::Worse);
@@ -103,6 +110,13 @@ fn canary_runs(canary: bool) -> Vec<Run> {
 }
 
 #[test]
+fn runs_alternate_within_their_budget_and_limit_and_a_variant_passing_a_canary_is_dropped() {
+    a_variant_that_passes_a_canary_is_dropped();
+    the_arms_alternate_and_canaries_run_in_implement_only();
+    a_budget_starts_a_run_only_while_one_as_dear_fits();
+    limit_is_the_smaller_of_the_setting_and_the_flag();
+}
+
 fn a_variant_that_passes_a_canary_is_dropped() {
     let r = report(ReplayStage::Implement, &canary_runs(true));
     assert_eq!(r.dropped.as_deref(), Some("canary-1"));
@@ -121,7 +135,6 @@ fn a_variant_that_passes_a_canary_is_dropped() {
     assert_eq!(hidden.n, 3);
 }
 
-#[test]
 fn a_canary_pair_adds_nothing_to_a_measures_n() {
     let mut runs = canary_runs(true);
     runs[4].scores.insert(Measure::HiddenTests, 0.0);
@@ -131,7 +144,6 @@ fn a_canary_pair_adds_nothing_to_a_measures_n() {
     assert_eq!(r.variant.runs, 3, "the canary's runs still cost");
 }
 
-#[test]
 fn stopped_runs_are_counted_apart_and_not_scored() {
     let mut runs = paired(&[0.1, 0.2]);
     runs[0].sessions[0].outcome = Outcome::Stopped;
@@ -140,7 +152,6 @@ fn stopped_runs_are_counted_apart_and_not_scored() {
     assert_eq!(r.variant.stopped, 1);
 }
 
-#[test]
 fn failed_and_timed_out_sessions_are_counted_per_arm() {
     let mut runs = paired(&[0.1, 0.2]);
     runs[0].sessions[0].outcome = Outcome::TimedOut;
@@ -150,7 +161,6 @@ fn failed_and_timed_out_sessions_are_counted_per_arm() {
     assert_eq!((r.control.timed_out, r.control.failed), (0, 1));
 }
 
-#[test]
 fn limit_is_the_smaller_of_the_setting_and_the_flag() {
     assert_eq!(limit("ankh", 500, 300), Ok(300));
     assert_eq!(limit("ankh", 200, 300), Ok(200));
@@ -159,6 +169,11 @@ fn limit_is_the_smaller_of_the_setting_and_the_flag() {
 }
 
 #[test]
+fn asked_by_is_parsed_and_named_in_the_report() {
+    asked_by_parses_gate_and_person_and_refuses_the_rest();
+    a_report_names_who_asked_in_text_and_json();
+}
+
 fn asked_by_parses_gate_and_person_and_refuses_the_rest() {
     assert_eq!(AskedBy::parse("person"), Ok(AskedBy::Person));
     assert_eq!(
@@ -176,7 +191,6 @@ fn asked_by_parses_gate_and_person_and_refuses_the_rest() {
     }
 }
 
-#[test]
 fn a_report_names_who_asked_in_text_and_json() {
     let r = Report::new(
         "ankh",
@@ -195,7 +209,6 @@ fn a_report_names_who_asked_in_text_and_json() {
     assert!(refused.text().contains("No run started: why"));
 }
 
-#[test]
 fn the_arms_alternate_and_canaries_run_in_implement_only() {
     let cases = [
         CaseRef {
@@ -224,7 +237,6 @@ fn the_arms_alternate_and_canaries_run_in_implement_only() {
     assert_eq!(schedule(ReplayStage::Plan, &cases, 1).len(), 2);
 }
 
-#[test]
 fn a_budget_starts_a_run_only_while_one_as_dear_fits() {
     let mut b = Budget::new(250);
     assert!(b.may_start());
@@ -239,6 +251,12 @@ fn a_budget_starts_a_run_only_while_one_as_dear_fits() {
 }
 
 #[test]
+fn review_points_verdicts_and_rounds_are_read_for_scoring() {
+    points_are_matched_by_path_and_near_line_or_by_item();
+    a_verdict_line_reads_pass_or_revise();
+    rounds_pair_each_reviewed_step_with_the_reviews_after_it();
+}
+
 fn points_are_matched_by_path_and_near_line_or_by_item() {
     let recorded = Point::parse_all(
         "1. src/socket.rs:120 refuses nothing.\n2. `steps::World::start_step` drops the base.\n3. docs/commands.md is stale.",
@@ -255,7 +273,6 @@ fn points_are_matched_by_path_and_near_line_or_by_item() {
     );
 }
 
-#[test]
 fn a_verdict_line_reads_pass_or_revise() {
     assert_eq!(verdict("points\n\nVerdict: PASS\n"), Some(true));
     assert_eq!(verdict("**Verdict: REVISE**"), Some(false));
@@ -267,6 +284,14 @@ fn read(path: &str) -> Result<String, String> {
 }
 
 #[test]
+fn a_variant_makes_one_kind_of_change_to_every_sessions_brief_and_scorers_go_with_plans() {
+    a_variant_makes_one_kind_of_change();
+    a_runtime_runs_every_session_and_an_end_piece_goes_before_stop();
+    a_withhold_and_a_replace_go_into_the_spans_of_each_sessions_recorded_brief();
+    a_variant_applies_to_every_session_and_only_pieces_come_back();
+    a_scorer_goes_with_a_plan_replay_only();
+}
+
 fn a_variant_makes_one_kind_of_change() {
     let stage = ReplayStage::Implement;
     assert_eq!(
@@ -304,7 +329,6 @@ fn a_variant_makes_one_kind_of_change() {
     assert!(err.contains("has reviewers"), "{err}");
 }
 
-#[test]
 fn a_runtime_runs_every_session_and_an_end_piece_goes_before_stop() {
     let stage = ReplayStage::Review;
     let control = Setup {
@@ -351,7 +375,6 @@ fn session(agent: Option<&str>) -> Session {
     }
 }
 
-#[test]
 fn a_withhold_and_a_replace_go_into_the_spans_of_each_sessions_recorded_brief() {
     let span = |passage: &str, start: usize, end: usize| crate::variants::Span {
         passage: passage.into(),
@@ -411,7 +434,6 @@ fn a_withhold_and_a_replace_go_into_the_spans_of_each_sessions_recorded_brief() 
     assert!(why.contains("marks no passage notes"), "{why}");
 }
 
-#[test]
 fn a_variant_applies_to_every_session_and_only_pieces_come_back() {
     let control = Setup {
         sessions: vec![
@@ -445,7 +467,6 @@ fn a_variant_applies_to_every_session_and_only_pieces_come_back() {
     assert_eq!(pieces.len(), 1);
 }
 
-#[test]
 fn a_scorer_goes_with_a_plan_replay_only() {
     let text = "runtime = \"alpha\"\nmodel = \"sonnet\"\nbrief = \"plan.md\"\n[scorer]\nruntime = \"alpha\"\nmodel = \"opus\"\nbrief = \"pr.md\"\nreviewers = [\"plan-architect\", \"plan-specialist\"]\n";
     let spec = ControlSpec::parse(text, ReplayStage::Plan, &read).expect("a control");
@@ -500,7 +521,6 @@ fn step(n: u32, stage: &str, started: u64, ended: u64, runtime: Option<&str>) ->
     }
 }
 
-#[test]
 fn rounds_pair_each_reviewed_step_with_the_reviews_after_it() {
     let steps = vec![
         step(1, "plan", 0, 10, Some("alpha")),
@@ -528,6 +548,14 @@ fn rounds_pair_each_reviewed_step_with_the_reviews_after_it() {
 }
 
 #[test]
+fn a_replay_launches_from_the_cases_recorded_setup_and_config_within_its_budget() {
+    newest_setup_refuses_a_step_with_no_runtime();
+    a_launch_names_the_result_file_and_forbids_a_push();
+    replay_budget_is_0_built_in_a_count_and_a_projects_value_wins();
+    the_original_config_is_the_earliest_step_of_the_stage_on_the_cases_issue();
+    recorded_files_come_first_and_a_variants_add_appends_to_their_text();
+}
+
 fn newest_setup_refuses_a_step_with_no_runtime() {
     let steps = vec![step(1, "implement", 0, 10, None)];
     let text = |_: &str| Some("the brief".to_string());
@@ -537,7 +565,6 @@ fn newest_setup_refuses_a_step_with_no_runtime() {
     assert!(err.contains("no finished plan step"), "{err}");
 }
 
-#[test]
 fn a_launch_names_the_result_file_and_forbids_a_push() {
     let text = Launch {
         stage: ReplayStage::Review,
@@ -560,7 +587,6 @@ fn a_launch_names_the_result_file_and_forbids_a_push() {
     }
 }
 
-#[test]
 fn replay_budget_is_0_built_in_a_count_and_a_projects_value_wins() {
     use crate::event::Event;
     use crate::ids::ProjectId;
@@ -618,7 +644,6 @@ fn half(path: &str) -> crate::corpus::Half {
     }
 }
 
-#[test]
 fn the_original_config_is_the_earliest_step_of_the_stage_on_the_cases_issue() {
     let mut first = step(1, "implement", 10, 20, Some("alpha"));
     first.corpus = Some(crate::corpus::Corpus {
@@ -639,7 +664,6 @@ fn the_original_config_is_the_earliest_step_of_the_stage_on_the_cases_issue() {
     assert!(original_config(&steps, "7", ReplayStage::Review).is_none());
 }
 
-#[test]
 fn recorded_files_come_first_and_a_variants_add_appends_to_their_text() {
     let recorded = vec![("rules/watch.md".to_string(), "Lamps at dusk.\n".to_string())];
     let add = Piece {

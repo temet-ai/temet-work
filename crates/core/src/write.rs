@@ -192,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_write_has_the_line_the_client_sends() {
+    fn each_write_has_its_clients_line_checked_ids_and_an_issue_needs_only_a_title() {
         for (write, line) in [
             (
                 Write::Issue {
@@ -229,10 +229,7 @@ mod tests {
             assert_eq!(serde_json::to_string(&write).expect("json"), line);
             assert_eq!(serde_json::from_str::<Write>(line).expect("a write"), write);
         }
-    }
 
-    #[test]
-    fn an_issue_needs_only_a_title() {
         let w: Write =
             serde_json::from_str(r#"{"kind":"issue","title":"Vimes"}"#).expect("a write");
         assert_eq!(
@@ -247,10 +244,7 @@ mod tests {
         let blank: Write =
             serde_json::from_str(r#"{"kind":"issue","title":" "}"#).expect("a write");
         assert!(blank.refusal().is_some());
-    }
 
-    #[test]
-    fn progress_puts_what_was_made_beside_its_state() {
         let done = Progress::Done {
             done: Written::Issue {
                 issue: 161,
@@ -274,10 +268,7 @@ mod tests {
             serde_json::from_str::<Progress>(line).expect("progress"),
             failed
         );
-    }
 
-    #[test]
-    fn ids_and_repositories_are_checked() {
         assert_eq!(id_refusal("omit-1796201000000-4211"), None);
         assert!(id_refusal("").is_some());
         assert!(id_refusal("a b").is_some());

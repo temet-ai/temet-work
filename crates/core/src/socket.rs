@@ -34,7 +34,7 @@ mod tests {
     }
 
     #[test]
-    fn temet_work_socket_wins() {
+    fn temet_work_socket_wins_else_the_runtime_folder_else_the_users_state_folder() {
         assert_eq!(
             at("/run/clacks.sock", "/run/user/7", "/home/vimes"),
             PathBuf::from("/run/clacks.sock")
@@ -43,10 +43,7 @@ mod tests {
             at("", "/run/user/7", "/home/vimes"),
             path(None, Some("/run/user/7".into()), Some("/home/vimes".into()))
         );
-    }
 
-    #[test]
-    fn else_it_is_under_the_runtime_folder() {
         let want = PathBuf::from("/run/user/7/temet-work/daemon.sock");
         assert_eq!(
             path(None, Some("/run/user/7".into()), Some("/home/vimes".into())),
@@ -56,10 +53,7 @@ mod tests {
             at("", "", "/home/vimes"),
             path(None, None, Some("/home/vimes".into()))
         );
-    }
 
-    #[test]
-    fn else_it_is_under_the_users_state_folder() {
         assert_eq!(
             path(None, None, Some("/home/vimes".into())),
             PathBuf::from("/home/vimes/.local/state/temet-work/daemon.sock")

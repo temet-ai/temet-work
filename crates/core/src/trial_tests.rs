@@ -321,7 +321,8 @@ fn ends_with_rule(task: &str) -> bool {
 }
 
 #[test]
-fn a_trial_that_improves_the_measure_ends_kept() {
+fn a_trial_ends_kept_when_the_measure_improves_reverted_when_it_worsens_and_a_persons_keep_or_drop_wins()
+ {
     let mut run = before();
     let started = run.trial(1).expect("a person may");
     assert_eq!(
@@ -363,10 +364,7 @@ fn a_trial_that_improves_the_measure_ends_kept() {
     assert!(ends_with_rule(&run.brief(Role::Refiner, &watch("5"))));
     run.sync(&id("ankh", "9"), false);
     assert!(ends_with_rule(&run.brief(Role::Refiner, &id("ankh", "9"))));
-}
 
-#[test]
-fn a_trial_that_worsens_the_measure_ends_reverted() {
     let mut run = before();
     run.trial(1).expect("a person may");
     run.merged(&watch("3"), 0, 2);
@@ -387,11 +385,8 @@ fn a_trial_that_worsens_the_measure_ends_reverted() {
     assert_eq!(run.state(1), RuleState::Reverted);
     run.sync(&watch("5"), false);
     assert!(!run.brief(Role::Refiner, &watch("5")).contains(RULE));
-}
 
-#[test]
-fn a_persons_keep_or_drop_wins_over_the_trial() {
-    let mut run = before();
+    let mut run = self::before();
     run.trial(1).expect("a person may");
     run.merged(&watch("3"), 0, 0);
     run.person(&Command::Proposal {
@@ -406,7 +401,7 @@ fn a_persons_keep_or_drop_wins_over_the_trial() {
     assert!(run.w.trial_events().is_empty(), "the person's drop stands");
     assert_eq!(run.state(1), RuleState::Dropped);
 
-    let mut run = before();
+    let mut run = self::before();
     run.trial(1).expect("a person may");
     run.merged(&watch("3"), 0, 2);
     run.merged(&watch("4"), 0, 2);
@@ -428,17 +423,14 @@ fn a_persons_keep_or_drop_wins_over_the_trial() {
 }
 
 #[test]
-fn a_re_review_in_the_same_round_counts_as_one_round() {
+fn a_re_review_in_the_same_round_counts_as_one_round_and_an_overturn_after_the_merge_not_at_all() {
     let mut run = Run::new(2);
     run.sync(&watch("1"), false);
     run.through(&watch("1"), 0, 0, true);
     let i = &run.w.issues[&watch("1")];
     assert_eq!(i.reviews.len(), 2, "reviewed twice");
     assert_eq!(i.measured.as_ref().map(|m| m.rounds), Some(1));
-}
 
-#[test]
-fn an_overturn_after_the_merge_is_not_counted() {
     let mut run = Run::new(2);
     run.merged(&watch("1"), 1, 1);
     run.sync(&watch("2"), false);
@@ -461,7 +453,7 @@ fn an_overturn_after_the_merge_is_not_counted() {
 }
 
 #[test]
-fn trial_members_come_from_the_logged_start_not_the_configuration() {
+fn trial_members_come_from_the_logged_start_and_one_closed_without_a_merge_gives_up_its_place() {
     let mut run = before();
     run.trial(1).expect("a person may");
     run.merged(&watch("3"), 0, 0);
@@ -507,6 +499,29 @@ fn trial_members_come_from_the_logged_start_not_the_configuration() {
             .map(|s| &s.group),
         Some(&core())
     );
+
+    let mut run = before();
+    run.trial(1).expect("a person may");
+    run.sync(&watch("3"), false);
+    run.start(Role::Refiner, &watch("3"));
+    run.sync(&watch("3"), true);
+    assert_eq!(run.w.issues[&watch("3")].stage, Stage::Done);
+    run.merged(&watch("4"), 0, 0);
+    assert!(run.w.trial_events().is_empty(), "watch#3 gave up its place");
+    run.merged(&watch("5"), 0, 0);
+    let ended = run.end_trials();
+    let [Event::RuleTrialEnded { issues, during, .. }] = ended.as_slice() else {
+        panic!("one end: {ended:?}");
+    };
+    assert_eq!(issues, &vec![watch("4"), watch("5")]);
+    assert_eq!(during.issues, 2);
+    assert_eq!(
+        run.w.rules[&RuleId(1)]
+            .trial
+            .as_ref()
+            .map(|t| t.issues.clone()),
+        Some(vec![watch("3"), watch("4"), watch("5")])
+    );
 }
 
 #[test]
@@ -537,43 +552,15 @@ fn every_brief_of_a_trial_issue_ends_with_the_rule() {
 }
 
 #[test]
-fn a_trial_needs_as_many_issues_before_it() {
+fn a_trial_is_refused_without_enough_issues_before_it_beside_another_in_its_group_for_an_agent_or_an_unproposed_rule()
+ {
     let mut run = Run::new(2);
     run.merged(&watch("1"), 1, 1);
     run.propose(1, &watch("1"));
     let refused = run.trial(1).expect_err("one merged of two");
     assert!(refused.contains("core has merged 1 of the 2"), "{refused}");
     assert_eq!(run.state(1), RuleState::Proposed);
-}
 
-#[test]
-fn a_trial_issue_closed_without_a_merge_gives_up_its_place() {
-    let mut run = before();
-    run.trial(1).expect("a person may");
-    run.sync(&watch("3"), false);
-    run.start(Role::Refiner, &watch("3"));
-    run.sync(&watch("3"), true);
-    assert_eq!(run.w.issues[&watch("3")].stage, Stage::Done);
-    run.merged(&watch("4"), 0, 0);
-    assert!(run.w.trial_events().is_empty(), "watch#3 gave up its place");
-    run.merged(&watch("5"), 0, 0);
-    let ended = run.end_trials();
-    let [Event::RuleTrialEnded { issues, during, .. }] = ended.as_slice() else {
-        panic!("one end: {ended:?}");
-    };
-    assert_eq!(issues, &vec![watch("4"), watch("5")]);
-    assert_eq!(during.issues, 2);
-    assert_eq!(
-        run.w.rules[&RuleId(1)]
-            .trial
-            .as_ref()
-            .map(|t| t.issues.clone()),
-        Some(vec![watch("3"), watch("4"), watch("5")])
-    );
-}
-
-#[test]
-fn a_second_trial_in_a_group_is_refused() {
     let mut run = Run::new(1);
     run.merged(&watch("1"), 1, 1);
     run.merged(&id("ankh", "1"), 1, 1);
@@ -585,10 +572,7 @@ fn a_second_trial_in_a_group_is_refused() {
     assert!(refused.contains("rule 1 is on trial in core"), "{refused}");
     run.trial(3).expect("night has none on trial");
     assert_eq!(run.state(3), RuleState::OnTrial);
-}
 
-#[test]
-fn trial_is_refused_for_an_agent_and_a_rule_not_proposed() {
     let mut run = before();
     let agent = AgentId::new("author-1");
     let by_agent = run
@@ -608,6 +592,18 @@ fn trial_is_refused_for_an_agent_and_a_rule_not_proposed() {
     run.propose(2, &watch("99"));
     let unstarted = run.trial(2).expect_err("never started");
     assert!(unstarted.contains("never started"), "{unstarted}");
+
+    assert_eq!(
+        crate::settings::builtin(TRIAL_ISSUES),
+        Some(Value::Number(5))
+    );
+    assert!(crate::settings::parse_value(TRIAL_ISSUES, "0").is_err());
+    assert_eq!(
+        crate::settings::parse_value(TRIAL_ISSUES, "3"),
+        Ok(Value::Number(3))
+    );
+    let spec = crate::settings::spec(TRIAL_ISSUES).expect("a setting");
+    assert!(matches!(spec.agents, crate::settings::Agents::MayNot(_)));
 }
 
 #[test]
@@ -664,19 +660,4 @@ fn the_host_ends_a_trial_in_the_batch_of_its_last_merge() {
         "{logged:?}"
     );
     assert_eq!(host.world().rules[&RuleId(1)].state, RuleState::Kept);
-}
-
-#[test]
-fn trial_issues_is_five_built_in_and_at_least_one() {
-    assert_eq!(
-        crate::settings::builtin(TRIAL_ISSUES),
-        Some(Value::Number(5))
-    );
-    assert!(crate::settings::parse_value(TRIAL_ISSUES, "0").is_err());
-    assert_eq!(
-        crate::settings::parse_value(TRIAL_ISSUES, "3"),
-        Ok(Value::Number(3))
-    );
-    let spec = crate::settings::spec(TRIAL_ISSUES).expect("a setting");
-    assert!(matches!(spec.agents, crate::settings::Agents::MayNot(_)));
 }

@@ -212,7 +212,8 @@ fn launched_under(w: &World) -> Option<AgentAccount> {
 }
 
 #[test]
-fn an_agent_starts_under_the_first_listed_account() {
+fn an_agent_starts_under_the_first_listed_account_at_once_after_a_limit_and_otherwise_on_the_daemons_sign_in()
+ {
     let w = replayed(&world());
     let first = launched_under(&w).expect("an account");
     assert_eq!(
@@ -231,10 +232,7 @@ fn an_agent_starts_under_the_first_listed_account() {
         ),
         Pick::Take("work".into())
     );
-}
 
-#[test]
-fn a_log_with_a_limit_recorded_on_an_account_starts_agents_on_it_at_once() {
     let mut events = work_limited();
     let limited = replayed(&events);
     assert_eq!(
@@ -260,10 +258,7 @@ fn a_log_with_a_limit_recorded_on_an_account_starts_agents_on_it_at_once() {
     let reset = replayed(&events);
     assert_eq!(reset.agents, limited.agents, "the reset changes nothing");
     assert_eq!(reset.health, limited.health);
-}
 
-#[test]
-fn with_no_account_set_an_agent_starts_on_the_daemons_own_sign_in() {
     let events: Vec<(u64, Event)> = world()
         .into_iter()
         .filter(|(_, e)| !matches!(e, Event::SettingSet { .. }))
@@ -274,6 +269,15 @@ fn with_no_account_set_an_agent_starts_on_the_daemons_own_sign_in() {
         w.account_of_start(&refine()),
         Some(Account::of("hex", MachineId::new(LOCAL)))
     );
+
+    let mut events = world();
+    events.push((AT_1640, declared("vetinari", "omnian", LOCAL)));
+    events.push((AT_1640, declared("mac-work", "hex", "mac")));
+    events.push((
+        AT_1640,
+        set(Scope::Global, None, ACCOUNT, "vetinari, mac-work"),
+    ));
+    assert_eq!(launched_under(&replayed(&events)), None);
 }
 
 #[test]
@@ -317,19 +321,7 @@ fn the_nearest_level_wins_and_a_runtimes_own_list_comes_before_the_plain_one() {
 }
 
 #[test]
-fn a_list_of_another_runtimes_or_machines_accounts_leaves_the_daemons_own_sign_in() {
-    let mut events = world();
-    events.push((AT_1640, declared("vetinari", "omnian", LOCAL)));
-    events.push((AT_1640, declared("mac-work", "hex", "mac")));
-    events.push((
-        AT_1640,
-        set(Scope::Global, None, ACCOUNT, "vetinari, mac-work"),
-    ));
-    assert_eq!(launched_under(&replayed(&events)), None);
-}
-
-#[test]
-fn an_agent_keeps_the_account_and_folder_it_started_with() {
+fn an_agent_keeps_the_account_and_folder_it_started_with_through_a_replay_and_a_stores_objects() {
     let mut events = world();
     events.extend(started(AT_1640, "refiner-1", Some("home")));
     events.push((
@@ -357,10 +349,7 @@ fn an_agent_keeps_the_account_and_folder_it_started_with() {
     assert!(!w.account_folders.contains_key("home"));
     let agent = &w.agents[&AgentId::new("refiner-1")];
     assert_eq!(w.account_of(agent), Some(account("home")));
-}
 
-#[test]
-fn a_replay_and_a_stores_objects_hold_the_same_accounts() {
     let events = work_limited();
     let mut live = World::default();
     let mut snapshot = Snapshot::of(&live);
@@ -390,7 +379,7 @@ fn a_replay_and_a_stores_objects_hold_the_same_accounts() {
 }
 
 #[test]
-fn a_person_may_list_only_accounts_the_machine_file_declares_for_that_runtime() {
+fn only_accounts_the_machine_file_declares_may_be_listed_and_the_project_file_refuses_one() {
     let mut events = world();
     events.push((AT_1640, declared("vetinari", "omnian", LOCAL)));
     let w = replayed(&events);
@@ -403,10 +392,19 @@ fn a_person_may_list_only_accounts_the_machine_file_declares_for_that_runtime() 
     let other = w.check_accounts("account.hex", "vetinari").unwrap_err();
     assert!(other.contains("an account of omnian, not hex"), "{other}");
     assert_eq!(w.check_accounts("model", "rincewind"), Ok(()));
+
+    let table = crate::files::parse_project(
+        "[[account]]\nid = \"work\"\nruntime = \"hex\"\nfolder = \"/home/vimes/.hex-work\"\n",
+    );
+    assert!(table.is_err(), "{table:?}");
+    let setting =
+        crate::files::parse_project("[settings]\naccount = \"work\"\n").expect_err("refused");
+    assert!(setting.contains("machine file"), "{setting}");
 }
 
 #[test]
-fn status_names_each_agents_account_and_the_json_view_holds_no_folder() {
+fn status_names_each_agents_account_and_neither_its_text_nor_its_json_holds_a_folder_limits_or_usage()
+ {
     let mut events = world();
     events.extend(started(AT_1640, "refiner-1", Some("home")));
     let w = replayed(&events);
@@ -416,10 +414,7 @@ fn status_names_each_agents_account_and_the_json_view_holds_no_folder() {
     let json = serde_json::to_string(&view).expect("json");
     assert!(json.contains("\"account\":\"home\""), "{json}");
     assert!(!json.contains("hex-home"), "no folder in the view: {json}");
-}
 
-#[test]
-fn status_has_no_accounts_section_and_its_json_no_limits_or_usage() {
     let w = replayed(&work_limited());
     let text = crate::text::text(&w, &BTreeMap::new());
     assert!(!text.contains("Accounts"), "{text}");
@@ -428,15 +423,4 @@ fn status_has_no_accounts_section_and_its_json_no_limits_or_usage() {
     let json = serde_json::to_value(&view).expect("json");
     assert!(json.get("limits").is_none(), "{json}");
     assert!(json.get("usage").is_none(), "{json}");
-}
-
-#[test]
-fn the_project_file_refuses_an_account_and_the_account_setting() {
-    let table = crate::files::parse_project(
-        "[[account]]\nid = \"work\"\nruntime = \"hex\"\nfolder = \"/home/vimes/.hex-work\"\n",
-    );
-    assert!(table.is_err(), "{table:?}");
-    let setting =
-        crate::files::parse_project("[settings]\naccount = \"work\"\n").expect_err("refused");
-    assert!(setting.contains("machine file"), "{setting}");
 }

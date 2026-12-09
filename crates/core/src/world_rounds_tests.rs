@@ -28,6 +28,14 @@ fn launch_of(w: &World, role: Role, folder: Option<&str>) -> crate::launch::Laun
 }
 
 #[test]
+fn the_next_rounds_agents_resume_or_start_fresh_by_how_the_last_ones_ended() {
+    a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round();
+    an_author_whose_context_was_renewed_starts_fresh_and_one_that_ended_otherwise_hears_its_fixes();
+    a_reviewer_stopped_after_its_last_reminder_starts_fresh_and_one_that_ended_otherwise_resumes();
+    an_author_a_person_stopped_starts_fresh();
+    unassigning_the_latest_reviewer_does_not_resume_an_older_one();
+}
+
 fn a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round() {
     let (mut w, _) = in_review();
     block_round_1(&mut w);
@@ -77,7 +85,6 @@ fn a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round() {
     );
 }
 
-#[test]
 fn an_author_whose_context_was_renewed_starts_fresh_and_one_that_ended_otherwise_hears_its_fixes() {
     let (before, _) = in_review();
 
@@ -114,7 +121,6 @@ fn an_author_whose_context_was_renewed_starts_fresh_and_one_that_ended_otherwise
     );
 }
 
-#[test]
 fn a_reviewer_stopped_after_its_last_reminder_starts_fresh_and_one_that_ended_otherwise_resumes() {
     let (before, _) = in_review();
     let idle = |w: &mut World| {
@@ -139,7 +145,6 @@ fn a_reviewer_stopped_after_its_last_reminder_starts_fresh_and_one_that_ended_ot
     assert_eq!(launch_of(&w, Role::Reviewer, None).resume, None);
 }
 
-#[test]
 fn an_author_a_person_stopped_starts_fresh() {
     let (mut w, _) = in_review();
     block_round_1(&mut w);
@@ -159,7 +164,6 @@ fn an_author_a_person_stopped_starts_fresh() {
     assert_eq!(launch_of(&w, Role::Author, Some("w1")).resume, None);
 }
 
-#[test]
 fn unassigning_the_latest_reviewer_does_not_resume_an_older_one() {
     let (mut w, _) = in_review();
     w.apply(&ended("reviewer-1"));

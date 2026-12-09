@@ -78,7 +78,8 @@ fn version(event: &Event) -> u64 {
 }
 
 #[test]
-fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_kept() {
+fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_is_refused_with_why()
+ {
     let mut w = world();
     let first = run(
         &mut w,
@@ -121,10 +122,7 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
         why,
         "the text step/6/1/gathered of ankh is at version 1, not 0"
     );
-}
 
-#[test]
-fn a_write_without_the_version_it_read_is_refused() {
     let mut w = world();
     let why = w
         .record_event(None, &set("milestones", json!({"m": []}), None))
@@ -149,10 +147,7 @@ fn a_write_without_the_version_it_read_is_refused() {
         why.starts_with("keep_text needs the version it read"),
         "{why}"
     );
-}
 
-#[test]
-fn a_body_and_a_text_over_their_caps_are_refused_with_their_sizes() {
     let w = world();
     let at_cap = "x".repeat(RECORD_BYTES - 2);
     assert!(
@@ -185,79 +180,7 @@ fn a_body_and_a_text_over_their_caps_are_refused_with_their_sizes() {
         w.record_event(None, &keep("long", &long[1..], Some(0)))
             .is_ok()
     );
-}
 
-#[test]
-fn an_agents_write_is_refused_and_its_read_is_not() {
-    let w = world();
-    let carrot = AgentId::new("author-1");
-    for command in [
-        set("milestones", json!({}), Some(0)),
-        remove("milestones", Some(1)),
-        keep("notes", "", Some(0)),
-    ] {
-        let why = w
-            .record_event(Some(&carrot), &command)
-            .expect_err("an agent");
-        assert!(
-            why.ends_with("is a person's or an outside client's: author-1 is an agent"),
-            "{why}"
-        );
-    }
-    for read in [
-        Command::Records {
-            project: ankh(),
-            kind: "order".into(),
-            prefix: None,
-            after: None,
-        },
-        Command::Text {
-            project: ankh(),
-            key: "notes".into(),
-        },
-    ] {
-        assert!(!read.changes());
-        assert_eq!(w.events(Some(&carrot), &read), Ok(Vec::new()));
-    }
-}
-
-#[test]
-fn a_key_set_again_after_its_removal_takes_a_version_above_the_removed_one() {
-    let mut w = world();
-    run(&mut w, &set("milestones", json!({"m": 1}), Some(0))).expect("set");
-    run(&mut w, &set("issues/6", json!({"i": 6}), Some(0))).expect("set");
-    let second = run(&mut w, &set("milestones", json!({"m": 2}), Some(1))).expect("set");
-    assert_eq!(version(&second), 3);
-    let removed = run(&mut w, &remove("milestones", Some(3))).expect("removed");
-    assert_eq!(version(&removed), 3);
-    assert!(w.record(&ankh(), "order", "milestones").is_none());
-    let why = w
-        .record_event(None, &remove("milestones", Some(0)))
-        .expect_err("gone");
-    assert_eq!(
-        why,
-        "the record order/milestones of ankh is not kept, so there is nothing to remove"
-    );
-    let again = run(&mut w, &set("milestones", json!({"m": 3}), Some(0))).expect("set");
-    assert_eq!(version(&again), 4);
-    run(&mut w, &remove("milestones", Some(4))).expect("removed");
-    let loaded = World::from_loaded(w.objects(), Default::default());
-    assert_eq!(loaded.record_top(&ankh()), 4);
-    let mut loaded = loaded;
-    let after_load = run(&mut loaded, &set("milestones", json!({}), Some(0))).expect("set");
-    assert_eq!(version(&after_load), 5);
-    let quirm = Command::SetRecord {
-        project: ProjectId::new("quirm"),
-        kind: "order".into(),
-        key: "milestones".into(),
-        body: json!({}),
-        version: Some(0),
-    };
-    assert_eq!(version(&run(&mut w, &quirm).expect("set")), 1);
-}
-
-#[test]
-fn names_a_null_body_and_an_unknown_project_are_refused_and_the_machines_own_are_not() {
     let w = world();
     for (key, ok) in [
         ("step/6/1:gathered@vimes-2.txt", true),
@@ -304,10 +227,66 @@ fn names_a_null_body_and_an_unknown_project_are_refused_and_the_machines_own_are
     };
     let event = w.record_event(None, &own).expect("the machine's own");
     assert_eq!(w.stream(&event), Stream::Global);
+
+    let w = world();
+    for command in [
+        set("milestones", json!({}), Some(0)),
+        remove("milestones", Some(1)),
+        keep("step/6/1/gathered", "the bell rang", Some(0)),
+    ] {
+        let why = w.events(None, &command).expect_err("refused");
+        assert!(why.contains("is kept by the daemon's host"), "{why}");
+    }
+
+    let w = world();
+    let key = crate::records::text_key("Sam Vimes");
+    let why = w
+        .record_event(None, &keep(&key, "Another text under its hash", Some(0)))
+        .expect_err("refused");
+    assert!(
+        why.contains("sha256:") && why.contains("the daemon's own"),
+        "{why}"
+    );
+    w.record_event(None, &keep("sha256", "ok", Some(0)))
+        .expect("kept");
+    w.record_event(None, &keep("not-sha256:abc", "ok", Some(0)))
+        .expect("kept");
 }
 
 #[test]
-fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder() {
+fn an_agents_write_and_one_to_a_stream_another_daemon_holds_are_refused_and_an_agents_read_is_not()
+{
+    let w = world();
+    let carrot = AgentId::new("author-1");
+    for command in [
+        set("milestones", json!({}), Some(0)),
+        remove("milestones", Some(1)),
+        keep("notes", "", Some(0)),
+    ] {
+        let why = w
+            .record_event(Some(&carrot), &command)
+            .expect_err("an agent");
+        assert!(
+            why.ends_with("is a person's or an outside client's: author-1 is an agent"),
+            "{why}"
+        );
+    }
+    for read in [
+        Command::Records {
+            project: ankh(),
+            kind: "order".into(),
+            prefix: None,
+            after: None,
+        },
+        Command::Text {
+            project: ankh(),
+            key: "notes".into(),
+        },
+    ] {
+        assert!(!read.changes());
+        assert_eq!(w.events(Some(&carrot), &read), Ok(Vec::new()));
+    }
+
     let mut w = world();
     w.claims = Some(Claims {
         daemon: "carrot".into(),
@@ -337,6 +316,71 @@ fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder
         version: Some(0),
     };
     assert!(w.record_event(None, &own).is_err());
+}
+
+#[test]
+fn a_key_set_again_after_its_removal_takes_a_higher_version_and_a_loaded_world_keeps_no_body() {
+    let mut w = world();
+    run(&mut w, &set("milestones", json!({"m": 1}), Some(0))).expect("set");
+    run(&mut w, &set("issues/6", json!({"i": 6}), Some(0))).expect("set");
+    let second = run(&mut w, &set("milestones", json!({"m": 2}), Some(1))).expect("set");
+    assert_eq!(version(&second), 3);
+    let removed = run(&mut w, &remove("milestones", Some(3))).expect("removed");
+    assert_eq!(version(&removed), 3);
+    assert!(w.record(&ankh(), "order", "milestones").is_none());
+    let why = w
+        .record_event(None, &remove("milestones", Some(0)))
+        .expect_err("gone");
+    assert_eq!(
+        why,
+        "the record order/milestones of ankh is not kept, so there is nothing to remove"
+    );
+    let again = run(&mut w, &set("milestones", json!({"m": 3}), Some(0))).expect("set");
+    assert_eq!(version(&again), 4);
+    run(&mut w, &remove("milestones", Some(4))).expect("removed");
+    let loaded = World::from_loaded(w.objects(), Default::default());
+    assert_eq!(loaded.record_top(&ankh()), 4);
+    let mut loaded = loaded;
+    let after_load = run(&mut loaded, &set("milestones", json!({}), Some(0))).expect("set");
+    assert_eq!(version(&after_load), 5);
+    let quirm = Command::SetRecord {
+        project: ProjectId::new("quirm"),
+        kind: "order".into(),
+        key: "milestones".into(),
+        body: json!({}),
+        version: Some(0),
+    };
+    assert_eq!(version(&run(&mut w, &quirm).expect("set")), 1);
+
+    let mut kept = crate::objects::Loaded::default();
+    let key = ObjectKey::Record(ankh(), "order".into(), "milestones".into());
+    let full = Record {
+        project: ankh(),
+        kind: "order".into(),
+        key: "milestones".into(),
+        version: 1,
+        at_ms: T0,
+        body: Some(json!({"m": 1})),
+    };
+    let mut changes = crate::objects::Changes::default();
+    changes
+        .put
+        .insert(key.clone(), Object::Record(full.clone()));
+    kept.apply(&changes);
+    changes.put.insert(
+        key.clone(),
+        Object::Record(Record {
+            body: None,
+            ..full.clone()
+        }),
+    );
+    kept.apply(&changes);
+    assert_eq!(kept.objects.get(&key), Some(&Object::Record(full.clone())));
+    let w = World::from_loaded(kept, Default::default());
+    assert_eq!(
+        w.record(&ankh(), "order", "milestones"),
+        Some(&Record { body: None, ..full })
+    );
 }
 
 #[test]
@@ -534,40 +578,7 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
 }
 
 #[test]
-fn a_loaded_world_keeps_no_body_and_a_store_keeps_the_body_a_bare_put_leaves() {
-    let mut kept = crate::objects::Loaded::default();
-    let key = ObjectKey::Record(ankh(), "order".into(), "milestones".into());
-    let full = Record {
-        project: ankh(),
-        kind: "order".into(),
-        key: "milestones".into(),
-        version: 1,
-        at_ms: T0,
-        body: Some(json!({"m": 1})),
-    };
-    let mut changes = crate::objects::Changes::default();
-    changes
-        .put
-        .insert(key.clone(), Object::Record(full.clone()));
-    kept.apply(&changes);
-    changes.put.insert(
-        key.clone(),
-        Object::Record(Record {
-            body: None,
-            ..full.clone()
-        }),
-    );
-    kept.apply(&changes);
-    assert_eq!(kept.objects.get(&key), Some(&Object::Record(full.clone())));
-    let w = World::from_loaded(kept, Default::default());
-    assert_eq!(
-        w.record(&ankh(), "order", "milestones"),
-        Some(&Record { body: None, ..full })
-    );
-}
-
-#[test]
-fn a_watcher_hears_a_set_a_removal_and_a_keep_without_its_text() {
+fn a_watcher_hears_a_set_a_removal_and_a_keep_without_its_text_in_the_contracts_wire_forms() {
     let mut w = world();
     let set = run(&mut w, &set("milestones", json!({"m": 1}), Some(0))).expect("set");
     let heard = news(&set).expect("news");
@@ -587,10 +598,7 @@ fn a_watcher_hears_a_set_a_removal_and_a_keep_without_its_text() {
         json!({"reply":"text","project":"ankh","key":"step/6/1/gathered","version":1,
             "at_ms":T0,"text":null})
     );
-}
 
-#[test]
-fn the_wire_forms_are_the_contracts() {
     for line in [
         r#"{"command":"set_record","project":"ankh","kind":"order","key":"milestones","body":{"milestones":["Hogswatch"]},"version":0}"#,
         r#"{"command":"remove_record","project":"ankh","kind":"order","key":"milestones","version":1}"#,
@@ -614,34 +622,4 @@ fn the_wire_forms_are_the_contracts() {
         let reply: Reply = serde_json::from_str(line).expect(line);
         assert_eq!(serde_json::to_string(&reply).unwrap(), line);
     }
-}
-
-#[test]
-fn the_worlds_own_check_refuses_a_write_only_the_host_keeps_whole() {
-    let w = world();
-    for command in [
-        set("milestones", json!({}), Some(0)),
-        remove("milestones", Some(1)),
-        keep("step/6/1/gathered", "the bell rang", Some(0)),
-    ] {
-        let why = w.events(None, &command).expect_err("refused");
-        assert!(why.contains("is kept by the daemon's host"), "{why}");
-    }
-}
-
-#[test]
-fn keep_text_refuses_a_key_that_starts_with_sha256() {
-    let w = world();
-    let key = crate::records::text_key("Sam Vimes");
-    let why = w
-        .record_event(None, &keep(&key, "Another text under its hash", Some(0)))
-        .expect_err("refused");
-    assert!(
-        why.contains("sha256:") && why.contains("the daemon's own"),
-        "{why}"
-    );
-    w.record_event(None, &keep("sha256", "ok", Some(0)))
-        .expect("kept");
-    w.record_event(None, &keep("not-sha256:abc", "ok", Some(0)))
-        .expect("kept");
 }

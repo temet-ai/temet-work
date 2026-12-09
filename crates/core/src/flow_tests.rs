@@ -112,7 +112,7 @@ fn started(effects: &[Effect]) -> Vec<Role> {
 }
 
 #[test]
-fn a_flow_with_its_own_stages_runs_exactly_those_in_its_order() {
+fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_set() {
     let flow = parse(OWN).unwrap();
     assert_eq!(
         flow.runs(),
@@ -123,10 +123,7 @@ fn a_flow_with_its_own_stages_runs_exactly_those_in_its_order() {
         ]
     );
     assert!(!flow.has(Step::Review));
-}
 
-#[test]
-fn a_project_stage_file_runs_its_stages_with_its_own_brief_text() {
     let mut w = watch(Some(&own()));
     assert_eq!(started(&w.apply(&sync())), [Role::Refiner]);
     let plan = task(&w, Role::Refiner, None);
@@ -172,47 +169,7 @@ fn a_project_stage_file_runs_its_stages_with_its_own_brief_text() {
         "{effects:?}"
     );
     assert_eq!(w.issues[&six()].stage, IssueStage::Merging, "{effects:?}");
-}
 
-#[test]
-fn every_roles_prompt_is_its_stage_text_plus_facts() {
-    let w = watch(Some(&review_files()));
-    let text = |role| w.stage_text(&six(), &ankh(), role);
-    assert!(text(Role::Refiner).starts_with("Write the plan for the Watch."));
-    assert!(text(Role::Author).starts_with("Build what the plan says."));
-    assert!(text(Role::Reviewer).starts_with(EXPECTED_REVIEWER.trim()));
-    assert!(
-        text(Role::Arbiter)
-            .starts_with("You are the Patrician. Rule each open point; your ruling is final.")
-    );
-    for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
-        assert!(
-            text(role).ends_with(
-                "From the defaults, as the project's .temet/flow.toml sets none: branch issue-6, \
-                 no build command, no test command, no check command, no setup command."
-            ),
-            "{role:?}: {}",
-            text(role)
-        );
-    }
-}
-
-#[test]
-fn a_reviewer_is_told_its_role_file_then_the_stage_brief() {
-    let flow = parse(REVIEW).unwrap();
-    let agents = [("vimes".to_string(), role_file("vimes").1)].into();
-    assert_eq!(
-        flow.instruction(Role::Reviewer, &agents),
-        EXPECTED_REVIEWER.trim()
-    );
-    assert_eq!(
-        flow.agent_paths(),
-        [role_file("vetinari").0, role_file("vimes").0]
-    );
-}
-
-#[test]
-fn a_project_with_no_stage_file_runs_on_the_default_set_and_says_so() {
     let mut w = watch(None);
     w.apply(&read(&[]));
     let (flow, _, default) = w.flow_of(&ankh());
@@ -240,11 +197,66 @@ fn a_project_with_no_stage_file_runs_on_the_default_set_and_says_so() {
 }
 
 #[test]
-fn an_issues_worktree_and_branch_come_from_the_projects_facts_or_the_defaults() {
-    let repo = Path::new("/srv/ankh-morpork/watch");
-    let own = parse(OWN).unwrap().facts;
+fn every_roles_prompt_is_its_role_file_body_then_its_stage_text_plus_facts() {
+    let w = watch(Some(&review_files()));
+    let text = |role| w.stage_text(&six(), &ankh(), role);
+    assert!(text(Role::Refiner).starts_with("Write the plan for the Watch."));
+    assert!(text(Role::Author).starts_with("Build what the plan says."));
+    assert!(text(Role::Reviewer).starts_with(EXPECTED_REVIEWER.trim()));
+    assert!(
+        text(Role::Arbiter)
+            .starts_with("You are the Patrician. Rule each open point; your ruling is final.")
+    );
+    for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
+        assert!(
+            text(role).ends_with(
+                "From the defaults, as the project's .temet/flow.toml sets none: branch issue-6, \
+                 no build command, no test command, no check command, no setup command."
+            ),
+            "{role:?}: {}",
+            text(role)
+        );
+    }
+
+    let flow = parse(REVIEW).unwrap();
+    let agents = [("vimes".to_string(), role_file("vimes").1)].into();
     assert_eq!(
-        own.worktree(repo, "6"),
+        flow.instruction(Role::Reviewer, &agents),
+        EXPECTED_REVIEWER.trim()
+    );
+    assert_eq!(
+        flow.agent_paths(),
+        [role_file("vetinari").0, role_file("vimes").0]
+    );
+
+    let flow = "[[stage]]\nname = \"build\"\ncheckout = \"worktree\"\nbrief = \"Build it.\"\n\
+                [[stage]]\nname = \"review\"\nreviewers = [\"vimes\"]\nbrief = \"Judge it.\"\n";
+    let w = watch(Some(&[(FILE.to_string(), flow.to_string())]));
+    let arbiter = w.stage_text(&six(), &ankh(), Role::Arbiter);
+    let default = DEFAULT_AGENTS
+        .iter()
+        .find(|(n, _)| *n == "arbiter")
+        .map(|(_, t)| body(t))
+        .unwrap();
+    assert!(
+        arbiter.starts_with(&format!("{}\n\n{default}", unnamed_role("arbiter"))),
+        "{arbiter}"
+    );
+    assert!(!arbiter.contains(ON_DEFAULT), "{arbiter}");
+    let reviewer = w.stage_text(&six(), &ankh(), Role::Reviewer);
+    assert!(reviewer.starts_with("Judge it."), "{reviewer}");
+    assert!(!reviewer.contains("stages/default"), "{reviewer}");
+
+    assert_eq!(body("---\nname: x\n---\n\nSay it.\n"), "Say it.");
+    assert_eq!(body("No header.\n"), "No header.");
+}
+
+#[test]
+fn worktree_and_branch_come_from_the_facts_and_an_author_in_no_worktree_keeps_its_review() {
+    let repo = Path::new("/srv/ankh-morpork/watch");
+    let own_facts = parse(OWN).unwrap().facts;
+    assert_eq!(
+        own_facts.worktree(repo, "6"),
         (repo.join("wt/fix-6"), "fix-6".to_string())
     );
     let none = Facts::default();
@@ -254,7 +266,7 @@ fn an_issues_worktree_and_branch_come_from_the_projects_facts_or_the_defaults() 
         (repo.join(&folder).join("issue-6"), "issue-6".to_string())
     );
     assert_eq!(
-        own.defaults_line("6", true).as_deref(),
+        own_facts.defaults_line("6", true).as_deref(),
         Some(
             "From the defaults, as the project's .temet/flow.toml sets none: no test command, no \
              check command, no setup command."
@@ -268,10 +280,7 @@ fn an_issues_worktree_and_branch_come_from_the_projects_facts_or_the_defaults() 
              setup command."
         ))
     );
-}
 
-#[test]
-fn a_flow_whose_author_works_in_no_worktree_keeps_its_review_and_a_broken_one_is_a_problem() {
     let folder = "[[stage]]\nname = \"build\"\ncheckout = \"folder\"\n[[stage]]\nname = \"merge\"\nmerge = \"squash\"\n";
     let w = watch(Some(&[(FILE.to_string(), folder.to_string())]));
     assert!(
@@ -298,31 +307,4 @@ fn a_flow_whose_author_works_in_no_worktree_keeps_its_review_and_a_broken_one_is
     );
     w.apply(&read(&own()));
     assert!(w.project_file_problems().is_empty());
-}
-
-#[test]
-fn a_review_stage_that_names_no_arbiter_gives_the_arbiter_the_default_arbiters_text() {
-    let flow = "[[stage]]\nname = \"build\"\ncheckout = \"worktree\"\nbrief = \"Build it.\"\n\
-                [[stage]]\nname = \"review\"\nreviewers = [\"vimes\"]\nbrief = \"Judge it.\"\n";
-    let w = watch(Some(&[(FILE.to_string(), flow.to_string())]));
-    let arbiter = w.stage_text(&six(), &ankh(), Role::Arbiter);
-    let default = DEFAULT_AGENTS
-        .iter()
-        .find(|(n, _)| *n == "arbiter")
-        .map(|(_, t)| body(t))
-        .unwrap();
-    assert!(
-        arbiter.starts_with(&format!("{}\n\n{default}", unnamed_role("arbiter"))),
-        "{arbiter}"
-    );
-    assert!(!arbiter.contains(ON_DEFAULT), "{arbiter}");
-    let reviewer = w.stage_text(&six(), &ankh(), Role::Reviewer);
-    assert!(reviewer.starts_with("Judge it."), "{reviewer}");
-    assert!(!reviewer.contains("stages/default"), "{reviewer}");
-}
-
-#[test]
-fn a_role_files_header_is_left_out_of_its_body() {
-    assert_eq!(body("---\nname: x\n---\n\nSay it.\n"), "Say it.");
-    assert_eq!(body("No header.\n"), "No header.");
 }

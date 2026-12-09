@@ -326,6 +326,40 @@ fn climber() -> AgentSpec {
 }
 
 #[test]
+fn send_backs_after_the_first_climb_the_effort_to_the_cap_then_escalate_to_and_a_conflict_never_does()
+ {
+    the_first_send_back_never_escalates_whatever_sent_it();
+    later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_then_hold();
+    the_cap_follows_effort_cap_and_with_no_escalate_to_the_ladder_ends_there();
+    repeated_ci_failures_in_one_round_escalate_from_the_second();
+    a_runtime_that_takes_no_effort_steps_straight_to_escalate_to();
+    a_conflict_or_a_refused_merge_is_no_failure_of_the_change_and_never_escalates();
+}
+
+#[test]
+fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_then_climbs() {
+    a_persons_effort_for_the_issue_holds_and_their_model_stops_the_switch();
+    a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder();
+    a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to();
+    a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent();
+}
+
+#[test]
+fn an_arbiters_send_back_escalates_a_move_restarts_the_ladder_and_a_replay_keeps_its_steps() {
+    an_arbiters_send_back_escalates_even_on_the_first_round();
+    a_move_by_a_person_starts_the_ladder_again();
+    a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text();
+}
+
+#[test]
+fn a_block_or_fix_ruling_goes_to_a_fresh_author_past_fresh_at_and_compaction_settings_reach_their_roles()
+ {
+    an_author_past_fresh_at_is_renewed_on_a_fix_ruling_and_not_on_the_block();
+    a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens();
+    a_block_goes_to_the_running_author_below_fresh_at_with_no_reading_or_to_an_arbiter();
+    the_compaction_size_and_subagent_model_reach_the_roles_they_are_set_for();
+}
+
 fn the_first_send_back_never_escalates_whatever_sent_it() {
     for first in [Run::block as fn(&mut Run) -> Vec<Effect>, Run::ci_fails] {
         let mut run = worked(climber(), &[]);
@@ -338,7 +372,6 @@ fn the_first_send_back_never_escalates_whatever_sent_it() {
     }
 }
 
-#[test]
 fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_then_hold() {
     let mut run = worked(climber(), &[]);
     run.block();
@@ -438,7 +471,6 @@ fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_the
     );
 }
 
-#[test]
 fn the_cap_follows_effort_cap_and_with_no_escalate_to_the_ladder_ends_there() {
     let mut run = worked(spec("coder", "alpha", "sonnet", Some("high")), &[]);
     run.set(
@@ -461,7 +493,6 @@ fn the_cap_follows_effort_cap_and_with_no_escalate_to_the_ladder_ends_there() {
     assert_eq!(run.w.issues[&watch44()].escalations.len(), 1);
 }
 
-#[test]
 fn repeated_ci_failures_in_one_round_escalate_from_the_second() {
     let mut run = worked(climber(), &[]);
     run.ci_fails();
@@ -473,7 +504,6 @@ fn repeated_ci_failures_in_one_round_escalate_from_the_second() {
     assert_eq!(run.author(), runs("alpha", "sonnet", Some("medium")));
 }
 
-#[test]
 fn a_runtime_that_takes_no_effort_steps_straight_to_escalate_to() {
     let author = escalating(
         spec("plain", "gamma", "abacus", None),
@@ -486,7 +516,6 @@ fn a_runtime_that_takes_no_effort_steps_straight_to_escalate_to() {
     assert_eq!(run.author(), runs("alpha", "opus", Some("high")));
 }
 
-#[test]
 fn a_conflict_or_a_refused_merge_is_no_failure_of_the_change_and_never_escalates() {
     let mut run = worked(climber(), &[]);
     run.block();
@@ -506,7 +535,6 @@ fn a_conflict_or_a_refused_merge_is_no_failure_of_the_change_and_never_escalates
     assert_eq!((i.send_backs, i.escalations.len()), (1, 0));
 }
 
-#[test]
 fn a_persons_effort_for_the_issue_holds_and_their_model_stops_the_switch() {
     let mut run = worked(climber(), &[]);
     run.set(Scope::Task(watch44()), "effort", "low", "person");
@@ -525,7 +553,6 @@ fn a_persons_effort_for_the_issue_holds_and_their_model_stops_the_switch() {
     assert_eq!(run.author(), runs("alpha", "haiku", Some("max")));
 }
 
-#[test]
 fn a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder() {
     let mut run = refining(climber());
     run.command("refiner-1", &plan(&[("effort", "low")]))
@@ -545,7 +572,6 @@ fn a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder
     assert!(run.w.issues[&watch44()].escalations.is_empty());
 }
 
-#[test]
 fn a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to() {
     let mut run = refining(climber());
     run.command("refiner-1", &plan(&[("model", "haiku")]))
@@ -566,7 +592,6 @@ fn a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to() {
     );
 }
 
-#[test]
 fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent() {
     let mut run = refining(spec("coder", "alpha", "opus", Some("high")));
     for (settings, refused) in [
@@ -605,7 +630,6 @@ fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups
     assert_eq!(run.w.issues[&watch44()].escalations.len(), 3);
 }
 
-#[test]
 fn an_arbiters_send_back_escalates_even_on_the_first_round() {
     let mut run = worked(climber(), &[]);
     run.apply(Event::SettingSet {
@@ -644,7 +668,6 @@ fn an_arbiters_send_back_escalates_even_on_the_first_round() {
     assert_eq!(run.author(), runs("alpha", "sonnet", Some("medium")));
 }
 
-#[test]
 fn a_move_by_a_person_starts_the_ladder_again() {
     let mut run = worked(climber(), &[]);
     run.block();
@@ -657,7 +680,6 @@ fn a_move_by_a_person_starts_the_ladder_again() {
     assert_eq!(run.author(), runs("alpha", "sonnet", Some("low")));
 }
 
-#[test]
 fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
     let mut run = worked(climber(), &[]);
     run.block();
@@ -795,7 +817,6 @@ fn review_block(run: &mut Run) -> Vec<Effect> {
     .expect("taken")
 }
 
-#[test]
 fn an_author_past_fresh_at_is_renewed_on_a_fix_ruling_and_not_on_the_block() {
     let (mut run, author1) = in_review(Some(250_000));
     run.apply(Event::LoopRulesChanged);
@@ -847,7 +868,6 @@ fn renewals(run: &Run) -> usize {
         .count()
 }
 
-#[test]
 fn a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens() {
     let (mut run, author1) = in_review(Some(250_000));
     let effects = review_block(&mut run);
@@ -921,7 +941,6 @@ fn a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens() {
     assert!(!replayed.over_for_good(&replayed.agents[&author2]));
 }
 
-#[test]
 fn a_block_goes_to_the_running_author_below_fresh_at_with_no_reading_or_to_an_arbiter() {
     for tokens in [Some(150_000), None] {
         let (mut run, author1) = in_review(tokens);
@@ -957,7 +976,6 @@ fn a_block_goes_to_the_running_author_below_fresh_at_with_no_reading_or_to_an_ar
     );
 }
 
-#[test]
 fn the_compaction_size_and_subagent_model_reach_the_roles_they_are_set_for() {
     let mut run = worked(climber(), &[]);
     for (key, value) in [

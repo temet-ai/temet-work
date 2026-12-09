@@ -123,7 +123,7 @@ fn author_task(pieces: Vec<Piece>) -> (String, String) {
 }
 
 #[test]
-fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop() {
+fn a_variant_withholds_choices_replaces_texts_and_the_reviewers_reading_and_adds_to_passages() {
     let (plain, without) = author_task(vec![piece(Place::Brief, "choices", Do::Withhold, None)]);
     assert!(plain.contains("temet-work choose rota#12"), "{plain}");
     assert!(!without.contains("temet-work choose"), "{without}");
@@ -175,6 +175,33 @@ fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop
     let stop = added.find("If a person types").expect("STOP");
     assert!(at < stop, "{added}");
     assert!(added.ends_with("outside any agent's terminal."), "{added}");
+
+    let (plain, changed) = {
+        let plain = planned(&[]);
+        let mut w = planned(&[variant(
+            "lamp",
+            vec![
+                piece(Place::Brief, "review", Do::Replace, Some("Read it twice.")),
+                piece(Place::Brief, "notes", Do::Add, Some("Write short notes.")),
+            ],
+        )]);
+        set_variant(&mut w, Scope::Global, None, "lamp");
+        (
+            reviewer_launch(&plain).brief.task,
+            reviewer_launch(&w).brief.task,
+        )
+    };
+    assert!(
+        plain.contains("prints each open pull request whole"),
+        "{plain}"
+    );
+    assert!(
+        !changed.contains("prints each open pull request whole"),
+        "{changed}"
+    );
+    assert!(changed.contains("Read it twice."), "{changed}");
+    assert!(changed.contains("Write short notes."), "{changed}");
+    assert!(changed.contains("temet-work note rota#12"), "{changed}");
 }
 
 #[test]
@@ -257,37 +284,8 @@ fn a_briefs_spans_cut_it_into_its_passages_and_shape_it_as_the_launch_does() {
 }
 
 #[test]
-fn a_variant_replaces_the_reviewers_reading_and_adds_to_the_notes_passages() {
-    let (plain, changed) = {
-        let plain = planned(&[]);
-        let mut w = planned(&[variant(
-            "lamp",
-            vec![
-                piece(Place::Brief, "review", Do::Replace, Some("Read it twice.")),
-                piece(Place::Brief, "notes", Do::Add, Some("Write short notes.")),
-            ],
-        )]);
-        set_variant(&mut w, Scope::Global, None, "lamp");
-        (
-            reviewer_launch(&plain).brief.task,
-            reviewer_launch(&w).brief.task,
-        )
-    };
-    assert!(
-        plain.contains("prints each open pull request whole"),
-        "{plain}"
-    );
-    assert!(
-        !changed.contains("prints each open pull request whole"),
-        "{changed}"
-    );
-    assert!(changed.contains("Read it twice."), "{changed}");
-    assert!(changed.contains("Write short notes."), "{changed}");
-    assert!(changed.contains("temet-work note rota#12"), "{changed}");
-}
-
-#[test]
-fn a_piece_naming_stop_or_a_command_is_refused() {
+fn a_piece_naming_stop_or_a_command_one_that_cannot_run_an_undeclared_variant_and_clashing_pieces_are_refused()
+ {
     for name in [
         "stop", "STOP", "issue", "checks", "points", "fixes", "command", "ready",
     ] {
@@ -306,10 +304,7 @@ fn a_piece_naming_stop_or_a_command_is_refused() {
         let v = variant("lamp", vec![piece(Place::Brief, &name, Do::Add, text)]);
         assert_eq!(v.check(), Ok(()), "{name}");
     }
-}
 
-#[test]
-fn a_piece_that_cannot_be_run_is_refused_naming_the_variant_and_the_piece() {
     let check = |p: Piece| variant("lamp", vec![p]).check().unwrap_err();
     let why = check(piece(
         Place::Config,
@@ -346,10 +341,49 @@ fn a_piece_that_cannot_be_run_is_refused_naming_the_variant_and_the_piece() {
     assert!(
         check(piece(Place::Config, "rules/x.md", Do::Add, Some(&big))).contains("variant lamp")
     );
+
+    let w = planned(&[variant("lamp", Vec::new())]);
+    assert_eq!(w.check_variants(VARIANT, "lamp"), Ok(()));
+    let why = w.check_variants(VARIANT, "rincewind").unwrap_err();
+    assert!(
+        why.contains("does not declare") && why.contains("lamp"),
+        "{why}"
+    );
+    assert_eq!(w.check_variants("model", "rincewind"), Ok(()));
+    assert!(
+        w.check_choice(VARIANT, &Value::Text("rincewind".into()))
+            .is_err()
+    );
+
+    for place in [Place::Config, Place::Work, Place::Brief] {
+        let path = if place == Place::Brief {
+            "end"
+        } else {
+            "AGENTS.md"
+        };
+        let alias = if place == Place::Brief {
+            path.to_string()
+        } else {
+            format!("./{path}")
+        };
+        let v = variant(
+            "watch",
+            vec![
+                piece(place, path, Do::Add, Some("Mind the dragons.")),
+                piece(place, &alias, Do::Add, Some("Check the lamps.")),
+            ],
+        );
+        assert!(
+            v.check()
+                .expect_err("ambiguous edits")
+                .contains("one change per path")
+        );
+    }
 }
 
 #[test]
-fn the_variant_setting_is_read_per_role_nearest_first() {
+fn the_variant_setting_is_read_per_role_nearest_first_and_a_launch_names_a_folder_only_for_config_or_work_pieces()
+ {
     let lamp = variant("lamp", vec![piece(Place::Brief, "end", Do::Add, Some("a"))]);
     let torch = variant(
         "torch",
@@ -384,26 +418,7 @@ fn the_variant_setting_is_read_per_role_nearest_first() {
 
     assert_eq!(author_launch(&w).variant, Some(torch));
     assert_eq!(reviewer_launch(&w).variant, Some(lamp));
-}
 
-#[test]
-fn an_undeclared_variant_is_refused() {
-    let w = planned(&[variant("lamp", Vec::new())]);
-    assert_eq!(w.check_variants(VARIANT, "lamp"), Ok(()));
-    let why = w.check_variants(VARIANT, "rincewind").unwrap_err();
-    assert!(
-        why.contains("does not declare") && why.contains("lamp"),
-        "{why}"
-    );
-    assert_eq!(w.check_variants("model", "rincewind"), Ok(()));
-    assert!(
-        w.check_choice(VARIANT, &Value::Text("rincewind".into()))
-            .is_err()
-    );
-}
-
-#[test]
-fn a_launch_names_a_folder_for_a_variant_with_config_or_work_pieces_only() {
     let folders = Some(std::path::PathBuf::from("/srv/state/variants"));
     let mut w = planned(&[
         variant(
@@ -499,7 +514,8 @@ fn a_resume_starts_fresh_when_the_variant_changed() {
 }
 
 #[test]
-fn agent_variant_records_digests_and_no_text() {
+fn an_agents_variant_is_recorded_as_sha_256_digests_without_text_and_round_trips_through_objects_and_replay()
+ {
     let secret = "Sam Vimes' rules, which the record never holds";
     let v = variant(
         "lamp",
@@ -548,10 +564,7 @@ fn agent_variant_records_digests_and_no_text() {
         },
     );
     assert_eq!(w.agents[&AgentId::new("author-1")].variant, Some(used));
-}
 
-#[test]
-fn variants_round_trip_through_objects_and_replay() {
     use crate::objects::{Object, ObjectKey};
     let lamp = variant("lamp", vec![piece(Place::Brief, "end", Do::Add, Some("a"))]);
     let w = planned(std::slice::from_ref(&lamp));
@@ -564,10 +577,7 @@ fn variants_round_trip_through_objects_and_replay() {
     let mut w = w;
     w.apply_at(0, &Event::VariantRemoved { id: "lamp".into() });
     assert!(w.variants.is_empty());
-}
 
-#[test]
-fn the_digest_is_sha_256() {
     assert_eq!(
         digest(""),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -581,32 +591,4 @@ fn the_digest_is_sha_256() {
         digest(long),
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     );
-}
-
-#[test]
-fn pieces_cannot_silently_overwrite_another_change_to_the_same_path() {
-    for place in [Place::Config, Place::Work, Place::Brief] {
-        let path = if place == Place::Brief {
-            "end"
-        } else {
-            "AGENTS.md"
-        };
-        let alias = if place == Place::Brief {
-            path.to_string()
-        } else {
-            format!("./{path}")
-        };
-        let v = variant(
-            "watch",
-            vec![
-                piece(place, path, Do::Add, Some("Mind the dragons.")),
-                piece(place, &alias, Do::Add, Some("Check the lamps.")),
-            ],
-        );
-        assert!(
-            v.check()
-                .expect_err("ambiguous edits")
-                .contains("one change per path")
-        );
-    }
 }

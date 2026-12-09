@@ -129,7 +129,8 @@ fn lapsed(events: &[Event]) -> Vec<&ClientLease> {
 }
 
 #[test]
-fn a_free_lease_is_taken_at_epoch_one_and_its_holder_takes_it_again_at_the_same_epoch() {
+fn a_free_lease_is_taken_at_epoch_one_again_by_its_holder_and_refused_to_another_naming_the_holder()
+{
     let mut host = Host::new(world(), Vec::new());
     let first = the_lease(send(&mut host, T0, &take("morpork", 4242, TERM)));
     assert_eq!(
@@ -163,10 +164,7 @@ fn a_free_lease_is_taken_at_epoch_one_and_its_holder_takes_it_again_at_the_same_
             leases: vec![again]
         }
     );
-}
 
-#[test]
-fn a_take_of_a_held_lease_is_refused_naming_its_holder_and_term() {
     let mut host = Host::new(world(), Vec::new());
     send(&mut host, T0, &take("morpork", 4242, TERM));
     for (machine, pid) in [("pseudopolis", 4242), ("morpork", 4243)] {
@@ -202,7 +200,7 @@ fn a_take_of_a_held_lease_is_refused_naming_its_holder_and_term() {
 }
 
 #[test]
-fn a_lease_not_renewed_lapses_once_and_the_next_holder_gets_the_next_epoch() {
+fn a_lease_not_renewed_lapses_once_before_the_next_take_at_the_next_epoch() {
     let mut host = Host::new(world(), Vec::new());
     send(&mut host, T0, &take("morpork", 4242, TERM));
     flushed(&mut host, T0);
@@ -265,10 +263,7 @@ fn a_lease_not_renewed_lapses_once_and_the_next_holder_gets_the_next_epoch() {
     );
     let third = the_lease(send(&mut host, at + 6, &take("pseudopolis", 9, TERM)));
     assert_eq!(third.epoch, 3);
-}
 
-#[test]
-fn a_take_after_a_term_passed_hears_the_lapse_first() {
     let mut host = Host::new(world(), Vec::new());
     send(&mut host, T0, &take("morpork", 4242, TERM));
     flushed(&mut host, T0);
@@ -286,7 +281,7 @@ fn a_take_after_a_term_passed_hears_the_lapse_first() {
 }
 
 #[test]
-fn a_renewal_or_a_give_at_a_stale_epoch_is_refused() {
+fn a_stale_epoch_an_agent_bad_names_and_terms_are_refused_and_anyone_may_read() {
     let mut host = Host::new(world(), Vec::new());
     send(&mut host, T0, &take("morpork", 4242, TERM));
     send(&mut host, T0 + 1, &give(1));
@@ -302,10 +297,7 @@ fn a_renewal_or_a_give_at_a_stale_epoch_is_refused() {
     assert!(events.is_empty(), "{events:?}");
     let held = send(&mut host, T0 + 4, &Command::Leases { project: ankh() });
     assert_eq!(the_lease(held).until_ms, T0 + 2 + TERM);
-}
 
-#[test]
-fn an_agent_is_refused_bad_names_and_terms_are_refused_and_anyone_may_read() {
     let mut w = world();
     let agent = AgentId::new("author-1");
     for command in [take("morpork", 1, TERM), renew(1, TERM), give(1)] {
@@ -440,7 +432,7 @@ fn a_daemon_that_takes_a_projects_claim_over_gives_its_held_leases_a_whole_term(
 }
 
 #[test]
-fn the_wire_forms_are_the_contracts() {
+fn the_wire_forms_are_the_contracts_and_a_project_being_removed_takes_no_lease() {
     for line in [
         r#"{"by":null,"command":{"command":"take_lease","project":"ankh","kind":"drive","key":"morpork","holder":{"machine":"morpork","pid":4242},"for_ms":180000}}"#,
         r#"{"by":null,"command":{"command":"renew_lease","project":"ankh","kind":"drive","key":"morpork","epoch":1,"for_ms":180000}}"#,
@@ -490,10 +482,7 @@ fn the_wire_forms_are_the_contracts() {
     let keyless: Command =
         serde_json::from_str(r#"{"command":"leases","project":"ankh"}"#).expect("a command");
     assert_eq!(keyless, Command::Leases { project: ankh() });
-}
 
-#[test]
-fn a_project_being_removed_takes_no_lease() {
     let mut w = world();
     for name in ["omit", "dawids-macbook-pro-2"] {
         assert!(w.take_lease(None, &take(name, 1, TERM)).is_ok(), "{name}");

@@ -2173,6 +2173,14 @@ pub(crate) mod tests {
     use crate::world::World;
 
     #[test]
+    fn a_refiner_is_told_the_effort_rule_the_persons_settings_the_plan_stage_text_and_to_read_the_default_branch()
+     {
+        the_refiners_brief_says_how_a_plan_sets_the_authors_effort();
+        the_refiners_brief_names_the_settings_only_a_person_sets();
+        a_refiner_is_told_the_projects_plan_stage_text();
+        a_refiner_reads_the_default_branch_not_the_files_in_its_folder();
+    }
+
     fn the_refiners_brief_says_how_a_plan_sets_the_authors_effort() {
         let id = IssueId::new("ankh", "1");
         let mut world = World::default();
@@ -2204,7 +2212,6 @@ pub(crate) mod tests {
         assert!(!brief.task.contains("model: opus"), "{}", brief.task);
     }
 
-    #[test]
     fn the_refiners_brief_names_the_settings_only_a_person_sets() {
         let id = IssueId::new("ankh", "1");
         let mut world = World::default();
@@ -2307,6 +2314,13 @@ pub(crate) mod tests {
     const WATCH_RULES: &str = "watch's own instructions:\n";
 
     #[test]
+    fn each_role_hears_its_own_stage_text_and_a_reader_leaves_its_folder_or_shared_checkout_alone()
+    {
+        each_role_is_told_its_own_stages_text_from_the_projects_stage_file_and_no_other();
+        a_reader_is_told_to_leave_its_folder_alone_held_or_not();
+        a_reader_in_a_checkout_its_projects_readers_share_reads_the_files_there();
+    }
+
     fn each_role_is_told_its_own_stages_text_from_the_projects_stage_file_and_no_other() {
         let mut issue = lamp_issue();
         issue.plan = Some(plan_of(vec!["the lamp is lit".into()]));
@@ -2343,7 +2357,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn a_reader_is_told_to_leave_its_folder_alone_held_or_not() {
         let issue = lamp_issue();
         let told = [
@@ -2403,6 +2416,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reviewer_hears_the_checks_its_stage_text_the_last_rounds_points_and_what_changed_since_its_head()
+     {
+        a_reviewer_hears_the_plans_checks_and_its_projects_stage_text_on_every_round();
+        a_reviewer_is_told_the_checks_and_the_points_of_the_round_before_by_number();
+        a_reviewer_told_of_a_commit_pushed_in_review_judges_what_changed_since_its_head();
+    }
+
     fn a_reviewer_hears_the_plans_checks_and_its_projects_stage_text_on_every_round() {
         let id = IssueId::new("watch", "7");
         let mut world = World::default();
@@ -2471,7 +2491,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_reviewer_is_told_the_checks_and_the_points_of_the_round_before_by_number() {
         let mut issue = lamp_issue();
         issue.plan = Some(Plan {
@@ -2523,6 +2542,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_arbiter_hears_the_checks_and_the_rounds_that_fit_the_last_cut_between_characters() {
+        an_arbiter_hears_the_plans_checks_the_issue_and_its_projects_stage_text();
+        an_arbiters_rounds_take_the_room_the_rest_of_its_brief_leaves();
+        a_last_round_too_long_for_an_arbiters_brief_is_cut_between_characters();
+    }
+
     fn an_arbiter_hears_the_plans_checks_the_issue_and_its_projects_stage_text() {
         let id = IssueId::new("watch", "12");
         let mut world = World::default();
@@ -2617,6 +2642,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_brief_says_to_record_choices_stop_when_told_and_how_to_reach_the_issues_agents() {
+        the_refiner_author_and_reviewer_are_told_to_record_choices_and_carry_on();
+        every_brief_says_to_stop_when_a_person_says_so_before_the_kept_rules();
+        each_role_of_an_issue_is_told_how_to_reach_the_others_of_that_issue_only();
+        a_reminder_names_the_step_command_and_how_to_reach_the_issues_agents();
+    }
+
     fn the_refiner_author_and_reviewer_are_told_to_record_choices_and_carry_on() {
         let issue = lamp_issue();
         let mut reviewed = issue.clone();
@@ -2763,7 +2795,6 @@ pub(crate) mod tests {
         (rounds, listed)
     }
 
-    #[test]
     fn an_arbiters_rounds_take_the_room_the_rest_of_its_brief_leaves() {
         let id = IssueId::new("watch", "12");
         let reviews = ten_rounds();
@@ -2846,7 +2877,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn a_last_round_too_long_for_an_arbiters_brief_is_cut_between_characters() {
         let mut sizes = Vec::new();
         for pad in ["", "a", "ab"] {
@@ -2893,6 +2923,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_break_makes_no_numbered_line_and_a_long_item_is_cut_between_characters() {
+        a_line_break_in_a_point_or_reply_makes_no_numbered_line_for_a_reviewer();
+        a_line_break_in_a_check_or_a_fix_point_makes_no_numbered_line();
+        an_item_over_a_thousand_characters_is_cut_between_characters_with_its_pointer();
+    }
+
     fn a_line_break_in_a_point_or_reply_makes_no_numbered_line_for_a_reviewer() {
         let mut issue = lamp_issue();
         issue.stage = Stage::InReview { round: 2 };
@@ -2918,6 +2954,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_author_is_told_how_to_read_the_issue_and_to_reply_to_each_point() {
+        an_author_fixing_a_review_round_is_told_to_reply_to_each_point();
+        an_author_is_told_how_to_read_the_issue();
+    }
+
     fn an_author_fixing_a_review_round_is_told_to_reply_to_each_point() {
         let reply = "--reply \"<reply to point 1>\" --reply \"<reply to point 2>\"";
         let points = vec!["light it at dusk".to_string(), "trim the wick".into()];
@@ -2987,7 +3028,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn an_author_is_told_how_to_read_the_issue() {
         let brief = lamp_task(Role::Author, &lamp_issue());
         assert!(
@@ -3094,6 +3134,15 @@ pub(crate) mod tests {
     ];
 
     #[test]
+    fn an_author_opens_a_pull_request_only_where_the_issue_has_none_and_is_told_each_branch() {
+        the_first_authors_brief_asks_for_a_new_pull_request();
+        a_new_author_is_given_the_issues_pull_request_and_told_not_to_open_another();
+        a_new_author_is_given_every_pull_request_and_pushes_to_those_not_merged();
+        a_new_author_opens_a_pull_request_only_where_the_issue_has_none();
+        the_pull_requests_not_the_stage_decide_what_an_author_is_told_to_open();
+        an_author_is_told_its_pull_requests_branch_and_how_to_check_it_out();
+    }
+
     fn the_first_authors_brief_asks_for_a_new_pull_request() {
         assert_eq!(
             before_stop(&without_how_to_note(
@@ -3153,7 +3202,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_new_author_is_given_the_issues_pull_request_and_told_not_to_open_another() {
         for held in [&TWO_HELD[..0], &TWO_HELD[..1]] {
             let task = author_task(held, &[("watch", "ankh-morpork/watch", "57", false)]);
@@ -3178,7 +3226,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn a_new_author_is_given_every_pull_request_and_pushes_to_those_not_merged() {
         let task = author_task(
             &TWO_HELD,
@@ -3222,7 +3269,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_new_author_opens_a_pull_request_only_where_the_issue_has_none() {
         let task = author_task(&TWO_HELD, &[("watch", "ankh-morpork/watch", "57", false)]);
         assert!(
@@ -3254,7 +3300,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn the_pull_requests_not_the_stage_decide_what_an_author_is_told_to_open() {
         let pulls = [("watch", "ankh-morpork/watch", "57", false)];
         let task = author_task_in(Stage::Working, &TWO_HELD[..1], &pulls);
@@ -3300,7 +3345,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn an_author_is_told_its_pull_requests_branch_and_how_to_check_it_out() {
         let night = Some("watch-12-night-shift");
         let fixing = Stage::Fixing { round: 1 };
@@ -3401,7 +3445,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn each_role_of_an_issue_is_told_how_to_reach_the_others_of_that_issue_only() {
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
             let task = write(
@@ -3447,6 +3490,11 @@ pub(crate) mod tests {
         in review, and its reviewer judges the head you push once its checks pass.";
 
     #[test]
+    fn an_author_working_while_its_issue_is_in_review_pushes_and_runs_no_ready() {
+        an_author_told_or_resumed_while_its_issue_is_in_review_pushes_and_runs_no_ready();
+        an_author_fixing_ci_on_a_commit_pushed_in_review_pushes_again_and_runs_no_ready();
+    }
+
     fn an_author_told_or_resumed_while_its_issue_is_in_review_pushes_and_runs_no_ready() {
         let issue = lamp_in_review("c0ffee");
         let point = crate::model::Message {
@@ -3481,7 +3529,6 @@ pub(crate) mod tests {
         assert_eq!(told_on(&issue, &to_reviewer), told(&to_reviewer));
     }
 
-    #[test]
     fn an_author_fixing_ci_on_a_commit_pushed_in_review_pushes_again_and_runs_no_ready() {
         let mut issue = lamp_in_review("deadbeef");
         issue.checks_ok = Some(false);
@@ -3523,7 +3570,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_reviewer_told_of_a_commit_pushed_in_review_judges_what_changed_since_its_head() {
         let mut issue = lamp_in_review("feedface0123456789abcdef");
         issue
@@ -3550,7 +3596,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_reminder_names_the_step_command_and_how_to_reach_the_issues_agents() {
         let id = lamp_issue().id;
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
@@ -3570,7 +3615,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn a_refiner_is_told_the_projects_plan_stage_text() {
         let brief = ruled_task(Role::Refiner, &lamp_issue());
         assert!(
@@ -3601,7 +3645,6 @@ pub(crate) mod tests {
             .collect()
     }
 
-    #[test]
     fn a_refiner_reads_the_default_branch_not_the_files_in_its_folder() {
         let code = "Read the code it touches at the head of the repository's default branch with \
                     temet-work show and temet-work search, not as the files in this folder stand.";
@@ -3632,7 +3675,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn a_reader_in_a_checkout_its_projects_readers_share_reads_the_files_there() {
         let here = ReadersFolder::Checkout(lamp_issue().id.project.clone());
         let place = |reads: &ReadersFolder| Workplace {
@@ -3724,6 +3766,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_investigator_reads_through_temet_work_its_projects_and_milestone_and_no_merged_pull_requests()
+     {
+        an_investigator_reads_through_temet_work_not_a_checkout();
+        the_investigator_brief_names_projects_and_milestone();
+        an_investigator_reads_no_merged_pull_requests_for_defects();
+    }
+
     fn an_investigator_reads_through_temet_work_not_a_checkout() {
         let docs_and_code = "Read each repository's docs and code at the head of its default \
                              branch with temet-work show and temet-work search, not as the files \
@@ -3859,7 +3908,6 @@ pub(crate) mod tests {
             .task
     }
 
-    #[test]
     fn the_investigator_brief_names_projects_and_milestone() {
         let t = task(&investigating());
         for line in [
@@ -3912,7 +3960,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn an_investigator_reads_no_merged_pull_requests_for_defects() {
         let t = task(&investigating());
         assert!(!t.contains("3. "), "{t}");
@@ -3926,11 +3973,23 @@ pub(crate) mod tests {
                                   kept rule whole, under Rules.\n";
 
     #[test]
+    fn no_brief_is_over_the_limit_and_long_parts_keep_their_numbers_and_the_plans_checks() {
+        no_brief_is_over_the_limit_whatever_the_size_of_its_parts();
+        a_block_of_80_long_points_keeps_all_80_numbers_in_four_texts_under_the_limit();
+        ten_rounds_forty_checks_and_forty_rules_keep_three_briefs_under_128_kib();
+        a_projects_rules_near_the_limit_are_cut_and_the_plans_checks_stay_whole();
+    }
+
     fn no_brief_is_over_the_limit_whatever_the_size_of_its_parts() {
-        let rules = two_kb("rule", 200);
-        let points = two_kb("point", 200);
+        let long = |what: &str| -> Vec<String> {
+            (1..=200)
+                .map(|i| format!("{what} {i}: {}", "x".repeat(fit::ITEM_CHARS)))
+                .collect()
+        };
+        let rules = long("rule");
+        let points = long("point");
         let mut answered = block_of(1, points.clone());
-        answered.replies = two_kb("reply", 200);
+        answered.replies = long("reply");
         let pulls: Vec<Pulled> = (1..=20)
             .map(|n| Pulled {
                 branch: Some(format!("watch-31-lamp-{n}")),
@@ -3946,7 +4005,7 @@ pub(crate) mod tests {
             })
             .collect();
         let mut issue = lamp_issue();
-        issue.plan = Some(plan_of(two_kb("check", 200)));
+        issue.plan = Some(plan_of(long("check")));
         let brief = |role, issue: &Issue| {
             let place = Workplace {
                 held: held.clone(),
@@ -4055,7 +4114,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn an_item_over_a_thousand_characters_is_cut_between_characters_with_its_pointer() {
         let long = |what: &str| {
             let mut text = format!("{what}: ");
@@ -4206,7 +4264,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_block_of_80_long_points_keeps_all_80_numbers_in_four_texts_under_the_limit() {
         let points = two_kb("point", 80);
         let mut issue = lamp_issue();
@@ -4248,7 +4305,6 @@ pub(crate) mod tests {
         assert!(fixed.contains(&reply_flags(80)), "{fixed}");
     }
 
-    #[test]
     fn ten_rounds_forty_checks_and_forty_rules_keep_three_briefs_under_128_kib() {
         let id = IssueId::new("watch", "12");
         let rules = two_kb("rule", 40);
@@ -4278,7 +4334,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn a_line_break_in_a_check_or_a_fix_point_makes_no_numbered_line() {
         let broken = "\n2. dry lamp refused";
         let point = format!("trim the wick{broken}");
@@ -4349,7 +4404,6 @@ pub(crate) mod tests {
             "{task}"
         );
     }
-    #[test]
     fn every_brief_says_to_stop_when_a_person_says_so_before_the_kept_rules() {
         let issue = lamp_issue();
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
@@ -4393,6 +4447,15 @@ pub(crate) mod tests {
                           - Sam Vimes signs the oil log\n";
 
     #[test]
+    fn each_role_lists_the_persons_checks_cut_and_counted_as_the_plans_are_and_none_without_them() {
+        a_refiners_brief_lists_the_persons_checks_as_points_its_plan_must_hold();
+        an_authors_brief_lists_the_persons_checks_beside_the_plans();
+        a_reviewers_brief_lists_the_persons_checks();
+        an_arbiters_brief_lists_the_persons_checks();
+        a_brief_for_an_issue_with_no_persons_checks_has_no_such_part();
+        the_persons_checks_too_long_for_the_room_are_cut_and_counted_as_the_plans_are();
+    }
+
     fn a_refiners_brief_lists_the_persons_checks_as_points_its_plan_must_hold() {
         let task = lamp_task(Role::Refiner, &lamp_held_to(&PERSONS, Stage::Refining));
         assert!(
@@ -4410,7 +4473,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn an_authors_brief_lists_the_persons_checks_beside_the_plans() {
         let task = lamp_task(Role::Author, &lamp_held_to(&PERSONS, Stage::Working));
         assert!(
@@ -4422,7 +4484,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_reviewers_brief_lists_the_persons_checks() {
         let task = lamp_task(
             Role::Reviewer,
@@ -4434,7 +4495,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn an_arbiters_brief_lists_the_persons_checks() {
         let task = lamp_task(
             Role::Arbiter,
@@ -4449,7 +4509,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn a_brief_for_an_issue_with_no_persons_checks_has_no_such_part() {
         for (role, stage) in [
             (Role::Refiner, Stage::Refining),
@@ -4462,9 +4521,10 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn the_persons_checks_too_long_for_the_room_are_cut_and_counted_as_the_plans_are() {
-        let long = two_kb("person's check", 600);
+        let long: Vec<String> = (1..=600)
+            .map(|i| format!("person's check {i}: {}", "x".repeat(fit::ITEM_CHARS)))
+            .collect();
         let persons: Vec<(&str, &str)> = long.iter().map(|c| (c.as_str(), "")).collect();
         for (role, stage) in [
             (Role::Refiner, Stage::Refining),
@@ -4494,7 +4554,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn a_projects_rules_near_the_limit_are_cut_and_the_plans_checks_stay_whole() {
         let mut issue = lamp_issue();
         let checks: Vec<String> = (1..=40)

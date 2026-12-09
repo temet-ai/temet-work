@@ -59,6 +59,24 @@ fn starts_a_reviewer(e: &Effect) -> bool {
 }
 
 #[test]
+fn a_block_goes_to_the_arbiter_at_once_and_its_ruling_sends_back_only_the_upheld_points() {
+    a_block_whose_points_name_no_done_when_is_taken_as_an_approve();
+    a_recorded_block_goes_to_the_arbiter_at_once();
+    a_ruling_with_one_point_upheld_and_one_rejected_sends_the_author_only_the_upheld_point();
+    a_ruling_with_no_point_upheld_merges();
+    a_ruling_that_leaves_a_point_unruled_is_refused();
+}
+
+#[test]
+fn after_a_fix_ruling_the_next_head_merges_with_no_reviewer_and_nothing_waits_on_a_person() {
+    a_fix_ruling_then_the_authors_next_head_passing_ci_tries_the_merge_with_no_reviewer();
+    a_ruling_sends_a_message_that_asks_no_answer_to_each_running_agent_of_the_issue();
+    a_ruling_waiting_for_a_reviewer_that_ended_starts_no_reviewer();
+    ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does();
+    an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue();
+    a_fix_ruling_waives_the_review_and_leaves_nothing_waiting_on_a_person();
+}
+
 fn a_block_whose_points_name_no_done_when_is_taken_as_an_approve() {
     let mut w = under_new_rules();
     let effects = block(&mut w, None);
@@ -73,7 +91,6 @@ fn a_block_whose_points_name_no_done_when_is_taken_as_an_approve() {
     assert_eq!(review.points, [LAMP, BELL], "the advice is kept");
 }
 
-#[test]
 fn a_recorded_block_goes_to_the_arbiter_at_once() {
     let mut w = under_new_rules();
     let effects = block(&mut w, Some(vec![1]));
@@ -99,7 +116,6 @@ fn a_recorded_block_goes_to_the_arbiter_at_once() {
     );
 }
 
-#[test]
 fn a_ruling_with_one_point_upheld_and_one_rejected_sends_the_author_only_the_upheld_point() {
     let mut w = arbitrating();
     rule(
@@ -116,7 +132,6 @@ fn a_ruling_with_one_point_upheld_and_one_rejected_sends_the_author_only_the_uph
     assert_eq!(ruling.kind, DecisionKind::Ruling { approve: false });
 }
 
-#[test]
 fn a_ruling_with_no_point_upheld_merges() {
     let mut w = arbitrating();
     let (_, effects) = rule(&mut w, "1 rejected: the lamp is lit\n2 rejected: no bell");
@@ -127,7 +142,6 @@ fn a_ruling_with_no_point_upheld_merges() {
     );
 }
 
-#[test]
 fn a_ruling_that_leaves_a_point_unruled_is_refused() {
     let w = arbitrating();
     let command = Command::Rule {
@@ -144,7 +158,6 @@ fn a_ruling_that_leaves_a_point_unruled_is_refused() {
     );
 }
 
-#[test]
 fn a_fix_ruling_then_the_authors_next_head_passing_ci_tries_the_merge_with_no_reviewer() {
     let mut w = arbitrating();
     let (_, mut seen) = rule(&mut w, "1 upheld: the dusk test fails\n2 rejected: no bell");
@@ -172,7 +185,6 @@ fn a_fix_ruling_then_the_authors_next_head_passing_ci_tries_the_merge_with_no_re
     assert_eq!(w.issues[&watch_12()].stage, Stage::Merging);
 }
 
-#[test]
 fn a_ruling_sends_a_message_that_asks_no_answer_to_each_running_agent_of_the_issue() {
     let mut w = arbitrating();
     let (events, effects) = rule(&mut w, "1 upheld: the dusk test fails\n2 rejected: no bell");
@@ -205,7 +217,6 @@ fn a_ruling_sends_a_message_that_asks_no_answer_to_each_running_agent_of_the_iss
     assert!(!typed.contains("Answer it before you go on"), "{typed}");
 }
 
-#[test]
 fn a_ruling_waiting_for_a_reviewer_that_ended_starts_no_reviewer() {
     let mut w = arbitrating();
     rule(&mut w, "1 upheld: the dusk test fails\n2 rejected: no bell");
@@ -220,7 +231,6 @@ fn a_ruling_waiting_for_a_reviewer_that_ended_starts_no_reviewer() {
     )));
 }
 
-#[test]
 fn ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does() {
     for text in [
         "ok",
@@ -252,7 +262,6 @@ fn ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does() {
     assert!(crate::brief::told(&question).contains("Answer it before you go on"));
 }
 
-#[test]
 fn an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue() {
     let (mut w, mut log) = in_review();
     let blocked = Event::ReviewFinished {
@@ -290,7 +299,6 @@ fn an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue() {
     assert_eq!(replayed.issues[&watch_12()], before);
 }
 
-#[test]
 fn a_fix_ruling_waives_the_review_and_leaves_nothing_waiting_on_a_person() {
     let mut w = arbitrating();
     rule(&mut w, "1 upheld: the dusk test fails\n2 rejected: no bell");

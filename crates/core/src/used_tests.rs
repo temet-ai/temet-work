@@ -195,7 +195,7 @@ fn an_ended_agent_logs_its_last_reading_and_a_replay_gives_the_same_totals() {
 }
 
 #[test]
-fn a_resumed_agent_counts_only_what_it_added() {
+fn a_resumed_agent_counts_only_what_it_added_and_never_below_zero() {
     let (mut h, _) = host(
         vec![
             vec![ended("author-1", true)],
@@ -237,10 +237,7 @@ fn a_resumed_agent_counts_only_what_it_added() {
             cost_cents: Some(900),
         }]
     );
-}
 
-#[test]
-fn the_cost_a_resumed_agent_added_is_taken_only_when_both_are_known_and_never_below_zero() {
     let mut events: Vec<Event> = setup();
     events.push(started("author-1", Role::Author, "vimes", "sonnet"));
     events.push(used("author-1", 120_000, Some(450)));
@@ -266,7 +263,7 @@ fn the_cost_a_resumed_agent_added_is_taken_only_when_both_are_known_and_never_be
 }
 
 #[test]
-fn a_parked_end_logs_the_reading_it_had_when_parked() {
+fn a_parked_end_logs_its_parked_reading_and_an_end_with_none_or_a_second_end_logs_no_used() {
     let mut events = setup();
     events.push(started("author-1", Role::Author, "vimes", "sonnet"));
     events.push(Event::IssueSynced {
@@ -329,10 +326,7 @@ fn a_parked_end_logs_the_reading_it_had_when_parked() {
     );
     let u = h.world().agents[&agent("author-1")].used.expect("used");
     assert_eq!((u.tokens, u.cost_cents), (120_000, Some(450)));
-}
 
-#[test]
-fn an_end_with_no_reading_logs_no_used_event() {
     let (mut h, _) = host(vec![vec![ended("author-1", false)]], &[]);
     h.handle(1, started("author-1", Role::Author, "vimes", "sonnet"))
         .expect("started");
@@ -341,10 +335,7 @@ fn an_end_with_no_reading_logs_no_used_event() {
     assert!(events.contains(&ended("author-1", false)));
     assert!(!events.iter().any(|e| matches!(e, Event::AgentUsed { .. })));
     assert!(by_role(h.world(), &ankh("1")).is_empty());
-}
 
-#[test]
-fn an_agent_that_already_ended_or_already_has_used_logs_no_second_one() {
     let (mut h, _) = host(
         vec![
             vec![ended("author-1", false)],

@@ -42,7 +42,7 @@ fn lease(holder: Option<&str>) -> ClientLease {
 }
 
 #[test]
-fn a_quiet_hour_of_reads_renewals_and_a_few_writes_opens_nothing() {
+fn a_quiet_hour_opens_nothing_and_readings_list_the_loop_even_when_idle() {
     let mut health = Health::new(Budgets::default());
     for s in (0..3_600u64).step_by(10) {
         let now = T0 + s * 1_000;
@@ -56,10 +56,22 @@ fn a_quiet_hour_of_reads_renewals_and_a_few_writes_opens_nothing() {
     let changed = health.update(T0 + 60 * MIN);
     assert_eq!(changed, Changed::default());
     assert!(health.readings(T0 + 60 * MIN).iter().all(|r| !r.over));
+
+    let health = Health::new(Budgets::default());
+    let readings = health.readings(T0);
+    assert_eq!(
+        readings.iter().map(|r| r.what.as_str()).collect::<Vec<_>>(),
+        ["loop busy", "view building", "views built"]
+    );
+    let said = text(&readings);
+    assert!(
+        said.starts_with("ok    loop busy: 0% of the last 10 minutes, budget 20\n"),
+        "{said}"
+    );
 }
 
 #[test]
-fn a_summary_rewritten_every_thirty_seconds_opens_one_problem_naming_the_record() {
+fn record_writes_over_budget_or_unchanged_open_one_problem_naming_the_record_once() {
     let mut health = Health::new(Budgets::default());
     let mut opened = Vec::new();
     for i in 0..240u64 {
@@ -77,10 +89,7 @@ fn a_summary_rewritten_every_thirty_seconds_opens_one_problem_naming_the_record(
         opened[0].1.contains("61 in the last hour, budget 60"),
         "{opened:?}"
     );
-}
 
-#[test]
-fn the_same_body_written_again_and_again_is_counted_as_unchanged() {
     let mut health = Health::new(Budgets::default());
     let same = summary(1);
     let mut opened = Vec::new();
@@ -93,10 +102,31 @@ fn the_same_body_written_again_and_again_is_counted_as_unchanged() {
         opened[0].0,
         "health: unchanged record writes summary/issues/276 of ankh"
     );
+
+    let mut health = Health::new(Budgets::default());
+    for i in 0..(SOURCES as u64 + 10) {
+        health.command(
+            T0,
+            &Command::SetRecord {
+                project: ProjectId::new("ankh"),
+                kind: "notice".into(),
+                key: format!("n/{i}"),
+                body: serde_json::json!(i),
+                version: None,
+            },
+            false,
+        );
+    }
+    let writes = health
+        .readings(T0)
+        .into_iter()
+        .filter(|r| r.what == "record writes")
+        .count();
+    assert_eq!(writes, SOURCES);
 }
 
 #[test]
-fn refused_start_steps_retried_at_once_open_a_problem_for_that_command() {
+fn refused_or_over_budget_change_requests_open_a_problem_for_their_command_and_reads_do_not() {
     let mut health = Health::new(Budgets::default());
     for i in 0..31u64 {
         health.command(T0 + i * 1_000, &start_step(), true);
@@ -110,10 +140,34 @@ fn refused_start_steps_retried_at_once_open_a_problem_for_that_command() {
             .collect::<Vec<_>>(),
         ["health: refused requests start_step of ankh"]
     );
+
+    let mut health = Health::new(Budgets::default());
+    for i in 0..2_000u64 {
+        health.command(T0 + i * 1_000, &Command::Status, false);
+    }
+    assert_eq!(health.update(T0 + 2_000_000), Changed::default());
+    for i in 0..601u64 {
+        health.command(T0 + i * 5_000, &start_step(), false);
+    }
+    let changed = health.update(T0 + 601 * 5_000);
+    assert_eq!(
+        changed
+            .opened
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>(),
+        ["health: change requests start_step of ankh"]
+    );
+    assert!(
+        changed.opened[0]
+            .1
+            .contains("601 in the last hour, budget 600")
+    );
 }
 
 #[test]
-fn a_lease_taken_anew_over_and_over_opens_a_lease_churn_problem() {
+fn leases_that_churn_or_lapse_are_problems_until_taken_again_or_past_their_term_and_a_given_lease_is_none()
+ {
     let mut health = Health::new(Budgets::default());
     for i in 0..31u64 {
         let now = T0 + i * MIN;
@@ -139,10 +193,7 @@ fn a_lease_taken_anew_over_and_over_opens_a_lease_churn_problem() {
             .collect::<Vec<_>>(),
         ["health: lease takes drive/mac of ankh"]
     );
-}
 
-#[test]
-fn a_lease_that_lapses_is_a_problem_until_it_is_taken_again() {
     let mut health = Health::new(Budgets::default());
     health.events(
         T0,
@@ -178,10 +229,7 @@ fn a_lease_that_lapses_is_a_problem_until_it_is_taken_again() {
     let changed = health.update(back);
     assert_eq!(changed.cleared.len(), 1, "{changed:?}");
     assert!(health.problems().is_empty());
-}
 
-#[test]
-fn a_given_lease_is_no_problem() {
     let mut health = Health::new(Budgets::default());
     health.events(
         T0,
@@ -197,6 +245,28 @@ fn a_given_lease_is_no_problem() {
         &[(T0 + MIN, Event::LeaseGiven { lease: lease(None) })],
     );
     assert_eq!(health.update(T0 + 10 * MIN), Changed::default());
+
+    let mut health = Health::new(Budgets::default());
+    health.events(T0, &[(T0, Event::LeaseLapsed { lease: lease(None) })]);
+    assert_eq!(health.update(T0).opened.len(), 1);
+    assert_eq!(health.update(T0 + LAPSED_TERM_MS - 1), Changed::default());
+    assert_eq!(health.update(T0 + LAPSED_TERM_MS).cleared.len(), 1);
+
+    let mut health = Health::new(Budgets::default());
+    for i in 0..(SOURCES as u64 + 5) {
+        let mut l = lease(None);
+        l.key = format!("mac-{i}");
+        health.events(T0 + i, &[(T0 + i, Event::LeaseLapsed { lease: l })]);
+    }
+    let lapsed: Vec<String> = health
+        .update(T0 + SOURCES as u64 + 5)
+        .opened
+        .into_iter()
+        .map(|(k, _)| k)
+        .filter(|k| k.contains("lease lapsed"))
+        .collect();
+    assert_eq!(lapsed.len(), SOURCES);
+    assert!(!lapsed.contains(&"health: lease lapsed drive/mac-0 of ankh".to_string()));
 }
 
 #[test]
@@ -233,7 +303,8 @@ fn a_problem_open_less_than_its_hold_stays_open_when_the_reading_drops() {
 }
 
 #[test]
-fn a_daemon_that_restarted_over_and_over_is_a_problem_naming_why() {
+fn a_daemon_that_restarted_over_and_over_is_a_problem_naming_why_until_ten_minutes_after_its_start()
+{
     let mut text = String::new();
     for i in 0..24u64 {
         text.push_str(
@@ -257,6 +328,18 @@ fn a_daemon_that_restarted_over_and_over_is_a_problem_naming_why() {
     assert_eq!(changed.opened.len(), 1);
     assert_eq!(changed.opened[0].0, "health: daemon starts");
     assert!(changed.opened[0].1.contains("0042_clacks.sql"));
+
+    let text: String = (0..5u64)
+        .map(|i| format!("{}\tstarted\tabc\n", T0 + i * 10_000))
+        .collect();
+    let started = T0 + 40_000;
+    let mut health = Health::new(Budgets::default());
+    health.set_restarts(Restarts::of(&text, started));
+    assert_eq!(health.update(started).opened.len(), 1);
+    assert_eq!(health.update(started + 9 * MIN), Changed::default());
+    let changed = health.update(started + crate::starts::WINDOW_MS);
+    assert_eq!(changed.cleared.len(), 1, "{changed:?}");
+    assert!(health.problems().is_empty());
 }
 
 #[test]
@@ -286,72 +369,7 @@ fn a_clients_problem_opens_at_once_clears_at_once_and_lapses_unless_reported_aga
 }
 
 #[test]
-fn readings_list_the_loop_even_when_idle_and_text_marks_those_over() {
-    let health = Health::new(Budgets::default());
-    let readings = health.readings(T0);
-    assert_eq!(
-        readings.iter().map(|r| r.what.as_str()).collect::<Vec<_>>(),
-        ["loop busy", "view building", "views built"]
-    );
-    let said = text(&readings);
-    assert!(
-        said.starts_with("ok    loop busy: 0% of the last 10 minutes, budget 20\n"),
-        "{said}"
-    );
-}
-
-#[test]
-fn a_record_key_is_named_once_however_many_sources_there_are() {
-    let mut health = Health::new(Budgets::default());
-    for i in 0..(SOURCES as u64 + 10) {
-        health.command(
-            T0,
-            &Command::SetRecord {
-                project: ProjectId::new("ankh"),
-                kind: "notice".into(),
-                key: format!("n/{i}"),
-                body: serde_json::json!(i),
-                version: None,
-            },
-            false,
-        );
-    }
-    let writes = health
-        .readings(T0)
-        .into_iter()
-        .filter(|r| r.what == "record writes")
-        .count();
-    assert_eq!(writes, SOURCES);
-}
-
-#[test]
-fn change_requests_of_one_kind_over_the_hourly_budget_open_a_problem_and_reads_do_not() {
-    let mut health = Health::new(Budgets::default());
-    for i in 0..2_000u64 {
-        health.command(T0 + i * 1_000, &Command::Status, false);
-    }
-    assert_eq!(health.update(T0 + 2_000_000), Changed::default());
-    for i in 0..601u64 {
-        health.command(T0 + i * 5_000, &start_step(), false);
-    }
-    let changed = health.update(T0 + 601 * 5_000);
-    assert_eq!(
-        changed
-            .opened
-            .iter()
-            .map(|(k, _)| k.as_str())
-            .collect::<Vec<_>>(),
-        ["health: change requests start_step of ankh"]
-    );
-    assert!(
-        changed.opened[0]
-            .1
-            .contains("601 in the last hour, budget 600")
-    );
-}
-
-#[test]
-fn views_taking_over_five_percent_of_ten_minutes_open_a_view_building_problem() {
+fn views_over_five_percent_of_ten_minutes_or_over_six_hundred_open_their_problem() {
     let mut health = Health::new(Budgets::default());
     for i in 0..400u64 {
         health.view_built(T0 + i * 1_500, 100);
@@ -364,10 +382,7 @@ fn views_taking_over_five_percent_of_ten_minutes_open_a_view_building_problem() 
             .1
             .contains("6% of the last 10 minutes, budget 5")
     );
-}
 
-#[test]
-fn more_than_six_hundred_views_in_ten_minutes_open_a_views_built_problem() {
     let mut health = Health::new(Budgets::default());
     for i in 0..601u64 {
         health.view_built(T0 + i * 900, 0);
@@ -375,47 +390,4 @@ fn more_than_six_hundred_views_in_ten_minutes_open_a_views_built_problem() {
     let changed = health.update(T0 + 601 * 900);
     let keys: Vec<&str> = changed.opened.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(keys, ["health: views built"], "{changed:?}");
-}
-
-#[test]
-fn the_restart_problem_clears_ten_minutes_after_the_daemons_start() {
-    let text: String = (0..5u64)
-        .map(|i| format!("{}\tstarted\tabc\n", T0 + i * 10_000))
-        .collect();
-    let started = T0 + 40_000;
-    let mut health = Health::new(Budgets::default());
-    health.set_restarts(Restarts::of(&text, started));
-    assert_eq!(health.update(started).opened.len(), 1);
-    assert_eq!(health.update(started + 9 * MIN), Changed::default());
-    let changed = health.update(started + crate::starts::WINDOW_MS);
-    assert_eq!(changed.cleared.len(), 1, "{changed:?}");
-    assert!(health.problems().is_empty());
-}
-
-#[test]
-fn a_lapsed_lease_nobody_takes_again_stops_being_a_problem_after_its_term() {
-    let mut health = Health::new(Budgets::default());
-    health.events(T0, &[(T0, Event::LeaseLapsed { lease: lease(None) })]);
-    assert_eq!(health.update(T0).opened.len(), 1);
-    assert_eq!(health.update(T0 + LAPSED_TERM_MS - 1), Changed::default());
-    assert_eq!(health.update(T0 + LAPSED_TERM_MS).cleared.len(), 1);
-}
-
-#[test]
-fn the_lapsed_leases_kept_stay_under_the_cap_dropping_the_oldest() {
-    let mut health = Health::new(Budgets::default());
-    for i in 0..(SOURCES as u64 + 5) {
-        let mut l = lease(None);
-        l.key = format!("mac-{i}");
-        health.events(T0 + i, &[(T0 + i, Event::LeaseLapsed { lease: l })]);
-    }
-    let lapsed: Vec<String> = health
-        .update(T0 + SOURCES as u64 + 5)
-        .opened
-        .into_iter()
-        .map(|(k, _)| k)
-        .filter(|k| k.contains("lease lapsed"))
-        .collect();
-    assert_eq!(lapsed.len(), SOURCES);
-    assert!(!lapsed.contains(&"health: lease lapsed drive/mac-0 of ankh".to_string()));
 }

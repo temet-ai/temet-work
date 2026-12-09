@@ -273,6 +273,23 @@ fn merged_12() -> Event {
 }
 
 #[test]
+fn missing_asks_again_to_stop_every_agent_whose_work_is_over_and_no_agent_still_needed() {
+    missing_asks_again_to_stop_the_author_reviewer_and_arbiter_once_the_issue_merged();
+    missing_asks_again_to_stop_the_agents_of_an_issue_closed_in_its_tracker();
+    missing_asks_again_to_stop_a_refiner_whose_plan_is_in();
+    missing_asks_again_to_stop_an_investigator_whose_investigation_ended();
+    missing_asks_again_to_stop_no_agent_that_is_still_needed();
+    missing_asks_again_to_stop_the_old_author_of_a_reopened_issue();
+    missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new();
+}
+
+#[test]
+fn an_author_still_running_after_a_merge_or_close_holds_every_folder_it_works_in() {
+    merged_with_author_running_holds_its_folder();
+    closed_with_author_running_holds_its_folder();
+    author_in_several_repos_holds_every_folder();
+}
+
 fn missing_asks_again_to_stop_the_author_reviewer_and_arbiter_once_the_issue_merged() {
     let mut l = twelve_merging_by_ruling();
     let effects = l.apply(merged_12());
@@ -286,7 +303,6 @@ fn missing_asks_again_to_stop_the_author_reviewer_and_arbiter_once_the_issue_mer
     assert_eq!(l.replayed().missing().start, [author_of(watch("13"), "w1")]);
 }
 
-#[test]
 fn missing_asks_again_to_stop_the_agents_of_an_issue_closed_in_its_tracker() {
     let mut l = twelve_in_review();
     let effects = l.apply(synced(watch("12"), true));
@@ -298,7 +314,6 @@ fn missing_asks_again_to_stop_the_agents_of_an_issue_closed_in_its_tracker() {
     );
 }
 
-#[test]
 fn missing_asks_again_to_stop_a_refiner_whose_plan_is_in() {
     let mut l = watch_project(&[]);
     l.apply(synced(watch("12"), false));
@@ -326,7 +341,6 @@ fn missing_asks_again_to_stop_a_refiner_whose_plan_is_in() {
     assert_eq!(w.missing().start, [stop("refiner-1")]);
 }
 
-#[test]
 fn missing_asks_again_to_stop_an_investigator_whose_investigation_ended() {
     let mut l = watch_project(&["w1"]);
     l.apply(Event::InvestigationStarted {
@@ -352,7 +366,6 @@ fn missing_asks_again_to_stop_an_investigator_whose_investigation_ended() {
     assert_eq!(l.replayed().missing(), Missing::default());
 }
 
-#[test]
 fn missing_asks_again_to_stop_no_agent_that_is_still_needed() {
     let stops = |w: &World| -> Vec<Effect> {
         w.missing()
@@ -383,7 +396,6 @@ fn missing_asks_again_to_stop_no_agent_that_is_still_needed() {
     assert_eq!(stops(&l.replayed()), []);
 }
 
-#[test]
 fn merged_with_author_running_holds_its_folder() {
     let mut l = twelve_in_review();
     l.run(
@@ -419,7 +431,6 @@ fn merged_with_author_running_holds_its_folder() {
     assert_ne!(w.agents[&agent("reviewer-1")].state, AgentState::Ended);
 }
 
-#[test]
 fn closed_with_author_running_holds_its_folder() {
     let mut l = twelve_working();
     let effects = l.apply(synced(watch("12"), true));
@@ -499,7 +510,6 @@ fn guild() -> Logged {
     l
 }
 
-#[test]
 fn author_in_several_repos_holds_every_folder() {
     let gld = IssueId::new("guild", "GLD-12");
     let api = IssueId::new("api", "7");
@@ -538,7 +548,6 @@ fn author_in_several_repos_holds_every_folder() {
     assert_eq!(holder(&l.replayed(), "api-1"), Some(api));
 }
 
-#[test]
 fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue() {
     let mut l = twelve_working();
     l.apply(synced(watch("12"), true));
@@ -553,7 +562,6 @@ fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue() {
     assert_eq!(holder(&w, "w1"), None);
 }
 
-#[test]
 fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new() {
     let stops = |w: &World| -> Vec<Effect> {
         w.missing()

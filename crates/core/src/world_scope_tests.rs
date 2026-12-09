@@ -62,7 +62,7 @@ fn pull_ready() -> Event {
 }
 
 #[test]
-fn a_ready_issue_moved_out_of_the_groups_milestones_gets_no_author_until_it_moves_back() {
+fn a_ready_issue_moved_or_narrowed_out_of_the_groups_scope_gets_no_author_until_it_moves_back() {
     let mut w = World::default();
     w.apply(&group(&["m1"], 1));
     w.apply(&sync("1", "m1", 1, &[]));
@@ -91,10 +91,7 @@ fn a_ready_issue_moved_out_of_the_groups_milestones_gets_no_author_until_it_move
     w.apply(&moved("2", "m9"));
     assert_eq!(w.apply(&planned("2")).len(), 1, "only its refiner stops");
     assert_eq!(w.apply(&planned("1")), vec![author("1", "f1")]);
-}
 
-#[test]
-fn a_group_narrowed_to_leave_out_a_ready_issue_starts_no_author_on_it() {
     let area = Event::AreaDefined {
         area: pid("guild"),
         name: "Thieves' Guild".into(),
@@ -127,7 +124,8 @@ fn a_group_narrowed_to_leave_out_a_ready_issue_starts_no_author_on_it() {
 }
 
 #[test]
-fn a_refining_issue_moved_out_finishes_its_plan_and_then_waits() {
+fn a_refining_issue_moved_out_finishes_its_plan_then_waits_and_frees_its_slot_once_its_refiner_stops()
+ {
     let mut w = World::default();
     w.apply(&group(&["m1"], 1));
     w.apply(&folder("f1"));
@@ -157,10 +155,7 @@ fn a_refining_issue_moved_out_finishes_its_plan_and_then_waits() {
         lost: false,
     });
     assert_eq!(w.missing(), Missing::default());
-}
 
-#[test]
-fn an_out_of_scope_refining_issue_frees_its_slot_once_its_refiner_stops() {
     let mut w = World::default();
     w.apply(&group(&["m1"], 1));
     w.apply(&sync("1", "m1", 1, &[]));
@@ -189,7 +184,8 @@ fn an_out_of_scope_refining_issue_frees_its_slot_once_its_refiner_stops() {
 }
 
 #[test]
-fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
+fn an_issue_in_review_fixing_or_approved_moved_out_waits_until_it_moves_back_but_a_merge_under_way_finishes()
+ {
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     w.apply(&moved("1", "m9"));
@@ -258,10 +254,7 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
             folder: None
         }]
     );
-}
 
-#[test]
-fn an_issue_being_fixed_moved_out_is_not_told_or_nudged_until_it_moves_back() {
     let mut w = in_review();
     w.apply(&moved("1", "m9"));
     assert_eq!(w.apply(&block(1)), vec![], "no fix is sent");
@@ -286,10 +279,7 @@ fn an_issue_being_fixed_moved_out_is_not_told_or_nudged_until_it_moves_back() {
     });
     w.apply(&moved("1", "m9"));
     assert!(waited_on(&w, "author-1"));
-}
 
-#[test]
-fn an_approved_issue_moved_out_is_not_merged_until_it_moves_back() {
     let mut w = in_review();
     w.apply(&moved("1", "m9"));
     assert_eq!(w.apply(&verdict(1, Verdict::Approve)), vec![]);
@@ -299,10 +289,7 @@ fn an_approved_issue_moved_out_is_not_merged_until_it_moves_back() {
     assert_eq!(holder(&w, "f1"), Some(issue("1")));
     w.apply(&moved("1", "m1"));
     assert_eq!(w.missing().start, vec![Effect::Merge { issue: issue("1") }]);
-}
 
-#[test]
-fn a_merge_under_way_finishes_and_closes_after_its_issue_leaves_scope() {
     let mut w = merging_two();
     merged(&mut w, "ui");
     let narrowed = Event::GroupCreated {
@@ -331,7 +318,8 @@ fn a_merge_under_way_finishes_and_closes_after_its_issue_leaves_scope() {
 }
 
 #[test]
-fn a_ready_issue_moved_into_another_groups_milestones_is_taken_by_that_group() {
+fn an_issue_out_of_scope_is_taken_by_another_group_shown_as_out_of_scope_and_returns_without_its_ruled_arbiter()
+ {
     let guild = Event::GroupCreated {
         group: GroupId::new("guild"),
         name: "Thieves' Guild".into(),
@@ -371,10 +359,7 @@ fn a_ready_issue_moved_into_another_groups_milestones_is_taken_by_that_group() {
     assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("watch")));
     assert_eq!(w.apply(&block(1)), vec![]);
     assert_eq!(w.missing(), Missing::default());
-}
 
-#[test]
-fn an_issue_that_left_its_groups_scope_shows_its_stage_and_out_of_scope() {
     let mut w = World::default();
     w.apply(&group(&["m1"], 1));
     w.apply(&sync("2", "m1", 2, &[]));
@@ -396,11 +381,7 @@ fn an_issue_that_left_its_groups_scope_shows_its_stage_and_out_of_scope() {
     let unread = Err("not read here".into());
     let shown = crate::text::issue(&w, &issue("2"), &unread).unwrap_or_default();
     assert!(shown.contains("\nStage: ready, out of scope\n"), "{shown}");
-}
 
-#[test]
-fn an_arbiter_that_ruled_is_stopped_and_not_waited_on_when_its_paused_issue_returns_to_arbitration()
-{
     let mut w = arbitrating();
     w.apply(&started("arbiter-1", Role::Arbiter, "1"));
     let effects = w.apply(&ruling(false));

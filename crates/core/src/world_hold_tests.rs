@@ -21,7 +21,7 @@ fn holder(w: &World, folder: &str) -> Option<IssueId> {
 }
 
 #[test]
-fn a_held_daemon_takes_no_issue_and_places_no_author_until_it_is_resumed() {
+fn a_held_daemon_takes_and_places_nothing_and_an_agents_next_step_waits_until_it_is_resumed() {
     let mut w = World::default();
     w.apply(&group(&["m1"], 1));
     w.apply(&folder("f1"));
@@ -42,10 +42,7 @@ fn a_held_daemon_takes_no_issue_and_places_no_author_until_it_is_resumed() {
     assert_eq!(w.apply(&Event::Resumed), vec![author("1", "f1")]);
     assert_eq!(stage(&w, "1"), Stage::Working);
     assert_eq!(holder(&w, "f1"), Some(issue("1")));
-}
 
-#[test]
-fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     w.apply(&Event::Held);
@@ -106,7 +103,7 @@ fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
 }
 
 #[test]
-fn an_issue_with_a_pull_request_merged_still_merges_and_closes_while_held() {
+fn while_held_a_merged_issue_still_closes_and_nothing_waits_on_an_agent_whose_end_uses_no_start() {
     let mut w = merging_two();
     w.apply(&Event::Held);
     assert_eq!(w.missing(), Missing::default(), "nothing merged: it waits");
@@ -119,10 +116,7 @@ fn an_issue_with_a_pull_request_merged_still_merges_and_closes_while_held() {
     assert!(merged(&mut w, "api").contains(&Effect::Close { issue: gld() }));
     assert_eq!(w.issues[&gld()].stage, Stage::Done);
     assert_eq!(w.missing(), Missing::default());
-}
 
-#[test]
-fn nothing_waits_on_an_agent_while_held_and_one_that_ends_uses_no_start() {
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     assert!(waited_on(&w, "author-1"));
@@ -136,7 +130,7 @@ fn nothing_waits_on_an_agent_while_held_and_one_that_ends_uses_no_start() {
 }
 
 #[test]
-fn a_hold_and_the_time_it_began_outlast_a_replay_until_a_resume() {
+fn a_hold_outlasts_a_replay_and_agents_of_a_merged_issue_are_still_waited_on_while_held() {
     let at = 1_795_000_000_000;
     let log = [
         (at - 60_000, group(&["m1"], 1)),
@@ -166,10 +160,7 @@ fn a_hold_and_the_time_it_began_outlast_a_replay_until_a_resume() {
     assert!(crate::text::text(&w, &BTreeMap::new()).starts_with("Projects\n"));
     let view = crate::View::new(&w, &BTreeMap::new());
     assert_eq!((view.held, view.held_since), (false, None));
-}
 
-#[test]
-fn agents_of_an_issue_with_a_pull_request_merged_are_still_waited_on_while_held() {
     let start = |w: &mut World, agent: &str, role: Role| {
         w.apply(&Event::AgentStarted {
             effort: None,

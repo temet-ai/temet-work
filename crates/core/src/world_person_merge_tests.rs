@@ -49,7 +49,7 @@ fn waits_for_a_person(w: &World, issue: &IssueId) {
 }
 
 #[test]
-fn an_approved_issue_whose_checks_pass_waits_in_merging_and_the_daemon_twin_merges() {
+fn an_approved_issue_whose_checks_pass_waits_for_a_person_however_approved_and_wherever_set() {
     let mut w = reviewing_57_by_a_person();
     let effects = approve_12(&mut w, 1);
     assert!(!effects.iter().any(is_merge), "{effects:?}");
@@ -62,10 +62,7 @@ fn an_approved_issue_whose_checks_pass_waits_in_merging_and_the_daemon_twin_merg
             .start
             .contains(&Effect::Merge { issue: watch_12() })
     );
-}
 
-#[test]
-fn checks_that_pass_before_the_verdict_leave_it_waiting_too() {
     let mut w = reviewing_57_by_a_person();
     let mut effects = w.apply(&Event::ChecksFinished {
         issue: watch_12(),
@@ -81,10 +78,7 @@ fn checks_that_pass_before_the_verdict_leave_it_waiting_too() {
     }));
     assert!(!effects.iter().any(is_merge), "{effects:?}");
     waits_for_a_person(&w, &watch_12());
-}
 
-#[test]
-fn an_arbiters_approval_leaves_it_waiting() {
     let mut w = arbitrating();
     w.apply(&merged_by(Scope::Global, "person"));
     let mut effects = w.apply(&Event::ChecksFinished {
@@ -95,10 +89,7 @@ fn an_arbiters_approval_leaves_it_waiting() {
     effects.extend(w.apply(&ruling(true)));
     assert!(!effects.iter().any(is_merge), "{effects:?}");
     waits_for_a_person(&w, &issue("1"));
-}
 
-#[test]
-fn a_persons_overturn_leaves_it_waiting() {
     let mut w = ruled(false);
     w.apply(&merged_by(Scope::Global, "person"));
     w.apply(&Event::PullRequestReady {
@@ -117,10 +108,7 @@ fn a_persons_overturn_leaves_it_waiting() {
     let effects = w.apply(&overturned(0));
     assert!(!effects.iter().any(is_merge), "{effects:?}");
     waits_for_a_person(&w, &issue("1"));
-}
 
-#[test]
-fn a_merge_set_for_the_milestone_or_project_is_read_too() {
     let mut w = watch_12_working();
     w.apply(&merged_by(Scope::Project(pid("watch")), "person"));
     assert!(w.person_merges(&watch_12()));
@@ -129,7 +117,7 @@ fn a_merge_set_for_the_milestone_or_project_is_read_too() {
 }
 
 #[test]
-fn the_pull_request_a_person_merged_finishes_the_issue_and_closes_it() {
+fn the_pull_request_a_person_merged_finishes_the_issue_but_a_tracker_close_before_it_does_not() {
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
     let effects = w.apply(&Event::Merged {
@@ -140,10 +128,7 @@ fn the_pull_request_a_person_merged_finishes_the_issue_and_closes_it() {
     assert!(!effects.iter().any(is_merge), "{effects:?}");
     assert_eq!(w.issues[&watch_12()].stage, Stage::Done);
     assert!(w.issues[&watch_12()].closed_by_loop);
-}
 
-#[test]
-fn a_close_in_the_tracker_before_the_merged_read_does_not_finish_it() {
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
     w.apply(&Event::IssueSynced {
@@ -204,7 +189,8 @@ fn merging_two_by_a_person() -> World {
 }
 
 #[test]
-fn with_several_repositories_it_names_each_next_and_merges_nothing_between() {
+fn with_several_repositories_it_names_each_next_and_a_closed_pull_request_goes_back_to_its_author()
+{
     let mut w = merging_two_by_a_person();
     let next = |w: &World| w.person_to_merge(&w.issues[&gld()]);
     assert_eq!(
@@ -230,17 +216,11 @@ fn with_several_repositories_it_names_each_next_and_merges_nothing_between() {
     assert!(effects.contains(&Effect::Close { issue: gld() }));
     assert_eq!(w.issues[&gld()].stage, Stage::Done);
     assert_eq!(next(&w), None);
-}
 
-#[test]
-fn the_daemons_merge_of_the_first_repository_still_asks_for_the_next() {
     let mut w = merging_two();
     assert_eq!(w.person_to_merge(&w.issues[&gld()]), None);
     assert!(merged(&mut w, "ui").contains(&Effect::Merge { issue: gld() }));
-}
 
-#[test]
-fn a_pull_request_a_person_closed_goes_back_to_its_author_and_is_dropped() {
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
     let effects = w.apply(&closed_57());
@@ -264,17 +244,15 @@ fn a_pull_request_a_person_closed_goes_back_to_its_author_and_is_dropped() {
 }
 
 #[test]
-fn a_head_is_recorded_in_review_and_the_same_head_in_merging_changes_nothing() {
+fn a_new_head_while_merging_sends_it_back_to_review_and_the_same_or_an_unrecorded_one_changes_nothing()
+ {
     let mut w = reviewing_57_by_a_person();
     assert_eq!(w.issues[&watch_12()].heads[&pid("watch")], "c0ffee");
     approve_12(&mut w, 1);
     let before = w.issues[&watch_12()].clone();
     assert_eq!(w.apply(&head_57("c0ffee")), vec![]);
     assert_eq!(w.issues[&watch_12()], before);
-}
 
-#[test]
-fn a_new_commit_while_it_waits_sends_it_back_to_review_as_a_new_round() {
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
     let effects = w.apply(&head_57("deadbeef"));
@@ -302,10 +280,7 @@ fn a_new_commit_while_it_waits_sends_it_back_to_review_as_a_new_round() {
     });
     assert!(!effects.iter().any(is_merge), "{effects:?}");
     waits_for_a_person(&w, &watch_12());
-}
 
-#[test]
-fn a_new_commit_while_the_daemon_merges_takes_the_approval_back_in_the_same_round() {
     let mut w = watch_12_merging_57();
     w.apply(&head_57("c0ffee"));
     assert_eq!(w.issues[&watch_12()].stage, Stage::Merging);
@@ -313,10 +288,7 @@ fn a_new_commit_while_the_daemon_merges_takes_the_approval_back_in_the_same_roun
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::InReview { round: 1 });
     assert!(!i.review_ok && i.checks_ok.is_none(), "{i:?}");
-}
 
-#[test]
-fn a_head_read_of_a_pull_request_not_on_record_is_history() {
     let mut w = reviewing_57_by_a_person();
     let before = w.issues[&watch_12()].clone();
     w.apply(&Event::PullHead {
@@ -337,7 +309,7 @@ fn status_lines(w: &World) -> Vec<String> {
 }
 
 #[test]
-fn the_status_names_the_pull_request_a_person_is_to_merge_for_one_repository() {
+fn the_status_names_the_next_pull_request_a_person_is_to_merge_and_only_a_person_sets_merged_by() {
     let mut w = reviewing_57_by_a_person();
     w.addresses.insert(
         pid("watch"),
@@ -372,10 +344,7 @@ fn the_status_names_the_pull_request_a_person_is_to_merge_for_one_repository() {
         json["pulls"][0]["url"],
         "https://example.com/ankh-morpork/watch/pull/57"
     );
-}
 
-#[test]
-fn without_an_address_it_names_the_number_and_the_repository() {
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
     assert_eq!(
@@ -384,10 +353,7 @@ fn without_an_address_it_names_the_number_and_the_repository() {
     );
     let view = crate::view::View::new(&w, &BTreeMap::new());
     assert_eq!(view.issues[0].pulls[0].url, None);
-}
 
-#[test]
-fn the_status_names_the_first_unmerged_pull_request_of_several_and_then_the_next() {
     let mut w = merging_two_by_a_person();
     let waits = |w: &World| {
         let view = crate::view::View::new(w, &BTreeMap::new());
@@ -418,10 +384,7 @@ fn the_status_names_the_first_unmerged_pull_request_of_several_and_then_the_next
         status_lines(&w),
         ["guild#GLD-12 waits: a person to merge https://example.com/guild/api/pull/34"]
     );
-}
 
-#[test]
-fn an_issue_the_daemon_merges_reads_as_it_did() {
     let w = merging_two();
     assert_eq!(status_lines(&w), Vec::<String>::new());
     let view = crate::view::View::new(&w, &BTreeMap::new());
@@ -429,10 +392,7 @@ fn an_issue_the_daemon_merges_reads_as_it_did() {
     assert!(view.issues[0].pulls.iter().all(|p| p.url.is_none()));
     let json = serde_json::to_value(&view.issues[0]).expect("json");
     assert!(json["pulls"][0].get("url").is_none(), "{json}");
-}
 
-#[test]
-fn an_agent_may_not_set_merged_by_and_a_person_sets_only_a_word_it_lists() {
     let mut w = watch_12_working();
     let set = |value: &str| Command::Set {
         target: crate::settings::Target::parse("watch#12"),

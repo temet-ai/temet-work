@@ -1674,310 +1674,301 @@ mod level {
     }
 
     #[test]
-    fn nothing_set_falls_to_the_built_in_value_or_none() {
-        let w = world(&base());
-        assert_eq!(
-            w.setting(&IssueId::new("radar", "44"), None, "model"),
-            None,
-            "the model has no built-in value"
-        );
-        let r = w
-            .setting(&IssueId::new("radar", "44"), None, "remind_after")
-            .expect("built in");
-        assert_eq!(
-            (r.value.clone(), r.level),
-            (Value::Number(10), Level::BuiltIn)
-        );
-        assert_eq!(r.source(), "built in");
-    }
-
-    #[test]
-    fn machine_takes_a_name_and_refuses_an_empty_one() {
-        for empty in ["", "  "] {
-            let refused = parse_value("machine", empty);
-            assert!(
-                refused
-                    .as_ref()
-                    .is_err_and(|e| e.starts_with("machine takes")),
-                "{refused:?}"
-            );
-            assert!(check_value("machine", &Value::Text(empty.into())).is_err());
-        }
-        assert!(check_value("machine", &Value::Number(2)).is_err());
-        assert_eq!(
-            parse_value("machine", "mac2"),
-            Ok(Value::Text("mac2".into()))
-        );
-        assert_eq!(builtin("machine"), None);
-    }
-
-    #[test]
-    fn each_level_answers_when_it_alone_sets_the_value() {
-        let cases = [
-            (Scope::Global, Level::Global),
-            (Scope::Area(ProjectId::new("guild")), Level::Area),
-            (Scope::Project(ProjectId::new("radar")), Level::Project),
-            (
-                Scope::Milestone {
-                    of: ProjectId::new("radar"),
-                    name: "Sign-in".into(),
-                },
-                Level::Milestone,
-            ),
-            (Scope::Task(IssueId::new("radar", "44")), Level::Task),
-        ];
-        for (scope, level) in cases {
-            let mut events = base();
-            events.push(set(scope, None, "permission", "plan", "person"));
-            let r = at(&world(&events), None).expect("set");
-            assert_eq!(r.level, level);
-            assert_eq!(r.value, Value::Text("plan".into()));
-            assert_eq!(r.by.as_deref(), Some("person"));
-        }
-    }
-
-    #[test]
-    fn the_nearer_level_wins() {
-        let mut events = base();
-        for (scope, v) in [
-            (Scope::Global, "default"),
-            (Scope::Area(ProjectId::new("guild")), "acceptEdits"),
-            (Scope::Project(ProjectId::new("radar")), "plan"),
-            (
-                Scope::Milestone {
-                    of: ProjectId::new("radar"),
-                    name: "Sign-in".into(),
-                },
-                "dontAsk",
-            ),
-            (
-                Scope::Task(IssueId::new("radar", "44")),
-                "bypassPermissions",
-            ),
-        ] {
-            events.push(set(scope, None, "permission", v, "person"));
+    fn a_value_comes_from_the_nearest_level_then_its_role_or_the_built_in_and_machine_needs_a_name()
+    {
+        {
+            let w = world(&base());
             assert_eq!(
-                at(&world(&events), None).expect("set").value,
-                Value::Text(v.into()),
-                "{v} is nearer than what came before"
+                w.setting(&IssueId::new("radar", "44"), None, "model"),
+                None,
+                "the model has no built-in value"
             );
-        }
-    }
-
-    #[test]
-    fn within_a_level_the_role_comes_before_every_role() {
-        let mut events = base();
-        events.push(set(Scope::Global, None, "permission", "plan", "p"));
-        events.push(set(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "permission",
-            "dontAsk",
-            "p",
-        ));
-        let w = world(&events);
-        let text = |role| at(&w, role).map(|r| r.value.to_string());
-        assert_eq!(text(Some(Role::Reviewer)).as_deref(), Some("dontAsk"));
-        assert_eq!(text(Some(Role::Author)).as_deref(), Some("plan"));
-        assert_eq!(text(None).as_deref(), Some("plan"));
-    }
-
-    #[test]
-    fn a_project_value_for_everyone_beats_an_area_value_for_reviewers() {
-        let mut events = base();
-        events.push(set(
-            Scope::Area(ProjectId::new("guild")),
-            Some(Role::Reviewer),
-            "permission",
-            "dontAsk",
-            "p",
-        ));
-        events.push(set(
-            Scope::Project(ProjectId::new("radar")),
-            None,
-            "permission",
-            "plan",
-            "p",
-        ));
-        let w = world(&events);
-        let r = at(&w, Some(Role::Reviewer)).expect("set");
-        assert_eq!(
-            (r.value, r.level),
-            (Value::Text("plan".into()), Level::Project)
-        );
-        events.push(set(
-            Scope::Project(ProjectId::new("radar")),
-            Some(Role::Reviewer),
-            "permission",
-            "dontAsk",
-            "p",
-        ));
-        let r = at(&world(&events), Some(Role::Reviewer)).expect("set");
-        assert_eq!(r.value, Value::Text("dontAsk".into()));
-    }
-
-    #[test]
-    fn notify_takes_a_variable_or_a_file_and_never_repeats_an_address() {
-        for ok in ["env:HOOK", "file:/home/vimes/.config/hook"] {
+            let r = w
+                .setting(&IssueId::new("radar", "44"), None, "remind_after")
+                .expect("built in");
             assert_eq!(
-                parse_value("notify", ok),
-                Ok(Value::Text(ok.into())),
-                "{ok}"
+                (r.value.clone(), r.level),
+                (Value::Number(10), Level::BuiltIn)
             );
+            assert_eq!(r.source(), "built in");
         }
-        for refused in ["https://hooks.example.com/x", "env:", "file: ", "HOOK"] {
-            let why = parse_value("notify", refused).expect_err(refused);
-            assert!(why.contains("env:NAME or file:PATH"), "{why}");
-            if refused.len() > 6 {
-                assert!(!why.contains(refused), "it repeats the value: {why}");
+        {
+            for empty in ["", "  "] {
+                let refused = parse_value("machine", empty);
+                assert!(
+                    refused
+                        .as_ref()
+                        .is_err_and(|e| e.starts_with("machine takes")),
+                    "{refused:?}"
+                );
+                assert!(check_value("machine", &Value::Text(empty.into())).is_err());
+            }
+            assert!(check_value("machine", &Value::Number(2)).is_err());
+            assert_eq!(
+                parse_value("machine", "mac2"),
+                Ok(Value::Text("mac2".into()))
+            );
+            assert_eq!(builtin("machine"), None);
+        }
+        {
+            let cases = [
+                (Scope::Global, Level::Global),
+                (Scope::Area(ProjectId::new("guild")), Level::Area),
+                (Scope::Project(ProjectId::new("radar")), Level::Project),
+                (
+                    Scope::Milestone {
+                        of: ProjectId::new("radar"),
+                        name: "Sign-in".into(),
+                    },
+                    Level::Milestone,
+                ),
+                (Scope::Task(IssueId::new("radar", "44")), Level::Task),
+            ];
+            for (scope, level) in cases {
+                let mut events = base();
+                events.push(set(scope, None, "permission", "plan", "person"));
+                let r = at(&world(&events), None).expect("set");
+                assert_eq!(r.level, level);
+                assert_eq!(r.value, Value::Text("plan".into()));
+                assert_eq!(r.by.as_deref(), Some("person"));
             }
         }
-        let spec = spec("notify").expect("a setting");
-        assert_eq!(spec.levels, &[Level::Project]);
-        assert!(matches!(spec.agents, Agents::MayNot(_)));
+        {
+            let mut events = base();
+            for (scope, v) in [
+                (Scope::Global, "default"),
+                (Scope::Area(ProjectId::new("guild")), "acceptEdits"),
+                (Scope::Project(ProjectId::new("radar")), "plan"),
+                (
+                    Scope::Milestone {
+                        of: ProjectId::new("radar"),
+                        name: "Sign-in".into(),
+                    },
+                    "dontAsk",
+                ),
+                (
+                    Scope::Task(IssueId::new("radar", "44")),
+                    "bypassPermissions",
+                ),
+            ] {
+                events.push(set(scope, None, "permission", v, "person"));
+                assert_eq!(
+                    at(&world(&events), None).expect("set").value,
+                    Value::Text(v.into()),
+                    "{v} is nearer than what came before"
+                );
+            }
+        }
+        {
+            let mut events = base();
+            events.push(set(Scope::Global, None, "permission", "plan", "p"));
+            events.push(set(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "permission",
+                "dontAsk",
+                "p",
+            ));
+            let w = world(&events);
+            let text = |role| at(&w, role).map(|r| r.value.to_string());
+            assert_eq!(text(Some(Role::Reviewer)).as_deref(), Some("dontAsk"));
+            assert_eq!(text(Some(Role::Author)).as_deref(), Some("plan"));
+            assert_eq!(text(None).as_deref(), Some("plan"));
+        }
+        {
+            let mut events = base();
+            events.push(set(
+                Scope::Area(ProjectId::new("guild")),
+                Some(Role::Reviewer),
+                "permission",
+                "dontAsk",
+                "p",
+            ));
+            events.push(set(
+                Scope::Project(ProjectId::new("radar")),
+                None,
+                "permission",
+                "plan",
+                "p",
+            ));
+            let w = world(&events);
+            let r = at(&w, Some(Role::Reviewer)).expect("set");
+            assert_eq!(
+                (r.value, r.level),
+                (Value::Text("plan".into()), Level::Project)
+            );
+            events.push(set(
+                Scope::Project(ProjectId::new("radar")),
+                Some(Role::Reviewer),
+                "permission",
+                "dontAsk",
+                "p",
+            ));
+            let r = at(&world(&events), Some(Role::Reviewer)).expect("set");
+            assert_eq!(r.value, Value::Text("dontAsk".into()));
+        }
     }
 
     #[test]
-    fn only_a_person_sets_ci_investigate_permission_runner_runtime_setup_and_briefs() {
-        let mut keys: Vec<&str> = specs()
-            .filter(|s| matches!(s.agents, Agents::MayNot(_)))
-            .map(|s| s.key)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
+    fn notify_ci_and_merged_by_take_their_values_and_only_a_person_sets_what_an_agent_may_not() {
+        {
+            for ok in ["env:HOOK", "file:/home/vimes/.config/hook"] {
+                assert_eq!(
+                    parse_value("notify", ok),
+                    Ok(Value::Text(ok.into())),
+                    "{ok}"
+                );
+            }
+            for refused in ["https://hooks.example.com/x", "env:", "file: ", "HOOK"] {
+                let why = parse_value("notify", refused).expect_err(refused);
+                assert!(why.contains("env:NAME or file:PATH"), "{why}");
+                if refused.len() > 6 {
+                    assert!(!why.contains(refused), "it repeats the value: {why}");
+                }
+            }
+            let spec = spec("notify").expect("a setting");
+            assert_eq!(spec.levels, &[Level::Project]);
+            assert!(matches!(spec.agents, Agents::MayNot(_)));
+        }
+        {
+            let mut keys: Vec<&str> = specs()
+                .filter(|s| matches!(s.agents, Agents::MayNot(_)))
+                .map(|s| s.key)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                [
+                    "account",
+                    "analyse_every",
+                    "analyst_budget",
+                    "brief",
+                    "case_test",
+                    "ci",
+                    "compact_at",
+                    "effort_cap",
+                    "eval_cost_ratio",
+                    "eval_main_score",
+                    "fresh_at",
+                    "investigate",
+                    "keep_agent_changes",
+                    "keep_writes",
+                    "merged_by",
+                    "notify",
+                    "permission",
+                    "replay_budget",
+                    "runner",
+                    "runtime",
+                    "setup",
+                    "subagent_model",
+                    "trial_issues",
+                    "variant",
+                    "webhook_channel",
+                ]
+            );
+        }
+        {
+            assert_eq!(
+                parse_value("merged_by", "person"),
+                Ok(Value::Text("person".into()))
+            );
+            assert_eq!(
+                parse_value("merged_by", "daemon"),
+                Ok(Value::Text("daemon".into()))
+            );
+            assert_eq!(builtin("merged_by"), Some(Value::Text("daemon".into())));
+        }
+    }
+
+    #[test]
+    fn each_setting_says_whether_it_is_read_per_role_and_a_wrong_permission_or_kind_is_refused() {
+        {
+            let per = [
+                "runtime",
+                "model",
+                "effort",
+                "runner",
+                "machine",
                 "account",
+                "variant",
+                "permission",
+                "remind_after",
+                "reminders",
+                "starts",
+                "compact_at",
+                "subagent_model",
+                "brief",
+            ];
+            let every = [
+                "ci",
+                "merge",
+                "merged_by",
+                "sync_every",
+                "ci_every",
+                "effort_cap",
+                "fresh_at",
+                "trial_issues",
+                "replay_budget",
                 "analyse_every",
                 "analyst_budget",
-                "brief",
-                "case_test",
-                "ci",
-                "compact_at",
-                "effort_cap",
-                "eval_cost_ratio",
                 "eval_main_score",
-                "fresh_at",
+                "eval_cost_ratio",
                 "investigate",
+                "case_test",
+                "setup",
+                "webhook_channel",
+                "notify",
                 "keep_agent_changes",
                 "keep_writes",
-                "merged_by",
-                "notify",
-                "permission",
-                "replay_budget",
-                "runner",
-                "runtime",
-                "setup",
-                "subagent_model",
-                "trial_issues",
-                "variant",
-                "webhook_channel",
-            ]
-        );
-    }
-
-    #[test]
-    fn merged_by_takes_daemon_or_person_and_is_the_daemon_when_unset() {
-        assert_eq!(
-            parse_value("merged_by", "person"),
-            Ok(Value::Text("person".into()))
-        );
-        assert_eq!(
-            parse_value("merged_by", "daemon"),
-            Ok(Value::Text("daemon".into()))
-        );
-        assert_eq!(builtin("merged_by"), Some(Value::Text("daemon".into())));
-    }
-
-    #[test]
-    fn each_setting_says_whether_it_is_read_per_role() {
-        let per = [
-            "runtime",
-            "model",
-            "effort",
-            "runner",
-            "machine",
-            "account",
-            "variant",
-            "permission",
-            "remind_after",
-            "reminders",
-            "starts",
-            "compact_at",
-            "subagent_model",
-            "brief",
-        ];
-        let every = [
-            "ci",
-            "merge",
-            "merged_by",
-            "sync_every",
-            "ci_every",
-            "effort_cap",
-            "fresh_at",
-            "trial_issues",
-            "replay_budget",
-            "analyse_every",
-            "analyst_budget",
-            "eval_main_score",
-            "eval_cost_ratio",
-            "investigate",
-            "case_test",
-            "setup",
-            "webhook_channel",
-            "notify",
-            "keep_agent_changes",
-            "keep_writes",
-        ];
-        for (keys, per_role) in [(&per[..], true), (&every[..], false)] {
-            for key in keys {
-                assert_eq!(spec(key).map(|s| s.per_role), Ok(per_role), "{key}");
+            ];
+            for (keys, per_role) in [(&per[..], true), (&every[..], false)] {
+                for key in keys {
+                    assert_eq!(spec(key).map(|s| s.per_role), Ok(per_role), "{key}");
+                }
             }
+            assert_eq!(per.len() + every.len(), SPECS.len(), "a key is in neither");
         }
-        assert_eq!(per.len() + every.len(), SPECS.len(), "a key is in neither");
-    }
-
-    #[test]
-    fn permission_takes_one_of_the_modes() {
-        let modes = [
-            "default",
-            "acceptEdits",
-            "plan",
-            "auto",
-            "dontAsk",
-            "bypassPermissions",
-        ];
-        for mode in modes {
+        {
+            let modes = [
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "dontAsk",
+                "bypassPermissions",
+            ];
+            for mode in modes {
+                assert_eq!(
+                    parse_value("permission", mode),
+                    Ok(Value::Text(mode.into()))
+                );
+            }
+            let set = crate::command::Command::Set {
+                target: Target::parse("global"),
+                role: None,
+                key: "permission".into(),
+                value: "yolo".into(),
+            };
             assert_eq!(
-                parse_value("permission", mode),
-                Ok(Value::Text(mode.into()))
+                world(&base()).events(None, &set),
+                Err(format!(
+                    "permission takes one of {}, not yolo",
+                    modes.join(", ")
+                ))
             );
+            assert_eq!(builtin("permission"), Some(Value::Text("auto".into())));
         }
-        let set = crate::command::Command::Set {
-            target: Target::parse("global"),
-            role: None,
-            key: "permission".into(),
-            value: "yolo".into(),
-        };
-        assert_eq!(
-            world(&base()).events(None, &set),
-            Err(format!(
-                "permission takes one of {}, not yolo",
-                modes.join(", ")
-            ))
-        );
-        assert_eq!(builtin("permission"), Some(Value::Text("auto".into())));
-    }
-
-    #[test]
-    fn a_value_of_the_wrong_kind_is_refused_with_the_reason() {
-        assert!(parse_value("starts", "many").is_err_and(|e| e.contains("whole number")));
-        assert!(parse_value("starts", "0").is_err());
-        assert!(parse_value("ci", "maybe").is_err_and(|e| e.contains("true or false")));
-        assert!(parse_value("merge", "fast-forward").is_err_and(|e| e.contains("squash")));
-        assert_eq!(parse_value("ci", "false"), Ok(Value::Flag(false)));
-        assert!(parse_value("merged_by", "someone").is_err_and(|e| e.contains("daemon, person")));
-        assert!(parse_value("colour", "red").is_err_and(|e| e.contains("no setting colour")));
+        {
+            assert!(parse_value("starts", "many").is_err_and(|e| e.contains("whole number")));
+            assert!(parse_value("starts", "0").is_err());
+            assert!(parse_value("ci", "maybe").is_err_and(|e| e.contains("true or false")));
+            assert!(parse_value("merge", "fast-forward").is_err_and(|e| e.contains("squash")));
+            assert_eq!(parse_value("ci", "false"), Ok(Value::Flag(false)));
+            assert!(
+                parse_value("merged_by", "someone").is_err_and(|e| e.contains("daemon, person"))
+            );
+            assert!(parse_value("colour", "red").is_err_and(|e| e.contains("no setting colour")));
+        }
     }
 }
 
@@ -1989,106 +1980,104 @@ mod milestone {
     use crate::ids::MilestoneId;
 
     #[test]
-    fn an_issue_is_matched_to_its_milestone_by_the_trackers_field() {
-        let milestone = |name: &str| Scope::Milestone {
-            of: ProjectId::new("radar"),
-            name: name.into(),
-        };
-        let mut events = base();
-        events.push(set(
-            milestone("Sign-in"),
-            None,
-            "machine",
-            "morpork",
-            "file",
-        ));
-        events.push(set(milestone("Other"), None, "machine", "klatch", "file"));
-        let w = world(&events);
-        let machine = |key: &str| w.setting(&IssueId::new("radar", key), None, "machine");
-        assert_eq!(
-            machine("44").map(|r| r.value.to_string()).as_deref(),
-            Some("morpork")
-        );
-        let mut events = events.clone();
-        events.push(Event::IssueSynced {
-            issue: IssueId::new("radar", "45"),
-            title: "t".into(),
-            milestone: None,
-            depends_on: vec![],
-            order: 2,
-            closed: false,
-        });
-        events.push(Event::IssueSynced {
-            issue: IssueId::new("radar", "46"),
-            title: "t".into(),
-            milestone: Some(MilestoneId::new("Other")),
-            depends_on: vec![],
-            order: 3,
-            closed: false,
-        });
-        let w = world(&events);
-        let machine = |key: &str| w.setting(&IssueId::new("radar", key), None, "machine");
-        assert_eq!(machine("45"), None);
-        assert_eq!(
-            machine("46").map(|r| r.value.to_string()).as_deref(),
-            Some("klatch")
-        );
-    }
-
-    #[test]
-    fn a_milestone_is_named_with_its_project_or_area() {
-        let w = world(&base());
-        let target = |s: &str| w.scope_of(&crate::settings::Target::parse(s));
-        assert_eq!(
-            target("radar:Sign-in rework"),
-            Ok(Scope::Milestone {
+    fn an_issue_is_matched_to_its_projects_or_areas_milestone_by_the_trackers_field() {
+        {
+            let milestone = |name: &str| Scope::Milestone {
                 of: ProjectId::new("radar"),
-                name: "Sign-in rework".into()
-            })
-        );
-        assert_eq!(
-            target("guild:Heist"),
-            Ok(Scope::Milestone {
-                of: ProjectId::new("guild"),
-                name: "Heist".into()
-            })
-        );
-        assert!(target("nowhere:Heist").is_err_and(|e| e.contains("nowhere")));
-    }
-
-    #[test]
-    fn a_milestone_of_an_area_reaches_the_issues_the_area_tracks() {
-        let mut events = base();
-        events.push(Event::AreaDefined {
-            area: ProjectId::new("guild"),
-            name: "Guild".into(),
-            projects: vec![ProjectId::new("radar")],
-            tracker: "t".into(),
-            tracker_name: "GLD".into(),
-        });
-        events.push(Event::IssueSynced {
-            issue: IssueId::new("guild", "GLD-1"),
-            title: "t".into(),
-            milestone: Some(MilestoneId::new("Heist")),
-            depends_on: vec![],
-            order: 1,
-            closed: false,
-        });
-        events.push(set(
-            Scope::Milestone {
-                of: ProjectId::new("guild"),
-                name: "Heist".into(),
-            },
-            None,
-            "machine",
-            "morpork",
-            "file",
-        ));
-        let w = world(&events);
-        let r = w
-            .setting(&IssueId::new("guild", "GLD-1"), None, "machine")
-            .expect("set");
-        assert_eq!(r.level, Level::Milestone);
+                name: name.into(),
+            };
+            let mut events = base();
+            events.push(set(
+                milestone("Sign-in"),
+                None,
+                "machine",
+                "morpork",
+                "file",
+            ));
+            events.push(set(milestone("Other"), None, "machine", "klatch", "file"));
+            let w = world(&events);
+            let machine = |key: &str| w.setting(&IssueId::new("radar", key), None, "machine");
+            assert_eq!(
+                machine("44").map(|r| r.value.to_string()).as_deref(),
+                Some("morpork")
+            );
+            let mut events = events.clone();
+            events.push(Event::IssueSynced {
+                issue: IssueId::new("radar", "45"),
+                title: "t".into(),
+                milestone: None,
+                depends_on: vec![],
+                order: 2,
+                closed: false,
+            });
+            events.push(Event::IssueSynced {
+                issue: IssueId::new("radar", "46"),
+                title: "t".into(),
+                milestone: Some(MilestoneId::new("Other")),
+                depends_on: vec![],
+                order: 3,
+                closed: false,
+            });
+            let w = world(&events);
+            let machine = |key: &str| w.setting(&IssueId::new("radar", key), None, "machine");
+            assert_eq!(machine("45"), None);
+            assert_eq!(
+                machine("46").map(|r| r.value.to_string()).as_deref(),
+                Some("klatch")
+            );
+        }
+        {
+            let w = world(&base());
+            let target = |s: &str| w.scope_of(&crate::settings::Target::parse(s));
+            assert_eq!(
+                target("radar:Sign-in rework"),
+                Ok(Scope::Milestone {
+                    of: ProjectId::new("radar"),
+                    name: "Sign-in rework".into()
+                })
+            );
+            assert_eq!(
+                target("guild:Heist"),
+                Ok(Scope::Milestone {
+                    of: ProjectId::new("guild"),
+                    name: "Heist".into()
+                })
+            );
+            assert!(target("nowhere:Heist").is_err_and(|e| e.contains("nowhere")));
+        }
+        {
+            let mut events = base();
+            events.push(Event::AreaDefined {
+                area: ProjectId::new("guild"),
+                name: "Guild".into(),
+                projects: vec![ProjectId::new("radar")],
+                tracker: "t".into(),
+                tracker_name: "GLD".into(),
+            });
+            events.push(Event::IssueSynced {
+                issue: IssueId::new("guild", "GLD-1"),
+                title: "t".into(),
+                milestone: Some(MilestoneId::new("Heist")),
+                depends_on: vec![],
+                order: 1,
+                closed: false,
+            });
+            events.push(set(
+                Scope::Milestone {
+                    of: ProjectId::new("guild"),
+                    name: "Heist".into(),
+                },
+                None,
+                "machine",
+                "morpork",
+                "file",
+            ));
+            let w = world(&events);
+            let r = w
+                .setting(&IssueId::new("guild", "GLD-1"), None, "machine")
+                .expect("set");
+            assert_eq!(r.level, Level::Milestone);
+        }
     }
 }
 
@@ -2099,86 +2088,86 @@ mod area {
     use crate::event::Event;
 
     #[test]
-    fn an_issue_of_an_area_reads_the_project_level_of_the_repository_it_is_worked_in() {
-        let mut events = base();
-        events.push(Event::AreaDefined {
-            area: ProjectId::new("guild"),
-            name: "Guild".into(),
-            projects: vec![ProjectId::new("radar"), ProjectId::new("ledger")],
-            tracker: "t".into(),
-            tracker_name: "GLD".into(),
-        });
-        events.push(Event::ProjectAdded {
-            project: ProjectId::new("ledger"),
-            tracker: String::new(),
-            name: "city/ledger".into(),
-            code_host: Some("h".into()),
-            repo: None,
-        });
-        events.push(Event::IssueSynced {
-            issue: IssueId::new("guild", "GLD-1"),
-            title: "t".into(),
-            milestone: None,
-            depends_on: vec![],
-            order: 1,
-            closed: false,
-        });
-        events.push(set(
-            Scope::Project(ProjectId::new("radar")),
-            None,
-            "machine",
-            "radar's",
-            "file",
-        ));
-        events.push(set(
-            Scope::Project(ProjectId::new("ledger")),
-            None,
-            "machine",
-            "ledger's",
-            "file",
-        ));
-        events.push(set(
-            Scope::Area(ProjectId::new("guild")),
-            None,
-            "machine",
-            "guild's",
-            "file",
-        ));
-        let w = world(&events);
-        let machine = |w: &World| {
-            w.setting(&IssueId::new("guild", "GLD-1"), None, "machine")
-                .map(|r| (r.value.to_string(), r.level))
-        };
-        assert_eq!(machine(&w), Some(("radar's".into(), Level::Project)));
-        let mut w = world(&events);
-        w.issues
-            .get_mut(&IssueId::new("guild", "GLD-1"))
-            .expect("synced")
-            .plan = Some(crate::model::Plan {
-            repos: vec![ProjectId::new("ledger")],
-            ..Default::default()
-        });
-        assert_eq!(machine(&w), Some(("ledger's".into(), Level::Project)));
-    }
-
-    #[test]
-    fn a_project_in_an_area_falls_through_to_the_area_then_global() {
-        let mut events = base();
-        events.push(set(Scope::Global, None, "machine", "global", "file"));
-        let w = world(&events);
-        let at = |w: &World| {
-            w.setting(&IssueId::new("radar", "44"), None, "machine")
-                .map(|r| r.level)
-        };
-        assert_eq!(at(&w), Some(Level::Global));
-        events.push(set(
-            Scope::Area(ProjectId::new("guild")),
-            None,
-            "machine",
-            "guild",
-            "file",
-        ));
-        assert_eq!(at(&world(&events)), Some(Level::Area));
+    fn an_areas_issue_reads_its_repositorys_project_level_then_the_area_then_global() {
+        {
+            let mut events = base();
+            events.push(Event::AreaDefined {
+                area: ProjectId::new("guild"),
+                name: "Guild".into(),
+                projects: vec![ProjectId::new("radar"), ProjectId::new("ledger")],
+                tracker: "t".into(),
+                tracker_name: "GLD".into(),
+            });
+            events.push(Event::ProjectAdded {
+                project: ProjectId::new("ledger"),
+                tracker: String::new(),
+                name: "city/ledger".into(),
+                code_host: Some("h".into()),
+                repo: None,
+            });
+            events.push(Event::IssueSynced {
+                issue: IssueId::new("guild", "GLD-1"),
+                title: "t".into(),
+                milestone: None,
+                depends_on: vec![],
+                order: 1,
+                closed: false,
+            });
+            events.push(set(
+                Scope::Project(ProjectId::new("radar")),
+                None,
+                "machine",
+                "radar's",
+                "file",
+            ));
+            events.push(set(
+                Scope::Project(ProjectId::new("ledger")),
+                None,
+                "machine",
+                "ledger's",
+                "file",
+            ));
+            events.push(set(
+                Scope::Area(ProjectId::new("guild")),
+                None,
+                "machine",
+                "guild's",
+                "file",
+            ));
+            let w = world(&events);
+            let machine = |w: &World| {
+                w.setting(&IssueId::new("guild", "GLD-1"), None, "machine")
+                    .map(|r| (r.value.to_string(), r.level))
+            };
+            assert_eq!(machine(&w), Some(("radar's".into(), Level::Project)));
+            let mut w = world(&events);
+            w.issues
+                .get_mut(&IssueId::new("guild", "GLD-1"))
+                .expect("synced")
+                .plan = Some(crate::model::Plan {
+                repos: vec![ProjectId::new("ledger")],
+                ..Default::default()
+            });
+            assert_eq!(machine(&w), Some(("ledger's".into(), Level::Project)));
+        }
+        {
+            let mut events = base();
+            events.push(set(Scope::Global, None, "machine", "global", "file"));
+            let w = world(&events);
+            let at = |w: &World| {
+                w.setting(&IssueId::new("radar", "44"), None, "machine")
+                    .map(|r| r.level)
+            };
+            assert_eq!(at(&w), Some(Level::Global));
+            events.push(set(
+                Scope::Area(ProjectId::new("guild")),
+                None,
+                "machine",
+                "guild",
+                "file",
+            ));
+            assert_eq!(at(&world(&events)), Some(Level::Area));
+        }
     }
 }
 
@@ -2189,177 +2178,176 @@ mod replay {
     use crate::event::Event;
 
     #[test]
-    fn a_later_event_overrides_an_earlier_one_at_the_same_level_role_and_key() {
-        let mut events = base();
-        events.push(set(Scope::Global, None, "model", "sonnet", "file"));
-        events.push(set(Scope::Global, None, "model", "haiku", "person"));
-        events.push(set(
-            Scope::Global,
-            Some(Role::Author),
-            "model",
-            "opus",
-            "person",
-        ));
-        let w = world(&events);
-        let g = w.settings[&(Scope::Global, None, "model".to_string())].clone();
-        assert_eq!(
-            (g.value, g.by.as_str()),
-            (Value::Text("haiku".into()), "person")
-        );
-        assert_eq!(
-            w.settings.len(),
-            2,
-            "the role's own value is a key of its own"
-        );
-    }
-
-    #[test]
-    fn an_older_log_with_an_agent_set_permission_ignores_it() {
-        let radar = || Scope::Project(ProjectId::new("radar"));
-        let task = || Scope::Task(IssueId::new("radar", "44"));
-        let by_refiner = |key: &str, value: Value| Event::SettingSet {
-            scope: task(),
-            role: None,
-            key: key.into(),
-            value,
-            by: "refiner-3".into(),
-        };
-        let text = |value: &str| Value::Text(value.into());
-        let mut events = base();
-        events.push(set(radar(), None, "permission", "plan", "person"));
-        events.push(set(radar(), None, "runtime", "alpha", "person"));
-        events.push(Event::SettingSet {
-            scope: task(),
-            role: None,
-            key: "review_rounds".into(),
-            value: Value::Number(4),
-            by: "person".into(),
-        });
-        events.extend([
-            by_refiner("permission", text("bypassPermissions")),
-            by_refiner("ci", Value::Flag(false)),
-            by_refiner("runtime", text("beta")),
-            by_refiner("runner", text("elsewhere")),
-            by_refiner("review_rounds", Value::Number(1)),
-            by_refiner("model", text("opus")),
-        ]);
-        events.push(set(
-            task(),
-            Some(Role::Author),
-            "permission",
-            "bypassPermissions",
-            "refiner-3",
-        ));
-        events.push(set(
-            task(),
-            Some(Role::Author),
-            "runtime",
-            "beta",
-            "refiner-3",
-        ));
-        events.push(Event::SettingUnset {
-            scope: task(),
-            role: None,
-            key: "review_rounds".into(),
-            by: "refiner-3".into(),
-        });
-        let (w, _) = World {
-            catalog: [(
-                "runtime".to_string(),
-                Choice {
-                    key: "runtime".into(),
-                    allowed: vec!["alpha".into(), "beta".into()],
-                    default: Some("alpha".into()),
-                    takes: Default::default(),
-                    accounts: Vec::new(),
-                    resumes: Vec::new(),
-                },
-            )]
-            .into(),
-            ..World::default()
-        }
-        .replay_onto(&events);
-        let at = |key| {
-            w.setting(&IssueId::new("radar", "44"), Some(Role::Author), key)
-                .map(|r| (r.value.to_string(), r.source()))
-        };
-        let is = |value: &str, source: &str| Some((value.to_string(), source.to_string()));
-        assert_eq!(at("permission"), is("plan", "project, set by person"));
-        assert_eq!(at("ci"), is("true", "built in"));
-        assert_eq!(at("runtime"), is("alpha", "built in"));
-        assert!(
-            w.settings
-                .contains_key(&(radar(), None, "runtime".to_string()))
-        );
-        assert_eq!(at("runner"), None);
-        assert_eq!(at("review_rounds"), None);
-        assert_eq!(w.old_review_rounds(&IssueId::new("radar", "44")), 4);
-        assert_eq!(at("model"), is("opus", "task, set by refiner-3"));
-        let agents: Vec<&str> = w
-            .settings
-            .iter()
-            .filter(|(_, e)| e.by == "refiner-3")
-            .map(|((_, _, key), _)| key.as_str())
-            .collect();
-        assert_eq!(agents, ["model.alpha"]);
-    }
-
-    #[test]
-    fn an_older_log_with_a_refiners_model_for_every_role_reads_it_as_the_authors() {
-        let task = || Scope::Task(IssueId::new("radar", "44"));
-        let project = || Scope::Project(ProjectId::new("radar"));
-        let mut events = base();
-        events.push(set(
-            project(),
-            Some(Role::Reviewer),
-            "model",
-            "opus",
-            "person",
-        ));
-        events.push(set(task(), None, "model", "sonnet", "refiner-14"));
-        for role in [
-            Role::Reviewer,
-            Role::Arbiter,
-            Role::Refiner,
-            Role::Investigator,
-        ] {
-            events.push(set(task(), Some(role), "model", "haiku", "refiner-14"));
-        }
-        let read = |w: &World, role| {
-            w.setting(&IssueId::new("radar", "44"), Some(role), "model")
-                .map(|r| (r.value.to_string(), r.source()))
-        };
-        let is = |value: &str, source: &str| Some((value.to_string(), source.to_string()));
-        let w = world(&events);
-        assert_eq!(
-            read(&w, Role::Author),
-            is("sonnet", "task, set by refiner-14")
-        );
-        assert_eq!(read(&w, Role::Reviewer), None);
-        for role in [Role::Arbiter, Role::Refiner, Role::Investigator] {
-            assert_eq!(read(&w, role), None, "{role:?}");
-        }
-        assert_eq!(
-            w.settings.keys().filter(|(at, ..)| *at == task()).count(),
-            1,
-            "one value, for the author"
-        );
-        let mut unset = events.clone();
-        unset.push(Event::SettingUnset {
-            scope: task(),
-            role: None,
-            key: "model".into(),
-            by: "refiner-14".into(),
-        });
-        assert_eq!(read(&world(&unset), Role::Author), None);
-        events.push(set(task(), None, "model", "fable", "person"));
-        let w = world(&events);
-        for role in [Role::Author, Role::Reviewer, Role::Arbiter] {
+    fn a_later_event_overrides_and_an_older_logs_agent_permission_is_ignored_and_refiners_model_is_the_authors()
+     {
+        {
+            let mut events = base();
+            events.push(set(Scope::Global, None, "model", "sonnet", "file"));
+            events.push(set(Scope::Global, None, "model", "haiku", "person"));
+            events.push(set(
+                Scope::Global,
+                Some(Role::Author),
+                "model",
+                "opus",
+                "person",
+            ));
+            let w = world(&events);
+            let g = w.settings[&(Scope::Global, None, "model".to_string())].clone();
             assert_eq!(
-                read(&w, role),
-                is("fable", "task, set by person"),
-                "{role:?}"
+                (g.value, g.by.as_str()),
+                (Value::Text("haiku".into()), "person")
             );
+            assert_eq!(
+                w.settings.len(),
+                2,
+                "the role's own value is a key of its own"
+            );
+        }
+        {
+            let radar = || Scope::Project(ProjectId::new("radar"));
+            let task = || Scope::Task(IssueId::new("radar", "44"));
+            let by_refiner = |key: &str, value: Value| Event::SettingSet {
+                scope: task(),
+                role: None,
+                key: key.into(),
+                value,
+                by: "refiner-3".into(),
+            };
+            let text = |value: &str| Value::Text(value.into());
+            let mut events = base();
+            events.push(set(radar(), None, "permission", "plan", "person"));
+            events.push(set(radar(), None, "runtime", "alpha", "person"));
+            events.push(Event::SettingSet {
+                scope: task(),
+                role: None,
+                key: "review_rounds".into(),
+                value: Value::Number(4),
+                by: "person".into(),
+            });
+            events.extend([
+                by_refiner("permission", text("bypassPermissions")),
+                by_refiner("ci", Value::Flag(false)),
+                by_refiner("runtime", text("beta")),
+                by_refiner("runner", text("elsewhere")),
+                by_refiner("review_rounds", Value::Number(1)),
+                by_refiner("model", text("opus")),
+            ]);
+            events.push(set(
+                task(),
+                Some(Role::Author),
+                "permission",
+                "bypassPermissions",
+                "refiner-3",
+            ));
+            events.push(set(
+                task(),
+                Some(Role::Author),
+                "runtime",
+                "beta",
+                "refiner-3",
+            ));
+            events.push(Event::SettingUnset {
+                scope: task(),
+                role: None,
+                key: "review_rounds".into(),
+                by: "refiner-3".into(),
+            });
+            let (w, _) = World {
+                catalog: [(
+                    "runtime".to_string(),
+                    Choice {
+                        key: "runtime".into(),
+                        allowed: vec!["alpha".into(), "beta".into()],
+                        default: Some("alpha".into()),
+                        takes: Default::default(),
+                        accounts: Vec::new(),
+                        resumes: Vec::new(),
+                    },
+                )]
+                .into(),
+                ..World::default()
+            }
+            .replay_onto(&events);
+            let at = |key| {
+                w.setting(&IssueId::new("radar", "44"), Some(Role::Author), key)
+                    .map(|r| (r.value.to_string(), r.source()))
+            };
+            let is = |value: &str, source: &str| Some((value.to_string(), source.to_string()));
+            assert_eq!(at("permission"), is("plan", "project, set by person"));
+            assert_eq!(at("ci"), is("true", "built in"));
+            assert_eq!(at("runtime"), is("alpha", "built in"));
+            assert!(
+                w.settings
+                    .contains_key(&(radar(), None, "runtime".to_string()))
+            );
+            assert_eq!(at("runner"), None);
+            assert_eq!(at("review_rounds"), None);
+            assert_eq!(w.old_review_rounds(&IssueId::new("radar", "44")), 4);
+            assert_eq!(at("model"), is("opus", "task, set by refiner-3"));
+            let agents: Vec<&str> = w
+                .settings
+                .iter()
+                .filter(|(_, e)| e.by == "refiner-3")
+                .map(|((_, _, key), _)| key.as_str())
+                .collect();
+            assert_eq!(agents, ["model.alpha"]);
+        }
+        {
+            let task = || Scope::Task(IssueId::new("radar", "44"));
+            let project = || Scope::Project(ProjectId::new("radar"));
+            let mut events = base();
+            events.push(set(
+                project(),
+                Some(Role::Reviewer),
+                "model",
+                "opus",
+                "person",
+            ));
+            events.push(set(task(), None, "model", "sonnet", "refiner-14"));
+            for role in [
+                Role::Reviewer,
+                Role::Arbiter,
+                Role::Refiner,
+                Role::Investigator,
+            ] {
+                events.push(set(task(), Some(role), "model", "haiku", "refiner-14"));
+            }
+            let read = |w: &World, role| {
+                w.setting(&IssueId::new("radar", "44"), Some(role), "model")
+                    .map(|r| (r.value.to_string(), r.source()))
+            };
+            let is = |value: &str, source: &str| Some((value.to_string(), source.to_string()));
+            let w = world(&events);
+            assert_eq!(
+                read(&w, Role::Author),
+                is("sonnet", "task, set by refiner-14")
+            );
+            assert_eq!(read(&w, Role::Reviewer), None);
+            for role in [Role::Arbiter, Role::Refiner, Role::Investigator] {
+                assert_eq!(read(&w, role), None, "{role:?}");
+            }
+            assert_eq!(
+                w.settings.keys().filter(|(at, ..)| *at == task()).count(),
+                1,
+                "one value, for the author"
+            );
+            let mut unset = events.clone();
+            unset.push(Event::SettingUnset {
+                scope: task(),
+                role: None,
+                key: "model".into(),
+                by: "refiner-14".into(),
+            });
+            assert_eq!(read(&world(&unset), Role::Author), None);
+            events.push(set(task(), None, "model", "fable", "person"));
+            let w = world(&events);
+            for role in [Role::Author, Role::Reviewer, Role::Arbiter] {
+                assert_eq!(
+                    read(&w, role),
+                    is("fable", "task, set by person"),
+                    "{role:?}"
+                );
+            }
         }
     }
 
@@ -2406,228 +2394,220 @@ mod replay {
     }
 
     #[test]
-    fn an_older_logs_plain_model_replays_as_the_model_of_the_runtime_global_at_that_point() {
-        let radar = || Scope::Project(ProjectId::new("radar"));
-        let task = || Scope::Task(IssueId::new("radar", "44"));
-        let mut events = base();
-        events.push(Event::GroupCreated {
-            group: crate::ids::GroupId::new("watch"),
-            name: "Night watch".into(),
-            projects: vec![ProjectId::new("radar")],
-            areas: Vec::new(),
-            milestones: Vec::new(),
-            refining_at_once: 1,
-            model: Some("sonnet".into()),
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        });
-        let guild = || Scope::Area(ProjectId::new("guild"));
-        events.push(set(guild(), None, "model", "haiku", "person"));
-        events.push(unset(guild(), None, "model", "person"));
-        events.push(set(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "runtime",
-            "beta",
-            "person",
-        ));
-        events.push(set(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "model",
-            "gpt-x",
-            "person",
-        ));
-        events.push(set(task(), None, "model", "opus", "refiner-3"));
-        events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        events.push(set(
-            radar(),
-            Some(Role::Arbiter),
-            "model",
-            "gpt-y",
-            "person",
-        ));
-        events.push(unset(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "model",
-            "person",
-        ));
-        let w = on_two_runtimes(&events);
-        let read = |role| {
-            w.setting(&IssueId::new("radar", "44"), Some(role), "model")
-                .map(|r| r.value.to_string())
-        };
-        assert_eq!(read(Role::Author).as_deref(), Some("opus"));
-        assert_eq!(read(Role::Reviewer), None, "gpt-x was taken away");
-        assert_eq!(read(Role::Arbiter), None, "gpt-y is the project's");
-        assert_eq!(
-            models(&w),
-            [
-                (radar(), None, "model.alpha", "sonnet".into()),
-                (radar(), Some(Role::Arbiter), "model.beta", "gpt-y".into()),
-                (task(), Some(Role::Author), "model.alpha", "opus".into()),
-            ]
-        );
-        let status = crate::text::text(&w, &Default::default());
-        assert!(
-            !status.contains("  global, reviewer: model.alpha = gpt-x, set by person\n"),
-            "{status}"
-        );
-    }
-
-    #[test]
-    fn an_older_logs_plain_unset_removes_the_model_its_set_was_bound_to() {
-        let radar = || Scope::Project(ProjectId::new("radar"));
-        let mut events = base();
-        events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
-        events.push(set(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "model",
-            "gpt-x",
-            "person",
-        ));
-        events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        events.push(unset(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "model",
-            "person",
-        ));
-        let w = on_two_runtimes(&events);
-        assert_eq!(models(&w), []);
-        let status = crate::text::text(&w, &Default::default());
-        assert!(
-            !status.contains("global, reviewer: model.alpha = gpt-x"),
-            "{status}"
-        );
-        events.push(set(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "runtime",
-            "alpha",
-            "person",
-        ));
-        let w = on_two_runtimes(&events);
-        assert_eq!(
-            w.setting(&IssueId::new("radar", "44"), Some(Role::Reviewer), "model"),
-            None
-        );
-        events.push(set(
-            radar(),
-            Some(Role::Reviewer),
-            "model.beta",
-            "gpt-z",
-            "person",
-        ));
-        events.push(unset(radar(), Some(Role::Reviewer), "model", "person"));
-        assert_eq!(models(&on_two_runtimes(&events)), []);
-    }
-
-    #[test]
-    fn an_older_logs_plain_set_after_a_runtime_change_replaces_the_earlier_model() {
-        let mut events = base();
-        events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
-        events.push(set(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "model",
-            "gpt-x",
-            "person",
-        ));
-        events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        events.push(set(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "model",
-            "gpt-y",
-            "person",
-        ));
-        assert_eq!(
-            models(&on_two_runtimes(&events)),
-            [(
+    fn an_older_logs_plain_model_set_and_unset_replay_against_the_runtime_global_at_that_point() {
+        {
+            let radar = || Scope::Project(ProjectId::new("radar"));
+            let task = || Scope::Task(IssueId::new("radar", "44"));
+            let mut events = base();
+            events.push(Event::GroupCreated {
+                group: crate::ids::GroupId::new("watch"),
+                name: "Night watch".into(),
+                projects: vec![ProjectId::new("radar")],
+                areas: Vec::new(),
+                milestones: Vec::new(),
+                refining_at_once: 1,
+                model: Some("sonnet".into()),
+                queue_low: None,
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
+            });
+            let guild = || Scope::Area(ProjectId::new("guild"));
+            events.push(set(guild(), None, "model", "haiku", "person"));
+            events.push(unset(guild(), None, "model", "person"));
+            events.push(set(
                 Scope::Global,
                 Some(Role::Reviewer),
+                "runtime",
+                "beta",
+                "person",
+            ));
+            events.push(set(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "model",
+                "gpt-x",
+                "person",
+            ));
+            events.push(set(task(), None, "model", "opus", "refiner-3"));
+            events.push(set(Scope::Global, None, "runtime", "beta", "person"));
+            events.push(set(
+                radar(),
+                Some(Role::Arbiter),
+                "model",
+                "gpt-y",
+                "person",
+            ));
+            events.push(unset(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "model",
+                "person",
+            ));
+            let w = on_two_runtimes(&events);
+            let read = |role| {
+                w.setting(&IssueId::new("radar", "44"), Some(role), "model")
+                    .map(|r| r.value.to_string())
+            };
+            assert_eq!(read(Role::Author).as_deref(), Some("opus"));
+            assert_eq!(read(Role::Reviewer), None, "gpt-x was taken away");
+            assert_eq!(read(Role::Arbiter), None, "gpt-y is the project's");
+            assert_eq!(
+                models(&w),
+                [
+                    (radar(), None, "model.alpha", "sonnet".into()),
+                    (radar(), Some(Role::Arbiter), "model.beta", "gpt-y".into()),
+                    (task(), Some(Role::Author), "model.alpha", "opus".into()),
+                ]
+            );
+            let status = crate::text::text(&w, &Default::default());
+            assert!(
+                !status.contains("  global, reviewer: model.alpha = gpt-x, set by person\n"),
+                "{status}"
+            );
+        }
+        {
+            let radar = || Scope::Project(ProjectId::new("radar"));
+            let mut events = base();
+            events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
+            events.push(set(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "model",
+                "gpt-x",
+                "person",
+            ));
+            events.push(set(Scope::Global, None, "runtime", "beta", "person"));
+            events.push(unset(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "model",
+                "person",
+            ));
+            let w = on_two_runtimes(&events);
+            assert_eq!(models(&w), []);
+            let status = crate::text::text(&w, &Default::default());
+            assert!(
+                !status.contains("global, reviewer: model.alpha = gpt-x"),
+                "{status}"
+            );
+            events.push(set(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "runtime",
+                "alpha",
+                "person",
+            ));
+            let w = on_two_runtimes(&events);
+            assert_eq!(
+                w.setting(&IssueId::new("radar", "44"), Some(Role::Reviewer), "model"),
+                None
+            );
+            events.push(set(
+                radar(),
+                Some(Role::Reviewer),
                 "model.beta",
-                "gpt-y".into()
-            )]
-        );
-    }
-
-    #[test]
-    fn an_older_logs_plain_unset_removes_a_groups_old_model() {
-        let radar = || Scope::Project(ProjectId::new("radar"));
-        let guild = || Scope::Area(ProjectId::new("guild"));
-        let mut events = base();
-        events.push(Event::GroupCreated {
-            group: crate::ids::GroupId::new("watch"),
-            name: "Night watch".into(),
-            projects: vec![ProjectId::new("radar")],
-            areas: vec![ProjectId::new("guild")],
-            milestones: Vec::new(),
-            refining_at_once: 1,
-            model: Some("sonnet".into()),
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        });
-        events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        events.push(unset(radar(), None, "model", "person"));
-        assert_eq!(
-            models(&on_two_runtimes(&events)),
-            [(guild(), None, "model.alpha", "sonnet".into())]
-        );
-        events.push(unset(guild(), None, "model", "person"));
-        assert_eq!(models(&on_two_runtimes(&events)), []);
-    }
-
-    #[test]
-    fn an_older_logs_plain_unset_leaves_another_runtimes_model() {
-        let reviewers = || Some(Role::Reviewer);
-        let radar = || Scope::Project(ProjectId::new("radar"));
-        let mut events = base();
-        events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
-        events.push(set(radar(), reviewers(), "model", "gpt-x", "person"));
-        events.push(set(radar(), reviewers(), "model.beta", "gpt-y", "person"));
-        events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        events.push(unset(radar(), reviewers(), "model", "person"));
-        assert_eq!(
-            models(&on_two_runtimes(&events)),
-            [(radar(), reviewers(), "model.beta", "gpt-y".into())]
-        );
-        let mut events = base();
-        events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
-        events.push(set(radar(), reviewers(), "model", "gpt-x", "person"));
-        events.push(set(radar(), reviewers(), "model.alpha", "gpt-w", "person"));
-        events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        events.push(unset(radar(), reviewers(), "model", "person"));
-        assert_eq!(models(&on_two_runtimes(&events)), []);
-    }
-
-    #[test]
-    fn an_older_logs_plain_unset_by_a_person_takes_the_refiners_earlier_model_away() {
-        let task = || Scope::Task(IssueId::new("radar", "44"));
-        let mut events = base();
-        events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
-        events.push(set(task(), None, "model", "opus", "refiner-3"));
-        assert_eq!(
-            models(&on_two_runtimes(&events)),
-            [(task(), Some(Role::Author), "model.alpha", "opus".into())],
-            "the refiner's model is the author's"
-        );
-        events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        let mut unset_it = events.clone();
-        unset_it.push(unset(task(), None, "model", "person"));
-        assert_eq!(models(&on_two_runtimes(&unset_it)), []);
-        events.push(set(task(), None, "model", "gpt-y", "person"));
-        assert_eq!(
-            models(&on_two_runtimes(&events)),
-            [(task(), None, "model.beta", "gpt-y".into())]
-        );
+                "gpt-z",
+                "person",
+            ));
+            events.push(unset(radar(), Some(Role::Reviewer), "model", "person"));
+            assert_eq!(models(&on_two_runtimes(&events)), []);
+        }
+        {
+            let mut events = base();
+            events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
+            events.push(set(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "model",
+                "gpt-x",
+                "person",
+            ));
+            events.push(set(Scope::Global, None, "runtime", "beta", "person"));
+            events.push(set(
+                Scope::Global,
+                Some(Role::Reviewer),
+                "model",
+                "gpt-y",
+                "person",
+            ));
+            assert_eq!(
+                models(&on_two_runtimes(&events)),
+                [(
+                    Scope::Global,
+                    Some(Role::Reviewer),
+                    "model.beta",
+                    "gpt-y".into()
+                )]
+            );
+        }
+        {
+            let radar = || Scope::Project(ProjectId::new("radar"));
+            let guild = || Scope::Area(ProjectId::new("guild"));
+            let mut events = base();
+            events.push(Event::GroupCreated {
+                group: crate::ids::GroupId::new("watch"),
+                name: "Night watch".into(),
+                projects: vec![ProjectId::new("radar")],
+                areas: vec![ProjectId::new("guild")],
+                milestones: Vec::new(),
+                refining_at_once: 1,
+                model: Some("sonnet".into()),
+                queue_low: None,
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
+            });
+            events.push(set(Scope::Global, None, "runtime", "beta", "person"));
+            events.push(unset(radar(), None, "model", "person"));
+            assert_eq!(
+                models(&on_two_runtimes(&events)),
+                [(guild(), None, "model.alpha", "sonnet".into())]
+            );
+            events.push(unset(guild(), None, "model", "person"));
+            assert_eq!(models(&on_two_runtimes(&events)), []);
+        }
+        {
+            let reviewers = || Some(Role::Reviewer);
+            let radar = || Scope::Project(ProjectId::new("radar"));
+            let mut events = base();
+            events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
+            events.push(set(radar(), reviewers(), "model", "gpt-x", "person"));
+            events.push(set(radar(), reviewers(), "model.beta", "gpt-y", "person"));
+            events.push(set(Scope::Global, None, "runtime", "beta", "person"));
+            events.push(unset(radar(), reviewers(), "model", "person"));
+            assert_eq!(
+                models(&on_two_runtimes(&events)),
+                [(radar(), reviewers(), "model.beta", "gpt-y".into())]
+            );
+            let mut events = base();
+            events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
+            events.push(set(radar(), reviewers(), "model", "gpt-x", "person"));
+            events.push(set(radar(), reviewers(), "model.alpha", "gpt-w", "person"));
+            events.push(set(Scope::Global, None, "runtime", "beta", "person"));
+            events.push(unset(radar(), reviewers(), "model", "person"));
+            assert_eq!(models(&on_two_runtimes(&events)), []);
+        }
+        {
+            let task = || Scope::Task(IssueId::new("radar", "44"));
+            let mut events = base();
+            events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
+            events.push(set(task(), None, "model", "opus", "refiner-3"));
+            assert_eq!(
+                models(&on_two_runtimes(&events)),
+                [(task(), Some(Role::Author), "model.alpha", "opus".into())],
+                "the refiner's model is the author's"
+            );
+            events.push(set(Scope::Global, None, "runtime", "beta", "person"));
+            let mut unset_it = events.clone();
+            unset_it.push(unset(task(), None, "model", "person"));
+            assert_eq!(models(&on_two_runtimes(&unset_it)), []);
+            events.push(set(task(), None, "model", "gpt-y", "person"));
+            assert_eq!(
+                models(&on_two_runtimes(&events)),
+                [(task(), None, "model.beta", "gpt-y".into())]
+            );
+        }
     }
 
     #[test]
@@ -2690,178 +2670,179 @@ mod unknown_adapter {
     }
 
     #[test]
-    fn a_command_naming_an_adapter_the_build_lacks_is_refused_with_the_ones_it_has() {
-        let w = with_catalog();
-        let set = |value: &str| Command::Set {
-            target: Target::parse("radar#44"),
-            role: None,
-            key: "runtime".into(),
-            value: value.into(),
-        };
-        let why = w.check(None, &set("nonesuch")).expect_err("refused");
-        assert!(
-            why.contains("nonesuch") && why.contains("alpha, beta"),
-            "{why}"
-        );
-        assert!(w.check(None, &set("beta")).is_ok());
-    }
-
-    #[test]
-    fn a_model_for_a_runtime_the_build_lacks_is_refused_with_the_ones_it_has() {
-        use crate::event::Event;
-        let mut w = with_catalog();
-        let set = |key: &str| Command::Set {
-            target: Target::parse("radar#44"),
-            role: None,
-            key: key.into(),
-            value: "x".into(),
-        };
-        let unset = |key: &str| Command::Unset {
-            target: Target::parse("radar#44"),
-            role: None,
-            key: key.into(),
-        };
-        let lacking = |why: String| {
+    fn an_adapter_or_a_runtimes_model_the_build_lacks_is_refused_with_the_ones_it_has() {
+        {
+            let w = with_catalog();
+            let set = |value: &str| Command::Set {
+                target: Target::parse("radar#44"),
+                role: None,
+                key: "runtime".into(),
+                value: value.into(),
+            };
+            let why = w.check(None, &set("nonesuch")).expect_err("refused");
             assert!(
-                why.contains("model.nonesuch") && why.contains("alpha, beta"),
+                why.contains("nonesuch") && why.contains("alpha, beta"),
                 "{why}"
             );
-        };
-        lacking(w.check(None, &set("model.nonesuch")).expect_err("refused"));
-        lacking(
-            w.check(None, &unset("model.nonesuch"))
-                .expect_err("refused"),
-        );
-        w.put(
-            &Scope::Task(IssueId::new("radar", "44")),
-            None,
-            "model.nonesuch",
-            &Value::Text("x".into()),
-            "person",
-        );
-        assert!(w.check(None, &unset("model.nonesuch")).is_ok());
-        assert!(w.check(None, &set("model.nonesuch")).is_err());
-        for event in w.events(None, &set("model.alpha")).expect("accepted") {
-            w.apply(&event);
+            assert!(w.check(None, &set("beta")).is_ok());
         }
-        assert!(w.check(None, &unset("model.alpha")).is_ok());
-        for empty in ["model.", "models.beta", "merge.beta"] {
-            let why = w.check(None, &set(empty)).expect_err("no such setting");
-            assert!(why.starts_with(&format!("no setting {empty}")), "{why}");
-        }
-        w.apply(&Event::GroupCreated {
-            group: crate::ids::GroupId::new("watch"),
-            name: "Night watch".into(),
-            projects: vec![ProjectId::new("radar")],
-            areas: Vec::new(),
-            milestones: vec![crate::ids::MilestoneId::new("Sign-in")],
-            refining_at_once: 1,
-            model: None,
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: [(
-                Role::Author,
-                crate::model::AgentSpec {
-                    id: "clerk".into(),
-                    runtime: "beta".into(),
-                    model: "gpt-x".into(),
-                    effort: None,
-                    escalate_to: None,
+        {
+            use crate::event::Event;
+            let mut w = with_catalog();
+            let set = |key: &str| Command::Set {
+                target: Target::parse("radar#44"),
+                role: None,
+                key: key.into(),
+                value: "x".into(),
+            };
+            let unset = |key: &str| Command::Unset {
+                target: Target::parse("radar#44"),
+                role: None,
+                key: key.into(),
+            };
+            let lacking = |why: String| {
+                assert!(
+                    why.contains("model.nonesuch") && why.contains("alpha, beta"),
+                    "{why}"
+                );
+            };
+            lacking(w.check(None, &set("model.nonesuch")).expect_err("refused"));
+            lacking(
+                w.check(None, &unset("model.nonesuch"))
+                    .expect_err("refused"),
+            );
+            w.put(
+                &Scope::Task(IssueId::new("radar", "44")),
+                None,
+                "model.nonesuch",
+                &Value::Text("x".into()),
+                "person",
+            );
+            assert!(w.check(None, &unset("model.nonesuch")).is_ok());
+            assert!(w.check(None, &set("model.nonesuch")).is_err());
+            for event in w.events(None, &set("model.alpha")).expect("accepted") {
+                w.apply(&event);
+            }
+            assert!(w.check(None, &unset("model.alpha")).is_ok());
+            for empty in ["model.", "models.beta", "merge.beta"] {
+                let why = w.check(None, &set(empty)).expect_err("no such setting");
+                assert!(why.starts_with(&format!("no setting {empty}")), "{why}");
+            }
+            w.apply(&Event::GroupCreated {
+                group: crate::ids::GroupId::new("watch"),
+                name: "Night watch".into(),
+                projects: vec![ProjectId::new("radar")],
+                areas: Vec::new(),
+                milestones: vec![crate::ids::MilestoneId::new("Sign-in")],
+                refining_at_once: 1,
+                model: None,
+                queue_low: None,
+                investigate_every: None,
+                does: None,
+                agents: [(
+                    Role::Author,
+                    crate::model::AgentSpec {
+                        id: "clerk".into(),
+                        runtime: "beta".into(),
+                        model: "gpt-x".into(),
+                        effort: None,
+                        escalate_to: None,
+                    },
+                )]
+                .into(),
+            });
+            let refiner = AgentId::new("refiner-1");
+            w.apply(&Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+                agent: refiner.clone(),
+                group: crate::ids::GroupId::new("watch"),
+                role: Role::Refiner,
+                issue: Some(IssueId::new("radar", "44")),
+                folder: None,
+                machine: MachineId::new("local"),
+                secret_digest: None,
+                runtime: None,
+                model: None,
+                session_id: None,
+            });
+            let plan = |key: &str| Command::Plan {
+                issue: IssueId::new("radar", "44"),
+                plan: Plan {
+                    checks: vec![Check {
+                        done_when: "it works".into(),
+                        proven_by: "a test".into(),
+                        state: None,
+                    }],
+                    repos: Vec::new(),
+                    settings: [(key.to_string(), Value::Text("x".into()))].into(),
+                    bug_test: None,
                 },
-            )]
-            .into(),
-        });
-        let refiner = AgentId::new("refiner-1");
-        w.apply(&Event::AgentStarted {
-            effort: None,
-            brief: None,
-            base: None,
-            issue_text: None,
-            agent: refiner.clone(),
-            group: crate::ids::GroupId::new("watch"),
-            role: Role::Refiner,
-            issue: Some(IssueId::new("radar", "44")),
-            folder: None,
-            machine: MachineId::new("local"),
-            secret_digest: None,
-            runtime: None,
-            model: None,
-            session_id: None,
-        });
-        let plan = |key: &str| Command::Plan {
-            issue: IssueId::new("radar", "44"),
-            plan: Plan {
-                checks: vec![Check {
-                    done_when: "it works".into(),
-                    proven_by: "a test".into(),
-                    state: None,
-                }],
-                repos: Vec::new(),
-                settings: [(key.to_string(), Value::Text("x".into()))].into(),
-                bug_test: None,
-            },
-        };
-        lacking(
-            w.check(Some(&refiner), &plan("model.nonesuch"))
-                .expect_err("refused"),
-        );
-        let events = w
-            .events(Some(&refiner), &plan("model.beta"))
-            .expect("accepted");
-        assert!(
-            matches!(
-                &events[0],
-                Event::SettingSet { key, role: Some(Role::Author), .. } if key == "model.beta"
-            ),
-            "{events:?}"
-        );
+            };
+            lacking(
+                w.check(Some(&refiner), &plan("model.nonesuch"))
+                    .expect_err("refused"),
+            );
+            let events = w
+                .events(Some(&refiner), &plan("model.beta"))
+                .expect("accepted");
+            assert!(
+                matches!(
+                    &events[0],
+                    Event::SettingSet { key, role: Some(Role::Author), .. } if key == "model.beta"
+                ),
+                "{events:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_build_without_a_default_and_no_global_value_cannot_start() {
-        let mut w = with_catalog();
-        assert!(w.unready().is_empty());
-        w.catalog.get_mut("runtime").expect("there").default = None;
-        assert!(w.unready().is_empty(), "no group starts an agent");
-        w.apply(&crate::Event::GroupCreated {
-            group: crate::ids::GroupId::new("watch"),
-            name: "watch".into(),
-            projects: Vec::new(),
-            areas: Vec::new(),
-            milestones: Vec::new(),
-            refining_at_once: 1,
-            model: None,
-            queue_low: None,
-            investigate_every: None,
-            does: Some(vec![crate::model::Step::Refine]),
-            agents: Default::default(),
-        });
-        let why = w.unready().join("; ");
-        assert!(
-            why.contains("name one in each group's agents") && why.contains("alpha, beta"),
-            "{why}"
-        );
-        w.put(
-            &Scope::Global,
-            None,
-            "runtime",
-            &Value::Text("beta".into()),
-            "file",
-        );
-        assert!(w.unready().is_empty());
-    }
-
-    #[test]
-    fn the_builds_default_is_what_nothing_set_resolves_to() {
-        let w = with_catalog();
-        let r = w
-            .setting(&IssueId::new("radar", "44"), Some(Role::Author), "runtime")
-            .expect("default");
-        assert_eq!(
-            (r.value.to_string().as_str(), r.level),
-            ("alpha", Level::BuiltIn)
-        );
+    fn a_build_without_a_default_and_no_global_value_cannot_start_and_its_default_is_what_nothing_set_resolves_to()
+     {
+        {
+            let mut w = with_catalog();
+            assert!(w.unready().is_empty());
+            w.catalog.get_mut("runtime").expect("there").default = None;
+            assert!(w.unready().is_empty(), "no group starts an agent");
+            w.apply(&crate::Event::GroupCreated {
+                group: crate::ids::GroupId::new("watch"),
+                name: "watch".into(),
+                projects: Vec::new(),
+                areas: Vec::new(),
+                milestones: Vec::new(),
+                refining_at_once: 1,
+                model: None,
+                queue_low: None,
+                investigate_every: None,
+                does: Some(vec![crate::model::Step::Refine]),
+                agents: Default::default(),
+            });
+            let why = w.unready().join("; ");
+            assert!(
+                why.contains("name one in each group's agents") && why.contains("alpha, beta"),
+                "{why}"
+            );
+            w.put(
+                &Scope::Global,
+                None,
+                "runtime",
+                &Value::Text("beta".into()),
+                "file",
+            );
+            assert!(w.unready().is_empty());
+        }
+        {
+            let w = with_catalog();
+            let r = w
+                .setting(&IssueId::new("radar", "44"), Some(Role::Author), "runtime")
+                .expect("default");
+            assert_eq!(
+                (r.value.to_string().as_str(), r.level),
+                ("alpha", Level::BuiltIn)
+            );
+        }
     }
 }
 

@@ -78,7 +78,7 @@ fn read(w: &World, on: &IssueId) -> Vec<IssueWorkflow> {
 }
 
 #[test]
-fn a_set_is_kept_and_read_back_and_a_second_replaces_it() {
+fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_replaces_it() {
     let mut w = world();
     let six = issue("ankh", "6");
     let first = set(&six, Some(stages()), true, 1_764_770_000_000);
@@ -120,10 +120,7 @@ fn a_set_is_kept_and_read_back_and_a_second_replaces_it() {
             at_ms: 1_764_770_000_500,
         }]
     );
-}
 
-#[test]
-fn a_set_with_no_stages_keeps_only_whether_it_runs() {
     let mut w = world();
     let six = issue("ankh", "6");
     run(&mut w, &set(&six, Some(stages()), false, 10)).expect("taken");
@@ -135,178 +132,7 @@ fn a_set_with_no_stages_keeps_only_whether_it_runs() {
         "the issue follows its project's workflow"
     );
     assert!(kept[0].runs);
-}
 
-#[test]
-fn an_older_set_changes_nothing_and_says_so() {
-    let mut w = world();
-    let six = issue("ankh", "6");
-    run(&mut w, &set(&six, Some(stages()), true, 20)).expect("taken");
-    let before = read(&w, &six);
-    let older = set(&six, None, false, 10);
-    assert_eq!(
-        run(&mut w, &older).expect("answered as kept"),
-        None,
-        "no event"
-    );
-    assert_eq!(read(&w, &six), before);
-    let answer = w.set_workflow(None, &older).expect("taken");
-    assert_eq!(answer, Set::Older { kept_ms: 20 });
-    let text = unchanged(&six, 10, &answer);
-    assert!(text.contains("nothing changed"), "{text}");
-    let same = set(&six, Some(stages()), true, 20);
-    assert_eq!(run(&mut w, &same).expect("taken"), None);
-    w.apply(&Event::WorkflowSet {
-        workflow: IssueWorkflow {
-            issue: six.clone(),
-            stages: None,
-            planned: false,
-            runs: false,
-            until: None,
-            at_ms: 5,
-        },
-    });
-    assert_eq!(read(&w, &six), before);
-    let read_older = expecting(older, 20);
-    assert_eq!(
-        run(&mut w, &read_older).expect_err("refused"),
-        "the set of ankh#6 at 10 is not after the workflow it read, set at 20"
-    );
-    assert_eq!(read(&w, &six), before);
-}
-
-#[test]
-fn a_compare_and_set_at_the_time_it_read_or_at_0_is_refused() {
-    let mut w = world();
-    let six = issue("ankh", "6");
-    run(&mut w, &set(&six, Some(stages()), true, 20)).expect("kept");
-    let before = read(&w, &six);
-    let same = expecting(set(&six, None, false, 20), 20);
-    assert_eq!(
-        run(&mut w, &same).expect_err("refused"),
-        "the set of ankh#6 at 20 is not after the workflow it read, set at 20"
-    );
-    assert_eq!(read(&w, &six), before);
-    let seven = issue("ankh", "7");
-    for zero in [
-        set(&seven, None, true, 0),
-        expecting(set(&seven, None, true, 0), 0),
-    ] {
-        assert_eq!(
-            run(&mut w, &zero).expect_err("refused"),
-            "a workflow is set at a time after 1970: the set of ankh#7 says at_ms 0"
-        );
-    }
-    assert!(read(&w, &seven).is_empty());
-}
-
-fn expecting(command: Command, read: u64) -> Command {
-    match command {
-        Command::SetWorkflow {
-            issue,
-            stages,
-            planned,
-            runs,
-            until,
-            at_ms,
-            ..
-        } => Command::SetWorkflow {
-            issue,
-            stages,
-            planned,
-            runs,
-            until,
-            at_ms,
-            expect: Some(read),
-        },
-        other => other,
-    }
-}
-
-#[test]
-fn a_set_that_expects_the_kept_workflow_is_kept_and_one_that_read_another_is_refused() {
-    let mut w = world();
-    let six = issue("ankh", "6");
-    run(&mut w, &expecting(set(&six, Some(stages()), true, 20), 0)).expect("kept");
-    let first = read(&w, &six);
-    assert_eq!(first[0].at_ms, 20);
-
-    let second = expecting(set(&six, None, false, 30), 20);
-    run(&mut w, &second).expect("kept").expect("an event");
-    let kept = read(&w, &six);
-    assert_eq!((kept[0].at_ms, kept[0].runs), (30, false));
-
-    let stale = expecting(set(&six, Some(stages()), true, 40), 20);
-    let why = run(&mut w, &stale).expect_err("refused");
-    assert_eq!(why, "the workflow of ankh#6 was set at 30, not at 20");
-    assert_eq!(read(&w, &six), kept);
-    assert_eq!(
-        serde_json::to_string(&Reply::Refused { why }).expect("json"),
-        r#"{"reply":"refused","why":"the workflow of ankh#6 was set at 30, not at 20"}"#
-    );
-
-    let none = expecting(set(&six, Some(stages()), true, 50), 0);
-    assert_eq!(
-        run(&mut w, &none).expect_err("refused"),
-        "the workflow of ankh#6 was set at 30, not at 0"
-    );
-    let seven = issue("ankh", "7");
-    assert_eq!(
-        run(&mut w, &expecting(set(&seven, None, true, 60), 30)).expect_err("refused"),
-        "the workflow of ankh#7 was set at 0, not at 30"
-    );
-    assert_eq!(read(&w, &six), kept);
-    assert!(read(&w, &seven).is_empty());
-}
-
-#[test]
-fn a_set_is_refused_on_an_issue_not_held_from_an_agent_or_over_64_kb() {
-    let mut w = world();
-    let missing = set(&issue("ankh", "99"), Some(stages()), true, 1);
-    assert_eq!(
-        run(&mut w, &missing).expect_err("refused"),
-        "there is no issue ankh#99"
-    );
-
-    let six = issue("ankh", "6");
-    let why = w
-        .check(Some(&AgentId::new("author-1")), &set(&six, None, true, 1))
-        .expect_err("refused");
-    assert!(why.contains("author-1 is an agent"), "{why}");
-
-    let big = vec![json!({"key": "plan", "prompt": "x".repeat(WORKFLOW_BYTES)})];
-    let bytes = serde_json::to_string(&big).expect("json").len();
-    let why = run(&mut w, &set(&six, Some(big), true, 1)).expect_err("refused");
-    assert!(why.contains(&bytes.to_string()), "{why}");
-    assert!(why.contains(&WORKFLOW_BYTES.to_string()), "{why}");
-    assert!(w.workflows.is_empty(), "nothing kept");
-}
-
-fn until(command: Command, stop: &str) -> Command {
-    match command {
-        Command::SetWorkflow {
-            issue,
-            stages,
-            planned,
-            runs,
-            at_ms,
-            expect,
-            ..
-        } => Command::SetWorkflow {
-            issue,
-            stages,
-            planned,
-            runs,
-            until: Some(stop.into()),
-            at_ms,
-            expect,
-        },
-        other => other,
-    }
-}
-
-#[test]
-fn a_set_with_until_is_read_back_with_it_and_a_set_without_clears_it() {
     let mut w = world();
     let six = issue("ankh", "6");
     let event = run(&mut w, &until(set(&six, Some(stages()), true, 10), "plan"))
@@ -346,50 +172,7 @@ fn a_set_with_until_is_read_back_with_it_and_a_set_without_clears_it() {
 
     run(&mut w, &set(&six, Some(stages()), true, 30)).expect("taken");
     assert_eq!(read(&w, &six)[0].until, None);
-}
 
-#[test]
-fn an_empty_until_or_one_over_64_characters_is_refused() {
-    let mut w = world();
-    let six = issue("ankh", "6");
-    let why = run(&mut w, &until(set(&six, None, true, 1), "")).expect_err("refused");
-    assert_eq!(
-        why,
-        "an issue's workflow stops after a stage named in 1 to 64 characters, and the until \
-         of ankh#6 has 0"
-    );
-    let long = "x".repeat(WORKFLOW_UNTIL_CHARS + 1);
-    let why = run(&mut w, &until(set(&six, None, true, 1), &long)).expect_err("refused");
-    assert!(why.contains("1 to 64 characters"), "{why}");
-    assert!(why.contains("has 65"), "{why}");
-    assert!(w.workflows.is_empty(), "nothing kept");
-
-    let wide = "ü".repeat(WORKFLOW_UNTIL_CHARS);
-    assert_eq!(wide.len(), 128);
-    run(&mut w, &until(set(&six, None, true, 1), &wide)).expect("taken");
-    assert_eq!(read(&w, &six)[0].until.as_deref(), Some(wide.as_str()));
-}
-
-#[test]
-fn a_set_without_the_person_token_is_refused_and_a_read_is_admitted() {
-    let w = world();
-    let unproven = Sender {
-        by: None,
-        proof: None,
-        peer: Peer::NONE,
-    };
-    let six = issue("ankh", "6");
-    assert!(w.admit(&unproven, &set(&six, None, true, 1)).is_err());
-    let read = Command::Workflow {
-        issue: Some(six),
-        project: None,
-    };
-    assert_eq!(w.admit(&unproven, &read), Ok(()));
-    assert!(!read.changes());
-}
-
-#[test]
-fn a_projects_workflows_are_read_in_one_answer_and_none_is_an_empty_list() {
     let mut w = world();
     for (project, key) in [("ankh", "6"), ("ankh", "7"), ("quirm", "1")] {
         run(&mut w, &set(&issue(project, key), None, true, 1)).expect("taken");
@@ -416,16 +199,210 @@ fn a_projects_workflows_are_read_in_one_answer_and_none_is_an_empty_list() {
 }
 
 #[test]
-fn the_workflows_are_kept_as_objects_and_a_loaded_world_holds_them() {
+fn an_older_set_changes_nothing_and_a_compare_and_set_that_read_another_is_refused() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    run(&mut w, &set(&six, Some(stages()), true, 20)).expect("taken");
+    let before = read(&w, &six);
+    let older = set(&six, None, false, 10);
+    assert_eq!(
+        run(&mut w, &older).expect("answered as kept"),
+        None,
+        "no event"
+    );
+    assert_eq!(read(&w, &six), before);
+    let answer = w.set_workflow(None, &older).expect("taken");
+    assert_eq!(answer, Set::Older { kept_ms: 20 });
+    let text = unchanged(&six, 10, &answer);
+    assert!(text.contains("nothing changed"), "{text}");
+    let same = set(&six, Some(stages()), true, 20);
+    assert_eq!(run(&mut w, &same).expect("taken"), None);
+    w.apply(&Event::WorkflowSet {
+        workflow: IssueWorkflow {
+            issue: six.clone(),
+            stages: None,
+            planned: false,
+            runs: false,
+            until: None,
+            at_ms: 5,
+        },
+    });
+    assert_eq!(read(&w, &six), before);
+    let read_older = expecting(older, 20);
+    assert_eq!(
+        run(&mut w, &read_older).expect_err("refused"),
+        "the set of ankh#6 at 10 is not after the workflow it read, set at 20"
+    );
+    assert_eq!(read(&w, &six), before);
+
+    let mut w = world();
+    let six = issue("ankh", "6");
+    run(&mut w, &set(&six, Some(stages()), true, 20)).expect("kept");
+    let before = read(&w, &six);
+    let same = expecting(set(&six, None, false, 20), 20);
+    assert_eq!(
+        run(&mut w, &same).expect_err("refused"),
+        "the set of ankh#6 at 20 is not after the workflow it read, set at 20"
+    );
+    assert_eq!(read(&w, &six), before);
+    let seven = issue("ankh", "7");
+    for zero in [
+        set(&seven, None, true, 0),
+        expecting(set(&seven, None, true, 0), 0),
+    ] {
+        assert_eq!(
+            run(&mut w, &zero).expect_err("refused"),
+            "a workflow is set at a time after 1970: the set of ankh#7 says at_ms 0"
+        );
+    }
+    assert!(read(&w, &seven).is_empty());
+
+    let mut w = world();
+    let six = issue("ankh", "6");
+    run(&mut w, &expecting(set(&six, Some(stages()), true, 20), 0)).expect("kept");
+    let first = read(&w, &six);
+    assert_eq!(first[0].at_ms, 20);
+
+    let second = expecting(set(&six, None, false, 30), 20);
+    run(&mut w, &second).expect("kept").expect("an event");
+    let kept = read(&w, &six);
+    assert_eq!((kept[0].at_ms, kept[0].runs), (30, false));
+
+    let stale = expecting(set(&six, Some(stages()), true, 40), 20);
+    let why = run(&mut w, &stale).expect_err("refused");
+    assert_eq!(why, "the workflow of ankh#6 was set at 30, not at 20");
+    assert_eq!(read(&w, &six), kept);
+    assert_eq!(
+        serde_json::to_string(&Reply::Refused { why }).expect("json"),
+        r#"{"reply":"refused","why":"the workflow of ankh#6 was set at 30, not at 20"}"#
+    );
+
+    let none = expecting(set(&six, Some(stages()), true, 50), 0);
+    assert_eq!(
+        run(&mut w, &none).expect_err("refused"),
+        "the workflow of ankh#6 was set at 30, not at 0"
+    );
+    let seven = issue("ankh", "7");
+    assert_eq!(
+        run(&mut w, &expecting(set(&seven, None, true, 60), 30)).expect_err("refused"),
+        "the workflow of ankh#7 was set at 0, not at 30"
+    );
+    assert_eq!(read(&w, &six), kept);
+    assert!(read(&w, &seven).is_empty());
+}
+
+fn expecting(command: Command, read: u64) -> Command {
+    match command {
+        Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            until,
+            at_ms,
+            ..
+        } => Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            until,
+            at_ms,
+            expect: Some(read),
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn a_set_on_an_issue_not_held_from_an_agent_without_the_token_or_too_large_is_refused_and_a_read_admitted()
+ {
+    let mut w = world();
+    let missing = set(&issue("ankh", "99"), Some(stages()), true, 1);
+    assert_eq!(
+        run(&mut w, &missing).expect_err("refused"),
+        "there is no issue ankh#99"
+    );
+
+    let six = issue("ankh", "6");
+    let why = w
+        .check(Some(&AgentId::new("author-1")), &set(&six, None, true, 1))
+        .expect_err("refused");
+    assert!(why.contains("author-1 is an agent"), "{why}");
+
+    let big = vec![json!({"key": "plan", "prompt": "x".repeat(WORKFLOW_BYTES)})];
+    let bytes = serde_json::to_string(&big).expect("json").len();
+    let why = run(&mut w, &set(&six, Some(big), true, 1)).expect_err("refused");
+    assert!(why.contains(&bytes.to_string()), "{why}");
+    assert!(why.contains(&WORKFLOW_BYTES.to_string()), "{why}");
+    assert!(w.workflows.is_empty(), "nothing kept");
+
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let why = run(&mut w, &until(set(&six, None, true, 1), "")).expect_err("refused");
+    assert_eq!(
+        why,
+        "an issue's workflow stops after a stage named in 1 to 64 characters, and the until \
+         of ankh#6 has 0"
+    );
+    let long = "x".repeat(WORKFLOW_UNTIL_CHARS + 1);
+    let why = run(&mut w, &until(set(&six, None, true, 1), &long)).expect_err("refused");
+    assert!(why.contains("1 to 64 characters"), "{why}");
+    assert!(why.contains("has 65"), "{why}");
+    assert!(w.workflows.is_empty(), "nothing kept");
+
+    let wide = "ü".repeat(WORKFLOW_UNTIL_CHARS);
+    assert_eq!(wide.len(), 128);
+    run(&mut w, &until(set(&six, None, true, 1), &wide)).expect("taken");
+    assert_eq!(read(&w, &six)[0].until.as_deref(), Some(wide.as_str()));
+
+    let w = world();
+    let unproven = Sender {
+        by: None,
+        proof: None,
+        peer: Peer::NONE,
+    };
+    let six = issue("ankh", "6");
+    assert!(w.admit(&unproven, &set(&six, None, true, 1)).is_err());
+    let read = Command::Workflow {
+        issue: Some(six),
+        project: None,
+    };
+    assert_eq!(w.admit(&unproven, &read), Ok(()));
+    assert!(!read.changes());
+}
+
+fn until(command: Command, stop: &str) -> Command {
+    match command {
+        Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            at_ms,
+            expect,
+            ..
+        } => Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            until: Some(stop.into()),
+            at_ms,
+            expect,
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
     let mut w = world();
     let six = issue("ankh", "6");
     run(&mut w, &set(&six, Some(stages()), true, 3)).expect("taken");
     let loaded = World::from_loaded(w.objects(), Default::default());
     assert_eq!(loaded.workflows, w.workflows);
-}
 
-#[test]
-fn the_wire_forms_are_the_contracts() {
     let line = r#"{"by":null,"command":{"command":"set_workflow","issue":{"project":"p1","key":"6"},"stages":[{"key":"plan"}],"planned":false,"runs":true,"at_ms":1764770000000}}"#;
     let request: Request = serde_json::from_str(line).expect("a request");
     assert_eq!(

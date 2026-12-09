@@ -138,6 +138,89 @@ fn lost_an_hour_in() -> World {
 }
 
 #[test]
+fn a_lost_author_is_resumed_from_the_last_session_that_ran_and_hears_its_fixes_first() {
+    a_lost_author_with_a_session_id_is_resumed();
+    a_resumed_author_lost_after_five_minutes_is_resumed_again();
+    a_fresh_start_that_never_ran_leaves_the_lost_session_to_resume();
+    an_author_whose_fixes_have_not_reached_it_hears_them_as_its_first_prompt();
+}
+
+#[test]
+fn an_author_starts_fresh_when_its_lost_session_cannot_be_carried_on() {
+    type Case = (&'static str, fn() -> World);
+    let cases: [Case; 7] = [
+        ("a lost author with no session id", || {
+            let mut w = planned();
+            w.apply(&author("author-1", None, None));
+            w.apply(&lost("author-1"));
+            w
+        }),
+        ("an author that ended by itself", || {
+            let mut w = planned();
+            w.apply(&author("author-1", None, Some(SESSION)));
+            w.apply(&ended("author-1"));
+            w
+        }),
+        (
+            "an author whose model changed since: the model chosen now is not the one it ran",
+            || {
+                let mut w = planned();
+                w.apply(&author("author-1", Some("haiku"), Some(SESSION)));
+                w.apply(&lost("author-1"));
+                w
+            },
+        ),
+        ("an agent moved by a person and never briefed", || {
+            let mut w = lost_an_hour_in();
+            let a = w.agents.get_mut(&agent("author-1")).expect("author-1");
+            a.moved_from = Some(IssueId::new("rota", "9"));
+            a.briefed = false;
+            w
+        }),
+        ("a resumed author lost within five minutes", || {
+            let mut w = lost_an_hour_in();
+            w.apply_at(HOUR + MINUTE, &author("author-2", None, Some("f-2")));
+            w.apply_at(HOUR + MINUTE, &resumed("author-2", "author-1"));
+            w.apply_at(HOUR + 3 * MINUTE, &lost("author-2"));
+            w
+        }),
+        ("a resume with no times known", || {
+            let mut w = planned();
+            w.apply(&author("author-1", None, Some(SESSION)));
+            w.apply(&lost("author-1"));
+            w.apply(&author("author-2", None, Some("f-2")));
+            w.apply(&resumed("author-2", "author-1"));
+            w.apply(&lost("author-2"));
+            w
+        }),
+        ("a resume that never ran", || {
+            let mut w = lost_an_hour_in();
+            w.apply(&author("author-2", None, Some("f-2")));
+            w.apply(&resumed("author-2", "author-1"));
+            w.apply(&Event::AgentNotStarted {
+                agent: agent("author-2"),
+                why: format!("the resume of session {SESSION} ended at once; a fresh one starts"),
+            });
+            w
+        }),
+    ];
+    for (case, world) in cases {
+        assert_eq!(next_author(&world()).resume, None, "{case}");
+    }
+}
+
+#[test]
+fn resumed_authors_count_toward_the_lost_limit_and_a_resume_survives_a_replay() {
+    resumed_authors_count_toward_the_lost_limit();
+    a_resume_and_a_found_session_id_survive_a_replay();
+}
+
+#[test]
+fn a_resumed_session_stays_on_the_lost_agents_account_or_the_daemons_own_sign_in() {
+    a_resumed_session_keeps_the_lost_agents_account();
+    a_resumed_session_on_the_daemons_own_sign_in_stays_on_it();
+}
+
 fn a_lost_author_with_a_session_id_is_resumed() {
     let w = lost_an_hour_in();
     let launch = next_author(&w);
@@ -157,35 +240,6 @@ fn a_lost_author_with_a_session_id_is_resumed() {
     );
 }
 
-#[test]
-fn a_lost_author_with_no_session_id_starts_fresh() {
-    let mut w = planned();
-    w.apply(&author("author-1", None, None));
-    w.apply(&lost("author-1"));
-    assert_eq!(next_author(&w).resume, None);
-}
-
-#[test]
-fn an_author_that_ended_by_itself_starts_fresh() {
-    let mut w = planned();
-    w.apply(&author("author-1", None, Some(SESSION)));
-    w.apply(&ended("author-1"));
-    assert_eq!(next_author(&w).resume, None);
-}
-
-#[test]
-fn an_author_whose_model_changed_since_starts_fresh() {
-    let mut w = planned();
-    w.apply(&author("author-1", Some("haiku"), Some(SESSION)));
-    w.apply(&lost("author-1"));
-    assert_eq!(
-        next_author(&w).resume,
-        None,
-        "the model chosen now is not the one it ran"
-    );
-}
-
-#[test]
 fn an_author_whose_fixes_have_not_reached_it_hears_them_as_its_first_prompt() {
     let mut w = lost_an_hour_in();
     let i = w.issues.get_mut(&rota12()).expect("rota#12");
@@ -207,25 +261,6 @@ fn an_author_whose_fixes_have_not_reached_it_hears_them_as_its_first_prompt() {
     );
 }
 
-#[test]
-fn an_agent_moved_by_a_person_and_never_briefed_starts_fresh() {
-    let mut w = lost_an_hour_in();
-    let a = w.agents.get_mut(&agent("author-1")).expect("author-1");
-    a.moved_from = Some(IssueId::new("rota", "9"));
-    a.briefed = false;
-    assert_eq!(next_author(&w).resume, None);
-}
-
-#[test]
-fn a_resumed_author_lost_within_five_minutes_starts_fresh() {
-    let mut w = lost_an_hour_in();
-    w.apply_at(HOUR + MINUTE, &author("author-2", None, Some("f-2")));
-    w.apply_at(HOUR + MINUTE, &resumed("author-2", "author-1"));
-    w.apply_at(HOUR + 3 * MINUTE, &lost("author-2"));
-    assert_eq!(next_author(&w).resume, None);
-}
-
-#[test]
 fn a_resumed_author_lost_after_five_minutes_is_resumed_again() {
     let mut w = lost_an_hour_in();
     w.apply_at(HOUR + MINUTE, &author("author-2", None, Some("f-2")));
@@ -236,30 +271,6 @@ fn a_resumed_author_lost_after_five_minutes_is_resumed_again() {
     assert_eq!(resume.session_id, SESSION, "the same session, carried on");
 }
 
-#[test]
-fn a_resume_with_no_times_known_starts_fresh() {
-    let mut w = planned();
-    w.apply(&author("author-1", None, Some(SESSION)));
-    w.apply(&lost("author-1"));
-    w.apply(&author("author-2", None, Some("f-2")));
-    w.apply(&resumed("author-2", "author-1"));
-    w.apply(&lost("author-2"));
-    assert_eq!(next_author(&w).resume, None);
-}
-
-#[test]
-fn a_resume_that_never_ran_is_followed_by_a_fresh_start() {
-    let mut w = lost_an_hour_in();
-    w.apply(&author("author-2", None, Some("f-2")));
-    w.apply(&resumed("author-2", "author-1"));
-    w.apply(&Event::AgentNotStarted {
-        agent: agent("author-2"),
-        why: format!("the resume of session {SESSION} ended at once; a fresh one starts"),
-    });
-    assert_eq!(next_author(&w).resume, None);
-}
-
-#[test]
 fn a_fresh_start_that_never_ran_leaves_the_lost_session_to_resume() {
     let mut w = lost_an_hour_in();
     w.apply(&author("author-2", None, Some("f-2")));
@@ -271,7 +282,6 @@ fn a_fresh_start_that_never_ran_leaves_the_lost_session_to_resume() {
     assert_eq!(resume.from, agent("author-1"));
 }
 
-#[test]
 fn resumed_authors_count_toward_the_lost_limit() {
     let mut w = planned();
     w.apply(&Event::SettingSet {
@@ -300,7 +310,6 @@ fn resumed_authors_count_toward_the_lost_limit() {
     );
 }
 
-#[test]
 fn a_resume_and_a_found_session_id_survive_a_replay() {
     let events = [
         author("author-1", None, Some(SESSION)),
@@ -347,7 +356,6 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
 /// A lost author's session is in the folder of the account it started under,
 /// so the author that carries it on starts under that account, not the first
 /// listed one.
-#[test]
 fn a_resumed_session_keeps_the_lost_agents_account() {
     use crate::model::AgentAccount;
     let mut w = planned();
@@ -406,7 +414,6 @@ fn a_resumed_session_keeps_the_lost_agents_account() {
 
 /// A lost agent that ran on the daemon's own sign-in carries on there, not
 /// under the listed accounts.
-#[test]
 fn a_resumed_session_on_the_daemons_own_sign_in_stays_on_it() {
     let mut w = with_two_accounts();
     w.apply_at(0, &author("author-1", None, Some(SESSION)));

@@ -69,6 +69,30 @@ fn heard_by_reviewer(w: &World, effect: &Effect) -> String {
 }
 
 #[test]
+fn a_head_pushed_during_the_review_keeps_the_round_waits_for_ci_and_then_tells_the_reviewer() {
+    a_commit_pushed_during_the_review_keeps_the_round_and_waits_for_ci_on_it();
+    a_verdict_before_the_reviewer_is_told_of_the_pushed_head_is_refused();
+    once_checks_pass_on_the_pushed_head_the_running_reviewer_is_told_what_changed();
+    ci_failing_on_the_pushed_head_goes_to_the_author_and_the_issue_stays_in_review();
+    no_reminder_for_the_reviewer_while_ci_runs_on_a_head_pushed_during_the_review();
+    a_reviewer_that_starts_while_ci_runs_on_a_pushed_head_hears_the_round_once_ci_passes();
+}
+
+#[test]
+fn a_readys_head_starts_the_round_and_a_later_push_takes_back_an_approval_or_steps_the_author_up() {
+    the_head_a_ready_brings_starts_the_round_and_is_not_a_change_inside_it();
+    an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it();
+    a_second_ci_failure_on_commits_pushed_in_review_steps_the_author_up();
+}
+
+#[test]
+fn an_author_fixing_in_review_pushes_and_tells_and_its_fresh_successor_hears_the_fix() {
+    missing_starts_an_author_once_the_one_fixing_in_review_has_ended();
+    a_ready_in_review_is_refused_with_the_push_and_tell_to_do_instead();
+    a_reviewers_message_to_an_ended_author_fixing_in_review_waits_for_the_fresh_author();
+    the_fresh_author_of_an_issue_fixing_in_review_hears_the_fix_in_its_brief();
+}
+
 fn a_commit_pushed_during_the_review_keeps_the_round_and_waits_for_ci_on_it() {
     let w = pushed_during_review();
     let i = &w.issues[&watch_12()];
@@ -90,7 +114,6 @@ fn a_commit_pushed_during_the_review_keeps_the_round_and_waits_for_ci_on_it() {
     );
 }
 
-#[test]
 fn a_verdict_before_the_reviewer_is_told_of_the_pushed_head_is_refused() {
     let (w, _) = in_review();
     assert!(approve(&w).is_ok(), "told of the round, it may judge");
@@ -109,7 +132,6 @@ fn a_verdict_before_the_reviewer_is_told_of_the_pushed_head_is_refused() {
     assert!(approve(&stale).is_err());
 }
 
-#[test]
 fn once_checks_pass_on_the_pushed_head_the_running_reviewer_is_told_what_changed() {
     let mut w = pushed_during_review();
     let effects = w.apply(&checks(true));
@@ -138,7 +160,6 @@ fn once_checks_pass_on_the_pushed_head_the_running_reviewer_is_told_what_changed
     assert!(approve(&w).is_ok());
 }
 
-#[test]
 fn ci_failing_on_the_pushed_head_goes_to_the_author_and_the_issue_stays_in_review() {
     let mut w = pushed_during_review();
     let effects = w.apply(&checks(false));
@@ -175,7 +196,6 @@ fn ci_failing_on_the_pushed_head_goes_to_the_author_and_the_issue_stays_in_revie
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 1 });
 }
 
-#[test]
 fn no_reminder_for_the_reviewer_while_ci_runs_on_a_head_pushed_during_the_review() {
     let (mut w, _) = in_review();
     w.apply(&head(HEAD_1));
@@ -189,7 +209,6 @@ fn no_reminder_for_the_reviewer_while_ci_runs_on_a_head_pushed_during_the_review
     assert!(!w.waiting_on(agent(&w, "author-1")));
 }
 
-#[test]
 fn the_head_a_ready_brings_starts_the_round_and_is_not_a_change_inside_it() {
     let (mut w, _) = in_review();
     w.apply(&head(HEAD_1));
@@ -238,7 +257,6 @@ fn is_author_start(e: &Effect) -> bool {
     matches!(e, Effect::StartAgent { role: Role::Author, issue, .. } if *issue == watch_12())
 }
 
-#[test]
 fn an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it() {
     let (mut w, _) = in_review();
     w.apply(&head(HEAD_1));
@@ -272,7 +290,6 @@ fn an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it() {
     );
 }
 
-#[test]
 fn a_second_ci_failure_on_commits_pushed_in_review_steps_the_author_up() {
     let mut w = pushed_during_review();
     w.catalog
@@ -307,7 +324,6 @@ fn a_second_ci_failure_on_commits_pushed_in_review_steps_the_author_up() {
     );
 }
 
-#[test]
 fn a_reviewer_that_starts_while_ci_runs_on_a_pushed_head_hears_the_round_once_ci_passes() {
     let mut w = pushed_during_review();
     w.apply(&ended("reviewer-1"));
@@ -332,7 +348,6 @@ fn a_reviewer_that_starts_while_ci_runs_on_a_pushed_head_hears_the_round_once_ci
     );
 }
 
-#[test]
 fn missing_starts_an_author_once_the_one_fixing_in_review_has_ended() {
     let mut w = ci_failed_on_the_push();
     assert!(!w.missing().start.iter().any(is_author_start));
@@ -344,7 +359,6 @@ fn missing_starts_an_author_once_the_one_fixing_in_review_has_ended() {
     );
 }
 
-#[test]
 fn a_ready_in_review_is_refused_with_the_push_and_tell_to_do_instead() {
     let (w, _) = in_review();
     let refused = w
@@ -367,7 +381,6 @@ fn a_ready_in_review_is_refused_with_the_push_and_tell_to_do_instead() {
     );
 }
 
-#[test]
 fn a_reviewers_message_to_an_ended_author_fixing_in_review_waits_for_the_fresh_author() {
     let mut w = ci_failed_on_the_push();
     w.apply(&ended("author-1"));
@@ -386,7 +399,6 @@ fn a_reviewers_message_to_an_ended_author_fixing_in_review_waits_for_the_fresh_a
     assert!(!agent(&w, "author-2").called, "it is the issue's author");
 }
 
-#[test]
 fn the_fresh_author_of_an_issue_fixing_in_review_hears_the_fix_in_its_brief() {
     let mut w = ci_failed_on_the_push();
     w.apply(&ended("author-1"));

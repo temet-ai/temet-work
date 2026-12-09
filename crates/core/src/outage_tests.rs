@@ -111,7 +111,8 @@ fn end(w: &mut World, id: &str) {
 }
 
 #[test]
-fn failures_across_issues_pause_the_account_preserve_starts_and_clear_on_success() {
+fn failures_across_issues_or_in_one_pause_the_account_and_duplicates_or_working_updates_are_no_turns()
+ {
     let mut w = world(&outage_events());
     assert!(w.account_failing(&account()));
     assert_eq!(w.health[&account()].failures, 3);
@@ -146,6 +147,42 @@ fn failures_across_issues_pause_the_account_preserve_starts_and_clear_on_success
     assert!(!host.problems().keys().any(|k| of_outage(k)));
     assert!(host.world().missing().start.iter().any(|e| matches!(e,
         Effect::StartAgent { issue: i, .. } if *i == issue("2"))));
+
+    let mut w = world(&events());
+    for id in ["refiner-1", "refiner-3", "refiner-4"] {
+        if id != "refiner-1" {
+            w.apply_at(AT, &started(id, "1"));
+        }
+        w.apply_at(AT, &error(id));
+        end(&mut w, id);
+    }
+    assert!(!w.account_failing(&account()));
+    assert_eq!(w.health[&account()].issues.len(), 1);
+    assert_eq!(w.missing().given_up.len(), 1);
+    assert!(w.missing().given_up[0].contains("watch#1: 3 refiners"));
+    assert_eq!(w.agents[&AgentId::new("refiner-2")].state, AgentState::Idle);
+
+    let mut w = world(&events());
+    w.apply_at(AT, &error("refiner-1"));
+    w.apply_at(AT, &error("refiner-1"));
+    w.apply_at(
+        AT,
+        &changed(
+            "refiner-1",
+            AgentState::Errored {
+                line: "Still overloaded".into(),
+                limit: false,
+            },
+        ),
+    );
+    assert_eq!(w.health[&account()].failures, 1);
+    w.apply_at(AT, &working("refiner-2"));
+    assert_eq!(w.health[&account()].failures, 1);
+    w.apply_at(AT, &changed("refiner-2", AgentState::Idle));
+    assert!(w.health.is_empty());
+    w.apply_at(AT, &working("refiner-1"));
+    w.apply_at(AT, &error("refiner-1"));
+    assert_eq!(w.health[&account()].failures, 1);
 }
 
 #[test]
@@ -175,23 +212,6 @@ fn replay_and_object_reload_keep_failures_and_the_recovery_attempt() {
     assert!(loaded.missing().start.is_empty());
 }
 
-#[test]
-fn failures_confined_to_one_issue_still_exhaust_its_starts() {
-    let mut w = world(&events());
-    for id in ["refiner-1", "refiner-3", "refiner-4"] {
-        if id != "refiner-1" {
-            w.apply_at(AT, &started(id, "1"));
-        }
-        w.apply_at(AT, &error(id));
-        end(&mut w, id);
-    }
-    assert!(!w.account_failing(&account()));
-    assert_eq!(w.health[&account()].issues.len(), 1);
-    assert_eq!(w.missing().given_up.len(), 1);
-    assert!(w.missing().given_up[0].contains("watch#1: 3 refiners"));
-    assert_eq!(w.agents[&AgentId::new("refiner-2")].state, AgentState::Idle);
-}
-
 /// A synchronous starter lets the host consume a whole list of eligible starts.
 struct Starter;
 impl Part for Starter {
@@ -211,7 +231,7 @@ impl Part for Starter {
 }
 
 #[test]
-fn cooldown_admits_one_probe_and_a_failed_probe_restarts_the_cooldown() {
+fn cooldown_admits_one_probe_that_a_failure_or_a_lost_start_releases() {
     let mut w = world(&outage_events());
     end(&mut w, "refiner-1");
     end(&mut w, "refiner-2");
@@ -235,35 +255,38 @@ fn cooldown_admits_one_probe_and_a_failed_probe_restarts_the_cooldown() {
     host.handle(AT + 22 * MINUTE, changed("refiner-4", AgentState::Idle))
         .unwrap();
     assert!(!host.world().account_failing(&account()));
+
+    for end in [
+        Event::AgentNotStarted {
+            agent: AgentId::new("refiner-3"),
+            why: "The terminal could not start".into(),
+        },
+        Event::AgentChanged {
+            agent: AgentId::new("refiner-3"),
+            state: AgentState::Ended,
+            lost: true,
+        },
+    ] {
+        let mut w = world(&outage_events());
+        self::end(&mut w, "refiner-1");
+        self::end(&mut w, "refiner-2");
+        let mut host = Host::new(w, vec![Box::new(Starter)]);
+        host.flush(AT + 10 * MINUTE).unwrap();
+        host.handle(AT + 11 * MINUTE, end).unwrap();
+        assert!(host.world().health[&account()].agent.is_none());
+        let a = &host.world().agents[&AgentId::new("refiner-3")];
+        assert!(!a.ended_waited_on && !a.lost_waited_on);
+        assert_eq!(
+            host.flush(AT + 11 * MINUTE).unwrap().next_ms,
+            Some(AT + 21 * MINUTE)
+        );
+        host.flush(AT + 21 * MINUTE).unwrap();
+        assert_eq!(host.world().agents.len(), 4);
+    }
 }
 
 #[test]
-fn duplicate_errors_and_working_updates_are_not_completed_turns() {
-    let mut w = world(&events());
-    w.apply_at(AT, &error("refiner-1"));
-    w.apply_at(AT, &error("refiner-1"));
-    w.apply_at(
-        AT,
-        &changed(
-            "refiner-1",
-            AgentState::Errored {
-                line: "Still overloaded".into(),
-                limit: false,
-            },
-        ),
-    );
-    assert_eq!(w.health[&account()].failures, 1);
-    w.apply_at(AT, &working("refiner-2"));
-    assert_eq!(w.health[&account()].failures, 1);
-    w.apply_at(AT, &changed("refiner-2", AgentState::Idle));
-    assert!(w.health.is_empty());
-    w.apply_at(AT, &working("refiner-1"));
-    w.apply_at(AT, &error("refiner-1"));
-    assert_eq!(w.health[&account()].failures, 1);
-}
-
-#[test]
-fn declared_accounts_do_not_share_failure_streaks_or_fail_over() {
+fn declared_accounts_keep_their_own_streaks_and_a_named_accounts_probe_keeps_it() {
     let mut w = world(&events());
     for (id, name) in [("refiner-1", "vimes"), ("refiner-2", "carrot")] {
         w.apply_at(
@@ -283,10 +306,7 @@ fn declared_accounts_do_not_share_failure_streaks_or_fail_over() {
     }
     assert_eq!(w.health.len(), 2);
     assert!(w.health.values().all(|h| h.retry_ms.is_none()));
-}
 
-#[test]
-fn a_named_account_waits_and_its_probe_keeps_the_named_account() {
     use crate::settings::{Scope, Value};
     let mut all = events();
     for name in ["vimes", "carrot"] {
@@ -356,37 +376,6 @@ fn a_named_account_waits_and_its_probe_keeps_the_named_account() {
     w.apply_at(AT + 11 * MINUTE, &working("refiner-3"));
     w.apply_at(AT + 11 * MINUTE, &changed("refiner-3", AgentState::Idle));
     assert!(!w.account_failing(&named));
-}
-
-#[test]
-fn a_probe_that_never_started_or_lost_its_program_releases_the_attempt_after_a_wait() {
-    for end in [
-        Event::AgentNotStarted {
-            agent: AgentId::new("refiner-3"),
-            why: "The terminal could not start".into(),
-        },
-        Event::AgentChanged {
-            agent: AgentId::new("refiner-3"),
-            state: AgentState::Ended,
-            lost: true,
-        },
-    ] {
-        let mut w = world(&outage_events());
-        self::end(&mut w, "refiner-1");
-        self::end(&mut w, "refiner-2");
-        let mut host = Host::new(w, vec![Box::new(Starter)]);
-        host.flush(AT + 10 * MINUTE).unwrap();
-        host.handle(AT + 11 * MINUTE, end).unwrap();
-        assert!(host.world().health[&account()].agent.is_none());
-        let a = &host.world().agents[&AgentId::new("refiner-3")];
-        assert!(!a.ended_waited_on && !a.lost_waited_on);
-        assert_eq!(
-            host.flush(AT + 11 * MINUTE).unwrap().next_ms,
-            Some(AT + 21 * MINUTE)
-        );
-        host.flush(AT + 21 * MINUTE).unwrap();
-        assert_eq!(host.world().agents.len(), 4);
-    }
 }
 
 #[test]

@@ -1534,76 +1534,76 @@ mod tests {
     const SNAPSHOT: &str = include_str!("../tests/fixtures/view.json");
 
     #[test]
-    fn the_view_as_json_is_the_snapshot() {
-        let view = View::new(&world(), &problems());
-        let json = serde_json::to_string_pretty(&view).expect("json") + "\n";
-        assert_eq!(json, SNAPSHOT);
-        assert_eq!(
-            serde_json::from_str::<View>(&json).expect("a view"),
-            view,
-            "it reads back"
-        );
-    }
-
-    #[test]
-    fn the_view_counts_outcomes_per_role_and_agent() {
-        let count = |role, ran_as: Option<&str>, outcome, count| model::OutcomeCount {
-            role,
-            ran_as: ran_as.map(str::to_string),
-            outcome,
-            count,
-        };
-        let mut w = world();
-        let none = BTreeMap::new();
-        assert!(View::new(&w, &none).judged.outcomes.is_empty());
-        assert!(
-            !serde_json::to_string(&View::new(&w, &none))
-                .expect("json")
-                .contains("outcomes"),
-            "a view with no counts has no outcomes key"
-        );
-        let ids: Vec<IssueId> = w.issues.keys().take(2).cloned().collect();
-        assert_eq!(ids.len(), 2, "two issues");
-        w.issues.get_mut(&ids[0]).expect("issue").stage = Stage::Done;
-        w.issues.get_mut(&ids[0]).expect("issue").outcomes = vec![
-            count(Role::Reviewer, Some("vimes"), model::Outcome::Merged, 2),
-            count(Role::Reviewer, Some("vimes"), model::Outcome::BorneOut, 1),
-            count(Role::Arbiter, Some("vetinari"), model::Outcome::Kept, 1),
-        ];
-        w.issues.get_mut(&ids[1]).expect("issue").outcomes = vec![
-            count(Role::Reviewer, Some("carrot"), model::Outcome::Merged, 1),
-            count(Role::Reviewer, Some("vimes"), model::Outcome::Merged, 1),
-            count(Role::Arbiter, None, model::Outcome::Overturned, 1),
-        ];
-        let view = View::new(&w, &none);
-        let shown: Vec<(&str, Option<&str>, model::Outcome, u64)> = view
-            .judged
-            .outcomes
-            .iter()
-            .map(|c| (c.role.as_str(), c.agent.as_deref(), c.outcome, c.count))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("reviewer", Some("carrot"), model::Outcome::Merged, 1),
-                ("reviewer", Some("vimes"), model::Outcome::Merged, 3),
-                ("reviewer", Some("vimes"), model::Outcome::BorneOut, 1),
-                ("arbiter", None, model::Outcome::Overturned, 1),
-                ("arbiter", Some("vetinari"), model::Outcome::Kept, 1),
-            ]
-        );
-        let json = serde_json::to_value(&view).expect("json");
-        assert_eq!(
-            json["outcomes"][1],
-            serde_json::json!({
-                "role": "reviewer", "agent": "vimes", "outcome": "merged", "count": 3
-            })
-        );
-        assert_eq!(
-            serde_json::from_value::<View>(json).expect("a view"),
-            view,
-            "it reads back"
-        );
+    fn the_view_as_json_is_the_snapshot_and_counts_outcomes_per_role_and_agent() {
+        {
+            let view = View::new(&world(), &problems());
+            let json = serde_json::to_string_pretty(&view).expect("json") + "\n";
+            assert_eq!(json, SNAPSHOT);
+            assert_eq!(
+                serde_json::from_str::<View>(&json).expect("a view"),
+                view,
+                "it reads back"
+            );
+        }
+        {
+            let count = |role, ran_as: Option<&str>, outcome, count| model::OutcomeCount {
+                role,
+                ran_as: ran_as.map(str::to_string),
+                outcome,
+                count,
+            };
+            let mut w = world();
+            let none = BTreeMap::new();
+            assert!(View::new(&w, &none).judged.outcomes.is_empty());
+            assert!(
+                !serde_json::to_string(&View::new(&w, &none))
+                    .expect("json")
+                    .contains("outcomes"),
+                "a view with no counts has no outcomes key"
+            );
+            let ids: Vec<IssueId> = w.issues.keys().take(2).cloned().collect();
+            assert_eq!(ids.len(), 2, "two issues");
+            w.issues.get_mut(&ids[0]).expect("issue").stage = Stage::Done;
+            w.issues.get_mut(&ids[0]).expect("issue").outcomes = vec![
+                count(Role::Reviewer, Some("vimes"), model::Outcome::Merged, 2),
+                count(Role::Reviewer, Some("vimes"), model::Outcome::BorneOut, 1),
+                count(Role::Arbiter, Some("vetinari"), model::Outcome::Kept, 1),
+            ];
+            w.issues.get_mut(&ids[1]).expect("issue").outcomes = vec![
+                count(Role::Reviewer, Some("carrot"), model::Outcome::Merged, 1),
+                count(Role::Reviewer, Some("vimes"), model::Outcome::Merged, 1),
+                count(Role::Arbiter, None, model::Outcome::Overturned, 1),
+            ];
+            let view = View::new(&w, &none);
+            let shown: Vec<(&str, Option<&str>, model::Outcome, u64)> = view
+                .judged
+                .outcomes
+                .iter()
+                .map(|c| (c.role.as_str(), c.agent.as_deref(), c.outcome, c.count))
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    ("reviewer", Some("carrot"), model::Outcome::Merged, 1),
+                    ("reviewer", Some("vimes"), model::Outcome::Merged, 3),
+                    ("reviewer", Some("vimes"), model::Outcome::BorneOut, 1),
+                    ("arbiter", None, model::Outcome::Overturned, 1),
+                    ("arbiter", Some("vetinari"), model::Outcome::Kept, 1),
+                ]
+            );
+            let json = serde_json::to_value(&view).expect("json");
+            assert_eq!(
+                json["outcomes"][1],
+                serde_json::json!({
+                    "role": "reviewer", "agent": "vimes", "outcome": "merged", "count": 3
+                })
+            );
+            assert_eq!(
+                serde_json::from_value::<View>(json).expect("a view"),
+                view,
+                "it reads back"
+            );
+        }
     }
 
     /// A host over the snapshot world after one batch, whose problems include a
@@ -1763,238 +1763,235 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_shows_its_own_line_for_its_state_without_folder_paths() {
-        let view = View::new(&world(), &BTreeMap::new());
-        let line = |id: &str| agent_of(&view, id).activity.clone();
-        assert_eq!(line("author-2").as_deref(), Some("winding the clock"));
-        assert_eq!(line("reviewer-3").as_deref(), Some("permission"));
-        assert_eq!(line("author-4").as_deref(), Some("usage limit reached"));
-        assert_eq!(line("refiner-1"), None, "idle");
-        assert!(view.agents.iter().all(|a| a.id.0 != "author-5"));
-        let mut w = world();
-        change_at(
-            &mut w,
-            minute(60),
-            "author-2",
-            working(&format!("editing {FOLDER_PATH}/clock.rs")),
-        );
-        change_at(
-            &mut w,
-            minute(61),
-            "author-4",
-            AgentState::Errored {
-                line: String::new(),
-                limit: false,
-            },
-        );
-        let view = View::new(&w, &BTreeMap::new());
-        assert_eq!(
-            agent_of(&view, "author-2").activity.as_deref(),
-            Some("editing folder yard-1/clock.rs")
-        );
-        assert_eq!(agent_of(&view, "author-4").activity, None);
-    }
-
-    #[test]
-    fn the_time_in_state_starts_when_the_state_word_changes_not_the_line() {
-        let mut w = World::default();
-        start_at(&mut w, minute(0), "reviewer-1", "4");
-        change_at(&mut w, minute(1), "reviewer-1", working("reading the diff"));
-        change_at(
-            &mut w,
-            minute(2),
-            "reviewer-1",
-            working("ringing the bells"),
-        );
-        let since =
-            |w: &World| agent_of(&View::new(w, &BTreeMap::new()), "reviewer-1").state_since_ms;
-        assert_eq!(since(&w), Some(minute(1)), "a new line in the same state");
-        change_at(
-            &mut w,
-            minute(3) + 20_000,
-            "reviewer-1",
-            AgentState::Blocked {
-                reason: "permission".into(),
-            },
-        );
-        assert_eq!(since(&w), Some(minute(3) + 20_000));
-        assert_eq!(
-            View::new(&w, &BTreeMap::new()).as_of_ms,
-            Some(minute(3) + 20_000)
-        );
-    }
-
-    #[test]
-    fn a_minute_shows_the_state_that_most_needs_a_person_and_minutes_before_the_start_none() {
-        let zero: u64 = 1_800_000_000_000;
-        let mut w = World::default();
-        start_at(&mut w, zero + 5_000, "reviewer-1", "4");
-        change_at(&mut w, zero + 10_000, "reviewer-1", working("reading"));
-        change_at(
-            &mut w,
-            zero + 60_000 + 10_000,
-            "reviewer-1",
-            AgentState::Blocked {
-                reason: "permission".into(),
-            },
-        );
-        change_at(
-            &mut w,
-            zero + 60_000 + 30_000,
-            "reviewer-1",
-            working("reading"),
-        );
-        change_at(
-            &mut w,
-            zero + 3 * 60_000 + 1,
-            "reviewer-1",
-            AgentState::Idle,
-        );
-        let view = View::new(&w, &BTreeMap::new());
-        let recent = &agent_of(&view, "reviewer-1").recent;
-        assert_eq!(recent.len(), 30);
-        assert_eq!(
-            recent[26..],
-            [
-                Some(StateWord::Working),
-                Some(StateWord::Blocked),
-                Some(StateWord::Working),
-                Some(StateWord::Working),
-            ],
-            "blocked for 20 s inside a working minute shows blocked; idle came \
+    fn each_agent_line_and_minute_shows_its_state_from_when_the_word_changed_and_none_without_times()
+     {
+        {
+            let view = View::new(&world(), &BTreeMap::new());
+            let line = |id: &str| agent_of(&view, id).activity.clone();
+            assert_eq!(line("author-2").as_deref(), Some("winding the clock"));
+            assert_eq!(line("reviewer-3").as_deref(), Some("permission"));
+            assert_eq!(line("author-4").as_deref(), Some("usage limit reached"));
+            assert_eq!(line("refiner-1"), None, "idle");
+            assert!(view.agents.iter().all(|a| a.id.0 != "author-5"));
+            let mut w = world();
+            change_at(
+                &mut w,
+                minute(60),
+                "author-2",
+                working(&format!("editing {FOLDER_PATH}/clock.rs")),
+            );
+            change_at(
+                &mut w,
+                minute(61),
+                "author-4",
+                AgentState::Errored {
+                    line: String::new(),
+                    limit: false,
+                },
+            );
+            let view = View::new(&w, &BTreeMap::new());
+            assert_eq!(
+                agent_of(&view, "author-2").activity.as_deref(),
+                Some("editing folder yard-1/clock.rs")
+            );
+            assert_eq!(agent_of(&view, "author-4").activity, None);
+        }
+        {
+            let mut w = World::default();
+            start_at(&mut w, minute(0), "reviewer-1", "4");
+            change_at(&mut w, minute(1), "reviewer-1", working("reading the diff"));
+            change_at(
+                &mut w,
+                minute(2),
+                "reviewer-1",
+                working("ringing the bells"),
+            );
+            let since =
+                |w: &World| agent_of(&View::new(w, &BTreeMap::new()), "reviewer-1").state_since_ms;
+            assert_eq!(since(&w), Some(minute(1)), "a new line in the same state");
+            change_at(
+                &mut w,
+                minute(3) + 20_000,
+                "reviewer-1",
+                AgentState::Blocked {
+                    reason: "permission".into(),
+                },
+            );
+            assert_eq!(since(&w), Some(minute(3) + 20_000));
+            assert_eq!(
+                View::new(&w, &BTreeMap::new()).as_of_ms,
+                Some(minute(3) + 20_000)
+            );
+        }
+        {
+            let zero: u64 = 1_800_000_000_000;
+            let mut w = World::default();
+            start_at(&mut w, zero + 5_000, "reviewer-1", "4");
+            change_at(&mut w, zero + 10_000, "reviewer-1", working("reading"));
+            change_at(
+                &mut w,
+                zero + 60_000 + 10_000,
+                "reviewer-1",
+                AgentState::Blocked {
+                    reason: "permission".into(),
+                },
+            );
+            change_at(
+                &mut w,
+                zero + 60_000 + 30_000,
+                "reviewer-1",
+                working("reading"),
+            );
+            change_at(
+                &mut w,
+                zero + 3 * 60_000 + 1,
+                "reviewer-1",
+                AgentState::Idle,
+            );
+            let view = View::new(&w, &BTreeMap::new());
+            let recent = &agent_of(&view, "reviewer-1").recent;
+            assert_eq!(recent.len(), 30);
+            assert_eq!(
+                recent[26..],
+                [
+                    Some(StateWord::Working),
+                    Some(StateWord::Blocked),
+                    Some(StateWord::Working),
+                    Some(StateWord::Working),
+                ],
+                "blocked for 20 s inside a working minute shows blocked; idle came \
              after work in the last minute"
-        );
-        assert!(recent[..26].iter().all(Option::is_none), "{recent:?}");
+            );
+            assert!(recent[..26].iter().all(Option::is_none), "{recent:?}");
+        }
+        {
+            let events = [
+                Event::AgentStarted {
+                    effort: None,
+                    brief: None,
+                    base: None,
+                    issue_text: None,
+                    agent: AgentId::new("reviewer-1"),
+                    group: GroupId::new("night-watch"),
+                    role: Role::Reviewer,
+                    issue: Some(IssueId::new("watch", "4")),
+                    machine: MachineId::new("pseudopolis"),
+                    folder: None,
+                    secret_digest: None,
+                    runtime: None,
+                    model: None,
+                    session_id: None,
+                },
+                Event::AgentChanged {
+                    agent: AgentId::new("reviewer-1"),
+                    state: working("ringing the bells"),
+                    lost: false,
+                },
+            ];
+            let (w, _) = World::replay(&events);
+            let view = View::new(&w, &BTreeMap::new());
+            let a = agent_of(&view, "reviewer-1");
+            assert_eq!(view.as_of_ms, None);
+            assert_eq!(a.state_since_ms, None);
+            assert!(a.recent.is_empty());
+            assert_eq!(a.activity.as_deref(), Some("ringing the bells"));
+        }
     }
 
     #[test]
-    fn a_world_replayed_without_times_has_no_time_in_state_series_or_view_time_but_keeps_lines() {
-        let events = [
-            Event::AgentStarted {
+    fn an_agents_readings_and_session_id_reach_the_view_and_come_back_on_replay() {
+        {
+            let view = View::new(&world(), &BTreeMap::new());
+            let author = agent_of(&view, "author-2");
+            assert_eq!(
+                author.context,
+                Some(Context {
+                    tokens: 84_000,
+                    window: Some(200_000)
+                })
+            );
+            assert_eq!(
+                author.usage,
+                Some(Usage {
+                    tokens: 1_250_000,
+                    cost_cents: None
+                })
+            );
+            assert_eq!(
+                agent_of(&view, "reviewer-3").context.map(|c| c.window),
+                Some(None),
+                "a window the runtime does not know"
+            );
+            assert_eq!(
+                agent_of(&view, "author-4").usage.and_then(|u| u.cost_cents),
+                Some(1_234)
+            );
+            let refiner = agent_of(&view, "refiner-1");
+            assert_eq!((refiner.context, refiner.usage), (None, None));
+        }
+        {
+            let started = Event::AgentStarted {
                 effort: None,
                 brief: None,
                 base: None,
                 issue_text: None,
-                agent: AgentId::new("reviewer-1"),
+                agent: AgentId::new("author-1"),
                 group: GroupId::new("night-watch"),
-                role: Role::Reviewer,
-                issue: Some(IssueId::new("watch", "4")),
+                role: Role::Author,
+                issue: Some(IssueId::new("watch", "3")),
                 machine: MachineId::new("pseudopolis"),
                 folder: None,
                 secret_digest: None,
-                runtime: None,
+                runtime: Some(RUNTIME.into()),
                 model: None,
-                session_id: None,
-            },
-            Event::AgentChanged {
-                agent: AgentId::new("reviewer-1"),
-                state: working("ringing the bells"),
-                lost: false,
-            },
-        ];
-        let (w, _) = World::replay(&events);
-        let view = View::new(&w, &BTreeMap::new());
-        let a = agent_of(&view, "reviewer-1");
-        assert_eq!(view.as_of_ms, None);
-        assert_eq!(a.state_since_ms, None);
-        assert!(a.recent.is_empty());
-        assert_eq!(a.activity.as_deref(), Some("ringing the bells"));
-    }
-
-    #[test]
-    fn the_readings_in_the_world_reach_the_view_and_an_agent_with_none_shows_none() {
-        let view = View::new(&world(), &BTreeMap::new());
-        let author = agent_of(&view, "author-2");
-        assert_eq!(
-            author.context,
-            Some(Context {
-                tokens: 84_000,
-                window: Some(200_000)
-            })
-        );
-        assert_eq!(
-            author.usage,
-            Some(Usage {
-                tokens: 1_250_000,
-                cost_cents: None
-            })
-        );
-        assert_eq!(
-            agent_of(&view, "reviewer-3").context.map(|c| c.window),
-            Some(None),
-            "a window the runtime does not know"
-        );
-        assert_eq!(
-            agent_of(&view, "author-4").usage.and_then(|u| u.cost_cents),
-            Some(1_234)
-        );
-        let refiner = agent_of(&view, "refiner-1");
-        assert_eq!((refiner.context, refiner.usage), (None, None));
-    }
-
-    #[test]
-    fn an_agents_session_id_comes_back_when_its_log_is_replayed() {
-        let started = Event::AgentStarted {
-            effort: None,
-            brief: None,
-            base: None,
-            issue_text: None,
-            agent: AgentId::new("author-1"),
-            group: GroupId::new("night-watch"),
-            role: Role::Author,
-            issue: Some(IssueId::new("watch", "3")),
-            machine: MachineId::new("pseudopolis"),
-            folder: None,
-            secret_digest: None,
-            runtime: Some(RUNTIME.into()),
-            model: None,
-            session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
-        };
-        let line = serde_json::to_string(&started).expect("json");
-        let (w, _) = World::replay(&[serde_json::from_str::<Event>(&line).expect("reads")]);
-        assert_eq!(
-            w.agents[&AgentId::new("author-1")].session_id.as_deref(),
-            Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427")
-        );
-        let old: Event = serde_json::from_str(
+                session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+            };
+            let line = serde_json::to_string(&started).expect("json");
+            let (w, _) = World::replay(&[serde_json::from_str::<Event>(&line).expect("reads")]);
+            assert_eq!(
+                w.agents[&AgentId::new("author-1")].session_id.as_deref(),
+                Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427")
+            );
+            let old: Event = serde_json::from_str(
             r#"{"AgentStarted":{"agent":"author-9","group":"night-watch","role":"Author","issue":null,"machine":"pseudopolis","folder":null}}"#,
         )
         .expect("an older line reads");
-        let (w, _) = World::replay(&[old]);
-        assert_eq!(w.agents[&AgentId::new("author-9")].session_id, None);
+            let (w, _) = World::replay(&[old]);
+            assert_eq!(w.agents[&AgentId::new("author-9")].session_id, None);
+        }
     }
 
     #[test]
-    fn a_view_from_before_130_parses() {
-        let view = parsed(BEFORE_130);
-        assert_eq!(view.milestones, []);
-        assert!(
-            view.issues
+    fn views_from_before_130_and_161_parse_keeping_each_points_text_and_reply() {
+        {
+            let view = parsed(BEFORE_130);
+            assert_eq!(view.milestones, []);
+            assert!(
+                view.issues
+                    .iter()
+                    .all(|i| i.checks.is_empty() && i.reviews.is_empty())
+            );
+        }
+        {
+            let view = parsed(BEFORE_161);
+            let points: Vec<_> = issue_of(&view, "watch#4")
+                .reviews
                 .iter()
-                .all(|i| i.checks.is_empty() && i.reviews.is_empty())
-        );
-    }
-
-    #[test]
-    fn a_view_from_before_161_keeps_each_points_text_and_reply() {
-        let view = parsed(BEFORE_161);
-        let points: Vec<_> = issue_of(&view, "watch#4")
-            .reviews
-            .iter()
-            .flat_map(|r| &r.points)
-            .map(|p| (p.text.as_str(), p.reply.as_deref(), p.state))
-            .collect();
-        assert_eq!(
-            points,
-            [
-                ("the bell is cracked", Some("recast the bell"), None),
-                (
-                    "the rope is frayed",
-                    Some("the rope stays: it was checked"),
-                    None
-                ),
-            ]
-        );
+                .flat_map(|r| &r.points)
+                .map(|p| (p.text.as_str(), p.reply.as_deref(), p.state))
+                .collect();
+            assert_eq!(
+                points,
+                [
+                    ("the bell is cracked", Some("recast the bell"), None),
+                    (
+                        "the rope is frayed",
+                        Some("the rope stays: it was checked"),
+                        None
+                    ),
+                ]
+            );
+        }
     }
 
     /// Takes `key` out of every object in `json` that has it, and counts them.
@@ -2010,254 +2007,250 @@ mod tests {
     }
 
     #[test]
-    fn a_view_without_one_of_130s_lists_parses_with_it_empty() {
-        let without = |view: &str, key: &str| {
-            let mut json = serde_json::from_str(view).expect("json");
-            assert!(remove(&mut json, key) > 0, "no {key}");
-            parsed(json)
-        };
-        let mut json: serde_json::Value = serde_json::from_str(SNAPSHOT).expect("json");
-        json.as_object_mut()
-            .and_then(|view| view.remove("milestones"))
-            .expect("milestones");
-        assert_eq!(parsed(json).milestones, []);
-        let view = without(SNAPSHOT, "checks");
-        assert!(view.issues.iter().all(|i| i.checks.is_empty()));
-        let view = without(SNAPSHOT, "reviews");
-        assert!(view.issues.iter().all(|i| i.reviews.is_empty()));
-        let view = without(SNAPSHOT, "person_checks");
-        assert!(view.issues.iter().all(|i| i.person_checks.is_empty()));
-        let view = without(BEFORE_161, "replies");
-        let mut points = view
-            .issues
-            .iter()
-            .flat_map(|i| &i.reviews)
-            .flat_map(|r| &r.points)
-            .peekable();
-        assert!(points.peek().is_some());
-        assert!(points.all(|p| p.reply.is_none()));
-    }
-
-    #[test]
-    fn a_word_this_build_lacks_parses_as_unknown() {
-        fn word<T: serde::de::DeserializeOwned>() -> T {
-            serde_json::from_str(r#""polishing""#).expect("a word")
+    fn a_view_missing_a_list_or_with_a_word_this_build_lacks_parses_and_no_issue_is_past_an_unknown_point()
+     {
+        {
+            let without = |view: &str, key: &str| {
+                let mut json = serde_json::from_str(view).expect("json");
+                assert!(remove(&mut json, key) > 0, "no {key}");
+                parsed(json)
+            };
+            let mut json: serde_json::Value = serde_json::from_str(SNAPSHOT).expect("json");
+            json.as_object_mut()
+                .and_then(|view| view.remove("milestones"))
+                .expect("milestones");
+            assert_eq!(parsed(json).milestones, []);
+            let view = without(SNAPSHOT, "checks");
+            assert!(view.issues.iter().all(|i| i.checks.is_empty()));
+            let view = without(SNAPSHOT, "reviews");
+            assert!(view.issues.iter().all(|i| i.reviews.is_empty()));
+            let view = without(SNAPSHOT, "person_checks");
+            assert!(view.issues.iter().all(|i| i.person_checks.is_empty()));
+            let view = without(BEFORE_161, "replies");
+            let mut points = view
+                .issues
+                .iter()
+                .flat_map(|i| &i.reviews)
+                .flat_map(|r| &r.points)
+                .peekable();
+            assert!(points.peek().is_some());
+            assert!(points.all(|p| p.reply.is_none()));
         }
-        assert_eq!(word::<StageWord>(), StageWord::Unknown);
-        assert_eq!(word::<StateWord>(), StateWord::Unknown);
-        assert_eq!(word::<VerdictWord>(), VerdictWord::Unknown);
-        assert_eq!(word::<Cost>(), Cost::Unknown);
-        assert_eq!(word::<Point>(), Point::Unknown);
-        assert_eq!(word::<CheckState>(), CheckState::Unknown);
-        assert_eq!(word::<PointState>(), PointState::Unknown);
+        {
+            fn word<T: serde::de::DeserializeOwned>() -> T {
+                serde_json::from_str(r#""polishing""#).expect("a word")
+            }
+            assert_eq!(word::<StageWord>(), StageWord::Unknown);
+            assert_eq!(word::<StateWord>(), StateWord::Unknown);
+            assert_eq!(word::<VerdictWord>(), VerdictWord::Unknown);
+            assert_eq!(word::<Cost>(), Cost::Unknown);
+            assert_eq!(word::<Point>(), Point::Unknown);
+            assert_eq!(word::<CheckState>(), CheckState::Unknown);
+            assert_eq!(word::<PointState>(), PointState::Unknown);
+        }
+        {
+            let mut json: serde_json::Value = serde_json::from_str(SNAPSHOT).expect("json");
+            assert_eq!(json["issues"][0]["id"], "unseen#1");
+            json["issues"][0]["stage"] = "polishing".into();
+            let mut want = parsed(SNAPSHOT);
+            want.issues[0].stage = StageWord::Unknown;
+            assert_eq!(parsed(json), want);
+        }
+        {
+            let w = world();
+            let done = &w.issues[&IssueId::new("watch", "6")];
+            assert!(Point::Merge.passed(done));
+            assert!(!Point::Unknown.passed(done));
+        }
     }
 
     #[test]
-    fn a_view_with_an_unknown_stage_word_parses_with_unknown() {
-        let mut json: serde_json::Value = serde_json::from_str(SNAPSHOT).expect("json");
-        assert_eq!(json["issues"][0]["id"], "unseen#1");
-        json["issues"][0]["stage"] = "polishing".into();
-        let mut want = parsed(SNAPSHOT);
-        want.issues[0].stage = StageWord::Unknown;
-        assert_eq!(parsed(json), want);
-    }
-
-    #[test]
-    fn no_issue_is_past_a_point_this_build_lacks() {
-        let w = world();
-        let done = &w.issues[&IssueId::new("watch", "6")];
-        assert!(Point::Merge.passed(done));
-        assert!(!Point::Unknown.passed(done));
-    }
-
-    #[test]
-    fn each_issue_has_the_time_of_the_last_event_that_changed_it() {
-        let events = [
-            added("watch", "fake", "ankh-morpork/watch"),
-            synced("watch", "1", "Count the spoons", vec![]),
-            synced("watch", "2", "Light the lamps", vec![]),
-            Event::GroupCreated {
-                group: GroupId::new("night-watch"),
-                name: "Night Watch".into(),
-                projects: vec![ProjectId::new("watch")],
-                areas: Vec::new(),
-                milestones: Vec::new(),
-                refining_at_once: 1,
-                model: None,
-                queue_low: None,
-                investigate_every: None,
-                does: None,
-                agents: Default::default(),
-            },
-            Event::AgentStarted {
-                effort: None,
-                brief: None,
-                base: None,
-                issue_text: None,
-                agent: AgentId::new("refiner-1"),
-                group: GroupId::new("night-watch"),
-                role: Role::Refiner,
-                issue: Some(IssueId::new("watch", "1")),
-                machine: MachineId::new("pseudopolis"),
-                folder: None,
-                secret_digest: None,
-                runtime: Some(RUNTIME.into()),
-                model: None,
-                session_id: None,
-            },
-            Event::AgentChanged {
-                agent: AgentId::new("refiner-1"),
-                state: AgentState::Working {
-                    doing: "counting".into(),
+    fn an_issue_has_its_last_change_time_an_agent_its_runtime_and_model_and_a_milestone_its_count_and_due_date()
+     {
+        {
+            let events = [
+                added("watch", "fake", "ankh-morpork/watch"),
+                synced("watch", "1", "Count the spoons", vec![]),
+                synced("watch", "2", "Light the lamps", vec![]),
+                Event::GroupCreated {
+                    group: GroupId::new("night-watch"),
+                    name: "Night Watch".into(),
+                    projects: vec![ProjectId::new("watch")],
+                    areas: Vec::new(),
+                    milestones: Vec::new(),
+                    refining_at_once: 1,
+                    model: None,
+                    queue_low: None,
+                    investigate_every: None,
+                    does: None,
+                    agents: Default::default(),
                 },
-                lost: false,
-            },
-            synced("watch", "2", "Light every lamp", vec![]),
-            synced("watch", "2", "Light every lamp", vec![]),
-        ];
-        let (w, _) =
-            World::default().replay_at(events.iter().enumerate().map(|(n, e)| (minute(n), e)));
-        let view = View::new(&w, &BTreeMap::new());
-        assert_eq!(issue_of(&view, "watch#1").updated_ms, Some(minute(3)));
-        assert_eq!(issue_of(&view, "watch#2").updated_ms, Some(minute(6)));
-        let (w, _) = World::replay(&events);
-        let view = View::new(&w, &BTreeMap::new());
-        assert!(view.issues.iter().all(|i| i.updated_ms.is_none()));
-    }
-
-    #[test]
-    fn an_agent_shows_the_runtime_and_model_it_was_started_with() {
-        let mut w = world();
-        w.apply(&Event::SettingSet {
-            scope: Scope::Project(ProjectId::new("watch")),
-            role: None,
-            key: "model".into(),
-            value: Value::Text("octavo".into()),
-            by: "person".into(),
-        });
-        let old: Event = serde_json::from_str(
+                Event::AgentStarted {
+                    effort: None,
+                    brief: None,
+                    base: None,
+                    issue_text: None,
+                    agent: AgentId::new("refiner-1"),
+                    group: GroupId::new("night-watch"),
+                    role: Role::Refiner,
+                    issue: Some(IssueId::new("watch", "1")),
+                    machine: MachineId::new("pseudopolis"),
+                    folder: None,
+                    secret_digest: None,
+                    runtime: Some(RUNTIME.into()),
+                    model: None,
+                    session_id: None,
+                },
+                Event::AgentChanged {
+                    agent: AgentId::new("refiner-1"),
+                    state: AgentState::Working {
+                        doing: "counting".into(),
+                    },
+                    lost: false,
+                },
+                synced("watch", "2", "Light every lamp", vec![]),
+                synced("watch", "2", "Light every lamp", vec![]),
+            ];
+            let (w, _) =
+                World::default().replay_at(events.iter().enumerate().map(|(n, e)| (minute(n), e)));
+            let view = View::new(&w, &BTreeMap::new());
+            assert_eq!(issue_of(&view, "watch#1").updated_ms, Some(minute(3)));
+            assert_eq!(issue_of(&view, "watch#2").updated_ms, Some(minute(6)));
+            let (w, _) = World::replay(&events);
+            let view = View::new(&w, &BTreeMap::new());
+            assert!(view.issues.iter().all(|i| i.updated_ms.is_none()));
+        }
+        {
+            let mut w = world();
+            w.apply(&Event::SettingSet {
+                scope: Scope::Project(ProjectId::new("watch")),
+                role: None,
+                key: "model".into(),
+                value: Value::Text("octavo".into()),
+                by: "person".into(),
+            });
+            let old: Event = serde_json::from_str(
             r#"{"AgentStarted":{"agent":"author-9","group":"night-watch","role":"Author","issue":{"project":"watch","key":"7"},"machine":"pseudopolis","folder":null}}"#,
         )
         .expect("an older line reads");
-        w.apply(&old);
-        let view = View::new(&w, &BTreeMap::new());
-        let runs = |id: &str| {
-            let a = agent_of(&view, id);
-            (a.runtime.as_deref(), a.model.as_deref())
-        };
-        assert_eq!(runs("author-2"), (Some(RUNTIME), Some(MODEL)));
-        assert_eq!(runs("refiner-1"), (Some(RUNTIME), None));
-        assert_eq!(runs("author-9"), (None, None));
+            w.apply(&old);
+            let view = View::new(&w, &BTreeMap::new());
+            let runs = |id: &str| {
+                let a = agent_of(&view, id);
+                (a.runtime.as_deref(), a.model.as_deref())
+            };
+            assert_eq!(runs("author-2"), (Some(RUNTIME), Some(MODEL)));
+            assert_eq!(runs("refiner-1"), (Some(RUNTIME), None));
+            assert_eq!(runs("author-9"), (None, None));
+        }
+        {
+            let mut w = world();
+            let of = |view: &View, project: &str, id: &str| {
+                view.milestones
+                    .iter()
+                    .find(|m| m.project.0 == project && m.id.0 == id)
+                    .map(|m| (m.done, m.total, m.due.clone()))
+            };
+            let view = View::new(&w, &BTreeMap::new());
+            assert_eq!(
+                of(&view, "watch", "The Clacks"),
+                Some((2, 6, Some("2026-12-12".into())))
+            );
+            assert_eq!(of(&view, "watch", "Snuff"), Some((0, 0, None)));
+            assert_eq!(of(&view, "unseen", "The Clacks"), Some((0, 1, None)));
+            w.apply(&Event::MilestoneSynced {
+                project: ProjectId::new("watch"),
+                milestone: MilestoneId::new("The Clacks"),
+                due: None,
+                open: false,
+            });
+            let view = View::new(&w, &BTreeMap::new());
+            assert_eq!(of(&view, "watch", "The Clacks"), Some((2, 6, None)));
+            assert_eq!(view.milestones.len(), 3);
+        }
     }
 
     #[test]
-    fn a_milestone_counts_its_issues_and_shows_the_due_date_its_tracker_gives() {
-        let mut w = world();
-        let of = |view: &View, project: &str, id: &str| {
-            view.milestones
-                .iter()
-                .find(|m| m.project.0 == project && m.id.0 == id)
-                .map(|m| (m.done, m.total, m.due.clone()))
-        };
-        let view = View::new(&w, &BTreeMap::new());
-        assert_eq!(
-            of(&view, "watch", "The Clacks"),
-            Some((2, 6, Some("2026-12-12".into())))
-        );
-        assert_eq!(of(&view, "watch", "Snuff"), Some((0, 0, None)));
-        assert_eq!(of(&view, "unseen", "The Clacks"), Some((0, 1, None)));
-        w.apply(&Event::MilestoneSynced {
-            project: ProjectId::new("watch"),
-            milestone: MilestoneId::new("The Clacks"),
-            due: None,
-            open: false,
-        });
-        let view = View::new(&w, &BTreeMap::new());
-        assert_eq!(of(&view, "watch", "The Clacks"), Some((2, 6, None)));
-        assert_eq!(view.milestones.len(), 3);
-    }
-
-    #[test]
-    fn a_ruling_has_its_cost_to_undo_and_its_point_at_the_merge() {
-        let mut w = world();
-        let of = |view: &View, id: u64| {
-            let d = view.decisions.iter().find(|d| d.id == id).expect("listed");
-            (d.cost, d.point.clone().map(|p| (p.at, p.passed)))
-        };
-        let view = View::new(&w, &BTreeMap::new());
-        assert_eq!(
-            of(&view, 3),
-            (Some(Cost::High), Some((Point::Merge, false)))
-        );
-        assert_eq!(of(&view, 4), (Some(Cost::Low), Some((Point::Merge, true))));
-        assert_eq!(of(&view, 1), (Some(Cost::Low), Some((Point::Merge, false))));
-        w.issues
-            .get_mut(&IssueId::new("watch", "4"))
-            .expect("synced")
-            .stage = Stage::Done;
-        let view = View::new(&w, &BTreeMap::new());
-        assert_eq!(of(&view, 3), (Some(Cost::High), Some((Point::Merge, true))));
-        let old: Event = serde_json::from_str(
+    fn a_ruling_and_a_recorded_choice_have_their_cost_and_their_point_at_the_merge() {
+        {
+            let mut w = world();
+            let of = |view: &View, id: u64| {
+                let d = view.decisions.iter().find(|d| d.id == id).expect("listed");
+                (d.cost, d.point.clone().map(|p| (p.at, p.passed)))
+            };
+            let view = View::new(&w, &BTreeMap::new());
+            assert_eq!(
+                of(&view, 3),
+                (Some(Cost::High), Some((Point::Merge, false)))
+            );
+            assert_eq!(of(&view, 4), (Some(Cost::Low), Some((Point::Merge, true))));
+            assert_eq!(of(&view, 1), (Some(Cost::Low), Some((Point::Merge, false))));
+            w.issues
+                .get_mut(&IssueId::new("watch", "4"))
+                .expect("synced")
+                .stage = Stage::Done;
+            let view = View::new(&w, &BTreeMap::new());
+            assert_eq!(of(&view, 3), (Some(Cost::High), Some((Point::Merge, true))));
+            let old: Event = serde_json::from_str(
             r#"{"DecisionMade":{"decision":{"id":9,"issue":{"project":"watch","key":"3"},"by":"arbiter-6","kind":{"Ruling":{"approve":true}},"question":"Does watch#3 merge?","options":["merge","fix first"],"chosen":0,"reason":"it rings true","overturned_to":null}}}"#,
         )
         .expect("an older line reads");
-        w.apply(&old);
-        let view = View::new(&w, &BTreeMap::new());
-        assert_eq!(of(&view, 9), (None, None));
-    }
-
-    #[test]
-    fn a_recorded_choice_has_its_cost_and_its_point_passed_after_the_merge() {
-        let mut w = world();
-        let watch3 = IssueId::new("watch", "3");
-        command(
-            &mut w,
-            "author-2",
-            Command::Choose {
-                issue: watch3.clone(),
-                question: "Which key winds the clock?".into(),
-                options: vec!["brass".into(), "iron".into(), "the Librarian's".into()],
-                took: "iron".into(),
-                why: "the brass one is in the river".into(),
-                cost: Some("medium".into()),
-            },
-        );
-        let of = |w: &World| {
-            View::new(w, &BTreeMap::new())
-                .decisions
-                .into_iter()
-                .find(|d| d.id == 5)
-                .expect("listed after the four on record")
-        };
-        let d = of(&w);
-        assert_eq!(
-            (d.by.0.as_str(), d.issue.as_str(), d.chosen, &d.options),
-            (
+            w.apply(&old);
+            let view = View::new(&w, &BTreeMap::new());
+            assert_eq!(of(&view, 9), (None, None));
+        }
+        {
+            let mut w = world();
+            let watch3 = IssueId::new("watch", "3");
+            command(
+                &mut w,
                 "author-2",
-                "watch#3",
-                2,
-                &vec!["brass".to_string(), "iron".into(), "the Librarian's".into()]
-            )
-        );
-        assert_eq!(d.cost, Some(Cost::Medium));
-        assert_eq!(
-            d.point,
-            Some(DecisionPoint {
-                at: Point::Merge,
-                passed: false
-            })
-        );
-        let json = serde_json::to_value(&d).expect("serialises");
-        assert_eq!(json["cost"], "medium");
-        assert_eq!(
-            json["point"],
-            serde_json::json!({"at": "merge", "passed": false})
-        );
-        let mut stage = |s| w.issues.get_mut(&watch3).expect("synced").stage = s;
-        stage(Stage::Merging);
-        assert_eq!(of(&w).point.map(|p| p.passed), Some(false));
-        w.issues.get_mut(&watch3).expect("synced").stage = Stage::Done;
-        assert_eq!(of(&w).point.map(|p| p.passed), Some(true));
+                Command::Choose {
+                    issue: watch3.clone(),
+                    question: "Which key winds the clock?".into(),
+                    options: vec!["brass".into(), "iron".into(), "the Librarian's".into()],
+                    took: "iron".into(),
+                    why: "the brass one is in the river".into(),
+                    cost: Some("medium".into()),
+                },
+            );
+            let of = |w: &World| {
+                View::new(w, &BTreeMap::new())
+                    .decisions
+                    .into_iter()
+                    .find(|d| d.id == 5)
+                    .expect("listed after the four on record")
+            };
+            let d = of(&w);
+            assert_eq!(
+                (d.by.0.as_str(), d.issue.as_str(), d.chosen, &d.options),
+                (
+                    "author-2",
+                    "watch#3",
+                    2,
+                    &vec!["brass".to_string(), "iron".into(), "the Librarian's".into()]
+                )
+            );
+            assert_eq!(d.cost, Some(Cost::Medium));
+            assert_eq!(
+                d.point,
+                Some(DecisionPoint {
+                    at: Point::Merge,
+                    passed: false
+                })
+            );
+            let json = serde_json::to_value(&d).expect("serialises");
+            assert_eq!(json["cost"], "medium");
+            assert_eq!(
+                json["point"],
+                serde_json::json!({"at": "merge", "passed": false})
+            );
+            let mut stage = |s| w.issues.get_mut(&watch3).expect("synced").stage = s;
+            stage(Stage::Merging);
+            assert_eq!(of(&w).point.map(|p| p.passed), Some(false));
+            w.issues.get_mut(&watch3).expect("synced").stage = Stage::Done;
+            assert_eq!(of(&w).point.map(|p| p.passed), Some(true));
+        }
     }
 
     #[test]
@@ -2433,170 +2426,170 @@ mod tests {
     }
 
     #[test]
-    fn a_point_shows_the_authors_reply_and_whether_the_next_round_resolved_it() {
-        let mut w = to_the_first_ready(false);
-        command(&mut w, "author-2", ready(&[]));
-        command(
-            &mut w,
-            "reviewer-3",
-            block(&["the bell is cracked", "the rope is frayed"], Vec::new()),
-        );
-        command(
-            &mut w,
-            "author-2",
-            ready(&["recast the bell", "the rope stays: it was checked"]),
-        );
-        command(&mut w, "reviewer-3", block(&[], vec![2]));
-        let view = View::new(&w, &BTreeMap::new());
-        let point = |text: &str, reply: Option<&str>, state| ReviewPoint {
-            text: text.into(),
-            reply: reply.map(String::from),
-            state: Some(state),
-        };
-        let round = |round, points| Review {
-            round,
-            reviewer: Some(AgentId::new("reviewer-3")),
-            verdict: VerdictWord::Block,
-            points,
-        };
-        assert_eq!(
-            issue_of(&view, "watch#4").reviews,
-            [
-                round(
-                    1,
-                    vec![
-                        point(
-                            "the bell is cracked",
-                            Some("recast the bell"),
-                            PointState::Resolved
-                        ),
-                        point(
-                            "the rope is frayed",
-                            Some("the rope stays: it was checked"),
-                            PointState::Open
-                        ),
-                    ]
-                ),
-                round(2, vec![point("the rope is frayed", None, PointState::Open)]),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_older_log_gives_no_check_or_point_a_state_and_no_point_a_reply() {
-        let mut w = to_the_first_ready(true);
-        for line in [
-            r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
-            r#"{"ReviewFinished":{"issue":{"project":"watch","key":"4"},"round":1,"verdict":{"Block":{"points":["the bell is cracked","the rope is frayed"]}}}}"#,
-            r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
-            r#"{"ChecksFinished":{"issue":{"project":"watch","key":"4"},"passed":false}}"#,
-            r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
-            r#"{"ReviewFinished":{"issue":{"project":"watch","key":"4"},"round":2,"verdict":"Approve"}}"#,
-        ] {
-            w.apply(&older_line(line));
-        }
-        let view = View::new(&w, &BTreeMap::new());
-        let i = issue_of(&view, "watch#4");
-        assert_eq!(i.reviews.len(), 2, "{i:?}");
-        assert!(i.checks.iter().all(|c| c.state.is_none()), "{i:?}");
-        let points = &i.reviews[0].points;
-        assert_eq!(points.len(), 2, "{i:?}");
-        assert!(
-            points
-                .iter()
-                .all(|p| p.reply.is_none() && p.state.is_none()),
-            "{i:?}"
-        );
-        let json = serde_json::to_value(i).expect("json");
-        assert_eq!(json["checks"][0]["state"], serde_json::Value::Null);
-        for field in ["reply", "state"] {
+    fn points_show_their_reply_and_state_and_an_older_log_gives_none() {
+        {
+            let mut w = to_the_first_ready(false);
+            command(&mut w, "author-2", ready(&[]));
+            command(
+                &mut w,
+                "reviewer-3",
+                block(&["the bell is cracked", "the rope is frayed"], Vec::new()),
+            );
+            command(
+                &mut w,
+                "author-2",
+                ready(&["recast the bell", "the rope stays: it was checked"]),
+            );
+            command(&mut w, "reviewer-3", block(&[], vec![2]));
+            let view = View::new(&w, &BTreeMap::new());
+            let point = |text: &str, reply: Option<&str>, state| ReviewPoint {
+                text: text.into(),
+                reply: reply.map(String::from),
+                state: Some(state),
+            };
+            let round = |round, points| Review {
+                round,
+                reviewer: Some(AgentId::new("reviewer-3")),
+                verdict: VerdictWord::Block,
+                points,
+            };
             assert_eq!(
-                json["reviews"][0]["points"][1][field],
-                serde_json::Value::Null
+                issue_of(&view, "watch#4").reviews,
+                [
+                    round(
+                        1,
+                        vec![
+                            point(
+                                "the bell is cracked",
+                                Some("recast the bell"),
+                                PointState::Resolved
+                            ),
+                            point(
+                                "the rope is frayed",
+                                Some("the rope stays: it was checked"),
+                                PointState::Open
+                            ),
+                        ]
+                    ),
+                    round(2, vec![point("the rope is frayed", None, PointState::Open)]),
+                ]
             );
         }
-    }
-
-    #[test]
-    fn a_folders_path_in_a_parts_line_or_an_agents_is_written_as_the_folders_id() {
-        let mut w = world();
-        for (id, path) in [
-            ("bare", "work"),
-            ("inner", "/srv/pseudopolis-yard/watch/ui/"),
-        ] {
-            w.apply(&Event::FolderAdded {
-                folder: FolderId::new(id),
-                project: ProjectId::new("watch"),
-                machine: MachineId::new("pseudopolis"),
-                path: path.into(),
-                kind: Default::default(),
-            });
+        {
+            let mut w = to_the_first_ready(true);
+            for line in [
+                r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
+                r#"{"ReviewFinished":{"issue":{"project":"watch","key":"4"},"round":1,"verdict":{"Block":{"points":["the bell is cracked","the rope is frayed"]}}}}"#,
+                r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
+                r#"{"ChecksFinished":{"issue":{"project":"watch","key":"4"},"passed":false}}"#,
+                r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
+                r#"{"ReviewFinished":{"issue":{"project":"watch","key":"4"},"round":2,"verdict":"Approve"}}"#,
+            ] {
+                w.apply(&older_line(line));
+            }
+            let view = View::new(&w, &BTreeMap::new());
+            let i = issue_of(&view, "watch#4");
+            assert_eq!(i.reviews.len(), 2, "{i:?}");
+            assert!(i.checks.iter().all(|c| c.state.is_none()), "{i:?}");
+            let points = &i.reviews[0].points;
+            assert_eq!(points.len(), 2, "{i:?}");
+            assert!(
+                points
+                    .iter()
+                    .all(|p| p.reply.is_none() && p.state.is_none()),
+                "{i:?}"
+            );
+            let json = serde_json::to_value(i).expect("json");
+            assert_eq!(json["checks"][0]["state"], serde_json::Value::Null);
+            for field in ["reply", "state"] {
+                assert_eq!(
+                    json["reviews"][0]["points"][1][field],
+                    serde_json::Value::Null
+                );
+            }
         }
-        w.apply(&Event::AgentChanged {
-            agent: AgentId::new("author-2"),
-            state: AgentState::Working {
-                doing: format!("reading {FOLDER_PATH}/clock.rs and {FOLDER_PATH}/ui/face.rs"),
-            },
-            lost: false,
-        });
-        let problems = [
-            (
-                "run author-2",
-                format!("cannot trust {FOLDER_PATH} on pseudopolis: denied"),
-            ),
-            (
-                "start a author on watch#3",
-                "cannot trust work: no work folder".to_string(),
-            ),
-        ]
-        .map(|(key, line)| (key.to_string(), line))
-        .into();
-        let view = View::new(&w, &problems);
-        assert_eq!(
-            view.problems["run author-2"],
-            "cannot trust folder yard-1 on pseudopolis: denied"
-        );
-        assert_eq!(
-            view.problems["start a author on watch#3"],
-            "cannot trust folder bare: no work folder"
-        );
-        let author = view.agents.iter().find(|a| a.id.0 == "author-2");
-        assert_eq!(
-            author.map(|a| a.state_text.as_str()),
-            Some("working: reading folder yard-1/clock.rs and folder inner/face.rs")
-        );
     }
 
     #[test]
-    fn a_folders_path_in_a_review_point_reply_or_check_is_written_as_the_folders_id() {
-        let mut w = to_the_first_ready(false);
-        let point = format!("{FOLDER_PATH}/clock.rs:12 drops the round");
-        let reply = format!("{FOLDER_PATH}/clock.rs:12 keeps it now");
-        command(&mut w, "author-2", ready(&[]));
-        command(&mut w, "reviewer-3", block(&[&point], Vec::new()));
-        command(&mut w, "author-2", ready(&[&reply]));
-        let watch4 = IssueId::new("watch", "4");
-        let planned = w.issues.get_mut(&watch4).and_then(|i| i.plan.as_mut());
-        let check = &mut planned.expect("a plan").checks[0];
-        check.done_when = format!("{FOLDER_PATH}/clock.rs keeps the round");
-        check.proven_by = format!("grep round {FOLDER_PATH}/clock.rs");
-        let view = View::new(&w, &BTreeMap::new());
-        let i = issue_of(&view, "watch#4");
-        let shown = &i.reviews[0].points[0];
-        assert_eq!(shown.text, "folder yard-1/clock.rs:12 drops the round");
-        assert_eq!(
-            shown.reply.as_deref(),
-            Some("folder yard-1/clock.rs:12 keeps it now")
-        );
-        assert_eq!(
-            i.checks[0].done_when,
-            "folder yard-1/clock.rs keeps the round"
-        );
-        assert_eq!(i.checks[0].proven_by, "grep round folder yard-1/clock.rs");
-        let json = serde_json::to_string(&view).expect("json");
-        assert!(!json.contains(FOLDER_PATH), "{json}");
-        let kept = &w.issues[&watch4].reviews[0];
-        assert_eq!((&kept.points, &kept.replies), (&vec![point], &vec![reply]));
+    fn a_folders_path_in_a_line_point_reply_or_check_is_written_as_the_folders_id() {
+        {
+            let mut w = world();
+            for (id, path) in [
+                ("bare", "work"),
+                ("inner", "/srv/pseudopolis-yard/watch/ui/"),
+            ] {
+                w.apply(&Event::FolderAdded {
+                    folder: FolderId::new(id),
+                    project: ProjectId::new("watch"),
+                    machine: MachineId::new("pseudopolis"),
+                    path: path.into(),
+                    kind: Default::default(),
+                });
+            }
+            w.apply(&Event::AgentChanged {
+                agent: AgentId::new("author-2"),
+                state: AgentState::Working {
+                    doing: format!("reading {FOLDER_PATH}/clock.rs and {FOLDER_PATH}/ui/face.rs"),
+                },
+                lost: false,
+            });
+            let problems = [
+                (
+                    "run author-2",
+                    format!("cannot trust {FOLDER_PATH} on pseudopolis: denied"),
+                ),
+                (
+                    "start a author on watch#3",
+                    "cannot trust work: no work folder".to_string(),
+                ),
+            ]
+            .map(|(key, line)| (key.to_string(), line))
+            .into();
+            let view = View::new(&w, &problems);
+            assert_eq!(
+                view.problems["run author-2"],
+                "cannot trust folder yard-1 on pseudopolis: denied"
+            );
+            assert_eq!(
+                view.problems["start a author on watch#3"],
+                "cannot trust folder bare: no work folder"
+            );
+            let author = view.agents.iter().find(|a| a.id.0 == "author-2");
+            assert_eq!(
+                author.map(|a| a.state_text.as_str()),
+                Some("working: reading folder yard-1/clock.rs and folder inner/face.rs")
+            );
+        }
+        {
+            let mut w = to_the_first_ready(false);
+            let point = format!("{FOLDER_PATH}/clock.rs:12 drops the round");
+            let reply = format!("{FOLDER_PATH}/clock.rs:12 keeps it now");
+            command(&mut w, "author-2", ready(&[]));
+            command(&mut w, "reviewer-3", block(&[&point], Vec::new()));
+            command(&mut w, "author-2", ready(&[&reply]));
+            let watch4 = IssueId::new("watch", "4");
+            let planned = w.issues.get_mut(&watch4).and_then(|i| i.plan.as_mut());
+            let check = &mut planned.expect("a plan").checks[0];
+            check.done_when = format!("{FOLDER_PATH}/clock.rs keeps the round");
+            check.proven_by = format!("grep round {FOLDER_PATH}/clock.rs");
+            let view = View::new(&w, &BTreeMap::new());
+            let i = issue_of(&view, "watch#4");
+            let shown = &i.reviews[0].points[0];
+            assert_eq!(shown.text, "folder yard-1/clock.rs:12 drops the round");
+            assert_eq!(
+                shown.reply.as_deref(),
+                Some("folder yard-1/clock.rs:12 keeps it now")
+            );
+            assert_eq!(
+                i.checks[0].done_when,
+                "folder yard-1/clock.rs keeps the round"
+            );
+            assert_eq!(i.checks[0].proven_by, "grep round folder yard-1/clock.rs");
+            let json = serde_json::to_string(&view).expect("json");
+            assert!(!json.contains(FOLDER_PATH), "{json}");
+            let kept = &w.issues[&watch4].reviews[0];
+            assert_eq!((&kept.points, &kept.replies), (&vec![point], &vec![reply]));
+        }
     }
 
     #[test]
@@ -2746,80 +2739,81 @@ mod tests {
     }
 
     #[test]
-    fn an_areas_issue_lists_its_pull_requests_in_merge_order() {
-        let repos = [ProjectId::new("ui"), ProjectId::new("api")];
-        let mut events = vec![
-            added("ui", "", "guild/ui"),
-            added("api", "", "guild/api"),
-            Event::AreaDefined {
-                area: ProjectId::new("guild"),
-                name: "The Guild".into(),
-                projects: repos.to_vec(),
-                tracker: "fake".into(),
-                tracker_name: "GLD".into(),
-            },
-            synced("guild", "GLD-1", "Mend the sign", vec![]),
-        ];
-        let id = IssueId::new("guild", "GLD-1");
-        events.push(Event::PlanWritten {
-            issue: id.clone(),
-            plan: Plan::default(),
-        });
-        let (mut w, _) = World::replay(&events);
-        let i = w.issues.get_mut(&id).expect("synced");
-        i.plan = Some(Plan {
-            repos: repos.to_vec(),
-            ..Plan::default()
-        });
-        i.pulls = [
-            (repos[1].clone(), "34".into()),
-            (repos[0].clone(), "12".into()),
-        ]
-        .into();
-        i.merged = [repos[0].clone()].into();
-        let view = View::new(&w, &BTreeMap::new());
-        let pull = |repo: &str, number: &str, merged| Pull {
-            repo: ProjectId::new(repo),
-            number: number.into(),
-            merged,
-            url: None,
-        };
-        assert_eq!(
-            view.issues[0].pulls,
-            [pull("ui", "12", true), pull("api", "34", false)]
-        );
-        for p in &view.projects {
-            assert_eq!(p.tracker_name, None);
-            assert_eq!(p.area.as_ref().map(|a| a.name.as_str()), Some("The Guild"));
-        }
-    }
-    #[test]
-    fn an_issues_ended_agents_show_their_tokens_and_cost_by_role_with_runtime_and_model() {
-        let (w, _) = World::replay(&crate::used::tests::sums());
-        let view = View::new(&w, &BTreeMap::new());
-        let used = |role: &str, runtime: &str, model: &str, agents, tokens, cost_cents| {
-            crate::used::RoleUse {
-                role: role.into(),
-                runtime: Some(runtime.into()),
-                model: Some(model.into()),
-                agents,
-                tokens,
-                cost_cents,
-            }
-        };
-        assert_eq!(
-            view.issues[0].used,
-            [
-                used("author", "vimes", "sonnet", 2, 180_000, Some(300)),
-                used("reviewer", "carrot", "gpt-5", 1, 50_000, None),
+    fn an_areas_issue_lists_its_pull_requests_in_merge_order_and_its_ended_agents_use_by_role() {
+        {
+            let repos = [ProjectId::new("ui"), ProjectId::new("api")];
+            let mut events = vec![
+                added("ui", "", "guild/ui"),
+                added("api", "", "guild/api"),
+                Event::AreaDefined {
+                    area: ProjectId::new("guild"),
+                    name: "The Guild".into(),
+                    projects: repos.to_vec(),
+                    tracker: "fake".into(),
+                    tracker_name: "GLD".into(),
+                },
+                synced("guild", "GLD-1", "Mend the sign", vec![]),
+            ];
+            let id = IssueId::new("guild", "GLD-1");
+            events.push(Event::PlanWritten {
+                issue: id.clone(),
+                plan: Plan::default(),
+            });
+            let (mut w, _) = World::replay(&events);
+            let i = w.issues.get_mut(&id).expect("synced");
+            i.plan = Some(Plan {
+                repos: repos.to_vec(),
+                ..Plan::default()
+            });
+            i.pulls = [
+                (repos[1].clone(), "34".into()),
+                (repos[0].clone(), "12".into()),
             ]
-        );
-        let json = serde_json::to_value(&view).expect("json");
-        assert_eq!(
-            json["issues"][0]["used"][0]["cost_cents"],
-            serde_json::json!(300)
-        );
-        assert!(json["issues"][0]["used"][1].get("cost_cents").is_none());
+            .into();
+            i.merged = [repos[0].clone()].into();
+            let view = View::new(&w, &BTreeMap::new());
+            let pull = |repo: &str, number: &str, merged| Pull {
+                repo: ProjectId::new(repo),
+                number: number.into(),
+                merged,
+                url: None,
+            };
+            assert_eq!(
+                view.issues[0].pulls,
+                [pull("ui", "12", true), pull("api", "34", false)]
+            );
+            for p in &view.projects {
+                assert_eq!(p.tracker_name, None);
+                assert_eq!(p.area.as_ref().map(|a| a.name.as_str()), Some("The Guild"));
+            }
+        }
+        {
+            let (w, _) = World::replay(&crate::used::tests::sums());
+            let view = View::new(&w, &BTreeMap::new());
+            let used = |role: &str, runtime: &str, model: &str, agents, tokens, cost_cents| {
+                crate::used::RoleUse {
+                    role: role.into(),
+                    runtime: Some(runtime.into()),
+                    model: Some(model.into()),
+                    agents,
+                    tokens,
+                    cost_cents,
+                }
+            };
+            assert_eq!(
+                view.issues[0].used,
+                [
+                    used("author", "vimes", "sonnet", 2, 180_000, Some(300)),
+                    used("reviewer", "carrot", "gpt-5", 1, 50_000, None),
+                ]
+            );
+            let json = serde_json::to_value(&view).expect("json");
+            assert_eq!(
+                json["issues"][0]["used"][0]["cost_cents"],
+                serde_json::json!(300)
+            );
+            assert!(json["issues"][0]["used"][1].get("cost_cents").is_none());
+        }
     }
 
     /// A client's lease, record and text writes, each of the kinds
@@ -2875,95 +2869,96 @@ mod tests {
     }
 
     #[test]
-    fn a_clients_lease_record_or_text_write_changes_nothing_the_view_shows() {
-        let mut w = crate::text::stages::split();
-        let without_time = |w: &World| View {
-            as_of_ms: None,
-            ..View::new(w, &BTreeMap::new())
-        };
-        let before = without_time(&w);
-        for event in client_writes() {
-            assert!(!shows(&event), "{} is shown", event.kind());
-            w.apply_at(5_000, &event);
+    fn a_clients_write_changes_nothing_shown_and_the_host_counts_only_shown_events() {
+        {
+            let mut w = crate::text::stages::split();
+            let without_time = |w: &World| View {
+                as_of_ms: None,
+                ..View::new(w, &BTreeMap::new())
+            };
+            let before = without_time(&w);
+            for event in client_writes() {
+                assert!(!shows(&event), "{} is shown", event.kind());
+                w.apply_at(5_000, &event);
+                assert_eq!(
+                    without_time(&w),
+                    before,
+                    "{} changed the view",
+                    event.kind()
+                );
+            }
+            assert!(shows(&Event::Held));
+        }
+        {
+            let mut host = Host::new(crate::text::stages::split(), Vec::new());
+            let shown = host.shown();
+            for event in client_writes() {
+                host.handle(5_000, event).expect("applied");
+            }
+            assert_eq!(host.shown(), shown);
+            host.handle(6_000, Event::Held).expect("applied");
+            assert_eq!(host.shown(), shown + 1);
+        }
+    }
+
+    #[test]
+    fn client_writes_compare_only_what_the_narrow_comparison_reads_until_a_shown_event_or_the_whole_period()
+     {
+        {
+            let mut w = crate::text::stages::split();
+            for event in client_writes() {
+                let mut whole = crate::objects::Snapshot::of(&w);
+                let mut narrow = whole.clone();
+                w.apply_at(5_000, &event);
+                assert_eq!(
+                    narrow.diff_client_writes(&w),
+                    whole.diff(&w),
+                    "{} changed more than the narrow comparison reads",
+                    event.kind()
+                );
+            }
+        }
+        {
+            let mut host = Host::new(crate::text::stages::split(), Vec::new());
+            host.flush(10_000).expect("flushed");
             assert_eq!(
-                without_time(&w),
-                before,
-                "{} changed the view",
-                event.kind()
+                host.take_diffs(),
+                crate::host::Diffs {
+                    whole: 1,
+                    narrow: 0
+                }
+            );
+            for (n, event) in client_writes().into_iter().enumerate() {
+                let at = 10_001 + n as u64;
+                host.handle(at, event).expect("applied");
+                host.flush(at).expect("flushed");
+            }
+            assert_eq!(
+                host.take_diffs(),
+                crate::host::Diffs {
+                    whole: 0,
+                    narrow: 6
+                }
+            );
+            host.handle(10_100, Event::Held).expect("applied");
+            host.flush(10_100).expect("flushed");
+            host.flush(10_200).expect("flushed");
+            assert_eq!(
+                host.take_diffs(),
+                crate::host::Diffs {
+                    whole: 1,
+                    narrow: 1
+                }
+            );
+            host.flush(10_100 + crate::host::WHOLE_DIFF_EVERY_MS)
+                .expect("flushed");
+            assert_eq!(
+                host.take_diffs(),
+                crate::host::Diffs {
+                    whole: 1,
+                    narrow: 0
+                }
             );
         }
-        assert!(shows(&Event::Held));
-    }
-
-    #[test]
-    fn the_host_counts_only_the_events_the_view_shows() {
-        let mut host = Host::new(crate::text::stages::split(), Vec::new());
-        let shown = host.shown();
-        for event in client_writes() {
-            host.handle(5_000, event).expect("applied");
-        }
-        assert_eq!(host.shown(), shown);
-        host.handle(6_000, Event::Held).expect("applied");
-        assert_eq!(host.shown(), shown + 1);
-    }
-
-    #[test]
-    fn a_clients_write_changes_only_what_the_narrow_comparison_reads() {
-        let mut w = crate::text::stages::split();
-        for event in client_writes() {
-            let mut whole = crate::objects::Snapshot::of(&w);
-            let mut narrow = whole.clone();
-            w.apply_at(5_000, &event);
-            assert_eq!(
-                narrow.diff_client_writes(&w),
-                whole.diff(&w),
-                "{} changed more than the narrow comparison reads",
-                event.kind()
-            );
-        }
-    }
-
-    #[test]
-    fn client_writes_compare_narrowly_until_a_shown_event_or_the_whole_period() {
-        let mut host = Host::new(crate::text::stages::split(), Vec::new());
-        host.flush(10_000).expect("flushed");
-        assert_eq!(
-            host.take_diffs(),
-            crate::host::Diffs {
-                whole: 1,
-                narrow: 0
-            }
-        );
-        for (n, event) in client_writes().into_iter().enumerate() {
-            let at = 10_001 + n as u64;
-            host.handle(at, event).expect("applied");
-            host.flush(at).expect("flushed");
-        }
-        assert_eq!(
-            host.take_diffs(),
-            crate::host::Diffs {
-                whole: 0,
-                narrow: 6
-            }
-        );
-        host.handle(10_100, Event::Held).expect("applied");
-        host.flush(10_100).expect("flushed");
-        host.flush(10_200).expect("flushed");
-        assert_eq!(
-            host.take_diffs(),
-            crate::host::Diffs {
-                whole: 1,
-                narrow: 1
-            }
-        );
-        host.flush(10_100 + crate::host::WHOLE_DIFF_EVERY_MS)
-            .expect("flushed");
-        assert_eq!(
-            host.take_diffs(),
-            crate::host::Diffs {
-                whole: 1,
-                narrow: 0
-            }
-        );
     }
 }

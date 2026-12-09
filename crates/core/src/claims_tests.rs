@@ -46,6 +46,24 @@ fn starts(host: &Host) -> Vec<String> {
 }
 
 #[test]
+fn a_daemon_starts_agents_only_for_its_own_issues_and_none_while_paused() {
+    two_daemons_each_start_agents_only_for_their_own_issues();
+    a_paused_daemon_or_project_starts_nothing();
+}
+
+#[test]
+fn a_daemon_writes_only_its_own_issues_rows_and_a_stream_it_gains_whole() {
+    an_event_on_another_daemons_issue_is_left_to_it_but_its_projects_sync_is_not();
+    a_followed_event_brings_both_worlds_to_the_same_objects();
+    a_stream_gained_is_written_whole_in_the_next_batch();
+}
+
+#[test]
+fn two_daemons_give_out_distinct_ids_and_each_lets_go_only_of_its_own_agents() {
+    two_daemons_never_give_out_one_id();
+    a_daemon_lets_go_only_of_its_own_agents_on_an_issue_another_daemon_holds();
+}
+
 fn two_daemons_each_start_agents_only_for_their_own_issues() {
     let mut ankh = host(
         both_waiting(),
@@ -73,7 +91,6 @@ fn two_daemons_each_start_agents_only_for_their_own_issues() {
     );
 }
 
-#[test]
 fn a_paused_daemon_or_project_starts_nothing() {
     let mut paused = holding("ankh", &[twelve(), watch("13")], &[]);
     paused.paused = Some("no renewal for 20 s".into());
@@ -91,7 +108,6 @@ fn a_paused_daemon_or_project_starts_nothing() {
     assert_eq!(starts(&h), Vec::<String>::new());
 }
 
-#[test]
 fn an_event_on_another_daemons_issue_is_left_to_it_but_its_projects_sync_is_not() {
     let mut claims = holding("ankh", &[], &[(watch("13"), "lancre")]);
     claims.projects.insert(pid("watch"));
@@ -107,7 +123,6 @@ fn an_event_on_another_daemons_issue_is_left_to_it_but_its_projects_sync_is_not(
     assert_eq!(h.logged().len(), 2);
 }
 
-#[test]
 fn a_followed_event_brings_both_worlds_to_the_same_objects() {
     let mut ankh_claims = holding("ankh", &[twelve()], &[(watch("13"), "lancre")]);
     ankh_claims.global = true;
@@ -141,7 +156,6 @@ fn a_followed_event_brings_both_worlds_to_the_same_objects() {
     );
 }
 
-#[test]
 fn a_stream_gained_is_written_whole_in_the_next_batch() {
     let mut h = host(
         both_waiting(),
@@ -160,7 +174,6 @@ fn a_stream_gained_is_written_whole_in_the_next_batch() {
     );
 }
 
-#[test]
 fn two_daemons_never_give_out_one_id() {
     let ankh = World {
         claims: Some(holding("ankh", &[], &[])),
@@ -187,7 +200,6 @@ fn two_daemons_never_give_out_one_id() {
 /// A daemon stops the agents it started on an issue another daemon now
 /// holds, and none of the other daemon's, none that ended and none on an
 /// issue it holds. A pause keeps its claims, so it stops nothing.
-#[test]
 fn a_daemon_lets_go_only_of_its_own_agents_on_an_issue_another_daemon_holds() {
     let mut l = working(&["w1", "w2"]);
     l.apply_all([

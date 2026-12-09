@@ -106,7 +106,8 @@ fn send(world: &mut World, by: Option<&str>, command: &Command) -> Result<Vec<Ev
 }
 
 #[test]
-fn an_agent_on_an_open_issue_records_a_note_once_with_its_session_and_heads() {
+fn a_note_is_recorded_once_with_its_session_and_heads_and_one_it_cannot_keep_is_refused_with_the_reason()
+ {
     let mut world = in_review();
     let sent = note("1", 1, "finding", "The lamp oil is watered down");
     let events = send(&mut world, Some("author-1"), &sent).expect("recorded");
@@ -126,10 +127,7 @@ fn an_agent_on_an_open_issue_records_a_note_once_with_its_session_and_heads() {
     assert_eq!(world.notes_on(&ankh("1")).len(), 1);
     let other = note("1", 1, "finding", "The lamp oil is fine");
     assert!(send(&mut world, Some("author-1"), &other).is_err());
-}
 
-#[test]
-fn a_note_it_cannot_keep_is_refused_with_the_reason() {
     let mut world = in_review();
     send(
         &mut world,
@@ -215,7 +213,7 @@ fn with_notes(notes: &[Note]) -> World {
 }
 
 #[test]
-fn each_role_starts_with_the_notes_it_needs() {
+fn each_role_reads_the_notes_it_needs_without_replaced_ones_and_hears_those_others_wrote_since() {
     let world = with_notes(&[
         written(1, "refiner-1", Role::Refiner, NoteKind::Result, 1, "plan"),
         written(
@@ -268,6 +266,48 @@ fn each_role_starts_with_the_notes_it_needs() {
         ["first handoff", "dry lamp", "last handoff", "blocked"]
     );
     assert_eq!(texts(Role::Refiner), ["plan"]);
+
+    let mut world = in_review();
+    send(
+        &mut world,
+        None,
+        &note("1", 1, "finding", "The oil is watered"),
+    )
+    .expect("recorded");
+    let mut again = note("1", 2, "finding", "The oil is fine; the wick was short");
+    if let Command::Note { replaces, .. } = &mut again {
+        *replaces = Some(id(1));
+    }
+    send(&mut world, None, &again).expect("recorded");
+    let texts: Vec<&str> = world
+        .notes_on(&ankh("1"))
+        .iter()
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(texts, ["The oil is fine; the wick was short"]);
+
+    let mut world = in_review();
+    send(
+        &mut world,
+        Some("author-1"),
+        &note("1", 1, "finding", "The oil is watered down"),
+    )
+    .expect("recorded");
+    send(
+        &mut world,
+        Some("reviewer-1"),
+        &note("1", 2, "finding", "The wick is short"),
+    )
+    .expect("recorded");
+    let heard = |world: &World, agent: &str| -> Vec<String> {
+        world
+            .notes_since(&AgentId::new(agent))
+            .iter()
+            .map(|n| n.text.clone())
+            .collect()
+    };
+    assert_eq!(heard(&world, "reviewer-1"), ["The oil is watered down"]);
+    assert_eq!(heard(&world, "author-1"), ["The wick is short"]);
 }
 
 #[test]
@@ -324,7 +364,8 @@ fn briefs(world: &World) -> Vec<(Role, String)> {
 }
 
 #[test]
-fn each_roles_brief_says_when_to_record_each_kind_of_note_and_how() {
+fn each_brief_says_how_to_record_each_kind_of_note_never_in_a_file_and_the_last_reminder_asks_for_a_handoff()
+ {
     for (role, task) in briefs(&in_review()) {
         for said in [
             "a result when your",
@@ -336,10 +377,7 @@ fn each_roles_brief_says_when_to_record_each_kind_of_note_and_how() {
             assert!(task.contains(said), "{role:?} lacks {said:?}:\n{task}");
         }
     }
-}
 
-#[test]
-fn no_brief_or_message_tells_an_agent_to_write_its_notes_to_a_file() {
     let world = in_review();
     let issue = world.issues.get(&ankh("1")).expect("issue 1");
     let heard = [written(
@@ -381,10 +419,7 @@ fn no_brief_or_message_tells_an_agent_to_write_its_notes_to_a_file() {
             }
         }
     }
-}
 
-#[test]
-fn the_last_reminder_asks_for_a_handoff_note() {
     let last = brief::nudge_before_stop(Role::Author, &ankh("1"), true);
     assert!(
         last.contains("temet-work note ankh#1 --kind handoff -"),
@@ -406,7 +441,8 @@ fn synced(key: &str, closed: bool) -> Event {
 }
 
 #[test]
-fn a_reopened_issue_loaded_without_its_rows_is_worked_again_with_its_earlier_notes() {
+fn a_world_loaded_without_a_done_issues_rows_waits_for_them_before_its_notes_and_numbers_on_past_them()
+ {
     let mut world = in_review();
     let finding = Note {
         issue: ankh("2"),
@@ -457,10 +493,7 @@ fn a_reopened_issue_loaded_without_its_rows_is_worked_again_with_its_earlier_not
     host.handle(1, synced("2", false)).expect("handled");
     assert!(host.wanted_rows().is_empty());
     assert_ne!(host.world().issues[&ankh("2")].stage, Stage::Done);
-}
 
-#[test]
-fn a_note_on_a_done_issue_loaded_without_its_notes_waits_for_them_and_is_kept_once() {
     let mut world = in_review();
     let first = note("2", 1, "finding", "The lamp needs oil");
     send(&mut world, None, &first).expect("recorded");
@@ -500,10 +533,7 @@ fn a_note_on_a_done_issue_loaded_without_its_notes_waits_for_them_and_is_kept_on
     assert_eq!(host.world().note(None, &first), Ok(None));
     let second = note("2", 2, "finding", "The oil came from the Ankh");
     assert!(matches!(host.world().note(None, &second), Ok(Some(_))));
-}
 
-#[test]
-fn a_world_loaded_without_a_done_issues_agents_and_decisions_numbers_on_past_them() {
     let mut world = in_review();
     world.apply(&Event::DecisionMade {
         decision: crate::model::Decision {
@@ -536,54 +566,6 @@ fn a_world_loaded_without_a_done_issues_agents_and_decisions_numbers_on_past_the
     assert_eq!(loaded.next_decision(), 8);
     let status = crate::text::text(&loaded, &BTreeMap::new());
     assert!(!status.contains("author-2"), "{status}");
-}
-
-#[test]
-fn a_replaced_note_is_left_out_of_what_agents_read() {
-    let mut world = in_review();
-    send(
-        &mut world,
-        None,
-        &note("1", 1, "finding", "The oil is watered"),
-    )
-    .expect("recorded");
-    let mut again = note("1", 2, "finding", "The oil is fine; the wick was short");
-    if let Command::Note { replaces, .. } = &mut again {
-        *replaces = Some(id(1));
-    }
-    send(&mut world, None, &again).expect("recorded");
-    let texts: Vec<&str> = world
-        .notes_on(&ankh("1"))
-        .iter()
-        .map(|n| n.text.as_str())
-        .collect();
-    assert_eq!(texts, ["The oil is fine; the wick was short"]);
-}
-
-#[test]
-fn an_agent_hears_the_notes_others_wrote_since_its_last_message() {
-    let mut world = in_review();
-    send(
-        &mut world,
-        Some("author-1"),
-        &note("1", 1, "finding", "The oil is watered down"),
-    )
-    .expect("recorded");
-    send(
-        &mut world,
-        Some("reviewer-1"),
-        &note("1", 2, "finding", "The wick is short"),
-    )
-    .expect("recorded");
-    let heard = |world: &World, agent: &str| -> Vec<String> {
-        world
-            .notes_since(&AgentId::new(agent))
-            .iter()
-            .map(|n| n.text.clone())
-            .collect()
-    };
-    assert_eq!(heard(&world, "reviewer-1"), ["The oil is watered down"]);
-    assert_eq!(heard(&world, "author-1"), ["The wick is short"]);
 }
 
 /// ankh#1 of `in_review` with the clock set and steps 1 to 3 started on the
@@ -623,7 +605,7 @@ fn note_of_step(n: u32, step: u32, text: &str) -> Command {
 }
 
 #[test]
-fn a_note_names_the_step_that_wrote_it() {
+fn a_note_names_the_step_that_wrote_it_and_one_naming_a_missing_or_imported_step_is_refused() {
     let mut world = with_steps();
     let events = send(
         &mut world,
@@ -648,10 +630,7 @@ fn a_note_names_the_step_that_wrote_it() {
     )
     .expect_err("refused");
     assert!(why.contains("step"), "{why}");
-}
 
-#[test]
-fn a_note_naming_a_step_its_issue_does_not_have_is_refused() {
     let mut world = with_steps();
     let notes = world.notes.clone();
     let why = send(&mut world, None, &note_of_step(1, 4, "Carrot's report")).expect_err("refused");
@@ -669,10 +648,7 @@ fn a_note_naming_a_step_its_issue_does_not_have_is_refused() {
     .expect_err("refused");
     assert!(why.contains("there is no step 1 on ankh#2"), "{why}");
     assert_eq!(world.notes, notes, "a refused note changes nothing");
-}
 
-#[test]
-fn a_note_may_not_name_an_imported_step_an_import_can_renumber() {
     let mut world = in_review();
     world.clock.now_ms = 1_764_770_000_000;
     let imported = |step: u32, stage: &str, started_ms: u64| crate::model::ImportedStep {

@@ -2786,46 +2786,40 @@ mod tests {
     }
 
     #[test]
-    fn a_body_with_the_sections_has_none_missing() {
-        assert!(missing_issue_sections(WATCH_BODY).is_empty());
-    }
-
-    #[test]
-    fn each_missing_section_is_named() {
-        for name in ISSUE_SECTIONS {
-            let body = WATCH_BODY.replace(&format!("## {name}"), "text");
-            assert_eq!(missing_issue_sections(&body), [name], "{name}");
+    fn missing_sections_are_named_and_refuse_a_session_filing_but_not_a_persons() {
+        {
+            assert!(missing_issue_sections(WATCH_BODY).is_empty());
         }
-        assert_eq!(missing_issue_sections("Wind it").len(), 4);
-    }
-
-    #[test]
-    fn a_heading_may_be_level_three_or_end_in_a_colon_but_not_sit_in_a_fence() {
-        let body = WATCH_BODY.replace("## Done when", "### Done when:");
-        assert!(missing_issue_sections(&body).is_empty());
-        let fenced = format!("```\n{WATCH_BODY}```\n");
-        assert_eq!(missing_issue_sections(&fenced).len(), 4);
-        let partly = WATCH_BODY.replace("## Done when\n", "~~~\n## Done when\n~~~\n");
-        assert_eq!(missing_issue_sections(&partly), ["Done when"]);
-    }
-
-    #[test]
-    fn a_session_filing_is_refused_without_sections_and_named_by_its_id() {
-        let why = body_filed_by("Wind it", Some("s-1")).unwrap_err();
-        assert!(
-            why.contains("## What it is for, ## What changes, ## Done when, ## Out of scope"),
-            "{why}"
-        );
-        let body = body_filed_by(WATCH_BODY, Some("s-1")).unwrap();
-        assert_eq!(body, format!("Filed by session s-1.\n\n{WATCH_BODY}"));
-        let said = format!("Filed by session other.\n{WATCH_BODY}");
-        assert_eq!(body_filed_by(&said, Some("s-1")).unwrap(), said);
-    }
-
-    #[test]
-    fn a_person_filing_is_not_refused_or_marked() {
-        assert_eq!(body_filed_by("Wind it", None).unwrap(), "Wind it");
-        assert_eq!(body_filed_by("Wind it", Some(" ")).unwrap(), "Wind it");
+        {
+            for name in ISSUE_SECTIONS {
+                let body = WATCH_BODY.replace(&format!("## {name}"), "text");
+                assert_eq!(missing_issue_sections(&body), [name], "{name}");
+            }
+            assert_eq!(missing_issue_sections("Wind it").len(), 4);
+        }
+        {
+            let body = WATCH_BODY.replace("## Done when", "### Done when:");
+            assert!(missing_issue_sections(&body).is_empty());
+            let fenced = format!("```\n{WATCH_BODY}```\n");
+            assert_eq!(missing_issue_sections(&fenced).len(), 4);
+            let partly = WATCH_BODY.replace("## Done when\n", "~~~\n## Done when\n~~~\n");
+            assert_eq!(missing_issue_sections(&partly), ["Done when"]);
+        }
+        {
+            let why = body_filed_by("Wind it", Some("s-1")).unwrap_err();
+            assert!(
+                why.contains("## What it is for, ## What changes, ## Done when, ## Out of scope"),
+                "{why}"
+            );
+            let body = body_filed_by(WATCH_BODY, Some("s-1")).unwrap();
+            assert_eq!(body, format!("Filed by session s-1.\n\n{WATCH_BODY}"));
+            let said = format!("Filed by session other.\n{WATCH_BODY}");
+            assert_eq!(body_filed_by(&said, Some("s-1")).unwrap(), said);
+        }
+        {
+            assert_eq!(body_filed_by("Wind it", None).unwrap(), "Wind it");
+            assert_eq!(body_filed_by("Wind it", Some(" ")).unwrap(), "Wind it");
+        }
     }
 
     fn plan() -> Plan {
@@ -2939,81 +2933,79 @@ mod tests {
     }
 
     #[test]
-    fn depend_links_each_issue_not_waited_for_yet_and_becomes_no_event() {
-        let w = depending_world();
-        let blocked_by = |k: &str| Effect::BlockedBy {
-            issue: issue(),
-            on: IssueId::new("ankh", k),
-        };
-        assert_eq!(
-            w.depending(None, &depend(&["2", "3", "3", "4"])),
-            Ok(vec![blocked_by("3"), blocked_by("4")])
-        );
-        assert_eq!(w.depending(None, &depend(&["2"])), Ok(vec![]));
-        assert_eq!(w.events(None, &depend(&["3"])), Ok(vec![]));
-    }
-
-    #[test]
-    fn depend_is_a_persons_or_the_refiners_or_authors_on_that_issue() {
-        let w = depending_world();
-        for by in ["refiner-1", "author-1"] {
+    fn depend_links_new_waits_and_is_refused_for_another_sender_itself_or_an_unknown_issue() {
+        {
+            let w = depending_world();
+            let blocked_by = |k: &str| Effect::BlockedBy {
+                issue: issue(),
+                on: IssueId::new("ankh", k),
+            };
+            assert_eq!(
+                w.depending(None, &depend(&["2", "3", "3", "4"])),
+                Ok(vec![blocked_by("3"), blocked_by("4")])
+            );
+            assert_eq!(w.depending(None, &depend(&["2"])), Ok(vec![]));
+            assert_eq!(w.events(None, &depend(&["3"])), Ok(vec![]));
+        }
+        {
+            let w = depending_world();
+            for by in ["refiner-1", "author-1"] {
+                assert!(
+                    w.depending(Some(&AgentId::new(by)), &depend(&["3"]))
+                        .is_ok(),
+                    "{by}"
+                );
+            }
+            let reviewer = w
+                .depending(Some(&AgentId::new("reviewer-1")), &depend(&["3"]))
+                .expect_err("a reviewer");
+            assert_eq!(
+                reviewer,
+                "depend on ankh#1 is a person's, its refiner's or author's, or the running \
+             investigator's that filed it: reviewer-1 is the reviewer of ankh#1"
+            );
+            let other = w
+                .depending(Some(&AgentId::new("author-2")), &depend(&["3"]))
+                .expect_err("another issue's author");
             assert!(
-                w.depending(Some(&AgentId::new(by)), &depend(&["3"]))
-                    .is_ok(),
-                "{by}"
+                other.contains("author-2 is the author of ankh#2"),
+                "{other}"
+            );
+            let stranger = w
+                .depending(Some(&AgentId::new("author-9")), &depend(&["3"]))
+                .expect_err("not started");
+            assert!(
+                stranger.contains("not an agent this daemon started"),
+                "{stranger}"
             );
         }
-        let reviewer = w
-            .depending(Some(&AgentId::new("reviewer-1")), &depend(&["3"]))
-            .expect_err("a reviewer");
-        assert_eq!(
-            reviewer,
-            "depend on ankh#1 is a person's, its refiner's or author's, or the running \
-             investigator's that filed it: reviewer-1 is the reviewer of ankh#1"
-        );
-        let other = w
-            .depending(Some(&AgentId::new("author-2")), &depend(&["3"]))
-            .expect_err("another issue's author");
-        assert!(
-            other.contains("author-2 is the author of ankh#2"),
-            "{other}"
-        );
-        let stranger = w
-            .depending(Some(&AgentId::new("author-9")), &depend(&["3"]))
-            .expect_err("not started");
-        assert!(
-            stranger.contains("not an agent this daemon started"),
-            "{stranger}"
-        );
-    }
-
-    #[test]
-    fn depend_is_refused_on_itself_an_unknown_project_or_issue_and_nothing_named() {
-        let w = depending_world();
-        assert_eq!(
-            w.depending(None, &depend(&["1"])),
-            Err("ankh#1 cannot wait for itself".into())
-        );
-        assert_eq!(
-            w.depending(None, &depend(&[])),
-            Err("depend names no issue for ankh#1 to wait for".into())
-        );
-        let elsewhere = Command::Depend {
-            issue: issue(),
-            on: vec![IssueId::new("klatch", "4")],
-        };
-        assert_eq!(
-            w.depending(None, &elsewhere),
-            Err("klatch#4 is in klatch, which is no configured project or area".into())
-        );
-        let unknown = Command::Depend {
-            issue: IssueId::new("ankh", "9"),
-            on: vec![issue()],
-        };
-        assert_eq!(
-            w.depending(None, &unknown),
-            Err("there is no issue ankh#9".into())
-        );
+        {
+            let w = depending_world();
+            assert_eq!(
+                w.depending(None, &depend(&["1"])),
+                Err("ankh#1 cannot wait for itself".into())
+            );
+            assert_eq!(
+                w.depending(None, &depend(&[])),
+                Err("depend names no issue for ankh#1 to wait for".into())
+            );
+            let elsewhere = Command::Depend {
+                issue: issue(),
+                on: vec![IssueId::new("klatch", "4")],
+            };
+            assert_eq!(
+                w.depending(None, &elsewhere),
+                Err("klatch#4 is in klatch, which is no configured project or area".into())
+            );
+            let unknown = Command::Depend {
+                issue: IssueId::new("ankh", "9"),
+                on: vec![issue()],
+            };
+            assert_eq!(
+                w.depending(None, &unknown),
+                Err("there is no issue ankh#9".into())
+            );
+        }
     }
 
     /// The agent whose step the command is, on ankh#1.
@@ -3065,505 +3057,504 @@ mod tests {
     }
 
     #[test]
-    fn stop_is_taken_from_a_person_as_an_event_of_its_own_and_refused_when_it_changes_nothing() {
-        let mut w = refining();
-        let why = |w: &World, c: &Command| w.events(None, c).expect_err("refused");
-        let stopped = Event::AgentStoppedByPerson {
-            agent: AgentId::new("author-1"),
-        };
-        assert_eq!(w.events(None, &stop("author-1")), Ok(vec![stopped.clone()]));
-        assert_eq!(
-            why(&w, &stop("author-9")),
-            "author-9 is not an agent this daemon started"
-        );
-        w.apply(&Event::AgentChanged {
-            agent: AgentId::new("reviewer-1"),
-            state: crate::model::AgentState::Ended,
-            lost: false,
-        });
-        assert_eq!(
-            why(&w, &stop("reviewer-1")),
-            "reviewer-1 has ended: its session is over, so there is nothing to stop"
-        );
-        let at = 1_795_000_000_000;
-        w.apply_at(at, &stopped);
-        assert_eq!(
-            why(&w, &stop("author-1")),
-            format!(
-                "author-1 is already stopped by a person at {}; temet-work start ankh#1 lets \
+    fn stop_and_start_are_a_persons_that_change_something_and_a_stopped_agent_may_only_read() {
+        {
+            let mut w = refining();
+            let why = |w: &World, c: &Command| w.events(None, c).expect_err("refused");
+            let stopped = Event::AgentStoppedByPerson {
+                agent: AgentId::new("author-1"),
+            };
+            assert_eq!(w.events(None, &stop("author-1")), Ok(vec![stopped.clone()]));
+            assert_eq!(
+                why(&w, &stop("author-9")),
+                "author-9 is not an agent this daemon started"
+            );
+            w.apply(&Event::AgentChanged {
+                agent: AgentId::new("reviewer-1"),
+                state: crate::model::AgentState::Ended,
+                lost: false,
+            });
+            assert_eq!(
+                why(&w, &stop("reviewer-1")),
+                "reviewer-1 has ended: its session is over, so there is nothing to stop"
+            );
+            let at = 1_795_000_000_000;
+            w.apply_at(at, &stopped);
+            assert_eq!(
+                why(&w, &stop("author-1")),
+                format!(
+                    "author-1 is already stopped by a person at {}; temet-work start ankh#1 lets \
                  agents start on ankh#1 again",
-                crate::investigation::utc(at)
-            )
-        );
-        w.apply(&Event::IssueStartedByPerson { issue: issue() });
-        assert_eq!(
-            why(&w, &stop("author-1")),
-            format!(
-                "author-1 is already stopped by a person at {}",
-                crate::investigation::utc(at)
-            )
-        );
-    }
-
-    #[test]
-    fn start_is_taken_on_an_issue_a_person_stopped_and_refused_on_any_other() {
-        let mut w = refining();
-        let start = Command::Start { issue: issue() };
-        assert_eq!(
-            w.events(None, &start).expect_err("refused"),
-            "ankh#1 is not stopped: no person has stopped an agent of it since it last started, \
-             so nothing holds its agents back; temet-work stop AGENT stops one"
-        );
-        let unknown = Command::Start {
-            issue: IssueId::new("ankh", "404"),
-        };
-        assert_eq!(
-            w.events(None, &unknown).expect_err("refused"),
-            "there is no issue ankh#404"
-        );
-        w.apply(&Event::AgentStoppedByPerson {
-            agent: AgentId::new("refiner-1"),
-        });
-        assert_eq!(
-            w.events(None, &start),
-            Ok(vec![Event::IssueStartedByPerson { issue: issue() }])
-        );
-    }
-
-    #[test]
-    fn stop_and_start_are_a_persons_and_an_agent_is_refused_with_its_own_secret() {
-        let mut w = refining();
-        let author = AgentId::new("author-1");
-        let why = w
-            .events(Some(&author), &stop("reviewer-1"))
-            .expect_err("refused");
-        assert_eq!(
-            why,
-            "stop is a person's: author-1 is an agent; an agent finishes its step, and a person \
-             stops agents from a shell outside any agent's terminal"
-        );
-        let why = w
-            .events(Some(&author), &stop("author-1"))
-            .expect_err("refused");
-        assert!(
-            why.starts_with("stop is a person's: author-1 is an agent"),
-            "{why}"
-        );
-        w.apply(&Event::AgentStoppedByPerson {
-            agent: AgentId::new("refiner-1"),
-        });
-        let why = w
-            .events(Some(&author), &Command::Start { issue: issue() })
-            .expect_err("refused");
-        assert!(
-            why.starts_with("start is a person's: author-1 is an agent"),
-            "{why}"
-        );
-    }
-
-    #[test]
-    fn an_agent_a_person_stopped_takes_no_further_step_but_may_read() {
-        let mut w = refining();
-        let refiner = AgentId::new("refiner-1");
-        w.apply(&Event::AgentStoppedByPerson {
-            agent: refiner.clone(),
-        });
-        let plan = Command::Plan {
-            issue: issue(),
-            plan: plan(),
-        };
-        assert_eq!(
-            w.events(Some(&refiner), &plan).expect_err("refused"),
-            "refiner-1 was stopped by a person, so it takes no further step; its session is \
-             being stopped"
-        );
-        assert_eq!(w.events(Some(&refiner), &Command::Status), Ok(vec![]));
-    }
-
-    #[test]
-    fn commands_take_an_issue_from_refining_to_merging() {
-        let mut w = refining();
-        run(
-            &mut w,
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-        )
-        .expect("plan");
-        assert_eq!(
-            w.issues[&issue()].stage,
-            Stage::Working,
-            "the folder was free"
-        );
-        run(
-            &mut w,
-            Command::Ready {
-                issue: issue(),
-                pull: Some("57".into()),
-                pulls: Default::default(),
-                replies: Vec::new(),
-            },
-        )
-        .expect("ready");
-        let approve = Command::Review {
-            issue: issue(),
-            verdict: Verdict::Approve,
-            failed: Vec::new(),
-            open: Vec::new(),
-        };
-        run(&mut w, approve).expect("review");
-        w.apply(&Event::ChecksFinished {
-            issue: issue(),
-            passed: true,
-            failing: vec![],
-        });
-        assert_eq!(w.issues[&issue()].stage, Stage::Merging);
-    }
-
-    #[test]
-    fn a_command_for_another_step_is_refused_with_the_stage() {
-        let w = refining();
-        let author = AgentId::new("author-1");
-        assert_eq!(
-            w.check(
-                Some(&author),
-                &Command::Ready {
-                    issue: issue(),
-                    pull: Some("57".into()),
-                    pulls: Default::default(),
-                    replies: Vec::new(),
-                }
-            ),
-            Err("ankh#1 is refining, not being worked on".into())
-        );
-        assert!(
-            w.check(
-                Some(&author),
-                &Command::Ready {
-                    issue: IssueId::new("ankh", "9"),
-                    pull: None,
-                    pulls: Default::default(),
-                    replies: Vec::new(),
-                }
-            )
-            .is_err()
-        );
-        let empty = Command::Plan {
-            issue: issue(),
-            plan: Plan::default(),
-        };
-        let refiner = AgentId::new("refiner-1");
-        assert!(w.check(Some(&refiner), &empty).is_err());
-    }
-
-    #[test]
-    fn view_reads_back_from_its_line_and_becomes_no_event() {
-        let line = r#"{"command":"view"}"#;
-        assert_eq!(serde_json::to_string(&Command::View).expect("json"), line);
-        assert_eq!(
-            serde_json::from_str::<Command>(line).expect("a command"),
-            Command::View
-        );
-        let w = refining();
-        for by in [None, Some(AgentId::new("author-1"))] {
-            assert_eq!(w.events(by.as_ref(), &Command::View), Ok(Vec::new()));
+                    crate::investigation::utc(at)
+                )
+            );
+            w.apply(&Event::IssueStartedByPerson { issue: issue() });
+            assert_eq!(
+                why(&w, &stop("author-1")),
+                format!(
+                    "author-1 is already stopped by a person at {}",
+                    crate::investigation::utc(at)
+                )
+            );
         }
-        assert!(!Command::View.changes());
-        assert_eq!(Command::View.issue(), None);
-        assert_eq!(Command::View.name(), "view");
-    }
-
-    #[test]
-    fn watch_is_a_read_admitted_as_view_is_and_written_as_one_word() {
-        let line = r#"{"command":"watch"}"#;
-        assert_eq!(serde_json::to_string(&Command::Watch).expect("json"), line);
-        assert_eq!(
-            serde_json::from_str::<Command>(line).expect("parses"),
-            Command::Watch
-        );
-        assert!(!Command::Watch.changes());
-        assert_eq!(Command::Watch.issue(), None);
-        assert_eq!(Command::Watch.name(), "watch");
-        let w = World::default();
-        assert_eq!(w.events(None, &Command::Watch), Ok(Vec::new()));
-    }
-
-    #[test]
-    fn ready_needs_the_pull_request_the_first_time_only() {
-        let mut w = refining();
-        run(
-            &mut w,
-            Command::Plan {
+        {
+            let mut w = refining();
+            let start = Command::Start { issue: issue() };
+            assert_eq!(
+                w.events(None, &start).expect_err("refused"),
+                "ankh#1 is not stopped: no person has stopped an agent of it since it last started, \
+             so nothing holds its agents back; temet-work stop AGENT stops one"
+            );
+            let unknown = Command::Start {
+                issue: IssueId::new("ankh", "404"),
+            };
+            assert_eq!(
+                w.events(None, &unknown).expect_err("refused"),
+                "there is no issue ankh#404"
+            );
+            w.apply(&Event::AgentStoppedByPerson {
+                agent: AgentId::new("refiner-1"),
+            });
+            assert_eq!(
+                w.events(None, &start),
+                Ok(vec![Event::IssueStartedByPerson { issue: issue() }])
+            );
+        }
+        {
+            let mut w = refining();
+            let author = AgentId::new("author-1");
+            let why = w
+                .events(Some(&author), &stop("reviewer-1"))
+                .expect_err("refused");
+            assert_eq!(
+                why,
+                "stop is a person's: author-1 is an agent; an agent finishes its step, and a person \
+             stops agents from a shell outside any agent's terminal"
+            );
+            let why = w
+                .events(Some(&author), &stop("author-1"))
+                .expect_err("refused");
+            assert!(
+                why.starts_with("stop is a person's: author-1 is an agent"),
+                "{why}"
+            );
+            w.apply(&Event::AgentStoppedByPerson {
+                agent: AgentId::new("refiner-1"),
+            });
+            let why = w
+                .events(Some(&author), &Command::Start { issue: issue() })
+                .expect_err("refused");
+            assert!(
+                why.starts_with("start is a person's: author-1 is an agent"),
+                "{why}"
+            );
+        }
+        {
+            let mut w = refining();
+            let refiner = AgentId::new("refiner-1");
+            w.apply(&Event::AgentStoppedByPerson {
+                agent: refiner.clone(),
+            });
+            let plan = Command::Plan {
                 issue: issue(),
                 plan: plan(),
-            },
-        )
-        .expect("plan");
-        let bare = Command::Ready {
-            issue: issue(),
-            pull: None,
-            pulls: Default::default(),
-            replies: Vec::new(),
-        };
-        assert!(
-            w.check(owner(&bare).as_ref(), &bare)
-                .is_err_and(|e| e.contains("temet-work ready ankh#1 <number>"))
-        );
-        run(
-            &mut w,
-            Command::Ready {
-                issue: issue(),
-                pull: Some("57".into()),
-                pulls: Default::default(),
-                replies: Vec::new(),
-            },
-        )
-        .expect("ready");
-        assert_eq!(
-            w.issues[&issue()]
-                .pulls
-                .get(&ProjectId::new("ankh"))
-                .map(String::as_str),
-            Some("57")
-        );
-        let block = Command::Review {
-            issue: issue(),
-            verdict: Verdict::Block {
-                points: vec!["no test for a stopped clock".into()],
-            },
-            failed: Vec::new(),
-            open: Vec::new(),
-        };
-        run(&mut w, block).expect("block");
-        let Command::Ready {
-            issue, pull, pulls, ..
-        } = bare
-        else {
-            unreachable!("a ready")
-        };
-        let replied = Command::Ready {
-            issue,
-            pull,
-            pulls,
-            replies: vec!["added one that stops the clock".into()],
-        };
-        run(&mut w, replied).expect("the pull request is on record");
+            };
+            assert_eq!(
+                w.events(Some(&refiner), &plan).expect_err("refused"),
+                "refiner-1 was stopped by a person, so it takes no further step; its session is \
+             being stopped"
+            );
+            assert_eq!(w.events(Some(&refiner), &Command::Status), Ok(vec![]));
+        }
     }
 
     #[test]
-    fn a_point_on_an_issue_of_one_repository_is_kept_as_written() {
-        let mut w = refining();
-        run(
-            &mut w,
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-        )
-        .expect("plan");
-        run(
-            &mut w,
-            Command::Ready {
-                issue: issue(),
-                pull: Some("57".into()),
-                pulls: Default::default(),
-                replies: Vec::new(),
-            },
-        )
-        .expect("ready");
-        run(
-            &mut w,
-            Command::Review {
-                issue: issue(),
-                verdict: Verdict::Block {
-                    points: vec!["ankh: no test for a stopped clock".into()],
-                },
-                failed: Vec::new(),
-                open: Vec::new(),
-            },
-        )
-        .expect("block");
-        assert_eq!(
-            w.issues[&issue()].fix,
-            ["ankh: no test for a stopped clock"]
-        );
-    }
-
-    #[test]
-    fn ready_puts_the_authors_replies_on_the_review_round_its_fix_answers() {
-        let mut w = refining();
-        run(
-            &mut w,
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-        )
-        .expect("plan");
-        let ready = |replies: &[&str]| Command::Ready {
-            issue: issue(),
-            pull: Some("57".into()),
-            pulls: Default::default(),
-            replies: replies.iter().map(ToString::to_string).collect(),
-        };
-        let refused = |w: &World, replies: &[&str]| {
-            let command = ready(replies);
-            w.check(owner(&command).as_ref(), &command)
-                .expect_err("refused")
-        };
-        assert!(refused(&w, &["early"]).contains("no review point to reply to"));
-        run(&mut w, ready(&[])).expect("ready");
-        run(
-            &mut w,
-            Command::Review {
-                issue: issue(),
-                verdict: Verdict::Block {
-                    points: vec!["no test for a stopped clock".into()],
-                },
-                failed: Vec::new(),
-                open: Vec::new(),
-            },
-        )
-        .expect("block");
-        assert!(refused(&w, &[" "]).contains("one of its replies is empty"));
-        run(&mut w, ready(&[" added one that stops the clock "])).expect("ready");
-        assert_eq!(
-            w.issues[&issue()].reviews[0].replies,
-            ["added one that stops the clock"]
-        );
-        w.apply(&Event::ChecksFinished {
-            issue: issue(),
-            passed: false,
-            failing: vec!["lint".into()],
-        });
-        assert!(refused(&w, &["fixed the lint"]).contains("no review point to reply to"));
-        run(&mut w, ready(&[])).expect("ready without replies");
-    }
-
-    #[test]
-    fn a_reviewer_that_has_not_heard_the_new_round_is_refused() {
-        let mut w = refining();
-        run(
-            &mut w,
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-        )
-        .expect("plan");
-        run(
-            &mut w,
-            Command::Ready {
-                issue: issue(),
-                pull: Some("57".into()),
-                pulls: Default::default(),
-                replies: Vec::new(),
-            },
-        )
-        .expect("ready");
-        let approve = Command::Review {
-            issue: issue(),
-            verdict: Verdict::Approve,
-            failed: Vec::new(),
-            open: Vec::new(),
-        };
-        let reviewer = AgentId::new("reviewer-1");
-        assert!(
-            w.check(Some(&reviewer), &approve)
-                .is_err_and(|e| e.contains("round 1 of ankh#1 started after your review began"))
-        );
-        assert!(
-            w.check(None, &approve)
-                .is_err_and(|e| e.contains("the reviewer's")),
-            "a person may not review"
-        );
-        w.apply(&Event::Told {
-            issue: issue(),
-            upto: 0,
-        });
-        assert!(w.check(Some(&reviewer), &approve).is_ok());
-    }
-
-    #[test]
-    fn a_step_command_is_refused_unless_it_is_the_senders_step_on_that_issue() {
-        let mut w = refining();
-        run(
-            &mut w,
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-        )
-        .expect("plan");
-        let commands = [
-            (
-                "plan",
-                Role::Refiner,
+    fn commands_take_an_issue_from_refining_to_merging_and_one_for_another_step_is_refused_with_the_stage()
+     {
+        {
+            let mut w = refining();
+            run(
+                &mut w,
                 Command::Plan {
                     issue: issue(),
                     plan: plan(),
                 },
-            ),
-            (
-                "ready",
-                Role::Author,
+            )
+            .expect("plan");
+            assert_eq!(
+                w.issues[&issue()].stage,
+                Stage::Working,
+                "the folder was free"
+            );
+            run(
+                &mut w,
                 Command::Ready {
                     issue: issue(),
                     pull: Some("57".into()),
                     pulls: Default::default(),
                     replies: Vec::new(),
                 },
-            ),
-            (
-                "review",
-                Role::Reviewer,
+            )
+            .expect("ready");
+            let approve = Command::Review {
+                issue: issue(),
+                verdict: Verdict::Approve,
+                failed: Vec::new(),
+                open: Vec::new(),
+            };
+            run(&mut w, approve).expect("review");
+            w.apply(&Event::ChecksFinished {
+                issue: issue(),
+                passed: true,
+                failing: vec![],
+            });
+            assert_eq!(w.issues[&issue()].stage, Stage::Merging);
+        }
+        {
+            let w = refining();
+            let author = AgentId::new("author-1");
+            assert_eq!(
+                w.check(
+                    Some(&author),
+                    &Command::Ready {
+                        issue: issue(),
+                        pull: Some("57".into()),
+                        pulls: Default::default(),
+                        replies: Vec::new(),
+                    }
+                ),
+                Err("ankh#1 is refining, not being worked on".into())
+            );
+            assert!(
+                w.check(
+                    Some(&author),
+                    &Command::Ready {
+                        issue: IssueId::new("ankh", "9"),
+                        pull: None,
+                        pulls: Default::default(),
+                        replies: Vec::new(),
+                    }
+                )
+                .is_err()
+            );
+            let empty = Command::Plan {
+                issue: issue(),
+                plan: Plan::default(),
+            };
+            let refiner = AgentId::new("refiner-1");
+            assert!(w.check(Some(&refiner), &empty).is_err());
+        }
+    }
+
+    #[test]
+    fn view_and_watch_read_back_from_their_line_as_one_word_and_become_no_event() {
+        {
+            let line = r#"{"command":"view"}"#;
+            assert_eq!(serde_json::to_string(&Command::View).expect("json"), line);
+            assert_eq!(
+                serde_json::from_str::<Command>(line).expect("a command"),
+                Command::View
+            );
+            let w = refining();
+            for by in [None, Some(AgentId::new("author-1"))] {
+                assert_eq!(w.events(by.as_ref(), &Command::View), Ok(Vec::new()));
+            }
+            assert!(!Command::View.changes());
+            assert_eq!(Command::View.issue(), None);
+            assert_eq!(Command::View.name(), "view");
+        }
+        {
+            let line = r#"{"command":"watch"}"#;
+            assert_eq!(serde_json::to_string(&Command::Watch).expect("json"), line);
+            assert_eq!(
+                serde_json::from_str::<Command>(line).expect("parses"),
+                Command::Watch
+            );
+            assert!(!Command::Watch.changes());
+            assert_eq!(Command::Watch.issue(), None);
+            assert_eq!(Command::Watch.name(), "watch");
+            let w = World::default();
+            assert_eq!(w.events(None, &Command::Watch), Ok(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn ready_needs_the_pull_request_the_first_time_only_and_keeps_a_point_as_written() {
+        {
+            let mut w = refining();
+            run(
+                &mut w,
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
+                },
+            )
+            .expect("plan");
+            let bare = Command::Ready {
+                issue: issue(),
+                pull: None,
+                pulls: Default::default(),
+                replies: Vec::new(),
+            };
+            assert!(
+                w.check(owner(&bare).as_ref(), &bare)
+                    .is_err_and(|e| e.contains("temet-work ready ankh#1 <number>"))
+            );
+            run(
+                &mut w,
+                Command::Ready {
+                    issue: issue(),
+                    pull: Some("57".into()),
+                    pulls: Default::default(),
+                    replies: Vec::new(),
+                },
+            )
+            .expect("ready");
+            assert_eq!(
+                w.issues[&issue()]
+                    .pulls
+                    .get(&ProjectId::new("ankh"))
+                    .map(String::as_str),
+                Some("57")
+            );
+            let block = Command::Review {
+                issue: issue(),
+                verdict: Verdict::Block {
+                    points: vec!["no test for a stopped clock".into()],
+                },
+                failed: Vec::new(),
+                open: Vec::new(),
+            };
+            run(&mut w, block).expect("block");
+            let Command::Ready {
+                issue, pull, pulls, ..
+            } = bare
+            else {
+                unreachable!("a ready")
+            };
+            let replied = Command::Ready {
+                issue,
+                pull,
+                pulls,
+                replies: vec!["added one that stops the clock".into()],
+            };
+            run(&mut w, replied).expect("the pull request is on record");
+        }
+        {
+            let mut w = refining();
+            run(
+                &mut w,
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
+                },
+            )
+            .expect("plan");
+            run(
+                &mut w,
+                Command::Ready {
+                    issue: issue(),
+                    pull: Some("57".into()),
+                    pulls: Default::default(),
+                    replies: Vec::new(),
+                },
+            )
+            .expect("ready");
+            run(
+                &mut w,
                 Command::Review {
                     issue: issue(),
-                    verdict: Verdict::Approve,
+                    verdict: Verdict::Block {
+                        points: vec!["ankh: no test for a stopped clock".into()],
+                    },
                     failed: Vec::new(),
                     open: Vec::new(),
                 },
-            ),
-            (
-                "rule",
-                Role::Arbiter,
-                Command::Rule {
-                    issue: issue(),
-                    approve: true,
-                    reason: "fine".into(),
-                },
-            ),
-        ];
-        for (step, role, command) in &commands {
-            let owner = format!("{}-1", role.name());
-            let other = if *role == Role::Author {
-                "reviewer-1"
-            } else {
-                "author-1"
-            };
-            let why = w
-                .check(Some(&AgentId::new(other)), command)
-                .expect_err("wrong role");
-            assert!(
-                why.contains(&format!("{step} for ankh#1 is the {}'s", role.name())),
-                "{why}"
+            )
+            .expect("block");
+            assert_eq!(
+                w.issues[&issue()].fix,
+                ["ankh: no test for a stopped clock"]
             );
-            assert!(why.contains(&format!("{owner} is working on it")), "{why}");
-            assert!(why.contains(&format!("you are {other}")), "{why}");
-            if *role == Role::Author {
-                let why = w
-                    .check(Some(&AgentId::new("author-2")), command)
-                    .expect_err("other issue");
-                assert!(why.contains("author-1 is working on it"), "{why}");
-                assert!(why.contains("you are author-2"), "{why}");
-            }
-            let why = w
-                .check(Some(&AgentId::new("ghost-9")), command)
-                .expect_err("unknown");
-            assert!(why.contains("not an agent this daemon started"), "{why}");
         }
-        assert_eq!(
+    }
+
+    #[test]
+    fn ready_puts_replies_on_the_round_its_fix_answers_and_a_reviewer_that_has_not_heard_it_is_refused()
+     {
+        {
+            let mut w = refining();
+            run(
+                &mut w,
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
+                },
+            )
+            .expect("plan");
+            let ready = |replies: &[&str]| Command::Ready {
+                issue: issue(),
+                pull: Some("57".into()),
+                pulls: Default::default(),
+                replies: replies.iter().map(ToString::to_string).collect(),
+            };
+            let refused = |w: &World, replies: &[&str]| {
+                let command = ready(replies);
+                w.check(owner(&command).as_ref(), &command)
+                    .expect_err("refused")
+            };
+            assert!(refused(&w, &["early"]).contains("no review point to reply to"));
+            run(&mut w, ready(&[])).expect("ready");
+            run(
+                &mut w,
+                Command::Review {
+                    issue: issue(),
+                    verdict: Verdict::Block {
+                        points: vec!["no test for a stopped clock".into()],
+                    },
+                    failed: Vec::new(),
+                    open: Vec::new(),
+                },
+            )
+            .expect("block");
+            assert!(refused(&w, &[" "]).contains("one of its replies is empty"));
+            run(&mut w, ready(&[" added one that stops the clock "])).expect("ready");
+            assert_eq!(
+                w.issues[&issue()].reviews[0].replies,
+                ["added one that stops the clock"]
+            );
+            w.apply(&Event::ChecksFinished {
+                issue: issue(),
+                passed: false,
+                failing: vec!["lint".into()],
+            });
+            assert!(refused(&w, &["fixed the lint"]).contains("no review point to reply to"));
+            run(&mut w, ready(&[])).expect("ready without replies");
+        }
+        {
+            let mut w = refining();
+            run(
+                &mut w,
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
+                },
+            )
+            .expect("plan");
+            run(
+                &mut w,
+                Command::Ready {
+                    issue: issue(),
+                    pull: Some("57".into()),
+                    pulls: Default::default(),
+                    replies: Vec::new(),
+                },
+            )
+            .expect("ready");
+            let approve = Command::Review {
+                issue: issue(),
+                verdict: Verdict::Approve,
+                failed: Vec::new(),
+                open: Vec::new(),
+            };
+            let reviewer = AgentId::new("reviewer-1");
+            assert!(
+            w.check(Some(&reviewer), &approve)
+                .is_err_and(|e| e.contains("round 1 of ankh#1 started after your review began"))
+        );
+            assert!(
+                w.check(None, &approve)
+                    .is_err_and(|e| e.contains("the reviewer's")),
+                "a person may not review"
+            );
+            w.apply(&Event::Told {
+                issue: issue(),
+                upto: 0,
+            });
+            assert!(w.check(Some(&reviewer), &approve).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_step_is_the_senders_own_a_person_may_only_rule_and_a_ruling_is_a_recorded_decision() {
+        {
+            let mut w = refining();
+            run(
+                &mut w,
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
+                },
+            )
+            .expect("plan");
+            let commands = [
+                (
+                    "plan",
+                    Role::Refiner,
+                    Command::Plan {
+                        issue: issue(),
+                        plan: plan(),
+                    },
+                ),
+                (
+                    "ready",
+                    Role::Author,
+                    Command::Ready {
+                        issue: issue(),
+                        pull: Some("57".into()),
+                        pulls: Default::default(),
+                        replies: Vec::new(),
+                    },
+                ),
+                (
+                    "review",
+                    Role::Reviewer,
+                    Command::Review {
+                        issue: issue(),
+                        verdict: Verdict::Approve,
+                        failed: Vec::new(),
+                        open: Vec::new(),
+                    },
+                ),
+                (
+                    "rule",
+                    Role::Arbiter,
+                    Command::Rule {
+                        issue: issue(),
+                        approve: true,
+                        reason: "fine".into(),
+                    },
+                ),
+            ];
+            for (step, role, command) in &commands {
+                let owner = format!("{}-1", role.name());
+                let other = if *role == Role::Author {
+                    "reviewer-1"
+                } else {
+                    "author-1"
+                };
+                let why = w
+                    .check(Some(&AgentId::new(other)), command)
+                    .expect_err("wrong role");
+                assert!(
+                    why.contains(&format!("{step} for ankh#1 is the {}'s", role.name())),
+                    "{why}"
+                );
+                assert!(why.contains(&format!("{owner} is working on it")), "{why}");
+                assert!(why.contains(&format!("you are {other}")), "{why}");
+                if *role == Role::Author {
+                    let why = w
+                        .check(Some(&AgentId::new("author-2")), command)
+                        .expect_err("other issue");
+                    assert!(why.contains("author-1 is working on it"), "{why}");
+                    assert!(why.contains("you are author-2"), "{why}");
+                }
+                let why = w
+                    .check(Some(&AgentId::new("ghost-9")), command)
+                    .expect_err("unknown");
+                assert!(why.contains("not an agent this daemon started"), "{why}");
+            }
+            assert_eq!(
             w.check(
                 Some(&AgentId::new("reviewer-1")),
                 &Command::Ready {
@@ -3579,109 +3570,107 @@ mod tests {
             ),
             "the agent is checked before the stage"
         );
-        for (_, role, command) in &commands {
-            let by = AgentId::new(format!("{}-1", role.name()));
-            let verdict = w.check(Some(&by), command);
-            assert!(
-                verdict.as_ref().is_ok() || verdict.as_ref().is_err_and(|e| !e.contains("is the")),
-                "the owner passes the agent check: {verdict:?}"
-            );
+            for (_, role, command) in &commands {
+                let by = AgentId::new(format!("{}-1", role.name()));
+                let verdict = w.check(Some(&by), command);
+                assert!(
+                    verdict.as_ref().is_ok()
+                        || verdict.as_ref().is_err_and(|e| !e.contains("is the")),
+                    "the owner passes the agent check: {verdict:?}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn a_person_may_rule_but_not_plan_ready_or_review() {
-        let mut w = refining();
-        for command in [
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-            Command::Ready {
-                issue: issue(),
-                pull: Some("57".into()),
-                pulls: Default::default(),
-                replies: Vec::new(),
-            },
-            Command::Review {
-                issue: issue(),
-                verdict: Verdict::Approve,
-                failed: Vec::new(),
-                open: Vec::new(),
-            },
-        ] {
-            let why = w.check(None, &command).expect_err("a person is refused");
-            assert!(why.contains("'s: a person may not run it"), "{why}");
-        }
-        run(
-            &mut w,
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-        )
-        .expect("plan");
-        for _ in 0..3 {
-            let ready = ready_replying(&w);
-            run(&mut w, ready).expect("ready");
-            let block = Command::Review {
-                issue: issue(),
-                verdict: Verdict::Block {
-                    points: vec!["x".into()],
+        {
+            let mut w = refining();
+            for command in [
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
                 },
-                failed: Vec::new(),
-                open: Vec::new(),
-            };
-            run(&mut w, block).expect("block");
-        }
-        let rule = Command::Rule {
-            issue: issue(),
-            approve: true,
-            reason: "good enough".into(),
-        };
-        let event = w
-            .check(None, &rule)
-            .expect("a person may rule")
-            .expect("event");
-        w.apply(&event);
-        assert_eq!(w.decisions[&DecisionId(1)].by.0, PERSON);
-    }
-
-    #[test]
-    fn an_arbiter_ruling_is_a_recorded_decision() {
-        let mut w = refining();
-        run(
-            &mut w,
-            Command::Plan {
-                issue: issue(),
-                plan: plan(),
-            },
-        )
-        .expect("plan");
-        for _ in 0..3 {
-            let ready = ready_replying(&w);
-            run(&mut w, ready).expect("ready");
-            let block = Command::Review {
-                issue: issue(),
-                verdict: Verdict::Block {
-                    points: vec!["no test for a stopped clock".into()],
+                Command::Ready {
+                    issue: issue(),
+                    pull: Some("57".into()),
+                    pulls: Default::default(),
+                    replies: Vec::new(),
                 },
-                failed: Vec::new(),
-                open: Vec::new(),
+                Command::Review {
+                    issue: issue(),
+                    verdict: Verdict::Approve,
+                    failed: Vec::new(),
+                    open: Vec::new(),
+                },
+            ] {
+                let why = w.check(None, &command).expect_err("a person is refused");
+                assert!(why.contains("'s: a person may not run it"), "{why}");
+            }
+            run(
+                &mut w,
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
+                },
+            )
+            .expect("plan");
+            for _ in 0..3 {
+                let ready = ready_replying(&w);
+                run(&mut w, ready).expect("ready");
+                let block = Command::Review {
+                    issue: issue(),
+                    verdict: Verdict::Block {
+                        points: vec!["x".into()],
+                    },
+                    failed: Vec::new(),
+                    open: Vec::new(),
+                };
+                run(&mut w, block).expect("block");
+            }
+            let rule = Command::Rule {
+                issue: issue(),
+                approve: true,
+                reason: "good enough".into(),
             };
-            run(&mut w, block).expect("block");
+            let event = w
+                .check(None, &rule)
+                .expect("a person may rule")
+                .expect("event");
+            w.apply(&event);
+            assert_eq!(w.decisions[&DecisionId(1)].by.0, PERSON);
         }
-        let rule = Command::Rule {
-            issue: issue(),
-            approve: false,
-            reason: "a stopped clock is the bug this issue is about".into(),
-        };
-        let by = AgentId::new("arbiter-1");
-        let event = w.check(Some(&by), &rule).expect("check").expect("event");
-        w.apply(&event);
-        let d = &w.decisions[&DecisionId(1)];
-        assert_eq!((d.by.0.as_str(), d.chosen), ("arbiter-1", 1));
-        assert!(matches!(w.issues[&issue()].stage, Stage::Fixing { .. }));
+        {
+            let mut w = refining();
+            run(
+                &mut w,
+                Command::Plan {
+                    issue: issue(),
+                    plan: plan(),
+                },
+            )
+            .expect("plan");
+            for _ in 0..3 {
+                let ready = ready_replying(&w);
+                run(&mut w, ready).expect("ready");
+                let block = Command::Review {
+                    issue: issue(),
+                    verdict: Verdict::Block {
+                        points: vec!["no test for a stopped clock".into()],
+                    },
+                    failed: Vec::new(),
+                    open: Vec::new(),
+                };
+                run(&mut w, block).expect("block");
+            }
+            let rule = Command::Rule {
+                issue: issue(),
+                approve: false,
+                reason: "a stopped clock is the bug this issue is about".into(),
+            };
+            let by = AgentId::new("arbiter-1");
+            let event = w.check(Some(&by), &rule).expect("check").expect("event");
+            w.apply(&event);
+            let d = &w.decisions[&DecisionId(1)];
+            assert_eq!((d.by.0.as_str(), d.chosen), ("arbiter-1", 1));
+            assert!(matches!(w.issues[&issue()].stage, Stage::Fixing { .. }));
+        }
     }
 
     /// Text holding the controls the intake drops and the line breaks it makes
@@ -3782,359 +3771,353 @@ mod tests {
     }
 
     #[test]
-    fn move_is_a_persons_and_refused_from_an_agent() {
-        let w = working();
-        let back = Command::Move {
-            issue: issue(),
-            stage: StageWord::Ready,
-        };
-        for agent in ["author-1", "reviewer-1", "refiner-1"] {
-            let why = w
-                .check(Some(&AgentId::new(agent)), &back)
-                .expect_err("refused");
+    fn move_is_a_persons_and_reads_back_from_its_line_with_the_views_stage_word() {
+        {
+            let w = working();
+            let back = Command::Move {
+                issue: issue(),
+                stage: StageWord::Ready,
+            };
+            for agent in ["author-1", "reviewer-1", "refiner-1"] {
+                let why = w
+                    .check(Some(&AgentId::new(agent)), &back)
+                    .expect_err("refused");
+                assert!(
+                    why.starts_with(&format!("move is a person's: {agent} is an agent")),
+                    "{why}"
+                );
+            }
+            assert_eq!(
+                w.check(None, &back),
+                Ok(Some(Event::Moved {
+                    issue: issue(),
+                    stage: Stage::Ready
+                }))
+            );
+        }
+        {
+            let request = Request::new(
+                None,
+                Command::Move {
+                    issue: issue(),
+                    stage: StageWord::InReview,
+                },
+            );
+            let line = serde_json::to_string(&request).expect("json");
+            let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+            assert_eq!(value["by"], serde_json::Value::Null);
+            assert_eq!(value["command"]["command"], "move");
+            assert_eq!(value["command"]["stage"], "in_review");
+            assert_eq!(
+                serde_json::from_str::<Request>(&line).expect("a request"),
+                request
+            );
+            let line = line.replace("in_review", "sideways");
+            let read: Request = serde_json::from_str(&line).expect("a request");
+            let why = working().check(None, &read.command).expect_err("refused");
+            assert!(why.contains("new, refining, ready"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_choice_is_a_numbered_decision_of_an_agent_on_its_issue_that_moves_no_work_or_is_refused_why()
+     {
+        {
+            let mut w = working();
+            let Event::DecisionMade { decision: before } = working()
+                .events(Some(&AgentId::new("refiner-1")), &pigeon(Some("low")))
+                .expect("a refiner may choose")
+                .remove(0)
+            else {
+                panic!("not a decision");
+            };
+            w.apply(&Event::DecisionMade {
+                decision: Decision {
+                    id: DecisionId(4),
+                    ..before
+                },
+            });
+            let events = w
+                .events(Some(&AgentId::new("author-1")), &pigeon(Some("medium")))
+                .expect("accepted");
+            assert_eq!(
+                events,
+                [Event::DecisionMade {
+                    decision: Decision {
+                        id: DecisionId(5),
+                        issue: issue(),
+                        by: AgentId::new("author-1"),
+                        kind: DecisionKind::Choice,
+                        question: CLACKS.into(),
+                        options: WAYS.iter().map(ToString::to_string).collect(),
+                        chosen: 1,
+                        reason: NOON.into(),
+                        overturned_to: None,
+                        overturn_reason: String::new(),
+                        outcome: None,
+                        ran_as: None,
+                        cost: Some(Cost::Medium),
+                        point: Some(Point::Merge),
+                    },
+                }]
+            );
+        }
+        {
+            let mut w = working();
+            let author = AgentId::new("author-1");
+            let (issue_before, agents_before) = (w.issues[&issue()].clone(), w.agents.clone());
+            let mut effects = Vec::new();
+            for e in w
+                .events(Some(&author), &pigeon(Some("medium")))
+                .expect("accepted")
+            {
+                effects.extend(w.apply(&e));
+            }
+            assert_eq!(effects, []);
+            assert_eq!(w.decisions.len(), 1);
+            assert_eq!(w.issues[&issue()], issue_before);
+            assert_eq!(w.issues[&issue()].stage, Stage::Working);
+            assert_eq!(w.agents, agents_before);
+            let ready = ready_replying(&w);
+            let events = w.events(Some(&author), &ready).expect("ready is accepted");
             assert!(
-                why.starts_with(&format!("move is a person's: {agent} is an agent")),
+                matches!(events.as_slice(), [Event::PullRequestReady { .. }]),
+                "{events:?}"
+            );
+        }
+        {
+            let w = working();
+            let author = AgentId::new("author-1");
+            let mut refused = vec![
+                (
+                    pigeon(None),
+                    "a choice needs its cost to undo: low, medium or high",
+                ),
+                (
+                    pigeon(Some(" ")),
+                    "a choice needs its cost to undo: low, medium or high",
+                ),
+                (
+                    pigeon(Some("huge")),
+                    "huge is not a cost to undo; give low, medium or high",
+                ),
+                (
+                    choice(CLACKS, &WAYS, "camel", NOON, Some("low")),
+                    "the option taken, \"camel\", is not among the options (1=clacks, 2=pigeon, 3=Post \
+                 Office); give the one you took as written there",
+                ),
+                (
+                    choice(" \n", &WAYS, "pigeon", NOON, Some("low")),
+                    "a choice needs its question",
+                ),
+                (
+                    choice(CLACKS, &WAYS, "pigeon", "  ", Some("low")),
+                    "a choice needs its reason",
+                ),
+                (
+                    choice(CLACKS, &["clacks"], "clacks", NOON, Some("low")),
+                    "a choice needs at least two options, since overturning it takes another; this \
+                 one has 1",
+                ),
+                (
+                    choice(
+                        CLACKS,
+                        &["clacks", " ", "pigeon"],
+                        "clacks",
+                        NOON,
+                        Some("low"),
+                    ),
+                    "option 2 is empty",
+                ),
+                (
+                    choice(
+                        CLACKS,
+                        &["clacks", "pigeon", "clacks"],
+                        "clacks",
+                        NOON,
+                        Some("low"),
+                    ),
+                    "option 3 repeats option 1 (clacks)",
+                ),
+            ];
+            refused.push((
+                serde_json::from_str(
+                    r#"{"command":"choose","issue":{"project":"ankh","key":"1"}}"#,
+                )
+                .expect("a bare choice reads"),
+                "a choice needs its question",
+            ));
+            for (command, want) in refused {
+                let why = w.events(Some(&author), &command).expect_err("refused");
+                assert!(why.contains(want), "{why}");
+            }
+            assert!(w.decisions.is_empty());
+            let events = w
+                .events(
+                    Some(&author),
+                    &choice(
+                        " Which way?\n",
+                        &[" clacks", "pigeon "],
+                        "pigeon",
+                        " noon ",
+                        Some("HIGH"),
+                    ),
+                )
+                .expect("accepted");
+            assert!(matches!(
+                events.as_slice(),
+                [Event::DecisionMade { decision }]
+                    if decision.question == "Which way?"
+                        && decision.options == ["clacks", "pigeon"]
+                        && decision.chosen == 1
+                        && decision.reason == "noon"
+                        && decision.cost == Some(Cost::High)
+            ));
+        }
+        {
+            let w = working();
+            let command = pigeon(Some("medium"));
+            let why = |by: Option<&str>| {
+                w.events(by.map(AgentId::new).as_ref(), &command)
+                    .expect_err("refused")
+            };
+            assert_eq!(
+                why(Some("author-2")),
+                "choose for ankh#1 is for the agents that work on it: author-2 works on ankh#2; \
+             record a choice on the issue you work on"
+            );
+            assert_eq!(
+                why(Some("author-9")),
+                "choose for ankh#1 is an agent's that works on it: author-9 is not an agent this \
+             daemon started"
+            );
+            let person = why(None);
+            assert!(
+                person.starts_with(
+                    "choose for ankh#1 is an agent's: a person decides through settings \
+                                and overturns"
+                ),
+                "{person}"
+            );
+            for agent in ["refiner-1", "author-1", "reviewer-1", "arbiter-1"] {
+                assert!(
+                    w.events(Some(&AgentId::new(agent)), &command).is_ok(),
+                    "{agent}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checks_points_replies_and_reasons_are_stored_without_controls_and_a_block_holds_what_a_brief_can_answer()
+     {
+        {
+            let mut w = refining();
+            let mut noisy = plan();
+            noisy.checks[0] = Check::new(NOISY, NOISY);
+            let Event::PlanWritten { plan, .. } = logged(
+                &mut w,
+                &Command::Plan {
+                    issue: issue(),
+                    plan: noisy,
+                },
+            ) else {
+                panic!("not a plan");
+            };
+            assert_eq!(plan.checks[0].done_when, STORED);
+            assert_eq!(plan.checks[0].proven_by, STORED);
+        }
+        {
+            let w = blocked(&[NOISY]);
+            assert_eq!(w.issues[&issue()].reviews[0].points, [STORED]);
+        }
+        {
+            let many = |n: usize| -> Vec<String> { (1..=n).map(|i| format!("p{i}")).collect() };
+            fn refs(points: &[String]) -> Vec<&str> {
+                points.iter().map(String::as_str).collect()
+            }
+            let mut w = blocked(&["the clock stops"]);
+            let ready = ready_replying(&w);
+            logged(&mut w, &ready);
+            w.apply(&Event::Told {
+                issue: issue(),
+                upto: 0,
+            });
+            let over = block(&refs(&many(MOST_POINTS + 1)));
+            let why = w
+                .check(owner(&over).as_ref(), &over)
+                .expect_err("over the most");
+            assert!(
+                why.contains("a block takes at most 300 points, new and kept open together"),
+                "{why}"
+            );
+            assert!(
+                why.contains("this one has 301 (301 new, 0 kept open)"),
+                "{why}"
+            );
+
+            let w = blocked(&refs(&many(MOST_POINTS)));
+            assert_eq!(w.issues[&issue()].reviews[0].points.len(), MOST_POINTS);
+
+            let mut w = w;
+            let ready = ready_replying(&w);
+            logged(&mut w, &ready);
+            w.apply(&Event::Told {
+                issue: issue(),
+                upto: 0,
+            });
+            let kept = Command::Review {
+                issue: issue(),
+                verdict: Verdict::Block {
+                    points: vec!["the clock is slow".into()],
+                },
+                failed: Vec::new(),
+                open: (1..=MOST_POINTS).collect(),
+            };
+            let why = w
+                .check(owner(&kept).as_ref(), &kept)
+                .expect_err("over the most with kept points");
+            assert!(
+                why.contains("this one has 301 (1 new, 300 kept open)"),
                 "{why}"
             );
         }
-        assert_eq!(
-            w.check(None, &back),
-            Ok(Some(Event::Moved {
-                issue: issue(),
-                stage: Stage::Ready
-            }))
-        );
-    }
-
-    #[test]
-    fn move_reads_back_from_its_line_with_the_views_stage_word() {
-        let request = Request::new(
-            None,
-            Command::Move {
-                issue: issue(),
-                stage: StageWord::InReview,
-            },
-        );
-        let line = serde_json::to_string(&request).expect("json");
-        let value: serde_json::Value = serde_json::from_str(&line).expect("json");
-        assert_eq!(value["by"], serde_json::Value::Null);
-        assert_eq!(value["command"]["command"], "move");
-        assert_eq!(value["command"]["stage"], "in_review");
-        assert_eq!(
-            serde_json::from_str::<Request>(&line).expect("a request"),
-            request
-        );
-        let line = line.replace("in_review", "sideways");
-        let read: Request = serde_json::from_str(&line).expect("a request");
-        let why = working().check(None, &read.command).expect_err("refused");
-        assert!(why.contains("new, refining, ready"), "{why}");
-    }
-
-    #[test]
-    fn an_agents_choice_is_one_decision_numbered_after_the_others() {
-        let mut w = working();
-        let Event::DecisionMade { decision: before } = working()
-            .events(Some(&AgentId::new("refiner-1")), &pigeon(Some("low")))
-            .expect("a refiner may choose")
-            .remove(0)
-        else {
-            panic!("not a decision");
-        };
-        w.apply(&Event::DecisionMade {
-            decision: Decision {
-                id: DecisionId(4),
-                ..before
-            },
-        });
-        let events = w
-            .events(Some(&AgentId::new("author-1")), &pigeon(Some("medium")))
-            .expect("accepted");
-        assert_eq!(
-            events,
-            [Event::DecisionMade {
-                decision: Decision {
-                    id: DecisionId(5),
-                    issue: issue(),
-                    by: AgentId::new("author-1"),
-                    kind: DecisionKind::Choice,
-                    question: CLACKS.into(),
-                    options: WAYS.iter().map(ToString::to_string).collect(),
-                    chosen: 1,
-                    reason: NOON.into(),
-                    overturned_to: None,
-                    overturn_reason: String::new(),
-                    outcome: None,
-                    ran_as: None,
-                    cost: Some(Cost::Medium),
-                    point: Some(Point::Merge),
-                },
-            }]
-        );
-    }
-
-    #[test]
-    fn a_choice_moves_no_work_and_its_agent_carries_on() {
-        let mut w = working();
-        let author = AgentId::new("author-1");
-        let (issue_before, agents_before) = (w.issues[&issue()].clone(), w.agents.clone());
-        let mut effects = Vec::new();
-        for e in w
-            .events(Some(&author), &pigeon(Some("medium")))
-            .expect("accepted")
         {
-            effects.extend(w.apply(&e));
+            let mut w = blocked(&["the clock stops"]);
+            let Event::PullRequestReady { replies, .. } = logged(
+                &mut w,
+                &Command::Ready {
+                    issue: issue(),
+                    pull: None,
+                    pulls: Default::default(),
+                    replies: vec![NOISY.into()],
+                },
+            ) else {
+                panic!("not a ready");
+            };
+            assert_eq!(replies, [STORED]);
         }
-        assert_eq!(effects, []);
-        assert_eq!(w.decisions.len(), 1);
-        assert_eq!(w.issues[&issue()], issue_before);
-        assert_eq!(w.issues[&issue()].stage, Stage::Working);
-        assert_eq!(w.agents, agents_before);
-        let ready = ready_replying(&w);
-        let events = w.events(Some(&author), &ready).expect("ready is accepted");
-        assert!(
-            matches!(events.as_slice(), [Event::PullRequestReady { .. }]),
-            "{events:?}"
-        );
-    }
-
-    #[test]
-    fn a_choice_is_refused_with_the_reason_and_none_is_recorded() {
-        let w = working();
-        let author = AgentId::new("author-1");
-        let mut refused = vec![
-            (
-                pigeon(None),
-                "a choice needs its cost to undo: low, medium or high",
-            ),
-            (
-                pigeon(Some(" ")),
-                "a choice needs its cost to undo: low, medium or high",
-            ),
-            (
-                pigeon(Some("huge")),
-                "huge is not a cost to undo; give low, medium or high",
-            ),
-            (
-                choice(CLACKS, &WAYS, "camel", NOON, Some("low")),
-                "the option taken, \"camel\", is not among the options (1=clacks, 2=pigeon, 3=Post \
-                 Office); give the one you took as written there",
-            ),
-            (
-                choice(" \n", &WAYS, "pigeon", NOON, Some("low")),
-                "a choice needs its question",
-            ),
-            (
-                choice(CLACKS, &WAYS, "pigeon", "  ", Some("low")),
-                "a choice needs its reason",
-            ),
-            (
-                choice(CLACKS, &["clacks"], "clacks", NOON, Some("low")),
-                "a choice needs at least two options, since overturning it takes another; this \
-                 one has 1",
-            ),
-            (
-                choice(
-                    CLACKS,
-                    &["clacks", " ", "pigeon"],
-                    "clacks",
-                    NOON,
-                    Some("low"),
-                ),
-                "option 2 is empty",
-            ),
-            (
-                choice(
-                    CLACKS,
-                    &["clacks", "pigeon", "clacks"],
-                    "clacks",
-                    NOON,
-                    Some("low"),
-                ),
-                "option 3 repeats option 1 (clacks)",
-            ),
-        ];
-        refused.push((
-            serde_json::from_str(r#"{"command":"choose","issue":{"project":"ankh","key":"1"}}"#)
-                .expect("a bare choice reads"),
-            "a choice needs its question",
-        ));
-        for (command, want) in refused {
-            let why = w.events(Some(&author), &command).expect_err("refused");
-            assert!(why.contains(want), "{why}");
+        {
+            let mut w = blocked(&["the clock stops"]);
+            for _ in 0..2 {
+                let ready = ready_replying(&w);
+                logged(&mut w, &ready);
+                logged(&mut w, &block(&["the clock is slow"]));
+            }
+            assert_eq!(w.issues[&issue()].stage, Stage::Arbitration { round: 3 });
+            let Event::DecisionMade { decision } = logged(
+                &mut w,
+                &Command::Rule {
+                    issue: issue(),
+                    approve: false,
+                    reason: NOISY.into(),
+                },
+            ) else {
+                panic!("not a ruling");
+            };
+            assert_eq!(decision.reason, STORED);
+            assert_eq!(w.issues[&issue()].fix, [STORED]);
         }
-        assert!(w.decisions.is_empty());
-        let events = w
-            .events(
-                Some(&author),
-                &choice(
-                    " Which way?\n",
-                    &[" clacks", "pigeon "],
-                    "pigeon",
-                    " noon ",
-                    Some("HIGH"),
-                ),
-            )
-            .expect("accepted");
-        assert!(matches!(
-            events.as_slice(),
-            [Event::DecisionMade { decision }]
-                if decision.question == "Which way?"
-                    && decision.options == ["clacks", "pigeon"]
-                    && decision.chosen == 1
-                    && decision.reason == "noon"
-                    && decision.cost == Some(Cost::High)
-        ));
-    }
-
-    #[test]
-    fn only_an_agent_that_works_on_the_issue_records_a_choice_on_it() {
-        let w = working();
-        let command = pigeon(Some("medium"));
-        let why = |by: Option<&str>| {
-            w.events(by.map(AgentId::new).as_ref(), &command)
-                .expect_err("refused")
-        };
-        assert_eq!(
-            why(Some("author-2")),
-            "choose for ankh#1 is for the agents that work on it: author-2 works on ankh#2; \
-             record a choice on the issue you work on"
-        );
-        assert_eq!(
-            why(Some("author-9")),
-            "choose for ankh#1 is an agent's that works on it: author-9 is not an agent this \
-             daemon started"
-        );
-        let person = why(None);
-        assert!(
-            person.starts_with(
-                "choose for ankh#1 is an agent's: a person decides through settings \
-                                and overturns"
-            ),
-            "{person}"
-        );
-        for agent in ["refiner-1", "author-1", "reviewer-1", "arbiter-1"] {
-            assert!(
-                w.events(Some(&AgentId::new(agent)), &command).is_ok(),
-                "{agent}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_plans_checks_are_stored_with_their_controls_dropped() {
-        let mut w = refining();
-        let mut noisy = plan();
-        noisy.checks[0] = Check::new(NOISY, NOISY);
-        let Event::PlanWritten { plan, .. } = logged(
-            &mut w,
-            &Command::Plan {
-                issue: issue(),
-                plan: noisy,
-            },
-        ) else {
-            panic!("not a plan");
-        };
-        assert_eq!(plan.checks[0].done_when, STORED);
-        assert_eq!(plan.checks[0].proven_by, STORED);
-    }
-
-    #[test]
-    fn a_blocks_points_are_stored_with_their_controls_dropped() {
-        let w = blocked(&[NOISY]);
-        assert_eq!(w.issues[&issue()].reviews[0].points, [STORED]);
-    }
-
-    #[test]
-    fn a_block_takes_at_most_the_points_the_authors_brief_can_list_replies_for() {
-        let many = |n: usize| -> Vec<String> { (1..=n).map(|i| format!("p{i}")).collect() };
-        fn refs(points: &[String]) -> Vec<&str> {
-            points.iter().map(String::as_str).collect()
-        }
-        let mut w = blocked(&["the clock stops"]);
-        let ready = ready_replying(&w);
-        logged(&mut w, &ready);
-        w.apply(&Event::Told {
-            issue: issue(),
-            upto: 0,
-        });
-        let over = block(&refs(&many(MOST_POINTS + 1)));
-        let why = w
-            .check(owner(&over).as_ref(), &over)
-            .expect_err("over the most");
-        assert!(
-            why.contains("a block takes at most 300 points, new and kept open together"),
-            "{why}"
-        );
-        assert!(
-            why.contains("this one has 301 (301 new, 0 kept open)"),
-            "{why}"
-        );
-
-        let w = blocked(&refs(&many(MOST_POINTS)));
-        assert_eq!(w.issues[&issue()].reviews[0].points.len(), MOST_POINTS);
-
-        let mut w = w;
-        let ready = ready_replying(&w);
-        logged(&mut w, &ready);
-        w.apply(&Event::Told {
-            issue: issue(),
-            upto: 0,
-        });
-        let kept = Command::Review {
-            issue: issue(),
-            verdict: Verdict::Block {
-                points: vec!["the clock is slow".into()],
-            },
-            failed: Vec::new(),
-            open: (1..=MOST_POINTS).collect(),
-        };
-        let why = w
-            .check(owner(&kept).as_ref(), &kept)
-            .expect_err("over the most with kept points");
-        assert!(
-            why.contains("this one has 301 (1 new, 300 kept open)"),
-            "{why}"
-        );
-    }
-
-    #[test]
-    fn a_ready_s_replies_are_stored_with_their_controls_dropped() {
-        let mut w = blocked(&["the clock stops"]);
-        let Event::PullRequestReady { replies, .. } = logged(
-            &mut w,
-            &Command::Ready {
-                issue: issue(),
-                pull: None,
-                pulls: Default::default(),
-                replies: vec![NOISY.into()],
-            },
-        ) else {
-            panic!("not a ready");
-        };
-        assert_eq!(replies, [STORED]);
-    }
-
-    #[test]
-    fn a_rulings_reason_is_stored_with_its_controls_dropped() {
-        let mut w = blocked(&["the clock stops"]);
-        for _ in 0..2 {
-            let ready = ready_replying(&w);
-            logged(&mut w, &ready);
-            logged(&mut w, &block(&["the clock is slow"]));
-        }
-        assert_eq!(w.issues[&issue()].stage, Stage::Arbitration { round: 3 });
-        let Event::DecisionMade { decision } = logged(
-            &mut w,
-            &Command::Rule {
-                issue: issue(),
-                approve: false,
-                reason: NOISY.into(),
-            },
-        ) else {
-            panic!("not a ruling");
-        };
-        assert_eq!(decision.reason, STORED);
-        assert_eq!(w.issues[&issue()].fix, [STORED]);
     }
 }
 
@@ -4293,57 +4276,57 @@ mod plan_settings {
     }
 
     #[test]
-    fn a_plan_with_settings_records_them_as_the_refiners_task_level_events_first() {
-        let mut w = refining();
-        let command = plan(&[
-            ("model", Value::Text("opus".into())),
-            ("starts", Value::Number(5)),
-        ]);
-        let events = run(&mut w, Some("refiner-1"), &command);
-        assert!(matches!(events.last(), Some(Event::PlanWritten { .. })));
-        assert_eq!(events.len(), 3, "two settings, then the plan");
-        let recorded: Vec<(&str, Option<Role>)> = events[..2]
-            .iter()
-            .map(|e| match e {
-                Event::SettingSet {
-                    scope: Scope::Task(i),
-                    role,
-                    key,
-                    by,
-                    ..
-                } if i == &issue() && by == "refiner-1" => (key.as_str(), *role),
-                other => panic!("not the refiner's task-level setting: {other:?}"),
-            })
-            .collect();
-        assert_eq!(recorded, [("model", Some(Role::Author)), ("starts", None)]);
-        assert_eq!(
-            read(&w, Role::Author, "model"),
-            is("opus", "task, set by refiner-1")
-        );
-        assert_eq!(w.setting_number(&issue(), None, "starts"), 5);
-    }
-
-    #[test]
-    fn a_refiners_model_is_for_the_author_only() {
-        let mut w = refining();
-        name_agents(
-            &mut w,
-            &[
-                (Role::Reviewer, "deep", "alpha", "opus"),
-                (Role::Arbiter, "deep", "alpha", "opus"),
-            ],
-        );
-        let command = plan(&[("model", Value::Text("sonnet".into()))]);
-        run(&mut w, Some("refiner-1"), &command);
-        for (role, model) in [
-            (Role::Author, "sonnet"),
-            (Role::Reviewer, "opus"),
-            (Role::Arbiter, "opus"),
-        ] {
-            let launch = w
-                .launch(&GroupId::new("watch"), role, &issue(), None)
-                .expect("known");
-            assert_eq!(launch.brief.model.as_deref(), Some(model), "{role:?}");
+    fn a_plans_settings_are_the_refiners_task_level_events_first_and_its_model_is_the_authors() {
+        {
+            let mut w = refining();
+            let command = plan(&[
+                ("model", Value::Text("opus".into())),
+                ("starts", Value::Number(5)),
+            ]);
+            let events = run(&mut w, Some("refiner-1"), &command);
+            assert!(matches!(events.last(), Some(Event::PlanWritten { .. })));
+            assert_eq!(events.len(), 3, "two settings, then the plan");
+            let recorded: Vec<(&str, Option<Role>)> = events[..2]
+                .iter()
+                .map(|e| match e {
+                    Event::SettingSet {
+                        scope: Scope::Task(i),
+                        role,
+                        key,
+                        by,
+                        ..
+                    } if i == &issue() && by == "refiner-1" => (key.as_str(), *role),
+                    other => panic!("not the refiner's task-level setting: {other:?}"),
+                })
+                .collect();
+            assert_eq!(recorded, [("model", Some(Role::Author)), ("starts", None)]);
+            assert_eq!(
+                read(&w, Role::Author, "model"),
+                is("opus", "task, set by refiner-1")
+            );
+            assert_eq!(w.setting_number(&issue(), None, "starts"), 5);
+        }
+        {
+            let mut w = refining();
+            name_agents(
+                &mut w,
+                &[
+                    (Role::Reviewer, "deep", "alpha", "opus"),
+                    (Role::Arbiter, "deep", "alpha", "opus"),
+                ],
+            );
+            let command = plan(&[("model", Value::Text("sonnet".into()))]);
+            run(&mut w, Some("refiner-1"), &command);
+            for (role, model) in [
+                (Role::Author, "sonnet"),
+                (Role::Reviewer, "opus"),
+                (Role::Arbiter, "opus"),
+            ] {
+                let launch = w
+                    .launch(&GroupId::new("watch"), role, &issue(), None)
+                    .expect("known");
+                assert_eq!(launch.brief.model.as_deref(), Some(model), "{role:?}");
+            }
         }
     }
 
@@ -4372,121 +4355,141 @@ mod plan_settings {
     }
 
     #[test]
-    fn a_plain_model_is_logged_under_the_key_of_the_runtime_its_agent_runs() {
-        let mut w = on_alpha();
-        let events = run(&mut w, None, &set("ankh#1", None, "model", "opus"));
-        assert_eq!(
-            events,
-            [Event::SettingSet {
-                scope: Scope::Task(issue()),
-                role: None,
-                key: "model.alpha".into(),
-                value: Value::Text("opus".into()),
-                by: PERSON.into(),
-            }]
-        );
-        let mut w = on_alpha();
-        let command = plan(&[("model", Value::Text("opus".into()))]);
-        let events = run(&mut w, Some("refiner-1"), &command);
-        assert_eq!(
-            events[0],
-            Event::SettingSet {
-                scope: Scope::Task(issue()),
-                role: Some(Role::Author),
-                key: "model.alpha".into(),
-                value: Value::Text("opus".into()),
-                by: "refiner-1".into(),
-            }
-        );
-        assert!(
-            matches!(&events[1], Event::PlanWritten { plan, .. }
+    fn a_plain_model_is_logged_for_its_agents_runtime_and_one_for_another_runtime_is_refused() {
+        {
+            let mut w = on_alpha();
+            let events = run(&mut w, None, &set("ankh#1", None, "model", "opus"));
+            assert_eq!(
+                events,
+                [Event::SettingSet {
+                    scope: Scope::Task(issue()),
+                    role: None,
+                    key: "model.alpha".into(),
+                    value: Value::Text("opus".into()),
+                    by: PERSON.into(),
+                }]
+            );
+            let mut w = on_alpha();
+            let command = plan(&[("model", Value::Text("opus".into()))]);
+            let events = run(&mut w, Some("refiner-1"), &command);
+            assert_eq!(
+                events[0],
+                Event::SettingSet {
+                    scope: Scope::Task(issue()),
+                    role: Some(Role::Author),
+                    key: "model.alpha".into(),
+                    value: Value::Text("opus".into()),
+                    by: "refiner-1".into(),
+                }
+            );
+            assert!(
+                matches!(&events[1], Event::PlanWritten { plan, .. }
                 if plan.settings.keys().eq(["model"])),
-            "{events:?}"
-        );
-        let both = plan(&[
-            ("model", Value::Text("opus".into())),
-            ("model.alpha", Value::Text("haiku".into())),
-        ]);
-        let why = on_alpha()
-            .check(Some(&AgentId::new("refiner-1")), &both)
-            .expect_err("refused");
-        assert!(why.contains("both model.alpha"), "{why}");
-    }
-
-    #[test]
-    fn a_model_named_for_another_runtime_than_its_agent_runs_is_refused() {
-        let mut w = on_alpha();
-        name_agents(
-            &mut w,
-            &[
-                (Role::Author, "deep", "alpha", "sonnet"),
-                (Role::Reviewer, "wide", "beta", "gpt-x"),
-            ],
-        );
-        let why = w
-            .events(
+                "{events:?}"
+            );
+            let both = plan(&[
+                ("model", Value::Text("opus".into())),
+                ("model.alpha", Value::Text("haiku".into())),
+            ]);
+            let why = on_alpha()
+                .check(Some(&AgentId::new("refiner-1")), &both)
+                .expect_err("refused");
+            assert!(why.contains("both model.alpha"), "{why}");
+        }
+        {
+            let mut w = on_alpha();
+            name_agents(
+                &mut w,
+                &[
+                    (Role::Author, "deep", "alpha", "sonnet"),
+                    (Role::Reviewer, "wide", "beta", "gpt-x"),
+                ],
+            );
+            let why = w
+                .events(
+                    None,
+                    &set("ankh#1", Some(Role::Reviewer), "model.alpha", "haiku"),
+                )
+                .expect_err("refused");
+            assert!(why.contains("model.beta"), "{why}");
+            let events = run(
+                &mut w,
                 None,
-                &set("ankh#1", Some(Role::Reviewer), "model.alpha", "haiku"),
-            )
-            .expect_err("refused");
-        assert!(why.contains("model.beta"), "{why}");
-        let events = run(
-            &mut w,
-            None,
-            &set("ankh#1", Some(Role::Reviewer), "model", "gpt-y"),
-        );
-        assert!(
-            matches!(&events[..], [Event::SettingSet { key, role: Some(Role::Reviewer), .. }] if key == "model.beta"),
-            "{events:?}"
-        );
-        let events = run(&mut w, None, &set("ankh#1", None, "model", "haiku"));
-        assert!(
-            matches!(&events[..], [Event::SettingSet { key, role: None, .. }] if key == "model.alpha"),
-            "{events:?}"
-        );
-        let mut w = on_alpha();
-        run(
-            &mut w,
-            None,
-            &set("ankh#1", Some(Role::Author), "runtime", "beta"),
-        );
-        let before = w.clone();
-        let refiner = AgentId::new("refiner-1");
-        let command = plan(&[("model.alpha", Value::Text("opus".into()))]);
-        let why = w.events(Some(&refiner), &command).expect_err("refused");
-        assert!(
-            why.starts_with("the plan's settings: ") && why.contains("model.beta"),
-            "{why}"
-        );
-        assert_eq!(w, before);
-        let command = plan(&[("model", Value::Text("gpt-x".into()))]);
-        let events = w.events(Some(&refiner), &command).expect("accepted");
-        assert!(
-            matches!(&events[0], Event::SettingSet { key, role: Some(Role::Author), .. } if key == "model.beta"),
-            "{events:?}"
-        );
+                &set("ankh#1", Some(Role::Reviewer), "model", "gpt-y"),
+            );
+            assert!(
+                matches!(&events[..], [Event::SettingSet { key, role: Some(Role::Reviewer), .. }] if key == "model.beta"),
+                "{events:?}"
+            );
+            let events = run(&mut w, None, &set("ankh#1", None, "model", "haiku"));
+            assert!(
+                matches!(&events[..], [Event::SettingSet { key, role: None, .. }] if key == "model.alpha"),
+                "{events:?}"
+            );
+            let mut w = on_alpha();
+            run(
+                &mut w,
+                None,
+                &set("ankh#1", Some(Role::Author), "runtime", "beta"),
+            );
+            let before = w.clone();
+            let refiner = AgentId::new("refiner-1");
+            let command = plan(&[("model.alpha", Value::Text("opus".into()))]);
+            let why = w.events(Some(&refiner), &command).expect_err("refused");
+            assert!(
+                why.starts_with("the plan's settings: ") && why.contains("model.beta"),
+                "{why}"
+            );
+            assert_eq!(w, before);
+            let command = plan(&[("model", Value::Text("gpt-x".into()))]);
+            let events = w.events(Some(&refiner), &command).expect("accepted");
+            assert!(
+                matches!(&events[0], Event::SettingSet { key, role: Some(Role::Author), .. } if key == "model.beta"),
+                "{events:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_persons_model_or_model_of_the_authors_runtime_overturns_the_refiners() {
-        for mine in ["model", "model.alpha"] {
-            for role in [None, Some(Role::Author)] {
+    fn a_persons_model_overturns_the_refiners_an_unset_names_the_set_key_and_a_refiner_sets_only_the_authors()
+     {
+        {
+            for mine in ["model", "model.alpha"] {
+                for role in [None, Some(Role::Author)] {
+                    let mut w = on_alpha();
+                    run(
+                        &mut w,
+                        Some("refiner-1"),
+                        &set("ankh#1", None, "model", "opus"),
+                    );
+                    let events = run(&mut w, None, &set("ankh#1", role, mine, "haiku"));
+                    assert!(
+                        matches!(&events[..], [Event::SettingSet { key, .. }] if key == "model.alpha"),
+                        "one change, nothing else: {events:?}"
+                    );
+                    assert_eq!(
+                        read(&w, Role::Author, "model"),
+                        is("haiku", "task, set by person"),
+                        "{mine} {role:?}"
+                    );
+                }
                 let mut w = on_alpha();
                 run(
                     &mut w,
                     Some("refiner-1"),
                     &set("ankh#1", None, "model", "opus"),
                 );
-                let events = run(&mut w, None, &set("ankh#1", role, mine, "haiku"));
+                let unset = Command::Unset {
+                    target: Target::Issue(issue()),
+                    role: None,
+                    key: mine.into(),
+                };
+                let events = run(&mut w, None, &unset);
                 assert!(
-                    matches!(&events[..], [Event::SettingSet { key, .. }] if key == "model.alpha"),
-                    "one change, nothing else: {events:?}"
+                    matches!(&events[..], [Event::SettingUnset { key, role: None, .. }] if key == "model.alpha"),
+                    "{events:?}"
                 );
-                assert_eq!(
-                    read(&w, Role::Author, "model"),
-                    is("haiku", "task, set by person"),
-                    "{mine} {role:?}"
-                );
+                assert_eq!(read(&w, Role::Author, "model"), None, "{mine}");
             }
             let mut w = on_alpha();
             run(
@@ -4494,279 +4497,252 @@ mod plan_settings {
                 Some("refiner-1"),
                 &set("ankh#1", None, "model", "opus"),
             );
-            let unset = Command::Unset {
+            let why = w
+                .events(None, &set("ankh#1", None, "model.beta", "gpt-x"))
+                .expect_err("refused");
+            assert!(why.contains("model.alpha"), "{why}");
+            assert_eq!(
+                read(&w, Role::Author, "model"),
+                is("opus", "task, set by refiner-1")
+            );
+        }
+        {
+            let mut w = on_alpha();
+            run(&mut w, None, &set("ankh#1", None, "model", "opus"));
+            run(&mut w, None, &set("ankh#1", None, "runtime", "beta"));
+            let why = w.events(None, &unset(None)).expect_err("refused");
+            assert!(
+                why.contains("model.beta") && why.contains("model.alpha is: unset model.alpha"),
+                "{why}"
+            );
+            let unset_alpha = Command::Unset {
                 target: Target::Issue(issue()),
                 role: None,
-                key: mine.into(),
+                key: "model.alpha".into(),
             };
-            let events = run(&mut w, None, &unset);
-            assert!(
-                matches!(&events[..], [Event::SettingUnset { key, role: None, .. }] if key == "model.alpha"),
-                "{events:?}"
+            run(&mut w, None, &unset_alpha);
+            let why = w.events(None, &unset(None)).expect_err("refused");
+            assert!(why.ends_with("nothing to unset"), "{why}");
+            let mut w = on_alpha();
+            run(
+                &mut w,
+                Some("refiner-1"),
+                &set("ankh#1", None, "model", "opus"),
             );
-            assert_eq!(read(&w, Role::Author, "model"), None, "{mine}");
+            run(&mut w, None, &set("ankh#1", None, "runtime", "beta"));
+            let why = w.events(None, &unset(None)).expect_err("refused");
+            assert!(why.contains("model.alpha is"), "{why}");
         }
-        let mut w = on_alpha();
-        run(
-            &mut w,
-            Some("refiner-1"),
-            &set("ankh#1", None, "model", "opus"),
-        );
-        let why = w
-            .events(None, &set("ankh#1", None, "model.beta", "gpt-x"))
-            .expect_err("refused");
-        assert!(why.contains("model.alpha"), "{why}");
-        assert_eq!(
-            read(&w, Role::Author, "model"),
-            is("opus", "task, set by refiner-1")
-        );
-    }
-
-    #[test]
-    fn an_unset_of_a_plain_model_names_the_model_key_that_is_set() {
-        let mut w = on_alpha();
-        run(&mut w, None, &set("ankh#1", None, "model", "opus"));
-        run(&mut w, None, &set("ankh#1", None, "runtime", "beta"));
-        let why = w.events(None, &unset(None)).expect_err("refused");
-        assert!(
-            why.contains("model.beta") && why.contains("model.alpha is: unset model.alpha"),
-            "{why}"
-        );
-        let unset_alpha = Command::Unset {
-            target: Target::Issue(issue()),
-            role: None,
-            key: "model.alpha".into(),
-        };
-        run(&mut w, None, &unset_alpha);
-        let why = w.events(None, &unset(None)).expect_err("refused");
-        assert!(why.ends_with("nothing to unset"), "{why}");
-        let mut w = on_alpha();
-        run(
-            &mut w,
-            Some("refiner-1"),
-            &set("ankh#1", None, "model", "opus"),
-        );
-        run(&mut w, None, &set("ankh#1", None, "runtime", "beta"));
-        let why = w.events(None, &unset(None)).expect_err("refused");
-        assert!(why.contains("model.alpha is"), "{why}");
-    }
-
-    #[test]
-    fn a_refiners_set_of_model_is_for_the_author_and_refused_for_other_roles() {
-        let refiner = AgentId::new("refiner-1");
-        for role in [None, Some(Role::Author)] {
+        {
+            let refiner = AgentId::new("refiner-1");
+            for role in [None, Some(Role::Author)] {
+                let mut w = refining();
+                let command = set("ankh#1", role, "model", "x");
+                let events = run(&mut w, Some("refiner-1"), &command);
+                assert_eq!(
+                    events,
+                    [Event::SettingSet {
+                        scope: Scope::Task(issue()),
+                        role: Some(Role::Author),
+                        key: "model".into(),
+                        value: Value::Text("x".into()),
+                        by: "refiner-1".into(),
+                    }]
+                );
+            }
+            for role in [
+                Role::Reviewer,
+                Role::Arbiter,
+                Role::Refiner,
+                Role::Investigator,
+            ] {
+                let w = refining();
+                for command in [set("ankh#1", Some(role), "model", "x"), unset(Some(role))] {
+                    let why = w.events(Some(&refiner), &command).expect_err("refused");
+                    assert!(
+                        why.starts_with(&format!(
+                            "only a person sets model for the {}, because ",
+                            role.name()
+                        )) && why.contains("are a person's to set"),
+                        "{why}"
+                    );
+                }
+            }
             let mut w = refining();
-            let command = set("ankh#1", role, "model", "x");
-            let events = run(&mut w, Some("refiner-1"), &command);
+            run(
+                &mut w,
+                Some("refiner-1"),
+                &set("ankh#1", None, "model", "x"),
+            );
+            let events = run(&mut w, Some("refiner-1"), &unset(None));
             assert_eq!(
                 events,
-                [Event::SettingSet {
+                [Event::SettingUnset {
                     scope: Scope::Task(issue()),
                     role: Some(Role::Author),
                     key: "model".into(),
-                    value: Value::Text("x".into()),
                     by: "refiner-1".into(),
                 }]
             );
+            assert_eq!(read(&w, Role::Author, "model"), None);
         }
-        for role in [
-            Role::Reviewer,
-            Role::Arbiter,
-            Role::Refiner,
-            Role::Investigator,
-        ] {
-            let w = refining();
-            for command in [set("ankh#1", Some(role), "model", "x"), unset(Some(role))] {
-                let why = w.events(Some(&refiner), &command).expect_err("refused");
-                assert!(
-                    why.starts_with(&format!(
-                        "only a person sets model for the {}, because ",
-                        role.name()
-                    )) && why.contains("are a person's to set"),
-                    "{why}"
+    }
+
+    #[test]
+    fn a_refiners_task_level_machine_is_overturned_kept_or_removed_by_a_person() {
+        {
+            let mut w = refining();
+            let refiner = AgentId::new("refiner-1");
+            let command = plan(&[("machine", Value::Text("mac".into()))]);
+            let events = w.events(Some(&refiner), &command).expect("accepted");
+            assert_eq!(
+                events[0],
+                Event::SettingSet {
+                    scope: Scope::Task(issue()),
+                    role: None,
+                    key: "machine".into(),
+                    value: Value::Text("mac".into()),
+                    by: "refiner-1".into(),
+                }
+            );
+            apply_all(&mut w, &events);
+            assert_eq!(
+                w.machine_for(&issue(), Role::Author),
+                Some(MachineId::new("mac"))
+            );
+            assert_eq!(w.issues[&issue()].stage, Stage::Ready);
+            assert_eq!(w.machine_waits().len(), 1);
+            let empty = plan(&[("machine", Value::Text(String::new()))]);
+            assert!(
+                refining()
+                    .check(Some(&refiner), &empty)
+                    .is_err_and(|e| e.contains("machine"))
+            );
+        }
+        {
+            let mut w = refining();
+            let command = plan(&[("model", Value::Text("opus".into()))]);
+            run(&mut w, Some("refiner-1"), &command);
+            run(&mut w, None, &set("ankh#1", None, "model", "haiku"));
+            for role in [Role::Author, Role::Reviewer, Role::Arbiter] {
+                assert_eq!(
+                    read(&w, role, "model"),
+                    is("haiku", "task, set by person"),
+                    "{role:?}"
                 );
             }
         }
-        let mut w = refining();
-        run(
-            &mut w,
-            Some("refiner-1"),
-            &set("ankh#1", None, "model", "x"),
-        );
-        let events = run(&mut w, Some("refiner-1"), &unset(None));
-        assert_eq!(
-            events,
-            [Event::SettingUnset {
-                scope: Scope::Task(issue()),
-                role: Some(Role::Author),
-                key: "model".into(),
-                by: "refiner-1".into(),
-            }]
-        );
-        assert_eq!(read(&w, Role::Author, "model"), None);
-    }
-
-    #[test]
-    fn a_machine_in_a_plan_is_the_refiners_task_level_setting() {
-        let mut w = refining();
-        let refiner = AgentId::new("refiner-1");
-        let command = plan(&[("machine", Value::Text("mac".into()))]);
-        let events = w.events(Some(&refiner), &command).expect("accepted");
-        assert_eq!(
-            events[0],
-            Event::SettingSet {
-                scope: Scope::Task(issue()),
-                role: None,
-                key: "machine".into(),
-                value: Value::Text("mac".into()),
-                by: "refiner-1".into(),
-            }
-        );
-        apply_all(&mut w, &events);
-        assert_eq!(
-            w.machine_for(&issue(), Role::Author),
-            Some(MachineId::new("mac"))
-        );
-        assert_eq!(w.issues[&issue()].stage, Stage::Ready);
-        assert_eq!(w.machine_waits().len(), 1);
-        let empty = plan(&[("machine", Value::Text(String::new()))]);
-        assert!(
-            refining()
-                .check(Some(&refiner), &empty)
-                .is_err_and(|e| e.contains("machine"))
-        );
-    }
-
-    #[test]
-    fn a_person_can_overturn_what_a_refiner_set() {
-        let mut w = refining();
-        let command = plan(&[("model", Value::Text("opus".into()))]);
-        run(&mut w, Some("refiner-1"), &command);
-        run(&mut w, None, &set("ankh#1", None, "model", "haiku"));
-        for role in [Role::Author, Role::Reviewer, Role::Arbiter] {
-            assert_eq!(
-                read(&w, role, "model"),
-                is("haiku", "task, set by person"),
-                "{role:?}"
+        {
+            let mut w = refining();
+            run(
+                &mut w,
+                None,
+                &set("ankh#1", Some(Role::Author), "model", "opus"),
             );
+            run(&mut w, None, &set("ankh#1", None, "model", "haiku"));
+            assert_eq!(
+                read(&w, Role::Author, "model"),
+                is("opus", "task, set by person")
+            );
+            run(&mut w, None, &unset(None));
+            assert_eq!(
+                read(&w, Role::Author, "model"),
+                is("opus", "task, set by person")
+            );
+            assert!(
+                w.events(None, &unset(None))
+                    .is_err_and(|e| e.contains("nothing to unset"))
+            );
+        }
+        {
+            let mut w = refining();
+            name_agents(&mut w, &[(Role::Author, "deep", "alpha", "opus")]);
+            let command = plan(&[("model", Value::Text("haiku".into()))]);
+            run(&mut w, Some("refiner-1"), &command);
+            run(&mut w, None, &unset(None));
+            assert_eq!(read(&w, Role::Author, "model"), None);
+            let launch = w
+                .launch(&GroupId::new("watch"), Role::Author, &issue(), None)
+                .expect("known");
+            assert_eq!(launch.brief.model.as_deref(), Some("opus"));
         }
     }
 
     #[test]
-    fn a_persons_own_value_for_the_author_is_kept() {
-        let mut w = refining();
-        run(
-            &mut w,
-            None,
-            &set("ankh#1", Some(Role::Author), "model", "opus"),
-        );
-        run(&mut w, None, &set("ankh#1", None, "model", "haiku"));
-        assert_eq!(
-            read(&w, Role::Author, "model"),
-            is("opus", "task, set by person")
-        );
-        run(&mut w, None, &unset(None));
-        assert_eq!(
-            read(&w, Role::Author, "model"),
-            is("opus", "task, set by person")
-        );
-        assert!(
-            w.events(None, &unset(None))
-                .is_err_and(|e| e.contains("nothing to unset"))
-        );
-    }
-
-    #[test]
-    fn a_persons_unset_for_every_role_removes_a_refiners_value_for_the_author() {
-        let mut w = refining();
-        name_agents(&mut w, &[(Role::Author, "deep", "alpha", "opus")]);
-        let command = plan(&[("model", Value::Text("haiku".into()))]);
-        run(&mut w, Some("refiner-1"), &command);
-        run(&mut w, None, &unset(None));
-        assert_eq!(read(&w, Role::Author, "model"), None);
-        let launch = w
-            .launch(&GroupId::new("watch"), Role::Author, &issue(), None)
-            .expect("known");
-        assert_eq!(launch.brief.model.as_deref(), Some("opus"));
-    }
-
-    #[test]
-    fn the_same_key_at_project_level_is_refused_for_a_refiner() {
-        let w = refining();
-        let refiner = AgentId::new("refiner-1");
-        let set = |target: Target| Command::Set {
-            target,
-            role: None,
-            key: "model".into(),
-            value: "opus".into(),
-        };
-        let why = w
-            .check(Some(&refiner), &set(Target::Id("ankh".into())))
-            .expect_err("refused");
-        assert!(why.contains("task-level settings only"), "{why}");
-        assert!(w.check(Some(&refiner), &set(Target::Global)).is_err());
-        assert!(
-            w.check(Some(&refiner), &set(Target::Issue(issue())))
-                .is_ok(),
-            "its own issue is its to set"
-        );
-        assert!(
-            w.check(
-                Some(&refiner),
-                &set(Target::Issue(IssueId::new("ankh", "2")))
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn a_plan_with_an_unknown_key_or_a_value_of_the_wrong_kind_is_refused() {
-        let w = refining();
-        let refiner = AgentId::new("refiner-1");
-        let bad = plan(&[("colour", Value::Text("red".into()))]);
-        assert!(
-            w.check(Some(&refiner), &bad)
-                .is_err_and(|e| e.contains("colour"))
-        );
-        let bad = plan(&[("review_rounds", Value::Text("many".into()))]);
-        assert!(
-            w.check(Some(&refiner), &bad)
-                .is_err_and(|e| e.contains("review_rounds"))
-        );
-    }
-
-    #[test]
-    fn a_role_on_a_setting_not_read_per_role_is_refused() {
-        let mut w = refining();
-        let reviewer = Some(Role::Reviewer);
-        let refiner = AgentId::new("refiner-1");
-        let set_for = |role| set("ankh", role, "ci", "false");
-        let unset_for_reviewer = Command::Unset {
-            target: Target::parse("ankh"),
-            role: reviewer,
-            key: "ci".into(),
-        };
-        for by in [None, Some(&refiner)] {
-            for command in [set_for(reviewer), unset_for_reviewer.clone()] {
-                let why = w.events(by, &command).expect_err("refused");
-                assert_eq!(
-                    why,
-                    "ci is the same for every role, so it takes no --role; the \
+    fn a_refiners_project_key_unknown_key_wrong_kind_or_role_on_a_shared_setting_is_refused() {
+        {
+            let w = refining();
+            let refiner = AgentId::new("refiner-1");
+            let set = |target: Target| Command::Set {
+                target,
+                role: None,
+                key: "model".into(),
+                value: "opus".into(),
+            };
+            let why = w
+                .check(Some(&refiner), &set(Target::Id("ankh".into())))
+                .expect_err("refused");
+            assert!(why.contains("task-level settings only"), "{why}");
+            assert!(w.check(Some(&refiner), &set(Target::Global)).is_err());
+            assert!(
+                w.check(Some(&refiner), &set(Target::Issue(issue())))
+                    .is_ok(),
+                "its own issue is its to set"
+            );
+            assert!(
+                w.check(
+                    Some(&refiner),
+                    &set(Target::Issue(IssueId::new("ankh", "2")))
+                )
+                .is_err()
+            );
+        }
+        {
+            let w = refining();
+            let refiner = AgentId::new("refiner-1");
+            let bad = plan(&[("colour", Value::Text("red".into()))]);
+            assert!(
+                w.check(Some(&refiner), &bad)
+                    .is_err_and(|e| e.contains("colour"))
+            );
+            let bad = plan(&[("review_rounds", Value::Text("many".into()))]);
+            assert!(
+                w.check(Some(&refiner), &bad)
+                    .is_err_and(|e| e.contains("review_rounds"))
+            );
+        }
+        {
+            let mut w = refining();
+            let reviewer = Some(Role::Reviewer);
+            let refiner = AgentId::new("refiner-1");
+            let set_for = |role| set("ankh", role, "ci", "false");
+            let unset_for_reviewer = Command::Unset {
+                target: Target::parse("ankh"),
+                role: reviewer,
+                key: "ci".into(),
+            };
+            for by in [None, Some(&refiner)] {
+                for command in [set_for(reviewer), unset_for_reviewer.clone()] {
+                    let why = w.events(by, &command).expect_err("refused");
+                    assert_eq!(
+                        why,
+                        "ci is the same for every role, so it takes no --role; the \
                      settings that take a role are: runtime, model, effort, runner, machine, \
                      account, variant, permission, remind_after, reminders, starts, compact_at, subagent_model, \
                      brief"
-                );
+                    );
+                }
             }
+            let events = run(&mut w, None, &set_for(None));
+            assert!(
+                matches!(events.as_slice(), [Event::SettingSet { role: None, .. }]),
+                "{events:?}"
+            );
+            assert!(
+                w.events(None, &unset_for_reviewer)
+                    .is_err_and(|e| e.contains("every role") && !e.contains("nothing to unset"))
+            );
         }
-        let events = run(&mut w, None, &set_for(None));
-        assert!(
-            matches!(events.as_slice(), [Event::SettingSet { role: None, .. }]),
-            "{events:?}"
-        );
-        assert!(
-            w.events(None, &unset_for_reviewer)
-                .is_err_and(|e| e.contains("every role") && !e.contains("nothing to unset"))
-        );
     }
 
     /// A refiner's plan, set and unset of `key`, for every role, are each refused
@@ -4854,127 +4830,120 @@ mod plan_settings {
     }
 
     #[test]
-    fn an_agent_may_not_set_ci() {
-        only_a_person_may_set("ci", "false", Value::Flag(false));
-    }
-
-    #[test]
-    fn an_agent_may_not_set_what_an_agents_context_and_subagents_cost() {
-        only_a_person_may_set("compact_at", "300000", Value::Number(300_000));
-        only_a_person_may_set("subagent_model", "sonnet", Value::Text("sonnet".into()));
-        only_a_person_may_set("fresh_at", "150000", Value::Number(150_000));
-    }
-
-    #[test]
-    fn an_agent_may_not_set_permission() {
-        let bypass = Value::Text("bypassPermissions".into());
-        only_a_person_may_set("permission", "bypassPermissions", bypass);
-        let mut w = refining();
-        let set = Command::Set {
-            target: Target::Issue(issue()),
-            role: None,
-            key: "permission".into(),
-            value: "plan".into(),
-        };
-        let events = w.events(None, &set).expect("a person may");
-        apply_all(&mut w, &events);
-        let events = w
-            .events(Some(&AgentId::new("refiner-1")), &plan(&[]))
-            .expect("accepted");
-        apply_all(&mut w, &events);
-        let launch = w
-            .launch(&GroupId::new("watch"), Role::Author, &issue(), None)
-            .expect("known");
-        assert_eq!(launch.brief.permission, "plan");
-    }
-
-    #[test]
-    fn an_agent_may_not_set_runtime() {
-        let other = Value::Text("clacks".into());
-        only_a_person_may_set("runtime", "clacks", other);
-        let why = refining()
-            .events(
-                Some(&AgentId::new("refiner-1")),
-                &plan(&[("runtime", Value::Text("clacks".into()))]),
-            )
-            .expect_err("refused");
-        assert!(
-            why.contains(
-                "a runtime may not follow permission, so the runtime decides what an agent \
-                 may do without asking"
-            ),
-            "{why}"
-        );
-    }
-
-    #[test]
-    fn an_agent_may_not_set_runner() {
-        only_a_person_may_set("runner", "clacks", Value::Text("clacks".into()));
-    }
-
-    #[test]
-    fn a_refiners_plan_may_still_set_merge_and_model() {
-        let mut w = refining();
-        let command = plan(&[
-            ("merge", Value::Text("rebase".into())),
-            ("model", Value::Text("opus".into())),
-        ]);
-        let events = w
-            .events(Some(&AgentId::new("refiner-1")), &command)
-            .expect("accepted");
-        apply_all(&mut w, &events);
-        for (key, value) in [("merge", "rebase"), ("model", "opus")] {
-            let r = w.setting(&issue(), Some(Role::Author), key).expect("set");
-            assert_eq!(r.value, Value::Text(value.into()));
-            assert_eq!(r.source(), "task, set by refiner-1");
+    fn an_agent_may_not_set_ci_cost_permission_runtime_or_runner_but_a_refiner_may_set_merge_and_model()
+     {
+        {
+            only_a_person_may_set("ci", "false", Value::Flag(false));
         }
-    }
-
-    #[test]
-    fn a_refiners_set_after_its_issue_left_refining_is_refused() {
-        let mut w = refining();
-        let refiner = AgentId::new("refiner-1");
-        let set = Command::Set {
-            target: Target::Issue(issue()),
-            role: None,
-            key: "model".into(),
-            value: "opus".into(),
-        };
-        let unset = Command::Unset {
-            target: Target::Issue(issue()),
-            role: None,
-            key: "model".into(),
-        };
-        let events = w.events(Some(&refiner), &set).expect("while refining");
-        apply_all(&mut w, &events);
-        assert!(w.events(Some(&refiner), &unset).is_ok(), "while refining");
-        let events = w.events(Some(&refiner), &plan(&[])).expect("accepted");
-        apply_all(&mut w, &events);
-        for command in [&set, &unset] {
-            assert_eq!(
-                w.events(Some(&refiner), command),
-                Err(
-                    "refiner-1 may change settings of ankh#1 only while it is refining; \
-                     it is ready now"
-                        .into()
+        {
+            only_a_person_may_set("compact_at", "300000", Value::Number(300_000));
+            only_a_person_may_set("subagent_model", "sonnet", Value::Text("sonnet".into()));
+            only_a_person_may_set("fresh_at", "150000", Value::Number(150_000));
+        }
+        {
+            let bypass = Value::Text("bypassPermissions".into());
+            only_a_person_may_set("permission", "bypassPermissions", bypass);
+            let mut w = refining();
+            let set = Command::Set {
+                target: Target::Issue(issue()),
+                role: None,
+                key: "permission".into(),
+                value: "plan".into(),
+            };
+            let events = w.events(None, &set).expect("a person may");
+            apply_all(&mut w, &events);
+            let events = w
+                .events(Some(&AgentId::new("refiner-1")), &plan(&[]))
+                .expect("accepted");
+            apply_all(&mut w, &events);
+            let launch = w
+                .launch(&GroupId::new("watch"), Role::Author, &issue(), None)
+                .expect("known");
+            assert_eq!(launch.brief.permission, "plan");
+        }
+        {
+            let other = Value::Text("clacks".into());
+            only_a_person_may_set("runtime", "clacks", other);
+            let why = refining()
+                .events(
+                    Some(&AgentId::new("refiner-1")),
+                    &plan(&[("runtime", Value::Text("clacks".into()))]),
                 )
+                .expect_err("refused");
+            assert!(
+                why.contains(
+                    "a runtime may not follow permission, so the runtime decides what an agent \
+                 may do without asking"
+                ),
+                "{why}"
             );
         }
-        assert!(w.events(None, &unset).is_ok(), "a person still may");
+        {
+            only_a_person_may_set("runner", "clacks", Value::Text("clacks".into()));
+        }
+        {
+            let mut w = refining();
+            let command = plan(&[
+                ("merge", Value::Text("rebase".into())),
+                ("model", Value::Text("opus".into())),
+            ]);
+            let events = w
+                .events(Some(&AgentId::new("refiner-1")), &command)
+                .expect("accepted");
+            apply_all(&mut w, &events);
+            for (key, value) in [("merge", "rebase"), ("model", "opus")] {
+                let r = w.setting(&issue(), Some(Role::Author), key).expect("set");
+                assert_eq!(r.value, Value::Text(value.into()));
+                assert_eq!(r.source(), "task, set by refiner-1");
+            }
+        }
     }
 
     #[test]
-    fn an_unset_of_what_is_not_set_is_refused() {
-        let w = refining();
-        let unset = Command::Unset {
-            target: Target::Issue(issue()),
-            role: None,
-            key: "model".into(),
-        };
-        assert!(
-            w.check(None, &unset)
-                .is_err_and(|e| e.contains("nothing to unset"))
-        );
+    fn a_refiners_set_after_refining_and_an_unset_of_what_is_not_set_are_refused() {
+        {
+            let mut w = refining();
+            let refiner = AgentId::new("refiner-1");
+            let set = Command::Set {
+                target: Target::Issue(issue()),
+                role: None,
+                key: "model".into(),
+                value: "opus".into(),
+            };
+            let unset = Command::Unset {
+                target: Target::Issue(issue()),
+                role: None,
+                key: "model".into(),
+            };
+            let events = w.events(Some(&refiner), &set).expect("while refining");
+            apply_all(&mut w, &events);
+            assert!(w.events(Some(&refiner), &unset).is_ok(), "while refining");
+            let events = w.events(Some(&refiner), &plan(&[])).expect("accepted");
+            apply_all(&mut w, &events);
+            for command in [&set, &unset] {
+                assert_eq!(
+                    w.events(Some(&refiner), command),
+                    Err(
+                        "refiner-1 may change settings of ankh#1 only while it is refining; \
+                     it is ready now"
+                            .into()
+                    )
+                );
+            }
+            assert!(w.events(None, &unset).is_ok(), "a person still may");
+        }
+        {
+            let w = refining();
+            let unset = Command::Unset {
+                target: Target::Issue(issue()),
+                role: None,
+                key: "model".into(),
+            };
+            assert!(
+                w.check(None, &unset)
+                    .is_err_and(|e| e.contains("nothing to unset"))
+            );
+        }
     }
 
     #[test]
@@ -5045,94 +5014,96 @@ mod plan_settings {
     }
 
     #[test]
-    fn overturn_is_accepted_from_a_person_and_records_who_and_why() {
-        let w = decided();
-        let events = w
-            .events(None, &overturn(1, 1, "legacy breaks channels"))
-            .expect("a person may");
-        assert!(matches!(
-            &events[0],
-            Event::DecisionOverturned { decision, to: 0, reason, by }
-                if *decision == DecisionId(1) && reason == "legacy breaks channels" && by == PERSON
-        ));
-        assert_eq!(events.len(), 2, "and a proposed rule");
-    }
-
-    #[test]
-    fn overturn_is_refused_with_the_reason_for_each_bad_request() {
-        let w = decided();
-        let why = |c: Command, by: Option<&AgentId>| w.events(by, &c).expect_err("refused");
-        assert!(why(overturn(9, 1, "x"), None).contains("no decision 9"));
-        assert!(why(overturn(1, 0, "x"), None).contains("options 1 to 3"));
-        assert!(why(overturn(1, 4, "x"), None).contains("options 1 to 3"));
-        assert!(why(overturn(1, 2, "x"), None).contains("already chosen"));
-        assert!(why(overturn(1, 1, "  "), None).contains("needs a reason"));
-        let agent = AgentId::new("author-1");
-        assert!(why(overturn(1, 1, "x"), Some(&agent)).contains("a person's"));
-        let mut w = decided();
-        let events = w.events(None, &overturn(1, 1, "x")).expect("first");
-        for e in &events {
-            w.apply(e);
-        }
-        let again = w.events(None, &overturn(1, 1, "x")).expect_err("twice");
-        assert!(again.contains("already overturned"), "{again}");
-    }
-
-    #[test]
-    fn rule_proposed_carries_text_origin_and_state_and_is_made_once_per_decision() {
-        let mut w = decided();
-        for e in w
-            .events(None, &overturn(1, 1, "legacy breaks channels"))
-            .expect("ok")
+    fn overturn_is_a_persons_with_who_and_why_and_refused_with_the_reason_for_each_bad_request() {
         {
-            w.apply(&e);
+            let w = decided();
+            let events = w
+                .events(None, &overturn(1, 1, "legacy breaks channels"))
+                .expect("a person may");
+            assert!(matches!(
+                &events[0],
+                Event::DecisionOverturned { decision, to: 0, reason, by }
+                    if *decision == DecisionId(1) && reason == "legacy breaks channels" && by == PERSON
+            ));
+            assert_eq!(events.len(), 2, "and a proposed rule");
         }
-        let rule = w.rules[&RuleId(1)].clone();
-        assert_eq!(
-            rule.text,
-            "Which connection? Prefer: second. Why: legacy breaks channels"
-        );
-        assert_eq!(rule.state, RuleState::Proposed);
-        assert_eq!(
-            (
-                rule.decision,
-                &rule.issue,
-                rule.decided_by.0.as_str(),
-                rule.overturned_by.as_str()
-            ),
-            (DecisionId(1), &issue(), "refiner-1", "person")
-        );
-        let events = w.events(None, &overturn(1, 3, "or none")).expect("ok");
-        assert_eq!(events.len(), 1);
-        for e in &events {
-            w.apply(e);
+        {
+            let w = decided();
+            let why = |c: Command, by: Option<&AgentId>| w.events(by, &c).expect_err("refused");
+            assert!(why(overturn(9, 1, "x"), None).contains("no decision 9"));
+            assert!(why(overturn(1, 0, "x"), None).contains("options 1 to 3"));
+            assert!(why(overturn(1, 4, "x"), None).contains("options 1 to 3"));
+            assert!(why(overturn(1, 2, "x"), None).contains("already chosen"));
+            assert!(why(overturn(1, 1, "  "), None).contains("needs a reason"));
+            let agent = AgentId::new("author-1");
+            assert!(why(overturn(1, 1, "x"), Some(&agent)).contains("a person's"));
+            let mut w = decided();
+            let events = w.events(None, &overturn(1, 1, "x")).expect("first");
+            for e in &events {
+                w.apply(e);
+            }
+            let again = w.events(None, &overturn(1, 1, "x")).expect_err("twice");
+            assert!(again.contains("already overturned"), "{again}");
         }
-        assert_eq!(w.rules.len(), 1);
-        let dup = Event::RuleProposed { rule };
-        w.apply(&dup);
-        assert_eq!(w.rules.len(), 1);
     }
 
     #[test]
-    fn rule_proposed_shows_in_the_rules_section_of_status() {
-        let mut w = decided();
-        for e in w
-            .events(None, &overturn(1, 1, "legacy breaks channels"))
-            .expect("ok")
+    fn rule_proposed_is_made_once_per_decision_and_shows_in_the_rules_section_of_status() {
         {
-            w.apply(&e);
+            let mut w = decided();
+            for e in w
+                .events(None, &overturn(1, 1, "legacy breaks channels"))
+                .expect("ok")
+            {
+                w.apply(&e);
+            }
+            let rule = w.rules[&RuleId(1)].clone();
+            assert_eq!(
+                rule.text,
+                "Which connection? Prefer: second. Why: legacy breaks channels"
+            );
+            assert_eq!(rule.state, RuleState::Proposed);
+            assert_eq!(
+                (
+                    rule.decision,
+                    &rule.issue,
+                    rule.decided_by.0.as_str(),
+                    rule.overturned_by.as_str()
+                ),
+                (DecisionId(1), &issue(), "refiner-1", "person")
+            );
+            let events = w.events(None, &overturn(1, 3, "or none")).expect("ok");
+            assert_eq!(events.len(), 1);
+            for e in &events {
+                w.apply(e);
+            }
+            assert_eq!(w.rules.len(), 1);
+            let dup = Event::RuleProposed { rule };
+            w.apply(&dup);
+            assert_eq!(w.rules.len(), 1);
         }
-        let text = crate::text::text(&w, &Default::default());
-        let rules = text.split("Rules\n").nth(1).expect("a Rules section");
-        assert!(
-            rules.contains("1 proposed: Which connection? Prefer: second."),
-            "{rules}"
-        );
-        assert!(
-            rules.contains("from decision 1 on ankh#1, decided by refiner-1, overturned by person")
-        );
-        assert!(text.contains("1=second, 2=legacy, 3=none"));
-        assert!(text.contains("overturned to option 1 (second): legacy breaks channels"));
+        {
+            let mut w = decided();
+            for e in w
+                .events(None, &overturn(1, 1, "legacy breaks channels"))
+                .expect("ok")
+            {
+                w.apply(&e);
+            }
+            let text = crate::text::text(&w, &Default::default());
+            let rules = text.split("Rules\n").nth(1).expect("a Rules section");
+            assert!(
+                rules.contains("1 proposed: Which connection? Prefer: second."),
+                "{rules}"
+            );
+            assert!(
+                rules.contains(
+                    "from decision 1 on ankh#1, decided by refiner-1, overturned by person"
+                )
+            );
+            assert!(text.contains("1=second, 2=legacy, 3=none"));
+            assert!(text.contains("overturned to option 1 (second): legacy breaks channels"));
+        }
     }
 
     fn proposal(rule: u64, keep: bool) -> Command {
@@ -5195,102 +5166,101 @@ mod plan_settings {
     }
 
     #[test]
-    fn status_prints_rule_and_decision_text_cleaned_and_indented() {
-        let stored = |what: &str| format!("{what}\x1b[1E\0\n  r9 kept: Prefer: y");
-        let shown = |what: &str| format!("{what}[1E\n      r9 kept: Prefer: y");
-        let mut w = with_rule();
-        let d = w.decisions.get_mut(&DecisionId(1)).expect("the decision");
-        d.question = stored("question");
-        d.options = vec![stored("second"), stored("legacy"), "none".into()];
-        d.reason = stored("reason");
-        d.overturn_reason = stored("overturned");
-        w.rules.get_mut(&RuleId(1)).expect("the rule").text = stored("rule");
-        let text = crate::text::text(&w, &Default::default());
-        assert!(
-            !text.chars().any(|c| c.is_control() && c != '\n'),
-            "{text:?}"
-        );
-        assert!(!text.lines().any(|l| l.starts_with("  r9")), "{text}");
-        let decision = format!(
-            "  1 {}: {} [1={}, 2={}, 3=none] chose {}, by refiner-1: {}; overturned to option 1 \
-             ({}): {}\n",
-            issue(),
-            shown("question"),
-            shown("second"),
-            shown("legacy"),
-            shown("legacy"),
-            shown("reason"),
-            shown("second"),
-            shown("overturned"),
-        );
-        assert!(text.contains(&decision), "{text}");
-        let rule = format!("  1 proposed: {} (from decision 1 on ", shown("rule"));
-        assert!(text.contains(&rule), "{text}");
-    }
-
-    #[test]
-    fn brief_ends_with_the_kept_rules_for_every_role_and_omits_proposed_and_dropped() {
-        let roles = [
-            Role::Refiner,
-            Role::Author,
-            Role::Reviewer,
-            Role::Arbiter,
-            Role::Investigator,
-        ];
-        let task = |w: &World, role| {
-            let launch = if role == Role::Investigator {
-                let mut w = w.clone();
-                w.apply(&Event::InvestigationStarted {
-                    group: GroupId::new("watch"),
-                    agent: AgentId::new("investigator-1"),
-                    at_ms: 0,
-                });
-                w.launch_investigator(&GroupId::new("watch"))
-            } else {
-                w.launch(&GroupId::new("watch"), role, &issue(), None)
-            };
-            launch.expect("launch").brief.task
-        };
-        let mut w = with_rule();
-        for role in roles {
+    fn status_and_briefs_print_kept_rules_and_decisions_cleaned_and_an_overturns_reason_is_stored_cleaned()
+     {
+        {
+            let stored = |what: &str| format!("{what}\x1b[1E\0\n  r9 kept: Prefer: y");
+            let shown = |what: &str| format!("{what}[1E\n      r9 kept: Prefer: y");
+            let mut w = with_rule();
+            let d = w.decisions.get_mut(&DecisionId(1)).expect("the decision");
+            d.question = stored("question");
+            d.options = vec![stored("second"), stored("legacy"), "none".into()];
+            d.reason = stored("reason");
+            d.overturn_reason = stored("overturned");
+            w.rules.get_mut(&RuleId(1)).expect("the rule").text = stored("rule");
+            let text = crate::text::text(&w, &Default::default());
             assert!(
-                !task(&w, role).contains("Rules from overturned"),
-                "proposed: {role:?}"
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{text:?}"
             );
+            assert!(!text.lines().any(|l| l.starts_with("  r9")), "{text}");
+            let decision = format!(
+                "  1 {}: {} [1={}, 2={}, 3=none] chose {}, by refiner-1: {}; overturned to option 1 \
+             ({}): {}\n",
+                issue(),
+                shown("question"),
+                shown("second"),
+                shown("legacy"),
+                shown("legacy"),
+                shown("reason"),
+                shown("second"),
+                shown("overturned"),
+            );
+            assert!(text.contains(&decision), "{text}");
+            let rule = format!("  1 proposed: {} (from decision 1 on ", shown("rule"));
+            assert!(text.contains(&rule), "{text}");
         }
-        w.apply(&Event::RuleAnswered {
-            rule: RuleId(1),
-            keep: true,
-        });
-        for role in roles {
-            let t = task(&w, role);
-            assert!(
+        {
+            let roles = [
+                Role::Refiner,
+                Role::Author,
+                Role::Reviewer,
+                Role::Arbiter,
+                Role::Investigator,
+            ];
+            let task = |w: &World, role| {
+                let launch = if role == Role::Investigator {
+                    let mut w = w.clone();
+                    w.apply(&Event::InvestigationStarted {
+                        group: GroupId::new("watch"),
+                        agent: AgentId::new("investigator-1"),
+                        at_ms: 0,
+                    });
+                    w.launch_investigator(&GroupId::new("watch"))
+                } else {
+                    w.launch(&GroupId::new("watch"), role, &issue(), None)
+                };
+                launch.expect("launch").brief.task
+            };
+            let mut w = with_rule();
+            for role in roles {
+                assert!(
+                    !task(&w, role).contains("Rules from overturned"),
+                    "proposed: {role:?}"
+                );
+            }
+            w.apply(&Event::RuleAnswered {
+                rule: RuleId(1),
+                keep: true,
+            });
+            for role in roles {
+                let t = task(&w, role);
+                assert!(
                 t.ends_with("Rules from overturned decisions:\n- Which connection? Prefer: second. Why: legacy breaks channels\n"),
                 "{role:?}: {t}"
             );
+            }
+            let mut w = with_rule();
+            w.apply(&Event::RuleAnswered {
+                rule: RuleId(1),
+                keep: false,
+            });
+            for role in roles {
+                assert!(
+                    !task(&w, role).contains("Prefer: second"),
+                    "dropped: {role:?}"
+                );
+            }
         }
-        let mut w = with_rule();
-        w.apply(&Event::RuleAnswered {
-            rule: RuleId(1),
-            keep: false,
-        });
-        for role in roles {
-            assert!(
-                !task(&w, role).contains("Prefer: second"),
-                "dropped: {role:?}"
-            );
+        {
+            let events = decided()
+                .events(None, &overturn(1, 1, super::tests::NOISY))
+                .expect("a person may");
+            let Some(Event::DecisionOverturned { reason, .. }) = events.first() else {
+                panic!("not an overturn: {events:?}");
+            };
+            assert_eq!(reason, super::tests::STORED);
         }
-    }
-
-    #[test]
-    fn an_overturns_reason_is_stored_with_its_controls_dropped() {
-        let events = decided()
-            .events(None, &overturn(1, 1, super::tests::NOISY))
-            .expect("a person may");
-        let Some(Event::DecisionOverturned { reason, .. }) = events.first() else {
-            panic!("not an overturn: {events:?}");
-        };
-        assert_eq!(reason, super::tests::STORED);
     }
 }
 
@@ -5394,83 +5364,77 @@ mod ready_in_several_repositories {
     }
 
     #[test]
-    fn names_every_repositorys_pull_request() {
-        let w = working(&["ui", "api"]);
-        let event = check(&w, &ready(None, &[("ui", "12"), ("api", "34")])).expect("ready");
-        assert_eq!(
-            event,
-            Event::PullRequestReady {
+    fn ready_names_each_repositorys_pull_request_once_and_a_bare_number_only_for_one_repository() {
+        {
+            let w = working(&["ui", "api"]);
+            let event = check(&w, &ready(None, &[("ui", "12"), ("api", "34")])).expect("ready");
+            assert_eq!(
+                event,
+                Event::PullRequestReady {
+                    issue: gld(),
+                    pull: None,
+                    pulls: [
+                        (pid("ui"), "12".to_string()),
+                        (pid("api"), "34".to_string())
+                    ]
+                    .into(),
+                    replies: Vec::new(),
+                    tests: None,
+                }
+            );
+        }
+        {
+            let w = working(&["ui"]);
+            let event = check(&w, &ready(Some("12"), &[])).expect("ready");
+            assert!(matches!(
+                event,
+                Event::PullRequestReady { pulls, .. } if pulls.get(&pid("ui")).map(String::as_str) == Some("12")
+            ));
+        }
+        {
+            let w = working(&["ui", "api"]);
+            let e = check(&w, &ready(Some("12"), &[])).expect_err("refused");
+            assert!(e.contains("say which: repo=number"), "{e}");
+        }
+        {
+            let w = working(&["ui", "api"]);
+            let e = check(&w, &ready(None, &[("ui", "12")])).expect_err("api left out");
+            assert!(
+                e.contains("api=<number>") && !e.contains("ui=<number>"),
+                "{e}"
+            );
+            let e = check(&w, &ready(None, &[("ui", "12"), ("db", "3")])).expect_err("db");
+            assert!(e.contains("db is not a repository"), "{e}");
+        }
+        {
+            let mut w = working(&["ui", "api"]);
+            w.apply(&Event::PullRequestReady {
                 issue: gld(),
                 pull: None,
                 pulls: [
                     (pid("ui"), "12".to_string()),
-                    (pid("api"), "34".to_string())
+                    (pid("api"), "34".to_string()),
                 ]
                 .into(),
                 replies: Vec::new(),
                 tests: None,
-            }
-        );
-    }
-
-    #[test]
-    fn a_bare_number_works_for_one_repository() {
-        let w = working(&["ui"]);
-        let event = check(&w, &ready(Some("12"), &[])).expect("ready");
-        assert!(matches!(
-            event,
-            Event::PullRequestReady { pulls, .. } if pulls.get(&pid("ui")).map(String::as_str) == Some("12")
-        ));
-    }
-
-    #[test]
-    fn a_bare_number_is_refused_when_the_plan_names_several() {
-        let w = working(&["ui", "api"]);
-        let e = check(&w, &ready(Some("12"), &[])).expect_err("refused");
-        assert!(e.contains("say which: repo=number"), "{e}");
-    }
-
-    #[test]
-    fn a_repository_left_out_the_first_time_or_not_in_the_plan_is_refused() {
-        let w = working(&["ui", "api"]);
-        let e = check(&w, &ready(None, &[("ui", "12")])).expect_err("api left out");
-        assert!(
-            e.contains("api=<number>") && !e.contains("ui=<number>"),
-            "{e}"
-        );
-        let e = check(&w, &ready(None, &[("ui", "12"), ("db", "3")])).expect_err("db");
-        assert!(e.contains("db is not a repository"), "{e}");
-    }
-
-    #[test]
-    fn pull_requests_on_record_need_not_be_named_again() {
-        let mut w = working(&["ui", "api"]);
-        w.apply(&Event::PullRequestReady {
-            issue: gld(),
-            pull: None,
-            pulls: [
-                (pid("ui"), "12".to_string()),
-                (pid("api"), "34".to_string()),
-            ]
-            .into(),
-            replies: Vec::new(),
-            tests: None,
-        });
-        w.apply(&Event::ReviewFinished {
-            issue: gld(),
-            round: 1,
-            verdict: Verdict::Block {
-                points: vec!["x".into()],
-            },
-            failed: None,
-            open: None,
-        });
-        let replied = Command::Ready {
-            issue: gld(),
-            pull: None,
-            pulls: Default::default(),
-            replies: vec!["done as asked".into()],
-        };
-        assert!(check(&w, &replied).is_ok());
+            });
+            w.apply(&Event::ReviewFinished {
+                issue: gld(),
+                round: 1,
+                verdict: Verdict::Block {
+                    points: vec!["x".into()],
+                },
+                failed: None,
+                open: None,
+            });
+            let replied = Command::Ready {
+                issue: gld(),
+                pull: None,
+                pulls: Default::default(),
+                replies: vec!["done as asked".into()],
+            };
+            assert!(check(&w, &replied).is_ok());
+        }
     }
 }

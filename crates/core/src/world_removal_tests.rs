@@ -177,6 +177,43 @@ fn status(w: &World) -> String {
 }
 
 #[test]
+fn a_removed_folder_goes_once_nothing_holds_it_and_no_author_starts_there() {
+    a_held_folder_stays_until_its_issue_and_author_let_it_go_and_no_author_starts_there();
+    a_free_folder_goes_at_once_and_no_author_is_placed_there();
+}
+
+#[test]
+fn a_removed_group_takes_nothing_new_and_goes_once_its_work_merges() {
+    a_removed_group_takes_nothing_new_and_goes_once_its_issue_in_review_merges();
+    a_group_still_listed_would_have_investigated();
+}
+
+#[test]
+fn a_removed_project_is_not_taken_from_and_goes_with_its_settings_once_its_work_finishes() {
+    a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_work_finishes();
+    a_removed_projects_new_issue_is_in_no_groups_scope();
+    a_removed_project_with_nothing_in_the_loop_goes_at_once();
+    a_removed_projects_settings_from_the_file_last_until_it_goes();
+}
+
+#[test]
+fn a_removal_of_an_unknown_or_leaving_id_changes_nothing_replays_alike_and_is_undone_by_putting_it_back()
+ {
+    an_id_the_world_does_not_hold_or_one_already_leaving_changes_nothing();
+    replaying_the_log_gives_the_same_world();
+    putting_an_item_back_while_it_finishes_clears_leaving();
+    putting_an_item_back_after_it_went_adds_it_again();
+}
+
+#[test]
+fn a_worktree_lowering_authors_drops_is_removed_once_free_and_asked_for_once() {
+    lowering_authors_removes_a_free_worktree_at_once_and_keeps_it_until_the_removal_is_reported();
+    a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_ended();
+    lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there_until_it_is();
+    a_removal_is_not_asked_for_again_once_its_project_leaves_the_configuration();
+    a_removal_on_a_machine_the_configuration_drops_goes_once_the_runner_gives_it_up();
+}
+
 fn a_held_folder_stays_until_its_issue_and_author_let_it_go_and_no_author_starts_there() {
     let mut w = author_in_ankh_1();
     let ankh_1 = FolderId::new("ankh-1");
@@ -221,7 +258,6 @@ fn a_held_folder_stays_until_its_issue_and_author_let_it_go_and_no_author_starts
     assert!(!status(&w).contains("Leaving"), "{}", status(&w));
 }
 
-#[test]
 fn a_free_folder_goes_at_once_and_no_author_is_placed_there() {
     let mut w = World::default();
     apply_all(&mut w, &[project(), group(&["ankh"]), folder("ankh-2")]);
@@ -234,7 +270,6 @@ fn a_free_folder_goes_at_once_and_no_author_is_placed_there() {
     assert_eq!(w.issues[&issue("3")].stage, Stage::Ready);
 }
 
-#[test]
 fn a_removed_group_takes_nothing_new_and_goes_once_its_issue_in_review_merges() {
     let mut w = author_in_ankh_1();
     w.apply(&ready("3"));
@@ -278,7 +313,6 @@ fn a_removed_group_takes_nothing_new_and_goes_once_its_issue_in_review_merges() 
     assert_eq!(w.issues[&issue("5")].stage, Stage::New, "no group takes it");
 }
 
-#[test]
 fn a_group_still_listed_would_have_investigated() {
     let mut w = author_in_ankh_1();
     w.apply(&ready("3"));
@@ -289,7 +323,6 @@ fn a_group_still_listed_would_have_investigated() {
     );
 }
 
-#[test]
 fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_work_finishes() {
     let mut w = author_in_ankh_1();
     apply_all(
@@ -341,7 +374,6 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
     );
 }
 
-#[test]
 fn a_removed_projects_new_issue_is_in_no_groups_scope() {
     let mut w = author_in_ankh_1();
     w.apply(&Event::ProjectRemoved { project: ankh() });
@@ -351,7 +383,6 @@ fn a_removed_projects_new_issue_is_in_no_groups_scope() {
     assert_eq!(w.queue(&w.groups[&watch()]), 0, "no work for its group");
 }
 
-#[test]
 fn a_removed_project_with_nothing_in_the_loop_goes_at_once() {
     let mut w = World::default();
     apply_all(
@@ -363,7 +394,6 @@ fn a_removed_project_with_nothing_in_the_loop_goes_at_once() {
     assert!(w.issues.is_empty());
 }
 
-#[test]
 fn an_id_the_world_does_not_hold_or_one_already_leaving_changes_nothing() {
     let mut w = author_in_ankh_1();
     for e in [
@@ -428,7 +458,6 @@ fn removals() -> Vec<Event> {
     events
 }
 
-#[test]
 fn replaying_the_log_gives_the_same_world() {
     let events = removals();
     let mut one_by_one = World::default();
@@ -442,7 +471,6 @@ fn replaying_the_log_gives_the_same_world() {
     assert!(one_by_one.projects.is_empty());
 }
 
-#[test]
 fn putting_an_item_back_while_it_finishes_clears_leaving() {
     let mut w = author_in_ankh_1();
     apply_all(
@@ -467,7 +495,6 @@ fn putting_an_item_back_while_it_finishes_clears_leaving() {
     assert!(!w.projects[&ankh()].leaving);
 }
 
-#[test]
 fn putting_an_item_back_after_it_went_adds_it_again() {
     let (mut w, _) = World::replay(&removals());
     let effects = apply_all(
@@ -497,7 +524,6 @@ fn set(scope: Scope, key: &str, value: Value, by: &str) -> Event {
     }
 }
 
-#[test]
 fn a_removed_projects_settings_from_the_file_last_until_it_goes() {
     let mut w = author_in_ankh_1();
     let clocks = Scope::Milestone {
@@ -582,7 +608,6 @@ fn worktree_removals(effects: &[Effect]) -> Vec<&Effect> {
         .collect()
 }
 
-#[test]
 fn lowering_authors_removes_a_free_worktree_at_once_and_keeps_it_until_the_removal_is_reported() {
     let mut log = vec![project(), group(&["ankh"]), worktree(1), worktree(2)];
     let (mut w, _) = World::replay(&log);
@@ -623,7 +648,6 @@ fn lowering_authors_removes_a_free_worktree_at_once_and_keeps_it_until_the_remov
     );
 }
 
-#[test]
 fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_ended() {
     let ankh_1 = FolderId::new("ankh/1");
     let (mut w, _) = World::replay(&[
@@ -662,7 +686,6 @@ fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_end
     assert!(w.folders.is_empty());
 }
 
-#[test]
 fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there_until_it_is() {
     let ankh_1 = FolderId::new("ankh/1");
     let (mut w, _) = World::replay(&[project(), group(&["ankh"]), worktree(1)]);
@@ -708,7 +731,6 @@ fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there
     assert_eq!(w.folders[&FolderId::new("ankh/9")].holder, None);
 }
 
-#[test]
 fn a_removal_is_not_asked_for_again_once_its_project_leaves_the_configuration() {
     let mut log = vec![project(), group(&["ankh"]), worktree(1), worktree(2)];
     let (mut w, _) = World::replay(&log);
@@ -754,7 +776,6 @@ fn remove_on_mac(n: u32) -> Effect {
     }
 }
 
-#[test]
 fn a_removal_on_a_machine_the_configuration_drops_goes_once_the_runner_gives_it_up() {
     let mac = MachineId::new("mac");
     let (mut w, _) = World::replay(&[

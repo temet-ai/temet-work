@@ -1828,10 +1828,11 @@ mod settings {
     }
 
     #[test]
-    fn lists_each_setting_in_effect_with_the_level_that_set_it() {
-        let w = world();
-        let target = Target::parse("radar#44");
-        let want = "\
+    fn lists_each_setting_with_its_level_for_the_role_and_one_not_read_per_role_without_it() {
+        {
+            let w = world();
+            let target = Target::parse("radar#44");
+            let want = "\
 radar#44, author
   runtime        alpha   built in
   model          opus    task, set by refiner-3
@@ -1849,77 +1850,75 @@ radar#44, author
   trial_issues   5       built in
   replay_budget  0       built in
 ";
-        assert_eq!(
-            settings(&w, &target, Some(Role::Author)).expect("a known issue"),
-            want
-        );
-    }
-
-    #[test]
-    fn the_role_changes_what_is_listed() {
-        let w = world();
-        let for_reviewer = settings(&w, &Target::parse("radar"), Some(Role::Reviewer)).expect("ok");
-        assert!(
-            for_reviewer.starts_with("radar, reviewer\n"),
-            "{for_reviewer}"
-        );
-        assert!(
-            for_reviewer.contains("permission     plan    project"),
-            "{for_reviewer}"
-        );
-        let for_author = settings(&w, &Target::parse("radar"), Some(Role::Author)).expect("ok");
-        assert!(
-            for_author.contains("permission     auto    built in"),
-            "{for_author}"
-        );
-        assert!(settings(&w, &Target::parse("nowhere"), None).is_err());
-    }
-
-    #[test]
-    fn the_listing_shows_a_setting_not_read_per_role_without_the_role() {
-        use crate::model::Stage;
-        let mut w = world();
-        let id = IssueId::new("radar", "44");
-        let radar = Scope::Project(ProjectId::new("radar"));
-        let every = [
-            ("ci", Value::Flag(false), Value::Flag(true)),
-            ("merge", text_of("rebase"), text_of("merge")),
-            ("sync_every", Value::Number(90), Value::Number(1)),
-            ("ci_every", Value::Number(45), Value::Number(1)),
-        ];
-        for (key, for_all, for_reviewers) in &every {
-            w.put(&Scope::Global, None, key, for_all, crate::settings::FILE);
+            assert_eq!(
+                settings(&w, &target, Some(Role::Author)).expect("a known issue"),
+                want
+            );
+        }
+        {
+            let w = world();
+            let for_reviewer =
+                settings(&w, &Target::parse("radar"), Some(Role::Reviewer)).expect("ok");
+            assert!(
+                for_reviewer.starts_with("radar, reviewer\n"),
+                "{for_reviewer}"
+            );
+            assert!(
+                for_reviewer.contains("permission     plan    project"),
+                "{for_reviewer}"
+            );
+            let for_author = settings(&w, &Target::parse("radar"), Some(Role::Author)).expect("ok");
+            assert!(
+                for_author.contains("permission     auto    built in"),
+                "{for_author}"
+            );
+            assert!(settings(&w, &Target::parse("nowhere"), None).is_err());
+        }
+        {
+            use crate::model::Stage;
+            let mut w = world();
+            let id = IssueId::new("radar", "44");
+            let radar = Scope::Project(ProjectId::new("radar"));
+            let every = [
+                ("ci", Value::Flag(false), Value::Flag(true)),
+                ("merge", text_of("rebase"), text_of("merge")),
+                ("sync_every", Value::Number(90), Value::Number(1)),
+                ("ci_every", Value::Number(45), Value::Number(1)),
+            ];
+            for (key, for_all, for_reviewers) in &every {
+                w.put(&Scope::Global, None, key, for_all, crate::settings::FILE);
+                w.put(
+                    &radar,
+                    Some(Role::Reviewer),
+                    key,
+                    for_reviewers,
+                    crate::settings::FILE,
+                );
+            }
             w.put(
                 &radar,
                 Some(Role::Reviewer),
-                key,
-                for_reviewers,
+                "machine",
+                &text_of("klatch"),
                 crate::settings::FILE,
             );
+            w.issues.get_mut(&id).expect("synced").stage = Stage::InReview { round: 1 };
+            let target = Target::parse("radar");
+            let listed = settings(&w, &target, Some(Role::Reviewer)).expect("known");
+            let view = issue(&w, &id, &unread()).expect("known");
+            assert!(view.contains("Settings for the reviewer:\n"), "{view}");
+            for (key, for_all, _) in &every {
+                let want = Some(format!("{for_all} global"));
+                assert_eq!(row(&listed, key), want, "{key}: {listed}");
+                assert_eq!(row(&view, key), want, "{key}: {view}");
+            }
+            assert_eq!(
+                w.setting_number(&id, Some(Role::Reviewer), "sync_every"),
+                w.setting_number(&id, None, "sync_every")
+            );
+            assert_eq!(w.setting_number(&id, None, "sync_every"), 90);
+            assert_eq!(row(&listed, "machine").as_deref(), Some("klatch project"));
         }
-        w.put(
-            &radar,
-            Some(Role::Reviewer),
-            "machine",
-            &text_of("klatch"),
-            crate::settings::FILE,
-        );
-        w.issues.get_mut(&id).expect("synced").stage = Stage::InReview { round: 1 };
-        let target = Target::parse("radar");
-        let listed = settings(&w, &target, Some(Role::Reviewer)).expect("known");
-        let view = issue(&w, &id, &unread()).expect("known");
-        assert!(view.contains("Settings for the reviewer:\n"), "{view}");
-        for (key, for_all, _) in &every {
-            let want = Some(format!("{for_all} global"));
-            assert_eq!(row(&listed, key), want, "{key}: {listed}");
-            assert_eq!(row(&view, key), want, "{key}: {view}");
-        }
-        assert_eq!(
-            w.setting_number(&id, Some(Role::Reviewer), "sync_every"),
-            w.setting_number(&id, None, "sync_every")
-        );
-        assert_eq!(w.setting_number(&id, None, "sync_every"), 90);
-        assert_eq!(row(&listed, "machine").as_deref(), Some("klatch project"));
     }
 
     fn text_of(value: &str) -> Value {
@@ -1935,107 +1934,107 @@ radar#44, author
     }
 
     #[test]
-    fn machine_is_listed_with_its_level_only_when_a_level_sets_it() {
-        use crate::command::Command;
-        let mut w = world();
-        let target = Target::parse("radar#44");
-        let listed = |w: &World| settings(w, &target, Some(Role::Author)).expect("known");
-        assert!(!listed(&w).contains("machine"), "{}", listed(&w));
-        for (at, role, value) in [
-            ("radar", None, "local"),
-            ("radar#44", None, "klatch"),
-            ("radar#44", Some(Role::Author), "mac"),
-        ] {
-            let set = Command::Set {
-                target: Target::parse(at),
-                role,
-                key: "machine".into(),
-                value: value.into(),
-            };
-            for e in w.events(None, &set).expect("accepted") {
-                w.apply(&e);
+    fn machine_is_listed_when_set_the_status_names_the_machine_waited_for_and_the_model_is_the_runtimes()
+     {
+        {
+            use crate::command::Command;
+            let mut w = world();
+            let target = Target::parse("radar#44");
+            let listed = |w: &World| settings(w, &target, Some(Role::Author)).expect("known");
+            assert!(!listed(&w).contains("machine"), "{}", listed(&w));
+            for (at, role, value) in [
+                ("radar", None, "local"),
+                ("radar#44", None, "klatch"),
+                ("radar#44", Some(Role::Author), "mac"),
+            ] {
+                let set = Command::Set {
+                    target: Target::parse(at),
+                    role,
+                    key: "machine".into(),
+                    value: value.into(),
+                };
+                for e in w.events(None, &set).expect("accepted") {
+                    w.apply(&e);
+                }
             }
+            assert!(
+                listed(&w).contains("  machine        mac     task, set by person\n"),
+                "{}",
+                listed(&w)
+            );
+            let reviewer = settings(&w, &target, Some(Role::Reviewer)).expect("known");
+            assert!(
+                reviewer.contains("  machine        klatch  task, set by person\n"),
+                "{reviewer}"
+            );
+            let project = settings(&w, &Target::parse("radar"), None).expect("known");
+            assert!(
+                project.contains("  machine        local   project, set by person\n"),
+                "{project}"
+            );
         }
-        assert!(
-            listed(&w).contains("  machine        mac     task, set by person\n"),
-            "{}",
-            listed(&w)
-        );
-        let reviewer = settings(&w, &target, Some(Role::Reviewer)).expect("known");
-        assert!(
-            reviewer.contains("  machine        klatch  task, set by person\n"),
-            "{reviewer}"
-        );
-        let project = settings(&w, &Target::parse("radar"), None).expect("known");
-        assert!(
-            project.contains("  machine        local   project, set by person\n"),
-            "{project}"
-        );
-    }
-
-    #[test]
-    fn the_status_names_the_machine_an_issue_waits_for() {
-        use crate::ids::{FolderId, GroupId, MachineId};
-        use crate::model::Plan;
-        let issue = |key: &str| IssueId::new("radar", key);
-        let synced = |key: &str, depends_on: Vec<IssueId>| Event::IssueSynced {
-            issue: issue(key),
-            title: format!("Issue {key}"),
-            milestone: None,
-            depends_on,
-            order: key.parse().unwrap_or_default(),
-            closed: false,
-        };
-        let mac = |key: &str| Event::SettingSet {
-            scope: Scope::Task(issue(key)),
-            role: None,
-            key: "machine".into(),
-            value: Value::Text("mac".into()),
-            by: "person".into(),
-        };
-        let planned = |key: &str| Event::PlanWritten {
-            issue: issue(key),
-            plan: Plan::default(),
-        };
-        let (mut w, _) = World::replay(&[
-            Event::ProjectAdded {
-                project: ProjectId::new("radar"),
-                tracker: "t".into(),
-                name: "city/radar".into(),
-                code_host: None,
-                repo: None,
-            },
-            Event::FolderAdded {
-                folder: FolderId::new("radar-mac"),
-                project: ProjectId::new("radar"),
-                machine: MachineId::new("mac"),
-                path: "/srv/radar".into(),
-                kind: Default::default(),
-            },
-            Event::GroupCreated {
-                group: GroupId::new("watch"),
-                name: "Night watch".into(),
-                projects: vec![ProjectId::new("radar")],
-                areas: Vec::new(),
-                milestones: Vec::new(),
-                refining_at_once: 3,
-                model: None,
-                queue_low: None,
-                investigate_every: None,
-                does: None,
-                agents: Default::default(),
-            },
-            synced("1", vec![]),
-            synced("2", vec![]),
-            synced("3", vec![issue("2")]),
-            mac("1"),
-            mac("2"),
-            mac("3"),
-            planned("1"),
-            planned("2"),
-            planned("3"),
-        ]);
-        let want = "\
+        {
+            use crate::ids::{FolderId, GroupId, MachineId};
+            use crate::model::Plan;
+            let issue = |key: &str| IssueId::new("radar", key);
+            let synced = |key: &str, depends_on: Vec<IssueId>| Event::IssueSynced {
+                issue: issue(key),
+                title: format!("Issue {key}"),
+                milestone: None,
+                depends_on,
+                order: key.parse().unwrap_or_default(),
+                closed: false,
+            };
+            let mac = |key: &str| Event::SettingSet {
+                scope: Scope::Task(issue(key)),
+                role: None,
+                key: "machine".into(),
+                value: Value::Text("mac".into()),
+                by: "person".into(),
+            };
+            let planned = |key: &str| Event::PlanWritten {
+                issue: issue(key),
+                plan: Plan::default(),
+            };
+            let (mut w, _) = World::replay(&[
+                Event::ProjectAdded {
+                    project: ProjectId::new("radar"),
+                    tracker: "t".into(),
+                    name: "city/radar".into(),
+                    code_host: None,
+                    repo: None,
+                },
+                Event::FolderAdded {
+                    folder: FolderId::new("radar-mac"),
+                    project: ProjectId::new("radar"),
+                    machine: MachineId::new("mac"),
+                    path: "/srv/radar".into(),
+                    kind: Default::default(),
+                },
+                Event::GroupCreated {
+                    group: GroupId::new("watch"),
+                    name: "Night watch".into(),
+                    projects: vec![ProjectId::new("radar")],
+                    areas: Vec::new(),
+                    milestones: Vec::new(),
+                    refining_at_once: 3,
+                    model: None,
+                    queue_low: None,
+                    investigate_every: None,
+                    does: None,
+                    agents: Default::default(),
+                },
+                synced("1", vec![]),
+                synced("2", vec![]),
+                synced("3", vec![issue("2")]),
+                mac("1"),
+                mac("2"),
+                mac("3"),
+                planned("1"),
+                planned("2"),
+                planned("3"),
+            ]);
+            let want = "\
 Projects
   radar: city/radar in t
 Machines
@@ -2059,84 +2058,83 @@ Settings
   radar#3: machine = mac, set by person
 Problems
 ";
-        assert_eq!(text(&w, &BTreeMap::new()), want);
-        for (key, role) in [("2", None), ("1", Some(Role::Reviewer))] {
-            let set = crate::command::Command::Set {
-                target: Target::Issue(issue(key)),
-                role,
-                key: "machine".into(),
-                value: "mac2".into(),
-            };
-            for e in w.events(None, &set).expect("accepted") {
-                w.apply(&e);
+            assert_eq!(text(&w, &BTreeMap::new()), want);
+            for (key, role) in [("2", None), ("1", Some(Role::Reviewer))] {
+                let set = crate::command::Command::Set {
+                    target: Target::Issue(issue(key)),
+                    role,
+                    key: "machine".into(),
+                    value: "mac2".into(),
+                };
+                for e in w.events(None, &set).expect("accepted") {
+                    w.apply(&e);
+                }
             }
-        }
-        w.apply(&Event::PullRequestReady {
-            issue: issue("1"),
-            pull: Some("7".into()),
-            pulls: Default::default(),
-            replies: Vec::new(),
-            tests: None,
-        });
-        let status = text(&w, &BTreeMap::new());
-        assert!(
-            status.contains(
-                "Waiting\n  \
+            w.apply(&Event::PullRequestReady {
+                issue: issue("1"),
+                pull: Some("7".into()),
+                pulls: Default::default(),
+                replies: Vec::new(),
+                tests: None,
+            });
+            let status = text(&w, &BTreeMap::new());
+            assert!(
+                status.contains(
+                    "Waiting\n  \
                  radar#2 waiting for a work folder on mac2 (radar has no work folder there)\n  \
                  radar#3 waiting on radar#2, not done (ready)\nAgents\n"
-            ),
-            "{status}"
-        );
-    }
-
-    #[test]
-    fn the_model_listed_is_the_one_the_roles_runtime_runs() {
-        let mut w = world();
-        let target = Target::parse("radar#44");
-        let set = |w: &mut World, scope, role, key: &str, value: &str| {
-            w.apply(&Event::SettingSet {
-                scope,
-                role,
-                key: key.into(),
-                value: Value::Text(value.into()),
-                by: "person".into(),
-            });
-        };
-        set(&mut w, Scope::Global, None, "model", "sonnet");
-        let task = || Scope::Task(IssueId::new("radar", "44"));
-        set(&mut w, task(), Some(Role::Reviewer), "runtime", "beta");
-        let listed = |w: &World, role| settings(w, &target, Some(role)).expect("known");
-        let author = listed(&w, Role::Author);
-        assert!(
-            author.contains("  model          opus    task, set by refiner-3\n"),
-            "{author}"
-        );
-        assert!(!author.contains("sonnet"), "{author}");
-        let reviewer = listed(&w, Role::Reviewer);
-        assert!(
-            reviewer.contains("  runtime        beta    task, set by person\n"),
-            "{reviewer}"
-        );
-        assert!(
-            !reviewer.contains("  model "),
-            "no model reaches a beta reviewer: {reviewer}"
-        );
-        set(&mut w, task(), Some(Role::Reviewer), "model.beta", "gpt-x");
-        let reviewer = listed(&w, Role::Reviewer);
-        assert!(
-            reviewer.contains("  model          gpt-x   task, set by person\n"),
-            "{reviewer}"
-        );
-        assert_eq!(listed(&w, Role::Author), author);
-        let status = text(&w, &BTreeMap::new());
-        assert!(
-            status.contains("  radar#44, reviewer: model.beta = gpt-x, set by person\n"),
-            "{status}"
-        );
-        assert!(
-            status.contains("  global: model.alpha = sonnet, set by person\n"),
-            "{status}"
-        );
+                ),
+                "{status}"
+            );
+        }
+        {
+            let mut w = world();
+            let target = Target::parse("radar#44");
+            let set = |w: &mut World, scope, role, key: &str, value: &str| {
+                w.apply(&Event::SettingSet {
+                    scope,
+                    role,
+                    key: key.into(),
+                    value: Value::Text(value.into()),
+                    by: "person".into(),
+                });
+            };
+            set(&mut w, Scope::Global, None, "model", "sonnet");
+            let task = || Scope::Task(IssueId::new("radar", "44"));
+            set(&mut w, task(), Some(Role::Reviewer), "runtime", "beta");
+            let listed = |w: &World, role| settings(w, &target, Some(role)).expect("known");
+            let author = listed(&w, Role::Author);
+            assert!(
+                author.contains("  model          opus    task, set by refiner-3\n"),
+                "{author}"
+            );
+            assert!(!author.contains("sonnet"), "{author}");
+            let reviewer = listed(&w, Role::Reviewer);
+            assert!(
+                reviewer.contains("  runtime        beta    task, set by person\n"),
+                "{reviewer}"
+            );
+            assert!(
+                !reviewer.contains("  model "),
+                "no model reaches a beta reviewer: {reviewer}"
+            );
+            set(&mut w, task(), Some(Role::Reviewer), "model.beta", "gpt-x");
+            let reviewer = listed(&w, Role::Reviewer);
+            assert!(
+                reviewer.contains("  model          gpt-x   task, set by person\n"),
+                "{reviewer}"
+            );
+            assert_eq!(listed(&w, Role::Author), author);
+            let status = text(&w, &BTreeMap::new());
+            assert!(
+                status.contains("  radar#44, reviewer: model.beta = gpt-x, set by person\n"),
+                "{status}"
+            );
+            assert!(
+                status.contains("  global: model.alpha = sonnet, set by person\n"),
+                "{status}"
+            );
+        }
     }
 
     /// Both listings of `w`'s issue: `temet-work settings`, then `temet-work issue`.
@@ -2175,76 +2173,76 @@ Problems
     }
 
     #[test]
-    fn a_multi_line_value_is_printed_below_its_key_and_widens_no_row() {
-        let command = "The clacks towers belong to the Grand Trunk:\n  ask before changing them.\n  The semaphore code is theirs\n  too.";
-        let without = listings(&world());
-        let widest_gap = " ".repeat("replay_budget".len() + "squash".len() + 4);
-        for (before, after) in without
-            .iter()
-            .zip(listings(&with_setting("investigate", command)))
+    fn a_multi_line_value_or_one_over_the_limit_is_printed_below_its_key() {
         {
-            let (row, below, others) = take_row(&after, "investigate");
-            assert_eq!(
-                row, "  investigate            project, set by person",
-                "{after}"
-            );
-            assert_eq!(below.join("\n"), command, "{after}");
-            assert_eq!(&others, before);
-            for line in after.lines() {
-                assert!(!line.ends_with(' '), "{line:?} in {after}");
+            let command = "The clacks towers belong to the Grand Trunk:\n  ask before changing them.\n  The semaphore code is theirs\n  too.";
+            let without = listings(&world());
+            let widest_gap = " ".repeat("replay_budget".len() + "squash".len() + 4);
+            for (before, after) in without
+                .iter()
+                .zip(listings(&with_setting("investigate", command)))
+            {
+                let (row, below, others) = take_row(&after, "investigate");
+                assert_eq!(
+                    row, "  investigate            project, set by person",
+                    "{after}"
+                );
+                assert_eq!(below.join("\n"), command, "{after}");
+                assert_eq!(&others, before);
+                for line in after.lines() {
+                    assert!(!line.ends_with(' '), "{line:?} in {after}");
+                    assert!(
+                        !line.contains(&format!("{widest_gap} ")),
+                        "{line:?} in {after}"
+                    );
+                }
+            }
+            for (value, want) in [
+                ("Mind the clacks\n", vec!["Mind the clacks"]),
+                (
+                    "Mind the towers  \r\n\r\nMind the clacks",
+                    vec!["Mind the towers", "", "Mind the clacks"],
+                ),
+            ] {
+                for after in listings(&with_setting("investigate", value)) {
+                    let (row, below, _) = take_row(&after, "investigate");
+                    assert!(row.ends_with("  project, set by person"), "{after}");
+                    assert_eq!(below, want, "{after}");
+                    assert!(!after.lines().any(|l| l.ends_with(' ')), "{after}");
+                }
+            }
+        }
+        {
+            let long = format!("/srv/{}", "r".repeat(36));
+            assert_eq!(long.chars().count(), 41);
+            let without = listings(&world());
+            for (before, after) in without
+                .iter()
+                .zip(listings(&with_setting("investigate", &long)))
+            {
+                let (row, below, others) = take_row(&after, "investigate");
+                assert_eq!(
+                    row, "  investigate            project, set by person",
+                    "{after}"
+                );
+                assert_eq!(below, [long.as_str()], "{after}");
+                assert_eq!(&others, before);
+            }
+            let fits = format!("/srv/\u{fc}berwald/{}", "r".repeat(26));
+            assert_eq!(fits.chars().count(), 40);
+            for after in listings(&with_setting("investigate", &fits)) {
+                let (row, below, _) = take_row(&after, "investigate");
+                assert_eq!(
+                    row,
+                    format!("  investigate    {fits}  project, set by person"),
+                    "{after}"
+                );
+                assert!(below.is_empty(), "{after}");
                 assert!(
-                    !line.contains(&format!("{widest_gap} ")),
-                    "{line:?} in {after}"
+                    after.contains(&format!("  merge          {:40}  built in\n", "squash")),
+                    "{after}"
                 );
             }
-        }
-        for (value, want) in [
-            ("Mind the clacks\n", vec!["Mind the clacks"]),
-            (
-                "Mind the towers  \r\n\r\nMind the clacks",
-                vec!["Mind the towers", "", "Mind the clacks"],
-            ),
-        ] {
-            for after in listings(&with_setting("investigate", value)) {
-                let (row, below, _) = take_row(&after, "investigate");
-                assert!(row.ends_with("  project, set by person"), "{after}");
-                assert_eq!(below, want, "{after}");
-                assert!(!after.lines().any(|l| l.ends_with(' ')), "{after}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_value_over_the_limit_is_printed_below_its_key() {
-        let long = format!("/srv/{}", "r".repeat(36));
-        assert_eq!(long.chars().count(), 41);
-        let without = listings(&world());
-        for (before, after) in without
-            .iter()
-            .zip(listings(&with_setting("investigate", &long)))
-        {
-            let (row, below, others) = take_row(&after, "investigate");
-            assert_eq!(
-                row, "  investigate            project, set by person",
-                "{after}"
-            );
-            assert_eq!(below, [long.as_str()], "{after}");
-            assert_eq!(&others, before);
-        }
-        let fits = format!("/srv/\u{fc}berwald/{}", "r".repeat(26));
-        assert_eq!(fits.chars().count(), 40);
-        for after in listings(&with_setting("investigate", &fits)) {
-            let (row, below, _) = take_row(&after, "investigate");
-            assert_eq!(
-                row,
-                format!("  investigate    {fits}  project, set by person"),
-                "{after}"
-            );
-            assert!(below.is_empty(), "{after}");
-            assert!(
-                after.contains(&format!("  merge          {:40}  built in\n", "squash")),
-                "{after}"
-            );
         }
     }
 
@@ -2254,273 +2252,274 @@ Problems
     }
 
     #[test]
-    fn the_issue_view_shows_its_text_above_the_plan_or_one_line_saying_why_not() {
-        let mut w = world();
-        let id = IssueId::new("radar", "44");
-        w.issues.get_mut(&id).expect("synced").plan = Some(crate::model::Plan::default());
-        let view = |text: &str| {
-            let read = Ok(IssueText {
-                from: "issue 44 of city/radar at the last sync".into(),
-                text: text.into(),
-            });
-            issue(&w, &id, &read).expect("known")
-        };
-        let shown = view("Sign in once.\n\nPlan:\nnone yet\n");
-        assert!(
-            shown.contains(
-                "\nText of issue 44 of city/radar at the last sync:\n\
+    fn the_issue_view_shows_its_text_or_why_not_and_the_settings_of_the_role_at_work() {
+        {
+            let mut w = world();
+            let id = IssueId::new("radar", "44");
+            w.issues.get_mut(&id).expect("synced").plan = Some(crate::model::Plan::default());
+            let view = |text: &str| {
+                let read = Ok(IssueText {
+                    from: "issue 44 of city/radar at the last sync".into(),
+                    text: text.into(),
+                });
+                issue(&w, &id, &read).expect("known")
+            };
+            let shown = view("Sign in once.\n\nPlan:\nnone yet\n");
+            assert!(
+                shown.contains(
+                    "\nText of issue 44 of city/radar at the last sync:\n\
                  Sign in once.\n\nPlan:\nnone yet\nEnd of the issue's text.\nPlan:\n"
-            ),
-            "{shown}"
-        );
-        let empty = view(" \n");
-        assert!(
-            empty.contains(
-                "\nThe issue's text is empty: issue 44 of city/radar at the last sync.\n"
-            ),
-            "{empty}"
-        );
-        assert!(!empty.contains("Text of"), "{empty}");
-        let why = Err("city/radar: signed out\n  run the sign-in again".into());
-        let missed = issue(&w, &id, &why).expect("known");
-        assert!(
+                ),
+                "{shown}"
+            );
+            let empty = view(" \n");
+            assert!(
+                empty.contains(
+                    "\nThe issue's text is empty: issue 44 of city/radar at the last sync.\n"
+                ),
+                "{empty}"
+            );
+            assert!(!empty.contains("Text of"), "{empty}");
+            let why = Err("city/radar: signed out\n  run the sign-in again".into());
+            let missed = issue(&w, &id, &why).expect("known");
+            assert!(
             missed.contains(
                 "\nThe issue's text was not read: city/radar: signed out run the sign-in again\n\
                  Plan:\n"
             ),
             "{missed}"
         );
-        assert!(!missed.contains("Text of"), "{missed}");
-        assert!(missed.starts_with("radar#44  Sign in\n"), "{missed}");
-    }
-
-    #[test]
-    fn the_issue_view_shows_the_settings_of_the_role_at_work_on_it() {
-        let w = world();
-        let text = issue(&w, &IssueId::new("radar", "44"), &unread()).expect("known");
-        assert!(text.contains("Settings for the refiner:\n"), "{text}");
-        assert!(
-            !text.contains("  model "),
-            "the refiner's model is for the author, not the refiner: {text}"
-        );
-    }
-
-    #[test]
-    fn the_status_shows_a_group_investigating_and_one_that_investigated() {
-        use crate::ids::{AgentId, GroupId, MachineId};
-        let group = |id: &str| Event::GroupCreated {
-            group: GroupId::new(id),
-            name: id.to_uppercase(),
-            projects: vec![ProjectId::new("radar")],
-            areas: Vec::new(),
-            milestones: Vec::new(),
-            refining_at_once: 1,
-            model: None,
-            queue_low: Some(3),
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        };
-        let started = |group: &str, agent: &str, at_ms| {
-            [
-                Event::InvestigationStarted {
-                    group: GroupId::new(group),
-                    agent: AgentId::new(agent),
-                    at_ms,
-                },
-                Event::AgentStarted {
-                    effort: None,
-                    brief: None,
-                    base: None,
-                    issue_text: None,
-                    agent: AgentId::new(agent),
-                    group: GroupId::new(group),
-                    role: Role::Investigator,
-                    issue: None,
-                    machine: MachineId::new("local"),
-                    folder: None,
-                    secret_digest: None,
-                    runtime: None,
-                    model: None,
-                    session_id: None,
-                },
-            ]
-        };
-        let filed = |key: &str| Event::IssueFiled {
-            group: GroupId::new("guard"),
-            agent: AgentId::new("investigator-1"),
-            issue: IssueId::new("radar", key),
-            title: format!("Issue {key}"),
-            milestone: None,
-            unlinked: Vec::new(),
-        };
-        let mut w = world();
-        for e in [group("guard"), group("watch")]
-            .into_iter()
-            .chain(started("guard", "investigator-1", 0))
-            .chain([filed("7"), filed("8")])
-            .chain([Event::InvestigationEnded {
-                group: GroupId::new("guard"),
-                at_ms: 1_795_784_700_000,
-                filed: 2,
-            }])
-            .chain(started("watch", "investigator-2", 1_795_784_700_000))
-        {
-            w.apply(&e);
+            assert!(!missed.contains("Text of"), "{missed}");
+            assert!(missed.starts_with("radar#44  Sign in\n"), "{missed}");
         }
-        let all = text(&w, &BTreeMap::new());
-        assert!(
-            all.contains(
-                "Groups\n  \
+        {
+            let w = world();
+            let text = issue(&w, &IssueId::new("radar", "44"), &unread()).expect("known");
+            assert!(text.contains("Settings for the refiner:\n"), "{text}");
+            assert!(
+                !text.contains("  model "),
+                "the refiner's model is for the author, not the refiner: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_shows_investigating_groups_and_counts_only_the_queue_in_scope() {
+        {
+            use crate::ids::{AgentId, GroupId, MachineId};
+            let group = |id: &str| Event::GroupCreated {
+                group: GroupId::new(id),
+                name: id.to_uppercase(),
+                projects: vec![ProjectId::new("radar")],
+                areas: Vec::new(),
+                milestones: Vec::new(),
+                refining_at_once: 1,
+                model: None,
+                queue_low: Some(3),
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
+            };
+            let started = |group: &str, agent: &str, at_ms| {
+                [
+                    Event::InvestigationStarted {
+                        group: GroupId::new(group),
+                        agent: AgentId::new(agent),
+                        at_ms,
+                    },
+                    Event::AgentStarted {
+                        effort: None,
+                        brief: None,
+                        base: None,
+                        issue_text: None,
+                        agent: AgentId::new(agent),
+                        group: GroupId::new(group),
+                        role: Role::Investigator,
+                        issue: None,
+                        machine: MachineId::new("local"),
+                        folder: None,
+                        secret_digest: None,
+                        runtime: None,
+                        model: None,
+                        session_id: None,
+                    },
+                ]
+            };
+            let filed = |key: &str| Event::IssueFiled {
+                group: GroupId::new("guard"),
+                agent: AgentId::new("investigator-1"),
+                issue: IssueId::new("radar", key),
+                title: format!("Issue {key}"),
+                milestone: None,
+                unlinked: Vec::new(),
+            };
+            let mut w = world();
+            for e in [group("guard"), group("watch")]
+                .into_iter()
+                .chain(started("guard", "investigator-1", 0))
+                .chain([filed("7"), filed("8")])
+                .chain([Event::InvestigationEnded {
+                    group: GroupId::new("guard"),
+                    at_ms: 1_795_784_700_000,
+                    filed: 2,
+                }])
+                .chain(started("watch", "investigator-2", 1_795_784_700_000))
+            {
+                w.apply(&e);
+            }
+            let all = text(&w, &BTreeMap::new());
+            assert!(
+                all.contains(
+                    "Groups\n  \
                  guard (GUARD): radar; every milestone; does refine, author, review, arbitrate, \
                  investigate; refines 1 at a time; 1 in its queue, investigates below 3; last \
                  investigated 2026-11-27 13:05 UTC, filed 2 issues\n  \
                  watch (WATCH): radar; every milestone; does refine, author, review, arbitrate, \
                  investigate; refines 1 at a time; 0 in its queue, investigates below 3; \
                  investigating: investigator-2\n"
-            ),
-            "{all}"
-        );
-        assert!(all.contains("  investigator-2: idle (on local)\n"), "{all}");
-    }
-
-    #[test]
-    fn the_status_counts_only_the_queue_in_scope() {
-        use crate::ids::{GroupId, MilestoneId};
-        let ankh = ProjectId::new("ankh");
-        let mut w = World::default();
-        w.apply(&Event::ProjectAdded {
-            project: ankh.clone(),
-            tracker: "t".into(),
-            name: "city/ankh".into(),
-            code_host: None,
-            repo: None,
-        });
-        w.apply(&Event::GroupCreated {
-            group: GroupId::new("watch"),
-            name: "Night watch".into(),
-            projects: vec![ankh],
-            areas: Vec::new(),
-            milestones: vec![MilestoneId::new("First")],
-            refining_at_once: 1,
-            model: None,
-            queue_low: Some(8),
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        });
-        let sync = |key: u64, milestone: &str| Event::IssueSynced {
-            issue: IssueId::new("ankh", key.to_string()),
-            title: format!("Issue {key}"),
-            milestone: Some(MilestoneId::new(milestone)),
-            depends_on: Vec::new(),
-            order: key,
-            closed: false,
-        };
-        for key in 1..=12 {
-            w.apply(&sync(key, "First"));
-            w.apply(&Event::PlanWritten {
-                issue: IssueId::new("ankh", key.to_string()),
-                plan: Default::default(),
-            });
+                ),
+                "{all}"
+            );
+            assert!(all.contains("  investigator-2: idle (on local)\n"), "{all}");
         }
-        for key in 3..=12 {
-            w.apply(&sync(key, "Later"));
-        }
-        let all = text(&w, &BTreeMap::new());
-        assert!(
-            all.contains(
-                "\n  watch (Night watch): ankh; First; does refine, author, review, arbitrate, \
-                 investigate; refines 1 at a time; 2 in its queue, investigates below 8\n"
-            ),
-            "{all}"
-        );
-    }
-
-    #[test]
-    fn the_status_names_an_out_of_scope_dependency() {
-        use crate::ids::{GroupId, MachineId, MilestoneId};
-        let ankh = ProjectId::new("ankh");
-        let mut w = World::default();
-        for (id, name) in [("ankh", "city/ankh"), ("klatch", "desert/klatch")] {
+        {
+            use crate::ids::{GroupId, MilestoneId};
+            let ankh = ProjectId::new("ankh");
+            let mut w = World::default();
             w.apply(&Event::ProjectAdded {
-                project: ProjectId::new(id),
+                project: ankh.clone(),
                 tracker: "t".into(),
-                name: name.into(),
+                name: "city/ankh".into(),
                 code_host: None,
                 repo: None,
             });
-        }
-        w.apply(&Event::FolderAdded {
-            folder: crate::ids::FolderId::new("f1"),
-            project: ankh.clone(),
-            machine: MachineId::new("morpork"),
-            path: "/srv/ankh/f1".into(),
-            kind: Default::default(),
-        });
-        w.apply(&Event::GroupCreated {
-            group: GroupId::new("watch"),
-            name: "Night watch".into(),
-            projects: vec![ankh],
-            areas: Vec::new(),
-            milestones: vec![MilestoneId::new("First")],
-            refining_at_once: 1,
-            model: None,
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        });
-        w.apply(&Event::GroupCreated {
-            group: GroupId::new("guard"),
-            name: "Day watch".into(),
-            projects: vec![ProjectId::new("ankh")],
-            areas: Vec::new(),
-            milestones: vec![MilestoneId::new("Later")],
-            refining_at_once: 1,
-            model: None,
-            queue_low: None,
-            investigate_every: None,
-            does: Some(vec![crate::model::Step::Author]),
-            agents: Default::default(),
-        });
-        w.apply(&Event::SettingSet {
-            scope: crate::settings::Scope::Task(IssueId::new("ankh", "2")),
-            role: Some(Role::Author),
-            key: "machine".into(),
-            value: crate::settings::Value::Text("mac".into()),
-            by: "person".into(),
-        });
-        let later = IssueId::new("ankh", "100");
-        let uncovered = IssueId::new("klatch", "3");
-        let sync = |issue: &IssueId, milestone: Option<&str>, depends_on: Vec<IssueId>| {
-            Event::IssueSynced {
-                issue: issue.clone(),
-                title: format!("Issue {}", issue.key),
-                milestone: milestone.map(MilestoneId::new),
-                depends_on,
-                order: 1,
-                closed: false,
-            }
-        };
-        w.apply(&sync(&later, Some("Later"), Vec::new()));
-        w.apply(&sync(&uncovered, None, Vec::new()));
-        for (key, depends_on) in [
-            ("1", vec![later.clone(), uncovered.clone()]),
-            ("2", Vec::new()),
-            ("4", vec![IssueId::new("ankh", "2")]),
-        ] {
-            let issue = IssueId::new("ankh", key);
-            w.apply(&sync(&issue, Some("First"), depends_on));
-            w.apply(&Event::PlanWritten {
-                issue,
-                plan: Default::default(),
+            w.apply(&Event::GroupCreated {
+                group: GroupId::new("watch"),
+                name: "Night watch".into(),
+                projects: vec![ankh],
+                areas: Vec::new(),
+                milestones: vec![MilestoneId::new("First")],
+                refining_at_once: 1,
+                model: None,
+                queue_low: Some(8),
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
             });
+            let sync = |key: u64, milestone: &str| Event::IssueSynced {
+                issue: IssueId::new("ankh", key.to_string()),
+                title: format!("Issue {key}"),
+                milestone: Some(MilestoneId::new(milestone)),
+                depends_on: Vec::new(),
+                order: key,
+                closed: false,
+            };
+            for key in 1..=12 {
+                w.apply(&sync(key, "First"));
+                w.apply(&Event::PlanWritten {
+                    issue: IssueId::new("ankh", key.to_string()),
+                    plan: Default::default(),
+                });
+            }
+            for key in 3..=12 {
+                w.apply(&sync(key, "Later"));
+            }
+            let all = text(&w, &BTreeMap::new());
+            assert!(
+                all.contains(
+                    "\n  watch (Night watch): ankh; First; does refine, author, review, arbitrate, \
+                 investigate; refines 1 at a time; 2 in its queue, investigates below 8\n"
+                ),
+                "{all}"
+            );
         }
-        let all = text(&w, &BTreeMap::new());
-        assert!(
-            all.contains(
-                "Waiting\n  \
+    }
+
+    #[test]
+    fn the_status_names_an_out_of_scope_dependency_and_who_made_each_event() {
+        {
+            use crate::ids::{GroupId, MachineId, MilestoneId};
+            let ankh = ProjectId::new("ankh");
+            let mut w = World::default();
+            for (id, name) in [("ankh", "city/ankh"), ("klatch", "desert/klatch")] {
+                w.apply(&Event::ProjectAdded {
+                    project: ProjectId::new(id),
+                    tracker: "t".into(),
+                    name: name.into(),
+                    code_host: None,
+                    repo: None,
+                });
+            }
+            w.apply(&Event::FolderAdded {
+                folder: crate::ids::FolderId::new("f1"),
+                project: ankh.clone(),
+                machine: MachineId::new("morpork"),
+                path: "/srv/ankh/f1".into(),
+                kind: Default::default(),
+            });
+            w.apply(&Event::GroupCreated {
+                group: GroupId::new("watch"),
+                name: "Night watch".into(),
+                projects: vec![ankh],
+                areas: Vec::new(),
+                milestones: vec![MilestoneId::new("First")],
+                refining_at_once: 1,
+                model: None,
+                queue_low: None,
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
+            });
+            w.apply(&Event::GroupCreated {
+                group: GroupId::new("guard"),
+                name: "Day watch".into(),
+                projects: vec![ProjectId::new("ankh")],
+                areas: Vec::new(),
+                milestones: vec![MilestoneId::new("Later")],
+                refining_at_once: 1,
+                model: None,
+                queue_low: None,
+                investigate_every: None,
+                does: Some(vec![crate::model::Step::Author]),
+                agents: Default::default(),
+            });
+            w.apply(&Event::SettingSet {
+                scope: crate::settings::Scope::Task(IssueId::new("ankh", "2")),
+                role: Some(Role::Author),
+                key: "machine".into(),
+                value: crate::settings::Value::Text("mac".into()),
+                by: "person".into(),
+            });
+            let later = IssueId::new("ankh", "100");
+            let uncovered = IssueId::new("klatch", "3");
+            let sync = |issue: &IssueId, milestone: Option<&str>, depends_on: Vec<IssueId>| {
+                Event::IssueSynced {
+                    issue: issue.clone(),
+                    title: format!("Issue {}", issue.key),
+                    milestone: milestone.map(MilestoneId::new),
+                    depends_on,
+                    order: 1,
+                    closed: false,
+                }
+            };
+            w.apply(&sync(&later, Some("Later"), Vec::new()));
+            w.apply(&sync(&uncovered, None, Vec::new()));
+            for (key, depends_on) in [
+                ("1", vec![later.clone(), uncovered.clone()]),
+                ("2", Vec::new()),
+                ("4", vec![IssueId::new("ankh", "2")]),
+            ] {
+                let issue = IssueId::new("ankh", key);
+                w.apply(&sync(&issue, Some("First"), depends_on));
+                w.apply(&Event::PlanWritten {
+                    issue,
+                    plan: Default::default(),
+                });
+            }
+            let all = text(&w, &BTreeMap::new());
+            assert!(
+                all.contains(
+                    "Waiting\n  \
                  ankh#2 waiting for a work folder on mac (ankh has no work folder there)\n  \
                  ankh#1 waiting on ankh#100, out of scope (Later is not a milestone of watch)\n  \
                  ankh#1 waiting on klatch#3, out of scope (no group covers it)\n  \
@@ -2528,27 +2527,26 @@ Problems
                  ankh#100 waits: no group refines ankh's Later issues\n  \
                  klatch#3 waits: no group refines klatch's issues with no milestone\n\
                  Agents\n"
-            ),
-            "{all}"
-        );
-    }
-
-    #[test]
-    fn the_status_lists_each_event_with_who_made_it() {
-        let w = world();
-        let all = text(&w, &BTreeMap::new());
-        assert!(
-            all.contains("  global: runtime = alpha, set by file\n"),
-            "{all}"
-        );
-        assert!(
-            all.contains("  radar#44, author: model.alpha = opus, set by refiner-3\n"),
-            "{all}"
-        );
-        assert!(
-            all.contains("  radar, reviewer: permission = plan, set by person\n"),
-            "{all}"
-        );
+                ),
+                "{all}"
+            );
+        }
+        {
+            let w = world();
+            let all = text(&w, &BTreeMap::new());
+            assert!(
+                all.contains("  global: runtime = alpha, set by file\n"),
+                "{all}"
+            );
+            assert!(
+                all.contains("  radar#44, author: model.alpha = opus, set by refiner-3\n"),
+                "{all}"
+            );
+            assert!(
+                all.contains("  radar, reviewer: permission = plan, set by person\n"),
+                "{all}"
+            );
+        }
     }
 }
 
@@ -2607,75 +2605,76 @@ mod closed_issues {
     }
 
     #[test]
-    fn closed_lists_every_issue_a_person_closed_in_the_briefs_order() {
-        let mut w = world();
-        for is_closed in [false, true] {
-            sync(&mut w, 3, "Wind the clock", 3, is_closed);
-        }
-        let one = w.issues.remove(&IssueId::new("ankh", "3")).expect("closed");
-        let mut expected = Vec::new();
-        for n in 0..1100 {
-            let mut issue = one.clone();
-            issue.id = IssueId::new("ankh", (2100 - n).to_string());
-            issue.title = format!("{:-<100}", format!("Wind {} ", issue.id));
-            issue.order = n;
-            expected.push(format!("{} {}", issue.id, issue.title));
-            w.issues.insert(issue.id.clone(), issue);
-        }
-        sync(&mut w, 4, "Sweep the yard", 2000, false);
-        let swept = IssueId::new("ankh", "4");
-        w.issues.get_mut(&swept).expect("held").stage = Stage::Merging;
-        w.apply(&Event::Merged {
-            issue: swept,
-            repo: None,
-        });
-        for is_closed in [false, true, false] {
-            sync(&mut w, 8, "Paint the door", 2001, is_closed);
-        }
+    fn closed_lists_each_persons_closed_issue_cleaned_in_order_says_none_and_refuses_an_unknown_group()
+     {
+        {
+            let mut w = world();
+            for is_closed in [false, true] {
+                sync(&mut w, 3, "Wind the clock", 3, is_closed);
+            }
+            let one = w.issues.remove(&IssueId::new("ankh", "3")).expect("closed");
+            let mut expected = Vec::new();
+            for n in 0..1100 {
+                let mut issue = one.clone();
+                issue.id = IssueId::new("ankh", (2100 - n).to_string());
+                issue.title = format!("{:-<100}", format!("Wind {} ", issue.id));
+                issue.order = n;
+                expected.push(format!("{} {}", issue.id, issue.title));
+                w.issues.insert(issue.id.clone(), issue);
+            }
+            sync(&mut w, 4, "Sweep the yard", 2000, false);
+            let swept = IssueId::new("ankh", "4");
+            w.issues.get_mut(&swept).expect("held").stage = Stage::Merging;
+            w.apply(&Event::Merged {
+                issue: swept,
+                repo: None,
+            });
+            for is_closed in [false, true, false] {
+                sync(&mut w, 8, "Paint the door", 2001, is_closed);
+            }
 
-        let text = closed(&w, &group("watch")).expect("the group");
-        assert_eq!(text.lines().collect::<Vec<_>>(), expected);
-        w.apply(&Event::InvestigationStarted {
-            group: group("watch"),
-            agent: AgentId::new("investigator-1"),
-            at_ms: 0,
-        });
-        let launch = w.launch_investigator(&group("watch")).expect("launch");
-        let listed: Vec<&str> = launch
-            .brief
-            .task
-            .lines()
-            .filter_map(|l| l.strip_prefix("- "))
-            .filter(|l| l.starts_with("ankh#"))
-            .collect();
-        assert!(!listed.is_empty());
-        assert_eq!(listed, expected[..listed.len()]);
-    }
-
-    #[test]
-    fn closed_says_when_there_is_none_and_refuses_an_unknown_group() {
-        let w = world();
-        assert_eq!(
-            closed(&w, &group("guild")).as_deref(),
-            Some("A person closed no issue in the projects and areas guild takes issues from.\n")
-        );
-        assert_eq!(closed(&w, &group("wizards")), None);
-        let ask = |id: &str| w.events(None, &Command::Closed { group: group(id) });
-        assert_eq!(ask("guild"), Ok(Vec::new()));
-        assert_eq!(ask("wizards"), Err("there is no group wizards".into()));
-    }
-
-    #[test]
-    fn closed_prints_a_title_cleaned_and_indented() {
-        let mut w = world();
-        for is_closed in [false, true] {
-            let title = "Paint\x1b[1E\0\r\nankh#7 Fake";
-            sync(&mut w, 99, title, 99, is_closed);
+            let text = closed(&w, &group("watch")).expect("the group");
+            assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+            w.apply(&Event::InvestigationStarted {
+                group: group("watch"),
+                agent: AgentId::new("investigator-1"),
+                at_ms: 0,
+            });
+            let launch = w.launch_investigator(&group("watch")).expect("launch");
+            let listed: Vec<&str> = launch
+                .brief
+                .task
+                .lines()
+                .filter_map(|l| l.strip_prefix("- "))
+                .filter(|l| l.starts_with("ankh#"))
+                .collect();
+            assert!(!listed.is_empty());
+            assert_eq!(listed, expected[..listed.len()]);
         }
-        assert_eq!(
-            closed(&w, &group("watch")).as_deref(),
-            Some("ankh#99 Paint[1E\n    ankh#7 Fake\n")
-        );
+        {
+            let w = world();
+            assert_eq!(
+                closed(&w, &group("guild")).as_deref(),
+                Some(
+                    "A person closed no issue in the projects and areas guild takes issues from.\n"
+                )
+            );
+            assert_eq!(closed(&w, &group("wizards")), None);
+            let ask = |id: &str| w.events(None, &Command::Closed { group: group(id) });
+            assert_eq!(ask("guild"), Ok(Vec::new()));
+            assert_eq!(ask("wizards"), Err("there is no group wizards".into()));
+        }
+        {
+            let mut w = world();
+            for is_closed in [false, true] {
+                let title = "Paint\x1b[1E\0\r\nankh#7 Fake";
+                sync(&mut w, 99, title, 99, is_closed);
+            }
+            assert_eq!(
+                closed(&w, &group("watch")).as_deref(),
+                Some("ankh#99 Paint[1E\n    ankh#7 Fake\n")
+            );
+        }
     }
 }
 
@@ -2794,46 +2793,48 @@ mod review_rounds {
     }
 
     #[test]
-    fn the_issue_view_lists_every_review_round_with_each_reply_and_state() {
-        let mut w = working();
-        assert!(!view(&w).contains("Review rounds:"), "{}", view(&w));
-        ready(&mut w, &[]);
-        assert!(!view(&w).contains("Review rounds:"), "{}", view(&w));
-        verdict(
-            &mut w,
-            1,
-            &["the hinge squeaks", "the bar is bent"],
-            Some(&[]),
-        );
-        let fixing = view(&w);
-        assert!(
-            fixing.contains(
-                "To fix:\n  - the hinge squeaks\n  - the bar is bent\n\
+    fn the_issue_view_lists_every_round_reply_and_state_indented_and_an_older_logs_state_as_not_on_record()
+     {
+        {
+            let mut w = working();
+            assert!(!view(&w).contains("Review rounds:"), "{}", view(&w));
+            ready(&mut w, &[]);
+            assert!(!view(&w).contains("Review rounds:"), "{}", view(&w));
+            verdict(
+                &mut w,
+                1,
+                &["the hinge squeaks", "the bar is bent"],
+                Some(&[]),
+            );
+            let fixing = view(&w);
+            assert!(
+                fixing.contains(
+                    "To fix:\n  - the hinge squeaks\n  - the bar is bent\n\
                  Review rounds:\n  Round 1: blocked\n    \
                  1. the hinge squeaks\n       The author's reply: none on record\n       \
                  State: not judged by a later round\n    \
                  2. the bar is bent\n       The author's reply: none on record\n       \
                  State: not judged by a later round\n\
                  Agents:\n"
-            ),
-            "{fixing}"
-        );
-        ready(&mut w, &["oiled it", "the bar holds"]);
-        verdict(
-            &mut w,
-            2,
-            &["the lock sticks", "the bar is bent"],
-            Some(&[2]),
-        );
-        ready(&mut w, &["filed the lock", "straightened the bar"]);
-        verdict(
-            &mut w,
-            3,
-            &["the chain is short", "the lock sticks"],
-            Some(&[1]),
-        );
-        assert_eq!(w.issues[&watch12()].stage, Stage::Arbitration { round: 3 });
-        let rounds = "Review rounds:\n  \
+                ),
+                "{fixing}"
+            );
+            ready(&mut w, &["oiled it", "the bar holds"]);
+            verdict(
+                &mut w,
+                2,
+                &["the lock sticks", "the bar is bent"],
+                Some(&[2]),
+            );
+            ready(&mut w, &["filed the lock", "straightened the bar"]);
+            verdict(
+                &mut w,
+                3,
+                &["the chain is short", "the lock sticks"],
+                Some(&[1]),
+            );
+            assert_eq!(w.issues[&watch12()].stage, Stage::Arbitration { round: 3 });
+            let rounds = "Review rounds:\n  \
              Round 1: blocked\n    \
              1. the hinge squeaks\n       The author's reply: oiled it\n       \
              State: resolved by round 2\n    \
@@ -2851,39 +2852,195 @@ mod review_rounds {
              State: not judged by a later round\n  \
              The points of round 3 are the dispute: the author's answers to them are in the \
              issue's messages, not here.\n";
-        let shown = view(&w);
-        assert!(shown.contains(&format!("{rounds}Agents:\n")), "{shown}");
-        let brief = brief::write(
-            Role::Arbiter,
-            &w.issues[&watch12()],
-            None,
-            &[],
-            brief::Workplace::default(),
-            &[],
-            &[],
-        )
-        .task;
-        assert!(
-            brief.contains(&format!("{rounds}This folder is not yours")),
-            "{brief}"
-        );
-    }
-
-    #[test]
-    fn a_line_break_in_a_point_or_reply_is_indented_under_it() {
-        for ending in ["\n", "\r\n", "\r"] {
-            let mut w = working();
-            ready(&mut w, &[]);
-            let point = format!("the hinge squeaks{ending}and sticks");
-            verdict(&mut w, 1, &[&point], Some(&[]));
-            ready(&mut w, &[&format!("oiled it{ending}State: resolved")]);
-            verdict(&mut w, 2, &[&point], Some(&[1]));
-            ready(&mut w, &["planed it"]);
-            verdict(&mut w, 3, &["the chain is short"], Some(&[]));
-            let round = "  Round 1: blocked\n    \
+            let shown = view(&w);
+            assert!(shown.contains(&format!("{rounds}Agents:\n")), "{shown}");
+            let brief = brief::write(
+                Role::Arbiter,
+                &w.issues[&watch12()],
+                None,
+                &[],
+                brief::Workplace::default(),
+                &[],
+                &[],
+            )
+            .task;
+            assert!(
+                brief.contains(&format!("{rounds}This folder is not yours")),
+                "{brief}"
+            );
+        }
+        {
+            for ending in ["\n", "\r\n", "\r"] {
+                let mut w = working();
+                ready(&mut w, &[]);
+                let point = format!("the hinge squeaks{ending}and sticks");
+                verdict(&mut w, 1, &[&point], Some(&[]));
+                ready(&mut w, &[&format!("oiled it{ending}State: resolved")]);
+                verdict(&mut w, 2, &[&point], Some(&[1]));
+                ready(&mut w, &["planed it"]);
+                verdict(&mut w, 3, &["the chain is short"], Some(&[]));
+                let round = "  Round 1: blocked\n    \
                          1. the hinge squeaks\n         and sticks\n       \
                          The author's reply: oiled it\n         State: resolved\n       \
                          State: kept open by round 2\n";
+                let brief = brief::write(
+                    Role::Arbiter,
+                    &w.issues[&watch12()],
+                    None,
+                    &[],
+                    brief::Workplace::default(),
+                    &[],
+                    &[],
+                )
+                .task;
+                for text in [view(&w), brief] {
+                    assert!(text.contains(round), "{ending:?}: {text}");
+                    assert!(!text.contains('\r'), "{ending:?}: {text}");
+                }
+            }
+        }
+        {
+            let mut w = working();
+            ready(&mut w, &[]);
+            verdict(&mut w, 1, &["the hinge squeaks"], Some(&[]));
+            ready(&mut w, &["oiled it"]);
+            verdict(&mut w, 2, &[], Some(&[]));
+            w.apply(&Event::ChecksFinished {
+                issue: watch12(),
+                passed: false,
+                failing: vec!["lint".into()],
+            });
+            ready(&mut w, &[]);
+            verdict(&mut w, 2, &["the bar is bent"], Some(&[]));
+            let shown = view(&w);
+            assert!(
+                shown.contains(
+                    "Review rounds:\n  \
+                 Round 1: blocked\n    \
+                 1. the hinge squeaks\n       The author's reply: oiled it\n       \
+                 State: resolved by round 2\n  \
+                 Round 2: approved\n  \
+                 Round 2: blocked\n    \
+                 1. the bar is bent\n       The author's reply: none on record\n       \
+                 State: not judged by a later round\n\
+                 Agents:\n"
+                ),
+                "{shown}"
+            );
+            ready(&mut w, &["straightened it"]);
+            verdict(&mut w, 3, &["the chain is short"], Some(&[]));
+            w.apply(&Event::ChecksFinished {
+                issue: watch12(),
+                passed: false,
+                failing: Vec::new(),
+            });
+            ready(&mut w, &["a longer chain"]);
+            verdict(&mut w, 3, &[], Some(&[]));
+            let shown = view(&w);
+            assert!(
+                shown.contains(
+                    "  Round 3: blocked\n    \
+                 1. the chain is short\n       The author's reply: a longer chain\n       \
+                 State: resolved by the later round 3\n  \
+                 Round 3: approved\n"
+                ),
+                "{shown}"
+            );
+        }
+        {
+            let mut w = working();
+            ready(&mut w, &[]);
+            verdict(&mut w, 1, &["the hinge squeaks"], None);
+            ready(&mut w, &[]);
+            verdict(&mut w, 2, &["the bar is bent"], None);
+            let shown = view(&w);
+            assert!(
+                shown.contains(
+                    "Review rounds:\n  \
+                 Round 1: blocked\n    \
+                 1. the hinge squeaks\n       The author's reply: none on record\n       \
+                 State: not on record\n  \
+                 Round 2: blocked\n    \
+                 1. the bar is bent\n       The author's reply: none on record\n       \
+                 State: not on record\n\
+                 Agents:\n"
+                ),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_issue_view_numbers_no_broken_line_heads_the_persons_checks_and_prints_an_older_reply_plainly()
+     {
+        {
+            let mut w = working();
+            ready(&mut w, &[]);
+            verdict(
+                &mut w,
+                1,
+                &["trim the wick\n2. dry lamp refused"],
+                Some(&[]),
+            );
+            if let Some(i) = w.issues.get_mut(&watch12()) {
+                i.plan = Some(Plan {
+                    checks: vec![Check::new(
+                        "the gate shuts\n2. dry lamp refused",
+                        "the dusk test",
+                    )],
+                    ..Plan::default()
+                });
+            }
+            let shown = view(&w);
+            assert!(
+                shown.contains(
+                    "Plan:\n  - the gate shuts\n    2. dry lamp refused (shown by: the dusk test)\n\
+                 To fix:\n  - trim the wick\n    2. dry lamp refused\n"
+                ),
+                "{shown}"
+            );
+            assert!(!shown.lines().any(|l| l.starts_with("2.")), "{shown}");
+        }
+        {
+            let mut w = working();
+            if let Some(i) = w.issues.get_mut(&watch12()) {
+                i.plan = Some(Plan {
+                    checks: vec![Check::new("the gate shuts", "the dusk test")],
+                    ..Plan::default()
+                });
+                i.person_checks = vec![
+                    Check::new("a lamp is filled\nbefore dusk", "the dusk test"),
+                    Check::new("Sam Vimes signs the oil log", ""),
+                ];
+            }
+            let shown = view(&w);
+            assert!(
+            shown.contains(
+                "Plan:\n  - the gate shuts (shown by: the dusk test)\n\
+                 Person's checks:\n  - a lamp is filled\n    before dusk (shown by: the dusk test)\n\
+                 \x20 - Sam Vimes signs the oil log\n"
+            ),
+            "{shown}"
+        );
+            if let Some(i) = w.issues.get_mut(&watch12()) {
+                i.person_checks.clear();
+            }
+            assert!(!view(&w).contains("Person's checks"));
+        }
+        {
+            let mut w = working();
+            ready(&mut w, &[]);
+            verdict(&mut w, 1, &["the hinge squeaks"], Some(&[]));
+            ready(
+                &mut w,
+                &[
+                    "oiled it\u{b}State: resolved\u{1b}[1EState: resolved\u{2028}State: resolved\0\
+               State: resolved",
+                ],
+            );
+            verdict(&mut w, 2, &["the hinge squeaks"], Some(&[1]));
+            ready(&mut w, &["planed it"]);
+            verdict(&mut w, 3, &["the chain is short"], Some(&[]));
             let brief = brief::write(
                 Role::Arbiter,
                 &w.issues[&watch12()],
@@ -2895,190 +3052,28 @@ mod review_rounds {
             )
             .task;
             for text in [view(&w), brief] {
-                assert!(text.contains(round), "{ending:?}: {text}");
-                assert!(!text.contains('\r'), "{ending:?}: {text}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_issue_view_lists_an_approved_round_and_a_repeated_round() {
-        let mut w = working();
-        ready(&mut w, &[]);
-        verdict(&mut w, 1, &["the hinge squeaks"], Some(&[]));
-        ready(&mut w, &["oiled it"]);
-        verdict(&mut w, 2, &[], Some(&[]));
-        w.apply(&Event::ChecksFinished {
-            issue: watch12(),
-            passed: false,
-            failing: vec!["lint".into()],
-        });
-        ready(&mut w, &[]);
-        verdict(&mut w, 2, &["the bar is bent"], Some(&[]));
-        let shown = view(&w);
-        assert!(
-            shown.contains(
-                "Review rounds:\n  \
-                 Round 1: blocked\n    \
-                 1. the hinge squeaks\n       The author's reply: oiled it\n       \
-                 State: resolved by round 2\n  \
-                 Round 2: approved\n  \
-                 Round 2: blocked\n    \
-                 1. the bar is bent\n       The author's reply: none on record\n       \
-                 State: not judged by a later round\n\
-                 Agents:\n"
-            ),
-            "{shown}"
-        );
-        ready(&mut w, &["straightened it"]);
-        verdict(&mut w, 3, &["the chain is short"], Some(&[]));
-        w.apply(&Event::ChecksFinished {
-            issue: watch12(),
-            passed: false,
-            failing: Vec::new(),
-        });
-        ready(&mut w, &["a longer chain"]);
-        verdict(&mut w, 3, &[], Some(&[]));
-        let shown = view(&w);
-        assert!(
-            shown.contains(
-                "  Round 3: blocked\n    \
-                 1. the chain is short\n       The author's reply: a longer chain\n       \
-                 State: resolved by the later round 3\n  \
-                 Round 3: approved\n"
-            ),
-            "{shown}"
-        );
-    }
-
-    #[test]
-    fn the_issue_view_says_a_state_from_an_older_log_is_not_on_record() {
-        let mut w = working();
-        ready(&mut w, &[]);
-        verdict(&mut w, 1, &["the hinge squeaks"], None);
-        ready(&mut w, &[]);
-        verdict(&mut w, 2, &["the bar is bent"], None);
-        let shown = view(&w);
-        assert!(
-            shown.contains(
-                "Review rounds:\n  \
-                 Round 1: blocked\n    \
-                 1. the hinge squeaks\n       The author's reply: none on record\n       \
-                 State: not on record\n  \
-                 Round 2: blocked\n    \
-                 1. the bar is bent\n       The author's reply: none on record\n       \
-                 State: not on record\n\
-                 Agents:\n"
-            ),
-            "{shown}"
-        );
-    }
-
-    #[test]
-    fn a_line_break_in_a_check_or_a_fix_point_makes_no_numbered_line_in_the_issue_view() {
-        let mut w = working();
-        ready(&mut w, &[]);
-        verdict(
-            &mut w,
-            1,
-            &["trim the wick\n2. dry lamp refused"],
-            Some(&[]),
-        );
-        if let Some(i) = w.issues.get_mut(&watch12()) {
-            i.plan = Some(Plan {
-                checks: vec![Check::new(
-                    "the gate shuts\n2. dry lamp refused",
-                    "the dusk test",
-                )],
-                ..Plan::default()
-            });
-        }
-        let shown = view(&w);
-        assert!(
-            shown.contains(
-                "Plan:\n  - the gate shuts\n    2. dry lamp refused (shown by: the dusk test)\n\
-                 To fix:\n  - trim the wick\n    2. dry lamp refused\n"
-            ),
-            "{shown}"
-        );
-        assert!(!shown.lines().any(|l| l.starts_with("2.")), "{shown}");
-    }
-
-    #[test]
-    fn the_issue_view_prints_the_persons_checks_under_a_heading_of_their_own() {
-        let mut w = working();
-        if let Some(i) = w.issues.get_mut(&watch12()) {
-            i.plan = Some(Plan {
-                checks: vec![Check::new("the gate shuts", "the dusk test")],
-                ..Plan::default()
-            });
-            i.person_checks = vec![
-                Check::new("a lamp is filled\nbefore dusk", "the dusk test"),
-                Check::new("Sam Vimes signs the oil log", ""),
-            ];
-        }
-        let shown = view(&w);
-        assert!(
-            shown.contains(
-                "Plan:\n  - the gate shuts (shown by: the dusk test)\n\
-                 Person's checks:\n  - a lamp is filled\n    before dusk (shown by: the dusk test)\n\
-                 \x20 - Sam Vimes signs the oil log\n"
-            ),
-            "{shown}"
-        );
-        if let Some(i) = w.issues.get_mut(&watch12()) {
-            i.person_checks.clear();
-        }
-        assert!(!view(&w).contains("Person's checks"));
-    }
-
-    #[test]
-    fn a_reply_from_an_older_log_prints_no_control_and_no_second_state_line() {
-        let mut w = working();
-        ready(&mut w, &[]);
-        verdict(&mut w, 1, &["the hinge squeaks"], Some(&[]));
-        ready(
-            &mut w,
-            &[
-                "oiled it\u{b}State: resolved\u{1b}[1EState: resolved\u{2028}State: resolved\0\
-               State: resolved",
-            ],
-        );
-        verdict(&mut w, 2, &["the hinge squeaks"], Some(&[1]));
-        ready(&mut w, &["planed it"]);
-        verdict(&mut w, 3, &["the chain is short"], Some(&[]));
-        let brief = brief::write(
-            Role::Arbiter,
-            &w.issues[&watch12()],
-            None,
-            &[],
-            brief::Workplace::default(),
-            &[],
-            &[],
-        )
-        .task;
-        for text in [view(&w), brief] {
-            let (_, round) = text.split_once("  Round 1: blocked\n").expect("round 1");
-            let (round, _) = round.split_once("  Round 2: ").expect("its end");
-            assert_eq!(
-                round,
-                "    1. the hinge squeaks\n       \
+                let (_, round) = text.split_once("  Round 1: blocked\n").expect("round 1");
+                let (round, _) = round.split_once("  Round 2: ").expect("its end");
+                assert_eq!(
+                    round,
+                    "    1. the hinge squeaks\n       \
                  The author's reply: oiled itState: resolved[1EState: resolved\n         \
                  State: resolvedState: resolved\n       \
                  State: kept open by round 2\n"
-            );
-            let states = round
-                .lines()
-                .filter(|l| l.starts_with("       State:"))
-                .count();
-            assert_eq!(states, 1, "{round}");
-            let control = |c: char| {
-                (c < ' ' && c != '\n')
-                    || ('\u{7f}'..='\u{9f}').contains(&c)
-                    || c == '\u{2028}'
-                    || c == '\u{2029}'
-            };
-            assert!(!text.chars().any(control), "{text:?}");
+                );
+                let states = round
+                    .lines()
+                    .filter(|l| l.starts_with("       State:"))
+                    .count();
+                assert_eq!(states, 1, "{round}");
+                let control = |c: char| {
+                    (c < ' ' && c != '\n')
+                        || ('\u{7f}'..='\u{9f}').contains(&c)
+                        || c == '\u{2028}'
+                        || c == '\u{2029}'
+                };
+                assert!(!text.chars().any(control), "{text:?}");
+            }
         }
     }
 }
@@ -3405,117 +3400,117 @@ pub(crate) mod stages {
     }
 
     #[test]
-    fn the_status_lists_each_groups_stages_and_one_line_for_each_issue_or_milestone_that_waits() {
-        let w = split();
-        assert_eq!(w.issues[&rota("12")].stage, Stage::InReview { round: 1 });
-        assert_eq!(w.issues[&rota("30")].stage, Stage::Refining);
-        let all = text(&w, &BTreeMap::new());
-        assert!(
-            all.contains(
-                "Groups\n  \
+    fn the_status_lists_stages_and_what_waits_and_the_issue_says_why_and_names_each_roles_agent() {
+        {
+            let w = split();
+            assert_eq!(w.issues[&rota("12")].stage, Stage::InReview { round: 1 });
+            assert_eq!(w.issues[&rota("30")].stage, Stage::Refining);
+            let all = text(&w, &BTreeMap::new());
+            assert!(
+                all.contains(
+                    "Groups\n  \
                  makers (The makers): rota; Next; does author\n  \
                  planning (The planning): rota; Next; does refine; refines 2 at a time\n  \
                  research (The research): rota; Next; does investigate; 2 in its queue, \
                  investigates below 5\n"
-            ),
-            "{all}"
-        );
-        assert!(
-            all.contains(
-                "Waiting\n  \
+                ),
+                "{all}"
+            );
+            assert!(
+                all.contains(
+                    "Waiting\n  \
                  rota#12 waits: no group reviews rota's Next issues\n  \
                  rota#20, rota#21 and 2 more wait: no group refines rota's Later issues\n  \
                  rota#50 and rota#51 wait: no group refines rota's Someday issues\n  \
                  rota#40 waits: no group refines rota's issues with no milestone\n\
                  Agents\n"
-            ),
-            "{all}"
-        );
-        assert!(!all.contains("rota#30 wait"), "{all}");
-    }
-
-    #[test]
-    fn the_issue_says_why_it_waits_and_names_each_roles_agent_and_the_group_that_named_it() {
-        let mut w = split();
-        let unread = Err("not read here".into());
-        let shown = issue(&w, &rota("12"), &unread).expect("known");
-        assert!(
-            shown.starts_with(
-                "rota#12  Light lamp 12\n\
+                ),
+                "{all}"
+            );
+            assert!(!all.contains("rota#30 wait"), "{all}");
+        }
+        {
+            let mut w = split();
+            let unread = Err("not read here".into());
+            let shown = issue(&w, &rota("12"), &unread).expect("known");
+            assert!(
+                shown.starts_with(
+                    "rota#12  Light lamp 12\n\
                  Stage: in review, round 1\n\
                  Waits: no group reviews rota's Next issues\n"
-            ),
-            "{shown}"
-        );
-        let roles = "Roles:\n  \
+                ),
+                "{shown}"
+            );
+            let roles = "Roles:\n  \
                      refiner: deep of group planning: alpha, opus, effort high\n  \
                      author: coder of group makers: beta, gpt-x, effort medium\n  \
                      reviewer: no group reviews rota's Next issues\n  \
                      arbiter: no group arbitrates rota's Next issues\n";
-        assert!(shown.contains(roles), "{shown}");
-        w.apply(&Event::SettingSet {
-            scope: Scope::Task(rota("12")),
-            role: Some(Role::Author),
-            key: "model.beta".into(),
-            value: Value::Text("gpt-y".into()),
-            by: "person".into(),
-        });
-        let shown = issue(&w, &rota("12"), &unread).expect("known");
-        assert!(
-            shown.contains(
-                "  author: coder of group makers: beta, gpt-y for this issue, effort medium\n"
-            ),
-            "{shown}"
-        );
-        let shown = issue(&w, &rota("30"), &unread).expect("known");
-        assert!(!shown.contains("Waits:"), "{shown}");
-        let mut old = World::replay(&[
-            Event::ProjectAdded {
-                project: ProjectId::new("rota"),
-                tracker: "fake".into(),
-                name: "ankh-morpork/rota".into(),
-                code_host: None,
-                repo: None,
-            },
-            Event::GroupCreated {
-                group: GroupId::new("watch"),
-                name: "Night watch".into(),
-                projects: vec![ProjectId::new("rota")],
-                areas: Vec::new(),
-                milestones: Vec::new(),
-                refining_at_once: 1,
-                model: None,
-                queue_low: None,
-                investigate_every: None,
-                does: None,
-                agents: Default::default(),
-            },
-            sync("12", Some("Next")),
-        ])
-        .0;
-        old.catalog.insert(
-            "runtime".into(),
-            Choice {
-                key: "runtime".into(),
-                allowed: vec!["alpha".into()],
-                default: Some("alpha".into()),
-                takes: Default::default(),
-                accounts: Vec::new(),
-                resumes: Vec::new(),
-            },
-        );
-        let shown = issue(&old, &rota("12"), &unread).expect("known");
-        assert!(
+            assert!(shown.contains(roles), "{shown}");
+            w.apply(&Event::SettingSet {
+                scope: Scope::Task(rota("12")),
+                role: Some(Role::Author),
+                key: "model.beta".into(),
+                value: Value::Text("gpt-y".into()),
+                by: "person".into(),
+            });
+            let shown = issue(&w, &rota("12"), &unread).expect("known");
+            assert!(
+                shown.contains(
+                    "  author: coder of group makers: beta, gpt-y for this issue, effort medium\n"
+                ),
+                "{shown}"
+            );
+            let shown = issue(&w, &rota("30"), &unread).expect("known");
+            assert!(!shown.contains("Waits:"), "{shown}");
+            let mut old = World::replay(&[
+                Event::ProjectAdded {
+                    project: ProjectId::new("rota"),
+                    tracker: "fake".into(),
+                    name: "ankh-morpork/rota".into(),
+                    code_host: None,
+                    repo: None,
+                },
+                Event::GroupCreated {
+                    group: GroupId::new("watch"),
+                    name: "Night watch".into(),
+                    projects: vec![ProjectId::new("rota")],
+                    areas: Vec::new(),
+                    milestones: Vec::new(),
+                    refining_at_once: 1,
+                    model: None,
+                    queue_low: None,
+                    investigate_every: None,
+                    does: None,
+                    agents: Default::default(),
+                },
+                sync("12", Some("Next")),
+            ])
+            .0;
+            old.catalog.insert(
+                "runtime".into(),
+                Choice {
+                    key: "runtime".into(),
+                    allowed: vec!["alpha".into()],
+                    default: Some("alpha".into()),
+                    takes: Default::default(),
+                    accounts: Vec::new(),
+                    resumes: Vec::new(),
+                },
+            );
+            let shown = issue(&old, &rota("12"), &unread).expect("known");
+            assert!(
             shown.contains(
                 "  refiner: group watch names no agent: alpha, the build's default, its runtime's \
                  default model\n"
             ),
             "{shown}"
         );
-        let mut done = old;
-        done.issues.get_mut(&rota("12")).expect("synced").stage = Stage::Done;
-        let shown = issue(&done, &rota("12"), &unread).expect("known");
-        assert!(!shown.contains("Roles:"), "{shown}");
+            let mut done = old;
+            done.issues.get_mut(&rota("12")).expect("synced").stage = Stage::Done;
+            let shown = issue(&done, &rota("12"), &unread).expect("known");
+            assert!(!shown.contains("Roles:"), "{shown}");
+        }
     }
 }
 
@@ -3531,28 +3526,28 @@ mod used {
     }
 
     #[test]
-    fn an_issue_lists_what_its_ended_agents_used_by_role_runtime_and_model() {
-        let (w, _) = World::replay(&crate::used::tests::sums());
-        let text = shown(&w);
-        let section = text.split("Used:\n").nth(1).expect("a Used section");
-        let lines: Vec<&str> = section.lines().take(2).collect();
-        assert_eq!(
-            lines,
-            [
-                "  author  vimes sonnet  2 agents  180000 tokens  $3.00",
-                "  reviewer  carrot gpt-5  1 agent  50000 tokens",
-            ]
-        );
-    }
-
-    #[test]
-    fn an_issue_with_no_agent_that_used_anything_has_no_used_section() {
-        let mut events = crate::used::tests::sums();
-        events.retain(|e| !matches!(e, Event::AgentUsed { .. }));
-        let (w, _) = World::replay(&events);
-        let text = shown(&w);
-        assert!(!text.contains("Used:"), "{text}");
-        assert!(text.contains("Agents:"), "{text}");
+    fn an_issue_lists_what_its_ended_agents_used_and_has_no_used_section_without_any() {
+        {
+            let (w, _) = World::replay(&crate::used::tests::sums());
+            let text = shown(&w);
+            let section = text.split("Used:\n").nth(1).expect("a Used section");
+            let lines: Vec<&str> = section.lines().take(2).collect();
+            assert_eq!(
+                lines,
+                [
+                    "  author  vimes sonnet  2 agents  180000 tokens  $3.00",
+                    "  reviewer  carrot gpt-5  1 agent  50000 tokens",
+                ]
+            );
+        }
+        {
+            let mut events = crate::used::tests::sums();
+            events.retain(|e| !matches!(e, Event::AgentUsed { .. }));
+            let (w, _) = World::replay(&events);
+            let text = shown(&w);
+            assert!(!text.contains("Used:"), "{text}");
+            assert!(text.contains("Agents:"), "{text}");
+        }
     }
 }
 

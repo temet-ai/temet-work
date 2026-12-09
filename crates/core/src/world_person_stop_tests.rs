@@ -86,7 +86,7 @@ fn with_the_arbiter() -> World {
 }
 
 #[test]
-fn a_person_stop_ends_the_agent_and_its_issue_waits_on_it_no_more() {
+fn a_person_stop_ends_the_agent_starts_no_fresh_one_and_leaves_other_agents_the_merge_and_close() {
     let mut w = working();
     assert!(waited_on(&w, "author-1"));
     let at = 1_795_000_000_000;
@@ -114,10 +114,7 @@ fn a_person_stop_ends_the_agent_and_its_issue_waits_on_it_no_more() {
         lost: true,
     });
     assert!(!w.agents[&AgentId::new("author-1")].lost_waited_on);
-}
 
-#[test]
-fn a_person_stop_starts_no_fresh_agent_on_its_issue_whatever_the_role() {
     let cases: [(&str, World, &str); 5] = [
         ("a refiner while refining", refining(), "refiner-1"),
         ("an author while working", working(), "author-1"),
@@ -163,10 +160,7 @@ fn a_person_stop_starts_no_fresh_agent_on_its_issue_whatever_the_role() {
         let still: Vec<_> = w.folders.values().map(|f| f.holder.clone()).collect();
         assert_eq!(still, held, "{what}: the folders stay held");
     }
-}
 
-#[test]
-fn a_person_stop_lets_the_issues_other_agents_carry_on() {
     let mut w = in_review();
     w.apply(&Event::Told {
         issue: issue("1"),
@@ -206,10 +200,7 @@ fn a_person_stop_lets_the_issues_other_agents_carry_on() {
         "CI passes, and no reviewer starts"
     );
     assert!(!starts_or_tells(&w.missing().start));
-}
 
-#[test]
-fn a_person_stop_still_asks_for_the_merge_and_the_close() {
     let mut w = in_review();
     w.apply(&Event::Told {
         issue: issue("1"),
@@ -234,7 +225,7 @@ fn a_person_stop_still_asks_for_the_merge_and_the_close() {
 }
 
 #[test]
-fn a_replay_keeps_a_person_stop_and_asks_again_for_the_stop_of_an_agent_still_running() {
+fn a_person_stop_outlasts_a_replay_until_a_start_and_of_an_investigator_ends_its_investigation() {
     let mut w = working();
     w.apply(&stop("author-1"));
     let (again, _) = World::default().replay_onto(
@@ -251,10 +242,7 @@ fn a_replay_keeps_a_person_stop_and_asks_again_for_the_stop_of_an_agent_still_ru
     assert_eq!(again.stopped_by(&issue("1")), w.stopped_by(&issue("1")));
     assert_eq!(again.missing().start, vec![stop_effect("author-1")]);
     assert!(!again.waiting_on(&again.agents[&AgentId::new("author-1")]));
-}
 
-#[test]
-fn a_person_start_lets_the_issue_go_on_with_a_fresh_agent_once_the_stopped_one_ended() {
     let mut w = working();
     w.apply(&stop("author-1"));
     assert_eq!(w.apply(&start()), vec![]);
@@ -292,10 +280,7 @@ fn a_person_start_lets_the_issue_go_on_with_a_fresh_agent_once_the_stopped_one_e
     assert_eq!(stage(&w, "1"), Stage::Ready);
     w.apply(&ended("refiner-1"));
     assert_eq!(w.apply(&start()), vec![author("1", "f1")]);
-}
 
-#[test]
-fn a_person_stop_of_an_investigator_ends_its_investigation_and_the_next_waits() {
     let mut w = World::replay(&[
         Event::ProjectAdded {
             project: ProjectId::new("ankh"),
