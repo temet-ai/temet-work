@@ -67,7 +67,8 @@ fn hold_is_logged_before_the_configuration_places_work() {
 }
 
 #[test]
-fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_through_restarts() {
+fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_and_the_new_review_rules_once_through_restarts()
+ {
     let db = Database::new();
     let dir = dir("start-hold");
     for hold in [true, false, true] {
@@ -75,15 +76,6 @@ fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_through_restarts() {
         assert!(status.starts_with("Held since "), "hold {hold}: {status}");
     }
     assert_eq!(db.events_of("Held"), 1);
-}
-
-#[test]
-fn the_new_review_rules_are_recorded_once_through_restarts() {
-    let db = Database::new();
-    let dir = dir("start-loop-rules");
-    for _ in 0..3 {
-        db.round_here(&dir, "", false).expect("a round");
-    }
     assert_eq!(db.events_of("LoopRulesChanged"), 1);
 }
 
@@ -124,22 +116,29 @@ fn a_start_over_a_log_with_a_persons_project_model_names_it_once_as_replaced() {
 }
 
 #[test]
-fn an_agents_runtime_this_build_lacks_stops_the_daemon_listing_the_ones_it_has() {
-    let err = round_here(
-        &dir("start-runtime"),
-        "[[agent]]\nid = \"far\"\nruntime = \"nonesuch\"\nmodel = \"hex\"\n",
-        false,
-    )
-    .expect_err("refused");
-    assert!(err.contains("agent far: runtime \"nonesuch\""), "{err}");
-    assert!(err.contains("this build has: claude, codex"), "{err}");
-}
-
-#[test]
-fn a_runner_this_build_lacks_at_any_level_stops_the_daemon_too() {
-    let config = format!("{ANKH}[project.settings.reviewer]\nrunner = \"nonesuch\"\n");
-    let err = round_here(&dir("start-runner"), &config, false).expect_err("refused");
-    assert!(err.contains("nonesuch") && err.contains("herdr"), "{err}");
+fn an_agents_runtime_or_a_runner_at_any_level_this_build_lacks_stops_the_daemon_listing_the_ones_it_has()
+ {
+    let runner = format!("{ANKH}[project.settings.reviewer]\nrunner = \"nonesuch\"\n");
+    for (case, config, says) in [
+        (
+            "an agent's runtime this build lacks",
+            "[[agent]]\nid = \"far\"\nruntime = \"nonesuch\"\nmodel = \"hex\"\n",
+            &[
+                "agent far: runtime \"nonesuch\"",
+                "this build has: claude, codex",
+            ][..],
+        ),
+        (
+            "a runner this build lacks at any level",
+            runner.as_str(),
+            &["nonesuch", "herdr"][..],
+        ),
+    ] {
+        let err = round_here(&dir("start-lacks"), config, false).expect_err(case);
+        for said in says {
+            assert!(err.contains(said), "{case}: {err}");
+        }
+    }
 }
 
 /// The machine file names Jira as an area's tracker: its projects' own files

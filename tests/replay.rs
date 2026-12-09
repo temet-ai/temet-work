@@ -19,6 +19,24 @@ mod with_database;
 #[cfg(all(feature = "store-postgres", feature = "store-jsonl"))]
 mod short_dir;
 
+mod each;
+
+#[test]
+fn a_replay_on_an_in_process_host_scores_its_arms_under_their_config_within_its_limits_and_writes_nothing()
+ {
+    each::cases!(
+        an_implement_replay_scores_a_passing_and_a_failing_run,
+        each_arm_starts_under_its_cases_recorded_config_files,
+        a_plan_replays_scorer_runs_under_todays_config,
+        an_implement_replay_runs_on_an_in_process_host_and_starts_no_process,
+        nothing_reaches_the_fake_code_hosts_write_side,
+        runs_alternate_and_a_run_over_its_limit_fails,
+        a_replay_stops_at_its_budget,
+        a_replay_at_replay_budget_0_starts_no_agent_and_says_why,
+        a_second_replay_on_the_machine_is_refused,
+    );
+}
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -566,7 +584,6 @@ fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
     out
 }
 
-#[test]
 fn an_implement_replay_scores_a_passing_and_a_failing_run() {
     let dir = folder("scores");
     let (repo, base, head, diff) = checkout(&dir);
@@ -641,7 +658,6 @@ fn stage_under(stage: &str, key: &str, text: &str) -> IssueStep {
     .expect("a step")
 }
 
-#[test]
 fn each_arm_starts_under_its_cases_recorded_config_files() {
     let dir = folder("recorded");
     let (base, head) = plain_commits();
@@ -712,7 +728,6 @@ fn each_arm_starts_under_its_cases_recorded_config_files() {
     );
 }
 
-#[test]
 fn a_plan_replays_scorer_runs_under_todays_config() {
     let dir = folder("plan-scorer");
     let (base, head) = plain_commits();
@@ -786,7 +801,6 @@ fn run_root_has_source(work: &Path) -> bool {
         .is_some_and(|run| run.join("source.git").exists())
 }
 
-#[test]
 fn an_implement_replay_runs_on_an_in_process_host_and_starts_no_process() {
     let dir = folder("no-process");
     let (repo, base, head, diff) = checkout(&dir);
@@ -811,7 +825,6 @@ fn an_implement_replay_runs_on_an_in_process_host_and_starts_no_process() {
     assert_eq!(sessions.started.lock().expect("started").len(), 2);
 }
 
-#[test]
 fn nothing_reaches_the_fake_code_hosts_write_side() {
     let dir = folder("writes");
     let (base, head) = plain_commits();
@@ -890,7 +903,6 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
     assert!(file.contains("repo = \"local:"), "{file}");
 }
 
-#[test]
 fn runs_alternate_and_a_run_over_its_limit_fails() {
     let dir = folder("alternate");
     let (base, head) = plain_commits();
@@ -973,7 +985,6 @@ fn runs_alternate_and_a_run_over_its_limit_fails() {
     assert_eq!((report.variant.failed, report.control.failed), (1, 1));
 }
 
-#[test]
 fn a_replay_stops_at_its_budget() {
     let dir = folder("budget");
     let (base, head) = plain_commits();
@@ -1023,7 +1034,6 @@ fn a_replay_stops_at_its_budget() {
     );
 }
 
-#[test]
 fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
     let dir = folder("gate");
     let (base, head) = plain_commits();
@@ -1070,7 +1080,6 @@ fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
     ));
 }
 
-#[test]
 fn a_second_replay_on_the_machine_is_refused() {
     let dir = folder("second");
     let (base, head) = plain_commits();
@@ -1168,7 +1177,20 @@ mod spawned {
         format!("replay-{name}-{}", std::process::id())
     }
 
+    /// The replay's own daemon on the test server, its sweep of a dead replay's leavings,
+    /// and the signals that stop a replay, which come last as they catch this process's.
     #[test]
+    fn a_replays_own_daemon_needs_the_person_token_cleans_up_when_stopped_or_dead_and_ctrl_c_and_sigterm_stop_it()
+     {
+        super::each::cases!(
+            the_replays_case_read_needs_the_person_token,
+            a_stopped_replay_cleans_up_even_when_a_step_fails,
+            a_replay_clears_what_a_dead_replay_left,
+            todays_instruction_files_the_record_lacks_are_withheld,
+            ctrl_c_and_sigterm_set_the_stop_flag,
+        );
+    }
+
     fn the_replays_case_read_needs_the_person_token() {
         let short = super::short_dir::ShortDir::new();
         let mut d = daemon(&short.path().join("s"), &host("token"));
@@ -1193,7 +1215,6 @@ mod spawned {
         assert!(!d.scratch.exists());
     }
 
-    #[test]
     fn a_stopped_replay_cleans_up_even_when_a_step_fails() {
         let dir = folder("stopped");
         let (repo, base, head, diff) = checkout(&dir);
@@ -1267,7 +1288,6 @@ mod spawned {
         assert!(lock::take(&state).is_ok(), "the lock is free");
     }
 
-    #[test]
     fn a_replay_clears_what_a_dead_replay_left() {
         let dir = folder("dead");
         let state = dir.join("state");
@@ -1340,7 +1360,6 @@ mod spawned {
         }
     }
 
-    #[test]
     fn ctrl_c_and_sigterm_set_the_stop_flag() {
         use rustix::process::{Signal, getpid, kill_process};
         for signal in [Signal::INT, Signal::TERM] {
@@ -1358,7 +1377,6 @@ mod spawned {
         }
     }
 
-    #[test]
     fn todays_instruction_files_the_record_lacks_are_withheld() {
         use temet_work_core::variants::{Do, Place};
         let login = folder("login");

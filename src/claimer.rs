@@ -275,6 +275,15 @@ mod tests {
     }
 
     #[test]
+    fn claims_are_shared_renewed_moved_after_a_lapse_and_taken_back_on_a_restart() {
+        cases![
+            two_daemons_share_the_open_issues_and_the_first_takes_what_is_free,
+            a_claim_moves_only_after_it_has_stayed_lapsed_for_thirty_seconds,
+            turns_renew_the_claims_only_once_renew_after_has_passed_and_still_take_new_ones,
+            a_daemon_started_again_under_its_name_takes_its_claims_back_at_once,
+        ];
+    }
+
     fn two_daemons_share_the_open_issues_and_the_first_takes_what_is_free() {
         let fake = Fake::default();
         let mut vimes = Claimer::new(Arc::new(fake.daemon("vimes")), clock);
@@ -297,7 +306,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_claim_moves_only_after_it_has_stayed_lapsed_for_thirty_seconds() {
         let fake = Fake::default();
         let mut vimes = Claimer::new(Arc::new(fake.daemon("vimes")), clock);
@@ -315,7 +323,6 @@ mod tests {
         assert!(!after.global && after.issues.is_empty() && after.projects.is_empty());
     }
 
-    #[test]
     fn turns_renew_the_claims_only_once_renew_after_has_passed_and_still_take_new_ones() {
         let fake = Fake::default();
         let store = fake.daemon("vimes");
@@ -346,7 +353,6 @@ mod tests {
         const { assert!(PAUSE_AFTER_MS < store::LEASE_MS) };
     }
 
-    #[test]
     fn a_daemon_started_again_under_its_name_takes_its_claims_back_at_once() {
         let fake = Fake::default();
         let mut vimes = Claimer::new(Arc::new(fake.daemon("vimes")), clock);

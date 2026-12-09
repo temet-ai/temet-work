@@ -485,6 +485,18 @@ agents = { reviewer = "wide" }
     }
 
     #[test]
+    fn check_prints_what_is_true_and_names_everything_that_is_not() {
+        cases![
+            prints_each_project_agent_and_group_and_names_nothing_when_all_is_true,
+            names_an_accounts_folder_that_is_not_on_this_machine,
+            names_a_missing_or_wrong_checkout_and_a_program_that_does_not_run,
+            a_missing_checkout_the_daemon_clones_is_not_refused_and_one_there_is_checked,
+            a_clone_address_is_matched_to_the_repository_in_any_form,
+            names_every_effort_and_permission_a_runtime_does_not_take_in_one_run,
+            names_every_path_refused_in_one_run,
+        ];
+    }
+
     fn prints_each_project_agent_and_group_and_names_nothing_when_all_is_true() {
         let here = Fake {
             checkouts: [(
@@ -509,7 +521,6 @@ agents = { reviewer = "wide" }
         }
     }
 
-    #[test]
     fn names_an_accounts_folder_that_is_not_on_this_machine() {
         let file = format!(
             "{FILE}\n[[account]]\nid = \"work\"\nruntime = \"claude\"\nfolder = \"/home/vimes/.claude-work\"\n\n\
@@ -547,7 +558,6 @@ agents = { reviewer = "wide" }
         );
     }
 
-    #[test]
     fn names_a_missing_or_wrong_checkout_and_a_program_that_does_not_run() {
         let here = Fake {
             checkouts: [("/home/vimes/src/rota", "https://github.com/klatch/rota")].into(),
@@ -579,7 +589,6 @@ agents = { reviewer = "wide" }
         );
     }
 
-    #[test]
     fn a_missing_checkout_the_daemon_clones_is_not_refused_and_one_there_is_checked() {
         let file = FILE.replace(
             "path = \"/home/vimes/src/rota\"",
@@ -615,7 +624,6 @@ agents = { reviewer = "wide" }
         );
     }
 
-    #[test]
     fn a_clone_address_is_matched_to_the_repository_in_any_form() {
         for url in [
             "https://github.com/ankh-morpork/rota.git",
@@ -631,7 +639,6 @@ agents = { reviewer = "wide" }
         ));
     }
 
-    #[test]
     fn names_every_effort_and_permission_a_runtime_does_not_take_in_one_run() {
         use temet_work_core::settings::{Choice, Takes};
         let mut w = world();
@@ -688,7 +695,6 @@ agents = { reviewer = "wide" }
         assert!(r.untrue.len() >= 3, "{:?}", r.untrue);
     }
 
-    #[test]
     fn names_every_path_refused_in_one_run() {
         let file = format!(
             "{FILE}\n[[project]]\nid = \"klatch\"\nrepo = \"github:klatch/klatch\"\npath = \"/home/vimes/src/rota\"\n\n\

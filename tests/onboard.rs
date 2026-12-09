@@ -208,8 +208,11 @@ fn add(dir: &Path, a: AddAnswers, host: &Fake, print: bool) -> Result<Added, Str
     onboard::add(a, &machine, MACHINE, host, None, print)
 }
 
+/// One `rota` repository with Cargo.lock and a workflow serves add given its address and
+/// a path to clone into, then add from its checkout.
 #[test]
-fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file() {
+fn given_a_repository_add_clones_it_where_the_answer_says_and_a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file()
+ {
     let dir = folder("rust");
     let rota = fixture(
         &dir,
@@ -219,6 +222,31 @@ fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file(
             (".github/workflows/ci.yml", "on: push\n"),
         ],
     );
+    let cloner = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let into = dir.join("elsewhere").join("rota");
+    let a = onboard::answers(&[
+        "github:ankh-morpork/rota".into(),
+        "--path".into(),
+        into.to_string_lossy().into_owned(),
+        "--authors".into(),
+        "1".into(),
+        "--group".into(),
+        "night".into(),
+    ])
+    .unwrap()
+    .0;
+    let cloned = add(&dir, a, &cloner, false).expect("added from the address");
+    assert!(into.join("Cargo.lock").is_file());
+    assert!(
+        cloned
+            .said
+            .iter()
+            .any(|s| s.starts_with("cloned github:ankh-morpork/rota"))
+    );
+
     let host = Fake {
         dir: dir.clone(),
         ..Fake::default()
@@ -275,8 +303,11 @@ fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file(
     assert!(config.groups[0].projects.contains(&"rota".to_string()));
 }
 
+/// One `ledger` repository with uv.lock and a workflow serves `add --print` from its
+/// checkout, `add --print` from its address alone, and the window's add project.
 #[test]
-fn a_python_project_with_uv_lock_gets_uv_sync_as_its_setup() {
+fn a_python_project_with_uv_lock_gets_uv_sync_as_its_setup_print_reads_a_repository_with_no_checkout_here_and_the_windows_add_project_writes_what_add_writes()
+ {
     let dir = folder("python");
     let ledger = fixture(
         &dir,
@@ -320,6 +351,70 @@ fn a_python_project_with_uv_lock_gets_uv_sync_as_its_setup() {
         std::fs::read_to_string(dir.join("config.toml")).unwrap(),
         MACHINE
     );
+
+    let into = dir.join("elsewhere").join("ledger");
+    let a = onboard::answers(&[
+        "github:ankh-morpork/ledger".into(),
+        "--path".into(),
+        into.to_string_lossy().into_owned(),
+        "--authors".into(),
+        "1".into(),
+        "--group".into(),
+        "night".into(),
+    ])
+    .unwrap()
+    .0;
+    let added = add(&dir, a, &host, true).expect("printed from the address");
+    let file = added.project_file.expect("proposed");
+    assert!(file.contains("ci = true  # "), "{file}");
+    assert!(file.contains("setup = \"uv sync\"  # "), "{file}");
+    assert!(!into.exists(), "nothing is cloned where the person works");
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".temet-work-read")
+        })
+        .collect();
+    assert!(left.is_empty(), "the shallow copy is removed");
+    assert!(host.opened.borrow().is_empty());
+
+    let machine = dir.join("config.toml");
+    std::fs::write(&machine, MACHINE).unwrap();
+    temet_work::config::set_machine_file(machine.clone());
+    let a = answers(&ledger, &["--authors", "3", "--group", "night"]);
+    let printed = onboard::add(a.clone(), &machine, MACHINE, &host, None, true).expect("printed");
+    assert!(onboard::printed(&printed, true).contains(&printed.machine_file));
+    let said = onboard::answer(
+        &temet_work_core::Command::AddProject {
+            answers: a,
+            print: false,
+        },
+        &host,
+    )
+    .expect("added");
+    assert!(said.contains("added project ledger"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&machine).unwrap(),
+        printed.machine_file
+    );
+    assert_eq!(host.opened.borrow().len(), 1, "one pull request");
+    let shown = Command::new("git")
+        .arg("-C")
+        .arg(dir.join("ledger.git"))
+        .args([
+            "show",
+            &format!("{}:.temet-work/config.toml", onboard::BRANCH),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        Some(String::from_utf8_lossy(&shown.stdout).into_owned()),
+        printed.project_file,
+        "its pull request adds the file add printed"
+    );
 }
 
 #[test]
@@ -360,47 +455,6 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
     assert!(onboard::says("gitlab:guild/clocks", &[".gitlab-ci.yml".into()]).ci);
 }
 
-#[test]
-fn without_a_terminal_add_refuses_naming_the_flags_it_lacks() {
-    let dir = folder("flags");
-    let rota = dir.join("rota");
-    std::fs::create_dir_all(&rota).unwrap();
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let why = add(&dir, answers(&rota, &[]), &host, true).expect_err("asks");
-    assert!(why.contains("--authors, --group"), "{why}");
-    let why = add(
-        &dir,
-        answers(&rota, &["--authors", "1", "--group", "guards"]),
-        &host,
-        true,
-    )
-    .expect_err("a new group");
-    assert!(why.contains("--does, --agent"), "{why}");
-    let why = add(
-        &dir,
-        answers(
-            &rota,
-            &[
-                "--authors",
-                "1",
-                "--group",
-                "guards",
-                "--does",
-                "refine",
-                "--agent",
-                "wide",
-            ],
-        ),
-        &host,
-        true,
-    )
-    .expect_err("a new agent");
-    assert!(why.contains("--runtime, --model"), "{why}");
-}
-
 /// Answers each question from a list, recording the questions asked.
 struct Scripted {
     answers: Vec<&'static str>,
@@ -415,7 +469,205 @@ impl Ask for Scripted {
 }
 
 #[test]
-fn at_a_terminal_add_asks_what_the_repository_does_not_say_in_order_with_each_keys_comment() {
+fn a_repository_whose_default_branch_has_its_file_gets_no_pull_request() {
+    let dir = folder("has-file");
+    let rota = fixture(
+        &dir,
+        "rota",
+        &[(".temet-work/config.toml", "[checks]\nci = true\n")],
+    );
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let added = add(
+        &dir,
+        answers(&rota, &["--authors", "1", "--group", "night"]),
+        &host,
+        false,
+    )
+    .expect("added");
+    assert_eq!(added.project_file, None);
+    assert!(host.opened.borrow().is_empty());
+}
+
+#[test]
+fn new_creates_the_repository_with_its_file_as_the_first_commit() {
+    let dir = folder("new");
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let path = dir.join("bells");
+    let machine = dir.join("config.toml");
+    std::fs::write(&machine, MACHINE).unwrap();
+    let a = onboard::answers(&[
+        "github:ankh-morpork/bells".into(),
+        "--path".into(),
+        path.to_string_lossy().into_owned(),
+        "--authors".into(),
+        "2".into(),
+        "--group".into(),
+        "night".into(),
+    ])
+    .unwrap()
+    .0;
+    let added = onboard::new(a, &machine, MACHINE, &host, None, false).expect("made");
+    assert_eq!(*host.created.borrow(), ["github:ankh-morpork/bells"]);
+    let log = Command::new("git")
+        .arg("-C")
+        .arg(&path)
+        .args(["log", "--format=%s", "--name-only"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    assert_eq!(
+        log.trim(),
+        "Add temet-work's project file\n\n.temet-work/config.toml"
+    );
+    let written = std::fs::read_to_string(&machine).unwrap();
+    assert_eq!(written, added.machine_file);
+    assert!(written.contains("repo = \"github:ankh-morpork/bells\"  # "));
+}
+
+/// One `lilac` repository with no lock file and no workflow serves the refused new agent,
+/// `--no-group`, and `--no-group` refused beside a group flag.
+#[test]
+fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_no_group_writes_no_group_or_is_refused_beside_a_group_flag()
+ {
+    let dir = folder("no-effort");
+    let rota = fixture(&dir, "lilac", &[]);
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let flags = [
+        "--authors",
+        "1",
+        "--group",
+        "guards",
+        "--does",
+        "refine",
+        "--agent",
+        "wide",
+        "--runtime",
+        "claude",
+        "--model",
+        "sonnet",
+    ];
+    let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("no effort");
+    assert!(
+        why.ends_with("there is no terminal to ask at, so give the flag: --effort"),
+        "{why}"
+    );
+    let flags = [&flags[..], &["--effort", "minimal"]].concat();
+    let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("not claude's");
+    assert!(
+        why.contains("agent wide: minimal is not an effort claude takes"),
+        "{why}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+        MACHINE
+    );
+    assert!(host.opened.borrow().is_empty());
+    let gemini = [
+        "--authors",
+        "1",
+        "--group",
+        "guards",
+        "--does",
+        "refine",
+        "--agent",
+        "wide",
+        "--runtime",
+        "gemini",
+        "--model",
+        "gemini-2.5-pro",
+    ];
+    let added = add(&dir, answers(&rota, &gemini), &host, true).expect("printed");
+    let wide = added
+        .machine_file
+        .split("[[agent]]")
+        .find(|a| a.contains("id = \"wide\""))
+        .expect("the new agent");
+    assert!(wide.contains("runtime = \"gemini\""), "{wide}");
+    assert!(!wide.contains("effort = "), "{wide}");
+
+    let watch = rota;
+    let added = add(
+        &dir,
+        answers(&watch, &["--authors", "1", "--no-group", "--print"]),
+        &host,
+        true,
+    )
+    .expect("added with no terminal and no group flag");
+    assert!(
+        added.machine_file.contains("id = \"lilac\""),
+        "{}",
+        added.machine_file
+    );
+    assert_eq!(
+        added.machine_file.matches("[[group]]").count(),
+        MACHINE.matches("[[group]]").count(),
+        "no group written"
+    );
+    assert!(
+        added.machine_file.contains("projects = [\"watch\"]"),
+        "the existing group's projects are unchanged"
+    );
+    assert_eq!(
+        added.machine_file.matches("[[agent]]").count(),
+        MACHINE.matches("[[agent]]").count()
+    );
+    let config = temet_work::config::Config::parse(&added.machine_file).expect("reads");
+    assert!(
+        config
+            .groups
+            .iter()
+            .all(|g| !g.projects.contains(&"lilac".to_string()))
+    );
+
+    let why = add(
+        &dir,
+        answers(
+            &watch,
+            &[
+                "--authors",
+                "1",
+                "--no-group",
+                "--group",
+                "night",
+                "--model",
+                "opus",
+            ],
+        ),
+        &host,
+        true,
+    )
+    .expect_err("refused");
+    assert_eq!(
+        why,
+        "--no-group adds a project no group takes, so --group, --model cannot go with it: \
+         leave them out, or leave --no-group out"
+    );
+
+    let on: AddAnswers =
+        serde_json::from_str(r#"{"source":"github:ankh-morpork/watch","no_group":true}"#).unwrap();
+    assert!(
+        on.no_group,
+        "no_group is a field of the daemon's add answers"
+    );
+    let off: AddAnswers =
+        serde_json::from_str(r#"{"source":"github:ankh-morpork/watch"}"#).unwrap();
+    assert!(!off.no_group, "no_group is false when left out");
+}
+
+/// One `rota` repository with uv.lock serves the questions add asks at a terminal, add
+/// given only the repository's address, and the daemon's read repo answer.
+#[test]
+fn at_a_terminal_add_asks_in_order_with_each_keys_comment_given_a_repository_and_no_path_asks_for_the_checkout_and_the_daemons_read_repo_answer_carries_the_group_and_agent_ids()
+ {
     let dir = folder("asked");
     let rota = fixture(&dir, "rota", &[("uv.lock", "")]);
     let host = Fake {
@@ -473,261 +725,7 @@ fn at_a_terminal_add_asks_what_the_repository_does_not_say_in_order_with_each_ke
             .as_deref(),
         Some("high")
     );
-}
 
-#[test]
-fn a_repository_whose_default_branch_has_its_file_gets_no_pull_request() {
-    let dir = folder("has-file");
-    let rota = fixture(
-        &dir,
-        "rota",
-        &[(".temet-work/config.toml", "[checks]\nci = true\n")],
-    );
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let added = add(
-        &dir,
-        answers(&rota, &["--authors", "1", "--group", "night"]),
-        &host,
-        false,
-    )
-    .expect("added");
-    assert_eq!(added.project_file, None);
-    assert!(host.opened.borrow().is_empty());
-}
-
-#[test]
-fn given_a_repository_add_clones_it_where_the_answer_says() {
-    let dir = folder("clone");
-    fixture(&dir, "rota", &[("Cargo.lock", "")]);
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let into = dir.join("elsewhere").join("rota");
-    let a = onboard::answers(&[
-        "github:ankh-morpork/rota".into(),
-        "--path".into(),
-        into.to_string_lossy().into_owned(),
-        "--authors".into(),
-        "1".into(),
-        "--group".into(),
-        "night".into(),
-    ])
-    .unwrap()
-    .0;
-    let added = add(&dir, a, &host, false).expect("added");
-    assert!(into.join("Cargo.lock").is_file());
-    assert!(
-        added
-            .said
-            .iter()
-            .any(|s| s.starts_with("cloned github:ankh-morpork/rota"))
-    );
-}
-
-#[test]
-fn new_creates_the_repository_with_its_file_as_the_first_commit() {
-    let dir = folder("new");
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let path = dir.join("bells");
-    let machine = dir.join("config.toml");
-    std::fs::write(&machine, MACHINE).unwrap();
-    let a = onboard::answers(&[
-        "github:ankh-morpork/bells".into(),
-        "--path".into(),
-        path.to_string_lossy().into_owned(),
-        "--authors".into(),
-        "2".into(),
-        "--group".into(),
-        "night".into(),
-    ])
-    .unwrap()
-    .0;
-    let added = onboard::new(a, &machine, MACHINE, &host, None, false).expect("made");
-    assert_eq!(*host.created.borrow(), ["github:ankh-morpork/bells"]);
-    let log = Command::new("git")
-        .arg("-C")
-        .arg(&path)
-        .args(["log", "--format=%s", "--name-only"])
-        .output()
-        .unwrap();
-    let log = String::from_utf8_lossy(&log.stdout);
-    assert_eq!(
-        log.trim(),
-        "Add temet-work's project file\n\n.temet-work/config.toml"
-    );
-    let written = std::fs::read_to_string(&machine).unwrap();
-    assert_eq!(written, added.machine_file);
-    assert!(written.contains("repo = \"github:ankh-morpork/bells\"  # "));
-}
-
-#[test]
-fn the_windows_add_project_writes_what_temet_work_add_writes_for_the_same_answers() {
-    let dir = folder("window");
-    let rota = fixture(
-        &dir,
-        "rota",
-        &[("uv.lock", ""), (".github/workflows/ci.yml", "")],
-    );
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let machine = dir.join("config.toml");
-    std::fs::write(&machine, MACHINE).unwrap();
-    temet_work::config::set_machine_file(machine.clone());
-    let a = answers(&rota, &["--authors", "3", "--group", "night"]);
-    let printed = onboard::add(a.clone(), &machine, MACHINE, &host, None, true).expect("printed");
-    assert!(onboard::printed(&printed, true).contains(&printed.machine_file));
-    let said = onboard::answer(
-        &temet_work_core::Command::AddProject {
-            answers: a,
-            print: false,
-        },
-        &host,
-    )
-    .expect("added");
-    assert!(said.contains("added project rota"), "{said}");
-    assert_eq!(
-        std::fs::read_to_string(&machine).unwrap(),
-        printed.machine_file
-    );
-    assert_eq!(host.opened.borrow().len(), 1, "one pull request");
-    let shown = Command::new("git")
-        .arg("-C")
-        .arg(dir.join("rota.git"))
-        .args([
-            "show",
-            &format!("{}:.temet-work/config.toml", onboard::BRANCH),
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(
-        Some(String::from_utf8_lossy(&shown.stdout).into_owned()),
-        printed.project_file,
-        "its pull request adds the file add printed"
-    );
-}
-
-#[test]
-fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written() {
-    let dir = folder("no-effort");
-    let rota = fixture(&dir, "rota", &[]);
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let flags = [
-        "--authors",
-        "1",
-        "--group",
-        "guards",
-        "--does",
-        "refine",
-        "--agent",
-        "wide",
-        "--runtime",
-        "claude",
-        "--model",
-        "sonnet",
-    ];
-    let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("no effort");
-    assert!(
-        why.ends_with("there is no terminal to ask at, so give the flag: --effort"),
-        "{why}"
-    );
-    let flags = [&flags[..], &["--effort", "minimal"]].concat();
-    let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("not claude's");
-    assert!(
-        why.contains("agent wide: minimal is not an effort claude takes"),
-        "{why}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("config.toml")).unwrap(),
-        MACHINE
-    );
-    assert!(host.opened.borrow().is_empty());
-    let gemini = [
-        "--authors",
-        "1",
-        "--group",
-        "guards",
-        "--does",
-        "refine",
-        "--agent",
-        "wide",
-        "--runtime",
-        "gemini",
-        "--model",
-        "gemini-2.5-pro",
-    ];
-    let added = add(&dir, answers(&rota, &gemini), &host, true).expect("printed");
-    let wide = added
-        .machine_file
-        .split("[[agent]]")
-        .find(|a| a.contains("id = \"wide\""))
-        .expect("the new agent");
-    assert!(wide.contains("runtime = \"gemini\""), "{wide}");
-    assert!(!wide.contains("effort = "), "{wide}");
-}
-
-#[test]
-fn print_reads_a_repository_with_no_checkout_here_as_add_will_and_writes_nothing() {
-    let dir = folder("print-repository");
-    fixture(
-        &dir,
-        "ledger",
-        &[("uv.lock", ""), (".github/workflows/ci.yml", "")],
-    );
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let into = dir.join("elsewhere").join("ledger");
-    let a = onboard::answers(&[
-        "github:ankh-morpork/ledger".into(),
-        "--path".into(),
-        into.to_string_lossy().into_owned(),
-        "--authors".into(),
-        "1".into(),
-        "--group".into(),
-        "night".into(),
-    ])
-    .unwrap()
-    .0;
-    let added = add(&dir, a, &host, true).expect("printed");
-    let file = added.project_file.expect("proposed");
-    assert!(file.contains("ci = true  # "), "{file}");
-    assert!(file.contains("setup = \"uv sync\"  # "), "{file}");
-    assert!(!into.exists(), "nothing is cloned where the person works");
-    let left: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with(".temet-work-read")
-        })
-        .collect();
-    assert!(left.is_empty(), "the shallow copy is removed");
-}
-
-#[test]
-fn given_a_repository_and_no_path_add_asks_for_the_checkout_or_refuses_naming_path() {
-    let dir = folder("no-path");
-    fixture(&dir, "rota", &[("uv.lock", "")]);
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let machine = dir.join("config.toml");
-    std::fs::write(&machine, MACHINE).unwrap();
     let repo = || {
         onboard::answers(&[
             "github:ankh-morpork/rota".into(),
@@ -764,10 +762,43 @@ fn given_a_repository_and_no_path_add_asks_for_the_checkout_or_refuses_naming_pa
             .project_file
             .is_some_and(|f| f.contains("setup = \"uv sync\""))
     );
+
+    let text = format!(
+        "{MACHINE}\n[[agent]]\nid = \"steady\"\nruntime = \"claude\"\nmodel = \"sonnet\"\n\
+         effort = \"medium\"\n\n[[group]]\nid = \"day\"\nprojects = [\"watch\"]\n\
+         milestones = [\"Later\"]\ndoes = [\"investigate\"]\nagent = \"steady\"\n"
+    );
+    std::fs::write(&machine, &text).unwrap();
+    temet_work::config::set_machine_file(machine);
+    let said = onboard::answer(
+        &temet_work_core::Command::ReadRepo {
+            source: rota.to_string_lossy().into_owned(),
+            path: None,
+        },
+        &Fake::default(),
+    )
+    .expect("read");
+    let says: files::RepoSays = serde_json::from_str(&said).expect("json");
+    assert_eq!(
+        says.groups,
+        ["night", "day"],
+        "the window's Existing groups"
+    );
+    assert_eq!(
+        says.agents,
+        ["deep", "steady"],
+        "the agents it asks nothing about"
+    );
+    assert_eq!(
+        says.setup.as_deref(),
+        Some("uv sync"),
+        "and what the repository says"
+    );
 }
 
 #[test]
-fn new_asks_what_add_asks_in_order_at_a_terminal_and_refuses_naming_the_flags_without_one() {
+fn without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks_what_add_asks_in_order_at_a_terminal()
+ {
     let dir = folder("new-asks");
     let host = Fake {
         dir: dir.clone(),
@@ -812,127 +843,37 @@ fn new_asks_what_add_asks_in_order_at_a_terminal_and_refuses_naming_the_flags_wi
         assert_eq!(*help, files::comment(q.file, q.table, q.key));
     }
     assert!(added.machine_file.contains("id = \"bell-ringers\""));
-}
 
-#[test]
-fn the_daemons_read_repo_answer_carries_the_machine_files_group_and_agent_ids() {
-    let dir = folder("read-repo");
-    let rota = fixture(&dir, "rota", &[("uv.lock", "")]);
-    let machine = dir.join("config.toml");
-    let text = format!(
-        "{MACHINE}\n[[agent]]\nid = \"steady\"\nruntime = \"claude\"\nmodel = \"sonnet\"\n\
-         effort = \"medium\"\n\n[[group]]\nid = \"day\"\nprojects = [\"watch\"]\n\
-         milestones = [\"Later\"]\ndoes = [\"investigate\"]\nagent = \"steady\"\n"
-    );
-    std::fs::write(&machine, &text).unwrap();
-    temet_work::config::set_machine_file(machine);
-    let said = onboard::answer(
-        &temet_work_core::Command::ReadRepo {
-            source: rota.to_string_lossy().into_owned(),
-            path: None,
-        },
-        &Fake::default(),
-    )
-    .expect("read");
-    let says: files::RepoSays = serde_json::from_str(&said).expect("json");
-    assert_eq!(
-        says.groups,
-        ["night", "day"],
-        "the window's Existing groups"
-    );
-    assert_eq!(
-        says.agents,
-        ["deep", "steady"],
-        "the agents it asks nothing about"
-    );
-    assert_eq!(
-        says.setup.as_deref(),
-        Some("uv sync"),
-        "and what the repository says"
-    );
-}
-
-#[test]
-fn no_group_asks_no_group_question_and_writes_the_project_and_no_group() {
-    let dir = folder("no-group");
-    let watch = fixture(&dir, "lilac", &[]);
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let added = add(
+    let rota = dir.join("rota");
+    std::fs::create_dir_all(&rota).unwrap();
+    let why = add(&dir, answers(&rota, &[]), &host, true).expect_err("asks");
+    assert!(why.contains("--authors, --group"), "{why}");
+    let why = add(
         &dir,
-        answers(&watch, &["--authors", "1", "--no-group", "--print"]),
+        answers(&rota, &["--authors", "1", "--group", "guards"]),
         &host,
         true,
     )
-    .expect("added with no terminal and no group flag");
-    assert!(
-        added.machine_file.contains("id = \"lilac\""),
-        "{}",
-        added.machine_file
-    );
-    assert_eq!(
-        added.machine_file.matches("[[group]]").count(),
-        MACHINE.matches("[[group]]").count(),
-        "no group written"
-    );
-    assert!(
-        added.machine_file.contains("projects = [\"watch\"]"),
-        "the existing group's projects are unchanged"
-    );
-    assert_eq!(
-        added.machine_file.matches("[[agent]]").count(),
-        MACHINE.matches("[[agent]]").count()
-    );
-    let config = temet_work::config::Config::parse(&added.machine_file).expect("reads");
-    assert!(
-        config
-            .groups
-            .iter()
-            .all(|g| !g.projects.contains(&"lilac".to_string()))
-    );
-}
-
-#[test]
-fn no_group_with_a_group_flag_is_refused_naming_the_conflict() {
-    let dir = folder("no-group-conflict");
-    let watch = fixture(&dir, "lilac", &[]);
-    let host = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
+    .expect_err("a new group");
+    assert!(why.contains("--does, --agent"), "{why}");
     let why = add(
         &dir,
         answers(
-            &watch,
+            &rota,
             &[
                 "--authors",
                 "1",
-                "--no-group",
                 "--group",
-                "night",
-                "--model",
-                "opus",
+                "guards",
+                "--does",
+                "refine",
+                "--agent",
+                "wide",
             ],
         ),
         &host,
         true,
     )
-    .expect_err("refused");
-    assert_eq!(
-        why,
-        "--no-group adds a project no group takes, so --group, --model cannot go with it: \
-         leave them out, or leave --no-group out"
-    );
-}
-
-#[test]
-fn no_group_is_a_field_of_the_daemons_add_answers_that_is_false_when_left_out() {
-    let on: AddAnswers =
-        serde_json::from_str(r#"{"source":"github:ankh-morpork/watch","no_group":true}"#).unwrap();
-    assert!(on.no_group);
-    let off: AddAnswers =
-        serde_json::from_str(r#"{"source":"github:ankh-morpork/watch"}"#).unwrap();
-    assert!(!off.no_group);
+    .expect_err("a new agent");
+    assert!(why.contains("--runtime, --model"), "{why}");
 }

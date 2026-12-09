@@ -1,6 +1,7 @@
 //! What the code and `docs/settings.md` say about each setting agrees with its
 //! `Spec`: which settings are read per role, and the levels each is read at.
 
+mod each;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -150,7 +151,6 @@ fn arguments(after: &str) -> Vec<String> {
         .collect()
 }
 
-#[test]
 fn readers_match_per_role() {
     let mut wrong = Vec::new();
     let mut read = BTreeSet::new();
@@ -224,7 +224,6 @@ fn readers_match_per_role() {
 /// What the table calls "every level".
 const EVERY_LEVEL: [&str; 5] = ["task", "milestone", "project", "area", "global"];
 
-#[test]
 fn docs_settings_table_matches_specs() {
     let doc = include_str!("../docs/settings.md");
     let (_, section) = doc
@@ -267,4 +266,9 @@ fn docs_settings_table_matches_specs() {
     let mut keys: Vec<&str> = specs().map(|s| s.key).collect();
     keys.sort_unstable();
     assert_eq!(listed, keys, "each setting is in the table once");
+}
+
+#[test]
+fn each_setting_is_read_and_documented_as_its_spec_says() {
+    each::cases!(readers_match_per_role, docs_settings_table_matches_specs,);
 }

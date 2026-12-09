@@ -4,6 +4,7 @@
 
 #![cfg(feature = "store")]
 
+mod each;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -176,7 +177,6 @@ fn refused(reply: &Receiver<Reply>) -> String {
     }
 }
 
-#[test]
 fn a_reply_waits_for_its_commit() {
     let fake = Fake::default();
     let daemon = Running::new(&fake);
@@ -193,7 +193,6 @@ fn a_reply_waits_for_its_commit() {
     assert_eq!(fake.events().len(), 1, "{:?}", fake.events());
 }
 
-#[test]
 fn the_loop_applies_while_a_commit_is_out() {
     let fake = Fake::default();
     let daemon = Running::new(&fake);
@@ -210,7 +209,6 @@ fn the_loop_applies_while_a_commit_is_out() {
     assert!(done(&resumed).starts_with("resumed"));
 }
 
-#[test]
 fn queued_batches_go_in_one_commit() {
     let fake = Fake::default();
     let daemon = Running::new(&fake);
@@ -240,7 +238,6 @@ fn queued_batches_go_in_one_commit() {
     assert_eq!(events, [Held, Resumed, Held, Resumed], "in order");
 }
 
-#[test]
 fn a_failed_commit_answers_why_and_reloads() {
     let fake = Fake::default();
     let daemon = Running::new(&fake);
@@ -279,7 +276,6 @@ fn a_failed_commit_answers_why_and_reloads() {
     }
 }
 
-#[test]
 fn a_command_waiting_on_work_whose_commit_fails_is_answered_why() {
     use temet_work_core::ids::{IssueId, ProjectId};
     let issue = IssueId::new("ankh", "1");
@@ -353,7 +349,6 @@ fn noted(key: &str, n: u32, text: &str) -> Event {
     }
 }
 
-#[test]
 fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue() {
     use store::Store;
     let fake = Fake::default();
@@ -424,7 +419,6 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
     assert_eq!(read(&notes), again);
 }
 
-#[test]
 fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
     let fake = Fake::default();
     let keep = Keep::store(Arc::new(fake.clone()));
@@ -454,7 +448,6 @@ fn scores_are_read_from_the_whole_stored_log_and_kept_from_a_day() {
     assert!(why.contains("YYYY-MM-DD"), "{why}");
 }
 
-#[test]
 fn a_trend_read_folds_the_log_as_scores_does() {
     use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
     use temet_work_core::model::Role;
@@ -552,7 +545,6 @@ fn a_trend_read_folds_the_log_as_scores_does() {
     assert_eq!(none, None);
 }
 
-#[test]
 fn an_analysts_store_reads_leave_out_the_holdouts_notes_and_a_cases_hidden_test() {
     use temet_work::writer::Hidden;
     use temet_work_core::cases::{Case, CaseBody};
@@ -623,4 +615,25 @@ fn an_analysts_store_reads_leave_out_the_holdouts_notes_and_a_cases_hidden_test(
         let a_persons = read(case, Hidden::default());
         assert!(a_persons.contains("assert the bell rang"), "{a_persons}");
     }
+}
+
+#[test]
+fn the_writer_commits_in_batches_and_answers_after_the_commit() {
+    each::cases!(
+        a_reply_waits_for_its_commit,
+        the_loop_applies_while_a_commit_is_out,
+        queued_batches_go_in_one_commit,
+        a_failed_commit_answers_why_and_reloads,
+        a_command_waiting_on_work_whose_commit_fails_is_answered_why,
+    );
+}
+
+#[test]
+fn the_writers_store_reads() {
+    each::cases!(
+        a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue,
+        scores_are_read_from_the_whole_stored_log_and_kept_from_a_day,
+        a_trend_read_folds_the_log_as_scores_does,
+        an_analysts_store_reads_leave_out_the_holdouts_notes_and_a_cases_hidden_test,
+    );
 }

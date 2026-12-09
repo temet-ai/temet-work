@@ -96,8 +96,7 @@ fn status(t: &Two) -> String {
     temet_work_core::text::text(t.host.world(), t.host.problems())
 }
 
-#[test]
-fn a_runner_set_to_tmux_globally_starts_every_agent_in_tmux() {
+pub(super) fn a_runner_set_to_tmux_globally_starts_every_agent_in_tmux() {
     let mut t = two(&config("[settings]\nrunner = \"tmux\"\n", ""));
     t.host.advance(0).expect("sync");
     let (herdr, tmux) = started(&t);
@@ -111,8 +110,7 @@ fn a_runner_set_to_tmux_globally_starts_every_agent_in_tmux() {
     );
 }
 
-#[test]
-fn a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux() {
+pub(super) fn a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux() {
     let mut t = two(&config("", "\n[project.settings]\nrunner = \"tmux\"\n"));
     t.host.advance(0).expect("sync");
     let (herdr, tmux) = started(&t);
@@ -120,8 +118,7 @@ fn a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux() {
     assert_eq!(tmux.len(), 2, "{tmux:?}");
 }
 
-#[test]
-fn with_no_runner_set_every_agent_starts_on_the_builds_default() {
+pub(super) fn with_no_runner_set_every_agent_starts_on_the_builds_default() {
     let mut t = two(&config("", ""));
     t.host.advance(0).expect("sync");
     let (herdr, tmux) = started(&t);
@@ -159,8 +156,7 @@ fn one_each() -> Two {
     t
 }
 
-#[test]
-fn a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux() {
+pub(super) fn a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux() {
     let t = one_each();
     let (herdr, tmux) = started(&t);
     assert_eq!(herdr, vec!["refiner-1".to_string()]);
@@ -172,8 +168,7 @@ fn a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux() {
     assert_eq!(labels.get("issue").map(String::as_str), Some("ankh#2"));
 }
 
-#[test]
-fn two_issues_run_at_once_one_on_herdr_and_one_on_tmux() {
+pub(super) fn two_issues_run_at_once_one_on_herdr_and_one_on_tmux() {
     let mut t = one_each();
     let (one, two) = (AgentId::new("refiner-1"), AgentId::new("refiner-2"));
     let live = |t: &Two| {
@@ -220,8 +215,7 @@ fn two_issues_run_at_once_one_on_herdr_and_one_on_tmux() {
     assert!(!on_herdr.contains("plan ankh#2"), "{on_herdr}");
 }
 
-#[test]
-fn an_unreadable_tmux_screen_shows_unknown_in_status() {
+pub(super) fn an_unreadable_tmux_screen_shows_unknown_in_status() {
     let mut t = two(&config("[settings]\nrunner = \"tmux\"\n", ""));
     t.host.advance(0).expect("sync");
     t.emulated

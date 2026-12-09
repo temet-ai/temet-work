@@ -108,8 +108,8 @@ fn tcp(at: SocketAddr, token: &str) -> Tcp {
     }
 }
 
-#[test]
-fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered() {
+pub(super) fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered()
+{
     let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
@@ -154,8 +154,7 @@ fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_del
     assert!(requests.try_recv().is_err(), "a request reached the loop");
 }
 
-#[test]
-fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
+pub(super) fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
     let dir = scratch();
     let (path, _) = token_in(&dir);
     let (at, requests) = loopback_within(&path, Duration::from_millis(20));
@@ -174,8 +173,8 @@ fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
     assert!(requests.try_recv().is_err());
 }
 
-#[test]
-fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address() {
+pub(super) fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address()
+ {
     let dir = scratch();
     let any: SocketAddr = "127.0.0.1:0".parse().expect("an address");
     let missing = dir.join("temet-work/token");
@@ -204,8 +203,8 @@ fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a
     }
 }
 
-#[test]
-fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_the_loop() {
+pub(super) fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_the_loop()
+{
     let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
@@ -231,8 +230,7 @@ fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_th
     assert!(requests.try_recv().is_err(), "a request reached the loop");
 }
 
-#[test]
-fn a_tcp_request_is_a_persons_only_with_the_person_token() {
+pub(super) fn a_tcp_request_is_a_persons_only_with_the_person_token() {
     let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
@@ -346,8 +344,7 @@ fn cli(at: SocketAddr, xdg: &Path, token: Option<&str>, args: &[&str]) -> std::p
     command.spawn().expect("it runs")
 }
 
-#[test]
-fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable() {
+pub(super) fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable() {
     let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
@@ -410,8 +407,8 @@ fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_var
     assert!(requests.try_recv().is_err(), "a request reached the loop");
 }
 
-#[test]
-fn temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it() {
+pub(super) fn temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it()
+ {
     let dir = scratch();
     let path = dir.join("temet-work/token");
     let token = |args: &[&str]| {
@@ -914,8 +911,7 @@ fn one_of_each() -> Vec<Command> {
     all
 }
 
-#[test]
-fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
+pub(super) fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
     let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, over_tcp) = loopback(&path);

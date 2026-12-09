@@ -1468,6 +1468,19 @@ agent = "clerk"
     }
 
     #[test]
+    fn the_view_is_built_once_per_burst_and_a_saved_file_is_applied_or_named_a_problem() {
+        cases![
+            a_burst_of_lease_writes_builds_the_view_once,
+            the_loop_counts_its_view_builds_and_requests_and_reports_them_each_period,
+            changes_within_a_second_of_a_build_are_built_once_when_it_has_passed,
+            a_saved_file_is_applied,
+            a_saved_daemon_host_is_the_one_agents_get_without_a_restart,
+            a_bad_file_is_a_problem_until_a_good_one_is_saved,
+            the_same_text_again_applies_nothing,
+            a_file_it_cannot_read_is_a_problem_and_changes_nothing,
+        ];
+    }
+
     fn a_burst_of_lease_writes_builds_the_view_once() {
         let (mut d, _follower) = followed();
         assert!(batch_ends(&mut d).is_some(), "the first view");
@@ -1495,7 +1508,6 @@ agent = "clerk"
         assert_eq!(d.view_owed, None);
     }
 
-    #[test]
     fn the_loop_counts_its_view_builds_and_requests_and_reports_them_each_period() {
         let (mut d, _follower) = followed();
         d.report_load();
@@ -1534,7 +1546,6 @@ agent = "clerk"
         assert!(d.load.requests.is_empty());
     }
 
-    #[test]
     fn changes_within_a_second_of_a_build_are_built_once_when_it_has_passed() {
         let (mut d, _follower) = followed();
         assert!(batch_ends(&mut d).is_some(), "the first view");
@@ -1562,7 +1573,6 @@ agent = "clerk"
             .expect("taken");
     }
 
-    #[test]
     fn a_saved_file_is_applied() {
         let mut d = daemon(WATCH);
         assert!(d.host.world().groups.contains_key(&GroupId::new("watch")));
@@ -1570,7 +1580,6 @@ agent = "clerk"
         assert!(!d.host.world().groups.contains_key(&GroupId::new("watch")));
     }
 
-    #[test]
     fn a_saved_daemon_host_is_the_one_agents_get_without_a_restart() {
         let mut d = daemon(WATCH);
         assert_eq!(d.host.world().daemon_host, None);
@@ -1579,7 +1588,6 @@ agent = "clerk"
         assert_eq!(d.host.problems().get(CONFIG_PROBLEM), None);
     }
 
-    #[test]
     fn a_bad_file_is_a_problem_until_a_good_one_is_saved() {
         let mut d = daemon(WATCH);
         let applied = d.host.world().applied;
@@ -1608,7 +1616,6 @@ agent = "clerk"
         );
     }
 
-    #[test]
     fn the_same_text_again_applies_nothing() {
         let mut d = daemon(WATCH);
         let more = WATCH.replace(
@@ -1627,7 +1634,6 @@ agent = "clerk"
         assert_eq!(d.host.world().applied, applied);
     }
 
-    #[test]
     fn a_file_it_cannot_read_is_a_problem_and_changes_nothing() {
         let mut d = daemon(WATCH);
         let applied = d.host.world().applied;

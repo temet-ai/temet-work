@@ -4,6 +4,7 @@
 
 #![cfg(all(feature = "harness-bridge", feature = "runner-bridge"))]
 
+mod each;
 use temet_work::config::ExtensionConf;
 
 fn example(path: &str, flags: &[&str]) -> Vec<String> {
@@ -41,7 +42,6 @@ fn tracker(id: &str) -> ExtensionConf {
 }
 
 #[cfg(feature = "tracker-bridge")]
-#[test]
 fn a_tracker_extension_reaches_the_tracker_part() {
     let started = temet_work::ext::start(&[tracker("clacks")]).expect("clacks starts");
     let mut part = tracker::Trackers::default();
@@ -51,7 +51,6 @@ fn a_tracker_extension_reaches_the_tracker_part() {
 }
 
 #[cfg(all(feature = "tracker-bridge", feature = "tracker-jira"))]
-#[test]
 fn a_tracker_extension_with_the_id_of_a_tracker_of_the_build_is_refused() {
     let started = temet_work::ext::start(&[tracker("jira")]).expect("it starts");
     let refused = temet_work::parts_with_extensions(None, &started)
@@ -76,7 +75,6 @@ fn a_tracker_extension_with_the_id_of_a_tracker_of_the_build_is_refused() {
 }
 
 #[cfg(feature = "tracker-bridge")]
-#[test]
 fn the_machine_file_reads_a_tracker_extension_and_its_secret() {
     use temet_work::config::Config;
     let read = Config::parse(
@@ -119,7 +117,6 @@ fn the_machine_file_reads_a_tracker_extension_and_its_secret() {
     );
 }
 
-#[test]
 fn an_extensions_id_is_a_value_of_the_runtime_and_runner_choices() {
     let started =
         temet_work::ext::start(&[runtime("nobby", &[]), runner("colon")]).expect("both start");
@@ -138,7 +135,6 @@ fn an_extensions_id_is_a_value_of_the_runtime_and_runner_choices() {
     );
 }
 
-#[test]
 fn an_extension_of_another_major_version_is_refused_naming_both() {
     let refused = temet_work::ext::start(&[runtime("nobby", &["--protocol", "harness/2.0"])])
         .err()
@@ -150,7 +146,6 @@ fn an_extension_of_another_major_version_is_refused_naming_both() {
 }
 
 #[cfg(feature = "harness-claude")]
-#[test]
 fn an_extension_with_the_id_of_a_runtime_of_the_build_is_refused() {
     let started = temet_work::ext::start(&[runtime("claude", &[])]).expect("it starts");
     let refused = temet_work::parts_with_extensions(None, &started)
@@ -162,7 +157,6 @@ fn an_extension_with_the_id_of_a_runtime_of_the_build_is_refused() {
     );
 }
 
-#[test]
 fn the_machine_file_reads_an_extension_and_refuses_a_wrong_one() {
     use temet_work::config::Config;
     let read = Config::parse(
@@ -212,7 +206,6 @@ fn the_machine_file_reads_an_extension_and_refuses_a_wrong_one() {
 
 /// A runtime from an extension names no config folder variable, so an
 /// `[[account]]` of it is refused when the file is read, never ignored.
-#[test]
 fn an_account_of_a_runtime_from_an_extension_is_refused() {
     use temet_work::config::Config;
     let started = temet_work::ext::start(&[runtime("nobby", &[])]).expect("it starts");
@@ -238,5 +231,29 @@ fn an_account_of_a_runtime_from_an_extension_is_refused() {
             .iter()
             .any(|r| r.starts_with("[[account]] bursar: runtime nobby takes no account")),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn an_extension_starts_and_joins_the_parts_or_is_refused() {
+    each::cases!(
+        #[cfg(feature = "tracker-bridge")]
+        a_tracker_extension_reaches_the_tracker_part,
+        #[cfg(all(feature = "tracker-bridge", feature = "tracker-jira"))]
+        a_tracker_extension_with_the_id_of_a_tracker_of_the_build_is_refused,
+        an_extensions_id_is_a_value_of_the_runtime_and_runner_choices,
+        an_extension_of_another_major_version_is_refused_naming_both,
+        #[cfg(feature = "harness-claude")]
+        an_extension_with_the_id_of_a_runtime_of_the_build_is_refused,
+    );
+}
+
+#[test]
+fn the_machine_file_reads_extensions() {
+    each::cases!(
+        #[cfg(feature = "tracker-bridge")]
+        the_machine_file_reads_a_tracker_extension_and_its_secret,
+        the_machine_file_reads_an_extension_and_refuses_a_wrong_one,
+        an_account_of_a_runtime_from_an_extension_is_refused,
     );
 }

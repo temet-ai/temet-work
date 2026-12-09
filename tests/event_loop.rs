@@ -2,6 +2,7 @@
 //! away from the loop, so the socket answers while it runs; a part's service
 //! wakes the loop when it has news; a follower gets the view once per change.
 
+mod each;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -164,7 +165,6 @@ fn stuck() -> (Sender<()>, Box<dyn Part>) {
     )
 }
 
-#[test]
 fn the_first_request_is_answered_while_a_parts_first_read_has_not_finished() {
     let at = path("cold");
     let (go, part) = stuck();
@@ -175,7 +175,6 @@ fn the_first_request_is_answered_while_a_parts_first_read_has_not_finished() {
     drop(go);
 }
 
-#[test]
 fn status_is_answered_at_once_while_a_parts_work_blocks() {
     let at = path("slow");
     let (go, part) = stuck();
@@ -223,7 +222,6 @@ impl Part for Counting {
     }
 }
 
-#[test]
 fn requests_that_only_read_are_answered_without_a_flush_and_a_change_flushes() {
     use std::sync::atomic::Ordering;
     let at = path("reads-only");
@@ -245,7 +243,6 @@ fn requests_that_only_read_are_answered_without_a_flush_and_a_change_flushes() {
     );
 }
 
-#[test]
 fn news_a_part_is_woken_for_reaches_the_world_at_once_and_without_a_wake_waits() {
     let at = path("wake");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -299,7 +296,6 @@ fn line_within(follower: &mut BufReader<UnixStream>, wait: Duration) -> Option<S
     }
 }
 
-#[test]
 fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes() {
     let at = path("watch");
     start(&at, vec![]);
@@ -328,7 +324,6 @@ fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_c
     assert_eq!(line_within(&mut follower, QUIET), None);
 }
 
-#[test]
 fn a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent() {
     let at = path("held-back");
     start_every(
@@ -352,7 +347,6 @@ fn a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent(
     assert_eq!(line_within(&mut follower, QUIET), None);
 }
 
-#[test]
 fn two_followers_share_the_one_view_built_for_the_change() {
     let at = path("two-followers");
     start(&at, vec![]);
@@ -365,7 +359,6 @@ fn two_followers_share_the_one_view_built_for_the_change() {
     assert_eq!(x, y, "the same line, built once");
 }
 
-#[test]
 fn a_saved_configuration_reaches_a_follower_without_a_restart() {
     let at = path("config");
     let file = at.with_extension("toml");
@@ -448,7 +441,6 @@ impl Part for Reads {
     }
 }
 
-#[test]
 fn a_changed_reading_sends_a_new_view_with_no_event() {
     use temet_work_core::ids::{AgentId, GroupId, MachineId};
     use temet_work_core::model::{Reading, Role};
@@ -520,7 +512,6 @@ fn a_changed_reading_sends_a_new_view_with_no_event() {
     );
 }
 
-#[test]
 fn a_follower_hears_a_workflow_another_client_set() {
     use temet_work_core::ids::{IssueId, ProjectId};
     use temet_work_core::model::IssueWorkflow;
@@ -596,7 +587,6 @@ fn a_follower_hears_a_workflow_another_client_set() {
     );
 }
 
-#[test]
 fn a_follower_hears_a_step_another_client_started() {
     use temet_work_core::ids::{IssueId, MachineId};
     use temet_work_core::model::StepKind;
@@ -647,7 +637,6 @@ fn a_follower_hears_a_step_another_client_started() {
     assert_eq!(line_within(&mut follower, QUIET), None);
 }
 
-#[test]
 fn a_follower_hears_a_note_another_client_wrote() {
     use temet_work_core::ids::{IssueId, MachineId};
     use temet_work_core::model::StepKind;
@@ -742,7 +731,6 @@ fn set_milestones(version: Option<u64>) -> Command {
 }
 
 #[cfg(feature = "store")]
-#[test]
 fn a_follower_hears_a_record_another_client_set() {
     use temet_work_core::ids::ProjectId;
     let at = path("records");
@@ -793,7 +781,6 @@ fn a_follower_hears_a_record_another_client_set() {
     assert_eq!(read, reply);
 }
 
-#[test]
 fn a_daemon_with_no_store_refuses_a_record_it_could_not_read_back() {
     let at = path("records-no-store");
     start_on(&at, ankh_added(), vec![]);
@@ -812,7 +799,6 @@ fn a_daemon_with_no_store_refuses_a_record_it_could_not_read_back() {
     }
 }
 
-#[test]
 fn a_follower_hears_a_lease_that_was_not_renewed_lapse() {
     use temet_work_core::ids::{MachineId, ProjectId};
     use temet_work_core::model::{ClientLease, LeaseHolder};
@@ -870,4 +856,38 @@ fn a_follower_hears_a_lease_that_was_not_renewed_lapse() {
     );
     let (now, _) = timed(&at, Command::Leases { project: ankh });
     assert_eq!(now, Reply::Leases { leases: vec![] });
+}
+
+#[test]
+fn requests_are_answered_while_parts_work() {
+    each::cases!(
+        the_first_request_is_answered_while_a_parts_first_read_has_not_finished,
+        status_is_answered_at_once_while_a_parts_work_blocks,
+        requests_that_only_read_are_answered_without_a_flush_and_a_change_flushes,
+        news_a_part_is_woken_for_reaches_the_world_at_once_and_without_a_wake_waits,
+        a_daemon_with_no_store_refuses_a_record_it_could_not_read_back,
+    );
+}
+
+#[test]
+fn a_follower_gets_one_view_per_change() {
+    each::cases!(
+        a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes,
+        a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
+        two_followers_share_the_one_view_built_for_the_change,
+        a_saved_configuration_reaches_a_follower_without_a_restart,
+        a_changed_reading_sends_a_new_view_with_no_event,
+    );
+}
+
+#[test]
+fn a_follower_hears_what_another_client_changed() {
+    each::cases!(
+        a_follower_hears_a_workflow_another_client_set,
+        a_follower_hears_a_step_another_client_started,
+        a_follower_hears_a_note_another_client_wrote,
+        #[cfg(feature = "store")]
+        a_follower_hears_a_record_another_client_set,
+        a_follower_hears_a_lease_that_was_not_renewed_lapse,
+    );
 }

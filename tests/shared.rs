@@ -3,6 +3,7 @@
 //! agree.
 #![cfg(feature = "store")]
 
+mod each;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -251,7 +252,6 @@ fn two(fake: &Fake) -> (Daemon, Daemon) {
     (vimes, carrot)
 }
 
-#[test]
 fn two_daemons_each_work_their_own_issues_and_apply_each_others_events_once() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -299,7 +299,6 @@ fn two_daemons_each_work_their_own_issues_and_apply_each_others_events_once() {
     );
 }
 
-#[test]
 fn a_daemon_whose_renewals_stop_pauses_and_goes_on_after_the_next() {
     let fake = store();
     let (mut vimes, _carrot) = two(&fake);
@@ -315,7 +314,6 @@ fn a_daemon_whose_renewals_stop_pauses_and_goes_on_after_the_next() {
     assert!(!vimes.host.problems().contains_key("claims"));
 }
 
-#[test]
 fn an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed() {
     let fake = store();
     let (mut vimes, _carrot) = two(&fake);
@@ -336,7 +334,6 @@ fn an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed() {
 
 /// A follower of the view hears a workflow set another daemon kept when the
 /// world keeps it too, and never one older than the workflow the world holds.
-#[test]
 fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
     use temet_work_core::model::IssueWorkflow;
     let fake = store();
@@ -383,7 +380,6 @@ fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
     assert_eq!(vimes.host.world().workflows[&issue("2")].at_ms, 30);
 }
 
-#[test]
 fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -432,7 +428,6 @@ fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing()
 /// A daemon that learns at its renewal that its issue's claim moved stops
 /// the agents it ran there, and leaves the new holder's running. A pause
 /// before it, which keeps the claim, stopped nothing.
-#[test]
 fn a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -467,7 +462,6 @@ fn a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there() {
 
 /// A machine file this build cannot run with stops the start before the
 /// daemon claims anything, so no other daemon waits out a claim it left.
-#[test]
 fn a_start_refused_for_its_machine_file_leaves_no_claim() {
     let fake = store();
     let keep = temet_work::Keep::store(Arc::new(fake.daemon("vimes")));
@@ -491,7 +485,6 @@ fn a_start_refused_for_its_machine_file_leaves_no_claim() {
 /// A person's command about an issue another daemon holds is refused first
 /// for want of the person token, naming no daemon; with the token, it is
 /// refused naming the holder, and so is a stop of an agent on that issue.
-#[test]
 fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
     use temet_work_core::view::StageWord;
     use temet_work_core::{Command, Peer, Request};
@@ -545,7 +538,6 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
 /// A person's command that changes what only the global claim's holder
 /// writes, the review rounds here, is refused on a daemon without that claim,
 /// naming the holder; the holder takes it and writes it.
-#[test]
 fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_holder() {
     use temet_work_core::settings::Target;
     use temet_work_core::{Command, Peer, Request};
@@ -701,7 +693,6 @@ fn lamp_note() -> temet_work_core::model::Note {
     }
 }
 
-#[test]
 fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps() {
     let fake = store();
     let three = issue("3");
@@ -759,7 +750,6 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
     );
 }
 
-#[test]
 fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() {
     use temet_work_core::model::{IssueStep, IssueWorkflow, StepKind};
     let fake = store();
@@ -866,7 +856,6 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
 /// The project's claimant reads its tracker for every issue of the project,
 /// so a change to an issue another daemon holds reaches that daemon as the
 /// claimant's event, and the holder carries out what it leads to.
-#[test]
 fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -920,7 +909,6 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
 
 /// A sync the project's claimant commits while the daemon holding the issue is
 /// stopped reaches that daemon when it starts again under its name.
-#[test]
 fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -965,7 +953,6 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
 
 /// A sync the daemon holding the issue followed is applied again when its next
 /// commit fails and it loads the store again, as `recover` does.
-#[test]
 fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -1021,7 +1008,6 @@ fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
     );
 }
 
-#[test]
 fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() {
     use std::time::Duration;
     use temet_work::Keep;
@@ -1143,4 +1129,31 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
         )
     );
     assert_eq!(handle.loads(), 1, "carrot loaded only at its start");
+}
+
+#[test]
+fn two_daemons_on_one_store_follow_each_others_events() {
+    each::cases!(
+        two_daemons_each_work_their_own_issues_and_apply_each_others_events_once,
+        an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed,
+        a_followed_workflow_set_is_heard_when_newer_and_not_when_older,
+        a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps,
+        a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard,
+        a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue,
+        a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again,
+        a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload,
+    );
+}
+
+#[test]
+fn two_daemons_on_one_store_hold_and_hand_over_claims() {
+    each::cases!(
+        a_daemon_whose_renewals_stop_pauses_and_goes_on_after_the_next,
+        a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing,
+        a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there,
+        a_start_refused_for_its_machine_file_leaves_no_claim,
+        a_command_without_the_person_token_is_refused_for_that_before_the_claim,
+        a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_holder,
+        a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload,
+    );
 }

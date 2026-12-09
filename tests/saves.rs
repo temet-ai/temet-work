@@ -2,6 +2,7 @@
 //! naming a value that is not true of this machine, are each refused and listed as a
 //! problem, and the last good file's values stay.
 
+mod each;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -147,7 +148,6 @@ fn view_saying(follower: &mut BufReader<UnixStream>, said: &str) -> View {
     }
 }
 
-#[test]
 fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() {
     let dir = dir("refused");
     let watch = dir.join("watch");
@@ -185,7 +185,6 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
     assert!(view.projects.iter().any(|p| p.id.0 == "watch"));
 }
 
-#[test]
 fn the_start_refuses_a_value_untrue_here_naming_each() {
     let dir = dir("start");
     let config = dir.join("config.toml");
@@ -217,7 +216,6 @@ fn the_start_refuses_a_value_untrue_here_naming_each() {
     assert!(!dir.join("events.jsonl").exists(), "nothing is logged");
 }
 
-#[test]
 fn check_exits_1_naming_what_is_untrue_0_when_nothing_is_and_2_on_a_wrong_line() {
     let dir = dir("check");
     let config = dir.join("config.toml");
@@ -238,4 +236,13 @@ fn check_exits_1_naming_what_is_untrue_0_when_nothing_is_and_2_on_a_wrong_line()
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("Every value is true of this machine."));
     assert_eq!(check(&["check", "--settings"]).status.code(), Some(2));
+}
+
+#[test]
+fn a_value_untrue_here_is_refused_where_it_is_saved_started_or_checked() {
+    each::cases!(
+        a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays,
+        the_start_refuses_a_value_untrue_here_naming_each,
+        check_exits_1_naming_what_is_untrue_0_when_nothing_is_and_2_on_a_wrong_line,
+    );
 }

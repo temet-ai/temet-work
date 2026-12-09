@@ -4,6 +4,7 @@
 
 #![cfg(feature = "harness-claude")]
 
+mod each;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -41,7 +42,6 @@ fn usage(dir: &Path, args: &[&str]) -> Output {
         .expect("runs")
 }
 
-#[test]
 fn a_claude_session_is_read_from_its_transcript_and_printed_as_one_json_line() {
     let dir = scratch("claude");
     let out = usage(
@@ -71,7 +71,6 @@ fn a_claude_session_is_read_from_its_transcript_and_printed_as_one_json_line() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
 fn a_session_with_no_transcript_prints_nothing_and_a_runtime_the_build_lacks_fails() {
     let dir = scratch("none");
     let out = usage(
@@ -93,4 +92,12 @@ fn a_session_with_no_transcript_prints_nothing_and_a_runtime_the_build_lacks_fai
     let out = usage(&dir, &["claude", "--started", "dawn"]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn agent_usage_prints_what_a_sessions_transcript_holds() {
+    each::cases!(
+        a_claude_session_is_read_from_its_transcript_and_printed_as_one_json_line,
+        a_session_with_no_transcript_prints_nothing_and_a_runtime_the_build_lacks_fails,
+    );
 }

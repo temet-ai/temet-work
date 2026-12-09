@@ -84,6 +84,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// One merged change: the issue it closed (and the pull request's number,
 /// the same), and the files its head writes.
+#[derive(Clone, Copy)]
 struct Change<'a> {
     key: &'a str,
     files: &'a [(&'a str, &'a str)],
@@ -477,16 +478,39 @@ const COUNT: Change = Change {
     files: &[("src/lib.sh", COUNTED), ("tests/check.sh", VIMES_TEST)],
 };
 
+/// One repository of [`COUNT`] then [`MIXED`] and one daemon over it check both the
+/// change kept as a case and the three refused for implement.
 #[test]
-fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case_and_a_watch_client_sees_no_case()
+fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case_a_watch_client_sees_no_case_and_one_whose_test_passes_at_the_base_is_refused()
  {
     let dir = test_folder("kept");
-    let repo = repo(&dir, &[COUNT]);
+    let changes = [COUNT, MIXED[0], MIXED[1], MIXED[2]];
+    let repo = repo(&dir, &changes);
     let daemon = start(&dir, &repo, &format!("case_test = \"{CASE_TEST}\"\n"));
     let mut follower = Follower::of(&daemon);
     daemon.build();
-    let list = daemon.built(1, Some(&mut follower));
+    let list = daemon.built(4, Some(&mut follower));
     assert!(line_of(&list, "1").contains("kept for implement"), "{list}");
+    assert!(
+        list.contains("4 listed, 4 finished, 1 kept for implement, 0 not finished"),
+        "{list}"
+    );
+    for (key, standing) in [
+        ("2", "refused for implement: passes at the base commit"),
+        (
+            "3",
+            "refused for implement: the change adds or changes no test file",
+        ),
+        ("4", "refused for implement: fails at the merged commit"),
+    ] {
+        let line = line_of(&list, key);
+        assert!(line.contains(standing), "{key}: {line}");
+        assert!(line.contains("uses: plan"), "{key}: {line}");
+        assert!(line.ends_with("text: now"), "{key}: {line}");
+    }
+    let four = daemon.case("4");
+    assert!(four.contains("run at the base: failed\n"), "{four}");
+    assert!(four.contains("run at the head: failed\n"), "{four}");
     follower.drain();
     sees_no_case(&follower, &repo);
 
@@ -536,9 +560,8 @@ fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case_and_a
     );
 }
 
-/// The changes of [`a_change_whose_test_passes_at_the_base_is_refused`]: one whose test
-/// passes at the base, one with no test file, and one whose test fails at its head. Each
-/// changes main from the last.
+/// Changes refused for implement: one whose test passes at the base, one with no test
+/// file, and one whose test fails at its head. Each changes main from the last.
 const MIXED: [Change; 3] = [
     Change {
         key: "2",
@@ -564,35 +587,6 @@ const MIXED: [Change; 3] = [
         ],
     },
 ];
-
-#[test]
-fn a_change_whose_test_passes_at_the_base_is_refused() {
-    let dir = test_folder("refused");
-    let repo = repo(&dir, &MIXED);
-    let daemon = start(&dir, &repo, &format!("case_test = \"{CASE_TEST}\"\n"));
-    daemon.build();
-    let list = daemon.built(3, None);
-    assert!(
-        list.contains("3 listed, 3 finished, 0 kept for implement, 0 not finished"),
-        "{list}"
-    );
-    for (key, standing) in [
-        ("2", "refused for implement: passes at the base commit"),
-        (
-            "3",
-            "refused for implement: the change adds or changes no test file",
-        ),
-        ("4", "refused for implement: fails at the merged commit"),
-    ] {
-        let line = line_of(&list, key);
-        assert!(line.contains(standing), "{key}: {line}");
-        assert!(line.contains("uses: plan"), "{key}: {line}");
-        assert!(line.ends_with("text: now"), "{key}: {line}");
-    }
-    let four = daemon.case("4");
-    assert!(four.contains("run at the base: failed\n"), "{four}");
-    assert!(four.contains("run at the head: failed\n"), "{four}");
-}
 
 #[test]
 fn a_project_with_no_case_test_refuses_each_case_for_implement_and_lists_it() {

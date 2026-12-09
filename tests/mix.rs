@@ -2,7 +2,8 @@
 //! compiled in, each once, in the registration order. scripts/check-mixes runs
 //! it in every mix that matters.
 
-#[test]
+mod each;
+
 fn the_build_returns_each_compiled_in_part_once() {
     let ids: Vec<&str> = temet_work::parts().iter().map(|p| p.id()).collect();
     #[allow(unused_mut)]
@@ -37,7 +38,6 @@ fn the_build_returns_each_compiled_in_part_once() {
 
 /// A build with no tracker part says, in the issue's own view, that nothing in it
 /// reads issue text; one with a tracker says why that one has not.
-#[test]
 fn the_issue_view_says_why_its_text_was_not_read() {
     use temet_work_core::ids::IssueId;
     use temet_work_core::{Command, Event, Host, Peer, Request, World};
@@ -65,4 +65,12 @@ fn the_issue_view_says_why_its_text_was_not_read() {
     };
     let line = format!("\nThe issue's text was not read: {why}");
     assert!(text.contains(&line), "{text}");
+}
+
+#[test]
+fn the_build_holds_the_parts_it_was_compiled_with() {
+    each::cases!(
+        the_build_returns_each_compiled_in_part_once,
+        the_issue_view_says_why_its_text_was_not_read,
+    );
 }

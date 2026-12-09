@@ -320,6 +320,19 @@ mod tests {
     }
 
     #[test]
+    fn tokens_are_made_kept_and_read_and_each_caller_sends_only_its_own() {
+        cases![
+            a_made_token_is_64_hex_digits_only_its_user_reads_and_a_second_make_is_refused,
+            a_file_others_can_read_is_refused_naming_it_and_a_missing_one_says_to_make_it,
+            a_person_token_is_made_once_kept_by_ensure_and_replaced_only_with_new,
+            two_daemons_making_the_person_token_at_once_end_with_one_token_both_read,
+            the_command_line_sends_the_variable_when_set,
+            an_empty_variable_or_an_agents_variables_send_none_and_read_no_file,
+            the_file_is_read_only_when_the_variable_is_unset_on_a_terminal,
+            the_mcp_server_takes_the_variable_alone,
+        ];
+    }
+
     fn a_made_token_is_64_hex_digits_only_its_user_reads_and_a_second_make_is_refused() {
         let dir = dir("make");
         let path = dir.join("temet-work/token");
@@ -344,7 +357,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
     fn a_file_others_can_read_is_refused_naming_it_and_a_missing_one_says_to_make_it() {
         let dir = dir("open");
         let path = dir.join("token");
@@ -363,7 +375,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
     fn a_person_token_is_made_once_kept_by_ensure_and_replaced_only_with_new() {
         let dir = dir("person");
         let path = dir.join("temet-work/person-token");
@@ -387,7 +398,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
     fn two_daemons_making_the_person_token_at_once_end_with_one_token_both_read() {
         let dir = dir("race");
         let path = dir.join("person-token");
@@ -423,7 +433,6 @@ mod tests {
         person_for_client(shell, || panic!("the file was read for {shell:?}"))
     }
 
-    #[test]
     fn the_command_line_sends_the_variable_when_set() {
         for terminal in [false, true] {
             assert_eq!(
@@ -433,7 +442,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn an_empty_variable_or_an_agents_variables_send_none_and_read_no_file() {
         for terminal in [false, true] {
             assert_eq!(unread(&shell(false, Some(""), terminal)), Ok(None));
@@ -443,7 +451,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn the_file_is_read_only_when_the_variable_is_unset_on_a_terminal() {
         assert_eq!(unread(&shell(false, None, false)), Ok(None));
         assert_eq!(
@@ -456,7 +463,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn the_mcp_server_takes_the_variable_alone() {
         assert_eq!(
             person_for_mcp(&shell(false, Some("vimes"), true)),

@@ -3,6 +3,7 @@
 
 #![cfg(all(feature = "codehost-github", feature = "codehost-gitlab"))]
 
+mod each;
 use std::sync::{Arc, Mutex};
 
 use codehost::CodeHosts;
@@ -102,7 +103,6 @@ fn world() -> World {
     w
 }
 
-#[test]
 fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names() {
     let (gh, gl) = (Seen::default(), Seen::default());
     let mut part = CodeHosts::default();
@@ -169,7 +169,6 @@ impl gitlab::codehost::Transport for Held {
     }
 }
 
-#[test]
 fn a_main_pipeline_held_at_a_manual_job_is_listed_while_the_next_repository_waits() {
     let mut w = World::default();
     let (ui, api, area) = (
@@ -217,5 +216,13 @@ fn a_main_pipeline_held_at_a_manual_job_is_listed_while_the_next_repository_wait
     assert!(
         matches!(&outcome, Outcome::Failed(why) if why.contains("pipeline 9 on main is held at a manual job")),
         "{outcome:?}"
+    );
+}
+
+#[test]
+fn each_project_works_through_its_own_code_host() {
+    each::cases!(
+        each_project_reads_its_pull_request_through_the_adapter_its_code_host_names,
+        a_main_pipeline_held_at_a_manual_job_is_listed_while_the_next_repository_waits,
     );
 }

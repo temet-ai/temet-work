@@ -130,8 +130,7 @@ fn var<'a>(program: &'a runner::Program, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-#[test]
-fn a_claude_agent_starts_under_the_first_listed_account() {
+pub(super) fn a_claude_agent_starts_under_the_first_listed_account() {
     let file = config("claude", "opus", "account = [\"work\", \"home\"]");
     let work = refiner_on(&file, with_readers());
     assert_eq!(
@@ -158,8 +157,7 @@ fn a_claude_agent_starts_under_the_first_listed_account() {
     }
 }
 
-#[test]
-fn a_codex_agent_starts_under_its_runtimes_own_list_and_is_trusted_in_that_folder() {
+pub(super) fn a_codex_agent_starts_under_its_runtimes_own_list_and_is_trusted_in_that_folder() {
     let file = config(
         "codex",
         "gpt-5-codex",
@@ -175,8 +173,7 @@ fn a_codex_agent_starts_under_its_runtimes_own_list_and_is_trusted_in_that_folde
     }
 }
 
-#[test]
-fn with_no_account_set_agents_start_on_the_daemons_own_sign_in() {
+pub(super) fn with_no_account_set_agents_start_on_the_daemons_own_sign_in() {
     let own = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|v| !v.is_empty());

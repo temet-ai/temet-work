@@ -92,7 +92,7 @@ fn alone_at_a_desktop_it_opens_the_app_in_a_process_group_of_its_own() {
 }
 
 #[test]
-fn alone_it_lists_the_commands_to_an_agent_and_without_a_desktop() {
+fn alone_it_lists_the_commands_to_an_agent_without_a_desktop_and_at_a_desktop_without_the_app() {
     let (app, opened) = stand_in_app("cli-no-window");
     let agent = at_a_desktop(&app)
         .env("TEMET_WORK_AGENT", "refiner-1")
@@ -102,22 +102,20 @@ fn alone_it_lists_the_commands_to_an_agent_and_without_a_desktop() {
         .env("TEMET_WORK_APP", &app)
         .output()
         .expect("runs");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-no-app");
+    let no_app = at_a_desktop(&dir.join("nonesuch")).output().expect("runs");
     let usage = run("help").stdout;
-    for out in [agent, no_desktop] {
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(out.stdout, usage);
+    for (case, out) in [
+        ("to an agent", agent),
+        ("without a desktop", no_desktop),
+        ("at a desktop without the app", no_app),
+    ] {
+        assert!(out.status.success(), "{case}: {out:?}");
+        assert_eq!(out.stdout, usage, "{case}");
     }
     std::thread::sleep(std::time::Duration::from_millis(30));
     let ran = opened.with_file_name("ran");
     assert!(!ran.exists(), "a window was opened");
-}
-
-#[test]
-fn alone_at_a_desktop_without_the_app_it_lists_the_commands() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-no-app");
-    let out = at_a_desktop(&dir.join("nonesuch")).output().expect("runs");
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(out.stdout, run("help").stdout);
 }
 
 fn run(arg: &str) -> std::process::Output {
@@ -126,32 +124,6 @@ fn run(arg: &str) -> std::process::Output {
 
 /// Every way to make `temet-work` print without a daemon.
 const PRINTING: [&[&str]; 4] = [&[], &["help"], &["parts"], &["--version"]];
-
-#[test]
-fn version_prints_the_version_and_build_without_a_daemon() {
-    let out = run("--version");
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        format!(
-            "temet-work {} ({})\n",
-            env!("CARGO_PKG_VERSION"),
-            temet_work::BUILD
-        )
-    );
-}
-
-#[test]
-fn help_lists_version() {
-    let out = run("help");
-    assert!(out.status.success(), "{out:?}");
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        text.lines().any(|l| l.starts_with("temet-work --version")),
-        "{text}"
-    );
-}
 
 #[test]
 fn a_gone_reader_is_a_quiet_success() {
@@ -183,9 +155,27 @@ fn a_full_device_is_reported_and_exits_2() {
 }
 
 #[test]
-fn help_lists_the_reads_and_a_read_it_cannot_send_exits_2() {
+fn version_prints_the_version_and_build_help_lists_it_and_the_reads_and_a_wrong_command_line_exits_2()
+ {
+    let out = run("--version");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "temet-work {} ({})\n",
+            env!("CARGO_PKG_VERSION"),
+            temet_work::BUILD
+        )
+    );
+
     let out = run("help");
+    assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.lines().any(|l| l.starts_with("temet-work --version")),
+        "{text}"
+    );
     for form in [
         "temet-work change ISSUE [PROJECT] [--by-commit]",
         "temet-work show PROJECT PATH [--at ISSUE|COMMIT]",
@@ -201,6 +191,8 @@ fn help_lists_the_reads_and_a_read_it_cannot_send_exits_2() {
         &["show"][..],
         &["ci", "watch"][..],
         &["change", "watch#12"][..],
+        &["ext", "test", "--project", "night-watch"][..],
+        &["ext", "test", "--project"][..],
     ] {
         let out = temet_work(args).output().expect("runs");
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
@@ -249,7 +241,8 @@ fn ext_test_with(options: &[&str], example: &str, flags: &[&str]) -> std::proces
     feature = "tracker-bridge"
 ))]
 #[test]
-fn ext_test_passes_the_example_runtime() {
+fn ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_takes_no_project_for_it()
+ {
     let out = ext_test("runtime/nobby", &[]);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
@@ -257,20 +250,30 @@ fn ext_test_passes_the_example_runtime() {
         said.starts_with("pass: ") && said.trim_end().ends_with("nobby, harness/1.0"),
         "{said}"
     );
-}
 
-#[cfg(all(
-    feature = "ext-test",
-    feature = "harness-bridge",
-    feature = "runner-bridge",
-    feature = "tracker-bridge"
-))]
-#[test]
-fn ext_test_passes_the_example_runner() {
-    let out = ext_test("runner/colon", &[]);
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{out:?}");
-    assert!(said.trim_end().ends_with("colon, runner/1.0"), "{said}");
+    let out = ext_test("runtime/nobby", &["--drop-model"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "fail: harness contract: the brief's model reaches the program"
+    );
+    let refused = ext_test("runtime/nobby", &["--protocol", "harness/2.0"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr).trim_end(),
+        "fail: extension nobby speaks harness/2.0; this build speaks harness/1"
+    );
+
+    let out = ext_test_with(&["--project", "night-watch"], "runtime/nobby", &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.starts_with("fail: --project, --writable and --secret are for a tracker; ")
+            && said
+                .trim_end()
+                .ends_with("tests/ext/runtime/nobby is a harness extension"),
+        "{said}"
+    );
 }
 
 /// A program given as a path relative to the current folder is found there,
@@ -282,7 +285,12 @@ fn ext_test_passes_the_example_runner() {
     feature = "tracker-bridge"
 ))]
 #[test]
-fn ext_test_takes_a_program_relative_to_the_current_folder() {
+fn ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_current_folder() {
+    let out = ext_test("runner/colon", &[]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(said.trim_end().ends_with("colon, runner/1.0"), "{said}");
+
     let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ext-test-home");
     std::fs::create_dir_all(&home).expect("a home folder");
     for relative in ["./tests/ext/runtime/nobby", "tests/ext/runner/colon"] {
@@ -304,29 +312,7 @@ fn ext_test_takes_a_program_relative_to_the_current_folder() {
     feature = "tracker-bridge"
 ))]
 #[test]
-fn ext_test_fails_a_broken_runtime_naming_the_test() {
-    let out = ext_test("runtime/nobby", &["--drop-model"]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr).trim_end(),
-        "fail: harness contract: the brief's model reaches the program"
-    );
-    let refused = ext_test("runtime/nobby", &["--protocol", "harness/2.0"]);
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&refused.stderr).trim_end(),
-        "fail: extension nobby speaks harness/2.0; this build speaks harness/1"
-    );
-}
-
-#[cfg(all(
-    feature = "ext-test",
-    feature = "harness-bridge",
-    feature = "runner-bridge",
-    feature = "tracker-bridge"
-))]
-#[test]
-fn ext_test_passes_the_example_tracker() {
+fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_project_for_it() {
     let out = ext_test_with(
         &["--project", "night-watch", "--writable", "2"],
         "tracker/clacks",
@@ -344,16 +330,7 @@ fn ext_test_passes_the_example_tracker() {
         &["--secret", env!("CARGO_PKG_NAME")],
     );
     assert!(out.status.success(), "{out:?}");
-}
 
-#[cfg(all(
-    feature = "ext-test",
-    feature = "harness-bridge",
-    feature = "runner-bridge",
-    feature = "tracker-bridge"
-))]
-#[test]
-fn ext_test_names_the_failing_tracker_check() {
     let out = ext_test_with(
         &["--project", "night-watch"],
         "tracker/clacks",
@@ -364,41 +341,11 @@ fn ext_test_names_the_failing_tracker_check() {
         String::from_utf8_lossy(&out.stderr).trim_end(),
         "fail: tracker contract: a project with open milestones lists them"
     );
-}
 
-#[cfg(all(
-    feature = "ext-test",
-    feature = "harness-bridge",
-    feature = "runner-bridge",
-    feature = "tracker-bridge"
-))]
-#[test]
-fn ext_test_needs_a_project_for_a_tracker_and_none_for_a_runtime() {
     let out = ext_test("tracker/clacks", &[]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim_end(),
         "fail: a tracker is checked in a project: give --project NAME"
     );
-    let out = ext_test_with(&["--project", "night-watch"], "runtime/nobby", &[]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        said.starts_with("fail: --project, --writable and --secret are for a tracker; ")
-            && said
-                .trim_end()
-                .ends_with("tests/ext/runtime/nobby is a harness extension"),
-        "{said}"
-    );
-}
-
-#[test]
-fn ext_test_with_an_option_and_no_program_is_a_wrong_command_line() {
-    for args in [
-        &["ext", "test", "--project", "night-watch"][..],
-        &["ext", "test", "--project"][..],
-    ] {
-        let out = temet_work(args).output().expect("runs");
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-    }
 }

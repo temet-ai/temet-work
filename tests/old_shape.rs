@@ -9,6 +9,7 @@
     feature = "runner-herdr"
 ))]
 
+mod each;
 mod in_process;
 mod with_database;
 
@@ -75,7 +76,6 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-#[test]
 fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_replacement() {
     let dir = dir("old-shape-start");
     let out = with_database::workd(with_database::NOWHERE, &dir, OLD, &["--once"]);
@@ -95,7 +95,6 @@ fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_repl
     }
 }
 
-#[test]
 fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issues_finish() {
     let dir = dir("old-log-replay");
     let issue = IssueId::new("ankh", "1");
@@ -186,7 +185,6 @@ fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issue
     assert_eq!(g.agents.len(), 4, "the group's agents replace its model");
 }
 
-#[test]
 fn a_start_names_once_a_runtime_or_model_a_person_set_before_as_replaced_by_the_groups_agents() {
     let dir = dir("old-model-start");
     written(
@@ -238,7 +236,6 @@ name = "Heist"
 claude = "opus"
 "#;
 
-#[test]
 fn old_model_tables_and_a_name_beside_an_owner_name_repo_are_named_in_the_one_message() {
     let why = Config::parse(OLD_TABLES).expect_err("old shape");
     assert!(why.contains("before temet-work#271"), "{why}");
@@ -259,5 +256,15 @@ fn old_model_tables_and_a_name_beside_an_owner_name_repo_are_named_in_the_one_me
     assert!(
         !why.contains("is not a setting, and is not a role either"),
         "{why}"
+    );
+}
+
+#[test]
+fn an_old_shape_is_named_or_replayed() {
+    each::cases!(
+        an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_replacement,
+        a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issues_finish,
+        a_start_names_once_a_runtime_or_model_a_person_set_before_as_replaced_by_the_groups_agents,
+        old_model_tables_and_a_name_beside_an_owner_name_repo_are_named_in_the_one_message,
     );
 }

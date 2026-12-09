@@ -161,6 +161,16 @@ mod tests {
     use temet_work_core::ids::ProjectId;
 
     #[test]
+    fn problems_are_reported_worked_out_and_answered() {
+        cases![
+            a_reported_problem_is_listed_in_the_host_and_cleared_from_it,
+            the_problems_are_worked_out_once_a_minute_and_at_once_after_a_report,
+            a_report_with_a_bad_key_is_refused,
+            the_restarts_at_start_are_listed_after_the_first_batch_so_they_are_told,
+            health_answers_with_the_readings_and_the_hosts_problems,
+        ];
+    }
+
     fn a_reported_problem_is_listed_in_the_host_and_cleared_from_it() {
         let mut host = Host::new(Default::default(), Vec::new());
         let mut watch = Watch::new(Budgets::default());
@@ -183,7 +193,6 @@ mod tests {
         assert!(host.problems().is_empty());
     }
 
-    #[test]
     fn the_problems_are_worked_out_once_a_minute_and_at_once_after_a_report() {
         let mut host = Host::new(Default::default(), Vec::new());
         let mut watch = Watch::new(Budgets::default());
@@ -208,7 +217,6 @@ mod tests {
         assert!(host.problems().contains_key("client: ankh git/mac"));
     }
 
-    #[test]
     fn a_report_with_a_bad_key_is_refused() {
         let host = Host::new(Default::default(), Vec::new());
         let mut watch = Watch::new(Budgets::default());
@@ -224,7 +232,6 @@ mod tests {
         assert!(matches!(reply, Some(Reply::Refused { .. })), "{reply:?}");
     }
 
-    #[test]
     fn the_restarts_at_start_are_listed_after_the_first_batch_so_they_are_told() {
         let mut host = Host::new(Default::default(), Vec::new());
         let mut watch = Watch::new(Budgets::default());
@@ -238,7 +245,6 @@ mod tests {
         assert!(host.problems().contains_key("health: daemon starts"));
     }
 
-    #[test]
     fn health_answers_with_the_readings_and_the_hosts_problems() {
         let mut host = Host::new(Default::default(), Vec::new());
         host.set_problem("disk on mac", Some("2.0 GB free".into()));
