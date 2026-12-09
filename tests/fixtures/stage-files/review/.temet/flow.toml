@@ -1,0 +1,21 @@
+[[stage]]
+name = "plan"
+brief = "Write the plan for the Watch."
+
+[[stage]]
+name = "implement"
+checkout = "worktree"
+brief = "Build what the plan says."
+
+[[stage]]
+name = "review"
+reviewers = ["vimes"]
+arbiter = "vetinari"
+on_revise = "implement"
+brief = """
+Judge the change against the plan's checks only. \
+A later round judges only the earlier points."""
+
+[[stage]]
+name = "merge"
+merge = "squash"

@@ -1,0 +1,448 @@
+//! A project's stage file, `.temet/flow.toml`, and the role files it names: the
+//! stages a project runs, what each session is told, and the project's facts.
+//! A project with none runs on the default set in `stages/default/`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::ids::{IssueId, ProjectId};
+use crate::model::{Role, Step};
+use crate::world::World;
+
+/// Where a project's stage file is in its repository.
+pub const FILE: &str = ".temet/flow.toml";
+
+/// The default stage file, for a project that has none.
+pub const DEFAULT_FLOW: &str = include_str!("../../../stages/default/flow.toml");
+
+/// The default role files, by name.
+pub const DEFAULT_AGENTS: [(&str, &str); 4] = [
+    (
+        "plan-architect",
+        include_str!("../../../stages/default/agents/plan-architect.md"),
+    ),
+    (
+        "plan-specialist",
+        include_str!("../../../stages/default/agents/plan-specialist.md"),
+    ),
+    (
+        "code-reviewer",
+        include_str!("../../../stages/default/agents/code-reviewer.md"),
+    ),
+    (
+        "arbiter",
+        include_str!("../../../stages/default/agents/arbiter.md"),
+    ),
+];
+
+/// What the prompt of every session of a project with no stage file says.
+pub const ON_DEFAULT: &str = "This project has no .temet/flow.toml, so it runs on the default \
+stages from temet-work's stages/default/; `temet flow . init` copies them into the project.";
+
+/// What a stage does, by the keys it sets, as TemeT reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An agent's session.
+    Session,
+    /// Reviewers' sessions, with an arbiter when they disagree.
+    Review,
+    /// The merge of the issue's pull requests.
+    Merge,
+    /// A command.
+    Run,
+}
+
+/// One stage of a stage file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stage {
+    /// Its name, as the project gives it.
+    pub name: String,
+    /// What it does.
+    pub kind: Kind,
+    /// What each of its sessions is told.
+    pub brief: Option<String>,
+    /// Its reviewers' role files, by name.
+    pub reviewers: Vec<String>,
+    /// Its arbiter's role file, by name.
+    pub arbiter: Option<String>,
+    /// Where its sessions work: `worktree` for the issue's own worktree.
+    pub checkout: Option<String>,
+}
+
+/// A project's facts, from its stage file's `[project]` table; each is none
+/// when the file does not set it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// An issue's branch, with `{n}` for the issue's number.
+    pub branch: Option<String>,
+    /// The folder under the repository that issue worktrees go in.
+    pub worktrees: Option<String>,
+    /// The folder under the repository that the role files are in.
+    pub agents: Option<String>,
+    /// The build command.
+    pub build: Option<String>,
+    /// The test command.
+    pub test: Option<String>,
+    /// The check command.
+    pub check: Option<String>,
+    /// The command that sets up a checkout.
+    pub setup: Option<String>,
+}
+
+/// The facts the default stage file gives, which a project's own file may set
+/// in their place.
+pub fn default_facts() -> Facts {
+    parse(DEFAULT_FLOW).map(|f| f.facts).unwrap_or_default()
+}
+
+impl Facts {
+    /// These facts, each that is not set taken from the default stage file.
+    pub fn or_defaults(&self) -> Facts {
+        let d = default_facts();
+        let pick = |own: &Option<String>, d: Option<String>| own.clone().or(d);
+        Facts {
+            branch: pick(&self.branch, d.branch),
+            worktrees: pick(&self.worktrees, d.worktrees),
+            agents: pick(&self.agents, d.agents),
+            build: pick(&self.build, d.build),
+            test: pick(&self.test, d.test),
+            check: pick(&self.check, d.check),
+            setup: pick(&self.setup, d.setup),
+        }
+    }
+
+    /// The branch of issue `n`.
+    pub fn branch(&self, n: &str) -> String {
+        self.or_defaults()
+            .branch
+            .unwrap_or_default()
+            .replace("{n}", n)
+    }
+
+    /// The worktree of issue `n` in the repository at `repo`, and its branch.
+    pub fn worktree(&self, repo: &Path, n: &str) -> (PathBuf, String) {
+        let branch = self.branch(n);
+        let folder = self.or_defaults().worktrees.unwrap_or_default();
+        (repo.join(folder).join(&branch), branch)
+    }
+
+    /// The path in the repository of role file `name`.
+    pub fn agent_path(&self, name: &str) -> String {
+        let folder = self.or_defaults().agents.unwrap_or_default();
+        format!("{folder}/{name}.md")
+    }
+
+    /// The sentence naming each fact of issue `n` that came from the defaults;
+    /// none when the file sets every one.
+    pub fn defaults_line(&self, n: &str) -> Option<String> {
+        let mut used = Vec::new();
+        let given = self.or_defaults();
+        if self.branch.is_none() {
+            used.push(format!("branch {}", self.branch(n)));
+        }
+        if self.worktrees.is_none() {
+            used.push(format!(
+                "worktree folder {}",
+                given.worktrees.unwrap_or_default()
+            ));
+        }
+        for (set, what) in [
+            (&self.build, "build"),
+            (&self.test, "test"),
+            (&self.check, "check"),
+            (&self.setup, "setup"),
+        ] {
+            if set.is_none() {
+                used.push(format!("no {what} command"));
+            }
+        }
+        (!used.is_empty()).then(|| {
+            format!(
+                "From the defaults, as the project's .temet/flow.toml sets none: {}.",
+                used.join(", ")
+            )
+        })
+    }
+}
+
+/// A stage file read: its stages in order and its facts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flow {
+    /// The stages, in the file's order.
+    pub stages: Vec<Stage>,
+    /// The project's facts.
+    pub facts: Facts,
+}
+
+/// Reads a stage file's text.
+pub fn parse(text: &str) -> Result<Flow, String> {
+    let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let word = |t: &toml::Table, k: &str| -> Result<Option<String>, String> {
+        match t.get(k) {
+            None => Ok(None),
+            Some(toml::Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("{k} must be text")),
+        }
+    };
+    let facts = match table.get("project") {
+        None => Facts::default(),
+        Some(toml::Value::Table(p)) => Facts {
+            branch: word(p, "branch")?,
+            worktrees: word(p, "worktrees")?,
+            agents: word(p, "agents")?,
+            build: word(p, "build")?,
+            test: word(p, "test")?,
+            check: word(p, "check")?,
+            setup: word(p, "setup")?,
+        },
+        Some(_) => return Err("[project] must be a table".into()),
+    };
+    let mut stages = Vec::new();
+    let listed = match table.get("stage") {
+        None => &Vec::new(),
+        Some(toml::Value::Array(a)) => a,
+        Some(_) => return Err("stage must be [[stage]] tables".into()),
+    };
+    for (n, s) in listed.iter().enumerate() {
+        let s = s
+            .as_table()
+            .ok_or_else(|| format!("stage {} is not a table", n + 1))?;
+        let name = word(s, "name")?.ok_or_else(|| format!("stage {} has no name", n + 1))?;
+        let reviewers: Vec<String> = match s.get("reviewers") {
+            None => Vec::new(),
+            Some(toml::Value::Array(a)) => a
+                .iter()
+                .map(|r| r.as_str().map(str::to_string))
+                .collect::<Option<_>>()
+                .ok_or_else(|| format!("{name}: reviewers must be names"))?,
+            Some(_) => return Err(format!("{name}: reviewers must be names")),
+        };
+        let kind = if s.contains_key("merge") {
+            Kind::Merge
+        } else if s.contains_key("run") {
+            Kind::Run
+        } else if !reviewers.is_empty() {
+            Kind::Review
+        } else {
+            Kind::Session
+        };
+        stages.push(Stage {
+            name: name.clone(),
+            kind,
+            brief: word(s, "brief")?,
+            reviewers,
+            arbiter: word(s, "arbiter")?,
+            checkout: word(s, "checkout")?,
+        });
+    }
+    Ok(Flow { stages, facts })
+}
+
+/// A role file's text after its `---` header, trimmed.
+pub fn body(file: &str) -> &str {
+    let text = file.trim_start();
+    let Some(rest) = text.strip_prefix("---") else {
+        return text.trim();
+    };
+    rest.split_once("\n---")
+        .map_or(text, |(_, after)| after)
+        .trim()
+}
+
+impl Flow {
+    /// The stage temet-workd runs as `step`: the author's is the first session
+    /// stage with `checkout = "worktree"`, the refiner's the first session stage
+    /// before it, review the first review stage after it, and the merge the first.
+    pub fn stage_of(&self, step: Step) -> Option<&Stage> {
+        let author = self
+            .stages
+            .iter()
+            .position(|s| s.kind == Kind::Session && s.checkout.as_deref() == Some("worktree"));
+        let before = &self.stages[..author.unwrap_or(self.stages.len())];
+        let after = author.map_or(&self.stages[..0], |a| &self.stages[a + 1..]);
+        match step {
+            Step::Refine => before.iter().find(|s| s.kind == Kind::Session),
+            Step::Author => author.map(|a| &self.stages[a]),
+            Step::Review | Step::Arbitrate => after.iter().find(|s| s.kind == Kind::Review),
+            _ => None,
+        }
+    }
+
+    /// The stages temet-workd runs, in the file's order, each with its step;
+    /// a merge stage has none.
+    pub fn runs(&self) -> Vec<(&str, Option<Step>)> {
+        let steps = [Step::Refine, Step::Author, Step::Review];
+        self.stages
+            .iter()
+            .filter_map(|s| {
+                if s.kind == Kind::Merge {
+                    return Some((s.name.as_str(), None));
+                }
+                steps
+                    .iter()
+                    .find(|st| self.stage_of(**st).is_some_and(|o| o.name == s.name))
+                    .map(|st| (s.name.as_str(), Some(*st)))
+            })
+            .collect()
+    }
+
+    /// Whether the file has a stage for `step`.
+    pub fn has(&self, step: Step) -> bool {
+        self.stage_of(step).is_some()
+    }
+
+    /// The role files the stages name, by name and path in the repository.
+    pub fn agent_files(&self) -> BTreeMap<String, String> {
+        self.stages
+            .iter()
+            .flat_map(|s| s.reviewers.iter().chain(s.arbiter.iter()))
+            .map(|n| (n.clone(), self.facts.agent_path(n)))
+            .collect()
+    }
+
+    /// The role files the stages name, as paths in the repository.
+    pub fn agent_paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self.agent_files().into_values().collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// What a session of `role` is told, from the stage it runs and the role
+    /// files in `agents` (by name): see docs/architecture.md.
+    pub fn instruction(&self, role: Role, agents: &BTreeMap<String, String>) -> String {
+        let step = match role {
+            Role::Refiner => Step::Refine,
+            Role::Author => Step::Author,
+            Role::Reviewer => Step::Review,
+            Role::Arbiter => Step::Arbitrate,
+            Role::Investigator | Role::Analyst => return String::new(),
+        };
+        let Some(stage) = self.stage_of(step) else {
+            return String::new();
+        };
+        let file = |name: &String| agents.get(name).map(|t| body(t).to_string());
+        let parts: Vec<String> = match role {
+            Role::Arbiter => stage.arbiter.as_ref().and_then(file).into_iter().collect(),
+            Role::Reviewer => stage
+                .reviewers
+                .first()
+                .and_then(file)
+                .into_iter()
+                .chain(stage.brief.as_ref().map(|b| b.trim().to_string()))
+                .collect(),
+            _ => stage
+                .brief
+                .as_ref()
+                .map(|b| b.trim().to_string())
+                .into_iter()
+                .collect(),
+        };
+        parts
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+/// The default set: its stage file and its role files.
+pub fn default_set() -> (Flow, BTreeMap<String, String>) {
+    let flow = parse(DEFAULT_FLOW).unwrap_or_default();
+    let agents = DEFAULT_AGENTS
+        .iter()
+        .map(|(n, t)| ((*n).to_string(), (*t).to_string()))
+        .collect();
+    (flow, agents)
+}
+
+/// The setting a project's stage file is kept under.
+pub const FLOW_SETTING: &str = "flow";
+
+/// The start of the settings a project's role files are kept under, before the name.
+pub const AGENT_SETTING: &str = "agent.";
+
+/// The settings a project's own file read keeps of its stage file and role
+/// files, from the files read (`briefs`, by path in the repository).
+pub fn stage_settings(briefs: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let Some(flow) = briefs.get(FILE) else {
+        return Vec::new();
+    };
+    let named = parse(flow).map(|f| f.agent_files()).unwrap_or_default();
+    let mut kept = vec![(FLOW_SETTING.to_string(), flow.clone())];
+    kept.extend(named.into_iter().filter_map(|(name, path)| {
+        let text = briefs.get(&path)?;
+        Some((format!("{AGENT_SETTING}{name}"), text.clone()))
+    }));
+    kept
+}
+
+impl World {
+    /// `project`'s stage file and role files as last read, or the default set
+    /// when it has none; with whether it is the default.
+    pub fn flow_of(&self, project: &ProjectId) -> (Flow, BTreeMap<String, String>, bool) {
+        use crate::settings::{Scope, Value};
+        let at = Scope::Project(project.clone());
+        let text = |e: &crate::settings::Entry| match &e.value {
+            Value::Text(t) => Some(t.clone()),
+            _ => None,
+        };
+        let own = self
+            .settings
+            .get(&(at.clone(), None, FLOW_SETTING.to_string()))
+            .and_then(text)
+            .and_then(|t| parse(&t).ok());
+        match own {
+            Some(flow) => {
+                let agents = self
+                    .settings
+                    .iter()
+                    .filter(|((s, r, _), _)| *s == at && r.is_none())
+                    .filter_map(|((_, _, k), e)| {
+                        Some((k.strip_prefix(AGENT_SETTING)?.to_string(), text(e)?))
+                    })
+                    .collect();
+                (flow, agents, false)
+            }
+            None => {
+                let (flow, agents) = default_set();
+                (flow, agents, true)
+            }
+        }
+    }
+
+    /// Whether `project`'s stages include `step`.
+    pub fn flow_has(&self, project: &ProjectId, step: Step) -> bool {
+        self.flow_of(project).0.has(step)
+    }
+
+    /// What a session of `role` on `issue` is told by `project`'s stage file,
+    /// with the default sentence and the facts that came from the defaults.
+    pub fn stage_text(&self, issue: &IssueId, project: &ProjectId, role: Role) -> String {
+        let (flow, agents, default) = self.flow_of(project);
+        let mut parts = Vec::new();
+        if default {
+            parts.push(ON_DEFAULT.to_string());
+        }
+        let said = flow.instruction(role, &agents);
+        if !said.is_empty() {
+            parts.push(said);
+        }
+        if matches!(role, Role::Refiner | Role::Author | Role::Reviewer | Role::Arbiter) {
+            let facts = if default {
+                Facts::default()
+            } else {
+                flow.facts.clone()
+            };
+            if role == Role::Author {
+                parts.push(format!("This issue's branch is {}.", facts.branch(&issue.key)));
+            }
+            parts.extend(facts.defaults_line(&issue.key));
+        }
+        parts.join("\n\n")
+    }
+}
+
+#[cfg(test)]
+#[path = "flow_tests.rs"]
+mod tests;

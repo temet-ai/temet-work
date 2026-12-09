@@ -84,8 +84,11 @@ arbiter = ".temet-work/briefs/arbiter.md"  # a file in the repository whose text
 investigator = ".temet-work/briefs/investigator.md"  # a file in the repository whose text is added to this role's brief
 ```
 
-The files under `[briefs]` hold temet-work's own rules for each role, such as how an author
-pushes after a rebase. Another project gets none of them unless its own file names them.
+A refiner, author, reviewer and arbiter are told what the project's stage file,
+`.temet/flow.toml`, and the role files it names say for their stage, and a project with no
+stage file runs on the default set in `stages/default/` (`docs/architecture.md`, "Where a
+stage's instructions come from"). The files under `[briefs]` still parse, but only the
+investigator's is added to a brief.
 
 On the machine that works on it, four authors work at once, each in a worktree of the
 checkout. One group refines, authors, reviews and arbitrates the issues in milestone `Next`,
@@ -362,12 +365,12 @@ how = "merge"  # how a pull request merges: squash, merge or rebase
 | `[merge] by` | Who merges an approved pull request whose checks pass: `daemon`, or `person`, who merges it on the code host ("CI and merging", below) | `daemon` |
 | `[review] rounds` | Nothing: a reviewer's block goes to the arbiter at once. A file that still gives it loads, with one problem line saying it is ignored | |
 | `[investigate] focus` | Added to each investigator's brief under the project's name | Nothing added |
-| `[briefs] ROLE` | The file whose text is added to that role's brief, for `refiner`, `author`, `reviewer`, `arbiter` and `investigator` | Nothing added |
+| `[briefs] ROLE` | The file whose text is added to that role's brief, for `investigator`; `refiner`, `author`, `reviewer` and `arbiter` take their text from the stage file `.temet/flow.toml` instead, and theirs is read but added to no brief | Nothing added |
 | `[[milestone]]` | `name`, and `[milestone.checks]` and `[milestone.merge]` for that milestone's issues | The project's values |
 
-A brief file is read from the default branch with the config, and its text is added to that
-role's brief under the project's name, within the brief's byte limit (`docs/commands.md`,
-"What a brief holds"). It is how a project gives its agents its own rules for a role. The
+A brief file is read from the default branch with the config, and the investigator's text is
+added to its brief under the project's name, within the brief's byte limit (`docs/commands.md`,
+"What a brief holds"). The
 agents read the repository's `AGENTS.md` or `CLAUDE.md` themselves, so a brief file is for
 what a role needs on top of that. Authors do so in their work folder, and readers in the
 checkout they share on a machine that has one ("Where authors work", below). A reader on a

@@ -1447,6 +1447,9 @@ impl crate::world::World {
                 );
             }
         }
+        for (key, text) in crate::flow::stage_settings(briefs) {
+            wanted.insert((at.clone(), None, key), Value::Text(text));
+        }
         for (name, given) in &file.milestones {
             let scope = Scope::Milestone {
                 of: project.clone(),
@@ -1612,11 +1615,18 @@ mod tests {
             );
         }
         assert_eq!(
-            w.brief_notes(&[ProjectId::new("rota")], Role::Reviewer),
-            [(
-                ProjectId::new("rota"),
-                REVIEWER_RULES.trim_end().to_string()
+            w.settings[&(
+                Scope::Project(ProjectId::new("rota")),
+                Some(Role::Reviewer),
+                "brief".to_string()
             )]
+                .value,
+            Value::Text(REVIEWER_RULES.trim_end().to_string())
+        );
+        assert!(
+            w.brief_notes(&[ProjectId::new("rota")], Role::Reviewer)
+                .is_empty(),
+            "a stage's role takes its text from the stage file"
         );
         let rota = &w.projects[&ProjectId::new("rota")];
         assert_eq!(

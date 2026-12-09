@@ -499,6 +499,56 @@ neither. `World::hidden_from` refuses an analyst's reads of the holdout, the hid
 the scorers where a command is admitted, and `World::narrowed` takes the hidden paths out of
 its `search` and `change` (`docs/commands.md`, "The analyst and its offerings").
 
+## Where a stage's instructions come from
+
+A project's stages and what each session is told belong to the project. Its stage file,
+`.temet/flow.toml` in its repository, and the role files that file names
+(`.claude/agents/NAME.md`) are the only source of them. temet-workd and TemeT read the same
+file and run its stages in its order. Neither system adds a stage, a reviewer or a role
+instruction of its own: a session's prompt is the project's instruction text followed by
+facts (the issue, the approved plan, the earlier points, the head, the checkout it works in)
+and the commands that record a result and reach the issue's other sessions. No role sentence
+is in a `.rs` file of either system; `crates/core/tests/no_role_text.rs` lists the sentences
+taken out of `crates/core/src` and fails when one comes back, and temet-herdr runs the same
+check over its `src/`.
+
+The instruction text both systems give a session is built the same way from the file
+(`temet_work_core::flow`, and temet-herdr's `src/stagefile.rs`):
+
+- A session of a stage with no reviewers is told the stage's `brief`.
+- A reviewer of a stage with `reviewers` is told the body of its role file (the text after
+  the `---` header), then a blank line, then the stage's `brief`.
+- An arbiter of such a stage is told the body of the role file its `arbiter` names.
+
+Each part is trimmed, and a missing part is left out. temet-workd maps each stage to a step of
+its loop by the stage's kind, as TemeT classifies it: a session stage with `checkout =
+"worktree"` is the author's step, any other session stage before it is the refiner's (the
+plan), a stage with `reviewers` after the author's step is review, with its `arbiter` the
+arbiter, and a stage with `merge` is the merge. A step the file has no stage for does not run:
+with no review stage, a ready goes straight to the merge.
+
+A project with no stage file runs on the default set in this repository, `stages/default/`
+(`flow.toml` and `agents/*.md`), and each of its prompts says so. temet-workd builds the set
+in; TemeT reads it from `$XDG_DATA_HOME/temet/stages/default`, where its install puts it, and
+`temet flow . init` copies it into a project as `.temet/flow.toml` and `.claude/agents/`.
+
+The file's `[project]` table gives a project's facts: `branch`, `worktrees` (the folder
+under the repository that issue worktrees go in), `agents` (the folder the role files are
+in), and the `build`, `test`, `check` and `setup` commands. A fact a project leaves out takes
+its value from the `[project]` table of `stages/default/flow.toml`: branch `issue-{n}`,
+worktrees `.claude/worktrees`, agents `.claude/agents`, and no commands. An issue N's
+worktree in repository R is `R/WORKTREES/BRANCH` on branch `BRANCH`, so with no `[project]`
+table it is `R/.claude/worktrees/issue-N` on `issue-N`
+(`temet_work_core::flow::Facts::worktree`). An author's prompt names its branch, and every
+prompt names the facts that came from the defaults. temet-workd's authors still work in the
+folders the machine file lists; only TemeT places the worktree there today.
+
+The code-host part reads the stage file and the role files it names with the project's own
+file, at the same commit, and the core keeps their text as the project's settings `flow` and
+`agent.NAME`. A running reviewer's next-round message does not repeat its stage's text,
+which is in its brief. `.temet-work/config.toml`'s `[briefs]` files still parse; only the
+investigator's, which has no stage, is added to a prompt.
+
 ## The event loop
 
 `temet-workd` runs on tokio (`src/daemon.rs`). One task owns the world. Its only I/O is lines
