@@ -1517,6 +1517,9 @@ fn answer_here(
             temet_work_core::Command::Workflow { issue, project } => Reply::Workflow {
                 workflows: host.world().workflows_of(issue.as_ref(), project.as_ref()),
             },
+            temet_work_core::Command::Hear => Reply::Done {
+                text: String::new(),
+            },
             temet_work_core::Command::Decisions { issue, .. } => {
                 let made: Vec<temet_work_core::model::Decision> = host
                     .world()
@@ -1554,8 +1557,12 @@ fn answer_here(
                 }
                 _ => None,
             });
+            let heard = host.world().heard_text(&events);
             for event in events {
                 host.handle(now_ms, event)?;
+            }
+            if let temet_work_core::Command::Hear = &request.command {
+                return Ok(Reply::Done { text: heard });
             }
             if let temet_work_core::Command::Write { id, .. } = &request.command {
                 return Ok(write_reply(host, id));

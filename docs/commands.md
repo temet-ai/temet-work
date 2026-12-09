@@ -143,7 +143,9 @@ A message holds at most 64 KiB. Put a longer finding in a note and send a short 
 pointing to it. A resumed session starts with the oldest pending message; the others
 wait for its later turns, so the initial prompt stays within its size limit.
 
-A message waits until the recipient's current turn ends. If that role has ended and
+A message reaches a Claude Code agent that is in the middle of a turn before its next model
+request, when it has made a batch of tool calls; for any other agent it waits until the
+current turn ends. If that role has ended and
 its stage needs no agent, the daemon resumes its last session on the same machine and
 in the same folder, with the same runtime and model, to answer. That agent is not
 reminded and its end consumes no start; it stops after its turn with no pending message.

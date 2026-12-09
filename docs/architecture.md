@@ -213,8 +213,15 @@ loss of it counts toward the lost limit like any other. Claude Code is given its
 the start; Codex is not, so the runner part logs the id its reader finds in the agent's rollout
 once (`SessionFound`), and a Codex agent lost before that starts fresh.
 
-A `tell` records `MessageSent` on the issue. The runner queues it until the recipient's
-turn ends and records `MessageHeard`; a failed resume records `MessageNotHeard`.
+A `tell` records `MessageSent` on the issue. A Claude Code agent of the refiner, author,
+reviewer or arbiter role starts with a `PostToolBatch` hook (`temet-work hook claude`,
+`crates/services/claude/src/harness/hook.rs`): after each batch of tool calls it sends the
+daemon one `Hear`, which records `MessageHeard` for the agent's waiting messages, oldest
+first, up to 9,000 bytes of text, and the hook prints them as `additionalContext` for the
+next model request. It prints nothing inside a subagent, with no waiting message, or when the
+daemon cannot be reached. Otherwise the runner queues the message until the recipient's turn
+ends and records `MessageHeard`, and drops a queued message the world already records as
+heard; a failed resume records `MessageNotHeard`.
 After each batch the core retries deliveries that have not been recorded, including
 after a daemon restart. A delivery to a role with no running agent resumes its last
 session with the pending messages. It never falls back to a fresh session that has

@@ -238,6 +238,9 @@ pub enum Command {
         #[serde(default)]
         text: String,
     },
+    /// An agent takes the messages waiting for it on its issue while its turn
+    /// goes on; each becomes heard. The reply is their text, empty when none waits.
+    Hear,
     /// An agent records a choice it made on the issue it works on, as a decision
     /// a person can overturn later. The reply names the new decision.
     Choose {
@@ -923,6 +926,7 @@ impl Command {
             | Self::Offerings
             | Self::OverturnOffering { .. }
             | Self::Hold
+            | Self::Hear
             | Self::Resume
             | Self::RenewSteps { .. }
             | Self::SetRecord { .. }
@@ -1035,6 +1039,18 @@ impl World {
     /// The events a command becomes, in the order they are applied: a plan's
     /// settings come before the plan, so they hold when its author starts.
     pub fn events(&self, by: Option<&AgentId>, command: &Command) -> Result<Vec<Event>, String> {
+        if let (Command::Hear, Some(agent)) = (command, by.and_then(|b| self.agents.get(b))) {
+            return Ok(self
+                .hear(agent)
+                .into_iter()
+                .map(|m| Event::MessageHeard {
+                    issue: m.issue.clone(),
+                    message: m.n,
+                    agent: agent.id.clone(),
+                    resumed: false,
+                })
+                .collect());
+        }
         let Some(event) = self.check(by, command)? else {
             return Ok(Vec::new());
         };
@@ -1842,6 +1858,16 @@ impl World {
         }
         let event = match command {
             Command::ReadRepo { .. } => return Ok(None),
+            Command::Hear => {
+                return match by {
+                    Some(_) => Ok(None),
+                    None => Err(
+                        "hear is for the agents that work on an issue: a person reads \
+                                 messages with temet-work thread"
+                            .into(),
+                    ),
+                };
+            }
             Command::AddProject { .. } => {
                 if let Some(by) = by {
                     return Err(format!(

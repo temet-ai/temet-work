@@ -3491,6 +3491,118 @@ agent = "clerk"
         assert_eq!(status.0, Some(0), "{status:?}");
         assert_eq!(person.0, Some(0), "{person:?}");
     }
+
+    /// A daemon that answers each request itself and counts them, or cannot be reached.
+    struct Counting {
+        host: std::cell::RefCell<Host>,
+        sent: std::cell::Cell<u32>,
+        down: bool,
+    }
+
+    impl socket::Transport for Counting {
+        fn describe(&self) -> (String, Option<String>) {
+            ("counting".into(), None)
+        }
+
+        fn send(&self, request: &Request) -> Result<Reply, String> {
+            self.sent.set(self.sent.get() + 1);
+            if self.down {
+                return Err("no daemon answers".into());
+            }
+            answer(&mut self.host.borrow_mut(), 1, request, &Peer::Person)
+        }
+    }
+
+    impl Counting {
+        fn tell(&self, text: &str) {
+            let request = Request {
+                secret: Some("badge".into()),
+                ..Request::new(
+                    Some(AgentId::new("reviewer-1")),
+                    Command::Tell {
+                        issue: IssueId::new("ankh", "1"),
+                        role: "author".into(),
+                        text: text.into(),
+                    },
+                )
+            };
+            let reply = socket::Transport::send(self, &request).expect("tell");
+            assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+            self.sent.set(0);
+        }
+
+        fn applied(&self) -> u64 {
+            self.host.borrow().world().applied
+        }
+
+        fn unheard(&self) -> usize {
+            let host = self.host.borrow();
+            host.world()
+                .unheard(&IssueId::new("ankh", "1"), Role::Author)
+                .len()
+        }
+    }
+
+    #[test]
+    fn the_hook_prints_a_told_message_once_and_nothing_else_asks_the_daemon_or_changes_it() {
+        const BATCH: &[u8] = br#"{"hook_event_name":"PostToolBatch","tool_calls":[]}"#;
+        const SUBAGENT: &[u8] =
+            br#"{"hook_event_name":"PostToolBatch","agent_id":"a1","tool_calls":[]}"#;
+        let daemon = |down| Counting {
+            host: std::cell::RefCell::new(tree_host(
+                &[
+                    ("author-1", Role::Author, "carrot-secret"),
+                    ("reviewer-1", Role::Reviewer, "badge"),
+                ],
+                Stage::Working,
+            )),
+            sent: std::cell::Cell::new(0),
+            down,
+        };
+        let run = |t: &Counting, input: &[u8], by: Option<&str>| {
+            temet_work::hook("claude", input, by, Some("carrot-secret".into()), t).expect("hook")
+        };
+        let daemon_up = daemon(false);
+        daemon_up.tell("Mend the Hogswatch rota");
+        let silent = [
+            (SUBAGENT, Some("author-1")),
+            (BATCH, None),
+            (b"not json".as_slice(), Some("author-1")),
+        ];
+        for (input, by) in silent {
+            assert_eq!(run(&daemon_up, input, by), "");
+            assert_eq!((daemon_up.sent.get(), daemon_up.unheard()), (0, 1));
+        }
+        let out: serde_json::Value =
+            serde_json::from_str(&run(&daemon_up, BATCH, Some("author-1"))).expect("JSON");
+        let context = out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("context");
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolBatch");
+        assert!(
+            context.contains("Message 1 on ankh#1 from reviewer-1")
+                && context.contains("Hogswatch"),
+            "{context}"
+        );
+        assert_eq!((daemon_up.sent.get(), daemon_up.unheard()), (1, 0));
+        let applied = daemon_up.applied();
+        assert_eq!(run(&daemon_up, BATCH, Some("author-1")), "");
+        assert_eq!(daemon_up.sent.get(), 2, "one request a run");
+        assert_eq!(
+            daemon_up.applied(),
+            applied,
+            "nothing waits, nothing is recorded"
+        );
+        let wrong = Some("reviewer-1");
+        assert_eq!(
+            run(&daemon_up, BATCH, wrong),
+            "",
+            "a refused request is silent"
+        );
+        let daemon_down = daemon(true);
+        assert_eq!(run(&daemon_down, BATCH, Some("author-1")), "");
+        assert_eq!(daemon_down.sent.get(), 1);
+    }
 }
 
 mod investigations {

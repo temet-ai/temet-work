@@ -1,6 +1,6 @@
 //! Messages between the agents of one issue (`temet-work tell`). A message moves
-//! no stage; it is typed into the recipient's terminal once its turn ends, or
-//! resumes the session of the role's last agent when none of it runs.
+//! no stage; it is taken by a working recipient ([`World::hear`]), else typed once
+//! its turn ends, or resumes the role's last session when none runs.
 
 use crate::command::Command;
 use crate::effect::Effect;
@@ -13,6 +13,12 @@ use crate::world::World;
 /// argument. Leave room for its sender and reply instructions below the
 /// same 100 KiB budget as the other briefs. Longer findings belong in notes.
 const MESSAGE_BYTES: usize = 64 * 1024;
+
+/// The most message text one [`World::hear`] takes.
+const HEAR_BYTES: usize = 9_000;
+
+/// What goes between two messages given at once.
+const SEPARATOR: &str = "\n\n";
 
 impl World {
     /// The messages sent on `issue`, oldest first.
@@ -34,6 +40,53 @@ impl World {
             .iter()
             .filter(|m| m.to == role && m.heard_by.is_none() && m.not_heard.is_none())
             .collect()
+    }
+
+    /// The messages `agent` takes while its turn goes on, oldest first: those waiting for
+    /// its role, up to [`HEAR_BYTES`] of the text it would be typed. None for an agent a
+    /// person stopped, one not yet briefed, or one that no longer works on a live issue.
+    pub fn hear(&self, agent: &Agent) -> Vec<&Message> {
+        let Some(issue) = agent.issue.as_ref() else {
+            return Vec::new();
+        };
+        let Some(i) = self.issues.get(issue) else {
+            return Vec::new();
+        };
+        let reaches = i.stage != Stage::Done
+            && !self.paused(i)
+            && !self.person_stops.contains_key(&agent.id)
+            && !agent.awaits_brief()
+            && Self::taken_off(agent, issue).is_none()
+            && self
+                .running(issue, agent.role)
+                .is_some_and(|a| a.id == agent.id);
+        if !reaches {
+            return Vec::new();
+        }
+        let mut used = 0;
+        let mut taken = Vec::new();
+        for m in self.unheard(issue, agent.role) {
+            used += crate::brief::told_on(i, m).len() + SEPARATOR.len();
+            if used > HEAR_BYTES {
+                break;
+            }
+            taken.push(m);
+        }
+        taken
+    }
+
+    /// The text of the messages `events` record as heard, as it is typed to an agent.
+    pub fn heard_text(&self, events: &[crate::event::Event]) -> String {
+        let texts: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                crate::event::Event::MessageHeard { issue, message, .. } => Some(
+                    crate::brief::told_on(self.issues.get(issue)?, self.message(issue, *message)?),
+                ),
+                _ => None,
+            })
+            .collect();
+        texts.join(SEPARATOR)
     }
 
     /// Whether `issue`'s stage needs an agent of `role` now: a refiner while refining, an author

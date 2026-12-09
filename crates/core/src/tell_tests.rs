@@ -556,3 +556,61 @@ fn pending_messages_fit_the_resume_prompt_and_the_rest_remain_queued() {
             .contains("shorter message")
     );
 }
+
+#[test]
+fn a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_waits() {
+    let (mut w, mut log) = in_review();
+    let author = agent("author-1");
+    w.apply(&working("author-1"));
+    let hear = |w: &World, by: &str| w.events(Some(&agent(by)), &Command::Hear);
+    assert_eq!(hear(&w, "author-1"), Ok(Vec::new()), "nothing waits");
+    told(
+        &mut w,
+        &mut log,
+        "reviewer-1",
+        "author",
+        "Mend the Hogswatch rota",
+    );
+    told(
+        &mut w,
+        &mut log,
+        "reviewer-1",
+        "author",
+        "And the Watch clock",
+    );
+    told(&mut w, &mut log, "author-1", "reviewer", "Which rota?");
+    let heard_by = |n: u32, by: &AgentId| Event::MessageHeard {
+        issue: watch_12(),
+        message: n,
+        agent: by.clone(),
+        resumed: false,
+    };
+    assert_eq!(
+        hear(&w, "reviewer-1"),
+        Ok(vec![heard_by(3, &agent("reviewer-1"))]),
+        "each role takes only the messages for it"
+    );
+    let events = hear(&w, "author-1").expect("a hear");
+    assert_eq!(events, [heard_by(1, &author), heard_by(2, &author)]);
+    let text = w.heard_text(&events);
+    assert!(
+        text.find("Mend the Hogswatch rota") < text.find("And the Watch clock")
+            && text.contains("Message 2 on watch#12 from reviewer-1, its reviewer:"),
+        "{text}"
+    );
+    for e in &events {
+        w.apply(e);
+    }
+    assert_eq!(hear(&w, "author-1"), Ok(Vec::new()), "heard once");
+    assert_eq!(
+        w.unheard(&watch_12(), Role::Author)
+            .iter()
+            .map(|m| m.n)
+            .collect::<Vec<_>>(),
+        Vec::<u32>::new()
+    );
+    told(&mut w, &mut log, "reviewer-1", "author", &"x".repeat(9_500));
+    assert_eq!(hear(&w, "author-1"), Ok(Vec::new()), "left to be typed");
+    assert_eq!(w.unheard(&watch_12(), Role::Author).len(), 1);
+    assert!(w.events(None, &Command::Hear).is_err(), "a person has none");
+}
