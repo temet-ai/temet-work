@@ -695,6 +695,17 @@ async fn read_page(
         "sha": head,
         "state": state,
         "base": base,
+        "title": pr["title"],
+        "url": pr["html_url"],
+        "draft": pr["draft"].as_bool().unwrap_or(false),
+        "branch": pr["head"]["ref"],
+        "author": pr["user"]["login"],
+        "created_at": pr["created_at"],
+        "merged_at": pr["merged_at"],
+        "closed_at": pr["closed_at"],
+        "body": pr["body"].as_str().unwrap_or(""),
+        "mergeable_state": pr["mergeable_state"],
+        "checks": shape::check_runs(&runs),
         "read_at_ms": now_ms(),
         "changed_files": pr["changed_files"],
         "files": shape::files(&files),
@@ -751,6 +762,7 @@ impl Mirror for GitHub {
                     .await
                     .map_err(failure)?;
                 page.answer["failed"] = json!(failed);
+                page.answer["checks"] = json!(shape::check_runs(&runs));
                 page.runs = shape::run_keys(&shape::check_runs(&runs));
                 page.generation = generation;
                 page.bytes = page.answer.to_string().len();

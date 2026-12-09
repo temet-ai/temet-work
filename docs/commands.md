@@ -487,7 +487,10 @@ repository to be a project: the daemon holds any repository a client asks for.
   channel is connected) and `pending`.
 - `pull` answers `{"reply":"pull","pull":{...}}`, one pull request at the head commit
   `sha` (7 to 64 hex digits, the whole commit or its start): `repo`, `number`, `sha` (the
-  whole commit), `state`, `base`, `read_at_ms`, `changed_files`, `files` (each with
+  whole commit), `state`, `base`, `title`, `url`, `draft`, `branch`, `author`,
+  `created_at`, `merged_at`, `closed_at`, `body`, `mergeable_state`, `checks` (every
+  check run of the head, with `id`, `name`, `status`, `conclusion`, `started_at`,
+  `completed_at` and `html_url`), `read_at_ms`, `changed_files`, `files` (each with
   `filename`, `status`, `additions`, `deletions`, `changes`, `previous_filename` and
   `patch`, `null` for a binary or a large file; at most 2,000 files, so a list shorter than
   `changed_files` stopped there), `commits` (`sha`, `message`, `author`, `date`), `reviews`
@@ -496,7 +499,8 @@ repository to be a project: the daemon holds any repository a client asks for.
   `in_reply_to`), `comments` (its conversation), `compare` (`ahead_by` and `behind_by`
   its base branch, and `status`) and `failed`: each failed check run with `id`, `name`,
   `conclusion`, `url`, `job` (its Actions job, when it is one), `lines` (the last 40 lines
-  its job's failed steps wrote, without their times) and `why` (why it has no lines: not
+  its job's failed steps wrote, without their times or colours, blank lines and the
+  lines of tests that passed or ran slow) and `why` (why it has no lines: not
   an Actions job, or the log could not be read). An ask for a head the pull request is no
   longer at is refused, naming the head it is at.
 - The daemon reads a page once for each head. A second ask for the same head is answered

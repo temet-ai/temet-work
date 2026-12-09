@@ -384,17 +384,34 @@ fn passing(line: &str) -> bool {
             .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// `line` without its terminal colour codes (`ESC [ ... letter`), which a page
+/// would show as text.
+fn without_colours(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+        } else if chars.peek() == Some(&'[') {
+            chars.next();
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        }
+    }
+    out
+}
+
 /// The lines that show why `job` failed: the last [`FAILING_LINES`] its failed
-/// steps wrote (of the whole log when it names none), each without its time,
-/// leaving out blank lines and the lines of tests that passed.
+/// steps wrote (of the whole log when it names none), each without its time or
+/// colours, leaving out blank lines and the lines of tests that passed.
 pub fn failing_lines(job: &Value, log: &str) -> Vec<String> {
     let steps = crate::actions::failed_steps(job, log);
     let mut lines: Vec<String> = steps
         .lines()
         .map(|l| match crate::actions::line_time(l) {
-            Some(_) => l.split_once(' ').map_or("", |(_, rest)| rest).to_string(),
-            None => l.to_string(),
+            Some(_) => l.split_once(' ').map_or("", |(_, rest)| rest),
+            None => l,
         })
+        .map(without_colours)
         .filter(|l| !l.trim().is_empty() && !passing(l))
         .collect();
     let from = lines.len().saturating_sub(FAILING_LINES);
@@ -704,10 +721,9 @@ mod tests {
             String::new(),
             "    thread 'dirty' (4905) panicked at tests/agent_usage.rs:115:5:".into(),
         ];
-        log.extend(
-            (175..=446)
-                .map(|i| format!("        PASS [   0.008s] ({i}/446) temet-work::cases c{i}")),
-        );
+        log.extend((175..=446).map(|i| {
+            format!("\u{1b}[32;1m        PASS\u{1b}[0m [   0.008s] ({i}/446) \u{1b}[35;1mcases\u{1b}[0m c{i}")
+        }));
         log.extend((0..20).map(|i| format!("        SLOW [>  2.000s] (───────) slow_{i}")));
         log.extend([
             "test lib::it_works ... ok".into(),
@@ -715,7 +731,7 @@ mod tests {
             "✔ draws (1.2ms)".into(),
             "ok 3 - draws".into(),
             "     Summary [  18.654s] 446 tests run: 445 passed, 1 failed, 0 skipped".into(),
-            "error: test run failed".into(),
+            "\u{1b}[31;1merror\u{1b}[0m: test run failed".into(),
             "##[error]Process completed with exit code 100.".into(),
         ]);
         let log: String = log
@@ -730,6 +746,11 @@ mod tests {
         );
         assert!(
             lines.iter().all(|l| !l.trim().is_empty() && !passing(l)),
+            "{lines:?}"
+        );
+        assert!(lines.iter().all(|l| !l.contains('\u{1b}')), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l == "error: test run failed"),
             "{lines:?}"
         );
         assert_eq!(lines.len(), 6, "{lines:?}");
