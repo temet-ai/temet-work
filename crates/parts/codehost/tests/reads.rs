@@ -3,9 +3,10 @@
 //! each test makes on disk as the code host's origin.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::Command as Git;
+use std::path::Path;
 use std::sync::Arc;
+
+mod common;
 
 use codehost::copy::Copies;
 use codehost::read::{self, NewCommit, Range, Since};
@@ -13,200 +14,13 @@ use codehost::{
     BlockingCodeHost, CheckRun, Checks, CodeHostError, CodeHosts, FakeChannel, FakeCodeHost, Pull,
     PullOfCommit, PullState, RunState,
 };
+use common::{Origin, REMOVED, Scratch, cases, git, scratch};
 use temet_work_core::files::parse_project;
 use temet_work_core::host::{carry_out_here, due_here};
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{LandedCommit, Plan, Stage};
 use temet_work_core::settings::{Scope, Value};
 use temet_work_core::{Answer, At, Claims, Command, Effect, Event, Outcome, Part, Stream, World};
-
-/// A test's own folder, removed when the test ends. Its git repositories live
-/// on tmpfs (`/dev/shm`) where the machine has it.
-struct Scratch(PathBuf);
-
-impl std::ops::Deref for Scratch {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for Scratch {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A folder of its own for test `name`, empty.
-fn scratch(name: &str) -> Scratch {
-    let shm = Path::new("/dev/shm");
-    let dir = if shm.is_dir() {
-        shm.join(format!("temet-work-reads-{}-{name}", std::process::id()))
-    } else {
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reads-{name}"))
-    };
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch folder");
-    Scratch(dir)
-}
-
-/// Runs git in `dir` with a fixed author and none of the person's hooks or
-/// signing, and gives what it printed.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Git::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=Sam Vimes",
-            "-c",
-            "user.email=vimes@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// A commit to make: on top of what (none for a first commit), its files as
-/// (path, text), its message, and the ref to point at it. A file whose text is
-/// [`REMOVED`] is removed.
-type ToCommit<'a> = (Option<&'a str>, &'a [(&'a str, &'a str)], &'a str, &'a str);
-
-/// The text of a file a commit to make removes.
-const REMOVED: &str = "\0removed";
-
-/// A code host's repository: a bare origin the test writes commits into
-/// straight, as pushes would land, with `git fast-import`: one git command per
-/// commit.
-struct Origin {
-    bare: PathBuf,
-    made: std::cell::Cell<u32>,
-}
-
-impl Origin {
-    fn new(dir: &Path, name: &str) -> Self {
-        let bare = dir.join(format!("{name}.git"));
-        std::fs::create_dir_all(&bare).expect("bare");
-        git(&bare, &["init", "--bare", "--quiet", "-b", "main"]);
-        Self {
-            bare,
-            made: std::cell::Cell::new(0),
-        }
-    }
-
-    /// Commits `files` with `message` on top of `from` (none for a first
-    /// commit), points the ref `to` at it, and gives its id.
-    fn commit(
-        &self,
-        from: Option<&str>,
-        files: &[(&str, &str)],
-        message: &str,
-        to: &str,
-    ) -> String {
-        self.import(&[(from, files, message, to)]).remove(0)
-    }
-
-    /// Makes each commit as [`Origin::commit`] does, all in one `fast-import`,
-    /// and gives their ids in order. A `from` of `:N` is the Nth commit of this
-    /// list, counted from 1.
-    fn import(&self, commits: &[ToCommit<'_>]) -> Vec<String> {
-        let mut stream = String::new();
-        for (i, (from, files, message, to)) in commits.iter().enumerate() {
-            let n = self.made.get() + 1;
-            self.made.set(n);
-            let when = 1_700_000_000 + u64::from(n) * 60;
-            stream.push_str(&format!(
-                "commit {to}\nmark :{}\nauthor Sam Vimes <vimes@example.com> {when} +0000\n\
-                 committer Sam Vimes <vimes@example.com> {when} +0000\ndata {}\n{message}\n",
-                i + 1,
-                message.len()
-            ));
-            if let Some(parent) = from {
-                stream.push_str(&format!("from {parent}\n"));
-            }
-            for (path, text) in *files {
-                if *text == REMOVED {
-                    stream.push_str(&format!("D {path}\n"));
-                    continue;
-                }
-                stream.push_str(&format!(
-                    "M 100644 inline {path}\ndata {}\n{text}\n",
-                    text.len()
-                ));
-            }
-            stream.push('\n');
-        }
-        self.fast_import(&stream)
-    }
-
-    /// A merge of `second` into `first`, keeping `first`'s files, with
-    /// `message`, pointed at by the ref `to`; gives its id.
-    fn merge(&self, first: &str, second: &str, message: &str, to: &str) -> String {
-        let n = self.made.get() + 1;
-        self.made.set(n);
-        let when = 1_700_000_000 + u64::from(n) * 60;
-        self.fast_import(&format!(
-            "commit {to}\nmark :1\nauthor Sam Vimes <vimes@example.com> {when} +0000\n\
-             committer Sam Vimes <vimes@example.com> {when} +0000\ndata {}\n{message}\n\
-             from {first}\nmerge {second}\n\n",
-            message.len()
-        ))
-        .remove(0)
-    }
-
-    /// Runs `git fast-import` on `stream` and gives the ids of its marks in
-    /// order.
-    fn fast_import(&self, stream: &str) -> Vec<String> {
-        let marks = self.bare.join(format!("marks-{}", self.made.get()));
-        let mut child = Git::new("git")
-            .arg("-C")
-            .arg(&self.bare)
-            .args(["fast-import", "--quiet", "--force"])
-            .arg(format!("--export-marks={}", marks.display()))
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .expect("fast-import");
-        {
-            use std::io::Write;
-            child
-                .stdin
-                .take()
-                .expect("stdin")
-                .write_all(stream.as_bytes())
-                .expect("stream");
-        }
-        assert!(child.wait().expect("waits").success(), "fast-import");
-        let marked = std::fs::read_to_string(&marks).expect("marks");
-        let _ = std::fs::remove_file(&marks);
-        let mut ids: Vec<(usize, String)> = marked
-            .lines()
-            .filter_map(|l| {
-                let (mark, id) = l.split_once(' ')?;
-                Some((mark.trim_start_matches(':').parse().ok()?, id.to_string()))
-            })
-            .collect();
-        ids.sort();
-        ids.into_iter().map(|(_, id)| id).collect()
-    }
-}
 
 fn watch_12() -> IssueId {
     IssueId::new("watch", "12")
@@ -391,19 +205,83 @@ fn watch(dir: &Path) -> Watch {
     }
 }
 
+/// The watch repository, watch#12 in review with pull request 57 on it, and one
+/// part that keeps one copy of it for every case.
+struct Shared {
+    dir: Scratch,
+    repo: Watch,
+    w: World,
+    part: CodeHosts,
+}
+
+/// A case of [`show_search_and_change_read_one_repository_at_each_point`].
+type SharedCase = fn(&mut Shared);
+
 #[test]
-fn readers_share_one_copy_a_second_read_clones_nothing_and_it_has_no_working_tree() {
-    let dir = scratch("one-copy");
+fn show_search_and_change_read_one_repository_at_each_point() {
+    let dir = scratch("watch");
     let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+    let part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+    let mut shared = Shared {
+        dir,
+        repo,
+        w: world(&[("watch", "ankh-morpork/watch")]),
+        part,
+    };
+    let list: &[(&str, SharedCase)] = &[
+        (
+            "readers share one copy, a second read clones nothing and it has no working tree",
+            readers_share_one_copy_a_second_read_clones_nothing_and_it_has_no_working_tree,
+        ),
+        (
+            "show prints a file at the default head, a pull request's head and a commit",
+            show_prints_a_file_at_the_default_head_a_pull_requests_head_and_a_commit,
+        ),
+        (
+            "show lists a directory with a slash after each folder",
+            show_lists_a_directory_with_a_slash_after_each_folder,
+        ),
+        (
+            "show refuses a path, a commit or a pull request the repository does not have",
+            show_refuses_a_path_a_commit_or_a_pull_request_the_repository_does_not_have,
+        ),
+        (
+            "search prints each matching line at each point and says so when none match",
+            search_prints_each_matching_line_at_each_point_and_says_so_when_none_match,
+        ),
+        (
+            "a change leaves out the hidden paths",
+            a_change_leaves_out_the_hidden_paths,
+        ),
+        (
+            "change prints the pull request from where its branch left the default branch",
+            change_prints_the_pull_request_from_where_its_branch_left_the_default_branch,
+        ),
+        (
+            "change refuses an issue with no open pull request",
+            change_refuses_an_issue_with_no_open_pull_request,
+        ),
+        (
+            "a read at a head shows a commit pushed just before it",
+            a_read_at_a_head_shows_a_commit_pushed_just_before_it,
+        ),
+        (
+            "a read at a commit the copy holds fetches nothing",
+            a_read_at_a_commit_the_copy_holds_fetches_nothing,
+        ),
+    ];
+    cases(list, |case| case(&mut shared));
+}
+
+fn readers_share_one_copy_a_second_read_clones_nothing_and_it_has_no_working_tree(s: &mut Shared) {
+    let Shared { dir, w, part, .. } = s;
     for _ in 0..2 {
         assert_eq!(
-            read(&mut part, &w, show("watch", "README.md", None)).as_deref(),
+            read(part, w, show("watch", "README.md", None)).as_deref(),
             Ok("The City Watch\n")
         );
     }
-    assert_eq!(count(&part, "clone"), 1, "the second read clones nothing");
+    assert_eq!(count(part, "clone"), 1, "the second read clones nothing");
     let copy = dir.join("copies/fake/ankh-morpork/watch.git");
     assert_eq!(git(&copy, &["rev-parse", "--is-bare-repository"]), "true");
     let names: Vec<String> = std::fs::read_dir(&copy)
@@ -419,25 +297,21 @@ fn readers_share_one_copy_a_second_read_clones_nothing_and_it_has_no_working_tre
     assert!(!dir.join("copies/fake/ankh-morpork/watch.git.part").exists());
 }
 
-#[test]
-fn show_prints_a_file_at_the_default_head_a_pull_requests_head_and_a_commit() {
-    let dir = scratch("show-points");
-    let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
-    let rota = |part: &mut CodeHosts, at| read(part, &w, show("watch", "src/rota.rs", at));
+fn show_prints_a_file_at_the_default_head_a_pull_requests_head_and_a_commit(s: &mut Shared) {
+    let Shared { repo, w, part, .. } = s;
+    let rota = |part: &mut CodeHosts, at| read(part, w, show("watch", "src/rota.rs", at));
     assert_eq!(
-        rota(&mut part, None).as_deref(),
+        rota(part, None).as_deref(),
         Ok("pub fn rota() -> &'static str { \"day\" }\n")
     );
     assert_eq!(
-        rota(&mut part, Some(At::Issue(watch_12()))).as_deref(),
+        rota(part, Some(At::Issue(watch_12()))).as_deref(),
         Ok("pub fn rota() -> &'static str { \"night\" }\n")
     );
     assert_eq!(
         read(
-            &mut part,
-            &w,
+            part,
+            w,
             show(
                 "watch",
                 "README.md",
@@ -449,48 +323,38 @@ fn show_prints_a_file_at_the_default_head_a_pull_requests_head_and_a_commit() {
     );
 }
 
-#[test]
-fn show_lists_a_directory_with_a_slash_after_each_folder() {
-    let dir = scratch("show-dir");
-    let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+fn show_lists_a_directory_with_a_slash_after_each_folder(s: &mut Shared) {
+    let Shared { w, part, .. } = s;
     assert_eq!(
-        read(&mut part, &w, show("watch", "", None)).as_deref(),
+        read(part, w, show("watch", "", None)).as_deref(),
         Ok("README.md\nsrc/\n")
     );
     assert_eq!(
-        read(
-            &mut part,
-            &w,
-            show("watch", "src/", Some(At::Issue(watch_12())))
-        )
-        .as_deref(),
+        read(part, w, show("watch", "src/", Some(At::Issue(watch_12())))).as_deref(),
         Ok("bell.rs\nlamp.rs\nrota.rs\n")
     );
 }
 
-#[test]
-fn show_refuses_a_path_a_commit_or_a_pull_request_the_repository_does_not_have() {
-    let dir = scratch("show-refused");
-    let repo = watch(&dir);
-    let mut w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+fn show_refuses_a_path_a_commit_or_a_pull_request_the_repository_does_not_have(s: &mut Shared) {
+    let Shared {
+        repo: _, w, part, ..
+    } = s;
+    let mut w = w.clone();
     let refused =
         |part: &mut CodeHosts, w: &World, command| read(part, w, command).expect_err("refused");
-    let why = refused(&mut part, &w, show("watch", "src/lamp.rs", None));
+    let why = refused(part, &w, show("watch", "src/lamp.rs", None));
     assert_eq!(
         why,
         "watch (ankh-morpork/watch) has no src/lamp.rs at the default branch's head"
     );
     let why = refused(
-        &mut part,
+        part,
         &w,
         show("watch", "README.md", Some(At::Commit("0123abcd".into()))),
     );
     assert_eq!(why, "watch (ankh-morpork/watch) has no commit 0123abcd");
     let why = refused(
-        &mut part,
+        part,
         &w,
         show("watch", "README.md", Some(At::Commit("main".into()))),
     );
@@ -502,33 +366,29 @@ fn show_refuses_a_path_a_commit_or_a_pull_request_the_repository_does_not_have()
         code_host: Some("nonesuch".into()),
         repo: None,
     });
-    let why = refused(&mut part, &w, show("lancre", "README.md", None));
+    let why = refused(part, &w, show("lancre", "README.md", None));
     assert_eq!(why, "no code host \"nonesuch\" in this build");
     w.issues.get_mut(&watch_12()).expect("issue").pulls.clear();
     let why = refused(
-        &mut part,
+        part,
         &w,
         show("watch", "README.md", Some(At::Issue(watch_12()))),
     );
     assert_eq!(why, "watch#12 has no pull request in watch on record");
 }
 
-#[test]
-fn a_read_at_a_head_shows_a_commit_pushed_just_before_it() {
-    let dir = scratch("fresh-heads");
-    let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+fn a_read_at_a_head_shows_a_commit_pushed_just_before_it(s: &mut Shared) {
+    let Shared { repo, w, part, .. } = s;
     let lamp = |part: &mut CodeHosts| {
         read(
             part,
-            &w,
+            w,
             show("watch", "src/lamp.rs", Some(At::Issue(watch_12()))),
         )
     };
-    assert_eq!(lamp(&mut part).as_deref(), Ok("pub fn light() {}\n"));
+    assert_eq!(lamp(part).as_deref(), Ok("pub fn light() {}\n"));
     assert_eq!(
-        read(&mut part, &w, show("watch", "README.md", None)).as_deref(),
+        read(part, w, show("watch", "README.md", None)).as_deref(),
         Ok("The City Watch\n")
     );
     repo.origin.commit(
@@ -543,40 +403,28 @@ fn a_read_at_a_head_shows_a_commit_pushed_just_before_it() {
         "Move house",
         "refs/heads/main",
     );
+    assert_eq!(lamp(part).as_deref(), Ok("pub fn light() { trim() }\n"));
     assert_eq!(
-        lamp(&mut part).as_deref(),
-        Ok("pub fn light() { trim() }\n")
-    );
-    assert_eq!(
-        read(&mut part, &w, show("watch", "README.md", None)).as_deref(),
+        read(part, w, show("watch", "README.md", None)).as_deref(),
         Ok("The City Watch, Pseudopolis Yard\n")
     );
 }
 
-#[test]
-fn a_read_at_a_commit_the_copy_holds_fetches_nothing() {
-    let dir = scratch("held-commit");
-    let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
-    read(&mut part, &w, show("watch", "README.md", None)).expect("first read");
-    let fetches = count(&part, "fetch");
+fn a_read_at_a_commit_the_copy_holds_fetches_nothing(s: &mut Shared) {
+    let Shared { repo, w, part, .. } = s;
+    read(part, w, show("watch", "README.md", None)).expect("first read");
+    let fetches = count(part, "fetch");
     for commit in [&repo.first, &repo.moved] {
         read(
-            &mut part,
-            &w,
+            part,
+            w,
             show("watch", "README.md", Some(At::Commit(commit.clone()))),
         )
         .expect("held");
-        read(
-            &mut part,
-            &w,
-            search("watch", Some(At::Commit(commit.clone()))),
-        )
-        .expect("held");
+        read(part, w, search("watch", Some(At::Commit(commit.clone())))).expect("held");
     }
     assert_eq!(
-        count(&part, "fetch"),
+        count(part, "fetch"),
         fetches,
         "nothing fetched for a held commit"
     );
@@ -588,30 +436,26 @@ fn a_read_at_a_commit_the_copy_holds_fetches_nothing() {
     );
     assert_eq!(
         read(
-            &mut part,
-            &w,
+            part,
+            w,
             show("watch", "src/bell.rs", Some(At::Commit(later)))
         )
         .as_deref(),
         Ok("pub fn ring() { clang() }\n")
     );
-    assert!(count(&part, "fetch") > fetches);
+    assert!(count(part, "fetch") > fetches);
 }
 
-#[test]
-fn search_prints_each_matching_line_at_each_point_and_says_so_when_none_match() {
-    let dir = scratch("search");
-    let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+fn search_prints_each_matching_line_at_each_point_and_says_so_when_none_match(s: &mut Shared) {
+    let Shared { repo, w, part, .. } = s;
     assert_eq!(
-        read(&mut part, &w, search("pub fn (rota|light)", None)).as_deref(),
+        read(part, w, search("pub fn (rota|light)", None)).as_deref(),
         Ok("src/rota.rs:1:pub fn rota() -> &'static str { \"day\" }\n")
     );
     assert_eq!(
         read(
-            &mut part,
-            &w,
+            part,
+            w,
             search("pub fn (rota|light)", Some(At::Issue(watch_12())))
         )
         .as_deref(),
@@ -621,18 +465,18 @@ fn search_prints_each_matching_line_at_each_point_and_says_so_when_none_match() 
     );
     assert_eq!(
         read(
-            &mut part,
-            &w,
+            part,
+            w,
             search("Night", Some(At::Commit(repo.first.clone())))
         )
         .as_deref(),
         Ok("README.md:1:The Night Watch\n")
     );
     assert_eq!(
-        read(&mut part, &w, search("Night", None)).as_deref(),
+        read(part, w, search("Night", None)).as_deref(),
         Ok("no line matches Night in watch (ankh-morpork/watch) at the default branch's head\n")
     );
-    let bad = read(&mut part, &w, search("(", None)).expect_err("refused");
+    let bad = read(part, w, search("(", None)).expect_err("refused");
     assert!(
         bad.starts_with("search for ( in watch (ankh-morpork/watch):"),
         "{bad}"
@@ -640,17 +484,21 @@ fn search_prints_each_matching_line_at_each_point_and_says_so_when_none_match() 
 }
 
 #[test]
-fn a_search_leaves_out_the_hidden_paths() {
+fn a_search_leaves_out_the_hidden_paths_and_prints_at_most_its_limit_of_lines() {
     let dir = scratch("search-hide");
     let origin = Origin::new(&dir, "watch");
+    let many: String = (0..codehost::read::MOST_LINES + 5)
+        .map(|n| format!("constable {n}\n"))
+        .collect();
     origin.commit(
         None,
         &[
             ("src/clock.rs", "// the dragon sleeps\n"),
             ("scorers/judge.rs", "// the dragon wakes\n"),
             ("tests/hidden.rs", "// the dragon flies\n"),
+            ("roll.txt", &many),
         ],
-        "Dragons",
+        "Dragons and the roll",
         "refs/heads/main",
     );
     let w = world(&[("watch", "ankh-morpork/watch")]);
@@ -665,45 +513,7 @@ fn a_search_leaves_out_the_hidden_paths() {
         read(&mut part, &w, hidden).as_deref(),
         Ok("src/clock.rs:1:// the dragon sleeps\n")
     );
-}
 
-#[test]
-fn a_change_leaves_out_the_hidden_paths() {
-    let dir = scratch("change-hide");
-    let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
-    for by_commit in [false, true] {
-        let hidden = Command::Change {
-            issue: watch_12(),
-            project: None,
-            by_commit,
-            hide: vec!["src/lamp.rs".into()],
-        };
-        let text = read(&mut part, &w, hidden).expect("change");
-        assert!(!text.contains("src/lamp.rs"), "{text}");
-        assert!(text.contains("+++ b/src/rota.rs"), "{text}");
-    }
-    let folder = Command::Change {
-        issue: watch_12(),
-        project: None,
-        by_commit: false,
-        hide: vec!["src/".into()],
-    };
-    let text = read(&mut part, &w, folder).expect("change");
-    assert!(!text.contains("src/"), "{text}");
-}
-
-#[test]
-fn search_prints_at_most_its_limit_of_lines_and_counts_the_rest() {
-    let dir = scratch("search-limit");
-    let origin = Origin::new(&dir, "watch");
-    let many: String = (0..codehost::read::MOST_LINES + 5)
-        .map(|n| format!("constable {n}\n"))
-        .collect();
-    origin.commit(None, &[("roll.txt", &many)], "The roll", "refs/heads/main");
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
     let text = read(&mut part, &w, search("constable", None)).expect("found");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), codehost::read::MOST_LINES + 1);
@@ -714,19 +524,38 @@ fn search_prints_at_most_its_limit_of_lines_and_counts_the_rest() {
     );
 }
 
-#[test]
-fn change_prints_the_pull_request_from_where_its_branch_left_the_default_branch() {
-    let dir = scratch("change");
-    let repo = watch(&dir);
-    let w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+fn a_change_leaves_out_the_hidden_paths(s: &mut Shared) {
+    let Shared { w, part, .. } = s;
+    for by_commit in [false, true] {
+        let hidden = Command::Change {
+            issue: watch_12(),
+            project: None,
+            by_commit,
+            hide: vec!["src/lamp.rs".into()],
+        };
+        let text = read(part, w, hidden).expect("change");
+        assert!(!text.contains("src/lamp.rs"), "{text}");
+        assert!(text.contains("+++ b/src/rota.rs"), "{text}");
+    }
+    let folder = Command::Change {
+        issue: watch_12(),
+        project: None,
+        by_commit: false,
+        hide: vec!["src/".into()],
+    };
+    let text = read(part, w, folder).expect("change");
+    assert!(!text.contains("src/"), "{text}");
+}
+
+fn change_prints_the_pull_request_from_where_its_branch_left_the_default_branch(s: &mut Shared) {
+    let Shared { repo, w, part, .. } = s;
     let change = |by_commit| Command::Change {
         issue: watch_12(),
         project: None,
         by_commit,
         hide: Vec::new(),
     };
-    let whole = read(&mut part, &w, change(false)).expect("change");
+    let whole = read(part, w, change(false)).expect("change");
     let head = format!(
         "watch (ankh-morpork/watch): pull request 57, 2 commits from {} on the default branch to \
          {}; the whole change:\n",
@@ -745,7 +574,7 @@ fn change_prints_the_pull_request_from_where_its_branch_left_the_default_branch(
         "no commit messages: {whole}"
     );
 
-    let each = read(&mut part, &w, change(true)).expect("by commit");
+    let each = read(part, w, change(true)).expect("by commit");
     let rota = each
         .find("A night shift on the rota")
         .expect("first commit");
@@ -829,19 +658,16 @@ fn change_prints_each_repository_under_its_name_and_a_project_picks_one() {
     );
 }
 
-#[test]
-fn change_refuses_an_issue_with_no_open_pull_request() {
-    let dir = scratch("change-none");
-    let repo = watch(&dir);
-    let mut w = world(&[("watch", "ankh-morpork/watch")]);
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+fn change_refuses_an_issue_with_no_open_pull_request(s: &mut Shared) {
+    let Shared { w, part, .. } = s;
+    let mut w = w.clone();
     w.issues
         .get_mut(&watch_12())
         .expect("issue")
         .merged
         .insert(ProjectId::new("watch"));
     let why = read(
-        &mut part,
+        part,
         &w,
         Command::Change {
             issue: watch_12(),
@@ -1773,12 +1599,9 @@ fn watch_repo(origin: &Origin) -> read::Repo {
 /// `commit` of `origin` as a read lists it: its committer time, whether it
 /// landed, and what it reverts.
 fn listed(origin: &Origin, commit: &str, landed: bool, reverts: &[&str]) -> NewCommit {
-    let seconds: u64 = git(&origin.bare, &["show", "-s", "--format=%ct", commit])
-        .parse()
-        .expect("a committer time");
     NewCommit {
         commit: commit.into(),
-        at_ms: seconds * 1000,
+        at_ms: origin.time_of(commit) * 1000,
         landed,
         reverts: reverts.iter().map(|c| (*c).to_string()).collect(),
     }
