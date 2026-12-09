@@ -221,37 +221,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn thirty_days_then_a_worse_week_is_a_fall() {
+    fn only_a_week_worse_than_the_interval_of_a_group_with_steps_in_both_spans_is_a_fall() {
         let read = read(&month_then(&[4, 5, 4]), "rounds_after", NOW);
         let g = read.group("implement|b1|clacks/opus/high").expect("group");
         assert!(g.fallen, "{g:?}");
         assert_eq!(g.recent_count, 3);
         assert_eq!(g.recent_milli, 4333);
         assert!(g.high_milli < 2000 && g.low_milli > 1000, "{g:?}");
-    }
 
-    #[test]
-    fn a_week_inside_the_interval_is_no_fall() {
-        let read = read(&month_then(&[1, 2, 2, 1]), "rounds_after", NOW);
+        let read = self::read(&month_then(&[1, 2, 2, 1]), "rounds_after", NOW);
         assert!(!read.groups[0].fallen);
-    }
 
-    #[test]
-    fn a_week_better_than_the_interval_is_no_fall() {
-        let read = read(&month_then(&[0, 0, 0]), "rounds_after", NOW);
+        let read = self::read(&month_then(&[0, 0, 0]), "rounds_after", NOW);
         assert!(!read.groups[0].fallen);
-    }
 
-    #[test]
-    fn a_group_with_one_step_in_either_span_cannot_fall() {
-        let read1 = read(&month_then(&[9]), "rounds_after", NOW);
+        let read1 = self::read(&month_then(&[9]), "rounds_after", NOW);
         assert!(!read1.groups[0].fallen);
         let few = vec![step(NOW, 10.0, 1), step(NOW, 2.0, 9), step(NOW, 1.0, 9)];
-        assert!(!read(&few, "rounds_after", NOW).groups[0].fallen);
+        assert!(!self::read(&few, "rounds_after", NOW).groups[0].fallen);
     }
 
     #[test]
-    fn for_a_rate_where_higher_is_better_a_fall_is_a_drop() {
+    fn a_fall_and_the_worst_group_are_read_by_the_measures_direction() {
         let mut steps = month_then(&[]);
         for (n, s) in steps.iter_mut().enumerate() {
             s.accepted_first = Some(n % 4 != 0);
@@ -263,17 +254,14 @@ pub(crate) mod tests {
         }
         let read = read(&steps, "accepted_first", NOW);
         assert!(read.groups[0].fallen, "{:?}", read.groups[0]);
-    }
 
-    #[test]
-    fn the_worst_group_is_read_by_the_measures_direction() {
         let mut steps = month_then(&[]);
         let mut other: Vec<StepScore> = (0..5).map(|d| step(NOW, f64::from(d) + 1.0, 6)).collect();
         for s in &mut other {
             s.agent = "semaphore/tower/medium".into();
         }
         steps.extend(other);
-        let read = read(&steps, "rounds_after", NOW);
+        let read = self::read(&steps, "rounds_after", NOW);
         let worst = read.worst(|_| true).expect("worst");
         assert_eq!(worst.key, "implement|b1|semaphore/tower/medium");
         let skip = read

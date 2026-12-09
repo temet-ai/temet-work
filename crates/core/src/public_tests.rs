@@ -372,7 +372,8 @@ fn each_open_issue_has_its_stage_and_pull_requests() {
 }
 
 #[test]
-fn an_issue_done_13_days_ago_is_listed_and_one_done_15_days_ago_is_not() {
+fn an_issue_done_within_14_days_of_the_last_event_is_listed_and_a_dependency_heard_of_closed_is_not()
+ {
     let view = view();
     assert_eq!(view.as_of_ms, Some(AS_OF));
     let done = &project(&view, "watch").done;
@@ -386,23 +387,17 @@ fn an_issue_done_13_days_ago_is_listed_and_one_done_15_days_ago_is_not() {
             days_ago: 13,
         }]
     );
-}
 
-#[test]
-fn the_day_count_moves_with_the_time_of_the_last_event() {
-    let mut log = log();
-    log.push((
+    let mut later = log();
+    later.push((
         AS_OF + 2 * DAY_MS,
         synced("unseen", "1", "Catalogue the library", false),
     ));
-    let (w, _) = World::default().replay_at(log.iter().map(|(at, e)| (*at, e)));
-    let view = PublicView::new(&w, []);
-    assert_eq!(project(&view, "watch").done, [], "15 days is past");
-}
+    let (w, _) = World::default().replay_at(later.iter().map(|(at, e)| (*at, e)));
+    let later_view = PublicView::new(&w, []);
+    assert_eq!(project(&later_view, "watch").done, [], "15 days is past");
 
-#[test]
-fn a_quiet_daemons_view_served_later_drops_what_was_done_more_than_14_days_before() {
-    let view = view();
+    let view = self::view();
     let day_on = view.at(AS_OF + DAY_MS);
     assert_eq!(day_on.as_of_ms, Some(AS_OF + DAY_MS));
     let done = &project(&day_on, "watch").done;
@@ -414,12 +409,9 @@ fn a_quiet_daemons_view_served_later_drops_what_was_done_more_than_14_days_befor
     );
     assert_eq!(project(&view.at(AS_OF + 2 * DAY_MS), "watch").done, []);
     assert_eq!(view.at(AS_OF - DAY_MS), view);
-}
 
-#[test]
-fn a_dependency_first_heard_of_closed_is_not_listed_as_done() {
-    let mut log = log();
-    log.push((
+    let mut closed = log();
+    closed.push((
         AS_OF,
         Event::IssueSynced {
             issue: watch("11"),
@@ -430,7 +422,7 @@ fn a_dependency_first_heard_of_closed_is_not_listed_as_done() {
             closed: true,
         },
     ));
-    let (w, _) = World::default().replay_at(log.iter().map(|(at, e)| (*at, e)));
+    let (w, _) = World::default().replay_at(closed.iter().map(|(at, e)| (*at, e)));
     let view = PublicView::new(&w, []);
     let done: Vec<&str> = project(&view, "watch")
         .done
@@ -441,11 +433,11 @@ fn a_dependency_first_heard_of_closed_is_not_listed_as_done() {
 }
 
 #[test]
-fn what_waits_on_a_person_is_under_its_project() {
+fn what_waits_on_a_person_is_under_its_project_including_an_approved_pull_request_they_merge() {
     let view = view();
-    let watch = project(&view, "watch");
+    let watched = project(&view, "watch");
     assert_eq!(
-        watch.waiting,
+        watched.waiting,
         [
             Waiting::Decision {
                 issue: "watch#3".into(),
@@ -493,10 +485,7 @@ fn what_waits_on_a_person_is_under_its_project() {
     assert_eq!(view.daemon_problems, 2, "tracker and config");
     assert!(view.held);
     assert_eq!(view.held_since, Some(AS_OF - DAY_MS - 3_600_000));
-}
 
-#[test]
-fn an_approved_pull_request_a_person_merges_waits_on_them() {
     let mut w = world();
     w.issues.get_mut(&watch("4")).expect("synced").stage = Stage::Merging;
     let merge = |v: &PublicView| -> Vec<Waiting> {
@@ -602,7 +591,7 @@ fn a_problem_is_placed_by_its_key_alone() {
 }
 
 #[test]
-fn nothing_private_reaches_the_projection() {
+fn nothing_private_reaches_the_projection_and_an_older_daemons_projection_still_parses() {
     let json = serde_json::to_string(&view()).expect("json");
     assert!(!json.contains(MARK), "{json}");
     assert!(!json.contains(PATH), "{json}");
@@ -619,10 +608,7 @@ fn nothing_private_reaches_the_projection() {
     ] {
         assert!(!json.contains(word), "{word} in {json}");
     }
-}
 
-#[test]
-fn a_projection_an_older_daemon_sent_still_parses() {
     let sent: PublicView =
         serde_json::from_str(include_str!("../tests/fixtures/public-view-288.json"))
             .expect("the projection of temet-work#288 parses");

@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_reads_back_as_the_mark_it_was() {
+    fn a_line_reads_back_as_its_mark_on_one_line_and_one_it_cannot_read_is_skipped() {
         let marks = [
             Mark::Started {
                 at_ms: 5,
@@ -165,10 +165,7 @@ mod tests {
         for mark in marks {
             assert_eq!(Mark::parse(&mark.line()), Some(mark));
         }
-    }
 
-    #[test]
-    fn a_reason_over_several_lines_is_kept_on_one() {
         let line = Mark::Failed {
             at_ms: 1,
             why: "not true of this machine:\n- the checkout at /srv/watch is missing".into(),
@@ -176,10 +173,7 @@ mod tests {
         .line();
         assert_eq!(line.matches('\n').count(), 1);
         assert!(line.contains("machine: - the checkout"));
-    }
 
-    #[test]
-    fn a_line_it_cannot_read_is_skipped() {
         let text = format!(
             "garbage\n12\tsomething\tx\n{}",
             Mark::Started {
@@ -192,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_that_fails_every_five_seconds_is_over_its_budget() {
+    fn only_starts_in_the_window_after_the_last_install_count_against_the_budget() {
         let now = 100 * MIN;
         let mut marks = Vec::new();
         for i in 0..24u64 {
@@ -215,10 +209,7 @@ mod tests {
                 .text()
                 .contains("the database lacks the migration 23")
         );
-    }
 
-    #[test]
-    fn starts_before_the_window_do_not_count() {
         let now = 100 * MIN;
         let marks: Vec<Mark> = (0..10u64)
             .map(|i| Mark::Started {
@@ -237,10 +228,7 @@ mod tests {
             restarts.text(),
             "temet-workd started 1 time in the last 10 minutes (systemd stops it at 5)"
         );
-    }
 
-    #[test]
-    fn only_starts_after_the_last_install_count_and_the_installs_own_start_is_one() {
         let now = 100 * MIN;
         let started = |at_ms| Mark::Started {
             at_ms,

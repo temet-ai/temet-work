@@ -13,17 +13,14 @@ fn file(path: &str, text: &str) -> CorpusFile {
 }
 
 #[test]
-fn a_hash_is_the_sha256_in_hex() {
+fn a_manifest_hashes_in_sha256_hex_and_adds_the_files_a_rule_names_in_tokens_per_file() {
     assert_eq!(
         hash_of(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
     assert_eq!(text_key("abc"), format!("sha256:{}", hash_of(b"abc")));
     assert_eq!(text_key("abc").len(), 71);
-}
 
-#[test]
-fn a_rule_takes_the_files_its_folder_and_name_name() {
     let rules = [
         Rule::at("", "NIGHT.md"),
         Rule::below("rules", "*.md"),
@@ -47,10 +44,7 @@ fn a_rule_takes_the_files_its_folder_and_name_name() {
     ] {
         assert_eq!(matches(&rules, path), taken, "{path}");
     }
-}
 
-#[test]
-fn a_manifest_adds_its_files_in_tokens_rounded_up_per_file() {
     let corpus = Corpus {
         config: Some(Half {
             from: "~/.night".into(),
@@ -67,7 +61,7 @@ fn a_manifest_adds_its_files_in_tokens_rounded_up_per_file() {
 }
 
 #[test]
-fn unkept_leaves_out_what_the_world_marks_and_what_is_not_kept() {
+fn unkept_leaves_out_what_is_kept_and_no_manifest_event_effect_or_setting_holds_or_gates_text() {
     let mut w = World::default();
     let project = ProjectId::new("ankh");
     let known = file("NIGHT.md", "the Watch");
@@ -78,10 +72,7 @@ fn unkept_leaves_out_what_the_world_marks_and_what_is_not_kept() {
     let all = [known, new.clone(), binary, new.clone()];
     assert_eq!(unkept(&w, &project, &all), vec![&new]);
     assert_eq!(unkept(&w, &ProjectId::new("quirm"), &all).len(), 2);
-}
 
-#[test]
-fn a_manifest_event_and_a_keep_texts_effect_hold_no_text() {
     const MARKER: &str = "Sam Vimes keeps a private note on the Patrician";
     let half = Half {
         from: "~/.night".into(),
@@ -110,10 +101,7 @@ fn a_manifest_event_and_a_keep_texts_effect_hold_no_text() {
         "{shown}"
     );
     assert!(!shown.contains(MARKER), "{shown}");
-}
 
-#[test]
-fn no_setting_gates_the_manifest() {
     let keys: Vec<&str> = crate::settings::specs()
         .map(|s| s.key)
         .filter(|k| k.contains("corpus") || k.contains("manifest"))

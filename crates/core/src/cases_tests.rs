@@ -165,7 +165,8 @@ fn case<'a>(w: &'a World, key: &str) -> &'a Case {
 }
 
 #[test]
-fn each_case_is_on_the_side_its_fixed_hash_gives_every_time() {
+fn each_case_is_on_the_side_its_fixed_hash_gives_and_the_judge_keeps_only_a_test_that_fails_at_the_base_and_passes_at_the_head()
+ {
     for k in HOLDOUT {
         assert_eq!(side(&ankh(), k), Side::Holdout, "ankh#{k}");
     }
@@ -180,10 +181,7 @@ fn each_case_is_on_the_side_its_fixed_hash_gives_every_time() {
         .filter(|n| side(&ankh(), &n.to_string()) == Side::Holdout)
         .count();
     assert!((150..=250).contains(&holdout), "{holdout} of 1000");
-}
 
-#[test]
-fn the_judge_keeps_only_a_test_that_fails_at_the_base_and_passes_at_the_head() {
     use RunOutcome::{Failed, NotRun, Passed};
     assert_eq!(judge(&run(Failed, Passed)), Ok(()));
     assert_eq!(judge(&run(Passed, Passed)), Err(Refusal::PassesAtBase));
@@ -206,7 +204,7 @@ fn the_judge_keeps_only_a_test_that_fails_at_the_base_and_passes_at_the_head() {
 }
 
 #[test]
-fn each_side_holds_five_canaries_of_its_own_kept_cases_whose_test_cannot_pass() {
+fn each_side_holds_up_to_five_canaries_of_its_own_kept_cases_whose_test_cannot_pass() {
     let mut w = world();
     let keys: Vec<&str> = HOLDOUT.iter().chain(WORKING.iter()).copied().collect();
     w.apply(&listed(&keys));
@@ -236,10 +234,7 @@ fn each_side_holds_five_canaries_of_its_own_kept_cases_whose_test_cannot_pass() 
             assert!(c.kept() && c.finished());
         }
     }
-}
 
-#[test]
-fn a_side_with_fewer_kept_cases_has_as_many_canaries_as_kept_cases() {
     let mut w = world();
     let keys = ["1", "2", "3", "6"];
     w.apply(&listed(&keys));
@@ -308,7 +303,7 @@ fn a_finished_case_keeps_its_version_and_a_set_is_the_cases_at_or_below_one() {
 }
 
 #[test]
-fn a_change_with_no_test_file_or_no_command_is_refused_with_its_reason() {
+fn a_change_with_no_test_file_or_command_is_refused_and_one_that_cannot_be_judged_is_tried_again() {
     let mut w = world();
     w.apply(&listed(&["1", "2"]));
     let mut none = found("1");
@@ -335,6 +330,35 @@ fn a_change_with_no_test_file_or_no_command_is_refused_with_its_reason() {
         Some(Implement::Refused(Refusal::NoTestCommand))
     );
     assert!(case(&w, "2").standing().contains("no case_test setting"));
+
+    let mut w = world();
+    w.apply(&listed(&["1", "2"]));
+    w.apply(&found("1"));
+    w.apply(&text("1"));
+    w.apply(&ran("1", RunOutcome::NotRun, RunOutcome::NotRun));
+    let c = case(&w, "1");
+    assert!(!c.finished());
+    assert_eq!(c.implement, None);
+    assert_eq!(c.tries_in(1), 1);
+    assert!(
+        c.standing().starts_with("not finished: not run"),
+        "{}",
+        c.standing()
+    );
+    assert_eq!(w.current_case(&ankh()).map(|c| c.key.as_str()), Some("2"));
+    w.apply(&Event::CaseRefused {
+        project: ankh(),
+        key: "2".into(),
+        refusal: Refusal::NoMergedPull,
+    });
+    assert_eq!(w.current_case(&ankh()).map(|c| c.key.as_str()), Some("1"));
+    w.apply(&ran("1", RunOutcome::NotRun, RunOutcome::NotRun));
+    assert_eq!(w.current_case(&ankh()), None, "two tries in a pass");
+    w.apply(&Event::CasesAsked { project: ankh() });
+    w.apply(&listed(&[]));
+    assert_eq!(w.current_case(&ankh()).map(|c| c.key.as_str()), Some("1"));
+    w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
+    assert!(case(&w, "1").finished() && case(&w, "1").kept());
 }
 
 #[test]
@@ -387,7 +411,7 @@ fn an_issue_reaching_done_lists_the_project_again_for_its_case() {
 }
 
 #[test]
-fn a_case_takes_a_free_slot_only_when_no_issue_waits_for_one_and_its_run_frees_it() {
+fn a_case_takes_a_free_slot_no_issue_holds_or_wants_gives_it_up_to_an_issue_and_its_run_frees_it() {
     let mut w = world();
     w.apply(&Event::MachineSet {
         machine: MachineId::new(MAC),
@@ -406,10 +430,7 @@ fn a_case_takes_a_free_slot_only_when_no_issue_waits_for_one_and_its_run_frees_i
     w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
     assert_eq!(case(&w, "1").slot, None);
     assert!(w.slot_spare(&MachineId::new(MAC)));
-}
 
-#[test]
-fn an_issue_that_wants_the_slot_a_case_holds_gets_it_at_once() {
     let mut w = world();
     let mac = MachineId::new(MAC);
     w.apply(&Event::MachineSet {
@@ -442,10 +463,7 @@ fn an_issue_that_wants_the_slot_a_case_holds_gets_it_at_once() {
     assert_eq!(w.slots_in_use(&mac), 2);
     w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
     assert_eq!(w.slots_in_use(&mac), 1);
-}
 
-#[test]
-fn a_case_waits_while_an_issue_holds_or_wants_the_slot() {
     let mut w = world();
     w.apply(&Event::MachineSet {
         machine: MachineId::new(MAC),
@@ -495,39 +513,8 @@ fn a_case_waits_while_an_issue_holds_or_wants_the_slot() {
 }
 
 #[test]
-fn a_case_that_cannot_be_judged_is_tried_again_and_not_refused_for_good() {
-    let mut w = world();
-    w.apply(&listed(&["1", "2"]));
-    w.apply(&found("1"));
-    w.apply(&text("1"));
-    w.apply(&ran("1", RunOutcome::NotRun, RunOutcome::NotRun));
-    let c = case(&w, "1");
-    assert!(!c.finished());
-    assert_eq!(c.implement, None);
-    assert_eq!(c.tries_in(1), 1);
-    assert!(
-        c.standing().starts_with("not finished: not run"),
-        "{}",
-        c.standing()
-    );
-    assert_eq!(w.current_case(&ankh()).map(|c| c.key.as_str()), Some("2"));
-    w.apply(&Event::CaseRefused {
-        project: ankh(),
-        key: "2".into(),
-        refusal: Refusal::NoMergedPull,
-    });
-    assert_eq!(w.current_case(&ankh()).map(|c| c.key.as_str()), Some("1"));
-    w.apply(&ran("1", RunOutcome::NotRun, RunOutcome::NotRun));
-    assert_eq!(w.current_case(&ankh()), None, "two tries in a pass");
-    w.apply(&Event::CasesAsked { project: ankh() });
-    w.apply(&listed(&[]));
-    assert_eq!(w.current_case(&ankh()).map(|c| c.key.as_str()), Some("1"));
-    w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
-    assert!(case(&w, "1").finished() && case(&w, "1").kept());
-}
-
-#[test]
-fn case_effects_are_carried_out_only_under_the_projects_claim() {
+fn cases_are_carried_out_under_the_projects_claim_reach_no_watch_client_and_only_a_person_reads_or_builds_them()
+ {
     let mut w = world();
     let effects = [
         Effect::ListCases {
@@ -565,10 +552,7 @@ fn case_effects_are_carried_out_only_under_the_projects_claim() {
     for e in &effects {
         assert!(w.acts_on(e), "{e:?}");
     }
-}
 
-#[test]
-fn no_case_event_reaches_a_watch_client() {
     let w = world();
     for e in [
         Event::CasesAsked { project: ankh() },
@@ -585,10 +569,7 @@ fn no_case_event_reaches_a_watch_client() {
         assert_eq!(crate::reply::news(&e), None, "{e:?}");
         assert_eq!(w.stream(&e), crate::Stream::Project(ankh()));
     }
-}
 
-#[test]
-fn only_a_person_may_read_or_build_cases() {
     let mut w = world();
     w.apply(&Event::AgentStarted {
         effort: None,

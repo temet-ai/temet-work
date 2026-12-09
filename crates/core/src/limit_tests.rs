@@ -106,13 +106,11 @@ fn replayed(events: &[(u64, Event)]) -> World {
 }
 
 #[test]
-fn the_wait_is_15_then_30_then_60_minutes_then_every_2_hours() {
+fn each_turn_in_a_row_on_a_limit_waits_15_30_60_minutes_then_every_2_hours_and_one_through_starts_over()
+ {
     let waits: Vec<u64> = (1..=6).map(|n| wait_ms(n) / MINUTE).collect();
     assert_eq!(waits, [15, 30, 60, 120, 120, 120]);
-}
 
-#[test]
-fn each_turn_in_a_row_on_a_limit_waits_longer_and_one_that_goes_through_starts_over() {
     let mut events = world();
     let mut at = AT;
     let mut waits = Vec::new();
@@ -141,7 +139,7 @@ fn each_turn_in_a_row_on_a_limit_waits_longer_and_one_that_goes_through_starts_o
 }
 
 #[test]
-fn an_error_of_another_kind_is_not_a_limit_and_starts_the_count_over() {
+fn another_kind_of_error_starts_the_count_over_and_an_older_logs_reset_is_not_waited_for() {
     let mut events = world();
     events.push((AT, on_limit()));
     events.push((AT + 15 * MINUTE, continued(AT + 15 * MINUTE)));
@@ -155,27 +153,7 @@ fn an_error_of_another_kind_is_not_a_limit_and_starts_the_count_over() {
     let w = replayed(&events);
     let a = &w.agents[&author()];
     assert_eq!((a.continue_ms(), a.limits_in_row), (None, 0));
-}
 
-#[test]
-fn a_replay_and_a_stores_objects_give_the_same_wait() {
-    let mut events = world();
-    events.push((AT, on_limit()));
-    events.push((AT + 15 * MINUTE, continued(AT + 15 * MINUTE)));
-    events.push((AT + 16 * MINUTE, on_limit()));
-    let mut live = World::default();
-    for (at, e) in &events {
-        live.apply_at(*at, e);
-    }
-    let due = Some(AT + 16 * MINUTE + 30 * MINUTE);
-    assert_eq!(live.agents[&author()].continue_ms(), due);
-    assert_eq!(replayed(&events).agents[&author()].continue_ms(), due);
-    let restarted = World::from_loaded(live.objects(), BTreeMap::new());
-    assert_eq!(restarted.agents[&author()].continue_ms(), due);
-}
-
-#[test]
-fn an_older_logs_reset_time_reads_as_a_limit_and_is_not_waited_for() {
     let mut events = world();
     let five_days = AT + 5 * 24 * 60 * MINUTE;
     let older: Event = serde_json::from_value(serde_json::json!({"AgentChanged": {
@@ -199,4 +177,21 @@ fn an_older_logs_reset_time_reads_as_a_limit_and_is_not_waited_for() {
     );
     events.push((AT + MINUTE, old_continue));
     assert_eq!(replayed(&events).agents[&author()].continue_ms(), None);
+}
+
+#[test]
+fn a_replay_and_a_stores_objects_give_the_same_wait() {
+    let mut events = world();
+    events.push((AT, on_limit()));
+    events.push((AT + 15 * MINUTE, continued(AT + 15 * MINUTE)));
+    events.push((AT + 16 * MINUTE, on_limit()));
+    let mut live = World::default();
+    for (at, e) in &events {
+        live.apply_at(*at, e);
+    }
+    let due = Some(AT + 16 * MINUTE + 30 * MINUTE);
+    assert_eq!(live.agents[&author()].continue_ms(), due);
+    assert_eq!(replayed(&events).agents[&author()].continue_ms(), due);
+    let restarted = World::from_loaded(live.objects(), BTreeMap::new());
+    assert_eq!(restarted.agents[&author()].continue_ms(), due);
 }

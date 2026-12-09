@@ -441,12 +441,10 @@ mod tests {
     }
 
     #[test]
-    fn digest_from_bytes_is_lowercase_hex() {
+    fn a_persons_change_needs_a_checked_person_token_and_no_agents_secret_and_a_digest_is_lowercase_hex()
+     {
         assert_eq!(Digest::from_bytes(&[0, 0xab, 0x10]).0, "00ab10");
-    }
 
-    #[test]
-    fn a_persons_change_needs_the_person_token() {
         let w = world();
         for command in persons() {
             assert!(command.changes(), "{command:?}");
@@ -475,10 +473,7 @@ mod tests {
                 "{read:?}"
             );
         }
-    }
 
-    #[test]
-    fn a_person_token_that_could_not_be_checked_says_why() {
         let w = world();
         let peer = Peer::Unproven {
             why: Some(
@@ -496,10 +491,7 @@ mod tests {
                 && why.contains("0644"),
             "{why}"
         );
-    }
 
-    #[test]
-    fn an_agents_secret_refuses_a_persons_command_even_with_the_person_token() {
         let w = world();
         for command in persons() {
             let name = command.name();
@@ -521,7 +513,8 @@ mod tests {
     }
 
     #[test]
-    fn a_named_agent_needs_its_own_secret_for_every_command() {
+    fn an_agent_is_taken_by_its_secret_or_older_id_refused_once_ended_and_its_refine_refused_by_the_loop()
+     {
         let w = world();
         let review = |s: Sender| w.admit(&s, &approve());
         assert_eq!(
@@ -555,10 +548,7 @@ mod tests {
         assert_eq!(w.admit(&named, &Command::View), Ok(()));
         let person = sender(Some("reviewer-1"), None, Peer::Person);
         assert_eq!(review(person), Err(missing));
-    }
 
-    #[test]
-    fn an_agent_started_before_secrets_is_taken_by_its_id() {
         let w = world();
         let rule = Command::Rule {
             issue: IssueId::new("ankh", "1"),
@@ -569,10 +559,7 @@ mod tests {
             w.admit(&sender(Some("arbiter-1"), None, Peer::NONE), &rule),
             Ok(())
         );
-    }
 
-    #[test]
-    fn an_agent_that_has_ended_is_refused_however_the_request_came() {
         let w = world();
         for peer in [Peer::NONE, Peer::Person] {
             assert_eq!(
@@ -596,10 +583,7 @@ mod tests {
             &Command::View,
         );
         assert_eq!(view, Err(why));
-    }
 
-    #[test]
-    fn a_refine_named_as_its_agent_is_admitted_and_the_loop_refuses_it() {
         let w = world();
         let refine = Command::Refine {
             issue: IssueId::new("ankh", "1"),

@@ -172,7 +172,8 @@ mod tests {
     }
 
     #[test]
-    fn a_short_block_inside_a_working_minute_shows_blocked() {
+    fn activity_shows_a_short_block_keeps_the_state_earlier_changes_left_and_a_world_without_times_has_none()
+     {
         let mut a = Activity::default();
         a.note(Some((&vimes(), StateWord::Idle)), Some(START + 5_000));
         a.note(Some((&vimes(), StateWord::Working)), Some(START + 10_000));
@@ -190,10 +191,7 @@ mod tests {
             ]
         );
         assert!(series[..27].iter().all(Option::is_none), "{series:?}");
-    }
 
-    #[test]
-    fn changes_before_the_series_are_dropped_but_the_state_they_left_is_kept() {
         let mut a = Activity::default();
         for n in 0..100 {
             let word = if n % 2 == 0 {
@@ -209,10 +207,7 @@ mod tests {
         assert_eq!(series.len(), 30);
         assert!(series.iter().all(Option::is_some));
         assert_eq!(series[29], Some(StateWord::Idle));
-    }
 
-    #[test]
-    fn a_world_without_times_has_none() {
         let mut a = Activity::default();
         a.note(Some((&vimes(), StateWord::Working)), None);
         assert_eq!(a.as_of_ms(), None);

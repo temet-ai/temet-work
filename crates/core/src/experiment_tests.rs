@@ -361,7 +361,7 @@ fn with_cost(arm: [(u8, Option<u64>); 5], cents: Option<u64>) -> [(u8, Option<u6
 }
 
 #[test]
-fn assignment_is_the_same_on_a_replay_of_the_log() {
+fn assignment_is_the_same_on_a_replay_and_an_experiment_decision_is_in_the_global_stream() {
     let mut run = Run::new();
     let early = watch("1");
     run.sync(&early);
@@ -465,10 +465,61 @@ fn assignment_is_the_same_on_a_replay_of_the_log() {
     assert!(!assigned.contains(&a), "{assigned:?}");
     assert!(assigned.contains(&b), "{assigned:?}");
     assert!(restarted.experiment_for(&a).is_none());
+
+    let mut run = Run::new();
+    let id = run.experiment(start(brief_variant())).expect("started");
+    let end = judged(&mut run, id, WORSE, BETTER);
+    for e in &end {
+        assert_eq!(run.w.stream(e), Stream::Global, "{e:?}");
+    }
+    let decision = run.w.experiments[&id].decision.expect("recorded");
+    let member = run.w.decisions[&decision].issue.clone();
+    let overturn = Event::DecisionOverturned {
+        decision,
+        to: 1,
+        reason: "no".into(),
+        by: "person".into(),
+    };
+    assert_eq!(run.w.stream(&overturn), Stream::Global);
+    assert_eq!(
+        run.w
+            .owner(&crate::objects::ObjectKey::Decision(decision), None),
+        Stream::Global
+    );
+    let ruling = Decision {
+        id: DecisionId(99),
+        issue: member.clone(),
+        by: AgentId::new("arbiter-1"),
+        kind: DecisionKind::Ruling { approve: true },
+        question: "Merge?".into(),
+        options: vec!["approve".into(), "send back".into()],
+        chosen: 0,
+        reason: "fine".into(),
+        overturned_to: None,
+        overturn_reason: String::new(),
+        cost: None,
+        point: None,
+        outcome: None,
+        ran_as: None,
+    };
+    assert_eq!(
+        run.w.stream(&Event::DecisionMade {
+            decision: ruling.clone()
+        }),
+        Stream::Issue(member.clone())
+    );
+    assert_eq!(
+        run.w.owner(
+            &crate::objects::ObjectKey::Decision(DecisionId(99)),
+            Some(&crate::objects::Object::Decision(ruling))
+        ),
+        Stream::Issue(member)
+    );
 }
 
 #[test]
-fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one_spanning_zero() {
+fn an_experiment_ends_past_its_issue_count_or_budget_keeping_a_variant_above_zero_and_reverting_the_rest()
+ {
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     let end = judged(&mut run, id, WORSE, BETTER);
@@ -516,6 +567,98 @@ fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one
         matches!(&end[0], Event::ExperimentEnded { result, .. } if !result.kept && result.why.contains("scored on corrections")),
         "{end:?}"
     );
+
+    let budgeted = |run: &mut Run| {
+        run.through(&watch("1"), 0, Some(100));
+        let mut s = start(brief_variant());
+        s.budget.cost_percent = Some(120);
+        run.experiment(s).expect("started")
+    };
+    let mut run = Run::new();
+    let id = budgeted(&mut run);
+    let end = judged(
+        &mut run,
+        id,
+        with_cost(WORSE, Some(100)),
+        with_cost(BETTER, Some(200)),
+    );
+    assert!(
+        matches!(&end[0], Event::ExperimentEnded { result, .. } if !result.kept && result.why.contains("over 120% of the control's 100")),
+        "{end:?}"
+    );
+    let page = crate::text::experiments_page(&run.w, None);
+    assert!(page.contains("over 120%"), "{page}");
+    let mut run = Run::new();
+    let id = budgeted(&mut run);
+    let end = judged(
+        &mut run,
+        id,
+        with_cost(WORSE, Some(100)),
+        with_cost(BETTER, Some(110)),
+    );
+    assert!(
+        matches!(&end[0], Event::ExperimentEnded { result, .. } if result.kept),
+        "{end:?}"
+    );
+    let mut run = Run::new();
+    let id = budgeted(&mut run);
+    let end = judged(&mut run, id, with_cost(WORSE, Some(100)), BETTER);
+    assert!(
+        matches!(&end[0], Event::ExperimentEnded { result, .. } if result.why == "no cost recorded for the variant arm"),
+        "{end:?}"
+    );
+    let mut run = Run::new();
+    let mut s = start(brief_variant());
+    s.budget.cost_percent = Some(120);
+    let refused = run.experiment(s).expect_err("refused");
+    assert!(
+        refused.contains("no done issue of watch has a cost"),
+        "{refused}"
+    );
+
+    let mut run = Run::new();
+    let mut s = start(brief_variant());
+    s.budget.spend_cents = Some(250);
+    let id = run.experiment(s).expect("started");
+    for k in 100..103 {
+        assert!(run.w.experiments_due().is_empty(), "below its budget");
+        run.through(&watch(&k.to_string()), 0, Some(100));
+    }
+    assert_eq!(run.w.experiments[&id].spent_cents, 300);
+    assert_eq!(run.w.experiments_due(), vec![id]);
+    let restarted = World::from_loaded(run.w.objects().without_done_plans(), Default::default());
+    assert!(
+        !restarted.agents.values().any(|a| a.used.is_some()),
+        "no reading of an ended agent loads"
+    );
+    assert_eq!(restarted.experiments[&id].spent_cents, 300);
+    assert_eq!(restarted.experiments_due(), vec![id]);
+    assert_eq!(
+        restarted.experiment_end(id, &run.scores()),
+        run.w.experiment_end(id, &run.scores())
+    );
+    let end = run.end(id);
+    assert!(
+        matches!(&end[0], Event::ExperimentEnded { result, .. } if !result.kept && result.why.contains("reaching its budget of 250")),
+        "{end:?}"
+    );
+    assert!(matches!(&end[1], Event::DecisionMade { .. }));
+    assert_eq!(run.w.experiments[&id].state, State::Reverted);
+    let later = watch("200");
+    run.sync(&later);
+    run.start(Role::Refiner, &later);
+    assert!(run.pass().is_empty(), "no more assignments");
+    let fresh = watch("900");
+    run.sync(&fresh);
+    assert!(!run.brief(&fresh).contains(BRIEF));
+    let decision = run.w.experiments[&id].decision.expect("recorded");
+    run.person(&Command::Overturn {
+        decision,
+        option: 1,
+        reason: "the budget was too tight".into(),
+    })
+    .expect("overturned");
+    assert!(run.brief(&fresh).contains(BRIEF));
 }
 
 #[test]
@@ -579,59 +722,6 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
     assert!(
         run.w.experiment_for(&variant_member).is_some(),
         "members keep their arm"
-    );
-}
-
-#[test]
-fn an_experiment_decision_is_in_the_global_stream() {
-    let mut run = Run::new();
-    let id = run.experiment(start(brief_variant())).expect("started");
-    let end = judged(&mut run, id, WORSE, BETTER);
-    for e in &end {
-        assert_eq!(run.w.stream(e), Stream::Global, "{e:?}");
-    }
-    let decision = run.w.experiments[&id].decision.expect("recorded");
-    let member = run.w.decisions[&decision].issue.clone();
-    let overturn = Event::DecisionOverturned {
-        decision,
-        to: 1,
-        reason: "no".into(),
-        by: "person".into(),
-    };
-    assert_eq!(run.w.stream(&overturn), Stream::Global);
-    assert_eq!(
-        run.w
-            .owner(&crate::objects::ObjectKey::Decision(decision), None),
-        Stream::Global
-    );
-    let ruling = Decision {
-        id: DecisionId(99),
-        issue: member.clone(),
-        by: AgentId::new("arbiter-1"),
-        kind: DecisionKind::Ruling { approve: true },
-        question: "Merge?".into(),
-        options: vec!["approve".into(), "send back".into()],
-        chosen: 0,
-        reason: "fine".into(),
-        overturned_to: None,
-        overturn_reason: String::new(),
-        cost: None,
-        point: None,
-        outcome: None,
-        ran_as: None,
-    };
-    assert_eq!(
-        run.w.stream(&Event::DecisionMade {
-            decision: ruling.clone()
-        }),
-        Stream::Issue(member.clone())
-    );
-    assert_eq!(
-        run.w.owner(
-            &crate::objects::ObjectKey::Decision(DecisionId(99)),
-            Some(&crate::objects::Object::Decision(ruling))
-        ),
-        Stream::Issue(member)
     );
 }
 
@@ -753,134 +843,7 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
 }
 
 #[test]
-fn one_experiment_at_a_time_over_a_projects_issues() {
-    let mut run = Run::new();
-    on_trial(&mut run);
-    let refused = run.experiment(start(brief_variant())).expect_err("refused");
-    assert!(refused.contains("a trial of rule 1"), "{refused}");
-
-    let mut run = Run::new();
-    run.through(&watch("1"), 1, None);
-    run.through(&watch("2"), 1, None);
-    run.experiment(start(brief_variant())).expect("started");
-    run.apply(Event::RuleProposed {
-        rule: Rule {
-            id: RuleId(1),
-            text: "Lock the gate.".into(),
-            decision: DecisionId(1),
-            issue: watch("1"),
-            decided_by: AgentId::new("refiner-1"),
-            overturned_by: "person".into(),
-            state: RuleState::Proposed,
-            trial: None,
-        },
-    });
-    let refused = run
-        .person(&Command::Trial { rule: RuleId(1) })
-        .expect_err("refused");
-    assert!(refused.contains("experiment 1"), "{refused}");
-}
-
-#[test]
-fn a_variant_over_its_budget_is_reverted() {
-    let budgeted = |run: &mut Run| {
-        run.through(&watch("1"), 0, Some(100));
-        let mut s = start(brief_variant());
-        s.budget.cost_percent = Some(120);
-        run.experiment(s).expect("started")
-    };
-    let mut run = Run::new();
-    let id = budgeted(&mut run);
-    let end = judged(
-        &mut run,
-        id,
-        with_cost(WORSE, Some(100)),
-        with_cost(BETTER, Some(200)),
-    );
-    assert!(
-        matches!(&end[0], Event::ExperimentEnded { result, .. } if !result.kept && result.why.contains("over 120% of the control's 100")),
-        "{end:?}"
-    );
-    let page = crate::text::experiments_page(&run.w, None);
-    assert!(page.contains("over 120%"), "{page}");
-    let mut run = Run::new();
-    let id = budgeted(&mut run);
-    let end = judged(
-        &mut run,
-        id,
-        with_cost(WORSE, Some(100)),
-        with_cost(BETTER, Some(110)),
-    );
-    assert!(
-        matches!(&end[0], Event::ExperimentEnded { result, .. } if result.kept),
-        "{end:?}"
-    );
-    let mut run = Run::new();
-    let id = budgeted(&mut run);
-    let end = judged(&mut run, id, with_cost(WORSE, Some(100)), BETTER);
-    assert!(
-        matches!(&end[0], Event::ExperimentEnded { result, .. } if result.why == "no cost recorded for the variant arm"),
-        "{end:?}"
-    );
-    let mut run = Run::new();
-    let mut s = start(brief_variant());
-    s.budget.cost_percent = Some(120);
-    let refused = run.experiment(s).expect_err("refused");
-    assert!(
-        refused.contains("no done issue of watch has a cost"),
-        "{refused}"
-    );
-}
-
-#[test]
-fn an_experiment_whose_spent_cost_reaches_its_budget_assigns_no_more_issues_and_reverts() {
-    let mut run = Run::new();
-    let mut s = start(brief_variant());
-    s.budget.spend_cents = Some(250);
-    let id = run.experiment(s).expect("started");
-    for k in 100..103 {
-        assert!(run.w.experiments_due().is_empty(), "below its budget");
-        run.through(&watch(&k.to_string()), 0, Some(100));
-    }
-    assert_eq!(run.w.experiments[&id].spent_cents, 300);
-    assert_eq!(run.w.experiments_due(), vec![id]);
-    let restarted = World::from_loaded(run.w.objects().without_done_plans(), Default::default());
-    assert!(
-        !restarted.agents.values().any(|a| a.used.is_some()),
-        "no reading of an ended agent loads"
-    );
-    assert_eq!(restarted.experiments[&id].spent_cents, 300);
-    assert_eq!(restarted.experiments_due(), vec![id]);
-    assert_eq!(
-        restarted.experiment_end(id, &run.scores()),
-        run.w.experiment_end(id, &run.scores())
-    );
-    let end = run.end(id);
-    assert!(
-        matches!(&end[0], Event::ExperimentEnded { result, .. } if !result.kept && result.why.contains("reaching its budget of 250")),
-        "{end:?}"
-    );
-    assert!(matches!(&end[1], Event::DecisionMade { .. }));
-    assert_eq!(run.w.experiments[&id].state, State::Reverted);
-    let later = watch("200");
-    run.sync(&later);
-    run.start(Role::Refiner, &later);
-    assert!(run.pass().is_empty(), "no more assignments");
-    let fresh = watch("900");
-    run.sync(&fresh);
-    assert!(!run.brief(&fresh).contains(BRIEF));
-    let decision = run.w.experiments[&id].decision.expect("recorded");
-    run.person(&Command::Overturn {
-        decision,
-        option: 1,
-        reason: "the budget was too tight".into(),
-    })
-    .expect("overturned");
-    assert!(run.brief(&fresh).contains(BRIEF));
-}
-
-#[test]
-fn each_arm_starts_with_its_setup() {
+fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_restart() {
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     let v = keys(id, Arm::Variant, 1, 100).remove(0);
@@ -998,10 +961,7 @@ fn each_arm_starts_with_its_setup() {
         },
     });
     assert_eq!(read(&run.w, &v[1]), Some(own), "its own stages win");
-}
 
-#[test]
-fn a_corpus_variant_reaches_its_arm_under_the_task_level_and_after_a_restart() {
     use crate::settings::Level;
     use crate::variants::VARIANT;
     let mut run = Run::new();
@@ -1069,7 +1029,7 @@ fn a_corpus_variant_reaches_its_arm_under_the_task_level_and_after_a_restart() {
 }
 
 #[test]
-fn the_experiments_page_lists_running_and_finished() {
+fn the_experiments_page_lists_running_and_finished_and_a_gate_started_ones_record() {
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     let c = keys(id, Arm::Control, 2, 100);
@@ -1110,10 +1070,7 @@ fn the_experiments_page_lists_running_and_finished() {
     assert!(page.contains("improvement "), "{page}");
     assert!(page.contains("kept: the 95% interval"), "{page}");
     assert!(page.contains("outcome decision 1"), "{page}");
-}
 
-#[test]
-fn the_experiments_text_of_a_gate_started_experiment_holds_its_record() {
     let mut run = Run::new();
     let mut s = start(brief_variant());
     s.origin = Origin::Gate("gate-7".into());
@@ -1152,7 +1109,7 @@ fn the_experiments_text_of_a_gate_started_experiment_holds_its_record() {
 }
 
 #[test]
-fn experiment_start_is_checked() {
+fn experiment_start_is_checked_and_one_runs_at_a_time_over_a_projects_issues() {
     let mut run = Run::new();
     let refused = |run: &mut Run, s: Start, want: &str| {
         let why = run.experiment(s).expect_err("refused");
@@ -1188,4 +1145,30 @@ fn experiment_start_is_checked() {
         )
         .expect_err("refused");
     assert!(agent.contains("a person's"), "{agent}");
+
+    let mut run = Run::new();
+    on_trial(&mut run);
+    let refused = run.experiment(start(brief_variant())).expect_err("refused");
+    assert!(refused.contains("a trial of rule 1"), "{refused}");
+
+    let mut run = Run::new();
+    run.through(&watch("1"), 1, None);
+    run.through(&watch("2"), 1, None);
+    run.experiment(start(brief_variant())).expect("started");
+    run.apply(Event::RuleProposed {
+        rule: Rule {
+            id: RuleId(1),
+            text: "Lock the gate.".into(),
+            decision: DecisionId(1),
+            issue: watch("1"),
+            decided_by: AgentId::new("refiner-1"),
+            overturned_by: "person".into(),
+            state: RuleState::Proposed,
+            trial: None,
+        },
+    });
+    let refused = run
+        .person(&Command::Trial { rule: RuleId(1) })
+        .expect_err("refused");
+    assert!(refused.contains("experiment 1"), "{refused}");
 }

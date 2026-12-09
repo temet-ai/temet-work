@@ -337,7 +337,7 @@ fn a_tell_to_the_refiner_after_its_plan_resumes_its_session_and_stops_it_after_i
 }
 
 #[test]
-fn a_called_agent_with_another_message_waiting_is_not_stopped() {
+fn an_agent_with_a_message_waiting_is_not_stopped_and_one_waiting_on_an_answer_is_not_reminded() {
     let (mut w, mut log) = in_review();
     told(
         &mut w,
@@ -376,10 +376,61 @@ fn a_called_agent_with_another_message_waiting_is_not_stopped() {
             agent: agent("refiner-2")
         }]
     );
+
+    let (mut w, mut log) = in_review();
+    w.apply(&working("reviewer-1"));
+    w.apply(&state("reviewer-1", AgentState::Idle));
+    assert!(
+        w.reminds(&w.agents[&agent("reviewer-1")]),
+        "idle in its round"
+    );
+    told(
+        &mut w,
+        &mut log,
+        "reviewer-1",
+        "author",
+        "Which test covers the night shift?",
+    );
+    w.apply(&working("author-1"));
+    assert!(
+        !w.reminds(&w.agents[&agent("reviewer-1")]),
+        "not reminded while the author works on its question"
+    );
+    let mut lost = w.clone();
+    lost.apply(&Event::AgentChanged {
+        agent: agent("reviewer-1"),
+        state: AgentState::Ended,
+        lost: true,
+    });
+    assert!(lost.agents[&agent("reviewer-1")].lost_waited_on);
+    assert!(
+        lost.launch(&GroupId::new("watch"), Role::Reviewer, &watch_12(), None)
+            .unwrap()
+            .resume
+            .is_some()
+    );
+    w.apply(&state("author-1", AgentState::Idle));
+    assert!(
+        w.reminds(&w.agents[&agent("reviewer-1")]),
+        "the author stopped without an answer: the reminders start again"
+    );
+    w.apply(&working("author-1"));
+    told(
+        &mut w,
+        &mut log,
+        "author-1",
+        "reviewer",
+        "tests/rota.rs, night_shift_rotates",
+    );
+    heard(&mut w, &mut log, 2, "reviewer-1", false);
+    assert!(
+        w.reminds(&w.agents[&agent("reviewer-1")]),
+        "the answer reached it, so its reminders start again though the author works on"
+    );
 }
 
 #[test]
-fn a_tell_to_a_role_whose_last_agent_resumes_nothing_is_refused_with_why() {
+fn a_tell_resuming_nothing_from_a_wrong_sender_or_that_cannot_be_delivered_is_refused_not_queued() {
     let (w, _) = in_review_with("gamma");
     let why = w
         .events(
@@ -392,10 +443,7 @@ fn a_tell_to_a_role_whose_last_agent_resumes_nothing_is_refused_with_why() {
             && why.contains("temet-work note watch#12"),
         "{why}"
     );
-}
 
-#[test]
-fn a_tell_from_a_person_another_issues_agent_or_an_investigator_is_refused() {
     let (mut w, _) = in_review();
     let why = w
         .events(None, &tell("author", "Hurry up"))
@@ -452,64 +500,7 @@ fn a_tell_from_a_person_another_issues_agent_or_an_investigator_is_refused() {
         .events(Some(&agent("author-1")), &tell("investigator", "Hello"))
         .expect_err("no message goes to an investigator");
     assert!(why.contains("an investigator works on no issue"), "{why}");
-}
 
-#[test]
-fn an_agent_waiting_on_an_answer_is_not_reminded_while_the_one_it_asked_works() {
-    let (mut w, mut log) = in_review();
-    w.apply(&working("reviewer-1"));
-    w.apply(&state("reviewer-1", AgentState::Idle));
-    assert!(
-        w.reminds(&w.agents[&agent("reviewer-1")]),
-        "idle in its round"
-    );
-    told(
-        &mut w,
-        &mut log,
-        "reviewer-1",
-        "author",
-        "Which test covers the night shift?",
-    );
-    w.apply(&working("author-1"));
-    assert!(
-        !w.reminds(&w.agents[&agent("reviewer-1")]),
-        "not reminded while the author works on its question"
-    );
-    let mut lost = w.clone();
-    lost.apply(&Event::AgentChanged {
-        agent: agent("reviewer-1"),
-        state: AgentState::Ended,
-        lost: true,
-    });
-    assert!(lost.agents[&agent("reviewer-1")].lost_waited_on);
-    assert!(
-        lost.launch(&GroupId::new("watch"), Role::Reviewer, &watch_12(), None)
-            .unwrap()
-            .resume
-            .is_some()
-    );
-    w.apply(&state("author-1", AgentState::Idle));
-    assert!(
-        w.reminds(&w.agents[&agent("reviewer-1")]),
-        "the author stopped without an answer: the reminders start again"
-    );
-    w.apply(&working("author-1"));
-    told(
-        &mut w,
-        &mut log,
-        "author-1",
-        "reviewer",
-        "tests/rota.rs, night_shift_rotates",
-    );
-    heard(&mut w, &mut log, 2, "reviewer-1", false);
-    assert!(
-        w.reminds(&w.agents[&agent("reviewer-1")]),
-        "the answer reached it, so its reminders start again though the author works on"
-    );
-}
-
-#[test]
-fn a_message_is_not_silently_queued_when_the_issue_cannot_deliver_it() {
     let (mut w, _) = in_review();
     w.issues.get_mut(&watch_12()).unwrap().stage = Stage::Done;
     assert!(

@@ -292,22 +292,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocking_work_brings_back_what_it_returned() {
+    fn blocking_work_brings_back_what_it_returned_or_what_its_part_said_on_a_panic() {
         let note = Work::blocking(|| 7_u32).wait();
         assert_eq!(note.downcast_ref::<u32>(), Some(&7));
+
+        let note =
+            Work::blocking_or(|| -> Result<u8, String> { panic!("the clacks broke") }, Err).wait();
+        let brought = note
+            .downcast_ref::<Result<u8, String>>()
+            .expect("the part's own note");
+        assert_eq!(
+            brought.as_ref().map_err(String::as_str),
+            Err("the work panicked: the clacks broke")
+        );
+        async fn breaks() -> Result<u8, String> {
+            panic!("no semaphore")
+        }
+        let note = Work::future_or(breaks(), Err).wait();
+        assert!(
+            note.downcast_ref::<Result<u8, String>>()
+                .is_some_and(|r| r.as_ref().is_err_and(|e| e.contains("no semaphore")))
+        );
+        let fine = Work::blocking_or(|| 4_u8, |_| 0).wait();
+        assert_eq!(fine.downcast_ref::<u8>(), Some(&4));
     }
 
     #[test]
-    fn a_future_runs_here_to_its_end() {
+    fn a_future_runs_here_to_its_end_even_when_woken_from_another_thread() {
         let note = Work::future(async { String::from("done") }).wait();
         assert_eq!(
             note.downcast_ref::<String>().map(String::as_str),
             Some("done")
         );
-    }
 
-    #[test]
-    fn a_future_woken_from_another_thread_ends() {
         #[derive(Default)]
         struct Slot {
             value: Option<u8>,
@@ -343,37 +360,11 @@ mod tests {
     }
 
     #[test]
-    fn work_that_panics_brings_back_what_its_part_said_to() {
-        let note =
-            Work::blocking_or(|| -> Result<u8, String> { panic!("the clacks broke") }, Err).wait();
-        let brought = note
-            .downcast_ref::<Result<u8, String>>()
-            .expect("the part's own note");
-        assert_eq!(
-            brought.as_ref().map_err(String::as_str),
-            Err("the work panicked: the clacks broke")
-        );
-        async fn breaks() -> Result<u8, String> {
-            panic!("no semaphore")
-        }
-        let note = Work::future_or(breaks(), Err).wait();
-        assert!(
-            note.downcast_ref::<Result<u8, String>>()
-                .is_some_and(|r| r.as_ref().is_err_and(|e| e.contains("no semaphore")))
-        );
-        let fine = Work::blocking_or(|| 4_u8, |_| 0).wait();
-        assert_eq!(fine.downcast_ref::<u8>(), Some(&4));
-    }
-
-    #[test]
-    fn the_earlier_time_wins() {
+    fn the_earlier_time_wins_and_a_wake_calls_its_function_and_none_does_nothing() {
         assert_eq!(Due::at(5).no_later_than(Some(3)).next_ms, Some(3));
         assert_eq!(Due::at(5).no_later_than(None).next_ms, Some(5));
         assert_eq!(Due::nothing().no_later_than(Some(9)).next_ms, Some(9));
-    }
 
-    #[test]
-    fn a_wake_calls_its_function_and_none_does_nothing() {
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&n);
         let wake = Wake::new(move || {

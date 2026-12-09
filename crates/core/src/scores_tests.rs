@@ -865,17 +865,14 @@ fn three_issues_score_as_their_history_says() {
 }
 
 #[test]
-fn scoring_starts_no_agent() {
+fn scoring_starts_no_agent_and_every_issue_and_step_measure_is_present() {
     let log = three_issues();
     let scorer = log.scorer();
     assert!(
         scorer.dropped_starts() > 0,
         "the private world asked for agents, which the scorer dropped"
     );
-}
 
-#[test]
-fn issue_and_step_measures_are_all_present() {
     let log = three_issues();
     let (issues, steps) = log.scorer().score();
     let scores = group(&issues, &steps, By::Stage, None);
@@ -972,7 +969,7 @@ fn close(got: (f64, Option<(f64, f64)>), want: (f64, f64, f64)) {
 }
 
 #[test]
-fn steps_group_by_brief_version_with_count_and_interval() {
+fn steps_group_by_brief_version_and_by_every_key_including_corpus() {
     let scores = group(&[], &five(), By::Brief, None);
     let keys: Vec<(&str, usize)> = scores
         .steps
@@ -1004,10 +1001,7 @@ fn steps_group_by_brief_version_with_count_and_interval() {
         text.contains("  b1  n=3  accepted_first 0.667 [0.208, 0.939] (n=3)  rounds_after 2.000 [0.868, 3.132] (n=3)"),
         "{text}"
     );
-}
 
-#[test]
-fn groups_by_every_key_including_corpus() {
     let steps = five();
     let keys = |by: By| -> Vec<String> {
         group(&[], &steps, by, None)
@@ -1050,7 +1044,7 @@ fn reverted(then: &[(u64, &str, &str)]) -> bool {
 }
 
 #[test]
-fn a_merge_reverted_within_14_days_reads_reverted() {
+fn a_merge_reverted_within_14_days_reads_reverted_and_both_are_unknown_before_the_first_landed() {
     assert!(reverted(&[(T0 + 13 * DAY, "r", "m")]));
     assert!(!reverted(&[(T0 + 15 * DAY, "r", "m")]));
     assert!(!reverted(&[(T0 + DAY, "r", "other")]), "another commit");
@@ -1070,14 +1064,9 @@ fn a_merge_reverted_within_14_days_reads_reverted() {
         vec![commit("r-12", T0 + DAY, None, &[], &["m-12"])],
     );
     let issues = log.scorer().issues();
-    let a = issue_of(&issues, &a());
-    assert_eq!((a.merged, a.reverted), (Some(true), Some(true)));
-}
+    let a_score = issue_of(&issues, &a());
+    assert_eq!((a_score.merged, a_score.reverted), (Some(true), Some(true)));
 
-/// Issues done before their project's first report of what landed: a merge
-/// then was never reported, so it is unknown and left out of the rates.
-#[test]
-fn merged_and_reverted_are_unknown_for_an_issue_done_before_the_first_landed() {
     let mut log = Log::new();
     log.setup_before_counting();
     log.synced(&b(), false);
@@ -1216,7 +1205,7 @@ fn a_steps_corrections_come_from_its_feedback() {
 }
 
 #[test]
-fn landed_moves_the_projects_landed_cursor() {
+fn landed_moves_the_projects_cursor_and_since_is_the_start_of_the_day_in_the_daemons_zone() {
     let mut log = Log::new();
     log.setup();
     log.landed(&ankh(), vec![commit("m", T0, None, &[], &[])]);
@@ -1226,10 +1215,7 @@ fn landed_moves_the_projects_landed_cursor() {
     );
     assert_eq!(log.w.project_files[&ankh()].landed.as_deref(), Some("m"));
     assert!(!log.w.project_files.contains_key(&ProjectId::new("unseen")));
-}
 
-#[test]
-fn since_is_the_start_of_the_day_in_the_daemons_zone() {
     assert_eq!(since_ms("1970-01-01", 0), Ok(0));
     assert_eq!(since_ms("2026-12-01", 0), Ok(T0));
     assert_eq!(since_ms("2026-12-01", 7200), Ok(T0 - 7_200_000));

@@ -1746,7 +1746,8 @@ mod tests {
     }
 
     #[test]
-    fn every_key_has_a_comment_and_is_listed_once() {
+    fn every_key_has_one_home_and_a_comment_its_add_writes_carry_and_a_missing_one_fails_a_comparison()
+     {
         let mut seen = std::collections::BTreeSet::new();
         for k in KEYS {
             assert!(!k.comment.trim().is_empty(), "{}.{}", k.table, k.name);
@@ -1758,10 +1759,7 @@ mod tests {
                 k.name
             );
         }
-    }
 
-    #[test]
-    fn every_setting_but_runtime_model_and_effort_has_one_home() {
         for spec in crate::settings::specs() {
             let homes = KEYS
                 .iter()
@@ -1772,6 +1770,40 @@ mod tests {
                 "runtime" | "model" | "effort" => assert!(homes.is_empty(), "{}", spec.key),
                 key => assert_eq!(homes.len(), 1, "{key} has one file"),
             }
+        }
+
+        let text = write_project(&ProjectAnswers {
+            tracker: None,
+            ci: true,
+            setup: Some("uv sync".into()),
+        });
+        parse_project(&text).expect("it reads back");
+        let keys = commented_keys(&text);
+        assert!(keys.len() >= 3, "{keys:?}");
+        for (table, name, said) in keys {
+            assert_eq!(said, comment(Project, &table, &name), "{table}.{name}");
+        }
+        let entry = write_machine_project(&MachineProject {
+            id: "rota".into(),
+            repo: "clacks:ankh-morpork/rota".into(),
+            path: "/home/vimes/src/rota".into(),
+            authors: Authors::Main,
+        });
+        for (table, name, said) in commented_keys(&entry) {
+            assert_eq!(said, comment(Machine, &table, &name), "{table}.{name}");
+        }
+
+        let keys =
+            commented_keys("[checks]\nci = true\n\n[merge]\nhow = \"squash\"  # wrong words\n");
+        assert_eq!(
+            keys,
+            [
+                ("checks".to_string(), "ci".to_string(), String::new()),
+                ("merge".into(), "how".into(), "wrong words".into()),
+            ]
+        );
+        for (table, name, said) in keys {
+            assert_ne!(said, comment(Project, &table, &name), "{table}.{name}");
         }
     }
 
@@ -1820,7 +1852,7 @@ by = "daemon"
     }
 
     #[test]
-    fn reads_a_project_file() {
+    fn a_project_file_reads_with_authors_a_count_or_main_and_a_machine_files_key_refused() {
         let f = parse_project(ROTA).expect("parse");
         assert_eq!(f.tracker.as_deref(), Some("clacks"));
         assert!(
@@ -1858,10 +1890,7 @@ by = "daemon"
         );
         assert!(old.settings.is_empty() && old.milestones["Next"].is_empty());
         assert_eq!(parse_project("").expect("empty"), ProjectFile::default());
-    }
 
-    #[test]
-    fn a_key_of_the_machine_file_is_refused_naming_that_file() {
         for (text, named) in [
             ("[checks]\nremind_after = 5\n", "machine file"),
             ("[project]\nauthors = 3\n", "machine file"),
@@ -1886,50 +1915,7 @@ by = "daemon"
                 "{text}: {why}"
             );
         }
-    }
 
-    #[test]
-    fn the_files_add_writes_carry_each_keys_comment() {
-        let text = write_project(&ProjectAnswers {
-            tracker: None,
-            ci: true,
-            setup: Some("uv sync".into()),
-        });
-        parse_project(&text).expect("it reads back");
-        let keys = commented_keys(&text);
-        assert!(keys.len() >= 3, "{keys:?}");
-        for (table, name, said) in keys {
-            assert_eq!(said, comment(Project, &table, &name), "{table}.{name}");
-        }
-        let entry = write_machine_project(&MachineProject {
-            id: "rota".into(),
-            repo: "clacks:ankh-morpork/rota".into(),
-            path: "/home/vimes/src/rota".into(),
-            authors: Authors::Main,
-        });
-        for (table, name, said) in commented_keys(&entry) {
-            assert_eq!(said, comment(Machine, &table, &name), "{table}.{name}");
-        }
-    }
-
-    #[test]
-    fn a_key_without_its_comment_comes_back_with_none_so_a_comparison_fails() {
-        let keys =
-            commented_keys("[checks]\nci = true\n\n[merge]\nhow = \"squash\"  # wrong words\n");
-        assert_eq!(
-            keys,
-            [
-                ("checks".to_string(), "ci".to_string(), String::new()),
-                ("merge".into(), "how".into(), "wrong words".into()),
-            ]
-        );
-        for (table, name, said) in keys {
-            assert_ne!(said, comment(Project, &table, &name), "{table}.{name}");
-        }
-    }
-
-    #[test]
-    fn authors_is_a_count_or_main() {
         assert_eq!(Authors::parse("3"), Ok(Authors::Worktrees(3)));
         assert_eq!(Authors::parse("main"), Ok(Authors::Main));
         assert!(Authors::parse("0").is_err());

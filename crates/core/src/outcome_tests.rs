@@ -276,7 +276,8 @@ impl Run {
 }
 
 #[test]
-fn a_block_the_next_round_approves_after_the_fix_reads_borne_out() {
+fn a_block_reads_borne_out_or_overruled_and_a_ruling_overturned_even_after_its_merge_reads_overturned()
+ {
     let mut run = Run::new(9);
     run.review(false);
     assert_eq!(run.w.issues[&watch44()].stage, Stage::Fixing { round: 1 });
@@ -298,10 +299,7 @@ fn a_block_the_next_round_approves_after_the_fix_reads_borne_out() {
             (Role::Reviewer, Some("vimes".into()), Outcome::BorneOut, 1),
         ]
     );
-}
 
-#[test]
-fn a_block_an_arbiter_merges_past_reads_overruled() {
     let mut run = Run::new(1);
     run.review(false);
     assert_eq!(
@@ -324,10 +322,7 @@ fn a_block_an_arbiter_merges_past_reads_overruled() {
             (Role::Arbiter, Some("vetinari".into()), Outcome::Kept, 1),
         ]
     );
-}
 
-#[test]
-fn an_overturned_ruling_reads_overturned() {
     let mut run = Run::new(1);
     run.review(false);
     run.checks(true);
@@ -360,10 +355,7 @@ fn an_overturned_ruling_reads_overturned() {
             ),
         ]
     );
-}
 
-#[test]
-fn a_ruling_overturned_after_its_merge_goes_from_kept_to_overturned() {
     let mut run = Run::new(1);
     run.review(false);
     run.checks(true);
@@ -386,7 +378,8 @@ fn a_ruling_overturned_after_its_merge_goes_from_kept_to_overturned() {
 }
 
 #[test]
-fn an_approval_ci_fails_reads_sent_back_and_the_next_merged() {
+fn an_approval_or_ruling_that_failed_ci_an_arbiter_or_a_person_moved_back_reads_sent_back_or_by_what_it_ruled()
+ {
     let mut run = Run::new(9);
     run.review(true);
     assert_eq!(run.reviews(), [None]);
@@ -406,10 +399,7 @@ fn an_approval_ci_fails_reads_sent_back_and_the_next_merged() {
             (Role::Reviewer, Some("vimes".into()), Outcome::SentBack, 1),
         ]
     );
-}
 
-#[test]
-fn a_ruling_to_merge_then_failed_ci_leaves_the_block_to_the_next_approval() {
     let mut run = Run::new(1);
     run.review(false);
     let ruling = run.arbitrated(true);
@@ -425,10 +415,7 @@ fn a_ruling_to_merge_then_failed_ci_leaves_the_block_to_the_next_approval() {
         [Some(Outcome::BorneOut), Some(Outcome::Merged)]
     );
     assert_eq!(run.w.decisions[&ruling].outcome, Some(Outcome::Kept));
-}
 
-#[test]
-fn an_arbiters_ruling_to_fix_takes_an_approval_back() {
     let mut run = Run::new(1);
     run.review(true);
     run.verdict(1, false);
@@ -447,10 +434,7 @@ fn an_arbiters_ruling_to_fix_takes_an_approval_back() {
         ]
     );
     assert_eq!(run.w.decisions[&ruling].outcome, Some(Outcome::Kept));
-}
 
-#[test]
-fn an_approval_a_person_moves_back_reads_sent_back() {
     for send in [false, true] {
         let mut run = Run::new(9);
         run.review(true);
@@ -475,10 +459,7 @@ fn an_approval_a_person_moves_back_reads_sent_back() {
             "{send}"
         );
     }
-}
 
-#[test]
-fn a_ruling_a_person_moves_back_reads_by_what_it_ruled() {
     for (approve, outcome) in [(true, Outcome::Overturned), (false, Outcome::Kept)] {
         let mut run = Run::new(1);
         run.review(false);
@@ -497,7 +478,8 @@ fn a_ruling_a_person_moves_back_reads_by_what_it_ruled() {
 }
 
 #[test]
-fn a_conflict_a_closed_pull_request_and_a_refused_merge_settle_nothing() {
+fn a_conflict_settles_nothing_a_persons_ruling_counts_under_no_agent_and_a_verdict_under_its_reviewers()
+ {
     let mut run = Run::new(9);
     run.review(true);
     run.apply(Event::PullConflicts {
@@ -506,10 +488,7 @@ fn a_conflict_a_closed_pull_request_and_a_refused_merge_settle_nothing() {
     });
     assert_eq!(run.reviews(), [None]);
     assert!(run.w.issues[&watch44()].outcomes.is_empty());
-}
 
-#[test]
-fn a_persons_ruling_counts_under_no_agent() {
     let mut run = Run::new(1);
     run.review(false);
     run.checks(true);
@@ -518,10 +497,7 @@ fn a_persons_ruling_counts_under_no_agent() {
     run.merge();
     assert_eq!(run.w.decisions[&ruling].outcome, Some(Outcome::Kept));
     assert_eq!(run.count(Role::Arbiter, None, Outcome::Kept), 1);
-}
 
-#[test]
-fn a_verdict_records_the_agent_its_reviewer_runs_as() {
     let mut run = Run::new(9);
     run.review(false);
     assert_eq!(run.review_at(0).ran_as.as_deref(), Some("vimes"));
@@ -544,7 +520,7 @@ fn a_verdict_records_the_agent_its_reviewer_runs_as() {
 }
 
 #[test]
-fn the_counts_survive_a_load_that_holds_out_done_rounds() {
+fn the_counts_survive_a_load_that_holds_out_done_rounds_stay_sorted_and_hold_no_zero() {
     let mut run = Run::new(1);
     run.review(false);
     run.checks(true);
@@ -566,10 +542,7 @@ fn the_counts_survive_a_load_that_holds_out_done_rounds() {
     );
     assert_eq!(View::new(&w, &none).judged, View::new(&run.w, &none).judged);
     assert_eq!(View::new(&w, &none).judged.outcomes.len(), 2);
-}
 
-#[test]
-fn counts_stay_sorted_and_hold_no_zero() {
     let mut counts = Vec::new();
     let vimes = "vimes".to_string();
     count(
