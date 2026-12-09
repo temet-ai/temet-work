@@ -795,6 +795,51 @@ fn review_block(run: &mut Run) -> Vec<Effect> {
     .expect("taken")
 }
 
+#[test]
+fn an_author_past_fresh_at_is_renewed_on_a_fix_ruling_and_not_on_the_block() {
+    let (mut run, author1) = in_review(Some(250_000));
+    run.apply(Event::LoopRulesChanged);
+    run.apply(Event::ReviewFinished {
+        issue: watch44(),
+        round: 1,
+        verdict: Verdict::Block {
+            points: vec!["the clock strikes thirteen only on Tuesdays".into()],
+        },
+        failed: Some(vec![1]),
+        open: None,
+    });
+    assert_eq!(renewals(&run), 0, "the block goes to the arbiter");
+    run.apply(Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: AgentId::new("arbiter-1"),
+        group: group(),
+        role: Role::Arbiter,
+        issue: Some(watch44()),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    });
+    let effects = run
+        .command(
+            "arbiter-1",
+            &Command::Rule {
+                issue: watch44(),
+                approve: false,
+                reason: "1 upheld: the clock test fails on a Tuesday".into(),
+            },
+        )
+        .expect("ruled");
+    assert_eq!(renewals(&run), 1);
+    assert!(stops(&effects, &author1), "{effects:?}");
+    assert_eq!(run.w.issues[&watch44()].stage, Stage::Fixing { round: 1 });
+}
+
 fn renewals(run: &Run) -> usize {
     run.log
         .iter()

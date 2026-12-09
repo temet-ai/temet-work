@@ -128,13 +128,6 @@ pub const KEYS: &[Key] = &[
     ),
     setting(
         Project,
-        "review",
-        "rounds",
-        "review_rounds",
-        "review rounds before an arbiter rules",
-    ),
-    setting(
-        Project,
         "investigate",
         "focus",
         "investigate",
@@ -149,7 +142,7 @@ pub const KEYS: &[Key] = &[
         Project,
         "milestone",
         "name",
-        "a milestone, as the tracker names it; the tables under it give its issues their own checks, merge and review",
+        "a milestone, as the tracker names it; the tables under it give its issues their own checks and merge",
     ),
     key(
         Machine,
@@ -692,6 +685,11 @@ pub fn misplaced(setting: &str, file: File) -> Option<String> {
                  own CI deploys"
             ));
         }
+        "review_rounds" => {
+            return Some(
+                "review_rounds is gone: a review ends with the arbiter's ruling".to_string(),
+            );
+        }
         "tracker" | "tracker_project" => find(Project, "project", setting)?,
         _ => home(setting)?,
     };
@@ -724,10 +722,30 @@ pub struct ProjectFile {
     pub milestones: BTreeMap<String, Vec<Given>>,
     /// The file whose text is added to each role's brief, by role.
     pub briefs: BTreeMap<Role, String>,
+    /// A line for each key it gives that is no longer read.
+    pub ignored: Vec<String>,
 }
 
 /// The sections of the project file a `[[milestone]]` holds too.
-const MILESTONE_TABLES: &[&str] = &["checks", "merge", "review"];
+const MILESTONE_TABLES: &[&str] = &["checks", "merge"];
+
+/// The table that held the review rounds before the arbiter ruled, which a
+/// file may still give.
+const RETIRED_REVIEW: &str = "review";
+
+/// A line for each key of a `[review]` table at `at`, saying it is ignored;
+/// a key it never held is refused.
+fn ignored_review(value: &toml::Value, at: &str) -> Result<Vec<String>, String> {
+    let t = as_table(value, &format!("[{at}]"))?;
+    t.keys()
+        .map(|k| match k.as_str() {
+            "rounds" => Ok(format!(
+                "[{at}] rounds is ignored: a review ends with the arbiter's ruling"
+            )),
+            other => Err(unknown(Project, RETIRED_REVIEW, other)),
+        })
+        .collect()
+}
 
 /// Reads a project file's text.
 pub fn parse_project(text: &str) -> Result<ProjectFile, String> {
@@ -776,6 +794,11 @@ pub fn parse_project(text: &str) -> Result<ProjectFile, String> {
                         if k == "name" {
                             continue;
                         }
+                        if k == RETIRED_REVIEW {
+                            out.ignored
+                                .extend(ignored_review(v, &format!("milestone.{k}"))?);
+                            continue;
+                        }
                         if !MILESTONE_TABLES.contains(&k.as_str()) {
                             return Err(format!(
                                 "[[milestone]] {name}: {}",
@@ -802,6 +825,7 @@ pub fn parse_project(text: &str) -> Result<ProjectFile, String> {
                     }
                 }
             }
+            RETIRED_REVIEW => out.ignored.extend(ignored_review(value, RETIRED_REVIEW)?),
             other if is_section(other) => section(other, value, &mut out.settings)?,
             other => return Err(unknown(Project, "", other)),
         }
@@ -1357,6 +1381,9 @@ pub struct ProjectFileState {
     /// Only that event moves it, so a report that failed is listed again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<String>,
+    /// A line for each key of the applied file that is no longer read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
 }
 
 impl crate::world::World {
@@ -1399,6 +1426,7 @@ impl crate::world::World {
         };
         state.error = None;
         state.applied = Some(commit.to_string());
+        state.ignored.clone_from(&file.ignored);
         state.tracker = file
             .tracker
             .clone()
@@ -1467,20 +1495,29 @@ impl crate::world::World {
     /// branch was not applied, by the key it is listed under: the project, the
     /// commit and why.
     pub fn project_file_problems(&self) -> Vec<(String, String)> {
-        self.project_files
-            .iter()
-            .filter_map(|(p, s)| {
-                let why = s.error.as_ref()?;
-                let kept = match &s.applied {
-                    Some(c) => format!("the values of {} stay", short(c)),
-                    None => "every key keeps its default".to_string(),
-                };
-                Some((
-                    format!("{p}'s {} at {}", File::Project.path(), short(&s.commit)),
-                    format!("{why}; {kept}"),
-                ))
-            })
-            .collect()
+        let errors = self.project_files.iter().filter_map(|(p, s)| {
+            let why = s.error.as_ref()?;
+            let kept = match &s.applied {
+                Some(c) => format!("the values of {} stay", short(c)),
+                None => "every key keeps its default".to_string(),
+            };
+            Some((
+                format!("{p}'s {} at {}", File::Project.path(), short(&s.commit)),
+                format!("{why}; {kept}"),
+            ))
+        });
+        let ignored = self.project_files.iter().filter_map(|(p, s)| {
+            let applied = s.applied.as_ref().filter(|_| !s.ignored.is_empty())?;
+            Some((
+                format!(
+                    "{p}'s {} at {}, a key no longer read",
+                    File::Project.path(),
+                    short(applied)
+                ),
+                format!("{}; remove it from the file", s.ignored.join("; ")),
+            ))
+        });
+        errors.chain(ignored).collect()
     }
 }
 
@@ -1563,9 +1600,8 @@ mod tests {
             ("12", "ci", "false", Level::Project),
             ("12", "setup", "uv sync", Level::Project),
             ("12", "merge", "rebase", Level::Project),
-            ("12", "merged_by", "person", Level::Project),
-            ("12", "review_rounds", "1", Level::Milestone),
-            ("13", "review_rounds", "2", Level::Project),
+            ("13", "merged_by", "person", Level::Project),
+            ("12", "merged_by", "daemon", Level::Milestone),
         ] {
             assert_eq!(
                 at(&w, issue, key),
@@ -1628,8 +1664,8 @@ mod tests {
             Some(("false".into(), file(Level::Project)))
         );
         assert_eq!(
-            at(&w, "13", "review_rounds"),
-            Some(("3".into(), Some((Level::BuiltIn, None))))
+            at(&w, "13", "merged_by"),
+            Some(("daemon".into(), Some((Level::BuiltIn, None))))
         );
         assert_eq!(value(&w, "12", "setup"), None);
         assert_eq!(
@@ -1726,18 +1762,35 @@ setup = "uv sync"
 how = "rebase"
 by = "person"
 
-[review]
-rounds = 2
-
 [briefs]
 reviewer = ".temet-work/briefs/reviewer.md"
 
 [[milestone]]
 name = "Next"
 
-[milestone.review]
-rounds = 1
+[milestone.merge]
+by = "daemon"
 "#;
+
+    #[test]
+    fn a_project_file_that_still_gives_review_rounds_loads_and_its_person_still_merges() {
+        let mut w = rota_listed();
+        let text = "[review]\nrounds = 2\n\n[merge]\nby = \"person\"\n";
+        w.apply(&read("c0ffee11111111", Some(text), &[]));
+        assert!(w.person_merges(&IssueId::new("rota", "13")));
+        assert_eq!(
+            w.project_file_problems(),
+            [(
+                "rota's .temet-work/config.toml at c0ffee111111, a key no longer read".to_string(),
+                "[review] rounds is ignored: a review ends with the arbiter's ruling; remove it \
+                 from the file"
+                    .to_string()
+            )]
+        );
+        assert!(crate::files::of_a_project_file(
+            &w.project_file_problems()[0].0
+        ));
+    }
 
     #[test]
     fn reads_a_project_file() {
@@ -1759,18 +1812,24 @@ rounds = 1
             f.settings
                 .contains(&(None, "merged_by".into(), Value::Text("person".into())))
         );
-        assert!(
-            f.settings
-                .contains(&(None, "review_rounds".into(), Value::Number(2)))
-        );
         assert_eq!(
             f.briefs.get(&Role::Reviewer).map(String::as_str),
             Some(".temet-work/briefs/reviewer.md")
         );
         assert_eq!(
             f.milestones["Next"],
-            vec![(None, "review_rounds".into(), Value::Number(1))]
+            vec![(None, "merged_by".into(), Value::Text("daemon".into()))]
         );
+        let old = parse_project("[review]\nrounds = 2\n\n[[milestone]]\nname = \"Next\"\n\n[milestone.review]\nrounds = 1\n")
+            .expect("parse");
+        assert_eq!(
+            old.ignored,
+            [
+                "[milestone.review] rounds is ignored: a review ends with the arbiter's ruling",
+                "[review] rounds is ignored: a review ends with the arbiter's ruling"
+            ]
+        );
+        assert!(old.settings.is_empty() && old.milestones["Next"].is_empty());
         assert_eq!(parse_project("").expect("empty"), ProjectFile::default());
     }
 

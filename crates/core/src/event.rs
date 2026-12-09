@@ -137,6 +137,10 @@ pub enum Event {
         /// The log's id.
         id: String,
     },
+    /// From here on a review's Block goes to the arbiter, a Fix ruling sends
+    /// only its upheld points and merges once CI passes, and a send-back to the
+    /// author renews it past `fresh_at`. Recorded once, when the daemon starts.
+    LoopRulesChanged,
     /// A project was added, or its tracker changed.
     ProjectAdded {
         /// The project.
@@ -1278,6 +1282,7 @@ kinds!(
     ProjectRemoved,
     GroupRemoved,
     LogStarted,
+    LoopRulesChanged,
     ProjectAdded,
     AreaDefined,
     SettingSet,

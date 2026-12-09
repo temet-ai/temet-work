@@ -45,6 +45,31 @@ pub const LOST_PER_START: u64 = 3;
 /// rather than resumed again.
 pub const RESUME_LOST_WITHIN_MS: u64 = 5 * 60 * 1000;
 
+/// The review rounds an issue gets before its arbiter rules, for the events
+/// before [`Event::LoopRulesChanged`].
+pub const OLD_REVIEW_ROUNDS: u64 = 3;
+
+/// The points a Fix ruling of `reason` sends `i`'s author: each point of the
+/// last block the ruling upholds, with the ruling's line; the whole reason when
+/// it rules no point by number.
+fn upheld_points(i: &Issue, reason: &str) -> Vec<String> {
+    let rulings = crate::model::point_rulings(reason);
+    if rulings.is_empty() {
+        return vec![reason.to_string()];
+    }
+    let block = i.reviews.iter().rev().find(|r| r.blocks());
+    rulings
+        .into_iter()
+        .filter(|r| r.upheld)
+        .map(
+            |r| match block.and_then(|b| b.points.get(r.point.wrapping_sub(1))) {
+                Some(point) => format!("{point}\nUpheld: {}", r.why),
+                None => format!("Upheld: {}", r.why),
+            },
+        )
+        .collect()
+}
+
 /// What a world counts so the ids it hands out are never handed out twice.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Counters {
@@ -54,6 +79,12 @@ pub struct Counters {
     /// The highest decision number made.
     #[serde(default)]
     pub last_decision: u64,
+    /// Whether [`Event::LoopRulesChanged`] has been applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_round: bool,
+    /// The review rounds each scope was given before [`Event::LoopRulesChanged`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old_rounds: Vec<(Scope, u64)>,
 }
 
 impl World {
@@ -68,6 +99,49 @@ impl World {
         issue
             .and_then(|i| self.issues.get(i))
             .is_some_and(|i| i.stage == Stage::Done)
+    }
+
+    /// Whether a review's Block goes to the arbiter and a Fix ruling merges once
+    /// CI passes ([`Event::LoopRulesChanged`]).
+    pub fn one_round(&self) -> bool {
+        self.counters.one_round
+    }
+
+    /// The review rounds `issue` gets before its arbiter rules, before
+    /// [`Event::LoopRulesChanged`]: the nearest level's value, else
+    /// [`OLD_REVIEW_ROUNDS`].
+    pub(crate) fn old_review_rounds(&self, issue: &IssueId) -> u64 {
+        self.chain(&Scope::Task(issue.clone()))
+            .into_iter()
+            .find_map(|(_, at)| {
+                self.counters
+                    .old_rounds
+                    .iter()
+                    .find(|(s, _)| *s == at)
+                    .map(|(_, n)| *n)
+            })
+            .unwrap_or(OLD_REVIEW_ROUNDS)
+    }
+
+    /// Keeps or drops the review rounds an older log gives `scope`, as a
+    /// setting read by no role that only a person sets.
+    fn old_rounds_set(
+        &mut self,
+        scope: &Scope,
+        role: Option<Role>,
+        by: &str,
+        value: Option<&Value>,
+    ) {
+        if self.counters.one_round
+            || role.is_some()
+            || (matches!(scope, Scope::Task(_)) && settings::is_agent(by))
+        {
+            return;
+        }
+        self.counters.old_rounds.retain(|(s, _)| s != scope);
+        if let Some(Value::Number(n)) = value {
+            self.counters.old_rounds.push((scope.clone(), *n));
+        }
     }
 
     /// The number the next decision takes.
@@ -651,6 +725,7 @@ impl World {
             Event::LogStarted { id } => {
                 self.log.get_or_insert_with(|| id.clone());
             }
+            Event::LoopRulesChanged => self.counters.one_round = true,
             Event::ProjectAdded {
                 project,
                 tracker,
@@ -730,7 +805,9 @@ impl World {
                 by,
             } => {
                 let bound = self.bound_key(key);
-                if settings::retired(key) {
+                if key == "review_rounds" {
+                    self.old_rounds_set(scope, *role, by, Some(value));
+                } else if settings::retired(key) {
                 } else if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
                     if key == "model" {
                         self.drop_plain_model(scope, role, by);
@@ -748,7 +825,9 @@ impl World {
                 by,
             } => {
                 let bound = self.bound_key(key);
-                if settings::retired(key) {
+                if key == "review_rounds" {
+                    self.old_rounds_set(scope, *role, by, None);
+                } else if settings::retired(key) {
                 } else if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
                     let plain = (key == "model")
                         .then(|| self.drop_plain_model(scope, role, by))
@@ -1422,8 +1501,9 @@ impl World {
                 failed,
                 open,
             } => {
-                let rounds = self.setting_number(issue, None, "review_rounds");
                 let person = self.person_merges(issue);
+                let one_round = self.one_round();
+                let old_rounds = self.old_review_rounds(issue);
                 let arbiter_running = self.running(issue, Role::Arbiter).is_some();
                 let reviewer = self.running(issue, Role::Reviewer).map(|a| a.id.clone());
                 let ran_as = reviewer.as_ref().and_then(|r| self.ran_as(r));
@@ -1437,9 +1517,13 @@ impl World {
                     && i.stage == (Stage::InReview { round: *round })
                 {
                     Self::judge(i, *round, failed.as_deref(), open.as_deref());
-                    match verdict {
-                        Verdict::Approve => i.settle_blocks(Outcome::BorneOut),
-                        Verdict::Block { .. } => i.settle_approvals(Outcome::SentBack),
+                    let names_done_when = failed.as_ref().is_some_and(|f| !f.is_empty());
+                    let blocks =
+                        matches!(verdict, Verdict::Block { .. }) && (!one_round || names_done_when);
+                    if blocks {
+                        i.settle_approvals(Outcome::SentBack);
+                    } else {
+                        i.settle_blocks(Outcome::BorneOut);
                     }
                     let points = match verdict {
                         Verdict::Approve => Vec::new(),
@@ -1449,7 +1533,7 @@ impl World {
                     i.reviews.push(Review {
                         round: *round,
                         reviewer,
-                        approve: matches!(verdict, Verdict::Approve),
+                        approve: !blocks,
                         states: match open {
                             Some(_) => vec![PointState::Open; points.len()],
                             None => Vec::new(),
@@ -1460,17 +1544,19 @@ impl World {
                         ran_as,
                         tests,
                     });
-                    i.review_ok = matches!(verdict, Verdict::Approve);
+                    i.review_ok = !blocks;
                     match verdict {
-                        Verdict::Approve => Self::try_merge(i, person, &mut out),
-                        Verdict::Block { points } if u64::from(*round) < rounds => {
+                        _ if !blocks => Self::try_merge(i, person, &mut out),
+                        Verdict::Block { points }
+                            if !one_round && u64::from(*round) < old_rounds =>
+                        {
                             Self::send_back(i, *round, points.clone(), false, arbiters, &mut out);
                             Self::step_up(i, failed_again, &mut out);
                             if let Some(agent) = renewed {
                                 Self::stop_instead_of_fix(&i.id, agent, &mut out);
                             }
                         }
-                        Verdict::Block { .. } => {
+                        _ => {
                             if let Some(group) = i.group.clone() {
                                 i.stage = Stage::Arbitration { round: *round };
                                 if !arbiter_running {
@@ -1564,6 +1650,11 @@ impl World {
                     let failed_again = (!approve)
                         .then(|| self.failed_again(&decision.issue, round, "arbiter ruling", true))
                         .flatten();
+                    let one_round = self.one_round();
+                    let renewed = self
+                        .running(&decision.issue, Role::Author)
+                        .filter(|a| one_round && self.renewed_past(a))
+                        .map(|a| a.id.clone());
                     if let Some(i) = self.issues.get_mut(&decision.issue)
                         && let Stage::Arbitration { round } = i.stage
                     {
@@ -1572,10 +1663,18 @@ impl World {
                             i.review_ok = true;
                             Self::try_merge(i, person, &mut out);
                         } else {
-                            let points = vec![decision.reason.clone()];
+                            let points = if one_round {
+                                upheld_points(i, &decision.reason)
+                            } else {
+                                vec![decision.reason.clone()]
+                            };
                             i.settle_approvals(Outcome::SentBack);
-                            Self::send_back(i, round, points, false, done, &mut out);
+                            Self::send_back(i, round, points, one_round, done, &mut out);
+                            i.review_waived |= one_round;
                             Self::step_up(i, failed_again, &mut out);
+                            if let Some(agent) = renewed {
+                                Self::stop_instead_of_fix(&i.id, agent, &mut out);
+                            }
                         }
                     }
                 }
@@ -3785,6 +3884,10 @@ mod resume;
 #[cfg(test)]
 #[path = "world_rounds_tests.rs"]
 mod rounds;
+
+#[cfg(test)]
+#[path = "world_one_round_tests.rs"]
+mod one_round;
 
 #[cfg(test)]
 #[path = "world_revision_tests.rs"]

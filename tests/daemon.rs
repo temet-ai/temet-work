@@ -1666,12 +1666,8 @@ mod settings_commands {
         let (mut host, _) = host();
         host.advance(0).expect("sync");
         assert!(
-            refused(ask(
-                &mut host,
-                None,
-                set("ankh", None, "review_rounds", "many")
-            ))
-            .contains("whole number")
+            refused(ask(&mut host, None, set("ankh", None, "starts", "many")))
+                .contains("whole number")
         );
         assert!(
             refused(ask(&mut host, None, set("ankh", None, "colour", "red")))
@@ -1739,10 +1735,10 @@ mod settings_commands {
         let client = std::thread::spawn({
             move || {
                 (
-                    run(&["set", "ankh", "review_rounds", "many"]),
-                    run(&["set", "ankh", "review_rounds", "2"]),
+                    run(&["set", "ankh", "starts", "many"]),
+                    run(&["set", "ankh", "starts", "2"]),
                     run(&["settings", "ankh"]),
-                    run(&["unset", "ankh", "review_rounds"]),
+                    run(&["unset", "ankh", "starts"]),
                 )
             }
         });
@@ -1759,7 +1755,11 @@ mod settings_commands {
         assert_eq!(bad.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&bad.stderr).contains("whole number"));
         assert_eq!(good.status.code(), Some(0));
-        assert!(String::from_utf8_lossy(&shown.stdout).contains("review_rounds  2"));
+        assert!(
+            String::from_utf8_lossy(&shown.stdout)
+                .lines()
+                .any(|l| l.split_whitespace().take(2).eq(["starts", "2"]))
+        );
         assert_eq!(unset.status.code(), Some(0));
     }
 }
@@ -3000,15 +3000,8 @@ agent = "clerk"
         let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let (mut host, starts) = host();
         host.advance(0).expect("sync");
-        let one_round = Command::Set {
-            target: temet_work_core::settings::Target::parse("ankh"),
-            role: None,
-            key: "review_rounds".into(),
-            value: "1".into(),
-        };
-        let set =
-            answer(&mut host, 1, &Request::new(None, one_round), &Peer::Person).expect("answer");
-        assert!(matches!(set, Reply::Done { .. }), "{set:?}");
+        host.handle(0, temet_work_core::Event::LoopRulesChanged)
+            .expect("the rules");
         let client = std::thread::spawn({
             let sock = sock.clone();
             move || {
@@ -3033,7 +3026,14 @@ agent = "clerk"
                 got.push(run(
                     "reviewer-1",
                     Some(&reviewer),
-                    &["review", "ankh#1", "block", "no test for a stopped clock"],
+                    &[
+                        "review",
+                        "ankh#1",
+                        "block",
+                        "no test for a stopped clock",
+                        "--failed",
+                        "1",
+                    ],
                 ));
                 let arbiter = secret(&starts, "arbiter-1");
                 got.push(run(
@@ -3275,8 +3275,8 @@ agent = "clerk"
         &["move", "ankh#2", "new"],
         &["proposal", "1", "keep"],
         &["proposal", "2", "drop"],
-        &["set", "ankh", "review_rounds", "2"],
-        &["unset", "ankh", "review_rounds"],
+        &["set", "ankh", "starts", "2"],
+        &["unset", "ankh", "starts"],
     ];
 
     /// What the daemon says to a person's command that carries no person token.
@@ -3359,7 +3359,7 @@ agent = "clerk"
         &["resume"],
         &["move", "ankh#2", "new"],
         &["overturn", "1", "1", "the", "big", "one", "is", "heard"],
-        &["set", "ankh", "review_rounds", "2"],
+        &["set", "ankh", "starts", "2"],
         &["proposal", "1", "keep"],
     ];
 

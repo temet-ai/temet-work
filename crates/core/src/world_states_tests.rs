@@ -635,8 +635,8 @@ fn an_arbiter_is_given_every_review_round_with_each_reply_and_state() {
         State: not judged by a later round\n    \
         2. the clapper is loose\n       The author's reply: none on record\n       \
         State: not judged by a later round\n  \
-        No later round judged the points of round 3, the last block, and the author has not \
-        replied to it because review rounds ran out before the author's next ready.\n";
+        The points of round 3 are the dispute: the author's answers to them are in the \
+        issue's messages, not here.\n";
     assert!(
         brief.contains(&format!("{FIRST_TWO_ROUNDS}{third}")),
         "{brief}"
@@ -698,8 +698,8 @@ fn a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_on
         State: not judged by a later round\n    \
         2. the clapper is loose\n       The author's reply: none on record\n       \
         State: not judged by a later round\n  \
-        No later round judged the points of round 4, the last block, and the author has not \
-        replied to it because review rounds ran out before the author's next ready.\n";
+        The points of round 4 are the dispute: the author's answers to them are in the \
+        issue's messages, not here.\n";
     assert!(
         brief.contains(&format!("{FIRST_TWO_ROUNDS}{later}")),
         "{brief}"

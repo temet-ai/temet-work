@@ -186,6 +186,7 @@ impl World {
             | E::SwitchBackFinished { .. }
             | E::GroupRemoved { .. }
             | E::LogStarted { .. }
+            | E::LoopRulesChanged
             | E::AreaDefined { .. }
             | E::SettingSet { .. }
             | E::SettingUnset { .. }

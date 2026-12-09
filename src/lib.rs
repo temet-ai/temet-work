@@ -643,6 +643,9 @@ impl Starting {
             let id = format!("{now_ms:x}{:x}", std::process::id());
             host.handle(now_ms, temet_work_core::Event::LogStarted { id })?;
         }
+        if !host.world().one_round() {
+            host.handle(now_ms, temet_work_core::Event::LoopRulesChanged)?;
+        }
         if hold && !host.world().held {
             host.handle(now_ms, temet_work_core::Event::Held)?;
         }

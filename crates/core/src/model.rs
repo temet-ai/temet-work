@@ -402,6 +402,40 @@ pub struct OutcomeCount {
     pub count: u64,
 }
 
+/// An arbiter's ruling on one disputed point, by its number in the block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointRuling {
+    /// The point's number, from 1.
+    pub point: usize,
+    /// Whether the ruling upholds the point.
+    pub upheld: bool,
+    /// The ruling's line on it.
+    pub why: String,
+}
+
+/// The rulings on points a ruling's reason gives, one line each in the form
+/// `N upheld: why` or `N rejected: why`; empty when it gives none.
+pub fn point_rulings(reason: &str) -> Vec<PointRuling> {
+    reason
+        .lines()
+        .filter_map(|line| {
+            let (head, why) = line.split_once(':')?;
+            let mut words = head.split_whitespace();
+            let point = words.next()?.parse().ok()?;
+            let upheld = match words.next()? {
+                "upheld" => true,
+                "rejected" => false,
+                _ => return None,
+            };
+            words.next().is_none().then(|| PointRuling {
+                point,
+                upheld,
+                why: why.trim().to_string(),
+            })
+        })
+        .collect()
+}
+
 impl Review {
     /// Whether it is a block with points to answer.
     pub fn blocks(&self) -> bool {

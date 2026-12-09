@@ -805,6 +805,16 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
 /// followed by the command that answers it.
 pub fn told(message: &crate::model::Message) -> String {
     let issue = &message.issue;
+    let first = message.text.split_whitespace().next().unwrap_or_default();
+    if message.from_role == Role::Arbiter || matches!(first, "ok" | "done") {
+        return format!(
+            "Message {n} on {issue} from {from}, its {role}, which asks for no answer:\n{text}",
+            n = message.n,
+            from = message.from,
+            role = message.from_role.name(),
+            text = message.text,
+        );
+    }
     format!(
         "Message {n} on {issue} from {from}, its {role}:\n{text}\n\
          Answer it before you go on with your own work, with the answer on standard input:\n\
@@ -1081,7 +1091,8 @@ fn role_parts(
         Role::Arbiter => {
             let mut parts = vec![
                 Part::Whole(format!(
-                    "Review rounds on {id} ({title}) ran out. It is {source}.\n\
+                    "The review of {id} ({title}) is disputed, and your ruling is final. It is \
+                     {source}.\n\
                      {to_review}The plan's checks:\n",
                     title = issue.title,
                 )),
@@ -1105,8 +1116,10 @@ fn role_parts(
                 Some(id),
             ));
             parts.push(Part::Command(format!(
-                "Then run: temet-work rule {id} approve \"<why>\"\n\
-                 or: temet-work rule {id} fix \"<what must change, and why>\""
+                "Then run, with one line per disputed point, in its order: temet-work rule {id} \
+                 \"1 upheld: <why>\" \"2 rejected: <why>\" ...\n\
+                 With no point upheld it merges; the author fixes the upheld points only, and the \
+                 change merges once CI passes, with no review after it."
             )));
             parts
         }
@@ -2177,7 +2190,9 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
             "temet-work ready {issue} <pull request number>, or repo=number for each repository it changes"
         ),
         Role::Reviewer => format!("temet-work review {issue} approve, or block with what to fix"),
-        Role::Arbiter => format!("temet-work rule {issue} approve or fix, with the reason"),
+        Role::Arbiter => format!(
+            "temet-work rule {issue} with one line per disputed point, \"N upheld: why\" or \"N rejected: why\""
+        ),
         Role::Investigator | Role::Analyst => {
             return format!("{issue} is still waiting on your answer.");
         }
@@ -2260,7 +2275,7 @@ pub(crate) mod tests {
             .expect("the sentence");
         let (named, _) = named.split_once(':').expect("its end");
         let named: Vec<&str> = named.split(", ").collect();
-        for key in ["runtime", "runner", "review_rounds"] {
+        for key in ["runtime", "runner", "ci"] {
             assert!(named.contains(&key), "{key} is not in {named:?}");
         }
         assert!(
@@ -2531,7 +2546,8 @@ pub(crate) mod tests {
         let again = next_round(&issue, 2, &[], &notes);
         assert!(
             again.contains(&format!(
-                "{WATCH_RULES}Block on any point that is not met, and name that point in the block."
+                "{WATCH_RULES}Block only on a done-when the change does not meet, and name that \
+                 done-when with --failed"
             )),
             "{again}"
         );
@@ -2539,15 +2555,13 @@ pub(crate) mod tests {
             "run temet-work issue watch#7, which prints the issue's text from its tracker.",
             "Check each of its points and its \"Done is\" line against the change, not only the \
              plan's checks.",
-            "Block on any point that is not met, and name that point in the block.",
-            "Block too on any defect the change brings in, even one the issue does not name, such \
-             as a case it breaks or a test that asserts a bug: what review finds is fixed in this \
-             pull request, never in a new issue.",
-            "Something the change does not make worse, such as a wider case the issue never asked \
-             for, is no block: list it under \"Outside this change\" as your role file says.",
+            "Block only on a done-when the change does not meet, and name that done-when with \
+             --failed and say why, with path:line or a failing test.",
+            "Every other point is advice: send it to the author headed Advice, never in a block. \
+             What review finds is fixed in this pull request, never in a new issue.",
             "confirm that the test or evidence named under \"shown by\" shows the whole of what \
              the check states, including any failure or persistent case it names.",
-            "A test that shows only part of its check is a block.",
+            "A test that shows only part of its check does not meet it.",
             "A real run the issue asks for must have happened, with its evidence in the pull \
              request. A plan that leaves it out does not excuse it.",
         ] {
@@ -2676,15 +2690,14 @@ pub(crate) mod tests {
              the check states, including any failure or persistent case it names.",
             "A real run the issue asks for must have happened, with its evidence in the pull \
              request. A plan that leaves it out does not excuse it.",
-            "Where a point is not met, rule fix and name that point in the ruling.",
-            "A test that shows only part of its check is a fix.",
-            "Rule fix too for any defect the change brings in, even one the issue does not name: \
-             what review finds is fixed in this pull request, never in a new issue.",
-            "Something the change does not make worse is no reason to rule fix.",
-            "An author's answer that the plan does not list the point is no reason to approve.",
+            "Where a disputed point's done-when is not met, uphold the point and say why in its \
+             line.",
+            "A test that shows only part of its check does not meet it.",
+            "A point that names no done-when is advice: reject it.",
+            "An author's answer that the plan does not list the point is no reason to reject it.",
             "A plan check or a recorded decision that departs from a point the issue states, or \
-             that leaves any failure the issue describes happening, is a fix, even when the plan \
-             sanctions it.",
+             that leaves any failure the issue describes happening, does not meet the done-when, \
+             even when the plan sanctions it.",
             "A decision the change writes down, such as under \"Decided, open to change\", is a \
              recorded decision.",
         ] {
@@ -2710,8 +2723,10 @@ pub(crate) mod tests {
         }
         assert!(
             before_stop(&brief).ends_with(
-                "Then run: temet-work rule watch#12 approve \"<why>\"\n\
-                 or: temet-work rule watch#12 fix \"<what must change, and why>\""
+                "Then run, with one line per disputed point, in its order: temet-work rule \
+                 watch#12 \"1 upheld: <why>\" \"2 rejected: <why>\" ...\n\
+                 With no point upheld it merges; the author fixes the upheld points only, and the \
+                 change merges once CI passes, with no review after it."
             ),
             "{brief}"
         );
@@ -2887,7 +2902,7 @@ pub(crate) mod tests {
     fn rounds_listed(brief: &str) -> (&str, usize) {
         let (_, rounds) = brief.split_once("Review rounds:\n").expect("rounds");
         let (rounds, _) = rounds
-            .split_once("  No later round judged")
+            .split_once("  The points of round")
             .expect("their end");
         let listed = rounds.lines().filter(|l| l.starts_with("  Round ")).count();
         (rounds, listed)
@@ -3011,7 +3026,7 @@ pub(crate) mod tests {
             assert!(round.starts_with("  Round 2: blocked\n"), "{round:.80}");
             assert!(brief.contains(&points[0]));
             assert!(
-                rest.starts_with("  No later round judged the points of round 2"),
+                rest.starts_with("  The points of round 2 are the dispute"),
                 "{rest}"
             );
             in_order(&view, points.iter().map(String::as_str));
@@ -3819,8 +3834,8 @@ pub(crate) mod tests {
         let again = next_round(&issue, 2, &[], &watch_notes(Role::Reviewer));
         for line in [
             "A plan check or a recorded decision that departs from a point the issue states, or \
-             that leaves any failure the issue describes happening, is a block, even when the plan \
-             sanctions it.",
+             that leaves any failure the issue describes happening, does not meet the done-when, \
+             even when the plan sanctions it.",
             "A decision the change writes down, such as under \"Decided, open to change\", is a \
              recorded decision.",
         ] {
@@ -4234,8 +4249,8 @@ pub(crate) mod tests {
             (
                 "arbiter",
                 &arbiter,
-                "Then run: temet-work rule watch#31 approve \"<why>\"\n\
-                 or: temet-work rule watch#31 fix \"<what must change, and why>\""
+                "Then run, with one line per disputed point, in its order: temet-work rule \
+                 watch#31 \"1 upheld: <why>\" \"2 rejected: <why>\" ..."
                     .into(),
             ),
             (

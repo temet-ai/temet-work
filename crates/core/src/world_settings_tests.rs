@@ -659,7 +659,7 @@ fn with_no_settings_every_value_is_the_one_the_code_had() {
     assert!(w.settings.is_empty());
     let issue = id("ankh", "1");
     let number = |key| w.setting_number(&issue, None, key);
-    assert_eq!(number("review_rounds"), 3);
+    assert_eq!(w.old_review_rounds(&issue), 3);
     assert_eq!(number("starts"), 3);
     assert_eq!(number("remind_after"), 10);
     assert_eq!(number("reminders"), 2);
@@ -697,8 +697,7 @@ fn with_no_settings_every_value_is_the_one_the_code_had() {
             ..
         }
     )));
-    let level = w.setting(&issue, None, "review_rounds").map(|r| r.level);
-    assert_eq!(level, Some(Level::BuiltIn));
+    assert_eq!(w.setting(&issue, None, "review_rounds"), None);
 }
 
 #[test]
@@ -714,22 +713,7 @@ fn an_old_role_value_for_a_setting_not_read_per_role_replays_as_nothing() {
     }
     assert!(w.settings.is_empty(), "{:?}", w.settings);
     let issue = id("ankh", "1");
-    let r = w
-        .setting(&issue, Some(Role::Reviewer), "review_rounds")
-        .expect("built in");
-    assert_eq!((r.value, r.level), (Value::Number(3), Level::BuiltIn));
-    let listed = crate::text::settings(
-        &w,
-        &crate::settings::Target::parse("ankh"),
-        Some(Role::Reviewer),
-    )
-    .expect("known");
-    assert!(
-        listed.lines().any(|l| l
-            .split_whitespace()
-            .eq(["review_rounds", "3", "built", "in"])),
-        "{listed}"
-    );
+    assert_eq!(w.old_review_rounds(&issue), 3);
     let status = crate::text::text(&w, &Default::default());
     assert!(!status.contains("review_rounds"), "{status}");
     for round in 1..3 {
@@ -830,9 +814,9 @@ fn an_older_logs_deploy_verify_and_run_in_settings_replay_as_nothing() {
     });
     let (w, effects) = World::replay(&log);
     assert!(effects.is_empty(), "{effects:?}");
-    let keys: Vec<&str> = w.settings.keys().map(|(_, _, k)| k.as_str()).collect();
-    assert_eq!(keys, ["review_rounds"]);
+    assert!(w.settings.is_empty(), "{:?}", w.settings);
     let i = id("ankh", "1");
+    assert_eq!(w.old_review_rounds(&i), 4);
     for key in crate::settings::RETIRED {
         assert_eq!(w.setting_text(&i, None, key), None, "{key}");
     }

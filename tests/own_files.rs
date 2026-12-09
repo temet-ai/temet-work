@@ -153,8 +153,14 @@ fn world_with(file: Option<&str>, briefs: &BTreeMap<String, String>) -> World {
 /// The five texts that left the Rust, by the role whose brief now holds each.
 fn moved_texts() -> Vec<(Role, &'static str)> {
     vec![
-        (Role::Reviewer, "Block on any point that is not met"),
-        (Role::Arbiter, "Where a point is not met, rule fix"),
+        (
+            Role::Reviewer,
+            "Block only on a done-when the change does not meet",
+        ),
+        (
+            Role::Arbiter,
+            "Where a disputed point's done-when is not met",
+        ),
         (
             Role::Investigator,
             "File no issue for a defect in merged work",

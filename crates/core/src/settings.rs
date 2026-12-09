@@ -374,7 +374,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 35] = [
+pub const SPECS: [Spec; 34] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -454,17 +454,6 @@ pub const SPECS: [Spec; 35] = [
             "it decides what every later agent on the issue may do without asking",
         ),
         per_role: true,
-        levels: EVERY_LEVEL,
-    },
-    Spec {
-        key: "review_rounds",
-        kind: Kind::Count(1),
-        about: "review rounds before the arbiter rules",
-        agents: Agents::MayNot(
-            "it decides how many rounds of review an issue gets before the arbiter rules, \
-             so fewer rounds weaken its review",
-        ),
-        per_role: false,
         levels: EVERY_LEVEL,
     },
     Spec {
@@ -770,8 +759,9 @@ pub fn specs() -> impl Iterator<Item = &'static Spec> {
 }
 
 /// The settings older logs and config files may hold that are no longer read:
-/// the commands temet-work once ran after a merge, from when it deployed.
-pub const RETIRED: [&str; 3] = ["deploy", "verify", "run_in"];
+/// the commands temet-work once ran after a merge, from when it deployed, and
+/// the review rounds before the arbiter ruled.
+pub const RETIRED: [&str; 4] = ["deploy", "verify", "run_in", "review_rounds"];
 
 /// Whether `key` is one of the [`RETIRED`] settings.
 pub fn retired(key: &str) -> bool {
@@ -854,7 +844,6 @@ fn read_at(key: &str, level: Level) -> bool {
 pub fn builtin(key: &str) -> Option<Value> {
     Some(match key {
         "permission" => Value::Text("auto".into()),
-        "review_rounds" => Value::Number(3),
         "ci" => Value::Flag(true),
         "merge" => Value::Text("squash".into()),
         "merged_by" => Value::Text("daemon".into()),
@@ -1693,11 +1682,11 @@ mod level {
             "the model has no built-in value"
         );
         let r = w
-            .setting(&IssueId::new("radar", "44"), None, "review_rounds")
+            .setting(&IssueId::new("radar", "44"), None, "remind_after")
             .expect("built in");
         assert_eq!(
             (r.value.clone(), r.level),
-            (Value::Number(3), Level::BuiltIn)
+            (Value::Number(10), Level::BuiltIn)
         );
         assert_eq!(r.source(), "built in");
     }
@@ -1849,8 +1838,7 @@ mod level {
     }
 
     #[test]
-    fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_runtime_setup_and_briefs()
-    {
+    fn only_a_person_sets_ci_investigate_permission_runner_runtime_setup_and_briefs() {
         let mut keys: Vec<&str> = specs()
             .filter(|s| matches!(s.agents, Agents::MayNot(_)))
             .map(|s| s.key)
@@ -1877,7 +1865,6 @@ mod level {
                 "notify",
                 "permission",
                 "replay_budget",
-                "review_rounds",
                 "runner",
                 "runtime",
                 "setup",
@@ -1921,7 +1908,6 @@ mod level {
             "brief",
         ];
         let every = [
-            "review_rounds",
             "ci",
             "merge",
             "merged_by",
@@ -1985,8 +1971,8 @@ mod level {
 
     #[test]
     fn a_value_of_the_wrong_kind_is_refused_with_the_reason() {
-        assert!(parse_value("review_rounds", "many").is_err_and(|e| e.contains("whole number")));
-        assert!(parse_value("review_rounds", "0").is_err());
+        assert!(parse_value("starts", "many").is_err_and(|e| e.contains("whole number")));
+        assert!(parse_value("starts", "0").is_err());
         assert!(parse_value("ci", "maybe").is_err_and(|e| e.contains("true or false")));
         assert!(parse_value("merge", "fast-forward").is_err_and(|e| e.contains("squash")));
         assert_eq!(parse_value("ci", "false"), Ok(Value::Flag(false)));
@@ -2306,7 +2292,8 @@ mod replay {
                 .contains_key(&(radar(), None, "runtime".to_string()))
         );
         assert_eq!(at("runner"), None);
-        assert_eq!(at("review_rounds"), is("4", "task, set by person"));
+        assert_eq!(at("review_rounds"), None);
+        assert_eq!(w.old_review_rounds(&IssueId::new("radar", "44")), 4);
         assert_eq!(at("model"), is("opus", "task, set by refiner-3"));
         let agents: Vec<&str> = w
             .settings

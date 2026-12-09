@@ -340,9 +340,6 @@ setup = "pnpm install --frozen-lockfile"  # run in each checkout before an autho
 how = "rebase"  # how a pull request merges: squash, merge or rebase
 by = "person"  # who merges an approved pull request: daemon, or person, who merges it on the code host
 
-[review]
-rounds = 2  # review rounds before an arbiter rules
-
 [investigate]
 focus = "The clacks code under clacks/ belongs to the Grand Trunk team: file nothing there."  # lines added to the investigator's brief, such as parts of the code another team owns
 
@@ -350,10 +347,10 @@ focus = "The clacks code under clacks/ belongs to the Grand Trunk team: file not
 reviewer = ".temet-work/briefs/reviewer.md"  # a file in the repository whose text is added to this role's brief
 
 [[milestone]]
-name = "Hogswatch release"  # a milestone, as the tracker names it; the tables under it give its issues their own checks, merge and review
+name = "Hogswatch release"  # a milestone, as the tracker names it; the tables under it give its issues their own checks and merge
 
-[milestone.review]
-rounds = 1  # review rounds before an arbiter rules
+[milestone.merge]
+how = "merge"  # how a pull request merges: squash, merge or rebase
 ```
 
 | Key | Where it is used | Left out |
@@ -363,10 +360,10 @@ rounds = 1  # review rounds before an arbiter rules
 | `[checkout] setup` | Run in each worktree, or the main folder, before an author starts there ("Where authors work", below) | Nothing runs |
 | `[merge] how` | How the code host merges a pull request: `squash`, `merge` or `rebase` | `squash` |
 | `[merge] by` | Who merges an approved pull request whose checks pass: `daemon`, or `person`, who merges it on the code host ("CI and merging", below) | `daemon` |
-| `[review] rounds` | How many review rounds an issue gets before an arbiter rules | 3 |
+| `[review] rounds` | Nothing: a reviewer's block goes to the arbiter at once. A file that still gives it loads, with one problem line saying it is ignored | |
 | `[investigate] focus` | Added to each investigator's brief under the project's name | Nothing added |
 | `[briefs] ROLE` | The file whose text is added to that role's brief, for `refiner`, `author`, `reviewer`, `arbiter` and `investigator` | Nothing added |
-| `[[milestone]]` | `name`, and `[milestone.checks]`, `[milestone.merge]` and `[milestone.review]` for that milestone's issues | The project's values |
+| `[[milestone]]` | `name`, and `[milestone.checks]` and `[milestone.merge]` for that milestone's issues | The project's values |
 
 A brief file is read from the default branch with the config, and its text is added to that
 role's brief under the project's name, within the brief's byte limit (`docs/commands.md`,
@@ -398,7 +395,7 @@ that adds, edits or removes any file under `.temet-work/`, naming each file. The
 the change again at the head it merges, and sends a pull request that a later commit made
 so back to its author with the same reason, merging nothing. The merge names that head to
 the code host, so a commit pushed after the read is never merged unread. Without this,
-an agent's merged change could set `ci`, `review_rounds` or a brief's text, which only a
+an agent's merged change could set `ci`, `merged_by` or a brief's text, which only a
 person sets. The pull request `temet-work add` opens belongs to no issue, so the loop never
 merges it; you merge it.
 
@@ -716,7 +713,7 @@ A table named for a role, such as `[settings.reviewer]`, holds that role's value
 `[milestone.settings]` hold the same keys for that project, area or milestone. `docs/settings.md`
 has each setting, the levels it is read at and what it does.
 
-A setting whose home is the project file, such as `ci` or `review_rounds`, is refused here,
+A setting whose home is the project file, such as `ci` or `merged_by`, is refused here,
 naming the project file and its key there. So are `runtime`, `model` and `effort`, which an
 `[[agent]]` gives.
 
@@ -2269,7 +2266,7 @@ decisions recorded on that issue.
 - temet-work runs no CI and no command after a merge; `deploy`, `verify` and `run_in` are
   gone (decision 120). Most projects deploy from their own CI.
 - `ready` refuses an agent's pull request that changes `.temet-work/` (decision 121), so only
-  a person changes `ci`, `review_rounds` or a brief's text.
+  a person changes `ci`, `merged_by` or a brief's text.
 - A checkout on another machine is listed under its project as `[[project.checkout]]`
   (decision 122).
 - A machine file in the old shape stops the start, naming each old key and its replacement
