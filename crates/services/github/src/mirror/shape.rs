@@ -414,8 +414,24 @@ pub fn failing_lines(job: &Value, log: &str) -> Vec<String> {
         .map(without_colours)
         .filter(|l| !l.trim().is_empty() && !passing(l))
         .collect();
+    let runner_end = |l: &String| l.starts_with("##[error]Process completed with exit code");
+    let end = lines
+        .iter()
+        .rposition(|l| fails(l) && !runner_end(l))
+        .or_else(|| lines.iter().rposition(|l| fails(l)))
+        .map_or(lines.len(), |i| i + 1);
+    lines.truncate(end);
     let from = lines.len().saturating_sub(FAILING_LINES);
     lines.split_off(from)
+}
+
+/// Whether a log line says something failed; the failing lines end at the
+/// last such line before the runner's own `Process completed` error.
+fn fails(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    ["error", "failed", "panicked", "not ok"]
+        .iter()
+        .any(|w| low.contains(w))
 }
 
 /// Whether a check run failed.
@@ -700,13 +716,10 @@ mod tests {
         assert_eq!(lines.len(), FAILING_LINES);
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("##[error]Process completed with exit code 101.")
+            Some("test 44 failed"),
+            "the runner's closing error is passed over to the failure before it"
         );
-        assert!(
-            lines
-                .iter()
-                .all(|l| l.starts_with("test ") || l.starts_with("##[error]"))
-        );
+        assert!(lines.iter().all(|l| l.starts_with("test ")));
         let whole = failing_lines(&json!({"steps": []}), &log);
         assert_eq!(whole.len(), FAILING_LINES, "the last of the whole log");
         let short = failing_lines(&json!({}), "2026-11-23T13:01:20.1Z only\n\n");
@@ -733,6 +746,8 @@ mod tests {
             "     Summary [  18.654s] 446 tests run: 445 passed, 1 failed, 0 skipped".into(),
             "\u{1b}[31;1merror\u{1b}[0m: test run failed".into(),
             "##[error]Process completed with exit code 100.".into(),
+            "Cleaning up orphan processes".into(),
+            "##[warning]Node.js 20 is deprecated.".into(),
         ]);
         let log: String = log
             .iter()
@@ -753,7 +768,12 @@ mod tests {
             lines.iter().any(|l| l == "error: test run failed"),
             "{lines:?}"
         );
-        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("error: test run failed"),
+            "the lines end at the failure, not at the job's cleanup after it"
+        );
+        assert_eq!(lines.len(), 5, "{lines:?}");
     }
 
     #[test]

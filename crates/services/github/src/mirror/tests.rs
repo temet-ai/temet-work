@@ -829,7 +829,8 @@ fn a_failed_check_gives_its_failing_lines() {
     assert_eq!(lines.len(), 40);
     assert_eq!(
         lines.last().copied(),
-        Some("##[error]Process completed with exit code 101.")
+        Some("test bell_58 failed"),
+        "the runner's closing error is passed over to the failure before it"
     );
     assert!(
         lines[..39].iter().all(|l| l.starts_with("test bell_")),
