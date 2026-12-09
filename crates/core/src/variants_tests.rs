@@ -273,8 +273,14 @@ fn a_variant_replaces_the_reviewers_reading_and_adds_to_the_notes_passages() {
             reviewer_launch(&w).brief.task,
         )
     };
-    assert!(plain.contains("Read the whole change"), "{plain}");
-    assert!(!changed.contains("Read the whole change"), "{changed}");
+    assert!(
+        plain.contains("prints each open pull request whole"),
+        "{plain}"
+    );
+    assert!(
+        !changed.contains("prints each open pull request whole"),
+        "{changed}"
+    );
     assert!(changed.contains("Read it twice."), "{changed}");
     assert!(changed.contains("Write short notes."), "{changed}");
     assert!(changed.contains("temet-work note rota#12"), "{changed}");

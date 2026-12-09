@@ -235,9 +235,13 @@ impl World {
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()))
     }
 
-    /// The text each of `repos` adds to `role`'s brief: the file its own
-    /// `[briefs]` names for the role, under the repository's name.
+    /// The text each of `repos` adds to an investigator's or analyst's brief:
+    /// the file its own `[briefs]` names for the role, under the repository's
+    /// name. A stage's role takes its text from the stage file instead.
     pub fn brief_notes(&self, repos: &[ProjectId], role: Role) -> Vec<(ProjectId, String)> {
+        if !matches!(role, Role::Investigator | Role::Analyst) {
+            return Vec::new();
+        }
         repos
             .iter()
             .filter_map(|p| {
@@ -254,9 +258,9 @@ impl World {
             .collect()
     }
 
-    /// [`World::brief_notes`] for an agent of `role` on `issue`: an
-    /// experiment's brief variant that reaches the issue gives its text in
-    /// place of what its project's own file gives the role.
+    /// What each of `repos` tells an agent of `role` on `issue`: its stage file's
+    /// text ([`World::stage_text`]) or [`World::brief_notes`], or the text of an
+    /// experiment's brief variant that reaches the issue.
     pub fn brief_notes_on(
         &self,
         issue: &IssueId,
@@ -264,6 +268,12 @@ impl World {
         role: Role,
     ) -> Vec<(ProjectId, String)> {
         let mut notes = self.brief_notes(repos, role);
+        notes.extend(
+            repos
+                .iter()
+                .map(|p| (p.clone(), self.stage_text(issue, p, role)))
+                .filter(|(_, t)| !t.is_empty()),
+        );
         if let Some((e, crate::experiment::Variant::Brief { role: r, text })) =
             self.experiment_for(issue)
             && *r == role

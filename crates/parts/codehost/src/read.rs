@@ -285,6 +285,17 @@ pub fn project_file(
                 }
             }
         }
+        if let Some(flow) = file_at(copy, &commit, temet_work_core::flow::FILE)? {
+            let named = temet_work_core::flow::parse(&flow)
+                .map(|f| f.agent_paths())
+                .unwrap_or_default();
+            briefs.insert(temet_work_core::flow::FILE.to_string(), flow);
+            for path in named {
+                if let Some(agent) = file_at(copy, &commit, &path)? {
+                    briefs.insert(path, agent);
+                }
+            }
+        }
         Ok(ProjectFileAt {
             commit,
             file: Some(ProjectFile { text, briefs }),

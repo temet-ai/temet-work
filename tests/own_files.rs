@@ -1,6 +1,6 @@
-//! temet-work runs from its own files: its `.temet-work/config.toml` and the role
-//! texts in `.temet-work/briefs/`. Every key of both files, wherever temet-work writes
-//! or shows one, carries the comment the one table gives it.
+//! temet-work runs from its own files: its `.temet-work/config.toml`, and its stage
+//! file `.temet/flow.toml` with the role files it names. Every key of its project
+//! file, wherever temet-work writes or shows one, carries the comment the one table gives it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -150,24 +150,40 @@ fn world_with(file: Option<&str>, briefs: &BTreeMap<String, String>) -> World {
     w
 }
 
-/// The five texts that left the Rust, by the role whose brief now holds each.
-fn moved_texts() -> Vec<(Role, &'static str)> {
+/// A text of temet-work's own stage file and role files, by the role whose
+/// brief holds it.
+fn stage_texts() -> Vec<(Role, &'static str)> {
     vec![
         (
+            Role::Refiner,
+            "For each loop, timer or event handler the plan adds or changes",
+        ),
+        (
+            Role::Author,
+            "A change that adds or changes a loop, timer or event handler",
+        ),
+        (
             Role::Reviewer,
-            "Block only on a done-when the change does not meet",
+            "Judge the pull request against the issue's done-when and the plan.",
         ),
-        (
-            Role::Arbiter,
-            "Where a disputed point's done-when is not met",
-        ),
-        (
-            Role::Investigator,
-            "File no issue for a defect in merged work",
-        ),
-        (Role::Refiner, "Each point the issue states needs a check"),
-        (Role::Author, "git push --force-with-lease"),
     ]
+}
+
+/// temet-work's own stage file and the role files it names, by path.
+fn own_stage_files() -> BTreeMap<String, String> {
+    let flow = read(".temet/flow.toml");
+    let mut files: BTreeMap<String, String> = temet_work_core::flow::parse(&flow)
+        .expect("it reads")
+        .agent_paths()
+        .into_iter()
+        .filter(|p| root().join(p).is_file())
+        .map(|p| {
+            let text = read(&p);
+            (p, text)
+        })
+        .collect();
+    files.insert(".temet/flow.toml".into(), flow);
+    files
 }
 
 fn brief(w: &World, role: Role) -> String {
@@ -196,20 +212,17 @@ fn brief(w: &World, role: Role) -> String {
 }
 
 #[test]
-fn temet_works_own_files_put_each_moved_text_into_its_role_and_a_project_without_briefs_gets_none()
-{
-    let text = read(".temet-work/config.toml");
-    let f = files::parse_project(&text).expect("it reads");
-    let briefs: BTreeMap<String, String> = f
-        .briefs
-        .values()
-        .map(|path| (path.clone(), read(path)))
-        .collect();
-    let own = world_with(Some(&text), &briefs);
+fn temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_without_one_runs_the_default()
+ {
+    let own = world_with(None, &own_stage_files());
     let bare = world_with(None, &BTreeMap::new());
-    for (role, said) in moved_texts() {
+    for (role, said) in stage_texts() {
         let theirs = brief(&own, role);
         assert!(theirs.contains(said), "{role:?} has {said}:\n{theirs}");
+        assert!(
+            !theirs.contains(temet_work_core::flow::ON_DEFAULT),
+            "{theirs}"
+        );
         for other in [
             Role::Refiner,
             Role::Author,
@@ -219,9 +232,16 @@ fn temet_works_own_files_put_each_moved_text_into_its_role_and_a_project_without
         ] {
             assert!(
                 !brief(&bare, other).contains(said),
-                "a project without [briefs]: the {other:?}'s brief holds {said}"
+                "a project without a stage file: the {other:?}'s brief holds {said}"
             );
         }
+    }
+    for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
+        let theirs = brief(&bare, role);
+        assert!(
+            theirs.contains(temet_work_core::flow::ON_DEFAULT),
+            "{role:?}:\n{theirs}"
+        );
     }
     let conflict = |w: &World| {
         let mut w = w.clone();
@@ -249,6 +269,58 @@ fn temet_works_own_files_put_each_moved_text_into_its_role_and_a_project_without
         "{}",
         conflict(&own)
     );
+}
+
+/// The files of the project in `tests/fixtures/stage-files/review`, which
+/// temet-herdr's tests hold too, by path in that project.
+fn review_project() -> BTreeMap<String, String> {
+    let at = "tests/fixtures/stage-files/review";
+    [
+        ".temet/flow.toml",
+        ".claude/agents/vimes.md",
+        ".claude/agents/vetinari.md",
+    ]
+    .into_iter()
+    .map(|p| (p.to_string(), read(&format!("{at}/{p}"))))
+    .collect()
+}
+
+#[test]
+fn an_issues_worktree_is_in_the_repository_on_its_own_branch() {
+    use temet_work_core::flow::{Facts, parse};
+    let repo = Path::new("/srv/ankh-morpork/watch");
+    assert_eq!(
+        Facts::default().worktree(repo, "6"),
+        (
+            PathBuf::from("/srv/ankh-morpork/watch/.claude/worktrees/issue-6"),
+            "issue-6".to_string()
+        )
+    );
+    let own = parse(&read("tests/fixtures/stage-files/own/.temet/flow.toml")).expect("it reads");
+    assert_eq!(
+        own.facts.worktree(repo, "6"),
+        (
+            PathBuf::from("/srv/ankh-morpork/watch/wt/fix-6"),
+            "fix-6".to_string()
+        )
+    );
+}
+
+#[test]
+fn temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage() {
+    let expected = read("tests/fixtures/stage-files/review/expected-reviewer.txt");
+    let w = world_with(None, &review_project());
+    let reviewer = brief(&w, Role::Reviewer);
+    assert!(
+        reviewer.contains(&format!(
+            "temet-work's own instructions:\n{}",
+            expected.trim()
+        )),
+        "{reviewer}"
+    );
+    let (flow, agents, default) = w.flow_of(&ProjectId::new("temet-work"));
+    assert!(!default);
+    assert_eq!(flow.instruction(Role::Reviewer, &agents), expected.trim());
 }
 
 /// Each line of a Rust file under `dir` outside its tests that holds `text`.

@@ -1,0 +1,17 @@
+[project]
+worktrees = "wt"
+branch = "fix-{n}"
+build = "make"
+
+[[stage]]
+name = "plan"
+brief = "Ankh-Morpork plan: write down what the Watch will change."
+
+[[stage]]
+name = "build"
+checkout = "worktree"
+brief = "Ankh-Morpork build: change the code on the branch and open the pull request."
+
+[[stage]]
+name = "check-in"
+merge = "squash"

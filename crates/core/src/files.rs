@@ -1447,6 +1447,9 @@ impl crate::world::World {
                 );
             }
         }
+        for (key, text) in crate::flow::stage_settings(briefs) {
+            wanted.insert((at.clone(), None, key), Value::Text(text));
+        }
         for (name, given) in &file.milestones {
             let scope = Scope::Milestone {
                 of: project.clone(),
@@ -1519,7 +1522,22 @@ impl crate::world::World {
                 format!("{}; remove it from the file", lines.join("; ")),
             )
         });
-        errors.chain(ignored).collect()
+        let flows = self.project_files.iter().filter_map(|(p, s)| {
+            let text = self.settings.get(&(
+                crate::settings::Scope::Project(p.clone()),
+                None,
+                crate::flow::FLOW_SETTING.to_string(),
+            ))?;
+            let Value::Text(text) = &text.value else {
+                return None;
+            };
+            let why = crate::flow::parse(text).err()?;
+            Some((
+                format!("{p}'s {} at {}", crate::flow::FILE, short(&s.commit)),
+                format!("{why}; it runs on the default stages until the file reads"),
+            ))
+        });
+        errors.chain(ignored).chain(flows).collect()
     }
 }
 
@@ -1612,11 +1630,18 @@ mod tests {
             );
         }
         assert_eq!(
-            w.brief_notes(&[ProjectId::new("rota")], Role::Reviewer),
-            [(
-                ProjectId::new("rota"),
-                REVIEWER_RULES.trim_end().to_string()
+            w.settings[&(
+                Scope::Project(ProjectId::new("rota")),
+                Some(Role::Reviewer),
+                "brief".to_string()
             )]
+                .value,
+            Value::Text(REVIEWER_RULES.trim_end().to_string())
+        );
+        assert!(
+            w.brief_notes(&[ProjectId::new("rota")], Role::Reviewer)
+                .is_empty(),
+            "a stage's role takes its text from the stage file"
         );
         let rota = &w.projects[&ProjectId::new("rota")];
         assert_eq!(

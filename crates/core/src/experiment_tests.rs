@@ -102,9 +102,11 @@ impl Run {
         });
         run.apply(Event::SettingSet {
             scope: Scope::Project(ProjectId::new("watch")),
-            role: Some(Role::Author),
-            key: "brief".into(),
-            value: Value::Text(OWN_BRIEF.into()),
+            role: None,
+            key: crate::flow::FLOW_SETTING.into(),
+            value: Value::Text(format!(
+                "[[stage]]\nname = \"build\"\ncheckout = \"worktree\"\nbrief = \"{OWN_BRIEF}\"\n"
+            )),
             by: "file".into(),
         });
         run.apply(Event::SettingSet {

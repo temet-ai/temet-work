@@ -124,6 +124,15 @@ under Problems, with its name, its free space and its limit, and that line goes 
 problem line goes: standard error, `status`, the desktop app and, when a project names one, the
 `notify` webhook. `temet-work status` lists each machine with its free space and its limit.
 
+Each read of a project's own file also reads its stage file, `.temet/flow.toml`, and each
+role file that file names, from the bare copy at the head of the default branch. Their
+whole text is stored in the database as the project's settings (`flow`, and `agent.NAME`
+for each role file), set by "project file", and listed by `temet-work status` under
+Settings. The stage text of each role goes into the brief of each refiner, author, reviewer
+and arbiter on the project's issues, and so to their model's provider. A project with no
+stage file stores nothing more: its briefs carry the default stage text built into
+temet-work (`stages/default/`).
+
 A note (`temet-work note`, `docs/commands.md`) is stored in the database with its issue, kind,
 the stage and review round it was written in, the number of the step its writer named, the
 writer's agent id and Claude Code session id, and the commit at the head of each of the

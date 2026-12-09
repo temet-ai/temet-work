@@ -1413,6 +1413,7 @@ impl World {
                 replies,
                 tests,
             } => {
+                let reviewed = !self.skips_review(&issue.project);
                 let first = self
                     .issues
                     .get(issue)
@@ -1445,7 +1446,7 @@ impl World {
                     if let Some(round) = round {
                         i.stage = Stage::InReview { round };
                         i.round = round;
-                        i.review_ok = i.review_waived;
+                        i.review_ok = i.review_waived || !reviewed;
                         i.checks_ok = None;
                         i.fix.clear();
                         i.told = false;
@@ -1918,11 +1919,21 @@ impl World {
                         .or_else(|| i.pulls.keys().next())
                         .cloned()
                         .unwrap_or_else(|| issue.project.clone());
-                    let has_rules = self.settings.contains_key(&(
-                        Scope::Project(ruled.clone()),
-                        Some(Role::Author),
-                        "brief".into(),
-                    ));
+                    let has_rules = match self
+                        .settings
+                        .get(&(
+                            Scope::Project(ruled.clone()),
+                            None,
+                            crate::flow::FLOW_SETTING.into(),
+                        ))
+                        .map(|e| &e.value)
+                    {
+                        Some(crate::settings::Value::Text(t)) => crate::flow::parse(t)
+                            .ok()
+                            .and_then(|f| f.stage_of(crate::model::Step::Author)?.brief.clone())
+                            .is_some_and(|b| !b.trim().is_empty()),
+                        _ => false,
+                    };
                     let points = vec![if has_rules {
                         format!(
                             "the pull request{which} conflicts with the branch it merges into: bring \

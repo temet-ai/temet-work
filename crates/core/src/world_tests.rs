@@ -2606,7 +2606,20 @@ fn a_conflict_fix_names_the_projects_rules_the_push_and_ready_in_that_order() {
         code_host: None,
         repo: None,
     });
-    w.apply(&crate::brief::tests::own_briefs_read("ankh"));
+    w.apply(&Event::ProjectFileRead {
+        project: ProjectId::new("ankh"),
+        commit: "5eed1e55b0a710".into(),
+        text: None,
+        briefs: [(
+            crate::flow::FILE.to_string(),
+            "[[stage]]\nname = \"build\"\ncheckout = \"worktree\"\nbrief = \"When a pull request \
+             conflicts with the branch it merges into, rebase onto that branch, then push your \
+             branch with `git push --force-with-lease`.\"\n[[stage]]\nname = \"review\"\n\
+             reviewers = [\"vimes\"]\n"
+                .to_string(),
+        )]
+        .into(),
+    });
     let effects = w.apply(&Event::PullConflicts {
         issue: issue("1"),
         repo: None,
@@ -2639,7 +2652,7 @@ fn a_conflict_fix_names_the_projects_rules_the_push_and_ready_in_that_order() {
         .task;
     assert!(
         brief.contains(
-            "ankh's own rules for this role, from its .temet-work/briefs:\nWhen a pull request \
+            "ankh's own instructions:\nWhen a pull request \
              conflicts with the branch it merges into, rebase onto that branch, then push your \
              branch with `git push --force-with-lease`."
         ),

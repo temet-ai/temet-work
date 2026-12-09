@@ -437,29 +437,10 @@ fn read_the_issue(issue: &IssueId) -> String {
     )
 }
 
-/// What a change is held against: by a reviewer in its brief and again on each
-/// later round, and by an arbiter. Each adds what it does with a point that is
-/// not met.
+/// Where a reviewer and an arbiter read the issue the change is for.
 fn hold_to_the_issue(issue: &IssueId) -> String {
-    let read = read_the_issue(issue);
-    format!(
-        "{read} Check each of its points and its \"Done is\" line against the change, not \
-         only the plan's checks.\n\
-         For each of the plan's checks, confirm that the test or evidence named under \"shown by\" \
-         shows the whole of what the check states, including any failure or persistent case it \
-         names.\n\
-         A real run the issue asks for must have happened, with its evidence in the pull request. \
-         A plan that leaves it out does not excuse it.\n\
-         {EVIDENCE_IS_THE_AUTHORS}"
-    )
+    read_the_issue(issue)
 }
-
-/// Who shows a check holds: the author shows the evidence and the reviewer or
-/// arbiter judges it, asking for what is missing instead of making it.
-const EVIDENCE_IS_THE_AUTHORS: &str = "The author shows that evidence and you judge it. Where a \
-check's test or a run's evidence is missing from the pull request, or does not show what the check \
-states, that check does not hold: name it in your point and ask the author for it. Do not produce \
-it yourself.";
 
 /// When and how a refiner, author or reviewer records a choice on `issue`. The
 /// arbiter's choice is its ruling, already a decision, and an investigator's
@@ -525,19 +506,6 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
     if role == Role::Investigator {
         return Vec::new();
     }
-    let before_block = if role == Role::Reviewer {
-        format!(
-            "Work your points through with the author before you block. Tell it each point and \
-             the fix you have in mind (temet-work tell {issue} author -), answer what it asks, \
-             and when it says it will change something later or in a new round, tell it to push \
-             the fix now, in this review. When the author has pushed and its checks pass you are \
-             told; judge the new head then, never waiting for a new round. Block only with the \
-             points still open after the author has answered each one, by pushing a fix or \
-             saying why not; approve when the change now meets them.\n"
-        )
-    } else {
-        String::new()
-    };
     vec![Part::Whole(format!(
         "You are the {me} of {issue}. Its {others} are the other agents of this issue, one of \
          each at most, and you work on it together with them as one team. Agents of other issues \
@@ -549,18 +517,6 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
          Replace ROLE with one of: {roles}.\n\
          It reaches that agent once its turn ends; an agent of the role that has ended is resumed, \
          in its own session, with the message. A message moves no stage.\n\
-         Ask the one who knows instead of guessing: the refiner what the plan meant, the author \
-         why the code is as it is, the reviewer what a point asks for.\n\
-         Answer a question from another agent of this issue before you go on with your own work.\n\
-         Offer what helps, such as the fix a reviewer has in mind or where an author wants the \
-         reviewer to look.\n\
-         When your work changes something another agent of this issue relies on or will judge, \
-         tell it before it asks: what you changed, by file and function; where that may meet its \
-         work, and what you did so the two fit; and what you will tell it next and when, such as \
-         when a fix is pushed. Then send that next message.\n\
-         {before_block}\
-         Where the issue leaves a choice open and another agent of this issue knows the answer, \
-         ask it before you take a default.\n\
          Your step command still moves the stage, and a finding that changes the work still goes \
          in a note.\n",
         me = role.name(),
@@ -1017,11 +973,8 @@ fn role_parts(
                  bug_test: cargo nextest run -p watch rota_rings_at_midnight. Before each review round the \
                  daemon runs it at the merge base and at the head, and tells the reviewer whether it fails \
                  without the fix and passes with it.\n\
-                 Leave the author's model and effort to its group's agent: never raise them ahead of time, since \
-                 an issue that keeps going back to be fixed steps its author up on its own. Only where every check is \
-                 mechanical, self-contained and unambiguous, add a settings: map beside checks: that sets a lower \
-                 effort, such as effort: low, or a lighter model its runtime takes; \
-                 they are recorded as yours and a person can overturn them. \
+                 A settings: map beside checks: sets the author's effort, such as effort: low, or a model \
+                 its runtime takes; they are recorded as yours and a person can overturn them. \
                  A model you set is the author's only: the models of reviewers, arbiters and refiners are \
                  a person's to set. \
                  {PLAIN_MODEL} \
@@ -1033,8 +986,7 @@ fn role_parts(
         Role::Author => {
             let mut parts = vec![Part::Whole(format!(
                 "Work on {id}: {title}. It is {source}.\n\
-                 {read} A decision may not depart from a point the issue states or leave any failure it \
-                 describes in place. Where a point cannot be met, say so in the pull request.\n\
+                 {read}\n\
                  This folder is yours until the change merges.{work}",
                 title = issue.title,
                 read = read_the_issue(id),
@@ -1065,17 +1017,13 @@ fn role_parts(
                 title = issue.title,
             ))];
             parts.extend(to_judge(issue, round, &pointer));
-            parts.extend(person_checks(
-                issue,
-                "The person's checks; one the change does not meet is a point to block on:\n",
-                &pointer,
-            ));
+            parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
             parts.extend(passage_text(
                 passages,
                 &Passage::Review,
                 format!(
                     "{leave}\n\
-                     Read the whole change, not only the last commit: temet-work change {id} prints each \
+                     temet-work change {id} prints each \
                      open pull request whole, from where its branch left the default branch, and with \
                      --by-commit each commit with its id and message. Read a file as the pull request has \
                      it with temet-work show PROJECT PATH --at {id}, and search there with temet-work \
@@ -1252,12 +1200,12 @@ fn project_notes(notes: &[(ProjectId, String)]) -> Vec<Part> {
             Part::Cut(
                 Rank::Project,
                 format!(
-                    "\n{project}'s own rules for this role, from its .temet-work/briefs:\n{}\n\n",
+                    "\n{project}'s own instructions:\n{}\n\n",
                     text.trim()
                 ),
                 format!(
-                    "[The rest of {project}'s rules is left out to hold this to 100 KiB; its \
-                     .temet-work/briefs file has them whole.]\n\n"
+                    "[The rest of {project}'s instructions is left out to hold this to 100 KiB; its \
+                     .temet/flow.toml and the role files it names have them whole.]\n\n"
                 ),
             )
         })
@@ -2061,19 +2009,18 @@ pub fn next_round(
 
 /// [`next_round`], telling the reviewer too the notes `heard` that others
 /// wrote on the issue since its last message, before the command it ends with.
-/// `reads` is what the reviewer's folder is.
+/// `reads` is what the reviewer's folder is; its stage's text is in its brief.
 pub fn next_round_hearing(
     issue: &Issue,
     round: u8,
     pulls: &[Pulled],
-    notes: &[(ProjectId, String)],
+    _notes: &[(ProjectId, String)],
     heard: &[Note],
     reads: &ReadersFolder,
 ) -> String {
     let id = &issue.id;
     let mut parts = vec![Part::Whole(format!(
-        "The author pushed fixes for {id}; this is review round {round}. Review the whole change again, \
-         not only the new commits. The issue's text may have changed since the last round, so read it again.\n\
+        "The author pushed fixes for {id}; this is review round {round}.\n\
          {to_review}",
         to_review = to_review(id, pulls),
     ))];
@@ -2086,7 +2033,6 @@ pub fn next_round_hearing(
         leave = leave_the_folder(reads),
         hold = hold_to_the_issue(id),
     )));
-    parts.extend(project_notes(notes));
     parts.extend(since_last(id, heard));
     parts.push(Part::Command(how_to_judge(
         issue,
@@ -2214,10 +2160,7 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
     format!(
         "{issue} is still waiting on you. First answer any message another agent of this issue \
          sent you. If your step is done, run: {command}. \
-         If a choice stops you and another agent of this issue knows the answer, ask it with \
-         temet-work tell {issue} ROLE -. Where none does, take the default you would defend \
-         (where the issue leaves it open, one of the options it names; never in place of a point \
-         the issue states), say so, and finish."
+         Another agent of this issue is reached with temet-work tell {issue} ROLE -."
     )
 }
 
@@ -2230,7 +2173,7 @@ pub(crate) mod tests {
     use crate::world::World;
 
     #[test]
-    fn the_refiners_brief_keeps_the_groups_agent_and_only_lowers_it_for_mechanical_checks() {
+    fn the_refiners_brief_says_how_a_plan_sets_the_authors_effort() {
         let id = IssueId::new("ankh", "1");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
@@ -2251,8 +2194,7 @@ pub(crate) mod tests {
             &[],
         );
         for line in [
-            "never raise them ahead of time",
-            "mechanical, self-contained and unambiguous",
+            "A settings: map beside checks: sets the author's effort",
             "effort: low",
             "When the plan finds ankh#1 must wait for another issue, link it before you send the \
              plan: temet-work depend ankh#1 ISSUE [ISSUE...], each ISSUE as project#key.",
@@ -2305,61 +2247,26 @@ pub(crate) mod tests {
         );
     }
 
-    /// temet-work's own text for `role`, as its `.temet-work/briefs/` holds it,
-    /// with the path its `.temet-work/config.toml` names it by in `[briefs]`.
-    fn own_brief(role: Role) -> (&'static str, &'static str) {
-        match role {
-            Role::Refiner => (
-                ".temet-work/briefs/refiner.md",
-                include_str!("../../../.temet-work/briefs/refiner.md"),
-            ),
-            Role::Author => (
-                ".temet-work/briefs/author.md",
-                include_str!("../../../.temet-work/briefs/author.md"),
-            ),
-            Role::Reviewer => (
-                ".temet-work/briefs/reviewer.md",
-                include_str!("../../../.temet-work/briefs/reviewer.md"),
-            ),
-            Role::Arbiter => (
-                ".temet-work/briefs/arbiter.md",
-                include_str!("../../../.temet-work/briefs/arbiter.md"),
-            ),
-            Role::Investigator => (
-                ".temet-work/briefs/investigator.md",
-                include_str!("../../../.temet-work/briefs/investigator.md"),
-            ),
-            Role::Analyst => unreachable!("temet-work's own file names no analyst brief"),
-        }
+    /// temet-work's own stage file, by path.
+    fn own_stage_files() -> [(&'static str, &'static str); 1] {
+        [(crate::flow::FILE, include_str!("../../../.temet/flow.toml"))]
     }
 
-    /// A read of `project`'s own file whose `[briefs]` names temet-work's own
-    /// brief file for every role, as temet-work's file does.
-    pub(crate) fn own_briefs_read(project: &str) -> Event {
-        let mut text = String::from("[briefs]\n");
-        let mut briefs = std::collections::BTreeMap::new();
-        for role in [
-            Role::Refiner,
-            Role::Author,
-            Role::Reviewer,
-            Role::Arbiter,
-            Role::Investigator,
-        ] {
-            let (path, body) = own_brief(role);
-            text.push_str(&format!("{} = \"{path}\"\n", role.name()));
-            briefs.insert(path.to_string(), body.to_string());
-        }
+    /// A read of `project`'s own files that finds temet-work's own stage file.
+    pub(crate) fn own_stages_read(project: &str) -> Event {
         Event::ProjectFileRead {
             project: ProjectId::new(project),
             commit: "5eed1e55b0a710".into(),
-            text: Some(text),
-            briefs,
+            text: None,
+            briefs: own_stage_files()
+                .iter()
+                .map(|(p, t)| ((*p).to_string(), (*t).to_string()))
+                .collect(),
         }
     }
 
-    /// What project watch adds to `role`'s brief once its own file names
-    /// temet-work's brief files.
-    fn watch_notes(role: Role) -> Vec<(ProjectId, String)> {
+    /// A world where project watch's own files are temet-work's stage files.
+    fn watch_world() -> World {
         let mut world = World::default();
         world.apply(&Event::ProjectAdded {
             project: ProjectId::new("watch"),
@@ -2368,15 +2275,20 @@ pub(crate) mod tests {
             code_host: None,
             repo: None,
         });
-        world.apply(&own_briefs_read("watch"));
-        world.brief_notes(&[ProjectId::new("watch")], role)
+        world.apply(&own_stages_read("watch"));
+        world
+    }
+
+    /// What project watch tells an agent of `role` on `issue`.
+    fn watch_notes(role: Role, issue: &IssueId) -> Vec<(ProjectId, String)> {
+        watch_world().brief_notes_on(issue, &[ProjectId::new("watch")], role)
     }
 
     /// The task of an agent of `role` on `issue` in project watch, whose own
-    /// file names temet-work's brief files.
+    /// files are temet-work's stage files.
     fn ruled_task(role: Role, issue: &Issue) -> String {
         let place = Workplace {
-            notes: watch_notes(role),
+            notes: watch_notes(role, &issue.id),
             ..Workplace::default()
         };
         write(
@@ -2391,72 +2303,44 @@ pub(crate) mod tests {
         .task
     }
 
-    /// The heading a project's own rules for a role come under in a brief.
-    const WATCH_RULES: &str = "watch's own rules for this role, from its .temet-work/briefs:\n";
+    /// The heading a project's instructions for a stage come under in a brief.
+    const WATCH_RULES: &str = "watch's own instructions:\n";
 
     #[test]
-    fn a_project_without_briefs_gets_none_of_temet_works_own_rules_and_one_with_them_gets_each_in_its_role()
-     {
+    fn each_role_is_told_its_own_stages_text_from_the_projects_stage_file_and_no_other() {
         let mut issue = lamp_issue();
         issue.plan = Some(plan_of(vec!["the lamp is lit".into()]));
-        let world = investigating();
-        let looking = Investigating {
-            group: &world.groups[&GroupId::new("watch")],
-            covered: Vec::new(),
-            closed: Vec::new(),
-            notes: Vec::new(),
-            milestone: None,
-        };
-        let investigator = |notes| {
-            let place = Workplace {
-                notes,
-                ..Workplace::default()
-            };
-            investigate(&looking, place, &[]).task
-        };
-        for role in [
-            Role::Refiner,
-            Role::Author,
-            Role::Reviewer,
-            Role::Arbiter,
-            Role::Investigator,
-        ] {
-            let (_, own) = own_brief(role);
-            let bare = match role {
-                Role::Investigator => investigator(Vec::new()),
-                _ => lamp_task(role, &issue),
-            };
-            let ruled = match role {
-                Role::Investigator => {
-                    investigator(vec![(ProjectId::new("watch"), own.to_string())])
-                }
-                _ => ruled_task(role, &issue),
-            };
-            for (role_of, (_, text)) in [
-                Role::Refiner,
-                Role::Author,
-                Role::Reviewer,
-                Role::Arbiter,
-                Role::Investigator,
-            ]
-            .map(|r| (r, own_brief(r)))
-            {
-                for line in text.lines().filter(|l| !l.trim().is_empty()) {
-                    assert!(!bare.contains(line), "{role:?} holds {line:?}:\n{bare}");
-                    assert_eq!(
-                        ruled.contains(line),
-                        role_of == role,
-                        "{role:?} and {line:?}:\n{ruled}"
+        let world = watch_world();
+        let roles = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter];
+        let text = |role| world.stage_text(&issue.id, &ProjectId::new("watch"), role);
+        for role in roles {
+            let own = text(role);
+            let bare = lamp_task(role, &issue);
+            let ruled = ruled_task(role, &issue);
+            assert!(!bare.contains(WATCH_RULES), "{role:?}:\n{bare}");
+            assert!(
+                ruled.contains(&format!("{WATCH_RULES}{}\n\n", own.trim())),
+                "{role:?}:\n{ruled}"
+            );
+            for other in roles.into_iter().filter(|r| *r != role) {
+                let said = crate::flow::parse(own_stage_files()[0].1)
+                    .unwrap()
+                    .stage_of(match other {
+                        Role::Refiner => crate::model::Step::Refine,
+                        Role::Author => crate::model::Step::Author,
+                        _ => crate::model::Step::Review,
+                    })
+                    .and_then(|s| s.brief.clone())
+                    .unwrap_or_default();
+                let step_of = |r| matches!(r, Role::Reviewer | Role::Arbiter);
+                if !said.is_empty() && !(step_of(role) && step_of(other)) {
+                    assert!(
+                        !ruled.contains(said.trim()),
+                        "{role:?} holds {other:?}'s text"
                     );
                 }
             }
-            assert!(
-                ruled.contains(&format!("{WATCH_RULES}{}\n\n", own.trim())),
-                "{ruled}"
-            );
         }
-        let next = next_round(&issue, 2, &[], &[]);
-        assert!(!next.contains("watch's own rules"), "{next}");
     }
 
     #[test]
@@ -2512,7 +2396,6 @@ pub(crate) mod tests {
             "{again}"
         );
         for text in [&reviewer, &arbiter, &again] {
-            assert!(text.contains(EVIDENCE_IS_THE_AUTHORS), "{text}");
             for gone in ["separate checkout", "Run the checks yourself", "git show"] {
                 assert!(!text.contains(gone), "{gone:?} in:\n{text}");
             }
@@ -2520,7 +2403,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reviewer_holds_the_change_against_the_issue_not_only_the_plan() {
+    fn a_reviewer_hears_the_plans_checks_and_its_projects_stage_text_on_every_round() {
         let id = IssueId::new("watch", "7");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
@@ -2556,47 +2439,25 @@ pub(crate) mod tests {
             brief.contains("2. a bell that jams is rung again and then reported (shown by: "),
             "{brief}"
         );
-        let notes = watch_notes(Role::Reviewer);
-        let again = next_round(&issue, 2, &[], &notes);
+        let notes = watch_notes(Role::Reviewer, &id);
+        let said = &notes[0].1;
         assert!(
-            again.contains(&format!(
-                "{WATCH_RULES}Block only on a done-when the change does not meet, and name that \
-                 done-when with --failed"
-            )),
-            "{again}"
+            said.contains("Judge the pull request against the issue's done-when and the plan."),
+            "{said}"
         );
-        for line in [
-            "run temet-work issue watch#7, which prints the issue's text from its tracker.",
-            "Check each of its points and its \"Done is\" line against the change, not only the \
-             plan's checks.",
-            "Block only on a done-when the change does not meet, and name that done-when with \
-             --failed and say why, with path:line or a failing test.",
-            "Every other point is advice: send it to the author headed Advice, never in a block. \
-             What review finds is fixed in this pull request, never in a new issue.",
-            "confirm that the test or evidence named under \"shown by\" shows the whole of what \
-             the check states, including any failure or persistent case it names.",
-            "A test that shows only part of its check does not meet it.",
-            "A real run the issue asks for must have happened, with its evidence in the pull \
-             request. A plan that leaves it out does not excuse it.",
-        ] {
-            assert!(brief.contains(line), "missing {line:?} in:\n{brief}");
-        }
+        let again = next_round(&issue, 2, &[], &notes);
+        assert!(brief.contains(&format!("{WATCH_RULES}{said}")), "{brief}");
+        assert!(
+            !again.contains(WATCH_RULES),
+            "a running reviewer has its stage's text in its brief: {again}"
+        );
         let shared = hold_to_the_issue(&id);
         assert!(brief.contains(&shared), "{brief}");
         assert!(again.contains(&shared), "{again}");
-        assert!(
-            again.contains("run temet-work issue watch#7, which prints"),
-            "{again}"
-        );
         assert!(again.contains("review round 2"), "{again}");
-        assert!(
-            again.contains("may have changed since the last round, so read it again."),
-            "{again}"
-        );
         let bare = lamp_task(Role::Reviewer, &issue);
         for text in [&bare, &next_round(&issue, 2, &[], &[])] {
-            assert!(!text.contains("Block on any point"), "{text}");
-            assert!(!text.contains("own rules for this role"), "{text}");
+            assert!(!text.contains(WATCH_RULES), "{text}");
         }
         assert!(
             again.ends_with(
@@ -2662,7 +2523,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_arbiter_holds_the_change_against_the_issue_not_only_the_plan() {
+    fn an_arbiter_hears_the_plans_checks_the_issue_and_its_projects_stage_text() {
         let id = IssueId::new("watch", "12");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
@@ -2698,32 +2559,12 @@ pub(crate) mod tests {
              - a gate that sticks is tried again and then reported (shown by: the stuck gate \
              test)\n",
             "run temet-work issue watch#12, which prints the issue's text from its tracker.",
-            "Check each of its points and its \"Done is\" line against the change, not only the \
-             plan's checks.",
-            "confirm that the test or evidence named under \"shown by\" shows the whole of what \
-             the check states, including any failure or persistent case it names.",
-            "A real run the issue asks for must have happened, with its evidence in the pull \
-             request. A plan that leaves it out does not excuse it.",
-            "Where a disputed point's done-when is not met, uphold the point and say why in its \
-             line.",
-            "A test that shows only part of its check does not meet it.",
-            "A point that names no done-when is advice: reject it.",
-            "An author's answer that the plan does not list the point is no reason to reject it.",
-            "A plan check or a recorded decision that departs from a point the issue states, or \
-             that leaves any failure the issue describes happening, does not meet the done-when, \
-             even when the plan sanctions it.",
-            "A decision the change writes down, such as under \"Decided, open to change\", is a \
-             recorded decision.",
+            WATCH_RULES,
         ] {
             assert!(brief.contains(line), "missing {line:?} in:\n{brief}");
         }
         assert!(
-            !brief.contains("block"),
-            "an arbiter cannot block:\n{brief}"
-        );
-        assert!(!brief.contains("failure scenario"), "{brief}");
-        assert!(
-            !lamp_task(Role::Arbiter, &issue).contains("Where a point is not met"),
+            !lamp_task(Role::Arbiter, &issue).contains(WATCH_RULES),
             "the rules are the project's"
         );
         let again = next_round(&issue, 2, &[], &[]);
@@ -3147,17 +2988,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_author_reads_the_issue_and_may_not_depart_from_it() {
+    fn an_author_is_told_how_to_read_the_issue() {
         let brief = lamp_task(Role::Author, &lamp_issue());
-        for line in [
-            "Read the issue's own text: run temet-work issue watch#31, which prints the issue's \
-             text from its tracker.",
-            "A decision may not depart from a point the issue states or leave any failure it \
-             describes in place.",
-            "Where a point cannot be met, say so in the pull request.",
-        ] {
-            assert!(brief.contains(line), "missing {line:?} in:\n{brief}");
-        }
+        assert!(
+            brief.contains(
+                "Read the issue's own text: run temet-work issue watch#31, which prints the \
+                 issue's text from its tracker."
+            ),
+            "{brief}"
+        );
     }
 
     /// The author's task on an issue of `held` folders and `pulls` pull requests,
@@ -3264,8 +3103,7 @@ pub(crate) mod tests {
             "Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
              31 of ankh-morpork/watch in its tracker.\n\
              Read the issue's own text: run temet-work issue watch#31, which prints the issue's text \
-             from its tracker. A decision may not depart from a point the issue states or leave any \
-             failure it describes in place. Where a point cannot be met, say so in the pull request.\n\
+             from its tracker.\n\
              This folder is yours until the change merges. Make a branch, change the code and open a \
              pull request.\n\
              When you choose between options a person might weigh differently, such as an approach, \
@@ -3290,8 +3128,7 @@ pub(crate) mod tests {
             "Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
              31 of ankh-morpork/watch in its tracker.\n\
              Read the issue's own text: run temet-work issue watch#31, which prints the issue's text \
-             from its tracker. A decision may not depart from a point the issue states or leave any \
-             failure it describes in place. Where a point cannot be met, say so in the pull request.\n\
+             from its tracker.\n\
              This folder is yours until the change merges. Make a branch, change the code and open a \
              pull request.\n\
              This change spans several repositories. You hold a folder in each; you start in the \
@@ -3582,11 +3419,6 @@ pub(crate) mod tests {
                 "Agents of other issues and the project's other sessions are not part of it."
                     .to_string(),
                 "temet-work tell watch#31 ".to_string(),
-                "Ask the one who knows instead of guessing".to_string(),
-                "Answer a question from another agent of this issue before you go on".to_string(),
-                "tell it before it asks: what you changed, by file and function".to_string(),
-                "Then send that next message.".to_string(),
-                "ask it before you take a default.".to_string(),
             ] {
                 assert!(task.contains(&said), "{role:?} is told {said:?}:\n{task}");
             }
@@ -3595,42 +3427,7 @@ pub(crate) mod tests {
                     && !task.contains(&format!("|{} ", role.name())),
                 "{role:?} is not offered itself"
             );
-            assert_eq!(
-                task.contains("Work your points through with the author before you block."),
-                role == Role::Reviewer,
-                "{task}"
-            );
         }
-    }
-
-    #[test]
-    fn a_reviewer_settles_its_points_with_the_author_inside_the_round() {
-        let task = write(
-            Role::Reviewer,
-            &lamp_issue(),
-            None,
-            &[],
-            Workplace::default(),
-            &[],
-            &[],
-        )
-        .task;
-        for said in [
-            "Work your points through with the author before you block. Tell it each point and \
-             the fix you have in mind (temet-work tell watch#31 author -), answer what it asks, \
-             and when it says it will change something later or in a new round, tell it to push \
-             the fix now, in this review.",
-            "When the author has pushed and its checks pass you are told; judge the new head \
-             then, never waiting for a new round.",
-            "Block only with the points still open after the author has answered each one, by \
-             pushing a fix or saying why not; approve when the change now meets them.",
-        ] {
-            assert!(task.contains(said), "{said:?} in:\n{task}");
-        }
-        assert!(
-            !task.contains("Before you block on something you are unsure of"),
-            "{task}"
-        );
     }
 
     /// watch#31 in review round 1, its pull request 57 at `head`.
@@ -3754,7 +3551,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reminder_limits_the_default_a_stuck_agent_may_take() {
+    fn a_reminder_names_the_step_command_and_how_to_reach_the_issues_agents() {
         let id = lamp_issue().id;
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
             let text = nudge(role, &id);
@@ -3765,100 +3562,31 @@ pub(crate) mod tests {
             assert!(
                 text.contains(
                     "First answer any message another agent of this issue sent you. "
-                ) && text.contains(
-                    "If a choice stops you and another agent of this issue knows the answer, ask \
-                     it with temet-work tell watch#31 ROLE -."
+                ) && text.ends_with(
+                    "Another agent of this issue is reached with temet-work tell watch#31 ROLE -."
                 ),
-                "{text}"
-            );
-            assert!(
-                text.ends_with(
-                    "Where none does, take the default you would defend (where the issue leaves it \
-                     open, one of the options it names; never in place of a point the issue \
-                     states), say so, and finish."
-                ),
-                "{text}"
-            );
-            assert!(
-                !text.contains("take the default you would defend, say so"),
                 "{text}"
             );
         }
     }
 
     #[test]
-    fn a_refiner_meets_each_point_and_chooses_only_where_the_issue_leaves_it_open() {
+    fn a_refiner_is_told_the_projects_plan_stage_text() {
         let brief = ruled_task(Role::Refiner, &lamp_issue());
-        let open = "Use a chosen default only where the issue leaves the choice open (it says \
-                    \"or\", \"pick\" or \"record which\"): pick one of the options it names, the one \
-                    you would defend, and say why in done_when.";
-        let silent = "Where the issue says nothing about a choice, take the default you would \
-                      defend and say why in done_when; a default never replaces a point the issue \
-                      states.";
-        assert!(brief.contains(&format!("{open} {silent}")), "{brief}");
-        for line in [
-            "A lamp with no oil: refuse it, or list it under Problems. It is issue 31 of \
-             ankh-morpork/watch in its tracker.",
-            "Each point the issue states needs a check that meets it as written.",
-            "When a point cannot be done as written, say why in that point's check and fix any \
-             failure the issue describes some other way: the plan may not leave one in place.",
-        ] {
-            assert!(brief.contains(line), "missing {line:?} in:\n{brief}");
-        }
-        assert!(
-            !brief.contains(
-                "Where the issue leaves a choice open, pick the default you would defend"
-            ),
-            "{brief}"
-        );
-        assert!(!brief.contains("failure scenario"), "{brief}");
-        assert!(
-            brief.contains(&format!("{WATCH_RULES}Each point the issue states")),
-            "{brief}"
-        );
-        assert!(!lamp_task(Role::Refiner, &lamp_issue()).contains(open));
-    }
-
-    #[test]
-    fn a_departure_from_the_issue_blocks_the_review_even_when_the_plan_sanctions_it() {
-        let mut issue = lamp_issue();
-        issue.plan = Some(Plan {
-            checks: vec![Check {
-                done_when: "Chosen rule: lamps on the Watch House's own oil are neither refused \
-                            nor listed under Problems"
-                    .into(),
-                proven_by: "the Watch House lamp test".into(),
-                state: None,
-            }],
-            ..Plan::default()
-        });
-        let brief = ruled_task(Role::Reviewer, &issue);
-        assert!(
-            brief.contains("refuse it, or list it under Problems. It is issue 31 of"),
-            "{brief}"
-        );
         assert!(
             brief.contains(
-                "The plan's checks, numbered as --failed takes them:\n\
-                 1. Chosen rule: lamps on the Watch House's own oil are neither refused nor listed \
-                 under Problems (shown by: the Watch House lamp test)\n"
+                "A lamp with no oil: refuse it, or list it under Problems. It is issue 31 of \
+                 ankh-morpork/watch in its tracker."
             ),
             "{brief}"
         );
-        let again = next_round(&issue, 2, &[], &watch_notes(Role::Reviewer));
-        for line in [
-            "A plan check or a recorded decision that departs from a point the issue states, or \
-             that leaves any failure the issue describes happening, does not meet the done-when, \
-             even when the plan sanctions it.",
-            "A decision the change writes down, such as under \"Decided, open to change\", is a \
-             recorded decision.",
-        ] {
-            assert!(brief.contains(line), "missing {line:?} in:\n{brief}");
-            assert!(again.contains(line), "missing {line:?} in:\n{again}");
-        }
-        for text in [&brief, &again] {
-            assert!(!text.contains("failure scenario"), "{text}");
-        }
+        assert!(
+            brief.contains(&format!(
+                "{WATCH_RULES}For each loop, timer or event handler"
+            )),
+            "{brief}"
+        );
+        assert!(!lamp_task(Role::Refiner, &lamp_issue()).contains(WATCH_RULES));
     }
 
     /// The sentences of `text` that tell its reader to read something.
@@ -4161,12 +3889,19 @@ pub(crate) mod tests {
                        the pull request itself.";
         assert!(!t.contains(defects), "{t}");
         let mut w = investigating();
-        w.apply(&own_briefs_read("ankh"));
+        w.apply(&Event::ProjectFileRead {
+            project: ProjectId::new("ankh"),
+            commit: "5eed1e55b0a710".into(),
+            text: Some("[briefs]\ninvestigator = \".temet-work/briefs/investigator.md\"\n".into()),
+            briefs: [(
+                ".temet-work/briefs/investigator.md".to_string(),
+                format!("{defects}\n"),
+            )]
+            .into(),
+        });
         let t = task(&w);
         assert!(
-            t.contains(&format!(
-                "ankh's own rules for this role, from its .temet-work/briefs:\n{defects}\n\n"
-            )),
+            t.contains(&format!("ankh's own instructions:\n{defects}\n\n")),
             "{t}"
         );
         assert!(
@@ -4688,16 +4423,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reviewers_brief_lists_the_persons_checks_as_points_to_block_on() {
+    fn a_reviewers_brief_lists_the_persons_checks() {
         let task = lamp_task(
             Role::Reviewer,
             &lamp_held_to(&PERSONS, Stage::InReview { round: 1 }),
         );
         assert!(
-            task.contains(&format!(
-                "The person's checks; one the change does not meet is a point to block on:\n\
-                 {LISTED}"
-            )),
+            task.contains(&format!("The person's checks:\n{LISTED}")),
             "{task}"
         );
     }
@@ -4799,8 +4531,8 @@ pub(crate) mod tests {
                 assert!(brief.contains(c.as_str()), "{role:?} keeps {c}");
             }
             assert!(
-                brief.contains("ankh's own rules for this role")
-                    && brief.contains("[The rest of ankh's rules is left out"),
+                brief.contains("ankh's own instructions:")
+                    && brief.contains("[The rest of ankh's instructions is left out"),
                 "{role:?}"
             );
         }

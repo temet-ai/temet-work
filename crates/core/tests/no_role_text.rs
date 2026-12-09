@@ -1,0 +1,64 @@
+//! No role instruction is in the core's code: a stage's instructions come from the
+//! project's stage file. The sentences listed here were taken out of `crates/core/src`.
+
+use std::path::Path;
+
+const REMOVED: &[&str] = &[
+    "not only the plan's checks",
+    "even when the plan sanctions it",
+    "the fix you have in mind",
+    "confirm that the test or evidence named under",
+    "A plan that leaves it out does not excuse it.",
+    "The author shows that evidence and you judge it.",
+    "Work your points through with the author before you block.",
+    "judge the new head then, never waiting for a new round.",
+    "Block only with the points still open after the author has answered each one",
+    "Ask the one who knows instead of guessing",
+    "Answer a question from another agent of this issue before you go on with your own work.",
+    "Offer what helps, such as the fix a reviewer has in mind",
+    "tell it before it asks: what you changed, by file and function",
+    "ask it before you take a default.",
+    "A decision may not depart from a point the issue states",
+    "Where a point cannot be met, say so in the pull request.",
+    "Review the whole change again, not only the new commits.",
+    "The issue's text may have changed since the last round, so read it again.",
+    "Read the whole change, not only the last commit",
+    "one the change does not meet is a point to block on",
+    "never raise them ahead of time",
+    "Only where every check is mechanical, self-contained and unambiguous",
+    "Where none does, take the default you would defend",
+];
+
+fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read the folder") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_removed_role_sentence_is_in_the_cores_code() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    assert!(files.len() > 10, "{files:?}");
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read a source file");
+        let flat = text
+            .lines()
+            .map(|l| l.trim().trim_end_matches('\\').trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        for sentence in REMOVED {
+            assert!(
+                !flat.contains(sentence),
+                "{} still holds {sentence:?}",
+                file.display()
+            );
+        }
+    }
+}

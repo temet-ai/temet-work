@@ -1,0 +1,69 @@
+# The default stages, for a project that has no .temet/flow.toml of its own.
+# temet-workd and TemeT both run a project on this file and the role files in
+# agents/ only while the project has none. `temet flow . init` copies them into
+# the project as .temet/flow.toml and .claude/agents/, where the project changes
+# them as it likes.
+#
+# The facts a project gives, under [project]. The values here are the defaults both
+# systems use for a fact a project's own stage file leaves out: an issue's branch
+# ({n} is its number), the folder under the repository its worktree goes in, and the
+# folder the role files are in. A project may also set build, test, check and setup
+# commands; by default there are none.
+[project]
+branch = "issue-{n}"
+worktrees = ".claude/worktrees"
+agents = ".claude/agents"
+
+[[stage]]
+name = "plan"
+brief = """
+Write the plan for this issue. Read the issue against its sections: What it is for, What \
+changes, Done when (each line says how and where it is checked) and Out of scope. Where one \
+is missing or a Done when line names no check, add it below the filer's words and say in the \
+plan what you added. The issue's Done when lines are its acceptance criteria: once plan review \
+passes the plan, they are frozen, and every later review judges the change against them only. \
+For each Done when line, name the step that does it and the test or command that shows it, \
+one that fails without the change. Where the issue leaves a choice open, take the one you \
+would defend and say why in the plan. End the plan with the issue's Out of scope. Change no \
+file."""
+
+[[stage]]
+name = "plan-review"
+reviewers = ["plan-architect", "plan-specialist"]
+arbiter = "arbiter"
+rounds = 1
+on_revise = "plan"
+brief = """
+Judge the plan against the issue only, for your part as your role file sets it. Raise every \
+point you have on this first version: a later round checks only the earlier points. A point \
+that names none of your REVISE reasons is Advice and never makes the verdict REVISE. When the \
+planner disagrees with a point, the arbiter decides it and its ruling on each point is final."""
+
+[[stage]]
+name = "implement"
+checkout = "worktree"
+brief = """
+Build the change the approved plan describes, in this issue's worktree, on its branch. Run \
+the project's build and test commands before you push. Open the pull request with \
+`Closes #N` in its description. On a later round, fix only the points the review or the \
+arbiter's ruling names, answer each by its number, and push to the same pull request."""
+
+[[stage]]
+name = "review"
+reviewers = ["code-reviewer"]
+arbiter = "arbiter"
+rounds = 1
+on_revise = "implement"
+brief = """
+Judge the pull request against the issue's acceptance criteria, the Done when lines the \
+approved plan froze, and against defects the change brings in. Raise every point you have \
+on the first version you see. Give each point as what is not met and where, by file and \
+line, with no design of the fix. A point that names no acceptance criterion and no defect \
+the change brings in is Advice and never blocks. A point the issue makes that the approved \
+plan left out is recorded for a person as a plan-review miss, never a block. A later round \
+judges only the earlier points and what the commits since changed. When the author \
+disagrees with a point, the arbiter decides it and its ruling on each point is final."""
+
+[[stage]]
+name = "merge"
+merge = "squash"

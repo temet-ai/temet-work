@@ -1000,6 +1000,46 @@ fn briefs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 #[test]
+fn the_stage_file_and_the_role_files_it_names_are_read_with_the_project_file() {
+    use temet_work_core::flow::{FILE, Facts};
+    let dir = scratch("stage-file");
+    let origin = Origin::new(&dir, "watch");
+    let flow = "[[stage]]\nname = \"review\"\nreviewers = [\"vimes\"]\n";
+    let vimes = Facts::default().agent_path("vimes");
+    let unnamed = Facts::default().agent_path("nobby");
+    let head = origin.commit(
+        None,
+        &[
+            (FILE, flow),
+            (vimes.as_str(), "Review for the Watch.\n"),
+            (unnamed.as_str(), "Not named by the stage file.\n"),
+        ],
+        "The Watch's stages",
+        "refs/heads/main",
+    );
+    let mut w = project_only();
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    assert_eq!(
+        file_reads(&due_at(&mut part, &mut w, 0)),
+        [(
+            head,
+            None,
+            briefs(&[(FILE, flow), (vimes.as_str(), "Review for the Watch.\n")])
+        )]
+    );
+    let (read, agents, default) = w.flow_of(&watch_project());
+    assert!(!default);
+    assert_eq!(read.stages[0].name, "review");
+    assert_eq!(agents["vimes"], "Review for the Watch.\n");
+}
+
+#[test]
 fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull_request_and_at_once_on_a_push()
  {
     let dir = scratch("file-heads");
