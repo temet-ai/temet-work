@@ -464,6 +464,16 @@ so replay and database reload preserve them. These events follow the existing lo
 issue retention; delivery does not delete the text. `StoppedAfterReminders` records
 that an agent exhausted its idle reminders, so its session is not resumed next round.
 
+An arbiter's ruling (`temet-work rule`) also writes one `MessageSent` from the arbiter to
+each role with a running agent on the issue, holding the ruling's text, stored and
+delivered like any other message.
+
+The daemon records `LoopRulesChanged` once, at its first start with this rule, and keeps a
+flag saying it was applied with its counters. The review rounds an older log set for a
+scope are kept with the counters too, as a scope and a number, so that log replays as it
+did. A project file that still gives `[review] rounds` keeps one line per ignored key with
+the file's state, shown under Problems; the value itself is not stored.
+
 An exhausted unreachable delivery or a delivery with an ambiguous result also writes
 `MessageNotHeard`, including its attempt count and runner error. Delivery cooldowns
 and paused input checks are held in memory; the message's failure survives a restart.

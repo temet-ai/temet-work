@@ -561,7 +561,7 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
         command: Command::Set {
             target: Target::Global,
             role: None,
-            key: "review_rounds".into(),
+            key: "starts".into(),
             value: "3".into(),
         },
     };

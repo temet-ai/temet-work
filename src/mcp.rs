@@ -1761,14 +1761,14 @@ mod tests {
             Level::Act,
             "plan",
             json!({"issue": "ankh#1", "checks": [{"done_when": "a", "proven_by": "b"}],
-                   "settings": {"model": "opus", "review_rounds": 5, "ci": false}}),
+                   "settings": {"model": "opus", "starts": 5, "ci": false}}),
             &mut sent,
         );
         let Command::Plan { plan, .. } = &sent[0].command else {
             panic!("not a plan");
         };
         assert_eq!(plan.settings["model"], Setting::Text("opus".into()));
-        assert_eq!(plan.settings["review_rounds"], Setting::Number(5));
+        assert_eq!(plan.settings["starts"], Setting::Number(5));
         assert_eq!(plan.settings["ci"], Setting::Flag(false));
     }
 

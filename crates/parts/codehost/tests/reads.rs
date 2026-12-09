@@ -1028,8 +1028,7 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
         "no file at start"
     );
     assert!(w.project_file_problems().is_empty());
-    let first_text =
-        "[review]\nrounds = 2\n\n[briefs]\nreviewer = \".temet-work/briefs/reviewer.md\"\n";
+    let first_text = "[checkout]\nsetup = \"make 2\"\n\n[briefs]\nreviewer = \".temet-work/briefs/reviewer.md\"\n";
     let first = origin.commit(
         Some(&none),
         &[
@@ -1041,7 +1040,7 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
     );
     origin.commit(
         Some(&first),
-        &[(CONFIG, "[review]\nrounds = 9\n")],
+        &[(CONFIG, "[checkout]\nsetup = \"make 9\"\n")],
         "Nine rounds",
         "refs/pull/57/head",
     );
@@ -1070,12 +1069,12 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
     );
     origin.commit(
         Some(&first),
-        &[(CONFIG, "[review]\nrounds = 7\n")],
+        &[(CONFIG, "[checkout]\nsetup = \"make 7\"\n")],
         "Seven rounds",
         "refs/pull/57/head",
     );
     assert!(due_at(&mut part, &mut w, 180_000).is_empty(), "a branch");
-    let second_text = "[review]\nrounds = 3\n";
+    let second_text = "[checkout]\nsetup = \"make 3\"\n";
     let second = origin.commit(
         Some(&first),
         &[(CONFIG, second_text)],
@@ -1095,7 +1094,7 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
     assert_eq!(w.project_files[&watch_project()].commit, second);
     assert!(w.project_file_problems().is_empty());
     assert_eq!(part.problem(), None);
-    let broken = "[review\nrounds = 4\n";
+    let broken = "[checkout\nsetup = \"make 4\"\n";
     let third = origin.commit(
         Some(&second),
         &[(CONFIG, broken)],
@@ -1115,13 +1114,8 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
         )]
     );
     assert_eq!(
-        w.settings[&(
-            Scope::Project(watch_project()),
-            None,
-            "review_rounds".to_string()
-        )]
-            .value,
-        Value::Number(3)
+        w.settings[&(Scope::Project(watch_project()), None, "setup".to_string())].value,
+        Value::Text("make 3".into())
     );
     w.apply(&Event::SettingSet {
         scope: Scope::Project(watch_project()),
@@ -1135,7 +1129,7 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull
     let fetches = count(&part, "fetch");
     assert!(due_at(&mut part, &mut w, 1_020_000).is_empty());
     assert_eq!(count(&part, "fetch"), fetches, "no timer while connected");
-    let mended = "[review]\nrounds = 5\n";
+    let mended = "[checkout]\nsetup = \"make 5\"\n";
     let fourth = origin.commit(
         Some(&third),
         &[(CONFIG, mended)],

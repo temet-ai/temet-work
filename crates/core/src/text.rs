@@ -1026,8 +1026,8 @@ pub(crate) fn round_blocks(issue: &Issue, pointer: Option<&str>) -> Vec<String> 
     issue.reviews.iter().enumerate().map(block).collect()
 }
 
-/// What is said after an issue's review rounds: for one with its arbiter, that
-/// no round judged the last block. Empty otherwise.
+/// What is said after an issue's review rounds: for one with its arbiter whose
+/// last block has no replies, where the author's answers are. Empty otherwise.
 pub(crate) fn after_rounds(issue: &Issue) -> String {
     if matches!(issue.stage, Stage::Arbitration { .. })
         && let Some(last) = issue
@@ -1036,8 +1036,8 @@ pub(crate) fn after_rounds(issue: &Issue) -> String {
             .filter(|r| r.blocks() && r.replies.is_empty())
     {
         return format!(
-            "  No later round judged the points of round {}, the last block, and the author has not \
-             replied to it because review rounds ran out before the author's next ready.\n",
+            "  The points of round {} are the dispute: the author's answers to them are in the \
+             issue's messages, not here.\n",
             last.round
         );
     }
@@ -1836,7 +1836,6 @@ radar#44, author
   runtime        alpha   built in
   model          opus    task, set by refiner-3
   permission     auto    built in
-  review_rounds  3       built in
   ci             true    built in
   merge          squash  built in
   merged_by      daemon  built in
@@ -1883,7 +1882,6 @@ radar#44, author
         let id = IssueId::new("radar", "44");
         let radar = Scope::Project(ProjectId::new("radar"));
         let every = [
-            ("review_rounds", Value::Number(2), Value::Number(1)),
             ("ci", Value::Flag(false), Value::Flag(true)),
             ("merge", text_of("rebase"), text_of("merge")),
             ("sync_every", Value::Number(90), Value::Number(1)),
@@ -1917,10 +1915,10 @@ radar#44, author
             assert_eq!(row(&view, key), want, "{key}: {view}");
         }
         assert_eq!(
-            w.setting_number(&id, Some(Role::Reviewer), "review_rounds"),
-            w.setting_number(&id, None, "review_rounds")
+            w.setting_number(&id, Some(Role::Reviewer), "sync_every"),
+            w.setting_number(&id, None, "sync_every")
         );
-        assert_eq!(w.setting_number(&id, None, "review_rounds"), 2);
+        assert_eq!(w.setting_number(&id, None, "sync_every"), 90);
         assert_eq!(row(&listed, "machine").as_deref(), Some("klatch project"));
     }
 
@@ -2180,7 +2178,7 @@ Problems
     fn a_multi_line_value_is_printed_below_its_key_and_widens_no_row() {
         let command = "The clacks towers belong to the Grand Trunk:\n  ask before changing them.\n  The semaphore code is theirs\n  too.";
         let without = listings(&world());
-        let widest_gap = " ".repeat("review_rounds".len() + "squash".len() + 4);
+        let widest_gap = " ".repeat("replay_budget".len() + "squash".len() + 4);
         for (before, after) in without
             .iter()
             .zip(listings(&with_setting("investigate", command)))
@@ -2851,8 +2849,8 @@ mod review_rounds {
              State: not judged by a later round\n    \
              2. the lock sticks\n       The author's reply: none on record\n       \
              State: not judged by a later round\n  \
-             No later round judged the points of round 3, the last block, and the author has \
-             not replied to it because review rounds ran out before the author's next ready.\n";
+             The points of round 3 are the dispute: the author's answers to them are in the \
+             issue's messages, not here.\n";
         let shown = view(&w);
         assert!(shown.contains(&format!("{rounds}Agents:\n")), "{shown}");
         let brief = brief::write(

@@ -71,7 +71,6 @@ which is the one in effect.
 | `variant` | the machine file, `[settings] variant`, the id of a `[[variant]]` | yes | every level | none: the corpus is as it is | the loop, when an agent starts: the brief's passages the variant changes, and the config folder the harness part builds for its session ("Variants", below) |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
-| `review_rounds` | the project file, `[review] rounds` | no | every level | 3 | the loop, per issue |
 | `ci` | the project file, `[checks] ci` | no | every level | true | the code-host part, per issue |
 | `merge` | the project file, `[merge] how` | no | every level | `squash` (or `merge`, `rebase`) | the code host's merge |
 | `merged_by` | the project file, `[merge] by` | no | every level | `daemon` (or `person`) | the loop, which merges the pull request itself under `daemon` and, under `person`, waits in merging for a person to merge it on the code host |
@@ -493,15 +492,19 @@ In the project file, its tables give the project level, and the tables under a
 
 ```toml
 # .temet-work/config.toml
-[review]
-rounds = 2  # review rounds before an arbiter rules
+[merge]
+how = "rebase"  # how a pull request merges: squash, merge or rebase
 
 [[milestone]]
-name = "Clacks rework"  # a milestone, as the tracker names it; the tables under it give its issues their own checks, merge and review
+name = "Clacks rework"  # a milestone, as the tracker names it; the tables under it give its issues their own checks and merge
 
-[milestone.review]
-rounds = 1  # review rounds before an arbiter rules
+[milestone.merge]
+how = "merge"  # how a pull request merges: squash, merge or rebase
 ```
+
+A review has no rounds to set. A reviewer's block goes to the arbiter at once, and the
+arbiter's ruling is final. A file that still gives `[review] rounds`, from before this
+changed, loads with one problem line saying the key is ignored.
 
 By command, the same way a person or an agent runs any other:
 
@@ -541,7 +544,6 @@ not recorded:
 |---|---|
 | `runtime` | each runtime maps `permission` to flags of its own, and one it does not take starts it as its `default` row ("What each runtime takes"), so the runtime decides what an agent may do without asking |
 | `runner` | it follows from the person's machines, not from the issue, and a value for one issue replaces the one a person chose for a role |
-| `review_rounds` | it decides how many rounds of review an issue gets before the arbiter rules, so fewer rounds weaken its review |
 | `permission` | it decides what every later agent on the issue may do without asking |
 | `ci` | `false` takes the CI gate off the code the issue's own author writes, in every repository the issue changes |
 | `merged_by` | `person` puts a human approver between an agent's change and the default branch, and `daemon` takes that approver away, in every repository the issue changes |
@@ -706,8 +708,6 @@ Spaces at the end of such a line are not printed.
 - Only a person sets `runner`. Which runner starts an issue's agents follows from the
   person's machines, not from the issue, and a value for one issue replaces a runner a
   person chose for a role.
-- Only a person sets `review_rounds`. How strong the review is belongs to the person, and
-  fewer rounds weaken it; the refiner judges how hard the code is to write.
 - Only a person sets `ci`. `ci = false` takes the CI gate off the code the issue's own
   author writes, in every repository the issue changes, so no agent decides it.
 - Only a person sets `setup` and `brief`: one is a command run in every checkout, the other

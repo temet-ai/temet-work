@@ -216,7 +216,7 @@ pub enum Command {
         #[serde(default)]
         role: Option<Role>,
     },
-    /// The arbiter's ruling once review rounds ran out.
+    /// The arbiter's ruling on a disputed review.
     Rule {
         /// The issue.
         issue: IssueId,
@@ -1062,6 +1062,16 @@ impl World {
         {
             out.extend(self.renewal(issue, *round));
         }
+        let mut ruled = Vec::new();
+        if self.one_round()
+            && let Event::DecisionMade { decision } = &event
+            && let DecisionKind::Ruling { approve } = decision.kind
+        {
+            if !approve {
+                out.extend(self.fresh_author(&decision.issue));
+            }
+            ruled = self.ruling_messages(decision);
+        }
         let rule = match &event {
             Event::DecisionOverturned {
                 decision,
@@ -1072,17 +1082,88 @@ impl World {
             _ => None,
         };
         out.push(event);
+        out.extend(ruled);
         out.extend(rule.map(|rule| Event::RuleProposed { rule }));
         Ok(out)
     }
 
-    /// The fresh author a block of review round `round` of `issue` calls for:
-    /// when the round sends the issue back to its author and the running
-    /// author's latest reading holds at least `fresh_at` tokens of context.
+    /// The fresh author a block of review round `round` of `issue` calls for,
+    /// under the rules before [`Event::LoopRulesChanged`]: when the round sends
+    /// the issue back to its author ([`Self::fresh_author`]).
     fn renewal(&self, issue: &IssueId, round: u8) -> Option<Event> {
-        if u64::from(round) >= self.setting_number(issue, None, "review_rounds") {
+        if self.one_round() || u64::from(round) >= self.old_review_rounds(issue) {
             return None;
         }
+        self.fresh_author(issue)
+    }
+
+    /// Refuses `rulings` of `issue`'s disputed points unless they rule each
+    /// point of its last block once.
+    fn check_rulings(
+        &self,
+        issue: &IssueId,
+        rulings: &[crate::model::PointRuling],
+    ) -> Result<(), String> {
+        let count = self
+            .issues
+            .get(issue)
+            .and_then(|i| i.reviews.iter().rev().find(|r| r.blocks()))
+            .map_or(0, |r| r.points.len());
+        for (n, r) in (1..).zip(rulings) {
+            if r.point != n {
+                return Err(format!(
+                    "line {n} of the ruling rules point {}: rule the disputed points 1 to \
+                     {count} in order, one line each",
+                    r.point
+                ));
+            }
+        }
+        if rulings.len() != count {
+            return Err(format!(
+                "the ruling rules {} points and {issue}'s block has {count}: rule each, one line \
+                 each, as \"N upheld: why\" or \"N rejected: why\"",
+                rulings.len()
+            ));
+        }
+        Ok(())
+    }
+
+    /// A message from the arbiter to each running agent of the ruling's issue
+    /// but the arbiter, carrying `decision`'s ruling.
+    fn ruling_messages(&self, decision: &Decision) -> Vec<Event> {
+        let issue = &decision.issue;
+        let first = u32::try_from(self.messages_on(issue).len()).unwrap_or(u32::MAX - 8) + 1;
+        let verdict = match decision.kind {
+            DecisionKind::Ruling { approve: true } => "it merges",
+            _ => "the author fixes the upheld points, then it merges once CI passes",
+        };
+        [Role::Refiner, Role::Author, Role::Reviewer]
+            .into_iter()
+            .filter(|role| self.running(issue, *role).is_some())
+            .zip(first..)
+            .map(|(to, n)| Event::MessageSent {
+                message: crate::model::Message {
+                    n,
+                    issue: issue.clone(),
+                    from: decision.by.clone(),
+                    from_role: Role::Arbiter,
+                    to,
+                    text: format!(
+                        "{}{issue}, final: {verdict}.\n{}",
+                        crate::brief::RULING,
+                        decision.reason
+                    ),
+                    at: 0,
+                    heard_by: None,
+                    not_heard: None,
+                },
+            })
+            .collect()
+    }
+
+    /// The fresh author a send-back of `issue` calls for: when the running
+    /// author's latest reading holds at least `fresh_at` tokens of context.
+    fn fresh_author(&self, issue: &IssueId) -> Option<Event> {
         let author = self.running(issue, Role::Author)?;
         let tokens = self.readings.get(&author.id)?.context_tokens;
         (tokens >= self.setting_number(issue, None, "fresh_at")).then(|| Event::AuthorRenewed {
@@ -2559,6 +2640,13 @@ impl World {
                 if reason.trim().is_empty() {
                     return Err("a ruling needs a reason".into());
                 }
+                let rulings = crate::model::point_rulings(&reason);
+                let approve = &if self.one_round() && !rulings.is_empty() {
+                    self.check_rulings(issue, &rulings)?;
+                    !rulings.iter().any(|r| r.upheld)
+                } else {
+                    *approve
+                };
                 let id = self.next_decision();
                 let (cost, point) = Decision::ruling_cost(*approve);
                 Event::DecisionMade {
@@ -4652,18 +4740,18 @@ mod plan_settings {
         let mut w = refining();
         let reviewer = Some(Role::Reviewer);
         let refiner = AgentId::new("refiner-1");
-        let set_for = |role| set("ankh", role, "review_rounds", "1");
+        let set_for = |role| set("ankh", role, "ci", "false");
         let unset_for_reviewer = Command::Unset {
             target: Target::parse("ankh"),
             role: reviewer,
-            key: "review_rounds".into(),
+            key: "ci".into(),
         };
         for by in [None, Some(&refiner)] {
             for command in [set_for(reviewer), unset_for_reviewer.clone()] {
                 let why = w.events(by, &command).expect_err("refused");
                 assert_eq!(
                     why,
-                    "review_rounds is the same for every role, so it takes no --role; the \
+                    "ci is the same for every role, so it takes no --role; the \
                      settings that take a role are: runtime, model, effort, runner, machine, \
                      account, variant, permission, remind_after, reminders, starts, compact_at, subagent_model, \
                      brief"
@@ -4755,7 +4843,7 @@ mod plan_settings {
         );
         assert!(
             task.contains(
-                "Only a person sets runtime, runner, account, variant, permission, review_rounds, ci, merged_by, effort_cap, \
+                "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, effort_cap, \
                  compact_at, subagent_model, fresh_at, trial_issues, replay_budget, analyse_every, analyst_budget, \
                  eval_main_score, eval_cost_ratio, case_test, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
@@ -4822,11 +4910,6 @@ mod plan_settings {
     #[test]
     fn an_agent_may_not_set_runner() {
         only_a_person_may_set("runner", "clacks", Value::Text("clacks".into()));
-    }
-
-    #[test]
-    fn an_agent_may_not_set_review_rounds() {
-        only_a_person_may_set("review_rounds", "1", Value::Number(1));
     }
 
     #[test]
