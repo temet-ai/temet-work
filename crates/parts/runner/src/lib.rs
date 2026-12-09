@@ -4894,6 +4894,11 @@ mod tests {
             agent: author.clone(),
             resumed: false,
         });
+        assert_eq!(
+            w.events(Some(&author), &temet_work_core::Command::Hear),
+            Ok(Vec::new()),
+            "a hear that is not confirmed records nothing"
+        );
         terminals
             .lock()
             .expect("lock")

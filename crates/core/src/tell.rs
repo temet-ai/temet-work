@@ -75,16 +75,11 @@ impl World {
         taken
     }
 
-    /// The text of the messages `events` record as heard, as it is typed to an agent.
-    pub fn heard_text(&self, events: &[crate::event::Event]) -> String {
-        let texts: Vec<String> = events
+    /// The text of `messages`, as it is shown to an agent that takes them.
+    pub fn heard_text(&self, messages: &[&Message]) -> String {
+        let texts: Vec<String> = messages
             .iter()
-            .filter_map(|e| match e {
-                crate::event::Event::MessageHeard { issue, message, .. } => Some(
-                    crate::brief::told_on(self.issues.get(issue)?, self.message(issue, *message)?),
-                ),
-                _ => None,
-            })
+            .filter_map(|m| Some(crate::brief::told_on(self.issues.get(&m.issue)?, m)))
             .collect();
         texts.join(SEPARATOR)
     }

@@ -963,6 +963,7 @@ pub fn handle(
                         | Reply::Records { .. }
                         | Reply::Text { .. }
                         | Reply::Leases { .. }
+                        | Reply::Heard { .. }
                         | Reply::Health { .. }),
                     ) => tool_text(json!(reply).to_string(), false),
                     Err(e) => tool_text(e, true),

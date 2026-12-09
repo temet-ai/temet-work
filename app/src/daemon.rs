@@ -246,6 +246,7 @@ pub async fn send_with(
         | Reply::Records { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. }
+        | Reply::Heard { .. }
         | Reply::Health { .. } => Err(Problem::Unreadable {
             why: "data in place of the command's answer".into(),
         }),
@@ -399,6 +400,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Records { .. }
                 | Reply::Text { .. }
                 | Reply::Leases { .. }
+                | Reply::Heard { .. }
                 | Reply::Health { .. },
             ) if !was_first => continue,
             Ok(Reply::Refused { why }) => Err(Problem::Refused { why }),
@@ -415,6 +417,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Records { .. }
                 | Reply::Text { .. }
                 | Reply::Leases { .. }
+                | Reply::Heard { .. }
                 | Reply::Health { .. },
             ) => Err(Problem::Unreadable {
                 why: "a repository's state, a write, a workflow, steps, notes or leases in place \

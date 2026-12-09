@@ -3471,6 +3471,28 @@ agent = "clerk"
         host: std::cell::RefCell<Host>,
         sent: std::cell::Cell<u32>,
         down: bool,
+        refuse_heard: std::cell::Cell<bool>,
+        log: std::cell::RefCell<Vec<String>>,
+    }
+
+    /// An output that notes in the daemon's log each write and flush, so the order of the hook's
+    /// output and its requests can be read back.
+    struct Ordered<'a> {
+        log: &'a std::cell::RefCell<Vec<String>>,
+        bytes: Vec<u8>,
+    }
+
+    impl std::io::Write for Ordered<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.log.borrow_mut().push("write".into());
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.log.borrow_mut().push("flush".into());
+            Ok(())
+        }
     }
 
     impl socket::Transport for Counting {
@@ -3480,7 +3502,8 @@ agent = "clerk"
 
         fn send(&self, request: &Request) -> Result<Reply, String> {
             self.sent.set(self.sent.get() + 1);
-            if self.down {
+            self.log.borrow_mut().push(request.command.name().into());
+            if self.down || (self.refuse_heard.get() && request.command.name() == "heard") {
                 return Err("no daemon answers".into());
             }
             answer(&mut self.host.borrow_mut(), 1, request, &Peer::Person)
@@ -3532,12 +3555,28 @@ agent = "clerk"
             )),
             sent: std::cell::Cell::new(0),
             down,
+            refuse_heard: std::cell::Cell::new(false),
+            log: std::cell::RefCell::new(Vec::new()),
         };
         let run = |t: &Counting, input: &[u8], by: Option<&str>| {
-            temet_work::hook("claude", input, by, Some("carrot-secret".into()), t).expect("hook")
+            let mut out = Ordered {
+                log: &t.log,
+                bytes: Vec::new(),
+            };
+            temet_work::hook(
+                "claude",
+                input,
+                by,
+                Some("carrot-secret".into()),
+                t,
+                &mut out,
+            )
+            .expect("hook");
+            String::from_utf8(out.bytes).expect("text")
         };
         let daemon_up = daemon(false);
         daemon_up.tell("Mend the Hogswatch rota");
+        daemon_up.log.borrow_mut().clear();
         let silent = [
             (SUBAGENT, Some("author-1")),
             (BATCH, None),
@@ -3547,6 +3586,17 @@ agent = "clerk"
             assert_eq!(run(&daemon_up, input, by), "");
             assert_eq!((daemon_up.sent.get(), daemon_up.unheard()), (0, 1));
         }
+        daemon_up.refuse_heard.set(true);
+        let lost = run(&daemon_up, BATCH, Some("author-1"));
+        assert!(lost.contains("Hogswatch"), "{lost}");
+        assert_eq!(
+            (daemon_up.sent.get(), daemon_up.unheard()),
+            (2, 1),
+            "a failed confirmation leaves the message unheard"
+        );
+        daemon_up.refuse_heard.set(false);
+        daemon_up.sent.set(0);
+        daemon_up.log.borrow_mut().clear();
         let out: serde_json::Value =
             serde_json::from_str(&run(&daemon_up, BATCH, Some("author-1"))).expect("JSON");
         let context = out["hookSpecificOutput"]["additionalContext"]
@@ -3558,10 +3608,17 @@ agent = "clerk"
                 && context.contains("Hogswatch"),
             "{context}"
         );
-        assert_eq!((daemon_up.sent.get(), daemon_up.unheard()), (1, 0));
+        assert_eq!((daemon_up.sent.get(), daemon_up.unheard()), (2, 0));
+        assert_eq!(
+            *daemon_up.log.borrow(),
+            ["hear", "write", "flush", "heard"],
+            "the confirmation follows the written and flushed text"
+        );
         let applied = daemon_up.applied();
+        daemon_up.log.borrow_mut().clear();
         assert_eq!(run(&daemon_up, BATCH, Some("author-1")), "");
-        assert_eq!(daemon_up.sent.get(), 2, "one request a run");
+        assert_eq!(daemon_up.sent.get(), 3, "one request when nothing waits");
+        assert_eq!(*daemon_up.log.borrow(), ["hear"]);
         assert_eq!(
             daemon_up.applied(),
             applied,

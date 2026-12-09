@@ -1517,7 +1517,20 @@ fn answer_here(
             temet_work_core::Command::Workflow { issue, project } => Reply::Workflow {
                 workflows: host.world().workflows_of(issue.as_ref(), project.as_ref()),
             },
-            temet_work_core::Command::Hear => Reply::Done {
+            temet_work_core::Command::Hear => {
+                let world = host.world();
+                let taken = request
+                    .by
+                    .as_ref()
+                    .and_then(|by| world.agents.get(by))
+                    .map(|agent| world.hear(agent))
+                    .unwrap_or_default();
+                Reply::Heard {
+                    text: world.heard_text(&taken),
+                    messages: taken.iter().map(|m| m.n).collect(),
+                }
+            }
+            temet_work_core::Command::Heard { .. } => Reply::Done {
                 text: String::new(),
             },
             temet_work_core::Command::Decisions { issue, .. } => {
@@ -1557,12 +1570,13 @@ fn answer_here(
                 }
                 _ => None,
             });
-            let heard = host.world().heard_text(&events);
             for event in events {
                 host.handle(now_ms, event)?;
             }
-            if let temet_work_core::Command::Hear = &request.command {
-                return Ok(Reply::Done { text: heard });
+            if let temet_work_core::Command::Heard { .. } = &request.command {
+                return Ok(Reply::Done {
+                    text: String::new(),
+                });
             }
             if let temet_work_core::Command::Write { id, .. } = &request.command {
                 return Ok(write_reply(host, id));
@@ -1948,6 +1962,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Records { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. }
+        | Reply::Heard { .. }
         | Reply::Health { .. } => {
             return None;
         }

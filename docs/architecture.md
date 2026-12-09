@@ -216,9 +216,12 @@ once (`SessionFound`), and a Codex agent lost before that starts fresh.
 A `tell` records `MessageSent` on the issue. A Claude Code agent of the refiner, author,
 reviewer or arbiter role starts with a `PostToolBatch` hook (`temet-work hook claude`,
 `crates/services/claude/src/harness/hook.rs`): after each batch of tool calls it sends the
-daemon one `Hear`, which records `MessageHeard` for the agent's waiting messages, oldest
-first, up to 9,000 bytes of text, and the hook prints them as `additionalContext` for the
-next model request. It prints nothing inside a subagent, with no waiting message, or when the
+daemon one `Hear`, which answers with the agent's waiting messages, oldest first, up to
+9,000 bytes of text, and records nothing. The hook prints them as `additionalContext` for the
+next model request and, once the text is written and flushed, sends `Heard` with the
+messages' numbers, which records `MessageHeard` for each one still waiting. A lost or failed
+`Heard` leaves the messages unheard, so the next `Hear` hands them out again or the runner
+types them. The hook prints nothing inside a subagent, with no waiting message, or when the
 daemon cannot be reached. Otherwise the runner queues the message until the recipient's turn
 ends and records `MessageHeard`, and drops a queued message the world already records as
 heard; a failed resume records `MessageNotHeard`.
