@@ -185,14 +185,12 @@ fn every_roles_prompt_is_its_stage_text_plus_facts() {
         text(Role::Arbiter)
             .starts_with("You are the Patrician. Rule each open point; your ruling is final.")
     );
-    let folder = default_facts().worktrees.unwrap();
     for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
         assert!(
-            text(role).ends_with(&format!(
+            text(role).ends_with(
                 "From the defaults, as the project's .temet/flow.toml sets none: branch issue-6, \
-                 worktree folder {folder}, no build command, no test command, no check command, \
-                 no setup command."
-            )),
+                 no build command, no test command, no check command, no setup command."
+            ),
             "{role:?}: {}",
             text(role)
         );
@@ -253,12 +251,41 @@ fn an_issues_worktree_and_branch_come_from_the_projects_facts_or_the_defaults() 
         (repo.join(&folder).join("issue-6"), "issue-6".to_string())
     );
     assert_eq!(
-        own.defaults_line("6").as_deref(),
+        own.defaults_line("6", true).as_deref(),
         Some(
             "From the defaults, as the project's .temet/flow.toml sets none: no test command, no \
              check command, no setup command."
         )
     );
+    assert_eq!(
+        none.defaults_line("6", true),
+        Some(format!(
+            "From the defaults, as the project's .temet/flow.toml sets none: branch issue-6, \
+             worktree folder {folder}, no build command, no test command, no check command, no \
+             setup command."
+        ))
+    );
+}
+
+#[test]
+fn a_flow_whose_author_works_in_no_worktree_keeps_its_review_and_a_broken_one_is_a_problem() {
+    let folder = "[[stage]]\nname = \"build\"\ncheckout = \"folder\"\n[[stage]]\nname = \"merge\"\nmerge = \"squash\"\n";
+    let w = watch(Some(&[(FILE.to_string(), folder.to_string())]));
+    assert!(!w.skips_review(&ankh()), "no author stage found, so review is not skipped");
+    let w = watch(Some(&own()));
+    assert!(w.skips_review(&ankh()));
+    let mut w = watch(Some(&[(FILE.to_string(), "[[stage]\nname = \"plan\"\n".to_string())]));
+    let problems = w.project_file_problems();
+    assert!(
+        problems
+            .iter()
+            .any(|(at, why)| at.starts_with("ankh's .temet/flow.toml at ")
+                && why.ends_with("it runs on the default stages until the file reads")),
+        "{problems:?}"
+    );
+    assert!(w.flow_of(&ankh()).2, "a broken file runs on the default set");
+    w.apply(&read(&own()));
+    assert!(w.project_file_problems().is_empty());
 }
 
 #[test]

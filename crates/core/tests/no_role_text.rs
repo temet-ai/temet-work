@@ -22,6 +22,11 @@ const REMOVED: &[&str] = &[
     "Where a point cannot be met, say so in the pull request.",
     "Review the whole change again, not only the new commits.",
     "The issue's text may have changed since the last round, so read it again.",
+    "Read the whole change, not only the last commit",
+    "one the change does not meet is a point to block on",
+    "never raise them ahead of time",
+    "Only where every check is mechanical, self-contained and unambiguous",
+    "Where none does, take the default you would defend",
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

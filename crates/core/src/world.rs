@@ -1413,7 +1413,7 @@ impl World {
                 replies,
                 tests,
             } => {
-                let reviewed = self.flow_has(&issue.project, crate::model::Step::Review);
+                let reviewed = !self.skips_review(&issue.project);
                 let first = self
                     .issues
                     .get(issue)

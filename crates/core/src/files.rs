@@ -1522,7 +1522,22 @@ impl crate::world::World {
                 format!("{}; remove it from the file", lines.join("; ")),
             )
         });
-        errors.chain(ignored).collect()
+        let flows = self.project_files.iter().filter_map(|(p, s)| {
+            let text = self.settings.get(&(
+                crate::settings::Scope::Project(p.clone()),
+                None,
+                crate::flow::FLOW_SETTING.to_string(),
+            ))?;
+            let Value::Text(text) = &text.value else {
+                return None;
+            };
+            let why = crate::flow::parse(text).err()?;
+            Some((
+                format!("{p}'s {} at {}", crate::flow::FILE, short(&s.commit)),
+                format!("{why}; it runs on the default stages until the file reads"),
+            ))
+        });
+        errors.chain(ignored).chain(flows).collect()
     }
 }
 

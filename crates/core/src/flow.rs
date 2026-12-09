@@ -132,15 +132,15 @@ impl Facts {
         format!("{folder}/{name}.md")
     }
 
-    /// The sentence naming each fact of issue `n` that came from the defaults;
-    /// none when the file sets every one.
-    pub fn defaults_line(&self, n: &str) -> Option<String> {
+    /// The sentence naming each fact of issue `n` that came from the defaults,
+    /// the worktree folder only when `worktree`; none when the file sets every one.
+    pub fn defaults_line(&self, n: &str, worktree: bool) -> Option<String> {
         let mut used = Vec::new();
         let given = self.or_defaults();
         if self.branch.is_none() {
             used.push(format!("branch {}", self.branch(n)));
         }
-        if self.worktrees.is_none() {
+        if worktree && self.worktrees.is_none() {
             used.push(format!(
                 "worktree folder {}",
                 given.worktrees.unwrap_or_default()
@@ -411,9 +411,11 @@ impl World {
         }
     }
 
-    /// Whether `project`'s stages include `step`.
-    pub fn flow_has(&self, project: &ProjectId, step: Step) -> bool {
-        self.flow_of(project).0.has(step)
+    /// Whether `project`'s stages have an author's stage and no review after it,
+    /// so a ready goes straight to the merge.
+    pub fn skips_review(&self, project: &ProjectId) -> bool {
+        let flow = self.flow_of(project).0;
+        flow.has(Step::Author) && !flow.has(Step::Review)
     }
 
     /// What a session of `role` on `issue` is told by `project`'s stage file,
@@ -437,7 +439,7 @@ impl World {
             if role == Role::Author {
                 parts.push(format!("This issue's branch is {}.", facts.branch(&issue.key)));
             }
-            parts.extend(facts.defaults_line(&issue.key));
+            parts.extend(facts.defaults_line(&issue.key, false));
         }
         parts.join("\n\n")
     }

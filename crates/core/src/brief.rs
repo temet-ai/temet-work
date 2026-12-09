@@ -973,11 +973,8 @@ fn role_parts(
                  bug_test: cargo nextest run -p watch rota_rings_at_midnight. Before each review round the \
                  daemon runs it at the merge base and at the head, and tells the reviewer whether it fails \
                  without the fix and passes with it.\n\
-                 Leave the author's model and effort to its group's agent: never raise them ahead of time, since \
-                 an issue that keeps going back to be fixed steps its author up on its own. Only where every check is \
-                 mechanical, self-contained and unambiguous, add a settings: map beside checks: that sets a lower \
-                 effort, such as effort: low, or a lighter model its runtime takes; \
-                 they are recorded as yours and a person can overturn them. \
+                 A settings: map beside checks: sets the author's effort, such as effort: low, or a model \
+                 its runtime takes; they are recorded as yours and a person can overturn them. \
                  A model you set is the author's only: the models of reviewers, arbiters and refiners are \
                  a person's to set. \
                  {PLAIN_MODEL} \
@@ -1022,7 +1019,7 @@ fn role_parts(
             parts.extend(to_judge(issue, round, &pointer));
             parts.extend(person_checks(
                 issue,
-                "The person's checks; one the change does not meet is a point to block on:\n",
+                "The person's checks:\n",
                 &pointer,
             ));
             parts.extend(passage_text(
@@ -1030,7 +1027,7 @@ fn role_parts(
                 &Passage::Review,
                 format!(
                     "{leave}\n\
-                     Read the whole change, not only the last commit: temet-work change {id} prints each \
+                     temet-work change {id} prints each \
                      open pull request whole, from where its branch left the default branch, and with \
                      --by-commit each commit with its id and message. Read a file as the pull request has \
                      it with temet-work show PROJECT PATH --at {id}, and search there with temet-work \
@@ -2167,10 +2164,7 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
     format!(
         "{issue} is still waiting on you. First answer any message another agent of this issue \
          sent you. If your step is done, run: {command}. \
-         If a choice stops you and another agent of this issue knows the answer, ask it with \
-         temet-work tell {issue} ROLE -. Where none does, take the default you would defend \
-         (where the issue leaves it open, one of the options it names; never in place of a point \
-         the issue states), say so, and finish."
+         Another agent of this issue is reached with temet-work tell {issue} ROLE -."
     )
 }
 
@@ -2183,7 +2177,7 @@ pub(crate) mod tests {
     use crate::world::World;
 
     #[test]
-    fn the_refiners_brief_keeps_the_groups_agent_and_only_lowers_it_for_mechanical_checks() {
+    fn the_refiners_brief_says_how_a_plan_sets_the_authors_effort() {
         let id = IssueId::new("ankh", "1");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
@@ -2204,8 +2198,7 @@ pub(crate) mod tests {
             &[],
         );
         for line in [
-            "never raise them ahead of time",
-            "mechanical, self-contained and unambiguous",
+            "A settings: map beside checks: sets the author's effort",
             "effort: low",
             "When the plan finds ankh#1 must wait for another issue, link it before you send the \
              plan: temet-work depend ankh#1 ISSUE [ISSUE...], each ISSUE as project#key.",
@@ -3562,7 +3555,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reminder_limits_the_default_a_stuck_agent_may_take() {
+    fn a_reminder_names_the_step_command_and_how_to_reach_the_issues_agents() {
         let id = lamp_issue().id;
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
             let text = nudge(role, &id);
@@ -3573,22 +3566,9 @@ pub(crate) mod tests {
             assert!(
                 text.contains(
                     "First answer any message another agent of this issue sent you. "
-                ) && text.contains(
-                    "If a choice stops you and another agent of this issue knows the answer, ask \
-                     it with temet-work tell watch#31 ROLE -."
+                ) && text.ends_with(
+                    "Another agent of this issue is reached with temet-work tell watch#31 ROLE -."
                 ),
-                "{text}"
-            );
-            assert!(
-                text.ends_with(
-                    "Where none does, take the default you would defend (where the issue leaves it \
-                     open, one of the options it names; never in place of a point the issue \
-                     states), say so, and finish."
-                ),
-                "{text}"
-            );
-            assert!(
-                !text.contains("take the default you would defend, say so"),
                 "{text}"
             );
         }
@@ -4445,16 +4425,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_reviewers_brief_lists_the_persons_checks_as_points_to_block_on() {
+    fn a_reviewers_brief_lists_the_persons_checks() {
         let task = lamp_task(
             Role::Reviewer,
             &lamp_held_to(&PERSONS, Stage::InReview { round: 1 }),
         );
         assert!(
-            task.contains(&format!(
-                "The person's checks; one the change does not meet is a point to block on:\n\
-                 {LISTED}"
-            )),
+            task.contains(&format!("The person's checks:\n{LISTED}")),
             "{task}"
         );
     }

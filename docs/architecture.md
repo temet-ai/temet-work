@@ -507,10 +507,11 @@ A project's stages and what each session is told belong to the project. Its stag
 file and run its stages in its order. Neither system adds a stage, a reviewer or a role
 instruction of its own: a session's prompt is the project's instruction text followed by
 facts (the issue, the approved plan, the earlier points, the head, the checkout it works in)
-and the commands that record a result and reach the issue's other sessions. No role sentence
-is in a `.rs` file of either system; `crates/core/tests/no_role_text.rs` lists the sentences
-taken out of `crates/core/src` and fails when one comes back, and temet-herdr runs the same
-check over its `src/`.
+and the commands that record a result and reach the issue's other sessions. What stays in
+`brief.rs` is those facts and the commands' forms; `crates/core/tests/no_role_text.rs` lists
+the judging and behaviour sentences taken out of `crates/core/src` and fails when one comes
+back, and temet-herdr runs the same check over its `src/`. The investigator, which runs no
+stage, keeps its own text.
 
 The instruction text both systems give a session is built the same way from the file
 (`temet_work_core::flow`, and temet-herdr's `src/stagefile.rs`):
@@ -541,7 +542,14 @@ worktree in repository R is `R/WORKTREES/BRANCH` on branch `BRANCH`, so with no 
 table it is `R/.claude/worktrees/issue-N` on `issue-N`
 (`temet_work_core::flow::Facts::worktree`). An author's prompt names its branch, and every
 prompt names the facts that came from the defaults. temet-workd's authors still work in the
-folders the machine file lists; only TemeT places the worktree there today.
+folders the machine file lists, so its prompts leave the worktree folder out of that list;
+only TemeT places the worktree there today.
+
+A file that does not read is listed under Problems, and the project runs on the default set
+until it reads. The stage file is read with the project's own file, which is read again only
+when the default branch has a new commit, so a daemon that starts on a build with this
+reading runs a project on the default set until its next commit. With a stage file but no
+session stage with `checkout = "worktree"`, temet-workd keeps its review step.
 
 The code-host part reads the stage file and the role files it names with the project's own
 file, at the same commit, and the core keeps their text as the project's settings `flow` and
