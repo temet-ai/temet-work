@@ -73,9 +73,9 @@ and the tests of the crates you touched."""
 name = "review"
 program = "claude"
 reviewers = ["code-reviewer"]
-# The arbiter rules from round 2, as in temet-herdr: on 1-2 Dec, rounds 3-7 cost $141 of
-# the night's $1,136 at list prices.
-rounds = 2
+# One round: a REVISE the author does not settle inside the round goes to the arbiter
+# (Dawid, 9 Dec 2026), as in temet-herdr.
+rounds = 1
 model = "opus"
 effort = "high"
 on_revise = "implement"
