@@ -218,20 +218,25 @@ pub async fn applied(options: &PgConnectOptions) -> Result<Vec<(String, String)>
 /// How long a migrate waits for another process's migrations lock before it gives up.
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long a migration waits for a lock on a table before it gives up.
+pub const TABLE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Applies the migrations of `list` the database lacks: [`migrate`] with
 /// another list, for tests.
 pub async fn migrate_with(
     options: &PgConnectOptions,
     list: &'static [Migration],
 ) -> Result<Vec<&'static str>, MigrateError> {
-    migrate_waiting(options, list, LOCK_WAIT).await
+    migrate_waiting(options, list, LOCK_WAIT, TABLE_WAIT).await
 }
 
-/// [`migrate_with`], giving up when another process holds the migrations lock for `wait`.
+/// [`migrate_with`], giving up when another process holds the migrations lock for `wait`
+/// or a migration waits on a table's lock for `table_wait`.
 pub async fn migrate_waiting(
     options: &PgConnectOptions,
     list: &'static [Migration],
     wait: std::time::Duration,
+    table_wait: std::time::Duration,
 ) -> Result<Vec<&'static str>, MigrateError> {
     let mut conn = PgConnection::connect_with(options)
         .await
@@ -255,7 +260,7 @@ pub async fn migrate_waiting(
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    let result = apply(&mut conn, list).await;
+    let result = apply(&mut conn, list, table_wait).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('temet_work_migrations'))")
         .execute(&mut conn)
         .await;
@@ -265,11 +270,17 @@ pub async fn migrate_waiting(
 async fn apply(
     conn: &mut PgConnection,
     list: &'static [Migration],
+    table_wait: std::time::Duration,
 ) -> Result<Vec<&'static str>, MigrateError> {
     sqlx::query(LEDGER)
         .execute(&mut *conn)
         .await
         .map_err(failed("making the ledger"))?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, false)")
+        .bind(format!("{}ms", table_wait.as_millis()))
+        .execute(&mut *conn)
+        .await
+        .map_err(failed("setting the lock timeout"))?;
     let applied: Vec<(String, String)> = sqlx::query_as(
         "SELECT version, checksum FROM public.temet_work_migrations ORDER BY version",
     )
@@ -286,24 +297,20 @@ async fn apply(
         .bind(m.file)
         .bind(m.checksum());
         if m.no_transaction() {
-            sqlx::raw_sql(
-                "SET lock_timeout = '1s'; SET transaction_timeout = 0; SET statement_timeout = '60s'",
-            )
-            .execute(&mut *conn)
-            .await
-            .map_err(failed(&what))?;
+            sqlx::raw_sql("SET transaction_timeout = 0; SET statement_timeout = '60s'")
+                .execute(&mut *conn)
+                .await
+                .map_err(failed(&what))?;
             sqlx::raw_sql(m.sql)
                 .execute(&mut *conn)
                 .await
                 .map_err(failed(&what))?;
             record.execute(&mut *conn).await.map_err(failed(&what))?;
         } else {
-            sqlx::raw_sql(
-                "SET lock_timeout = '1s'; SET transaction_timeout = '5s'; SET statement_timeout = 0",
-            )
-            .execute(&mut *conn)
-            .await
-            .map_err(failed(&what))?;
+            sqlx::raw_sql("SET transaction_timeout = '5s'; SET statement_timeout = 0")
+                .execute(&mut *conn)
+                .await
+                .map_err(failed(&what))?;
             let mut tx = conn.begin().await.map_err(failed(&what))?;
             sqlx::raw_sql(m.sql)
                 .execute(&mut *tx)

@@ -1,6 +1,6 @@
 //! The migrations: every file is embedded in order with its recorded digest, every
 //! role and the database bound how long a transaction may last, the reader reads only
-//! its schema, and a migration that waits on a lock gives up.
+//! its schema, and a migration gives up on a lock another holds.
 
 mod common;
 
@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use common::Db;
 use postgres::store::migrate::{
-    MIGRATIONS, Migration, checksum, migrate_waiting, migrate_with, ready, ready_with,
+    LOCK_WAIT, MIGRATIONS, Migration, TABLE_WAIT, checksum, migrate_waiting, migrate_with, ready,
+    ready_with,
 };
 use postgres::store::testdb::{admin, template};
 use sqlx::Connection;
@@ -161,38 +162,7 @@ const WAITS: Migration = Migration {
 const WITH_WAITS: &[Migration] = &[MIGRATIONS[0], MIGRATIONS[1], WAITS];
 
 #[test]
-fn a_migration_waiting_on_a_lock_gives_up_after_a_second() {
-    let db = Db::new();
-    let mut reader = db.conn();
-    db.rt
-        .block_on(
-            sqlx::raw_sql("BEGIN; SELECT count(*) FROM temet_work.issues").execute(&mut reader),
-        )
-        .expect("a reader holds the table");
-    let started = Instant::now();
-    let failed = db.rt.block_on(migrate_with(&db.options(), WITH_WAITS));
-    let took = started.elapsed();
-    let err = failed
-        .expect_err("the migration waited for the reader")
-        .to_string();
-    assert!(err.contains("lock timeout"), "{err}");
-    assert!(
-        took >= Duration::from_millis(900) && took < Duration::from_secs(3),
-        "it gave up after {took:?}"
-    );
-    db.rt
-        .block_on(sqlx::raw_sql("ROLLBACK").execute(&mut reader))
-        .expect("the reader lets go");
-    let _ = db.rt.block_on(reader.close());
-    let applied = db
-        .rt
-        .block_on(migrate_with(&db.options(), WITH_WAITS))
-        .expect("it applies");
-    assert_eq!(applied, [WAITS.file]);
-}
-
-#[test]
-fn a_database_missing_a_migration_is_refused_by_name_and_migrated_once_no_other_holds_the_lock() {
+fn a_database_missing_a_migration_is_refused_by_name_and_migrated_once_no_lock_holds_it_back() {
     let db = Db::new();
     db.rt
         .block_on(ready(&db.options()))
@@ -211,11 +181,16 @@ fn a_database_missing_a_migration_is_refused_by_name_and_migrated_once_no_other_
             sqlx::raw_sql("SELECT pg_advisory_lock(hashtext('temet_work_migrations'))")
                 .execute(&mut holder),
         )
-        .expect("another process holds the lock");
+        .expect("another process holds the migrations lock");
     let started = Instant::now();
     let err = db
         .rt
-        .block_on(migrate_waiting(&db.options(), WITH_WAITS, Duration::ZERO))
+        .block_on(migrate_waiting(
+            &db.options(),
+            WITH_WAITS,
+            Duration::ZERO,
+            TABLE_WAIT,
+        ))
         .expect_err("it gave up")
         .to_string();
     let took = started.elapsed();
@@ -223,10 +198,38 @@ fn a_database_missing_a_migration_is_refused_by_name_and_migrated_once_no_other_
     assert!(took < Duration::from_secs(3), "it gave up after {took:?}");
     let _ = db.rt.block_on(holder.close());
 
+    let mut reader = db.conn();
+    db.rt
+        .block_on(
+            sqlx::raw_sql("BEGIN; SELECT count(*) FROM temet_work.issues").execute(&mut reader),
+        )
+        .expect("a reader holds the table");
+    let table_wait = Duration::from_millis(100);
+    let started = Instant::now();
+    let failed = db.rt.block_on(migrate_waiting(
+        &db.options(),
+        WITH_WAITS,
+        LOCK_WAIT,
+        table_wait,
+    ));
+    let took = started.elapsed();
+    let err = failed
+        .expect_err("the migration waited for the reader")
+        .to_string();
+    assert!(err.contains("lock timeout"), "{err}");
+    assert!(
+        took >= table_wait && took < Duration::from_secs(3),
+        "it gave up after {took:?}"
+    );
+    db.rt
+        .block_on(sqlx::raw_sql("ROLLBACK").execute(&mut reader))
+        .expect("the reader lets go");
+    let _ = db.rt.block_on(reader.close());
+
     let applied = db
         .rt
         .block_on(migrate_with(&db.options(), WITH_WAITS))
-        .expect("it applies once the lock is free");
+        .expect("it applies once no lock holds it back");
     assert_eq!(applied, [WAITS.file]);
     db.rt
         .block_on(ready_with(&db.options(), WITH_WAITS))
