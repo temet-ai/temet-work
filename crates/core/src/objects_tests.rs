@@ -39,7 +39,7 @@ fn logs() -> Vec<Vec<Event>> {
             agent: agent("arbiter-9"),
             state: crate::model::AgentState::Errored {
                 line: "You've hit your 5-hour limit · resets 5:40pm".into(),
-                resets_ms: Some(1_700_000_600_000),
+                limit: true,
             },
             lost: false,
         },

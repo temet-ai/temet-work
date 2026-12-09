@@ -62,12 +62,8 @@ pub enum ObjectKey {
     MachineSlots(MachineId),
     /// The machine an issue holds a build slot on ([`World::slot_holders`]).
     SlotHolder(IssueId),
-    /// An account's usage limit ([`World::limits`]).
-    Limit(crate::model::Account),
     /// An account's failed turns and recovery attempt.
     Health(crate::model::Account),
-    /// An account's usage windows ([`World::usage`]).
-    Usage(crate::model::Account),
     /// An account the machine file declares, by name
     /// ([`World::account_folders`]).
     Account(String),
@@ -177,12 +173,8 @@ pub enum Object {
     MachineSlots(usize),
     /// [`ObjectKey::SlotHolder`]: the machine.
     SlotHolder(MachineId),
-    /// [`ObjectKey::Limit`].
-    Limit(crate::model::Limit),
     /// [`ObjectKey::Health`].
     Health(crate::outage::Health),
-    /// [`ObjectKey::Usage`]: each window by its length in minutes.
-    Usage(crate::usage::Windows),
     /// [`ObjectKey::Account`].
     Account(crate::model::AccountFolder),
     /// [`ObjectKey::Variant`].
@@ -516,9 +508,7 @@ impl World {
             stopped_issues: _,
             slots: _,
             slot_holders: _,
-            limits: _,
             health: _,
-            usage: _,
             account_folders: _,
             variants: _,
             variant_folders: _,
@@ -547,9 +537,7 @@ impl World {
             usage_programs: _,
             disk_limits: _,
             disk_free: _,
-            account_programs: _,
             sign_in_programs: _,
-            usage_confirmed: _,
             clock: _,
             claims: _,
             links_made: _,
@@ -619,14 +607,8 @@ impl World {
                 Object::SlotHolder(v.clone()),
             )
         });
-        each(&self.limits, &mut o, |k, v| {
-            (ObjectKey::Limit(k.clone()), Object::Limit(*v))
-        });
         each(&self.health, &mut o, |k, v| {
             (ObjectKey::Health(k.clone()), Object::Health(v.clone()))
-        });
-        each(&self.usage, &mut o, |k, v| {
-            (ObjectKey::Usage(k.clone()), Object::Usage(v.clone()))
         });
         each(&self.account_folders, &mut o, |k, v| {
             (ObjectKey::Account(k.clone()), Object::Account(v.clone()))
@@ -799,14 +781,8 @@ impl World {
                 (ObjectKey::SlotHolder(k), Object::SlotHolder(v)) => {
                     w.slot_holders.insert(k, v);
                 }
-                (ObjectKey::Limit(k), Object::Limit(v)) => {
-                    w.limits.insert(k, v);
-                }
                 (ObjectKey::Health(k), Object::Health(v)) => {
                     w.health.insert(k, v);
-                }
-                (ObjectKey::Usage(k), Object::Usage(v)) => {
-                    w.usage.insert(k, v);
                 }
                 (ObjectKey::Account(k), Object::Account(v)) => {
                     w.account_folders.insert(k, v);
@@ -1094,24 +1070,10 @@ impl Snapshot {
         );
         walk(
             &mut c,
-            &mut old.limits,
-            &now.limits,
-            |k| ObjectKey::Limit(k.clone()),
-            |v| Object::Limit(*v),
-        );
-        walk(
-            &mut c,
             &mut old.health,
             &now.health,
             |k| ObjectKey::Health(k.clone()),
             |v| Object::Health(v.clone()),
-        );
-        walk(
-            &mut c,
-            &mut old.usage,
-            &now.usage,
-            |k| ObjectKey::Usage(k.clone()),
-            |v| Object::Usage(v.clone()),
         );
         walk(
             &mut c,

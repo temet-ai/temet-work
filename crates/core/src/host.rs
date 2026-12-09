@@ -449,10 +449,13 @@ pub(crate) fn stopped(agent: &Agent, place: impl FnOnce() -> String) -> Option<(
             } else {
                 format!(": {line}")
             };
-            let next = if agent.limit_reset().is_some() {
-                "the daemon sends continue after it resets"
+            let next = if agent.state.on_limit() {
+                format!(
+                    "the daemon sends continue {} min after it",
+                    crate::limit::wait_ms(agent.limits_in_row) / 60_000
+                )
             } else {
-                "the daemon reminds it and stops it as it does an idle agent"
+                "the daemon reminds it and stops it as it does an idle agent".to_string()
             };
             Some((
                 format!("{ERRORED}{}", agent.id),
@@ -536,18 +539,10 @@ impl Host {
         let mut programs = BTreeMap::new();
         let mut readings = BTreeMap::new();
         let mut disks = BTreeMap::new();
-        let mut accounts = BTreeMap::new();
         let mut sign_ins = BTreeMap::new();
-        let mut confirmed = BTreeMap::new();
         for part in &self.parts {
-            for (account, program) in part.account_programs(&self.world) {
-                accounts.entry(account).or_insert(program);
-            }
             for (account, program) in part.sign_in_programs(&self.world) {
                 sign_ins.entry(account).or_insert(program);
-            }
-            for (window, at) in part.usage_confirmed() {
-                confirmed.entry(window).or_insert(at);
             }
             for (id, given) in part.addresses(&self.world) {
                 let a = all.entry(id).or_default();
@@ -576,9 +571,7 @@ impl Host {
         self.world.usage_programs = programs;
         self.world.readings = readings;
         self.world.disk_free = disks;
-        self.world.account_programs = accounts;
         self.world.sign_in_programs = sign_ins;
-        self.world.usage_confirmed = confirmed;
     }
 
     /// Sets the world's clock to `now_ms`, with the first time zone a part
@@ -589,7 +582,7 @@ impl Host {
             .iter()
             .find_map(|p| p.utc_offset_s(now_ms))
             .unwrap_or(0);
-        self.world.clock = crate::usage::Clock { now_ms, offset_s };
+        self.world.clock = crate::model::Clock { now_ms, offset_s };
     }
 
     /// The loop's state.
@@ -1078,8 +1071,7 @@ impl Host {
     }
 
     /// Logs and applies what the clock makes due at `now_ms`: investigations
-    /// that end or start, rule trials whose issues have all merged, and usage
-    /// limits whose time to open has come.
+    /// that end or start, and rule trials whose issues have all merged.
     fn investigations(&mut self, now_ms: u64, start: bool) -> Result<(), String> {
         if !self.world.decides(&crate::Stream::Global) {
             return Ok(());
@@ -1089,7 +1081,6 @@ impl Host {
         due.extend(self.world.analysis_events(now_ms, start));
         due.extend(self.world.offering_events(now_ms, run_ms));
         due.extend(self.world.experiment_events());
-        due.extend(self.world.limit_events(now_ms));
         if !due.is_empty() {
             self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())?;
         }
@@ -1496,7 +1487,6 @@ impl Host {
             .copied()
             .chain(self.world.investigation_due_ms(now_ms))
             .chain(self.world.analysis_due_ms(now_ms))
-            .chain(self.world.limit_due_ms(now_ms))
             .chain(self.world.outage_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
@@ -1588,9 +1578,7 @@ impl Host {
         world.daemon_host = now.daemon_host.clone();
         world.readings = now.readings.clone();
         world.usage_programs = now.usage_programs.clone();
-        world.account_programs = now.account_programs.clone();
         world.sign_in_programs = now.sign_in_programs.clone();
-        world.usage_confirmed = now.usage_confirmed.clone();
         world.clock = now.clock;
         world.claims = now.claims.clone();
         world.drop_undecided_leases();

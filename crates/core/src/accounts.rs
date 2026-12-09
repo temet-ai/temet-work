@@ -1,9 +1,10 @@
 //! Accounts kept in separate config folders, and which one an agent starts
 //! under: the first account the `account` setting lists for its runtime and
-//! machine whose usage limit has not been reached.
+//! machine.
 
+use crate::effect::Effect;
 use crate::ids::MachineId;
-use crate::model::{Account, Agent, AgentAccount, Role};
+use crate::model::{Account, Agent, AgentAccount, Role, Step};
 use crate::settings::Scope;
 use crate::world::World;
 
@@ -32,12 +33,8 @@ pub enum Pick {
     /// The daemon's own sign-in: no `account` value is set, or none of the
     /// accounts it lists is of the agent's runtime on the agent's machine.
     Own,
-    /// The first listed account of the agent's runtime and machine whose
-    /// limit has not been reached.
+    /// The first listed account of the agent's runtime and machine.
     Take(String),
-    /// Every listed account of the agent's runtime and machine is limited,
-    /// first to last: the agent waits for the first to open.
-    AllLimited(Vec<String>),
 }
 
 impl World {
@@ -58,7 +55,7 @@ impl World {
 
     /// The account an agent of `role` at `scope` that runs `runtime` on
     /// `machine` starts under: the first account [`World::account_list`] gives
-    /// that the machine file declares for them and that is not limited.
+    /// that the machine file declares for them.
     pub fn account_pick(
         &self,
         scope: &Scope,
@@ -69,33 +66,18 @@ impl World {
         let Some(list) = self.account_list(scope, role, runtime) else {
             return Pick::Own;
         };
-        let fits: Vec<String> = list
-            .into_iter()
-            .filter(|n| {
+        list.into_iter()
+            .find(|n| {
                 self.account_folders
                     .get(n)
                     .is_some_and(|a| a.runtime == runtime && &a.machine == machine)
             })
-            .collect();
-        if fits.is_empty() {
-            return Pick::Own;
-        }
-        let limited = |n: &String| {
-            self.limits.contains_key(&Account {
-                runtime: runtime.to_string(),
-                machine: machine.clone(),
-                name: Some(n.clone()),
-            })
-        };
-        match fits.iter().find(|n| !limited(n)) {
-            Some(n) => Pick::Take(n.clone()),
-            None => Pick::AllLimited(fits),
-        }
+            .map_or(Pick::Own, Pick::Take)
     }
 
-    /// The account an agent counts its usage limits on: its runtime on its
-    /// machine, under the account it was started under, if any. `None` for an
-    /// agent with no recorded runtime, from an older log.
+    /// The account an agent runs under: its runtime on its machine, under the
+    /// account it was started under, if any. `None` for an agent with no
+    /// recorded runtime, from an older log.
     pub fn account_of(&self, agent: &Agent) -> Option<Account> {
         Some(Account {
             runtime: agent.runtime.clone()?,
@@ -130,14 +112,62 @@ impl World {
     }
 
     /// The account an agent that `pick` names starts under, as its brief
-    /// carries it. Every listed account limited takes the first, which only a
-    /// start the loop did not hold back meets.
+    /// carries it.
     pub(crate) fn picked_account(&self, pick: Pick) -> Option<AgentAccount> {
         match pick {
             Pick::Own => None,
             Pick::Take(n) => self.agent_account(&n),
-            Pick::AllLimited(all) => all.first().and_then(|n| self.agent_account(n)),
         }
+    }
+
+    /// The account an effect would start an agent on ([`World::account_pick`]),
+    /// and a lost agent's own for a resume of it. `None` for an effect that
+    /// starts no agent, or a start whose runtime is not known.
+    pub fn account_of_start(&self, effect: &Effect) -> Option<Account> {
+        let (group, role, issue, folder) = match effect {
+            Effect::StartAgent {
+                group,
+                role,
+                issue,
+                folder,
+            } => (group.clone(), *role, Some(issue), folder.as_ref()),
+            Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
+                let i = self.issues.get(issue)?;
+                (
+                    self.stage_group(i, Step::Review)?,
+                    Role::Reviewer,
+                    Some(issue),
+                    None,
+                )
+            }
+            Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
+            Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
+            _ => return None,
+        };
+        let machine = self.start_machine(effect)?;
+        let chosen = self.chosen(&group, role, issue);
+        if let Some(resume) = issue
+            .filter(|_| !matches!(role, Role::Investigator | Role::Analyst))
+            .and_then(|i| self.start_resume(i, role, &machine, folder, &chosen))
+        {
+            return self
+                .agents
+                .get(&resume.from)
+                .and_then(|a| self.account_of(a));
+        }
+        let runtime = chosen
+            .runtime
+            .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()))?;
+        let scope = self.agent_scope(&group, issue);
+        let name = match self.account_pick(&scope, role, &runtime, &machine) {
+            Pick::Own => None,
+            Pick::Take(n) => Some(n),
+        };
+        Some(Account {
+            runtime,
+            machine,
+            name,
+        })
     }
 
     /// Refuses an `account` value that names an account the machine file does

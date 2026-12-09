@@ -326,116 +326,6 @@ pub fn held(world: &World) -> Option<String> {
     })
 }
 
-/// The Accounts section: a line for each account [`World::accounts`] lists, with the limit that
-/// holds its starts back, then each window, `reset` once its reset passed and its age when given
-/// over ten minutes ago, or `no readings`; times in the daemon's zone. None with no account.
-pub fn accounts(world: &World) -> Option<String> {
-    let accounts = world.accounts();
-    if accounts.is_empty() {
-        return None;
-    }
-    let mut out = String::from("Accounts\n");
-    for account in &accounts {
-        let _ = writeln!(out, "  {}", account_line(world, account));
-    }
-    Some(out)
-}
-
-/// One account's line in [`accounts`], after its indent.
-pub fn account_line(world: &World, account: &crate::model::Account) -> String {
-    let clock = world.clock;
-    let mut parts = Vec::new();
-    if let Some(l) = world.limits.get(account) {
-        parts.push(format!("held until {}", clock_time(clock, l.resets_ms)));
-    }
-    let windows: Vec<String> = world
-        .usage
-        .get(account)
-        .into_iter()
-        .flat_map(|w| w.values())
-        .map(|w| {
-            let name = window_name(w.window_mins);
-            if crate::usage::has_reset(w, clock.now_ms) {
-                return format!("{name} reset");
-            }
-            let age = clock
-                .now_ms
-                .saturating_sub(world.usage_confirmed_ms(account, w));
-            let age = if age > 10 * 60_000 {
-                format!(" (read {} ago)", age_words(age))
-            } else {
-                String::new()
-            };
-            format!(
-                "{name} {}% until {}{age}",
-                w.used,
-                clock_time(clock, w.resets_ms)
-            )
-        })
-        .collect();
-    if !windows.is_empty() {
-        parts.push(windows.join(", "));
-    }
-    if parts.is_empty() {
-        parts.push("no readings".into());
-    }
-    match &account.name {
-        Some(name) => format!(
-            "{name} ({} on {}): {}",
-            account.runtime,
-            account.machine,
-            parts.join("; ")
-        ),
-        None => format!(
-            "{} {}: {}",
-            account.runtime,
-            account.machine,
-            parts.join("; ")
-        ),
-    }
-}
-
-/// A window's length as `status` names it: `5h`, `week`, else hours or days.
-fn window_name(mins: u32) -> String {
-    match mins {
-        10_080 => "week".into(),
-        m if m % 1440 == 0 => format!("{}d", m / 1440),
-        m if m % 60 == 0 => format!("{}h", m / 60),
-        m => format!("{m}min"),
-    }
-}
-
-/// How long ago, in whole minutes below two hours and whole hours above.
-fn age_words(ms: u64) -> String {
-    let mins = ms / 60_000;
-    if mins < 120 {
-        format!("{mins} min")
-    } else {
-        format!("{} h", mins / 60)
-    }
-}
-
-/// `ms` in the clock's zone: `HH:MM` on the clock's own day, `Ddd HH:MM`
-/// within six days after it, else `YYYY-MM-DD HH:MM`.
-fn clock_time(clock: crate::usage::Clock, ms: u64) -> String {
-    let local = |ms: u64| {
-        let s = i64::try_from(ms / 1000).unwrap_or(i64::MAX) + i64::from(clock.offset_s);
-        u64::try_from(s).unwrap_or(0)
-    };
-    let (secs, now) = (local(ms), local(clock.now_ms));
-    let (day, today) = (secs / 86_400, now / 86_400);
-    let hm = format!("{:02}:{:02}", secs % 86_400 / 3600, secs % 3600 / 60);
-    if day == today {
-        hm
-    } else if day > today && day - today <= 6 {
-        let name = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(day % 7) as usize];
-        format!("{name} {hm}")
-    } else {
-        let (y, m, d) = crate::investigation::civil(day);
-        format!("{y:04}-{m:02}-{d:02} {hm}")
-    }
-}
-
 /// What an agent's line says when a person stopped it, whatever state it is
 /// in: `stopped by a person at TIME`; none when no person did.
 pub fn agent_stopped(world: &World, agent: &crate::ids::AgentId) -> Option<String> {
@@ -612,9 +502,6 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             agent_state(&a.state),
             a.machine
         );
-    }
-    if let Some(section) = accounts(world) {
-        out.push_str(&section);
     }
     let _ = writeln!(out, "Decisions");
     let inside = |text: &str| indented(text, 4);
@@ -1680,7 +1567,7 @@ fn event_detail(event: &crate::Event) -> String {
         } => format!("{agent} from {from}; session {session_id}"),
         Event::SessionNotResumed { agent, from, why } => format!("{agent} from {from}: {why}"),
         Event::SessionFound { agent, session_id } => format!("{agent}; session {session_id}"),
-        Event::Continued { agent, resets_ms } => format!("{agent}; limit reset {resets_ms}"),
+        Event::Continued { agent, due_ms } => format!("{agent}; due {due_ms}"),
         Event::NoteWritten { note } => format!(
             "{} {} by {}{}: {}",
             note.kind.name(),

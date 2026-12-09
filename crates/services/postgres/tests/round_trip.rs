@@ -154,15 +154,14 @@ fn a_reader_never_passes_an_event_whose_transaction_is_still_open() {
 }
 
 #[test]
-fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
+fn an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing() {
     use store::core::ids::{AgentId, GroupId, MachineId};
-    use store::core::model::{Account, AgentState, Role};
+    use store::core::model::{AgentState, Role};
     let db = Db::new();
     let store = db.store("vimes");
-    let account = Account {
-        runtime: "hex".into(),
-        machine: MachineId::new("local"),
-        name: None,
+    let account = serde_json::json!({"runtime": "hex", "machine": "local"});
+    let older = |json: serde_json::Value| -> Event {
+        serde_json::from_value(json).expect("an older build's event reads")
     };
     let mut events = batches();
     events.push(vec![
@@ -175,34 +174,61 @@ fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
             group: GroupId::new("watch"),
             role: Role::Arbiter,
             issue: Some(IssueId::new("ankh", "12")),
-            machine: account.machine.clone(),
+            machine: MachineId::new("local"),
             folder: None,
             secret_digest: None,
-            runtime: Some(account.runtime.clone()),
+            runtime: Some("hex".into()),
             model: None,
             session_id: None,
         },
-        Event::AgentChanged {
-            agent: AgentId::new("arbiter-1"),
-            state: AgentState::Errored {
-                line: "You've hit your 5-hour limit · resets 5:40pm".into(),
-                resets_ms: Some(1_700_000_600_000),
-            },
-            lost: false,
-        },
+        older(serde_json::json!({"AgentChanged": {
+            "agent": "arbiter-1",
+            "state": {"Errored": {
+                "line": "You've hit your 5-hour limit · resets 5:40pm",
+                "resets_ms": 1_700_000_600_000_u64,
+            }},
+            "lost": false,
+        }})),
+        older(serde_json::json!({"UsageRead": {
+            "account": account,
+            "window": {"window_mins": 300, "used": 100, "resets_ms": 1_700_000_600_000_u64,
+                "seen_ms": 1_700_000_000_000_u64, "source": "statusline", "identity": null},
+        }})),
+        older(serde_json::json!({"LimitReset": {
+            "account": account, "opens_ms": 1_700_000_660_000_u64,
+        }})),
     ]);
-    let (limited, world) = made(events.clone());
-    assert!(world.limits.contains_key(&account), "{:?}", world.limits);
-    block_on(store.commit(limited)).expect("a commit with a limit");
-    let kept = loaded(&store).expect("a load");
-    assert_eq!(kept.limits, world.limits);
-    assert_eq!(kept, world);
-
-    let opens_ms = world.limits[&account].opens_ms;
-    events.push(vec![Event::LimitReset { account, opens_ms }]);
-    let (mut ended, world) = made(events);
-    assert!(world.limits.is_empty());
-    block_on(store.commit(vec![ended.pop().expect("the end")])).expect("a commit of the end");
+    let (batch, world) = made(events);
+    assert!(world.agents[&AgentId::new("arbiter-1")].state.on_limit());
+    assert!(matches!(
+        world.agents[&AgentId::new("arbiter-1")].state,
+        AgentState::Errored { limit: true, .. }
+    ));
+    block_on(store.commit(batch)).expect("a commit");
+    let key = account.to_string();
+    let mut conn = db.conn();
+    db.rt
+        .block_on(async {
+            for (kind, body) in [
+                (
+                    "limit",
+                    r#"{"resets_ms": 1700000600000, "opens_ms": 1700000660000}"#,
+                ),
+                ("usage", r#"{"300": {"window_mins": 300, "used": 100}}"#),
+            ] {
+                sqlx::query(
+                    "INSERT INTO temet_work.facts (kind, key, body, updated_at)
+                     VALUES ($1, $2, $3::jsonb, now())",
+                )
+                .bind(kind)
+                .bind(&key)
+                .bind(body)
+                .execute(&mut conn)
+                .await?;
+            }
+            Ok::<_, sqlx::Error>(())
+        })
+        .expect("an older build's rows are written");
     assert_eq!(loaded(&store).expect("a load"), world);
 }
 

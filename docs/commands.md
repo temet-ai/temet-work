@@ -64,7 +64,6 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
-| `temet-work lift RUNTIME [MACHINE [ACCOUNT]]` | a person only: ends the usage limit recorded on RUNTIME's sign-in on MACHINE (`local` when left out), or on its `[[account]]` ACCOUNT, at once, and agents start there again (see "An account at its usage limit") | no issue: while that account has a limit recorded |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is one of the view's stage words: `new`, `refining`, `ready`, `working`, `in_review`, `fixing`, `arbitration`, `merging`, `done`; another word is refused with a list of them. Back to new the issue is refined again; back to ready a new author does it again from its plan (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
@@ -802,7 +801,7 @@ behind a proxy that adds TLS. `docs/privacy.md` lists what the page shows and to
   sitting idle, one that ends does not count toward `starts`, and a message to one queued
   before the hold, such as a fix, waits until the resume. A person can then talk to such an
   agent in its terminal without the daemon typing into it. An agent stopped on a usage
-  limit is still sent `continue` once the limit resets, since its turn is under way.
+  limit is still sent `continue` once its wait is over, since its turn is under way.
 - The trackers still sync, and stops the loop
   asks for, such as of an agent whose step is over, still go out.
 - A person's `move` is taken: the issue's agents are stopped and its folders released at
@@ -815,61 +814,26 @@ or `null`. A `hold` while the daemon is held, and a `resume` while it is not, ar
 with the reason. On `resume` the loop takes issues and places authors at once, and the
 next round starts what each issue's stage needs.
 
-## An account at its usage limit
+## An agent at its usage limit
 
-An account is one runtime on one machine, such as `claude on local`, since that is where
-the runtime's sign-in lives. When an agent's turn ends on a usage limit whose error line
-gives a reset time, every other agent of that runtime on that machine would meet the same
-limit, so the daemon starts no agent there until a minute after the reset, or a minute
-after the error when the reset it gave has already passed. An issue that would start one
-keeps its place, its refining slot or its work folder, and its agent starts at the first
-round after that, in the usual order. Agents of other runtimes, and of the same runtime on
-other machines, start as before. The agent that hit the limit is sent `continue` at the
-same time.
+The daemon keeps no usage limits and reads no usage. Whether a login has usage left changes
+whenever a person switches login, so the daemon starts every agent under the login that is
+current on its machine, or under the first `[[account]]` its `account` setting lists.
 
-A limit is held until its reset even when the sign-in behind it changes, because the daemon
-reads usage only while an agent of the account runs, and none starts while it is held. Once
-the machine's runtime is signed in to a login with usage left, a person ends it with
-`temet-work lift RUNTIME [MACHINE [ACCOUNT]]`, such as `temet-work lift claude mac`: the
-daemon logs the limit's end as its reset would, and agents start on the account at once.
+When an agent's turn ends on a usage limit, the daemon types `continue` into it 15 minutes
+later. When that turn ends on a limit too, it waits 30 minutes, then 60, and then 2 hours
+each time after that. A turn that goes through starts the count again. The reset time in
+the error line is not used, since the login may have changed by then. An error line is a
+usage limit when it says `limit` and does not name the context.
 
-The daemon also reads each account's usage windows before any agent meets the limit. Once
-a minute while an agent of a Claude Code or Codex account runs, it runs `temet-work
-account-limits RUNTIME` on the account's machine, which prints the windows the runtime last
-reported: for Claude Code the five-hour and seven-day windows its status line was given,
-and for Codex the windows `codex app-server` answers with. A window at 100% holds the
-account as a limit error does, until a minute after the window resets. The daemon logs a
-window only when its percent, its reset or the account's login changed, so the log holds
-each change and a replay keeps the same windows; a newer reading replaces an older one of
-the same window and never the other way round, and a reading of another login drops the
-windows of the login before it. A reading whose percent is not a number or is below 0,
-whose time is more than a minute ahead of the daemon's clock, or whose reset is further
-away than its window and an hour, is refused.
+The wait is counted from the time the error was logged and the number of limit errors in a
+row, both kept with the agent, so a daemon started again sends `continue` at the same time.
+While it waits, the agent is not reminded or stopped, and messages for it wait too. Other
+agents, on the same runtime and machine too, start as before. `status` lists the agent
+under Problems with its error line and when `continue` goes.
 
-`status` lists each account under `Accounts`, after the agents, on one line each, with the
-times in the daemon's time zone:
-
-```
-Accounts
-  claude local: held until 17:40; 5h 100% until 17:40, week 63% until Tue 09:00
-  codex mac: 5h 17% until 17:00, week 0% until 2026-12-10 08:27
-  claude lancre: no readings
-```
-
-A held account shows the reset it waits for first; starts resume a minute after it. Each
-window is named by its length (`5h`, `week`, else hours or days) with the percent used and
-its reset: the time alone for today, the day and time within six days, else the date. A
-window whose reset has passed shows as `5h reset` until a new reading comes. A window the
-runtime last reported more than ten minutes ago adds its age, `(read 25 min ago)`, since a
-Claude Code status line runs only while its agent works. An account with a live agent and no
-reading yet shows `no readings`, as does a Claude Code account whose status line a managed
-settings file replaces. The section is left out while there is no account to show.
-`status --json` gives each limit as `limits`, with its `runtime`, `machine`, `resets_ms` and
-`opens_ms`, the time starts resume, and each window as `usage`, with its `runtime`,
-`machine`, `mins`, `used`, `resets_ms` and `seen_ms`, the time the runtime last reported it.
-Limits and windows are kept in the database with the rest of the state, so a daemon started
-again holds them too, and a limit's end is an event (`LimitReset`). An error line with no
-reset time limits no account.
+Logs from older builds may hold `UsageRead` and `LimitReset` events. They are read and
+change nothing.
 
 ## Moving an issue
 
@@ -2416,24 +2380,14 @@ nothing when the files say nothing about the session, and exits 0 either way; a 
 build lacks exits 1 with the reason on standard error. The daemon runs it once a minute on
 each live agent's machine through herdr-core, and shows what it prints in the view
 (`docs/findings/session-usage.md`).
-The hidden command `temet-work account-limits RUNTIME` prints the usage windows the runtime
-last reported for the account signed in on the machine it runs on, one line of JSON each:
-`window_mins`, `used_percent`, `resets_at_s`, `seen_ms` (when these figures first came),
-`confirmed_ms` (when they last came), `source` and `identity`, a 16-digit digest of the
-login. For `claude` it reads the file the status line keeps, `limits/claude-DIGEST.json`
-under `$XDG_STATE_HOME/temet-work` (else `~/.local/state/temet-work`), where DIGEST is made
-from the Claude home (`CLAUDE_CONFIG_DIR`, else `~/.claude`); for `codex` it starts `codex
-app-server`, asks it for the account's rate limits and its login, and stops it, within 10 s.
-It prints nothing when there is nothing to print and exits 0; a read that fails exits 1 with
-the reason on standard error. The daemon runs it once a minute on each account's machine
-while an agent of the account runs.
 The hidden command `temet-work statusline RUNTIME` is the status line command each Claude
 Code agent starts with, given through `--settings` as `"${TEMET_WORK_BIN:-temet-work}"
 statusline claude`. Claude Code runs a status line through the person's login shell, which
 builds `PATH` again, so the daemon gives each agent on its own machine the path of its own
 `temet-work` in `TEMET_WORK_BIN`; an agent on another machine runs the `temet-work` on that
-machine's `PATH`. The command reads Claude Code's input on standard input, keeps its
-`rate_limits` in the file above, and then runs the person's own status line command with
+machine's `PATH`. The command reads Claude Code's input on standard input, keeps the
+session's cost in `sessions/claude-SESSION.json` under `$XDG_STATE_HOME/temet-work` (else
+`~/.local/state/temet-work`), and then runs the person's own status line command with
 the same input: the first `statusLine.command` in the project's `.claude/settings.local.json`,
 its `.claude/settings.json` and `settings.json` in the Claude home, run with `sh -c` in the
 project folder and `TEMET_WORK_STATUSLINE=1` set. It writes that command's output and exits

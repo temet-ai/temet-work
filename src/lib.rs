@@ -225,13 +225,11 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
     #[cfg(feature = "harness-claude")]
     part.add(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-claude")]
-    part.add_reader(Box::new(claude::harness::Claude));
+    part.add_status_lines(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-claude")]
     part.add_corpus(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-codex")]
     part.add(Box::new(codex::harness::Codex));
-    #[cfg(feature = "harness-codex")]
-    part.add_reader(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-codex")]
     part.add_corpus(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-gemini")]
@@ -461,26 +459,6 @@ pub fn state_dir() -> std::path::PathBuf {
         })
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("temet-work")
-}
-
-/// The usage windows the runtime `runtime` last reported for the account signed in
-/// on this machine, one JSON line each. `temet-work account-limits` runs this.
-#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
-pub fn account_limits(runtime: &str) -> Result<Vec<String>, String> {
-    #[cfg(feature = "harness")]
-    {
-        harnesses()
-            .limits(runtime, &state_dir(), now_ms())?
-            .iter()
-            .map(|r| serde_json::to_string(r).map_err(|e| e.to_string()))
-            .collect()
-    }
-    #[cfg(not(feature = "harness"))]
-    {
-        Err(format!(
-            "no runtime \"{runtime}\" in this build: it was built without runtimes"
-        ))
-    }
 }
 
 /// What the status line command of the runtime `runtime` gives for `input`:

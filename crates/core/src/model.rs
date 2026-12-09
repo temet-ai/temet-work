@@ -578,10 +578,15 @@ pub enum AgentState {
     Errored {
         /// The line its turn ended on; empty when no line named the error.
         line: String,
-        /// When the limit the line names resets, in milliseconds since 1970,
-        /// when the line gives a time that can be read.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        resets_ms: Option<u64>,
+        /// Whether the line names a usage limit, so the daemon sends `continue`
+        /// later ([`Agent::continue_ms`]); an older log's reset time reads as true.
+        #[serde(
+            default,
+            alias = "resets_ms",
+            deserialize_with = "limit_flag",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        limit: bool,
     },
     /// The session has ended.
     Ended,
@@ -619,10 +624,14 @@ pub struct Agent {
     /// The SHA-256 digest of the secret it was started with; none for an agent
     /// started before agents had secrets, which is taken by its id.
     pub secret_digest: Option<crate::sender::Digest>,
-    /// The reset time of the last limit the daemon sent it `continue` after, so
-    /// the same limit coming back is not continued again.
+    /// How many of its turns in a row ended on a usage limit; a turn that goes
+    /// through sets it back to 0.
     #[serde(default)]
-    pub continued: Option<u64>,
+    pub limits_in_row: u32,
+    /// When its last turn ended on a usage limit, in milliseconds since 1970;
+    /// none when that event was applied without a time.
+    #[serde(default)]
+    pub limited_ms: Option<u64>,
     /// Whether its session ended while its issue still waited on it
     /// ([`crate::world::World::waiting_on`]) and its program was not lost. Only
     /// such agents count toward the `starts` limit.
@@ -825,7 +834,7 @@ pub struct DiskReading {
 
 /// Where a runtime's sign-in lives: one runtime on one machine, and the name of an
 /// account the machine file declares ([`AccountFolder`]), none for the daemon's own
-/// sign-in. Agents under the same account share its usage limits.
+/// sign-in.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -860,16 +869,15 @@ impl std::fmt::Display for Account {
     }
 }
 
-/// A usage limit an account hit: no agent starts on it until `opens_ms`
-/// ([`crate::World::limits`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Limit {
-    /// When the limit resets, as the agent's error line gave it, in
-    /// milliseconds since 1970.
-    pub resets_ms: u64,
-    /// When agents may start on the account again: a minute past the later of
-    /// the reset and the error ([`crate::limit::RESET_GRACE_MS`]).
-    pub opens_ms: u64,
+/// The daemon's clock and its offset from UTC, put in the world by the host at
+/// each batch ([`crate::Host::advance`]) for what `status` shows. It is not
+/// built from events.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    /// The time of the latest batch, in milliseconds since 1970.
+    pub now_ms: u64,
+    /// The daemon's time zone at that time, in seconds east of UTC.
+    pub offset_s: i32,
 }
 
 /// The latest reading of an agent's session from its runtime's file on the agent's
@@ -894,25 +902,38 @@ pub struct Reading {
     pub cost_cents: Option<u64>,
 }
 
+/// Reads an errored state's `limit`: a flag, or an older log's reset time,
+/// which named a usage limit.
+fn limit_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Named(bool),
+        Reset(Option<u64>),
+    }
+    Ok(match <Flag as serde::Deserialize>::deserialize(d)? {
+        Flag::Named(limit) => limit,
+        Flag::Reset(reset) => reset.is_some(),
+    })
+}
+
 impl AgentState {
-    /// When the limit an agent in this state waits on resets, when its turn
-    /// ended in an error whose reset time is later than `continued`. `None` for
-    /// any other state, and such an agent is treated as idle.
-    pub fn limit_reset(&self, continued: Option<u64>) -> Option<u64> {
-        match self {
-            Self::Errored {
-                resets_ms: Some(at),
-                ..
-            } if continued.is_none_or(|done| *at > done) => Some(*at),
-            _ => None,
-        }
+    /// Whether its turn ended on a usage limit.
+    pub fn on_limit(&self) -> bool {
+        matches!(self, Self::Errored { limit: true, .. })
     }
 }
 
 impl Agent {
-    /// When the limit this agent waits on resets ([`AgentState::limit_reset`]).
-    pub fn limit_reset(&self) -> Option<u64> {
-        self.state.limit_reset(self.continued)
+    /// When the daemon sends `continue` to this agent, whose turn ended on a
+    /// usage limit: [`crate::limit::wait_ms`] after that turn ended, or at once
+    /// when its time is not known. `None` for an agent in any other state.
+    pub fn continue_ms(&self) -> Option<u64> {
+        self.state.on_limit().then(|| {
+            self.limited_ms.map_or(0, |at| {
+                at.saturating_add(crate::limit::wait_ms(self.limits_in_row))
+            })
+        })
     }
 
     /// Whether it works on `issue`: it is on it, has not ended, and no person

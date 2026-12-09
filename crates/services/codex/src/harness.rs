@@ -7,7 +7,6 @@ use std::path::Path;
 use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
 pub mod input;
-pub mod limits;
 pub mod usage;
 
 /// The models Codex takes, as patterns.
@@ -451,18 +450,6 @@ pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp);
         format!("cannot write {}: {e}", file.display())
     })
-}
-
-/// Codex's accounts are asked of its app server ([`limits`]).
-impl ::harness::AccountReader for Codex {
-    fn id(&self) -> &'static str {
-        "codex"
-    }
-
-    /// The account's windows, asked of `codex app-server` ([`limits::read`]).
-    fn limits(&self, _state: &Path, now_ms: u64) -> Result<Vec<::harness::RawReading>, String> {
-        limits::read(now_ms)
-    }
 }
 
 /// Whether session `id` can be resumed in `folder` with Codex's files under

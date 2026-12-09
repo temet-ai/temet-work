@@ -345,11 +345,11 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
 }
 
 /// A lost author's session is in the folder of the account it started under,
-/// so the author that carries it on starts under that account, even while
-/// that account is limited and another listed one is free.
+/// so the author that carries it on starts under that account, not the first
+/// listed one.
 #[test]
-fn a_resumed_session_keeps_the_lost_agents_account_even_when_it_is_limited() {
-    use crate::model::{Account, AgentAccount, Limit};
+fn a_resumed_session_keeps_the_lost_agents_account() {
+    use crate::model::AgentAccount;
     let mut w = planned();
     for (name, folder) in [
         ("work", "/home/vimes/.alpha-work"),
@@ -387,17 +387,6 @@ fn a_resumed_session_keeps_the_lost_agents_account_even_when_it_is_limited() {
             account: home.clone(),
         },
     );
-    w.limits.insert(
-        Account {
-            runtime: "alpha".into(),
-            machine: MachineId::new("pseudopolis"),
-            name: Some("home".into()),
-        },
-        Limit {
-            resets_ms: 3 * HOUR,
-            opens_ms: 3 * HOUR + MINUTE,
-        },
-    );
     w.apply_at(HOUR, &lost("author-1"));
     let launch = w
         .launch(
@@ -409,36 +398,25 @@ fn a_resumed_session_keeps_the_lost_agents_account_even_when_it_is_limited() {
         .expect("a launch");
     assert!(launch.resume.is_some(), "it carries on author-1's session");
     assert_eq!(launch.account, Some(home));
-    let start = next_start();
-    assert!(
-        w.waits_for_limit(&start),
-        "the start waits for home, the account it would start under"
-    );
-    w.limits.clear();
-    w.limits.insert(account("alpha", Some("work")), limit());
-    assert!(
-        !w.waits_for_limit(&start),
-        "work's limit does not hold back a start under home"
+    assert_eq!(
+        w.account_of_start(&next_start()),
+        Some(account("alpha", Some("home")))
     );
 }
 
-/// A lost agent that ran on the daemon's own sign-in carries on there, so it
-/// is not held back while every listed account is limited.
+/// A lost agent that ran on the daemon's own sign-in carries on there, not
+/// under the listed accounts.
 #[test]
-fn a_resumed_session_on_the_daemons_own_sign_in_does_not_wait_for_the_listed_accounts() {
+fn a_resumed_session_on_the_daemons_own_sign_in_stays_on_it() {
     let mut w = with_two_accounts();
     w.apply_at(0, &author("author-1", None, Some(SESSION)));
-    w.limits.insert(account("alpha", Some("work")), limit());
-    w.limits.insert(account("alpha", Some("home")), limit());
     w.apply_at(HOUR, &lost("author-1"));
-    assert!(!w.waits_for_limit(&next_start()));
     let launch = next_author(&w);
     assert!(launch.resume.is_some(), "it carries on author-1's session");
     assert_eq!(launch.account, None, "on the daemon's own sign-in");
-    w.limits.insert(account("alpha", None), limit());
-    assert!(
-        w.waits_for_limit(&next_start()),
-        "it waits once its own sign-in is limited"
+    assert_eq!(
+        w.account_of_start(&next_start()),
+        Some(account("alpha", None))
     );
 }
 
@@ -456,13 +434,6 @@ fn account(runtime: &str, name: Option<&str>) -> crate::model::Account {
         runtime: runtime.into(),
         machine: MachineId::new("pseudopolis"),
         name: name.map(String::from),
-    }
-}
-
-fn limit() -> crate::model::Limit {
-    crate::model::Limit {
-        resets_ms: 3 * HOUR,
-        opens_ms: 3 * HOUR + MINUTE,
     }
 }
 

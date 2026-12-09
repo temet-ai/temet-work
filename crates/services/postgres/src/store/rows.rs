@@ -14,8 +14,8 @@ use ::store::core::ids::{
 };
 use ::store::core::model::{
     Account, AccountFolder, Agent, Area, Channel, ClientLease, Decision, DecisionKind, Folder,
-    FolderKind, Group, Investigation, Issue, IssueStep, IssueWorkflow, Limit, Note, Plan, Project,
-    Review, Role, Rule,
+    FolderKind, Group, Investigation, Issue, IssueStep, IssueWorkflow, Note, Plan, Project, Review,
+    Role, Rule,
 };
 use ::store::core::offering::{Analysis, Fall, Offering};
 use ::store::core::records::{Record, Text};
@@ -90,16 +90,8 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::StoppedIssue(i) => fact("stopped_issue", i),
         ObjectKey::MachineSlots(m) => fact("machine_slots", m),
         ObjectKey::SlotHolder(i) => fact("slot_holder", i),
-        ObjectKey::Limit(a) => fact(
-            "limit",
-            serde_json::to_string(a).unwrap_or_else(|_| String::new()),
-        ),
         ObjectKey::Health(a) => fact(
             "account_health",
-            serde_json::to_string(a).unwrap_or_else(|_| String::new()),
-        ),
-        ObjectKey::Usage(a) => fact(
-            "usage",
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
         ),
         ObjectKey::Account(name) => fact("account", name),
@@ -215,9 +207,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::StoppedIssue(v) => to(v)?,
         Object::MachineSlots(v) => to(v)?,
         Object::SlotHolder(v) => to(v)?,
-        Object::Limit(v) => to(v)?,
         Object::Health(v) => to(v)?,
-        Object::Usage(v) => to(v)?,
         Object::Account(v) => to(v)?,
         Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
@@ -314,22 +304,11 @@ pub(crate) fn get(
             ObjectKey::SlotHolder(issue_id(key)?),
             Object::SlotHolder(from::<MachineId>(v)?),
         ),
-        ("facts", "limit") => {
-            let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;
-            (ObjectKey::Limit(account), Object::Limit(from::<Limit>(v)?))
-        }
         ("facts", "account_health") => {
             let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;
             (
                 ObjectKey::Health(account),
                 Object::Health(from::<::store::core::outage::Health>(v)?),
-            )
-        }
-        ("facts", "usage") => {
-            let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;
-            (
-                ObjectKey::Usage(account),
-                Object::Usage(from::<::store::core::usage::Windows>(v)?),
             )
         }
         ("facts", "account") => (
@@ -619,17 +598,6 @@ mod tests {
                 Object::SlotHolder(MachineId::new("sto-lat")),
             ),
             (
-                ObjectKey::Limit(Account {
-                    runtime: "claude".into(),
-                    machine: MachineId::new("sto-lat"),
-                    name: None,
-                }),
-                Object::Limit(Limit {
-                    resets_ms: 60_000,
-                    opens_ms: 120_000,
-                }),
-            ),
-            (
                 ObjectKey::Health(Account::of("hex", MachineId::new("sto-lat"))),
                 Object::Health(::store::core::outage::Health {
                     failures: 3,
@@ -642,27 +610,6 @@ mod tests {
                     }),
                     agent: Some(AgentId::new("refiner-3")),
                 }),
-            ),
-            (
-                ObjectKey::Usage(Account {
-                    runtime: "claude".into(),
-                    machine: MachineId::new("sto-lat"),
-                    name: None,
-                }),
-                Object::Usage(
-                    [(
-                        300,
-                        ::store::core::usage::Window {
-                            window_mins: 300,
-                            used: 42,
-                            resets_ms: 18_000_000,
-                            seen_ms: 60_000,
-                            source: "statusline".into(),
-                            identity: Some("a1b2c3d4e5f60718".into()),
-                        },
-                    )]
-                    .into(),
-                ),
             ),
             (
                 ObjectKey::Account("night".into()),

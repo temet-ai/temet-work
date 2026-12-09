@@ -31,7 +31,6 @@ fn main() -> ExitCode {
         Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
-        Some("account-limits") => return account_limits(&args[1..]),
         Some("statusline") => return statusline(&args[1..]),
         Some("has-session") => return has_session(&args[1..]),
         Some("ext") => return ext(&args[1..]),
@@ -683,26 +682,8 @@ fn agent_usage(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work account-limits RUNTIME` (hidden): prints the usage windows the runtime
-/// last reported for the account signed in on this machine, one JSON line each.
-/// Exits 2 on bad arguments, and 1 with the reason when the read fails.
-fn account_limits(args: &[String]) -> ExitCode {
-    let [runtime] = args else {
-        eprintln!("temet-work account-limits RUNTIME");
-        return ExitCode::from(2);
-    };
-    match temet_work::account_limits(runtime) {
-        Ok(lines) if lines.is_empty() => ExitCode::SUCCESS,
-        Ok(lines) => output(&lines.join("\n")),
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
 /// `temet-work statusline RUNTIME` (hidden): the status line command each agent of the
-/// runtime starts with. It keeps the usage windows from standard input, then runs the
+/// runtime starts with. It keeps what it reads later from standard input, then runs the
 /// person's own status line command, if any, with the same input.
 fn statusline(args: &[String]) -> ExitCode {
     use std::io::{Read, Write};

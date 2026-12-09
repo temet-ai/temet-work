@@ -1,18 +1,17 @@
-//! An account's usage limit, through the daemon on the fake runner: after a limit
-//! error with a reset time, no agent of that runtime starts on that machine before
-//! the reset, `status` lists the limit, and a restarted daemon holds it too.
+//! An agent whose turn ends on a usage limit, through the daemon on the fake runner:
+//! no other start waits on it, it is sent `continue` 15, 30 and 60 minutes after each
+//! limit error in a row and then every 2 hours, and a restarted daemon keeps that wait.
 
 use runner::TerminalId;
 use temet_work_core::Event;
-use temet_work_core::model::{Account, Limit};
+use temet_work_core::ids::AgentId;
 
 use super::*;
 
 /// The line the fake's refiner ends its turn on at 16:40.
 const LIMIT: &str = "You've hit your 5-hour limit · resets 5:40pm";
 
-/// 27 November 2026 at `hh:mm:ss` in UTC, the zone the runner reads reset
-/// times in here, in milliseconds since 1970.
+/// `hh:mm:ss` in UTC on the test's day, in milliseconds since 1970.
 fn nov27(hh: i8, mm: i8, ss: i8) -> u64 {
     let ms = jiff::tz::TimeZone::UTC
         .to_zoned_datetime(jiff::civil::date(2026, 11, 27).at(hh, mm, ss, 0))
@@ -22,13 +21,14 @@ fn nov27(hh: i8, mm: i8, ss: i8) -> u64 {
     u64::try_from(ms).expect("after 1970")
 }
 
+const MINUTE: u64 = 60_000;
+
 /// [`CONFIG`] with the group refining two issues at once.
 fn config() -> String {
     format!("{CONFIG}refining_at_once = 2\n")
 }
 
-/// A host on `world` whose runner reads reset times in UTC and runs `fake`,
-/// with `tracker` as its tracker.
+/// A host on `world` whose runner runs `fake`, with `tracker` as its tracker.
 fn limited_host(world: World, tracker: &Titled, fake: &FakeRunner) -> Host {
     host_running(
         world,
@@ -57,23 +57,20 @@ fn fake_starts(events: &[(u64, Event)]) -> Vec<String> {
         .collect()
 }
 
-fn the_limit() -> (Account, Limit) {
-    (
-        Account {
-            runtime: "fake".into(),
-            machine: temet_work_core::ids::MachineId::new("local"),
-            name: None,
-        },
-        Limit {
-            resets_ms: nov27(17, 40, 0),
-            opens_ms: nov27(17, 41, 0),
-        },
-    )
+/// When the daemon sent `continue` to `agent`, in the order it did.
+fn continued(host: &Host, agent: &AgentId) -> Vec<u64> {
+    host.logged()
+        .iter()
+        .filter_map(|(at, e)| match e {
+            Event::Continued { agent: a, .. } if a == agent => Some(*at),
+            _ => None,
+        })
+        .collect()
 }
 
-/// ankh#1's refiner hits the limit at 16:40, and ankh#2 is synced at 16:45
-/// and taken for refining: the host, the tracker and the fake runner.
-fn limited_at_16_45() -> (Host, Titled, FakeRunner) {
+/// ankh#1's refiner hits the limit at 16:40, and each turn it is continued into
+/// ends on the limit again: the host, the tracker and the fake runner.
+fn limited_at_16_40() -> (Host, Titled, FakeRunner) {
     let tracker = Titled::default();
     tracker
         .fake
@@ -85,14 +82,36 @@ fn limited_at_16_45() -> (Host, Titled, FakeRunner) {
     let mut host = limited_host(world(), &tracker, &fake);
     host.advance(nov27(16, 30, 0)).expect("advance");
     assert_eq!(fake_starts(host.logged()), ["refiner-1", "investigator-1"]);
-    fake.clone().end_in_error(&TerminalId("t1".into()), LIMIT);
+    let t1 = TerminalId("t1".into());
+    fake.clone().end_in_error(&t1, LIMIT);
+    fake.clone().keep_failing(&t1);
     host.advance(nov27(16, 40, 0)).expect("advance");
-    let (account, limit) = the_limit();
-    assert_eq!(
-        host.world().limits.get(&account),
-        Some(&limit),
-        "the refiner's account is limited until a minute after the reset"
+    assert!(
+        host.world().agents[&AgentId::new("refiner-1")]
+            .state
+            .on_limit()
     );
+    (host, tracker, fake)
+}
+
+/// Advances `host` to `due`, the time `continue` is due, and on until the turn it
+/// started has ended on the limit again: the time of that error.
+fn continue_at(host: &mut Host, due: u64) -> u64 {
+    let refiner = AgentId::new("refiner-1");
+    let before = continued(host, &refiner).len();
+    host.advance(due - 1_000).expect("advance");
+    assert_eq!(continued(host, &refiner).len(), before, "not before {due}");
+    host.advance(due).expect("advance");
+    assert_eq!(continued(host, &refiner).len(), before + 1, "at {due}");
+    host.advance(due + 30_000).expect("advance");
+    host.advance(due + MINUTE).expect("advance");
+    assert!(host.world().agents[&refiner].state.on_limit());
+    due + MINUTE
+}
+
+#[test]
+fn a_limit_holds_back_no_other_start_and_status_shows_no_accounts() {
+    let (mut host, tracker, _fake) = limited_at_16_40();
     tracker
         .fake
         .lock()
@@ -100,229 +119,51 @@ fn limited_at_16_45() -> (Host, Titled, FakeRunner) {
         .issues
         .push(tracked("city/ankh", "2", 2));
     host.advance(nov27(16, 45, 0)).expect("advance");
-    let two = IssueId::new("ankh", "2");
     assert_eq!(
-        host.world().issues[&two].stage,
-        Stage::Refining,
-        "taken for refining: it holds its place"
+        fake_starts(host.logged()),
+        ["refiner-1", "investigator-1", "refiner-2"],
+        "ankh#2's refiner starts at once on the same runtime and machine"
     );
-    (host, tracker, fake)
-}
-
-#[test]
-fn no_agent_of_a_limited_runtime_starts_before_the_reset() {
-    let (mut host, _tracker, _fake) = limited_at_16_45();
-    for at in [
-        nov27(16, 45, 30),
-        nov27(17, 0, 0),
-        nov27(17, 40, 0),
-        nov27(17, 40, 59),
-    ] {
-        host.advance(at).expect("advance");
-        assert_eq!(
-            fake_starts(host.logged()),
-            ["refiner-1", "investigator-1"],
-            "nothing more starts on fake by {at}"
-        );
-    }
     let text = temet_work_core::text::text(host.world(), host.problems());
-    assert!(
-        text.contains("Accounts\n  fake local: held until 17:40\n"),
-        "{text}"
-    );
-    let view = temet_work_core::view::View::new(host.world(), host.problems());
-    assert_eq!(view.accounts.limits.len(), 1, "{:?}", view.accounts.limits);
-
-    let before = host.logged().len();
-    host.advance(nov27(17, 41, 0)).expect("advance");
-    let batch = &host.logged()[before..];
-    let reset = batch
-        .iter()
-        .position(|(_, e)| matches!(e, Event::LimitReset { .. }))
-        .unwrap_or_else(|| panic!("no LimitReset in {batch:?}"));
-    let started = batch
-        .iter()
-        .position(|(_, e)| {
-            matches!(e, Event::AgentStarted { issue: Some(i), .. } if *i == IssueId::new("ankh", "2"))
-        })
-        .unwrap_or_else(|| panic!("ankh#2's refiner did not start in {batch:?}"));
-    assert!(reset < started, "{batch:?}");
-    assert!(host.world().limits.is_empty());
-    let text = temet_work_core::text::text(host.world(), host.problems());
+    assert!(!text.contains("Accounts"), "{text}");
     assert!(!text.contains("held until"), "{text}");
 }
 
 #[test]
-fn a_daemon_started_again_during_a_limit_keeps_it() {
-    let (host, tracker, fake) = limited_at_16_45();
+fn a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours() {
+    let (mut host, _tracker, _fake) = limited_at_16_40();
+    let mut errored = nov27(16, 40, 0);
+    let mut waits = Vec::new();
+    for wait in [15, 30, 60, 120, 120] {
+        let again = continue_at(&mut host, errored + wait * MINUTE);
+        waits.push((again - MINUTE - errored) / MINUTE);
+        errored = again;
+    }
+    assert_eq!(waits, [15, 30, 60, 120, 120]);
+    let refiners: Vec<String> = fake_starts(host.logged())
+        .into_iter()
+        .filter(|a| a.starts_with("refiner"))
+        .collect();
+    assert_eq!(
+        refiners,
+        ["refiner-1"],
+        "the same refiner, never a new start"
+    );
+}
+
+#[test]
+fn a_daemon_started_again_keeps_the_wait() {
+    let (mut host, tracker, fake) = limited_at_16_40();
+    let errored = continue_at(&mut host, nov27(16, 55, 0));
+    let refiner = AgentId::new("refiner-1");
+    let due = errored + 30 * MINUTE;
+    assert_eq!(host.world().agents[&refiner].continue_ms(), Some(due));
+    assert_eq!(replayed(&host).agents[&refiner].continue_ms(), Some(due));
     let mut again = limited_host(restarted(&host), &tracker, &fake);
-    let (account, limit) = the_limit();
-    assert_eq!(again.world().limits.get(&account), Some(&limit));
-    again.advance(nov27(17, 40, 59)).expect("advance");
-    assert!(
-        fake_starts(again.logged()).is_empty(),
-        "{:?}",
-        again.logged()
-    );
-    again.advance(nov27(17, 41, 0)).expect("advance");
-    assert!(again.world().limits.is_empty());
-    assert_eq!(fake_starts(again.logged()).len(), 1, "ankh#2's refiner");
-
-    assert_eq!(replayed(&host).limits, host.world().limits);
-}
-
-/// The fake runtime, with a reader of its account's usage windows.
-struct ReadsLimits;
-
-impl harness::Harness for ReadsLimits {
-    fn id(&self) -> &'static str {
-        "fake"
-    }
-
-    fn is_default(&self) -> bool {
-        true
-    }
-
-    fn takes(&self) -> harness::Takes {
-        FakeHarness.takes()
-    }
-
-    fn program(&self, brief: &harness::Brief) -> harness::Program {
-        FakeHarness.program(brief)
-    }
-
-    fn trust_program(&self, folder: &std::path::Path) -> Option<harness::Program> {
-        FakeHarness.trust_program(folder)
-    }
-}
-
-impl harness::AccountReader for ReadsLimits {
-    fn id(&self) -> &'static str {
-        "fake"
-    }
-
-    fn limits(
-        &self,
-        _state: &std::path::Path,
-        _now_ms: u64,
-    ) -> Result<Vec<harness::RawReading>, String> {
-        Ok(Vec::new())
-    }
-}
-
-#[test]
-fn a_window_read_at_100_holds_back_a_start_until_a_minute_after_its_reset() {
-    let tracker = Titled::default();
-    tracker
-        .fake
-        .lock()
-        .expect("fake")
-        .issues
-        .push(tracked("city/ankh", "1", 1));
-    let full = format!(
-        "{{\"window_mins\":300,\"used_percent\":100,\"resets_at_s\":{},\"seen_ms\":{},\
-         \"confirmed_ms\":{},\"source\":\"statusline\"}}\n",
-        nov27(17, 40, 0) / 1000,
-        nov27(16, 30, 0),
-        nov27(16, 30, 0)
-    );
-    let fake = fake_runner().prints("account-limits", &full);
-    let mut runtimes = harness::Harnesses::default();
-    runtimes.add(Box::new(ReadsLimits));
-    runtimes.add_reader(Box::new(ReadsLimits));
-    let mut host = host_running(
-        world(),
-        runtimes,
-        &config(),
-        None,
-        Box::new(tracker.clone()),
-        runner::Runners::default().zone(jiff::tz::TimeZone::UTC),
-        fake.clone(),
-    )
-    .0;
-    host.advance(nov27(16, 30, 0)).expect("advance");
-    assert_eq!(fake_starts(host.logged()), ["refiner-1", "investigator-1"]);
-    host.advance(nov27(16, 31, 0)).expect("advance");
-    let (account, limit) = the_limit();
-    assert_eq!(
-        host.world().limits.get(&account),
-        Some(&limit),
-        "a window at 100% holds the account as a limit error does"
-    );
-    tracker
-        .fake
-        .lock()
-        .expect("fake")
-        .issues
-        .push(tracked("city/ankh", "2", 2));
-    for at in [nov27(16, 45, 0), nov27(17, 40, 0), nov27(17, 40, 59)] {
-        host.advance(at).expect("advance");
-        assert_eq!(
-            fake_starts(host.logged()),
-            ["refiner-1", "investigator-1"],
-            "nothing more starts on fake by {at}"
-        );
-        let text = temet_work_core::text::text(host.world(), host.problems());
-        let shown = if at < nov27(17, 40, 0) {
-            "  fake local: held until 17:40; 5h 100% until 17:40"
-        } else {
-            "  fake local: held until 17:40; 5h reset"
-        };
-        assert!(text.contains(shown), "{text}");
-    }
-    host.advance(nov27(17, 41, 0)).expect("advance");
-    assert!(host.world().limits.is_empty());
-    assert_eq!(
-        fake_starts(host.logged()),
-        ["refiner-1", "investigator-1", "refiner-2"],
-        "ankh#2's refiner starts in the first round after the reset"
-    );
-    let read = host
-        .logged()
-        .iter()
-        .filter(|(_, e)| matches!(e, Event::UsageRead { .. }))
-        .count();
-    assert_eq!(read, 1);
-    assert_eq!(replayed(&host).usage, host.world().usage);
-}
-
-#[test]
-fn a_status_asked_after_a_quiet_stretch_past_the_reset_shows_reset() {
-    use temet_work::socket::{Reply, answer};
-    use temet_work_core::model::Account;
-    use temet_work_core::usage::{RawReading, check};
-    let tracker = Titled::default();
-    let fake = fake_runner();
-    let mut host = limited_host(world(), &tracker, &fake);
-    let account = Account {
-        runtime: "fake".into(),
-        machine: temet_work_core::ids::MachineId::new("local"),
-        name: None,
-    };
-    let raw = RawReading {
-        window_mins: 300,
-        used_percent: 42.0,
-        resets_at_s: i64::try_from(nov27(17, 40, 0) / 1000).expect("seconds"),
-        seen_ms: nov27(16, 30, 0),
-        confirmed_ms: nov27(16, 30, 0),
-        source: "statusline".into(),
-        identity: None,
-    };
-    let window = check(&raw, nov27(16, 30, 0)).expect("a window");
-    host.handle(nov27(16, 30, 0), Event::UsageRead { account, window })
-        .expect("logged");
-    host.advance(nov27(16, 30, 0)).expect("advance");
-    let status = |host: &mut Host, at| {
-        let request = temet_work_core::Request::new(None, temet_work_core::Command::Status);
-        match answer(host, at, &request, &temet_work_core::Peer::Person).expect("answer") {
-            Reply::Done { text } => text,
-            other => panic!("{other:?}"),
-        }
-    };
-    assert!(
-        status(&mut host, nov27(16, 31, 0)).contains("  fake local: 5h 42% until 17:40\n"),
-        "before the reset"
-    );
-    let text = status(&mut host, nov27(18, 30, 0));
-    assert!(text.contains("  fake local: 5h reset\n"), "{text}");
+    assert_eq!(again.world().agents[&refiner].continue_ms(), Some(due));
+    fake.clone().reconnect();
+    again.advance(due - 1_000).expect("advance");
+    assert!(continued(&again, &refiner).is_empty());
+    again.advance(due).expect("advance");
+    assert_eq!(continued(&again, &refiner), [due]);
 }

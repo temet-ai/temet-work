@@ -527,65 +527,78 @@ fn replaying_the_log_keeps_an_agent_whose_terminal_never_started_ended_and_count
 }
 
 #[test]
-fn replaying_the_log_keeps_an_agents_limit_and_the_reset_it_was_continued_after() {
+fn an_older_logs_limit_lines_replay_and_the_agent_waits_15_minutes_from_its_error() {
+    use std::io::Write as _;
     use store::core::ids::AgentId;
-    use store::core::model::{AgentState, Role};
+    use store::core::model::Role;
     let p = path("agent-limit");
     let author = AgentId::new("author-1");
-    let limited = Event::AgentChanged {
-        agent: author.clone(),
-        state: AgentState::Errored {
-            line: "You've hit your 5-hour limit · resets 5:40pm".into(),
-            resets_ms: Some(1_796_060_400_000),
-        },
-        lost: false,
-    };
+    let at = 1_796_060_400_000;
     let mut events = events();
-    events.extend([
-        Event::AgentStarted {
-            effort: None,
-            brief: None,
-            base: None,
-            issue_text: None,
-            agent: author.clone(),
-            group: GroupId::new("watch"),
-            role: Role::Author,
-            issue: Some(IssueId::new("ankh", "1")),
-            machine: MachineId::new("morpork"),
-            folder: Some(FolderId::new("f1")),
-            secret_digest: None,
-            runtime: None,
-            model: None,
-            session_id: None,
-        },
-        limited.clone(),
-    ]);
+    events.push(Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: author.clone(),
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: Some(IssueId::new("ankh", "1")),
+        machine: MachineId::new("morpork"),
+        folder: Some(FolderId::new("f1")),
+        secret_digest: None,
+        runtime: Some("hex".into()),
+        model: None,
+        session_id: None,
+    });
     let (mut log, _) = Log::open(&p).expect("open");
     for e in &events {
-        log.append(0, e).expect("append");
+        log.append(at, e).expect("append");
     }
     drop(log);
-    let (mut log, entries) = Log::open(&p).expect("reopen");
-    let world = replay(&entries);
-    assert_eq!(world, applied(0, &events));
-    assert_eq!(world.agents[&author].limit_reset(), Some(1_796_060_400_000));
-
-    let more = [
-        Event::Continued {
-            agent: author.clone(),
-            resets_ms: 1_796_060_400_000,
-        },
-        limited,
+    let account = serde_json::json!({"runtime": "hex", "machine": "morpork"});
+    let older = [
+        serde_json::json!({"AgentChanged": {
+            "agent": "author-1",
+            "state": {"Errored": {
+                "line": "You've hit your 5-hour limit · resets 5:40pm",
+                "resets_ms": at + 3_600_000,
+            }},
+            "lost": false,
+        }}),
+        serde_json::json!({"UsageRead": {
+            "account": account,
+            "window": {"window_mins": 300, "used": 100, "resets_ms": at + 3_600_000,
+                "seen_ms": at, "source": "statusline", "identity": "a1b2c3d4e5f60718"},
+        }}),
+        serde_json::json!({"LimitReset": {"account": account, "opens_ms": at + 3_660_000}}),
     ];
-    for e in &more {
-        log.append(0, e).expect("append");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&p)
+        .expect("the log opens");
+    for (n, event) in older.iter().enumerate() {
+        let seq = events.len() + n + 1;
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"seq": seq, "at_ms": at, "event": event})
+        )
+        .expect("an older build's line is written");
     }
-    events.extend(more);
-    drop(log);
-    let world = replay(&Log::read(&p).expect("read"));
-    assert_eq!(world, applied(0, &events));
-    assert_eq!(world.agents[&author].continued, Some(1_796_060_400_000));
-    assert_eq!(world.agents[&author].limit_reset(), None);
+    drop(file);
+    let entries = Log::read(&p).expect("an older build's lines read");
+    assert_eq!(entries.len(), events.len() + older.len());
+    events.extend(entries[events.len()..].iter().map(|e| e.event.clone()));
+    let world = replay(&entries);
+    assert_eq!(world, applied(at, &events));
+    let agent = &world.agents[&author];
+    assert!(agent.state.on_limit());
+    assert_eq!(
+        agent.continue_ms(),
+        Some(at + 15 * 60_000),
+        "15 minutes after the error, not after the reset its line gave"
+    );
 }
 
 #[test]

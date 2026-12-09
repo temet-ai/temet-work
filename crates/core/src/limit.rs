@@ -1,145 +1,61 @@
-//! Usage limits on accounts. The world records an account's limit from an
-//! agent's limit error, starts no agent on the account until a minute after the
-//! reset, and logs the end of the limit ([`crate::Event::LimitReset`]).
+//! Agents whose turn ended on a usage limit. The daemon keeps no limit of its
+//! own: it sends such an agent `continue` after a wait that grows with each turn
+//! in a row that ends on a limit ([`wait_ms`]).
 
-use crate::accounts::Pick;
-use crate::effect::Effect;
 use crate::event::Event;
-use crate::model::{Account, AgentState, Limit, Role, Step};
+use crate::ids::AgentId;
+use crate::model::AgentState;
 use crate::world::World;
 
-/// How long after a limit's reset, in milliseconds, agents start on its account
-/// again and the errored agent is sent `continue`.
-pub const RESET_GRACE_MS: u64 = 60_000;
+/// One minute, in milliseconds.
+const MINUTE_MS: u64 = 60_000;
+
+/// How long after a turn ends on a usage limit the daemon sends `continue`, by
+/// how many turns in a row have: 15, 30 and 60 minutes, then every 2 hours.
+pub fn wait_ms(in_row: u32) -> u64 {
+    match in_row {
+        0 | 1 => 15 * MINUTE_MS,
+        2 => 30 * MINUTE_MS,
+        3 => 60 * MINUTE_MS,
+        _ => 120 * MINUTE_MS,
+    }
+}
 
 impl World {
-    /// Records the limit `event` names for its agent's account, unless the agent was
-    /// continued after that reset or a recorded limit opens later. The account opens
-    /// [`RESET_GRACE_MS`] after the later of the reset and `at_ms`, when the error was logged.
-    pub(crate) fn record_limit(&mut self, at_ms: Option<u64>, event: &Event) {
-        if let Event::UsageRead { account, window } = event {
-            self.record_full(at_ms, account, window);
-            return;
-        }
-        let Event::AgentChanged { agent, state, .. } = event else {
-            return;
+    /// The agent whose state `event` may change, and whether its turn ended on
+    /// a usage limit before it ([`World::note_limit`]).
+    pub(crate) fn on_limit_before(&self, event: &Event) -> Option<(AgentId, bool)> {
+        let Event::AgentChanged { agent, .. } = event else {
+            return None;
         };
-        let AgentState::Errored {
-            resets_ms: Some(reset),
-            ..
-        } = state
-        else {
-            return;
-        };
-        let Some(a) = self.agents.get(agent) else {
-            return;
-        };
-        if a.state == AgentState::Ended || state.limit_reset(a.continued).is_none() {
-            return;
-        }
-        let Some(account) = self.account_of(a) else {
-            return;
-        };
-        let opens_ms = at_ms
-            .map_or(*reset, |at| at.max(*reset))
-            .saturating_add(RESET_GRACE_MS);
-        if self
-            .limits
-            .get(&account)
-            .is_some_and(|l| l.opens_ms >= opens_ms)
-        {
-            return;
-        }
-        self.limits.insert(
-            account,
-            Limit {
-                resets_ms: *reset,
-                opens_ms,
-            },
-        );
+        self.agents
+            .get(agent)
+            .map(|a| (a.id.clone(), a.state.on_limit()))
     }
 
-    /// The account an effect would start an agent on ([`World::account_pick`]): the first
-    /// listed one when every one is limited, and a lost agent's own for a resume of it.
-    /// `None` for an effect that starts no agent, or a start whose runtime is not known.
-    pub fn account_of_start(&self, effect: &Effect) -> Option<Account> {
-        let (group, role, issue, folder) = match effect {
-            Effect::StartAgent {
-                group,
-                role,
-                issue,
-                folder,
-            } => (group.clone(), *role, Some(issue), folder.as_ref()),
-            Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
-                let i = self.issues.get(issue)?;
-                (
-                    self.stage_group(i, Step::Review)?,
-                    Role::Reviewer,
-                    Some(issue),
-                    None,
-                )
+    /// Counts the turns in a row of the agent `before` names that end on a
+    /// usage limit, with `at_ms`, when the last did: a turn that goes through,
+    /// an error of another kind or its end sets the count back to 0.
+    pub(crate) fn note_limit(&mut self, before: Option<(AgentId, bool)>, at_ms: Option<u64>) {
+        let Some((id, was)) = before else {
+            return;
+        };
+        let Some(a) = self.agents.get_mut(&id) else {
+            return;
+        };
+        match &a.state {
+            AgentState::Errored { limit: true, .. } => {
+                if !was {
+                    a.limits_in_row = a.limits_in_row.saturating_add(1);
+                    a.limited_ms = at_ms;
+                }
             }
-            Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
-            Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
-            _ => return None,
-        };
-        let machine = self.start_machine(effect)?;
-        let chosen = self.chosen(&group, role, issue);
-        if let Some(resume) = issue
-            .filter(|_| !matches!(role, Role::Investigator | Role::Analyst))
-            .and_then(|i| self.start_resume(i, role, &machine, folder, &chosen))
-        {
-            return self
-                .agents
-                .get(&resume.from)
-                .and_then(|a| self.account_of(a));
+            AgentState::Working { .. } | AgentState::Unknown => {}
+            _ => {
+                a.limits_in_row = 0;
+                a.limited_ms = None;
+            }
         }
-        let runtime = chosen
-            .runtime
-            .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()))?;
-        let scope = self.agent_scope(&group, issue);
-        let name = match self.account_pick(&scope, role, &runtime, &machine) {
-            Pick::Own => None,
-            Pick::Take(n) => Some(n),
-            Pick::AllLimited(all) => all.into_iter().next(),
-        };
-        Some(Account {
-            runtime,
-            machine,
-            name,
-        })
-    }
-
-    /// Whether `effect` would start an agent on an account whose usage limit
-    /// has not reset ([`World::limits`]).
-    pub(crate) fn waits_for_limit(&self, effect: &Effect) -> bool {
-        !self.limits.is_empty()
-            && self
-                .account_of_start(effect)
-                .is_some_and(|a| self.limits.contains_key(&a))
-    }
-
-    /// What the clock makes due at `now_ms`: the end of each limit whose
-    /// account opens by then.
-    pub fn limit_events(&self, now_ms: u64) -> Vec<Event> {
-        self.limits
-            .iter()
-            .filter(|(_, l)| l.opens_ms <= now_ms)
-            .map(|(account, l)| Event::LimitReset {
-                account: account.clone(),
-                opens_ms: l.opens_ms,
-            })
-            .collect()
-    }
-
-    /// When the next account opens after `now_ms`; `None` when no account
-    /// waits on the time.
-    pub fn limit_due_ms(&self, now_ms: u64) -> Option<u64> {
-        self.limits
-            .values()
-            .map(|l| l.opens_ms)
-            .filter(|at| *at > now_ms)
-            .min()
     }
 }
 

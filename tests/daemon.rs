@@ -4871,8 +4871,8 @@ mod tcp;
 #[path = "daemon/analyst.rs"]
 mod analyst;
 
-/// An account's usage limit holds back new agents until its reset, in a file
-/// of its own.
+/// An agent whose turn ends on a usage limit is continued after a wait that
+/// grows, in a file of its own.
 #[path = "daemon/limits.rs"]
 mod limits;
 

@@ -558,8 +558,8 @@ folder = "/home/vimes/.codex-night"  # the runtime's config folder for this acco
 account = ["work", "home", "night"]  # the [[account]]s an agent may start under, first to last
 ```
 
-Claude Code agents start under `work`, or under `home` while `work` is at its usage limit;
-Codex agents start under `night`, the one Codex account the list names. A runtime's own list,
+Claude Code agents start under `work`, the first Claude Code account the list names; Codex
+agents start under `night`, the one Codex account the list names. A runtime's own list,
 `"account.codex" = ["night"]`, comes before the plain one for that runtime's agents.
 
 `id` is one word, with no comma or space, and an id listed twice is refused. `machine` is
@@ -570,9 +570,8 @@ account on this machine does not exist.
 
 The `account` setting lists the accounts an agent may start under, first to last, and is
 read per role at every level, like `machine` ("Accounts" in `docs/settings.md`). An agent
-starts under the first listed account of its runtime and machine that is not at its usage
-limit, with the account's folder in the runtime's variable in place of the daemon's own.
-When every listed account is limited, the agent waits until the first of them resets. When
+starts under the first listed account of its runtime and machine, with the account's folder
+in the runtime's variable in place of the daemon's own. No start waits on a usage limit. When
 `account` is not set, or lists no account of the agent's runtime and machine, the agent
 starts as before, on the daemon's own sign-in. An agent keeps the account and folder it
 started with: removing an account, or giving it a new folder, changes nothing for an agent
@@ -806,9 +805,9 @@ that machine, in its user file ("A checkout on another machine", below). An agen
 a prompt the daemon cannot answer is listed under Problems with its name, its folder and the
 prompt, and the line goes when the agent goes on or ends. An agent whose turn ended in an
 error, such as a usage limit, is listed the same way with the line its turn ended on
-(`docs/architecture.md`, "Who coordinates"). When that line gives a reset time, no new
-agent starts on that runtime on that machine until a minute after the reset
-(`docs/commands.md`, "An account at its usage limit").
+(`docs/architecture.md`, "Who coordinates"). An agent stopped on a usage limit is sent
+`continue` after a wait, and no other start waits on it (`docs/commands.md`, "An agent at its
+usage limit").
 
 Before the daemon types a message into a Claude Code or Codex agent, it reads the agent's
 screen. While the input box holds text that was not sent, such as a prompt an interrupt put
@@ -1535,9 +1534,8 @@ authors = 2  # how many authors work there at once, each in a worktree of that c
 ```
 
 `temet-work` must be on the `PATH` of the other machine, as an agent's own commands run
-there. A Claude Code agent's status line runs `temet-work statusline claude` there too, and
-the daemon runs `temet-work account-limits` there once a minute to read the account's usage
-windows; without it that account shows `no readings` in `status`.
+there. A Claude Code agent's status line runs `temet-work statusline claude` there too, which
+keeps the session's cost; without it the agent shows no cost.
 
 A person who works on the other machine too runs a person's commands from there (`hold`,
 `move` and the rest) with a copy of the daemon's person-token file,

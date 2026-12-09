@@ -1,580 +1,202 @@
-//! An account's usage limit: recorded from an agent's limit error, holding
-//! back every start on that account until a minute after the reset, and ended
-//! by a logged [`Event::LimitReset`].
+//! The wait before `continue` after a turn that ended on a usage limit: how it
+//! grows with each such turn in a row, starts over after one that goes through,
+//! and comes out the same from a replay, a store's objects and an older log.
 
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::event::Verdict;
-use crate::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
-use crate::model::{AgentSpec, Plan, Stage};
-use crate::objects::Snapshot;
-use crate::world::LOCAL;
+use crate::ids::{GroupId, IssueId, MachineId, MilestoneId, ProjectId};
+use crate::model::{AgentSpec, Role};
 
 const MINUTE: u64 = 60_000;
-/// 27 November 2026 at 16:40 UTC, in milliseconds since 1970.
-const AT_1640: u64 = 1_795_797_600_000;
-/// The same day at 17:40 UTC, when the limit resets.
-const AT_1740: u64 = AT_1640 + 60 * MINUTE;
-const LIMIT: &str = "You've hit your 5-hour limit · resets 5:40pm";
+/// When the agent errors first, in milliseconds since 1970.
+const AT: u64 = 1_796_775_060_000;
 
-fn issue(project: &str, key: &str) -> IssueId {
-    IssueId::new(project, key)
+fn author() -> AgentId {
+    AgentId::new("author-1")
 }
 
-fn spec(runtime: &str) -> AgentSpec {
-    AgentSpec {
-        id: runtime.into(),
-        runtime: runtime.into(),
+/// ankh#1, the watch on runtime alpha, and author-1 started on it at [`AT`].
+fn world() -> Vec<(u64, Event)> {
+    let spec = AgentSpec {
+        id: "alpha".into(),
+        runtime: "alpha".into(),
         model: "hex".into(),
         effort: None,
         escalate_to: None,
-    }
-}
-
-/// A group of `project`'s issues in milestone m1, every role on `runtime`.
-fn group(id: &str, project: &str, runtime: &str) -> Event {
-    group_doing(id, project, runtime, None)
-}
-
-/// [`group`], doing only the steps of `does` when it names some.
-fn group_doing(id: &str, project: &str, runtime: &str, does: Option<Vec<Step>>) -> Event {
-    Event::GroupCreated {
-        group: GroupId::new(id),
-        name: format!("The {id}"),
-        projects: vec![ProjectId::new(project)],
-        areas: Vec::new(),
-        milestones: vec![MilestoneId::new("m1")],
-        refining_at_once: 3,
-        model: None,
-        queue_low: Some(0),
-        investigate_every: None,
-        does,
-        agents: [
-            Role::Refiner,
-            Role::Author,
-            Role::Reviewer,
-            Role::Arbiter,
-            Role::Investigator,
-        ]
-        .into_iter()
-        .map(|r| (r, spec(runtime)))
-        .collect(),
-    }
-}
-
-fn sync(project: &str, key: &str, order: u64) -> Event {
-    Event::IssueSynced {
-        issue: issue(project, key),
-        title: format!("Wind the clock of the Tower of Art, part {key}"),
-        milestone: Some(MilestoneId::new("m1")),
-        depends_on: Vec::new(),
-        order,
-        closed: false,
-    }
-}
-
-fn started(agent: &str, group: &str, role: Role, on: IssueId, runtime: &str, at: &str) -> Event {
-    Event::AgentStarted {
-        effort: None,
-        brief: None,
-        base: None,
-        issue_text: None,
-        agent: AgentId::new(agent),
-        group: GroupId::new(group),
-        role,
-        issue: Some(on),
-        machine: MachineId::new(at),
-        folder: None,
-        secret_digest: None,
-        runtime: Some(runtime.into()),
-        model: None,
-        session_id: None,
-    }
-}
-
-fn errored(agent: &str, resets_ms: Option<u64>) -> Event {
-    Event::AgentChanged {
-        agent: AgentId::new(agent),
-        state: AgentState::Errored {
-            line: LIMIT.into(),
-            resets_ms,
+    };
+    let issue = IssueId::new("ankh", "1");
+    [
+        Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
         },
+        Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "The watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: Vec::new(),
+            milestones: vec![MilestoneId::new("m1")],
+            refining_at_once: 3,
+            model: None,
+            queue_low: Some(0),
+            investigate_every: None,
+            does: None,
+            agents: [(Role::Author, spec)].into_iter().collect(),
+        },
+        Event::IssueSynced {
+            issue: issue.clone(),
+            title: "Wind the clock of the Tower of Art".into(),
+            milestone: Some(MilestoneId::new("m1")),
+            depends_on: Vec::new(),
+            order: 1,
+            closed: false,
+        },
+        Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
+            agent: author(),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(issue),
+            machine: MachineId::new(crate::world::LOCAL),
+            folder: None,
+            secret_digest: None,
+            runtime: Some("alpha".into()),
+            model: None,
+            session_id: None,
+        },
+    ]
+    .into_iter()
+    .map(|e| (AT, e))
+    .collect()
+}
+
+fn changed(state: AgentState) -> Event {
+    Event::AgentChanged {
+        agent: author(),
+        state,
         lost: false,
     }
 }
 
-fn hex_on(machine: &str) -> Account {
-    Account {
-        runtime: "hex".into(),
-        machine: MachineId::new(machine),
-        name: None,
+fn on_limit() -> Event {
+    changed(AgentState::Errored {
+        line: "You've hit your weekly limit · resets Dec 14, 9am".into(),
+        limit: true,
+    })
+}
+
+fn continued(due_ms: u64) -> Event {
+    Event::Continued {
+        agent: author(),
+        due_ms,
     }
 }
 
-/// The watch's refiner on ankh#1, running hex on this machine, whose turn
-/// ended on the limit at 16:40; the events, each at its time.
-fn limited() -> Vec<(u64, Event)> {
-    vec![
-        (AT_1640 - 10 * MINUTE, group("watch", "ankh", "hex")),
-        (AT_1640 - 10 * MINUTE, sync("ankh", "1", 1)),
-        (
-            AT_1640 - 10 * MINUTE,
-            started(
-                "refiner-1",
-                "watch",
-                Role::Refiner,
-                issue("ankh", "1"),
-                "hex",
-                LOCAL,
-            ),
-        ),
-        (AT_1640, errored("refiner-1", Some(AT_1740))),
-    ]
-}
-
-fn world_at(events: &[(u64, Event)]) -> World {
+fn replayed(events: &[(u64, Event)]) -> World {
     World::default()
         .replay_at(events.iter().map(|(at, e)| (*at, e)))
         .0
 }
 
-/// The issues `effects` start a refiner on.
-fn refiners(effects: &[Effect]) -> Vec<IssueId> {
-    effects
-        .iter()
-        .filter_map(|e| match e {
-            Effect::StartAgent {
-                role: Role::Refiner,
-                issue,
-                ..
-            } => Some(issue.clone()),
-            _ => None,
-        })
-        .collect()
+#[test]
+fn the_wait_is_15_then_30_then_60_minutes_then_every_2_hours() {
+    let waits: Vec<u64> = (1..=6).map(|n| wait_ms(n) / MINUTE).collect();
+    assert_eq!(waits, [15, 30, 60, 120, 120, 120]);
 }
 
 #[test]
-fn a_limit_error_limits_its_runtime_on_its_machine() {
-    let mut w = world_at(&limited());
-    assert_eq!(
-        w.limits,
-        BTreeMap::from([(
-            hex_on(LOCAL),
-            Limit {
-                resets_ms: AT_1740,
-                opens_ms: AT_1740 + MINUTE,
-            }
-        )])
-    );
-    for (agent, runtime, machine, key) in [
-        ("refiner-2", "omnian", LOCAL, "2"),
-        ("refiner-3", "hex", "mac", "3"),
-    ] {
-        w.apply_at(AT_1640, &sync("ankh", key, 2));
-        w.apply_at(
-            AT_1640,
-            &started(
-                agent,
-                "watch",
-                Role::Refiner,
-                issue("ankh", key),
-                runtime,
-                machine,
-            ),
-        );
+fn each_turn_in_a_row_on_a_limit_waits_longer_and_one_that_goes_through_starts_over() {
+    let mut events = world();
+    let mut at = AT;
+    let mut waits = Vec::new();
+    for _ in 0..5 {
+        events.push((at, on_limit()));
+        let due = replayed(&events).agents[&author()]
+            .continue_ms()
+            .expect("it waits to be continued");
+        waits.push((due - at) / MINUTE);
+        events.push((due, continued(due)));
+        let w = replayed(&events);
+        assert_eq!(w.agents[&author()].continue_ms(), None, "working again");
+        at = due + MINUTE;
     }
-    assert_eq!(w.limits.len(), 1, "{:?}", w.limits);
-    w.apply_at(AT_1640 + MINUTE, &errored("refiner-2", None));
-    assert_eq!(w.limits.len(), 1, "{:?}", w.limits);
-    w.apply_at(AT_1640 + MINUTE, &errored("refiner-3", Some(AT_1640)));
+    assert_eq!(waits, [15, 30, 60, 120, 120]);
+
+    events.push((at, changed(AgentState::Idle)));
+    let through = replayed(&events);
+    assert_eq!(through.agents[&author()].limits_in_row, 0);
+    events.push((at + MINUTE, on_limit()));
     assert_eq!(
-        w.limits[&hex_on("mac")].opens_ms,
-        AT_1640 + 2 * MINUTE,
-        "the error came after its reset: a minute from the error"
+        replayed(&events).agents[&author()].continue_ms(),
+        Some(at + MINUTE + 15 * MINUTE),
+        "a turn that went through starts the count over"
     );
-    w.apply_at(AT_1640 + MINUTE, &errored("refiner-1", Some(AT_1640)));
-    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, AT_1740 + MINUTE);
-    let mut w = world_at(&limited());
-    w.apply_at(
-        AT_1740 + MINUTE,
-        &Event::LimitReset {
-            account: hex_on(LOCAL),
-            opens_ms: AT_1740 + MINUTE,
-        },
-    );
-    w.apply_at(
-        AT_1740 + MINUTE,
-        &Event::Continued {
-            agent: AgentId::new("refiner-1"),
-            resets_ms: AT_1740,
-        },
-    );
-    w.apply_at(AT_1740 + MINUTE, &errored("refiner-1", Some(AT_1740)));
-    assert!(w.limits.is_empty(), "{:?}", w.limits);
 }
 
 #[test]
-fn a_reset_already_passed_holds_the_account_a_minute_from_the_error() {
-    let mut events = limited();
-    events.pop();
-    let late = AT_1740 + MINUTE / 2;
-    events.push((late, errored("refiner-1", Some(AT_1740))));
-    let w = world_at(&events);
-    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, late + MINUTE);
-    let mut w = World::default();
-    for (_, e) in &events {
-        w.apply(e);
-    }
-    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, AT_1740 + MINUTE);
-}
-
-#[test]
-fn starts_on_a_limited_account_wait_for_the_reset() {
-    let mut events = limited();
-    events.push((AT_1640, group("klatch", "klatch", "omnian")));
-    let mut w = world_at(&events);
-    let taken = w.apply_at(AT_1640 + MINUTE, &sync("ankh", "2", 2));
-    assert_eq!(refiners(&taken), Vec::<IssueId>::new());
-    assert_eq!(w.issues[&issue("ankh", "2")].stage, Stage::Refining);
-    let other = w.apply_at(AT_1640 + MINUTE, &sync("klatch", "1", 3));
-    assert_eq!(refiners(&other), [issue("klatch", "1")]);
-    assert_eq!(refiners(&w.missing().start), [issue("klatch", "1")]);
-
-    let review = issue("ankh", "3");
-    w.apply(&sync("ankh", "3", 4));
-    {
-        let i = w.issues.get_mut(&review).expect("there");
-        i.stage = Stage::InReview { round: 1 };
-        i.checks_ok = Some(true);
-        i.group = Some(GroupId::new("watch"));
-        i.plan = Some(Plan::default());
-    }
-    w.apply(&Event::InvestigationStarted {
-        group: GroupId::new("watch"),
-        agent: AgentId::new("investigator-1"),
-        at_ms: AT_1640,
-    });
-    let waiting = |e: &Effect| {
-        matches!(e, Effect::StartReview { issue, .. } if *issue == review)
-            || matches!(e, Effect::Investigate { group } if group.0 == "watch")
-    };
-    assert!(!w.missing().start.iter().any(waiting));
-    assert!(w.waits_for_limit(&Effect::StartReview {
-        issue: review.clone(),
-        round: 1
-    }));
-
-    assert_eq!(w.limit_due_ms(AT_1740), Some(AT_1740 + MINUTE));
-    assert_eq!(w.limit_events(AT_1740 + MINUTE - 1), Vec::<Event>::new());
-    let ends = w.limit_events(AT_1740 + MINUTE);
-    assert_eq!(
-        ends,
-        [Event::LimitReset {
-            account: hex_on(LOCAL),
-            opens_ms: AT_1740 + MINUTE,
-        }]
-    );
-    w.apply_at(AT_1740 + MINUTE, &ends[0]);
-    assert!(w.limits.is_empty());
-    assert_eq!(w.limit_due_ms(AT_1740), None);
-    let start = w.missing().start;
-    assert_eq!(
-        refiners(&start),
-        [issue("ankh", "2"), issue("klatch", "1")],
-        "in their usual order"
-    );
-    assert!(start.iter().any(waiting), "{start:?}");
-}
-
-/// The issue's arbiter, in whatever group starts it.
-fn arbiter_group(effects: &[Effect]) -> Option<GroupId> {
-    effects.iter().find_map(|e| match e {
-        Effect::StartAgent {
-            role: Role::Arbiter,
-            group,
-            ..
-        } => Some(group.clone()),
-        _ => None,
-    })
-}
-
-#[test]
-fn a_start_waits_on_the_account_of_the_group_its_stage_runs_in() {
-    let mut events = limited();
-    events[0].1 = group_doing(
-        "watch",
-        "ankh",
-        "hex",
-        Some(vec![Step::Refine, Step::Author, Step::Review]),
-    );
+fn an_error_of_another_kind_is_not_a_limit_and_starts_the_count_over() {
+    let mut events = world();
+    events.push((AT, on_limit()));
+    events.push((AT + 15 * MINUTE, continued(AT + 15 * MINUTE)));
     events.push((
-        AT_1640,
-        group_doing("arbiters", "ankh", "omnian", Some(vec![Step::Arbitrate])),
-    ));
-    let mut w = world_at(&events);
-    let blocked = issue("ankh", "3");
-    w.apply(&sync("ankh", "3", 3));
-    {
-        let i = w.issues.get_mut(&blocked).expect("there");
-        i.stage = Stage::InReview { round: 3 };
-        i.group = Some(GroupId::new("watch"));
-        i.plan = Some(Plan::default());
-    }
-    let ruled = w.apply_at(
-        AT_1640 + MINUTE,
-        &Event::ReviewFinished {
-            issue: blocked.clone(),
-            round: 3,
-            verdict: Verdict::Block {
-                points: vec!["say who stopped the clock".into()],
-            },
-            failed: None,
-            open: None,
-        },
-    );
-    assert_eq!(w.issues[&blocked].stage, Stage::Arbitration { round: 3 });
-    assert_eq!(arbiter_group(&ruled), Some(GroupId::new("arbiters")));
-    assert_eq!(
-        arbiter_group(&w.missing().start),
-        Some(GroupId::new("arbiters"))
-    );
-
-    w.limits.clear();
-    w.limits.insert(
-        Account {
-            runtime: "omnian".into(),
-            machine: MachineId::new(LOCAL),
-            name: None,
-        },
-        Limit {
-            resets_ms: AT_1740,
-            opens_ms: AT_1740 + MINUTE,
-        },
-    );
-    assert_eq!(arbiter_group(&w.missing().start), None);
-}
-
-#[test]
-fn a_limit_recorded_after_the_reset_was_made_stays() {
-    let mut w = world_at(&limited());
-    w.apply_at(
-        AT_1740 + 2 * MINUTE,
-        &errored("refiner-1", Some(AT_1740 + 30 * MINUTE)),
-    );
-    w.apply_at(
-        AT_1740 + 2 * MINUTE,
-        &Event::LimitReset {
-            account: hex_on(LOCAL),
-            opens_ms: AT_1740 + MINUTE,
-        },
-    );
-    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, AT_1740 + 31 * MINUTE);
-}
-
-#[test]
-fn the_account_of_a_start_is_where_its_launch_runs() {
-    let mut w = world_at(&limited());
-    w.apply(&Event::FolderAdded {
-        folder: FolderId::new("ankh@mac/1"),
-        project: ProjectId::new("ankh"),
-        machine: MachineId::new("mac"),
-        path: "/Users/vimes/ankh".into(),
-        kind: Default::default(),
-    });
-    let one = issue("ankh", "1");
-    let watch = GroupId::new("watch");
-    let mac = FolderId::new("ankh@mac/1");
-    for (role, folder) in [
-        (Role::Author, Some(&mac)),
-        (Role::Author, None),
-        (Role::Reviewer, None),
-        (Role::Arbiter, None),
-    ] {
-        let effect = Effect::StartAgent {
-            group: watch.clone(),
-            role,
-            issue: one.clone(),
-            folder: folder.cloned(),
-        };
-        let launch = w.launch(&watch, role, &one, folder).expect("a launch");
-        assert_eq!(
-            w.account_of_start(&effect),
-            Some(Account {
-                runtime: launch.brief.runtime.clone().expect("a runtime"),
-                machine: launch.machine.clone(),
-                name: None,
-            }),
-            "{role:?} in {folder:?}"
-        );
-    }
-    assert_eq!(
-        w.account_of_start(&Effect::StartAgent {
-            group: watch.clone(),
-            role: Role::Author,
-            issue: one.clone(),
-            folder: Some(mac),
+        AT + 16 * MINUTE,
+        changed(AgentState::Errored {
+            line: "API Error: 529 overloaded".into(),
+            limit: false,
         }),
-        Some(Account {
-            runtime: "hex".into(),
-            machine: MachineId::new("mac"),
-            name: None,
-        })
-    );
-    w.apply(&started(
-        "reviewer-1",
-        "watch",
-        Role::Reviewer,
-        one.clone(),
-        "hex",
-        LOCAL,
     ));
-    assert_eq!(
-        w.account_of_start(&Effect::StartReview {
-            issue: one,
-            round: 1
-        }),
-        None
-    );
+    let w = replayed(&events);
+    let a = &w.agents[&author()];
+    assert_eq!((a.continue_ms(), a.limits_in_row), (None, 0));
 }
 
 #[test]
-fn status_lists_each_active_limit_in_its_accounts_line() {
-    let mut w = world_at(&limited());
-    w.clock.now_ms = AT_1640 + 5 * MINUTE;
-    let text = crate::text::text(&w, &BTreeMap::new());
-    assert!(text.starts_with("Projects"), "{text}");
-    assert!(
-        text.contains("Accounts\n  hex local: held until 17:40\nDecisions"),
-        "{text}"
-    );
-    w.limits.insert(
-        Account {
-            runtime: "omnian".into(),
-            machine: MachineId::new("mac"),
-            name: None,
-        },
-        Limit {
-            resets_ms: AT_1640 + 80 * MINUTE,
-            opens_ms: AT_1640 + 81 * MINUTE,
-        },
-    );
-    assert_eq!(
-        crate::text::accounts(&w).as_deref(),
-        Some("Accounts\n  hex local: held until 17:40\n  omnian mac: held until 18:00\n")
-    );
-    let view = crate::view::View::new(&w, &BTreeMap::new());
-    assert_eq!(
-        view.accounts.limits,
-        [
-            crate::view::Limit {
-                runtime: "hex".into(),
-                machine: MachineId::new(LOCAL),
-                account: None,
-                resets_ms: AT_1740,
-                opens_ms: AT_1740 + MINUTE,
-            },
-            crate::view::Limit {
-                runtime: "omnian".into(),
-                machine: MachineId::new("mac"),
-                account: None,
-                resets_ms: AT_1640 + 80 * MINUTE,
-                opens_ms: AT_1640 + 81 * MINUTE,
-            },
-        ]
-    );
-    w.limits.clear();
-    assert_eq!(crate::text::accounts(&w), None);
-    assert!(!crate::text::text(&w, &BTreeMap::new()).contains("Accounts"));
-}
-
-#[test]
-fn a_restart_or_a_replay_during_a_limit_holds_the_same_limits() {
-    let events = limited();
+fn a_replay_and_a_stores_objects_give_the_same_wait() {
+    let mut events = world();
+    events.push((AT, on_limit()));
+    events.push((AT + 15 * MINUTE, continued(AT + 15 * MINUTE)));
+    events.push((AT + 16 * MINUTE, on_limit()));
     let mut live = World::default();
-    let mut snapshot = Snapshot::of(&live);
     for (at, e) in &events {
         live.apply_at(*at, e);
     }
-    let key = ObjectKey::Limit(hex_on(LOCAL));
-    let changes = snapshot.diff(&live);
-    assert_eq!(
-        changes.put.get(&key),
-        Some(&Object::Limit(live.limits[&hex_on(LOCAL)])),
-        "the batch puts the limit"
-    );
-
-    assert_eq!(world_at(&events).limits, live.limits);
+    let due = Some(AT + 16 * MINUTE + 30 * MINUTE);
+    assert_eq!(live.agents[&author()].continue_ms(), due);
+    assert_eq!(replayed(&events).agents[&author()].continue_ms(), due);
     let restarted = World::from_loaded(live.objects(), BTreeMap::new());
-    assert_eq!(restarted.limits, live.limits);
-    assert!(restarted.waits_for_limit(&Effect::StartAgent {
-        group: GroupId::new("watch"),
-        role: Role::Refiner,
-        issue: issue("ankh", "1"),
-        folder: None,
-    }));
-
-    let end = live.limit_events(AT_1740 + MINUTE);
-    live.apply_at(AT_1740 + MINUTE, &end[0]);
-    let changes = snapshot.diff(&live);
-    assert!(changes.removed.contains(&key), "{changes:?}");
-    let mut all = events.clone();
-    all.push((AT_1740 + MINUTE, end[0].clone()));
-    assert!(world_at(&all).limits.is_empty());
+    assert_eq!(restarted.agents[&author()].continue_ms(), due);
 }
 
 #[test]
-fn the_daemon_is_called_when_the_account_opens() {
-    let mut host = crate::Host::new(world_at(&limited()), Vec::new());
-    let flushed = host.flush(AT_1640 + MINUTE).expect("flush");
-    assert_eq!(flushed.next_ms, Some(AT_1740 + MINUTE));
-    let flushed = host.flush(AT_1740 + MINUTE).expect("flush");
-    assert!(host.world().limits.is_empty());
-    assert!(
-        flushed
-            .batch
-            .events
-            .iter()
-            .any(|(_, e)| matches!(e, Event::LimitReset { .. })),
-        "{:?}",
-        flushed.batch.events
+fn an_older_logs_reset_time_reads_as_a_limit_and_is_not_waited_for() {
+    let mut events = world();
+    let five_days = AT + 5 * 24 * 60 * MINUTE;
+    let older: Event = serde_json::from_value(serde_json::json!({"AgentChanged": {
+        "agent": "author-1",
+        "state": {"Errored": {
+            "line": "You've hit your weekly limit · resets Dec 14, 9am",
+            "resets_ms": five_days,
+        }},
+        "lost": false,
+    }}))
+    .expect("an older build's event reads");
+    assert_eq!(older, on_limit());
+    events.push((AT, older));
+    let old_continue: Event = serde_json::from_value(serde_json::json!({"Continued": {
+        "agent": "author-1", "resets_ms": five_days,
+    }}))
+    .expect("an older build's continue reads");
+    assert_eq!(
+        replayed(&events).agents[&author()].continue_ms(),
+        Some(AT + 15 * MINUTE)
     );
-    assert_eq!(flushed.next_ms, None);
+    events.push((AT + MINUTE, old_continue));
+    assert_eq!(replayed(&events).agents[&author()].continue_ms(), None);
 }
-
-#[test]
-fn a_start_on_the_builds_default_runtime_waits_on_that_runtimes_limit() {
-    let mut w = world_at(&limited());
-    w.catalog.insert(
-        "runtime".into(),
-        crate::settings::Choice {
-            key: "runtime".into(),
-            allowed: vec!["hex".into()],
-            default: Some("hex".into()),
-            takes: BTreeMap::new(),
-            accounts: Vec::new(),
-            resumes: Vec::new(),
-        },
-    );
-    w.apply(&Event::GroupCreated {
-        group: GroupId::new("old"),
-        name: "The old watch".into(),
-        projects: vec![ProjectId::new("ankh")],
-        areas: Vec::new(),
-        milestones: Vec::new(),
-        refining_at_once: 1,
-        model: None,
-        queue_low: Some(0),
-        investigate_every: None,
-        does: None,
-        agents: BTreeMap::new(),
-    });
-    assert!(w.waits_for_limit(&Effect::StartAgent {
-        group: GroupId::new("old"),
-        role: Role::Refiner,
-        issue: issue("ankh", "1"),
-        folder: None,
-    }));
-}
-
-use crate::objects::{Object, ObjectKey};

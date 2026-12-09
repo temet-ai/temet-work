@@ -581,6 +581,10 @@ fn noted(rows: Vec<PgRow>, what: &str) -> Result<Paged<Note>, StoreError> {
     Ok(Paged::of(out))
 }
 
+/// The kinds of fact an older build kept and this one reads past: an account's
+/// usage limit and its usage windows.
+const DROPPED_FACTS: [&str; 2] = ["limit", "usage"];
+
 fn objects_of(rows: Vec<PgRow>, what: &str) -> Result<Loaded, StoreError> {
     let mut loaded = Loaded::default();
     for r in rows {
@@ -608,6 +612,9 @@ fn objects_of(rows: Vec<PgRow>, what: &str) -> Result<Loaded, StoreError> {
         }
         if table == "after" {
             loaded.after.xid = key.parse().unwrap_or(0);
+            continue;
+        }
+        if table == "facts" && DROPPED_FACTS.contains(&kind.as_str()) {
             continue;
         }
         if table == "held_out" {

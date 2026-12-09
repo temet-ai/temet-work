@@ -29,17 +29,14 @@ mod case;
 pub mod corpus;
 pub mod deliver;
 pub mod disk;
+pub mod errored;
 pub mod fake;
 pub mod prepare;
-pub mod reset;
 pub mod wire;
 
-/// What the daemon types into an agent whose limit has reset.
+/// What the daemon types into an agent whose turn ended on a usage limit, once
+/// its wait is over ([`temet_work_core::model::Agent::continue_ms`]).
 pub const CONTINUE: &str = "continue";
-
-/// How long after the reset time an error line gives the daemon sends
-/// [`CONTINUE`].
-pub const CONTINUE_AFTER_MS: u64 = temet_work_core::limit::RESET_GRACE_MS;
 
 /// How long the runner part waits after a failed stop before it tries again,
 /// the delay doubling after each consecutive failure up to thirty minutes.
@@ -510,7 +507,7 @@ enum Ended {
 enum Saw {
     /// Between turns.
     Idle,
-    /// Stopped on an error, with no limit reset to wait for.
+    /// Stopped on an error that is not a usage limit.
     Errored,
     /// In a turn that followed a reminder and an error, first seen working by the
     /// `due` at `from`. The count is kept until the turn shows how it ends.
@@ -539,7 +536,7 @@ enum Stop {
 enum Sending {
     /// The queued message with this number.
     Message(u64),
-    /// [`CONTINUE`], for the limit that reset at `at`.
+    /// [`CONTINUE`], due at `at`.
     Continue { at: u64 },
 }
 
@@ -596,12 +593,6 @@ enum Called {
     Disk {
         machine: MachineId,
         read_ms: u64,
-        result: Result<String, RunnerError>,
-    },
-    /// What the program that reads an account's usage windows printed, or why
-    /// it could not run.
-    Limits {
-        account: Account,
         result: Result<String, RunnerError>,
     },
     /// A work folder's preparation for an issue.
@@ -843,7 +834,7 @@ pub struct Runners {
     due_ms: u64,
     /// The wake each runner's feed is given.
     wake: Wake,
-    /// The time zone an error's reset time ("resets 5pm") is read in.
+    /// The time zone the daemon's clock is shown in ([`Part::utc_offset_s`]).
     zone: Zone,
     /// The folder of the daemon's own programs, put first on a local agent's
     /// `PATH`.
@@ -870,22 +861,12 @@ pub struct Runners {
     disk_failed: BTreeMap<MachineId, Failure>,
     /// The machines whose disk a read's work is reading.
     disk_reads: BTreeSet<MachineId>,
-    /// When each account's usage windows were last asked to be read. The next
-    /// read is asked [`READ_USAGE_EVERY_MS`] later.
-    limits_at: BTreeMap<Account, u64>,
-    limits_failed: BTreeMap<Account, Failure>,
-    /// The accounts whose usage windows a read's work is reading.
-    limit_reads: BTreeSet<Account>,
     /// Each declared account's sign-in check ([`World::sign_in_programs`]): when it
     /// was last asked, with the program asked, and what the last check found. Not
     /// logged.
     sign_ins: BTreeMap<Account, SignInCheck>,
     /// The accounts whose sign-in a check's work is checking.
     sign_in_reads: BTreeSet<Account>,
-    /// When the runtime last gave each account's window, by account and the
-    /// window's length in minutes, as the reads found it. Not logged: the log
-    /// holds a window only when its figures change.
-    confirmed: BTreeMap<(Account, u32), u64>,
     /// The work folders whose preparation is running. A folder is prepared
     /// once at a time: the loop asks again after every batch.
     preparing: BTreeSet<FolderId>,
@@ -1235,7 +1216,7 @@ impl Runners {
         let read = self.reading.contains_key(agent);
         let errored = AgentState::Errored {
             line: String::new(),
-            resets_ms: None,
+            limit: false,
         };
         let state = if read {
             &errored
@@ -1244,7 +1225,7 @@ impl Runners {
         };
         let saw = match state {
             AgentState::Idle => Saw::Idle,
-            AgentState::Errored { .. } if state.limit_reset(a.continued).is_none() => Saw::Errored,
+            AgentState::Errored { limit: false, .. } => Saw::Errored,
             AgentState::Working { .. } => {
                 if let Some(count) = before.filter(|c| c.nudges > 0 && c.saw != Saw::Idle) {
                     let from = match count.saw {
@@ -1380,7 +1361,6 @@ impl Runners {
             describe(format!("remove {folder}"), f, PREPARE_AGAIN_MS)
         }))
         .chain(self.usage_failed.iter().map(move |(agent, f)| describe(format!("read usage of {agent}"), f, READ_USAGE_EVERY_MS)))
-        .chain(self.limits_failed.iter().map(move |(account, f)| describe(format!("read limits of {account}"), f, READ_USAGE_EVERY_MS)))
         .chain(self.disk_failed.iter().map(move |(machine, f)| describe(format!("read disk on {machine}"), f, READ_DISK_EVERY_MS)))
         .chain(self.refused.iter().map(|(agent, f)| {
             format!("stop {agent}: {}; failed {} time(s), next attempt at {} ms", f.why, f.failures, f.at_ms.saturating_add(retry_delay(STOP_AGAIN_MS, f.failures)))
@@ -1588,7 +1568,7 @@ impl Runners {
             if world
                 .agents
                 .get(&AgentId::new(m.agent.clone()))
-                .is_some_and(|a| limit_reset(a, seen).is_some())
+                .is_some_and(|a| on_limit(a, seen))
             {
                 keep.push(m);
                 continue;
@@ -1661,10 +1641,10 @@ impl Runners {
         }
     }
 
-    /// Starts typing [`CONTINUE`] into each agent whose limit has reset, once
-    /// [`CONTINUE_AFTER_MS`] has passed since the time its error line gave, and
-    /// returns the sends' work. Notes in `next` when the next limit is due.
-    fn continue_after_reset(
+    /// Starts typing [`CONTINUE`] into each agent whose turn ended on a usage
+    /// limit, once its wait is over ([`temet_work_core::model::Agent::continue_ms`]),
+    /// and returns the sends' work. Notes in `next` when the next one is due.
+    fn continue_after_wait(
         &mut self,
         world: &World,
         seen: &BTreeMap<AgentId, AgentState>,
@@ -1677,10 +1657,9 @@ impl Runners {
             .filter(|a| !world.before_move(a) && world.looks_after(&a.id))
             .filter(|a| world.person_stopped(&a.id).is_none())
             .filter_map(|a| {
-                let at = limit_reset(a, seen)?;
-                let when = at.saturating_add(CONTINUE_AFTER_MS);
-                next.at(when);
-                (now_ms >= when).then(|| (a.id.clone(), at))
+                let at = continue_due(a, seen)?;
+                next.at(at);
+                (now_ms >= at).then(|| (a.id.clone(), at))
             })
             .collect();
         let mut work = Vec::new();
@@ -1779,128 +1758,6 @@ impl Runners {
             ));
         }
         work
-    }
-
-    /// Starts each read of an account's usage windows that is due, with the
-    /// program the world holds for it ([`World::account_programs`]), on the
-    /// account's machine.
-    fn read_limits(
-        &mut self,
-        world: &World,
-        seen: &BTreeMap<AgentId, AgentState>,
-        now_ms: u64,
-        next: &mut Next,
-    ) -> Vec<Work> {
-        self.limits_at
-            .retain(|account, _| world.account_programs.contains_key(account));
-        self.limits_failed
-            .retain(|account, _| world.account_programs.contains_key(account));
-        self.confirmed
-            .retain(|(account, _), _| world.usage.contains_key(account));
-        let mut work = Vec::new();
-        for (account, program) in &world.account_programs {
-            if self.limit_reads.contains(account) {
-                continue;
-            }
-            let Some(i) = world
-                .agents
-                .values()
-                .filter(|a| {
-                    a.state != AgentState::Ended
-                        && seen.get(&a.id) != Some(&AgentState::Ended)
-                        && world.account_of(a).as_ref() == Some(account)
-                })
-                .find_map(|a| self.terminals.get(&a.id.0).map(|(i, _)| *i))
-            else {
-                continue;
-            };
-            if let Some(due) = self
-                .limits_failed
-                .get(account)
-                .map(|f| f.next(READ_USAGE_EVERY_MS))
-                .or_else(|| {
-                    self.limits_at
-                        .get(account)
-                        .map(|at| at.saturating_add(READ_USAGE_EVERY_MS))
-                })
-                .filter(|due| now_ms < *due)
-            {
-                next.at(due);
-                continue;
-            }
-            self.limits_at.insert(account.clone(), now_ms);
-            next.at(now_ms.saturating_add(READ_USAGE_EVERY_MS));
-            self.limit_reads.insert(account.clone());
-            let machine = Some(account.machine.0.clone()).filter(|m| m != LOCAL);
-            let mut program = program.clone();
-            if machine.is_none()
-                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
-            {
-                program
-                    .env
-                    .extend(env.into_iter().filter(|(k, _)| k == "PATH"));
-            }
-            let held = Arc::clone(&self.adapters[i].runner);
-            let (account, lost) = (account.clone(), account.clone());
-            work.push(Work::blocking_or(
-                move || Called::Limits {
-                    account,
-                    result: held.exec(machine.as_deref(), &program),
-                },
-                move |why| Called::Limits {
-                    account: lost,
-                    result: Err(panicked(why)),
-                },
-            ));
-        }
-        work
-    }
-
-    /// Takes in what an account's reader printed: one JSON line for each window
-    /// ([`temet_work_core::usage::RawReading`]). Each reading the world has not
-    /// seen ([`World::usage_news`]) is logged as [`Event::UsageRead`].
-    fn after_limits(
-        &mut self,
-        account: Account,
-        result: Result<String, RunnerError>,
-        world: &World,
-        now_ms: u64,
-    ) -> Outcome {
-        self.limit_reads.remove(&account);
-        let mut events = Vec::new();
-        let out = match result {
-            Ok(out) => {
-                self.limits_failed.remove(&account);
-                out
-            }
-            Err(e) => {
-                remember_failure(&mut self.limits_failed, account, now_ms, &e.to_string());
-                return Outcome::done();
-            }
-        };
-        for line in out.lines().filter(|l| !l.trim().is_empty()) {
-            let Ok(raw) = serde_json::from_str::<temet_work_core::usage::RawReading>(line) else {
-                continue;
-            };
-            let Ok(window) = temet_work_core::usage::check(&raw, now_ms) else {
-                continue;
-            };
-            let confirmed = self
-                .confirmed
-                .entry((account.clone(), window.window_mins))
-                .or_default();
-            *confirmed = (*confirmed).max(raw.confirmed_ms);
-            if world.usage_news(&account, &window) {
-                events.push(Event::UsageRead {
-                    account: account.clone(),
-                    window,
-                });
-            }
-        }
-        Outcome::Done {
-            events,
-            effects: Vec::new(),
-        }
     }
 
     /// Starts each check of a declared account's sign-in that is due
@@ -2718,7 +2575,7 @@ impl Runners {
                 if let (Sending::Continue { at }, false) = (what, ended) {
                     events.push(Event::Continued {
                         agent: id,
-                        resets_ms: at,
+                        due_ms: at,
                     });
                 }
                 if ended {
@@ -2838,8 +2695,8 @@ impl Runners {
     }
 
     /// Takes in the error line read from a terminal's screen: the agent's errored
-    /// state, with the reset time the line gives. What waited on the read is sent,
-    /// unless the line names a limit.
+    /// state, and whether the line names a usage limit. What waited on the read is
+    /// sent, unless the line names a limit.
     fn after_read(
         &mut self,
         agent: String,
@@ -2858,8 +2715,8 @@ impl Runners {
         if recorded.is_none_or(|s| matches!(s, AgentState::Ended | AgentState::Errored { .. })) {
             return Outcome::done();
         }
-        let resets_ms = reset::reset_time(&line, seen_ms, &self.zone.0);
-        let state = AgentState::Errored { line, resets_ms };
+        let limit = errored::names_limit(&line);
+        let state = AgentState::Errored { line, limit };
         let events = vec![Event::AgentChanged {
             agent: id.clone(),
             state: state.clone(),
@@ -3678,15 +3535,22 @@ fn start_now(
     }
 }
 
-/// When the limit `agent` waits on resets, by the state this `due` has seen
-/// for it, else the state on record.
-fn limit_reset(
+/// Whether `agent`'s turn ended on a usage limit, by the state this `due` has
+/// seen for it, else the state on record.
+fn on_limit(agent: &temet_work_core::model::Agent, seen: &BTreeMap<AgentId, AgentState>) -> bool {
+    seen.get(&agent.id).unwrap_or(&agent.state).on_limit()
+}
+
+/// When `agent`, whose turn ended on a usage limit, is sent [`CONTINUE`]: by the
+/// record, once the world holds the error, and while this `due` has seen nothing else.
+fn continue_due(
     agent: &temet_work_core::model::Agent,
     seen: &BTreeMap<AgentId, AgentState>,
 ) -> Option<u64> {
-    seen.get(&agent.id)
-        .unwrap_or(&agent.state)
-        .limit_reset(agent.continued)
+    if !on_limit(agent, seen) {
+        return None;
+    }
+    agent.continue_ms()
 }
 
 /// What an agent needs to reach the daemon that started it: for a local agent
@@ -4006,7 +3870,7 @@ impl Part for Runners {
                         match message.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
                             Some(line) => AgentState::Errored {
                                 line: line.to_string(),
-                                resets_ms: reset::reset_time(line, now_ms, &self.zone.0),
+                                limit: errored::names_limit(line),
                             },
                             None => {
                                 self.serial += 1;
@@ -4020,7 +3884,7 @@ impl Part for Runners {
                                         let line = held
                                             .screen(&terminal)
                                             .ok()
-                                            .and_then(|screen| reset::error_line(&screen))
+                                            .and_then(|screen| errored::error_line(&screen))
                                             .unwrap_or_default();
                                         Called::Read {
                                             agent,
@@ -4119,13 +3983,12 @@ impl Part for Runners {
         }
         work.extend(self.stop_again(now_ms, &mut next));
         work.extend(self.stop_refused_again(world, &seen, now_ms, &mut next));
-        work.extend(self.continue_after_reset(world, &seen, now_ms, &mut next));
+        work.extend(self.continue_after_wait(world, &seen, now_ms, &mut next));
         work.extend(self.remind(world, &seen, now_ms, &mut next));
         self.unreadable = self.unreadable_problems(world, &seen, now_ms, &mut next);
         work.extend(self.deliver(world, &seen, None, now_ms));
         work.extend(self.follow(now_ms, &mut next));
         work.extend(self.read_usage(world, &seen, now_ms, &mut next));
-        work.extend(self.read_limits(world, &seen, now_ms, &mut next));
         work.extend(self.read_disk(world, now_ms, &mut next));
         work.extend(self.check_sign_ins(world, now_ms, &mut next));
         for f in self.start_failed.values() {
@@ -4351,7 +4214,6 @@ impl Part for Runners {
                     effects: Vec::new(),
                 }
             }
-            Called::Limits { account, result } => self.after_limits(account, result, world, now_ms),
             Called::SignIn { account, result } => {
                 self.sign_in_reads.remove(&account);
                 if let Some(check) = self.sign_ins.get_mut(&account) {
@@ -4476,10 +4338,6 @@ impl Part for Runners {
 
     fn disk_free(&self) -> BTreeMap<MachineId, DiskReading> {
         self.disks.clone()
-    }
-
-    fn usage_confirmed(&self) -> BTreeMap<(Account, u32), u64> {
-        self.confirmed.clone()
     }
 
     fn utc_offset_s(&self, now_ms: u64) -> Option<i32> {
@@ -5713,10 +5571,10 @@ mod tests {
             let author = run(&mut part, &mut w, &["claude"]);
             handle.fake.lock().expect("fake").end_in_error(&t1, LIMIT);
             step(&mut part, &mut w, nov27(16, 50));
-            assert!(limit_reset(&w.agents[&author], &BTreeMap::new()).is_some());
+            assert!(continue_due(&w.agents[&author], &BTreeMap::new()).is_some());
             handle.fake.lock().expect("fake").fail_sends(answer.clone());
             assert_eq!(
-                step(&mut part, &mut w, nov27(17, 41)),
+                step(&mut part, &mut w, nov27(17, 5)),
                 vec![Event::AgentChanged {
                     agent: author.clone(),
                     state: AgentState::Ended,
@@ -7011,24 +6869,21 @@ mod tests {
 
     #[test]
     fn failed_periodic_reads_back_off_show_the_reason_and_recover() {
-        for operation in ["usage", "limits", "disk", "sign-in"] {
+        for operation in ["usage", "disk", "sign-in"] {
             let fake = FakeRunner::default()
                 .prints("-c", DF)
                 .prints("agent-usage", READING)
-                .prints("account-limits", &limits_line(42.0, AT_1640))
                 .prints("signed-in", "{\"signed_in\":true}\n");
             let mut part = Runners::default();
             part.add(Box::new(fake.clone()));
             let mut w = world();
             let agent = run(&mut part, &mut w, &["cat"]);
             w.usage_programs = [(agent.clone(), usage_program(&agent.0))].into();
-            w.account_programs = [(fake_local(), limits_program())].into();
             w.sign_in_programs = [(work_account(), sign_in_program("/home/vimes/.fake"))].into();
             let poll = |part: &mut Runners, at| {
                 let mut next = Next::after(at);
                 match operation {
                     "usage" => part.read_usage(&w, &BTreeMap::new(), at, &mut next),
-                    "limits" => part.read_limits(&w, &BTreeMap::new(), at, &mut next),
                     "disk" => part.read_disk(&w, at, &mut next),
                     _ => part.check_sign_ins(&w, at, &mut next),
                 }
@@ -7148,76 +7003,6 @@ mod tests {
     /// 27 November 2026 at 16:40 UTC, in milliseconds since 1970.
     const AT_1640: u64 = 1_795_797_600_000;
 
-    /// What `temet-work account-limits fake` prints: the five-hour window at
-    /// `used`%, resetting at 17:40, first seen at 16:40 and last given at
-    /// `confirmed_ms`.
-    fn limits_line(used: f64, confirmed_ms: u64) -> String {
-        format!(
-            "{{\"window_mins\":300,\"used_percent\":{used},\"resets_at_s\":1795801200,\
-             \"seen_ms\":{AT_1640},\"confirmed_ms\":{confirmed_ms},\"source\":\"statusline\",\
-             \"identity\":\"a1b2c3d4e5f60718\"}}\n"
-        )
-    }
-
-    fn fake_local() -> Account {
-        Account {
-            runtime: "fake".into(),
-            machine: MachineId::new(LOCAL),
-            name: None,
-        }
-    }
-
-    /// The program that reads the fake runtime's account.
-    fn limits_program() -> Program {
-        Program {
-            argv: vec!["temet-work".into(), "account-limits".into(), "fake".into()],
-            env: vec![],
-        }
-    }
-
-    fn limit_reads(calls: &fake::Calls) -> usize {
-        calls_of(calls)
-            .iter()
-            .filter(|c| c.contains("account-limits"))
-            .count()
-    }
-
-    fn usage_events(events: &[Event]) -> Vec<(u16, u64)> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                Event::UsageRead { window, .. } => Some((window.used, window.seen_ms)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn an_accounts_windows_are_read_once_a_minute_and_logged_only_when_they_change() {
-        let fake = FakeRunner::default().prints("account-limits", &limits_line(42.0, AT_1640));
-        let (calls, handle) = (fake.calls(), fake.clone());
-        let mut part = Runners::default();
-        part.add(Box::new(fake));
-        let mut w = world();
-        run(&mut part, &mut w, &["cat"]);
-        due_here(&mut part, &w, AT_1640);
-        assert_eq!(limit_reads(&calls), 0);
-        w.account_programs = [(fake_local(), limits_program())].into();
-        let first = due_here(&mut part, &w, AT_1640 + 1_000).events;
-        assert_eq!(limit_reads(&calls), 1);
-        assert_eq!(usage_events(&first), [(42, AT_1640)]);
-        for e in &first {
-            w.apply(e);
-        }
-        due_here(&mut part, &w, AT_1640 + 30_000);
-        assert_eq!(limit_reads(&calls), 1);
-        let same = due_here(&mut part, &w, AT_1640 + 61_000).events;
-        assert_eq!((limit_reads(&calls), usage_events(&same)), (2, vec![]));
-        let _ = handle.prints("account-limits", &limits_line(57.0, AT_1640 + 120_000));
-        let changed = due_here(&mut part, &w, AT_1640 + 121_000).events;
-        assert_eq!(usage_events(&changed), [(57, AT_1640)]);
-    }
-
     fn work_account() -> Account {
         Account {
             runtime: "fake".into(),
@@ -7292,57 +7077,6 @@ mod tests {
         assert_eq!(
             sign_in_found(Ok("{\"signed_in\":false}".into())),
             Err("not signed in".into())
-        );
-    }
-
-    #[test]
-    fn a_failed_or_empty_account_read_keeps_nothing_and_logs_nothing() {
-        let fake =
-            FakeRunner::default().exec_fails(RunnerError::Unreached("no route to lancre".into()));
-        let handle = fake.clone();
-        let mut part = Runners::default();
-        part.add(Box::new(fake));
-        let mut w = world();
-        run(&mut part, &mut w, &["cat"]);
-        w.account_programs = [(fake_local(), limits_program())].into();
-        let failed = due_here(&mut part, &w, AT_1640).events;
-        assert!(usage_events(&failed).is_empty());
-        let handle = handle.exec_works().prints("account-limits", "");
-        let empty = due_here(&mut part, &w, AT_1640 + 61_000).events;
-        assert!(usage_events(&empty).is_empty());
-        let _ = handle.prints(
-            "account-limits",
-            &limits_line(42.0, AT_1640).replace("1795801200", "1795801200000"),
-        );
-        let refused = due_here(&mut part, &w, AT_1640 + 122_000).events;
-        assert!(usage_events(&refused).is_empty());
-        assert!(w.usage.is_empty() && part.usage_confirmed().is_empty());
-        assert_eq!(
-            temet_work_core::text::accounts(&w).as_deref(),
-            Some("Accounts\n  fake local: no readings\n")
-        );
-    }
-
-    #[test]
-    fn a_file_confirmed_25_minutes_ago_shows_its_age_after_a_read() {
-        let fake = FakeRunner::default().prints("account-limits", &limits_line(42.0, AT_1640));
-        let mut part = Runners::default().zone(jiff::tz::TimeZone::UTC);
-        part.add(Box::new(fake));
-        let mut w = world();
-        run(&mut part, &mut w, &["cat"]);
-        w.account_programs = [(fake_local(), limits_program())].into();
-        let now = AT_1640 + 25 * 60_000;
-        for e in due_here(&mut part, &w, now).events {
-            w.apply(&e);
-        }
-        w.usage_confirmed = part.usage_confirmed();
-        w.clock = temet_work_core::usage::Clock {
-            now_ms: now,
-            offset_s: part.utc_offset_s(now).expect("a zone"),
-        };
-        assert_eq!(
-            temet_work_core::text::account_line(&w, &fake_local()),
-            "fake local: 5h 42% until 17:40 (read 25 min ago)"
         );
     }
 
@@ -8082,7 +7816,9 @@ mod tests {
     /// Polls at `now_ms` and applies what the part reports, which it returns.
     fn step(part: &mut Runners, w: &mut World, now_ms: u64) -> Vec<Event> {
         let events = due_here(part, w, now_ms).events;
-        apply(w, &events);
+        for e in &events {
+            w.apply_at(now_ms, e);
+        }
         events
     }
 
@@ -8124,7 +7860,7 @@ mod tests {
             said,
             [
                 "author-1 in . stopped on an error: You've hit your 5-hour limit · resets 5:40pm; \
-                 the daemon sends continue after it resets"
+                 the daemon sends continue 15 min after it"
             ]
         );
         let text = temet_work_core::text::text(host.world(), host.problems());
@@ -8161,7 +7897,7 @@ mod tests {
     }
 
     #[test]
-    fn a_usage_limit_error_is_continued_after_its_reset_without_a_new_start() {
+    fn a_usage_limit_error_is_continued_15_minutes_later_without_a_new_start() {
         use temet_work_core::Host;
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
@@ -8177,16 +7913,16 @@ mod tests {
             host.world().agents[&author].state,
             AgentState::Errored {
                 line: LIMIT.into(),
-                resets_ms: Some(nov27(17, 40))
+                limit: true
             }
         );
         let limited = screen_of(&fake);
-        for minute in 51..=100 {
+        for minute in 51..=64 {
             host.advance(nov27(16, 0) + minute * 60_000)
                 .expect("advance");
             assert_eq!(screen_of(&fake), limited, "typed at 16:00 + {minute} min");
         }
-        host.advance(nov27(17, 41)).expect("advance");
+        host.advance(nov27(17, 5)).expect("advance");
         assert_eq!(screen_of(&fake), format!("{limited}\ncontinue"));
         assert_eq!(
             host.world().agents[&author].state,
@@ -8195,7 +7931,7 @@ mod tests {
             }
         );
         assert!(host.problems().is_empty(), "{:?}", host.problems());
-        for minute in [42, 43, 45, 50] {
+        for minute in [6, 7, 9, 14] {
             host.advance(nov27(17, minute)).expect("advance");
         }
         assert_eq!(continues(&fake), 1, "once");
@@ -8213,7 +7949,7 @@ mod tests {
         );
         assert!(events.contains(&Event::Continued {
             agent: author.clone(),
-            resets_ms: nov27(17, 40)
+            due_ms: nov27(17, 5)
         }));
         let authors: Vec<&temet_work_core::model::Agent> = host
             .world()
@@ -8284,32 +8020,7 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_read_just_after_midnight_is_continued_at_once() {
-        let mut w = world();
-        at_stage(&mut w, temet_work_core::model::Stage::Working);
-        let (mut part, handle) = shared();
-        let fake = handle.fake;
-        let author = run(&mut part, &mut w, &["claude"]);
-        fake.lock().expect("lock").end_in_error(
-            &TerminalId("t1".into()),
-            "You've hit your 5-hour limit · resets 11:40pm",
-        );
-        let mut events = step(&mut part, &mut w, nov27(0, 20));
-        events.extend(step(&mut part, &mut w, nov27(0, 21)));
-        assert_eq!(continues(&fake), 1);
-        assert!(
-            events.contains(&Event::Continued {
-                agent: author.clone(),
-                resets_ms: nov27(23, 40) - 24 * 60 * 60 * 1000
-            }),
-            "{events:?}"
-        );
-        assert!(!ended(&events, &author), "{events:?}");
-        assert!(w.missing().start.is_empty(), "{:?}", w.missing());
-    }
-
-    #[test]
-    fn a_limit_more_than_6_hours_ahead_is_treated_as_idle() {
+    fn a_limit_whose_reset_is_days_ahead_is_continued_after_15_minutes_not_reminded() {
         use temet_work_core::Host;
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
@@ -8317,25 +8028,26 @@ mod tests {
         let fake = handle.fake.clone();
         run(&mut part, &mut w, &["claude"]);
         let mut host = Host::new(w, vec![Box::new(part)]);
-        fake.lock()
-            .expect("lock")
-            .end_in_error(&TerminalId("t1".into()), LIMIT);
+        fake.lock().expect("lock").end_in_error(
+            &TerminalId("t1".into()),
+            "You've hit your weekly limit · resets Dec 14, 9am",
+        );
         host.advance(nov27(11, 0)).expect("advance");
         assert_eq!(
             host.problems().values().cloned().collect::<Vec<_>>(),
             [
-                "author-1 in . stopped on an error: You've hit your 5-hour limit · resets 5:40pm; \
-                 the daemon reminds it and stops it as it does an idle agent"
+                "author-1 in . stopped on an error: You've hit your weekly limit · resets Dec 14, \
+                 9am; the daemon sends continue 15 min after it"
             ]
         );
-        host.advance(nov27(11, 9)).expect("advance");
-        assert_eq!(reminders(&handle), 0);
         host.advance(nov27(11, 10)).expect("advance");
-        assert_eq!(reminders(&handle), 1);
+        assert_eq!((reminders(&handle), continues(&fake)), (0, 0));
+        host.advance(nov27(11, 15)).expect("advance");
+        assert_eq!((reminders(&handle), continues(&fake)), (0, 1));
     }
 
     #[test]
-    fn an_error_with_no_reset_time_is_reminded_twice_then_stopped() {
+    fn an_error_that_is_not_a_limit_is_reminded_twice_then_stopped() {
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
@@ -8350,7 +8062,7 @@ mod tests {
                 agent: author.clone(),
                 state: AgentState::Errored {
                     line: "API Error: 529 overloaded".into(),
-                    resets_ms: None
+                    limit: false
                 },
                 lost: false,
             }]
@@ -9174,7 +8886,7 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_error_that_returns_after_continue_is_reminded_not_continued_again() {
+    fn each_turn_in_a_row_on_a_limit_waits_longer_15_30_60_then_every_2_hours() {
         let t1 = TerminalId("t1".into());
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
@@ -9182,71 +8894,35 @@ mod tests {
         let fake = handle.fake;
         let author = run(&mut part, &mut w, &["claude"]);
         fake.lock().expect("lock").end_in_error(&t1, LIMIT);
-        step(&mut part, &mut w, nov27(16, 50));
-        assert!(
-            step(&mut part, &mut w, nov27(17, 41)).contains(&Event::Continued {
-                agent: author.clone(),
-                resets_ms: nov27(17, 40)
-            })
-        );
-        fake.lock().expect("lock").end_in_error(&t1, LIMIT);
-        step(&mut part, &mut w, nov27(17, 42));
-        assert_eq!(
-            w.agents[&author].state,
-            AgentState::Errored {
-                line: LIMIT.into(),
-                resets_ms: Some(nov27(17, 40))
-            }
-        );
-        assert_eq!(w.agents[&author].limit_reset(), None, "already acted on");
+        fake.lock().expect("lock").keep_failing(&t1);
         let reminders = || screen_of(&fake).matches("still waiting on you").count();
-        for minute in 43..=71 {
-            let polled = step(&mut part, &mut w, nov27(17, 0) + minute * 60_000);
+        let mut at = nov27(16, 50);
+        step(&mut part, &mut w, at);
+        let mut waits = Vec::new();
+        for n in 1..=5 {
+            assert!(w.agents[&author].state.on_limit(), "turn {n}");
+            let due = w.agents[&author].continue_ms().expect("a wait");
             assert!(
-                !polled.iter().any(|e| matches!(e, Event::Continued { .. })),
-                "continued again at 17:00 + {minute} min"
+                step(&mut part, &mut w, due - 1).is_empty(),
+                "nothing before the wait is over, turn {n}"
             );
-        }
-        assert_eq!(continues(&fake), 1, "not continued on every poll");
-        assert_eq!(reminders(), 2, "at 17:52 and 18:02");
-        assert!(
-            step(&mut part, &mut w, nov27(18, 12)).contains(&Event::AgentChanged {
-                agent: author,
-                state: AgentState::Ended,
-                lost: false,
-            })
-        );
-
-        let mut w = world();
-        at_stage(&mut w, temet_work_core::model::Stage::Working);
-        let (mut part, handle) = shared();
-        let fake = handle.fake;
-        let reminders = || screen_of(&fake).matches("still waiting on you").count();
-        let author = run(&mut part, &mut w, &["claude"]);
-        fake.lock().expect("lock").end_in_error(&t1, LIMIT);
-        step(&mut part, &mut w, nov27(16, 50));
-        step(&mut part, &mut w, nov27(17, 41));
-        fake.lock()
-            .expect("lock")
-            .end_in_error(&t1, "You've hit your weekly limit · resets 11pm");
-        step(&mut part, &mut w, nov27(17, 42));
-        assert_eq!(w.agents[&author].limit_reset(), Some(nov27(23, 0)));
-        for (hh, mm) in [(17, 52), (18, 2), (18, 12), (23, 0)] {
             assert_eq!(
-                step(&mut part, &mut w, nov27(hh, mm)),
-                vec![],
-                "{hh}:{mm:02}"
+                step(&mut part, &mut w, due),
+                vec![Event::Continued {
+                    agent: author.clone(),
+                    due_ms: due
+                }],
+                "turn {n}"
             );
+            waits.push((due - at) / 60_000);
+            at = due + 60_000;
+            step(&mut part, &mut w, at - 30_000);
+            step(&mut part, &mut w, at);
         }
-        assert_eq!((continues(&fake), reminders()), (1, 0));
-        assert_eq!(
-            step(&mut part, &mut w, nov27(23, 1)),
-            vec![Event::Continued {
-                agent: author,
-                resets_ms: nov27(23, 0)
-            }]
-        );
-        assert_eq!(continues(&fake), 2);
+        assert_eq!(waits, [15, 30, 60, 120, 120]);
+        assert_eq!((continues(&fake), reminders()), (5, 0));
+        assert!(w.agents[&author].state.on_limit());
+        assert_ne!(w.agents[&author].state, AgentState::Ended);
     }
 
     #[test]
@@ -9303,7 +8979,7 @@ mod tests {
     }
 
     #[test]
-    fn fixes_wait_while_the_author_waits_for_its_limit_to_reset() {
+    fn fixes_wait_while_the_author_waits_to_be_continued() {
         let issue = IssueId::new("ankh", "1");
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
@@ -9321,7 +8997,7 @@ mod tests {
         };
         assert_eq!(carry(&mut part, &fix, &w), Outcome::done(), "nobody told");
         assert_eq!(part.waiting(), 1);
-        for (hh, mm) in [(17, 0), (17, 40)] {
+        for (hh, mm) in [(16, 55), (17, 4)] {
             let polled = step(&mut part, &mut w, nov27(hh, mm));
             assert!(
                 !polled.iter().any(|e| matches!(e, Event::Told { .. })),
@@ -9331,7 +9007,7 @@ mod tests {
         assert!(!screen_of(&fake).contains("stopped clock"));
         assert!(!w.issues[&issue].told);
 
-        let polled = step(&mut part, &mut w, nov27(17, 41));
+        let polled = step(&mut part, &mut w, nov27(17, 5));
         let continued = polled
             .iter()
             .position(|e| matches!(e, Event::Continued { .. }));
@@ -9355,37 +9031,40 @@ mod tests {
         let mut w = world();
         let base = w.clone();
         let (mut part, handle) = shared();
-        let mut log = run_events(&mut part, &mut w, &["claude"]);
+        let started = run_events(&mut part, &mut w, &["claude"]);
         handle
             .fake
             .lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
-        log.extend(step(&mut part, &mut w, nov27(16, 50)));
+        let errored = step(&mut part, &mut w, nov27(16, 50));
         drop(part);
 
         let mut again = base;
-        apply(&mut again, &log);
+        apply(&mut again, &started);
+        for e in &errored {
+            again.apply_at(nov27(16, 50), e);
+        }
         assert_eq!(again, w, "replaying the log gives the same state");
         let author = AgentId::new("author-1");
-        assert_eq!(again.agents[&author].limit_reset(), Some(nov27(17, 40)));
+        assert_eq!(again.agents[&author].continue_ms(), Some(nov27(17, 5)));
         let mut part = Runners::default();
         part.add(Box::new(handle.clone()));
         handle.fake.lock().expect("lock").reconnect();
         let limited = screen_of(&handle.fake);
-        for (hh, mm) in [(17, 0), (17, 40)] {
+        for (hh, mm) in [(17, 0), (17, 4)] {
             assert_eq!(due_here(&mut part, &again, nov27(hh, mm)).events, vec![]);
         }
         assert_eq!(
             screen_of(&handle.fake),
             limited,
-            "nothing typed before 17:41"
+            "nothing typed before 17:05"
         );
         assert_eq!(
-            due_here(&mut part, &again, nov27(17, 41)).events,
+            due_here(&mut part, &again, nov27(17, 5)).events,
             vec![Event::Continued {
                 agent: author,
-                resets_ms: nov27(17, 40)
+                due_ms: nov27(17, 5)
             }]
         );
         assert_eq!(screen_of(&handle.fake), format!("{limited}\ncontinue"));
@@ -9509,7 +9188,7 @@ mod tests {
                 w.agents[&author].state,
                 AgentState::Errored {
                     line: OVERLOADED.into(),
-                    resets_ms: None
+                    limit: false
                 }
             );
         }
@@ -9651,7 +9330,7 @@ mod tests {
     }
 
     #[test]
-    fn an_errored_agent_whose_reminder_ends_on_a_limit_waits_for_the_reset() {
+    fn an_errored_agent_whose_reminder_ends_on_a_limit_waits_15_minutes() {
         let t1 = TerminalId("t1".into());
         let at = |hh, mm| nov27(hh, mm);
         let (mut w, mut part, handle, author) = overloaded_author(at(16, 0));
@@ -9662,32 +9341,32 @@ mod tests {
         assert!(working(&w.agents[&author].state));
         handle.fake.lock().expect("lock").end_in_error(&t1, LIMIT);
         step(&mut part, &mut w, at(16, 12));
-        for (hh, mm) in [(16, 20), (16, 30), (16, 42), (17, 40)] {
+        for (hh, mm) in [(16, 20), (16, 22), (16, 26)] {
             assert_eq!(step(&mut part, &mut w, at(hh, mm)), vec![], "{hh}:{mm:02}");
         }
         assert_eq!((continues(&handle.fake), reminders(&handle)), (0, 1));
         assert_eq!(
-            step(&mut part, &mut w, at(17, 41)),
+            step(&mut part, &mut w, at(16, 27)),
             vec![Event::Continued {
                 agent: author.clone(),
-                resets_ms: at(17, 40)
+                due_ms: at(16, 27)
             }]
         );
-        step(&mut part, &mut w, at(17, 41) + 2_000);
+        step(&mut part, &mut w, at(16, 27) + 2_000);
         handle
             .fake
             .lock()
             .expect("lock")
             .end_in_error(&t1, OVERLOADED);
-        step(&mut part, &mut w, at(17, 42));
-        for (hh, mm, n) in [(17, 51, 1), (17, 52, 2), (18, 2, 3), (18, 11, 3)] {
+        step(&mut part, &mut w, at(16, 28));
+        for (hh, mm, n) in [(16, 37, 1), (16, 38, 2), (16, 48, 3), (16, 57, 3)] {
             let polled = step(&mut part, &mut w, at(hh, mm));
             assert!(!ended(&polled, &author), "stopped at {hh}:{mm:02}");
             assert_eq!(reminders(&handle), n, "at {hh}:{mm:02}");
             step(&mut part, &mut w, at(hh, mm) + 2_000);
             step(&mut part, &mut w, at(hh, mm) + 4_000);
         }
-        let stopped = step(&mut part, &mut w, at(18, 12));
+        let stopped = step(&mut part, &mut w, at(16, 58));
         assert!(ended(&stopped, &author), "{stopped:?}");
     }
 
@@ -9887,7 +9566,7 @@ mod tests {
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
         step(&mut part, &mut w, nov27(16, 50));
-        assert!(limit_reset(&w.agents[&author], &BTreeMap::new()).is_some());
+        assert!(continue_due(&w.agents[&author], &BTreeMap::new()).is_some());
         lose_to_a_shell_and_watch(w, part, &handle, &author, nov27(16, 51));
     }
 
@@ -10428,7 +10107,7 @@ mod tests {
                 agent: AgentId::new("reviewer-1"),
                 state: AgentState::Errored {
                     line: OVERLOADED.into(),
-                    resets_ms: None
+                    limit: false
                 },
                 lost: false,
             }),

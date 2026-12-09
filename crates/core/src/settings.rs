@@ -430,7 +430,7 @@ pub const SPECS: [Spec; 35] = [
         kind: Kind::Text,
         about: "the accounts an agent may start under, first to last, as names the machine \
                 file's [[account]] gives, separated by commas; account.<runtime> for one \
-                runtime's; the first whose usage limit has not been reached is taken, and the \
+                runtime's; the first of the agent's runtime and machine is taken, and the \
                 daemon's own sign-in when none is set",
         agents: Agents::MayNot("an account is a person's subscription"),
         per_role: true,
