@@ -219,6 +219,13 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_drops_the_least_recently_read_answer_and_keeps_none_read_during_a_drop() {
+        cases![
+            the_least_recently_read_answer_goes_first_once_the_bytes_are_over_the_cap,
+            an_answer_read_while_answers_were_dropped_is_not_kept,
+        ];
+    }
+
     fn the_least_recently_read_answer_goes_first_once_the_bytes_are_over_the_cap() {
         let mut cache = Cache::new(10);
         let drops = cache.drops();
@@ -242,7 +249,6 @@ mod tests {
         assert_eq!(cache.get("big"), None);
     }
 
-    #[test]
     fn an_answer_read_while_answers_were_dropped_is_not_kept() {
         let mut cache = Cache::default();
         let before = cache.drops();

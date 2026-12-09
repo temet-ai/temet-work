@@ -2,6 +2,7 @@
 //! crate and the front ends, checked from the workspace's manifests and sources
 //! (`docs/architecture.md`).
 
+mod each;
 use std::path::{Path, PathBuf};
 
 const APP: &str = env!("CARGO_PKG_NAME");
@@ -288,7 +289,6 @@ fn lines_naming(k: &Krate, words: &[&str], whole: bool) -> Vec<String> {
     found
 }
 
-#[test]
 fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
     let ws = workspace();
     let mut found = Vec::new();
@@ -330,7 +330,6 @@ fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
     );
 }
 
-#[test]
 fn no_part_depends_on_another_and_core_depends_on_none() {
     let ws = workspace();
     let ours: Vec<String> = ws.iter().map(|k| k.name.clone()).collect();
@@ -351,7 +350,6 @@ fn no_part_depends_on_another_and_core_depends_on_none() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-#[test]
 fn a_service_depends_on_the_parts_it_serves_only() {
     let ws = workspace();
     let parts = named(&ws, Kind::Part);
@@ -384,7 +382,6 @@ fn a_service_depends_on_the_parts_it_serves_only() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-#[test]
 fn a_service_serves_each_part_from_a_module_of_its_name() {
     let ws = workspace();
     let parts = named(&ws, Kind::Part);
@@ -416,7 +413,6 @@ fn a_service_serves_each_part_from_a_module_of_its_name() {
     );
 }
 
-#[test]
 fn no_part_names_another_and_core_names_none() {
     let ws = workspace();
     let others: Vec<(String, bool)> = ws
@@ -456,7 +452,6 @@ fn no_part_names_another_and_core_names_none() {
     );
 }
 
-#[test]
 fn core_names_no_tool_or_service() {
     let ws = workspace();
     let core = ws.iter().find(|k| k.kind == Kind::Core).expect("the core");
@@ -469,7 +464,6 @@ fn core_names_no_tool_or_service() {
     );
 }
 
-#[test]
 fn no_ui_library_outside_a_front_end() {
     let ws = workspace();
     let mut found = Vec::new();
@@ -506,7 +500,6 @@ fn database_drivers_outside_the_service(ws: &[Krate]) -> Vec<String> {
         .collect()
 }
 
-#[test]
 fn only_the_postgres_service_uses_a_database_driver() {
     let found = database_drivers_outside_the_service(&workspace());
     assert!(
@@ -516,7 +509,6 @@ fn only_the_postgres_service_uses_a_database_driver() {
     );
 }
 
-#[test]
 fn a_part_that_depends_on_a_database_driver_is_found() {
     let krate = |name: &str, kind, deps: &[&str]| Krate {
         name: name.into(),
@@ -538,7 +530,6 @@ fn a_part_that_depends_on_a_database_driver_is_found() {
     );
 }
 
-#[test]
 fn the_root_registers_each_part_and_service_behind_its_feature() {
     let ws = workspace();
     let manifest = std::fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
@@ -578,7 +569,6 @@ fn the_root_registers_each_part_and_service_behind_its_feature() {
     }
 }
 
-#[test]
 fn the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it() {
     let ws = workspace();
     let kind_of = |name: &str| ws.iter().find(|k| k.name == name).map(|k| &k.kind);
@@ -654,7 +644,6 @@ fn the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it() {
     );
 }
 
-#[test]
 fn the_app_depends_on_the_core_only() {
     let text = std::fs::read_to_string(root().join("app/Cargo.toml")).expect("app/Cargo.toml");
     let manifest: toml::Table = text.parse().expect("app/Cargo.toml is TOML");
@@ -690,5 +679,23 @@ fn the_app_depends_on_the_core_only() {
         "the app may depend on {} only:\n{}",
         allowed.join(" and "),
         found.join("\n")
+    );
+}
+
+#[test]
+fn the_workspace_keeps_the_core_parts_services_and_front_ends_apart() {
+    each::cases!(
+        every_crate_is_the_core_a_part_or_a_service_in_its_folder,
+        no_part_depends_on_another_and_core_depends_on_none,
+        a_service_depends_on_the_parts_it_serves_only,
+        a_service_serves_each_part_from_a_module_of_its_name,
+        no_part_names_another_and_core_names_none,
+        core_names_no_tool_or_service,
+        no_ui_library_outside_a_front_end,
+        only_the_postgres_service_uses_a_database_driver,
+        a_part_that_depends_on_a_database_driver_is_found,
+        the_root_registers_each_part_and_service_behind_its_feature,
+        the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it,
+        the_app_depends_on_the_core_only,
     );
 }

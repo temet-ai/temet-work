@@ -18,6 +18,25 @@ use temet_work_core::settings::{Scope, Value};
 use temet_work_core::{Command, Effect, Event, Part, Wake, World};
 use tracker::Trackers;
 
+mod each;
+
+#[test]
+fn an_hour_with_nothing_changed_costs_only_conditional_checks_and_each_delivery_wakes_only_the_read_it_names()
+ {
+    each::cases!(
+        an_hour_with_nothing_changed_makes_no_full_read_after_the_first,
+        with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request,
+        an_issues_delivery_makes_one_conditional_sync_of_its_repository,
+        a_check_run_delivery_makes_one_read_of_its_pull_request,
+        a_delivery_with_a_bad_signature_reads_nothing,
+        a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync,
+        a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_every_later,
+        a_ci_ask_is_answered_from_the_checks_the_review_read_holds,
+        a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a_delivery_says,
+        a_channel_that_keeps_dropping_reads_at_most_once_each_ci_every_and_sync_every,
+    );
+}
+
 const REPO: &str = "/repos/ankh-morpork/watch";
 
 /// One request the fake was sent: when on the test's clock, its path, whether
@@ -153,7 +172,6 @@ fn due(part: &mut dyn Part, w: &mut World, now_ms: u64) {
     }
 }
 
-#[test]
 fn an_hour_with_nothing_changed_makes_no_full_read_after_the_first() {
     let (now, seen) = (Arc::new(AtomicU64::new(0)), Arc::default());
     let base = fake(Arc::clone(&now), Arc::clone(&seen));
@@ -473,7 +491,6 @@ impl Rig {
     }
 }
 
-#[test]
 fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     let mut rig = Rig::new();
     for second in (5..=3600).step_by(5) {
@@ -482,7 +499,6 @@ fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     assert_eq!(rig.since(0), [], "no request after the first round");
 }
 
-#[test]
 fn an_issues_delivery_makes_one_conditional_sync_of_its_repository() {
     let mut rig = Rig::new();
     let body = serde_json::json!({ "action": "edited", "issue": { "number": 12 }, "repository": repository() });
@@ -504,7 +520,6 @@ fn an_issues_delivery_makes_one_conditional_sync_of_its_repository() {
     );
 }
 
-#[test]
 fn a_check_run_delivery_makes_one_read_of_its_pull_request() {
     let mut rig = Rig::new();
     let body = serde_json::json!({
@@ -519,7 +534,6 @@ fn a_check_run_delivery_makes_one_read_of_its_pull_request() {
     assert_eq!(rig.since(0), [("/pulls/57".into(), true, 304)]);
 }
 
-#[test]
 fn a_delivery_with_a_bad_signature_reads_nothing() {
     let mut rig = Rig::new();
     let body = serde_json::json!({ "action": "edited", "issue": { "number": 12 }, "repository": repository() });
@@ -536,7 +550,6 @@ fn a_delivery_with_a_bad_signature_reads_nothing() {
     );
 }
 
-#[test]
 fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
     let mut rig = Rig::new();
     rig.say.send(Say::Drop).expect("say");
@@ -580,7 +593,6 @@ fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
     assert_eq!(paths(&rig, 61_000), Vec::<String>::new(), "quiet again");
 }
 
-#[test]
 fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_every_later() {
     let mut rig = Rig::new();
     let body = serde_json::json!({ "ref": "refs/heads/main", "repository": repository() });
@@ -600,7 +612,6 @@ fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_ever
     assert_eq!(rig.since(31_000), [], "quiet again");
 }
 
-#[test]
 fn a_ci_ask_is_answered_from_the_checks_the_review_read_holds() {
     let mut rig = Rig::new();
     rig.due(1_000);
@@ -644,7 +655,6 @@ fn a_ci_ask_is_answered_from_the_checks_the_review_read_holds() {
     );
 }
 
-#[test]
 fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a_delivery_says() {
     let mut rig = Rig::new();
     let twelve = IssueId::new("watch", "12");
@@ -780,7 +790,6 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
     );
 }
 
-#[test]
 fn a_channel_that_keeps_dropping_reads_at_most_once_each_ci_every_and_sync_every() {
     let mut rig = Rig::new();
     rig.say.send(Say::Flap).expect("say");

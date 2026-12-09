@@ -2223,12 +2223,59 @@ mod tests {
     }
 
     #[test]
+    fn the_daemon_variable_names_a_socket_ssh_or_tcp_and_anything_else_is_refused() {
+        cases![
+            unset_or_empty_is_the_local_socket,
+            ssh_takes_a_host_a_user_and_a_port,
+            tcp_takes_a_host_and_a_port_and_an_ipv6_address_in_brackets,
+            tcp_without_a_port_or_a_host_or_with_a_path_is_refused_naming_the_forms,
+            any_other_scheme_is_refused_naming_the_variable_and_the_forms,
+        ];
+    }
+
+    #[test]
+    fn requests_carry_their_sender_and_build_and_the_socket_answers_them() {
+        cases![
+            request_line_logs_changes_and_refusals_and_no_answered_read,
+            the_daemon_answers_closed_with_the_issues_a_person_closed,
+            a_request_is_the_persons_only_with_the_token_in_the_file_read_for_each_request,
+            the_relay_marks_a_request_and_passes_anything_else_on,
+            a_request_without_the_new_fields_still_parses_and_debug_hides_the_secret,
+            the_socket_says_its_build_and_still_answers_the_next_request,
+            a_request_sent_before_the_daemon_takes_its_socket_is_answered_on_it,
+            a_socket_that_takes_the_request_and_never_answers_is_given_up_on,
+            a_note_whose_answer_is_lost_is_sent_once_more_with_the_same_id,
+            the_relay_asks_and_sends_the_request_on_one_connection,
+            a_daemon_that_does_not_say_its_build_is_sent_no_request,
+            relay_asks_the_daemon_its_build_to_refuse_a_caller_that_sends_none,
+        ];
+    }
+
+    #[test]
+    fn each_hop_is_held_to_its_deadlines_and_says_why_it_failed() {
+        cases![
+            every_hop_limits_the_connect_and_the_silence_before_the_target,
+            a_hop_that_never_answers_is_killed_at_the_deadline,
+            a_chatty_hop_that_answers_in_time_returns_the_reply,
+            a_reply_counts_when_a_process_left_behind_holds_the_pipe_open,
+            an_unreachable_host_says_it_could_not_connect,
+        ];
+    }
+
+    #[test]
+    fn the_daemon_answers_ready_notes_and_an_analysts_change() {
+        cases![
+            ready_in_a_build_without_the_code_host_counts_as_before,
+            an_open_issues_notes_after_the_last_read_are_only_the_new_ones,
+            an_analysts_change_reaches_the_code_host_without_the_hidden_paths_and_a_persons_unchanged,
+        ];
+    }
+
     fn unset_or_empty_is_the_local_socket() {
         assert_eq!(target(None), Ok(("local:/s".into(), None)));
         assert_eq!(target(Some("")), Ok(("local:/s".into(), None)));
     }
 
-    #[test]
     fn ssh_takes_a_host_a_user_and_a_port() {
         assert_eq!(target(Some("ssh://omit")), Ok(("omit".into(), None)));
         assert_eq!(
@@ -2270,7 +2317,6 @@ mod tests {
         )
     }
 
-    #[test]
     fn request_line_logs_changes_and_refusals_and_no_answered_read() {
         use temet_work_core::ids::{AgentId, IssueId};
         use temet_work_core::settings::Target;
@@ -2347,7 +2393,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn the_daemon_answers_closed_with_the_issues_a_person_closed() {
         use temet_work_core::ids::{GroupId, IssueId, ProjectId};
         use temet_work_core::{Command, Event, World};
@@ -2415,7 +2460,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_request_is_the_persons_only_with_the_token_in_the_file_read_for_each_request() {
         use std::os::unix::fs::PermissionsExt;
         use temet_work_core::Command;
@@ -2470,7 +2514,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
     fn the_relay_marks_a_request_and_passes_anything_else_on() {
         let line = r#"{"by":"author-1","secret":"s","command":{"command":"status"}}"#;
         let marked: Request = serde_json::from_str(&relayed(line)).expect("a request");
@@ -2489,7 +2532,6 @@ mod tests {
         assert_eq!(relayed("not json"), "not json");
     }
 
-    #[test]
     fn a_request_without_the_new_fields_still_parses_and_debug_hides_the_secret() {
         let old: Request =
             serde_json::from_str(r#"{"by":"author-1","command":{"command":"status"}}"#)
@@ -2521,7 +2563,6 @@ mod tests {
         })
     }
 
-    #[test]
     fn every_hop_limits_the_connect_and_the_silence_before_the_target() {
         let (ssh, script) = fake_ssh(
             "options",
@@ -2598,7 +2639,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn the_socket_says_its_build_and_still_answers_the_next_request() {
         let path = socket_at("ask-build");
         let requests = listen(&path, Path::new(NO_PERSON)).expect("listen");
@@ -2632,7 +2672,6 @@ mod tests {
         assert_eq!(reply, all_quiet());
     }
 
-    #[test]
     fn a_request_sent_before_the_daemon_takes_its_socket_is_answered_on_it() {
         let path = socket_at("handed-over");
         let held = UnixListener::bind(&path).expect("bind");
@@ -2663,7 +2702,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_socket_that_takes_the_request_and_never_answers_is_given_up_on() {
         let path = socket_at("never-answers");
         let _held = UnixListener::bind(&path).expect("bind");
@@ -2714,7 +2752,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_note_whose_answer_is_lost_is_sent_once_more_with_the_same_id() {
         let id = "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b";
         let path = socket_at("note-lost-once");
@@ -2785,7 +2822,6 @@ mod tests {
         })
     }
 
-    #[test]
     fn the_relay_asks_and_sends_the_request_on_one_connection() {
         let path = socket_at("one-connection");
         let daemon = one_connection(&path, |line| {
@@ -2804,7 +2840,6 @@ mod tests {
         assert!(again.is_err(), "a second connection was taken");
     }
 
-    #[test]
     fn a_daemon_that_does_not_say_its_build_is_sent_no_request() {
         let path = socket_at("older-daemon");
         let daemon = one_connection(
@@ -2826,7 +2861,6 @@ mod tests {
         assert_eq!(lines, [r#"{"ask":"build"}"#]);
     }
 
-    #[test]
     fn relay_asks_the_daemon_its_build_to_refuse_a_caller_that_sends_none() {
         let path = socket_at("no-build");
         let requests = listen_as(&path, "octarine", Path::new(NO_PERSON)).expect("listen");
@@ -2841,7 +2875,6 @@ mod tests {
         assert!(requests.try_recv().is_err(), "the request was forwarded");
     }
 
-    #[test]
     fn a_hop_that_never_answers_is_killed_at_the_deadline() {
         let (mut ssh, script) = fake_ssh("silent", "echo $$ >\"$0.pid\"\nexec sleep 30");
         ssh.deadline = Duration::from_millis(100);
@@ -2868,7 +2901,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_chatty_hop_that_answers_in_time_returns_the_reply() {
         let (ssh, script) = fake_ssh(
             "chatty",
@@ -2879,7 +2911,6 @@ mod tests {
         assert_eq!(reply, all_quiet());
     }
 
-    #[test]
     fn a_reply_counts_when_a_process_left_behind_holds_the_pipe_open() {
         let (mut ssh, script) = fake_ssh(
             "lingering",
@@ -2894,7 +2925,6 @@ mod tests {
         assert_eq!(reply, all_quiet());
     }
 
-    #[test]
     fn an_unreachable_host_says_it_could_not_connect() {
         let (ssh, script) = fake_ssh(
             "unreachable",
@@ -2908,7 +2938,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn tcp_takes_a_host_and_a_port_and_an_ipv6_address_in_brackets() {
         assert_eq!(
             target(Some("tcp://100.64.0.2:7420")),
@@ -2924,7 +2953,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn tcp_without_a_port_or_a_host_or_with_a_path_is_refused_naming_the_forms() {
         for bad in [
             "tcp://100.64.0.2",
@@ -2947,7 +2975,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn any_other_scheme_is_refused_naming_the_variable_and_the_forms() {
         let e = target(Some("http://x")).expect_err("refused");
         assert!(
@@ -3041,7 +3068,6 @@ mod tests {
         )
     }
 
-    #[test]
     fn ready_in_a_build_without_the_code_host_counts_as_before() {
         use temet_work_core::model::Stage;
 
@@ -3063,7 +3089,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn an_open_issues_notes_after_the_last_read_are_only_the_new_ones() {
         use temet_work_core::Command;
         let mut host = Host::new(working(), Vec::new());
@@ -3400,7 +3425,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn an_analysts_change_reaches_the_code_host_without_the_hidden_paths_and_a_persons_unchanged() {
         use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
         use temet_work_core::model::Role;

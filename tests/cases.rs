@@ -9,6 +9,7 @@
     feature = "runner"
 ))]
 
+mod each;
 use std::collections::BTreeMap;
 
 use temet_work::config::Config;
@@ -220,7 +221,6 @@ fn read(path: &str) -> String {
         .unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-#[test]
 fn case_1_temet_work_itself_runs_from_its_own_files_and_a_merged_change_is_done() {
     let machine = r#"
 [[project]]
@@ -331,7 +331,6 @@ setup = "uv sync"
 how = "squash"
 "#;
 
-#[test]
 fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_nothing_after_a_merge()
 {
     let w = world(LEDGER, &[("ledger", LEDGER_FILE, &[])]);
@@ -443,7 +442,6 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
     );
 }
 
-#[test]
 fn case_3_a_project_worked_in_its_main_folder_switches_back_after_its_merge() {
     let machine = LEDGER.replace("authors = 2", "authors = \"main\"");
     let w = world(&machine, &[("ledger", LEDGER_FILE, &[])]);
@@ -479,7 +477,6 @@ fn case_3_a_project_worked_in_its_main_folder_switches_back_after_its_merge() {
     );
 }
 
-#[test]
 fn case_4_a_refine_only_group_plans_and_a_research_only_group_investigates() {
     let machine = r#"
 [[project]]
@@ -552,7 +549,6 @@ agent = "wide"
     )));
 }
 
-#[test]
 fn case_5_agents_on_four_runtimes_each_start_with_their_model_and_effort() {
     let machine = r#"
 [[project]]
@@ -671,4 +667,15 @@ agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "wide
         .events(Some(&AgentId::new("refiner-9")), &plan)
         .expect_err("opus is not codex's");
     assert!(why.contains("opus is not a model codex takes"), "{why}");
+}
+
+#[test]
+fn each_documented_case_runs_as_its_machine_file_says() {
+    each::cases!(
+        case_1_temet_work_itself_runs_from_its_own_files_and_a_merged_change_is_done,
+        case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_nothing_after_a_merge,
+        case_3_a_project_worked_in_its_main_folder_switches_back_after_its_merge,
+        case_4_a_refine_only_group_plans_and_a_research_only_group_investigates,
+        case_5_agents_on_four_runtimes_each_start_with_their_model_and_effort,
+    );
 }

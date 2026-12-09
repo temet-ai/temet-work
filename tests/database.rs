@@ -65,15 +65,18 @@ fn synced(total: usize) -> Vec<Event> {
     events
 }
 
+/// A daemon with no database named, then two on one database whose migrations cannot
+/// be applied, once with `--once` and once as a service starts.
 #[test]
-fn a_daemon_without_a_database_named_does_not_start_and_names_the_key() {
-    let dir = dir("database-none");
-    std::fs::write(dir.join("config.toml"), "").expect("a config");
+fn a_daemon_without_a_database_named_or_whose_migrations_cannot_be_applied_does_not_start_says_why_and_records_the_start_beside_its_log()
+ {
+    let none = dir("database-none");
+    std::fs::write(none.join("config.toml"), "").expect("a config");
     let out = Command::new(env!("CARGO_BIN_EXE_temet-workd"))
         .args(["--once", "--config"])
-        .arg(dir.join("config.toml"))
+        .arg(none.join("config.toml"))
         .arg("--log")
-        .arg(dir.join("events.jsonl"))
+        .arg(none.join("events.jsonl"))
         .env("TEMET_WORK_SANDBOX", "1")
         .output()
         .expect("runs");
@@ -81,14 +84,11 @@ fn a_daemon_without_a_database_named_does_not_start_and_names_the_key() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("has no [store] database"), "{said}");
     assert!(said.contains("docs/configuration.md"), "{said}");
-}
 
-#[test]
-fn a_daemon_applies_the_migrations_a_database_lacks_and_says_why_it_cannot() {
     let db = Database::new();
     db.forget_migrations();
-    let dir = dir("database-unmigrated");
-    let out = db.workd(&dir, "", &["--once"]);
+    let unmigrated = dir("database-unmigrated");
+    let out = db.workd(&unmigrated, "", &["--once"]);
     assert!(!out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -96,12 +96,7 @@ fn a_daemon_applies_the_migrations_a_database_lacks_and_says_why_it_cannot() {
         "{said}"
     );
     assert_eq!(db.events_of("Held"), 0);
-}
 
-#[test]
-fn a_daemon_that_fails_to_start_records_the_start_and_why_beside_its_log() {
-    let db = Database::new();
-    db.forget_migrations();
     let dir = dir("database-start-records");
     let out = db.workd(&dir, "", &[]);
     assert!(!out.status.success(), "{out:?}");

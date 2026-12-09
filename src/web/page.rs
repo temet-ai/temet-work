@@ -370,6 +370,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_page_draws_no_empty_waiting_section_and_carries_each_times_instant() {
+        cases![
+            nothing_waiting_draws_no_waiting_section,
+            a_time_carries_its_instant_for_the_script,
+        ];
+    }
+
     fn nothing_waiting_draws_no_waiting_section() {
         let view = PublicView::default();
         let html = body(Some(&view));
@@ -381,7 +388,6 @@ mod tests {
         assert!(body(Some(&held)).contains("Waiting on a person"));
     }
 
-    #[test]
     fn a_time_carries_its_instant_for_the_script() {
         assert_eq!(
             time(1_795_000_000_000, "at"),

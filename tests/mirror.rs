@@ -3,6 +3,7 @@
 
 #![cfg(feature = "mirror")]
 
+mod each;
 use std::sync::Arc;
 
 use mirror::fake::FakeMirror;
@@ -38,7 +39,6 @@ fn kettle() -> Command {
     }
 }
 
-#[test]
 fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
     let (mut host, fake) = host();
     host.advance(1_000).expect("first call");
@@ -77,7 +77,6 @@ fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
     ));
 }
 
-#[test]
 fn a_bad_repository_or_id_is_refused() {
     let (mut host, _) = host();
     assert!(matches!(
@@ -101,7 +100,6 @@ fn a_bad_repository_or_id_is_refused() {
     assert!(matches!(ask(&mut host, 2, bad), Reply::Refused { .. }));
 }
 
-#[test]
 fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() {
     let (mut host, fake) = host();
     let pull = |sha: &str| Command::Pull {
@@ -137,7 +135,6 @@ fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() 
 /// With every part of the build, `repo` reaches the mirror part, not a part
 /// that reads code; in the sandbox GitHub's service calls nothing and says so.
 #[cfg(all(feature = "codehost", feature = "mirror-github"))]
-#[test]
 fn with_every_part_repo_reaches_the_mirror() {
     let mut host = Host::new(World::default(), temet_work::parts());
     let reply = ask(&mut host, 1, Command::Repo { repo: REPO.into() });
@@ -145,4 +142,15 @@ fn with_every_part_repo_reaches_the_mirror() {
         panic!("not refused in the sandbox: {reply:?}");
     };
     assert!(why.contains("TEMET_WORK_SANDBOX"), "{why}");
+}
+
+#[test]
+fn the_mirror_part_writes_and_reads_through_its_service() {
+    each::cases!(
+        a_write_is_pending_at_once_then_done_once_and_the_state_holds_it,
+        a_bad_repository_or_id_is_refused,
+        a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused,
+        #[cfg(all(feature = "codehost", feature = "mirror-github"))]
+        with_every_part_repo_reaches_the_mirror,
+    );
 }

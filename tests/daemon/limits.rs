@@ -109,8 +109,7 @@ fn continue_at(host: &mut Host, due: u64) -> u64 {
     due + MINUTE
 }
 
-#[test]
-fn a_limit_holds_back_no_other_start_and_status_shows_no_accounts() {
+pub(super) fn a_limit_holds_back_no_other_start_and_status_shows_no_accounts() {
     let (mut host, tracker, _fake) = limited_at_16_40();
     tracker
         .fake
@@ -129,8 +128,7 @@ fn a_limit_holds_back_no_other_start_and_status_shows_no_accounts() {
     assert!(!text.contains("held until"), "{text}");
 }
 
-#[test]
-fn a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours() {
+pub(super) fn a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours() {
     let (mut host, _tracker, _fake) = limited_at_16_40();
     let mut errored = nov27(16, 40, 0);
     let mut waits = Vec::new();
@@ -151,8 +149,7 @@ fn a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours() 
     );
 }
 
-#[test]
-fn a_daemon_started_again_keeps_the_wait() {
+pub(super) fn a_daemon_started_again_keeps_the_wait() {
     let (mut host, tracker, fake) = limited_at_16_40();
     let errored = continue_at(&mut host, nov27(16, 55, 0));
     let refiner = AgentId::new("refiner-1");

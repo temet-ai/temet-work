@@ -87,6 +87,94 @@ fn world_of(text: &str) -> World {
 }
 
 #[test]
+fn web_daemon_host_and_listen_are_read_and_a_bad_one_is_refused_naming_its_key() {
+    cases![
+        reads_where_the_status_page_is_served,
+        a_file_without_web_serves_no_page,
+        a_web_that_is_no_address_and_port_is_refused_naming_the_key,
+        reads_the_daemon_host,
+        reads_listen_as_an_address_and_a_port,
+        a_listen_that_is_not_an_address_and_a_port_is_refused_naming_the_key,
+        no_listen_is_none,
+    ];
+}
+
+#[test]
+fn projects_become_their_folders_and_a_bad_path_or_id_is_refused() {
+    cases![
+        a_project_with_authors_gets_that_many_worktrees_of_its_checkout,
+        lowering_authors_lets_the_extra_worktrees_go_and_main_is_the_checkout_itself,
+        a_checkout_on_another_machine_gets_its_worktrees_there,
+        folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing,
+        path_and_folders_in_together_or_neither_are_refused,
+        a_folders_in_that_is_not_a_whole_path_is_refused,
+        no_two_authors_share_a_path,
+        a_folder_of_an_older_log_the_file_no_longer_lists_leaves_once_its_issue_finishes,
+        a_project_id_that_is_not_a_plain_name_is_refused_as_its_worktrees_folder_would_leave_the_root,
+    ];
+}
+
+#[test]
+fn each_key_and_setting_belongs_to_one_file_and_an_old_one_is_named() {
+    cases![
+        a_file_in_the_old_shape_stops_the_start_naming_each_old_key_and_its_replacement,
+        every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_file,
+        the_project_files_tracker_in_a_settings_table_names_the_project_file,
+        a_key_of_the_project_file_in_a_project_entry_names_the_project_file,
+        every_key_a_file_writes_carries_the_tables_comment,
+        the_files_settings_are_this_machines_and_an_old_files_model_is_unset,
+        a_persons_runtime_or_model_set_before_is_named_as_replaced,
+    ];
+}
+
+#[test]
+fn groups_and_agents_are_held_to_their_roles_runtimes_and_ladders() {
+    cases![
+        a_group_says_what_it_does_with_an_agent_for_each_role,
+        a_group_may_name_one_agent_for_all_roles_and_another_for_one,
+        two_groups_that_do_one_stage_for_one_project_and_milestone_are_refused,
+        an_effort_or_model_the_agents_runtime_does_not_take_is_refused_naming_what_it_takes,
+        a_permission_an_agents_runtime_does_not_take_is_refused,
+        an_agents_escalate_to_reaches_each_role_it_runs_with_the_ladder_behind_it,
+        an_escalate_to_that_names_no_agent_or_comes_back_on_itself_is_refused,
+        an_agent_on_a_ladder_is_held_to_its_runtime_and_the_effort_cap_to_an_effort_a_runtime_takes,
+    ];
+}
+
+#[test]
+fn apply_and_the_machine_tables_reach_the_world_or_change_nothing() {
+    cases![
+        apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away,
+        a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_away,
+        a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away,
+        a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_and_zero,
+        apply_refuses_an_old_file_or_a_key_it_does_not_know_and_changes_nothing,
+        apply_refuses_a_file_that_leaves_the_build_unable_to_start_and_applies_none_of_it,
+    ];
+}
+
+#[test]
+fn accounts_are_read_kept_and_refused() {
+    cases![
+        accounts_are_read_on_this_machine_by_default_and_become_events_once,
+        an_account_is_refused_for_a_relative_folder_a_shared_folder_a_twin_or_an_unknown_machine,
+        an_account_of_a_runtime_that_takes_none_or_a_setting_naming_an_undeclared_one_is_refused,
+        an_account_list_is_kept_as_one_value_with_commas,
+        an_unquoted_runtimes_list_reads_as_that_runtimes_account_setting,
+    ];
+}
+
+#[test]
+fn variants_are_read_with_their_pieces_and_a_piece_that_cannot_run_is_refused() {
+    cases![
+        variants_are_read_with_their_pieces_and_become_events_once,
+        a_variants_text_may_come_from_a_file_read_each_time,
+        a_config_piece_under_a_session_folder_is_refused,
+        a_variant_piece_that_cannot_be_run_is_refused_when_the_file_is_read,
+        a_setting_naming_an_undeclared_variant_is_refused,
+    ];
+}
+
 fn reads_where_the_status_page_is_served() {
     let c = Config::parse("web = \"100.64.0.1:8040\"\n").expect("config");
     assert_eq!(c.web, Some("100.64.0.1:8040".parse().expect("an address")));
@@ -94,12 +182,10 @@ fn reads_where_the_status_page_is_served() {
     assert_eq!(six.web, Some("[::1]:8040".parse().expect("an address")));
 }
 
-#[test]
 fn a_file_without_web_serves_no_page() {
     assert_eq!(Config::parse("").expect("config").web, None);
 }
 
-#[test]
 fn a_web_that_is_no_address_and_port_is_refused_naming_the_key() {
     for bad in ["\"100.64.0.1\"", "\"the-shades:8040\"", "\"\"", "8040"] {
         let e = Config::parse(&format!("web = {bad}\n")).expect_err(bad);
@@ -107,14 +193,12 @@ fn a_web_that_is_no_address_and_port_is_refused_naming_the_key() {
     }
 }
 
-#[test]
 fn reads_the_daemon_host() {
     let c = Config::parse("daemon_host = \"omit\"\n").expect("config");
     assert_eq!(c.daemon_host.as_deref(), Some("omit"));
     assert_eq!(Config::parse("").expect("config").daemon_host, None);
 }
 
-#[test]
 fn reads_listen_as_an_address_and_a_port() {
     let c = Config::parse("listen = \"100.64.0.2:7420\"\n").expect("config");
     assert_eq!(c.listen, Some("100.64.0.2:7420".parse().expect("address")));
@@ -122,7 +206,6 @@ fn reads_listen_as_an_address_and_a_port() {
     assert_eq!(c.listen, Some("[::1]:7420".parse().expect("address")));
 }
 
-#[test]
 fn a_listen_that_is_not_an_address_and_a_port_is_refused_naming_the_key() {
     for bad in [
         "listen = \"pseudopolis.invalid:7420\"",
@@ -138,12 +221,10 @@ fn a_listen_that_is_not_an_address_and_a_port_is_refused_naming_the_key() {
     }
 }
 
-#[test]
 fn no_listen_is_none() {
     assert_eq!(Config::parse("").expect("config").listen, None);
 }
 
-#[test]
 fn a_project_with_authors_gets_that_many_worktrees_of_its_checkout() {
     let w = world_of(ROTA);
     let p = &w.projects[&ProjectId::new("rota")];
@@ -182,7 +263,6 @@ fn a_project_with_authors_gets_that_many_worktrees_of_its_checkout() {
     assert!(g.agents.values().all(|a| *a == deep));
 }
 
-#[test]
 fn lowering_authors_lets_the_extra_worktrees_go_and_main_is_the_checkout_itself() {
     let w = world_of(ROTA);
     let one = Config::parse(&ROTA.replace("authors = 2", "authors = 1")).expect("parse");
@@ -203,7 +283,6 @@ fn lowering_authors_lets_the_extra_worktrees_go_and_main_is_the_checkout_itself(
     assert!(w.folders.values().filter(|f| !f.leaving).count() == 1);
 }
 
-#[test]
 fn a_checkout_on_another_machine_gets_its_worktrees_there() {
     let text = ROTA.replace(
         "authors = 2\n",
@@ -234,7 +313,6 @@ fn a_checkout_on_another_machine_gets_its_worktrees_there() {
     );
 }
 
-#[test]
 fn folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing() {
     let text = ROTA
         .replace(
@@ -293,7 +371,6 @@ fn folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing() {
     );
 }
 
-#[test]
 fn path_and_folders_in_together_or_neither_are_refused() {
     let both = ROTA.replace(
         "authors = 2\n",
@@ -323,7 +400,6 @@ fn path_and_folders_in_together_or_neither_are_refused() {
     );
 }
 
-#[test]
 fn a_folders_in_that_is_not_a_whole_path_is_refused() {
     let text = ROTA.replace("path = \"/home/vimes/src/rota\"", "folders_in = \"src\"");
     let why = Config::parse(&text).expect_err("relative");
@@ -352,7 +428,6 @@ milestones = ["Next"]
 model = "sonnet"
 "#;
 
-#[test]
 fn a_file_in_the_old_shape_stops_the_start_naming_each_old_key_and_its_replacement() {
     let why = Config::parse(OLD).expect_err("old shape");
     for (old, new) in [
@@ -370,7 +445,6 @@ fn a_file_in_the_old_shape_stops_the_start_naming_each_old_key_and_its_replaceme
     assert_eq!(why.matches("\n- ").count(), 5, "one line each: {why}");
 }
 
-#[test]
 fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_file() {
     let rota = |settings: &str| format!("{ROTA}\n[settings]\n{settings}\n");
     for spec in settings::specs() {
@@ -420,7 +494,6 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
     }
 }
 
-#[test]
 fn the_project_files_tracker_in_a_settings_table_names_the_project_file() {
     for text in [
         format!("{ROTA}\n[settings]\ntracker = \"github\"\n"),
@@ -437,7 +510,6 @@ fn the_project_files_tracker_in_a_settings_table_names_the_project_file() {
     }
 }
 
-#[test]
 fn a_key_of_the_project_file_in_a_project_entry_names_the_project_file() {
     let text = ROTA.replace("authors = 2\n", "authors = 2\nsetup = \"uv sync\"\n");
     let why = Config::parse(&text).expect_err("setup is the project's");
@@ -447,7 +519,6 @@ fn a_key_of_the_project_file_in_a_project_entry_names_the_project_file() {
     );
 }
 
-#[test]
 fn a_group_says_what_it_does_with_an_agent_for_each_role() {
     for (bad, said) in [
         (
@@ -498,7 +569,6 @@ fn a_group_says_what_it_does_with_an_agent_for_each_role() {
     }
 }
 
-#[test]
 fn a_group_may_name_one_agent_for_all_roles_and_another_for_one() {
     let text = ROTA.replace(
         "agent = \"deep\"",
@@ -510,7 +580,6 @@ fn a_group_may_name_one_agent_for_all_roles_and_another_for_one() {
     assert_eq!(g.agents[&Role::Refiner].id, "deep");
 }
 
-#[test]
 fn two_groups_that_do_one_stage_for_one_project_and_milestone_are_refused() {
     let text = format!(
         "{ROTA}\n[[group]]\nid = \"planning\"\nprojects = [\"rota\"]\ndoes = [\"refine\"]\nagent = \"deep\"\n"
@@ -529,7 +598,6 @@ fn two_groups_that_do_one_stage_for_one_project_and_milestone_are_refused() {
     Config::parse(&research).expect("another stage");
 }
 
-#[test]
 fn an_effort_or_model_the_agents_runtime_does_not_take_is_refused_naming_what_it_takes() {
     let world = runtimes();
     let agent = |runtime: &str, model: &str, effort: Option<&str>| {
@@ -585,7 +653,6 @@ fn an_effort_or_model_the_agents_runtime_does_not_take_is_refused_naming_what_it
     }
 }
 
-#[test]
 fn a_permission_an_agents_runtime_does_not_take_is_refused() {
     let text = format!("{ROTA}\n[settings]\npermission = \"bypassPermissions\"\n");
     let why = Config::parse(&text)
@@ -598,7 +665,6 @@ fn a_permission_an_agents_runtime_does_not_take_is_refused() {
     );
 }
 
-#[test]
 fn no_two_authors_share_a_path() {
     let root = Path::new("/srv/worktrees");
     let two = |second: &str| {
@@ -637,7 +703,6 @@ fn no_two_authors_share_a_path() {
         .expect("another machine");
 }
 
-#[test]
 fn every_key_a_file_writes_carries_the_tables_comment() {
     let text = [
         files::write_machine_project(&files::MachineProject {
@@ -672,7 +737,6 @@ fn every_key_a_file_writes_carries_the_tables_comment() {
     }
 }
 
-#[test]
 fn the_files_settings_are_this_machines_and_an_old_files_model_is_unset() {
     let text = format!(
         "{ROTA}\n[settings]\nremind_after = 5\n\n[settings.reviewer]\npermission = \"plan\"\n"
@@ -704,7 +768,6 @@ fn the_files_settings_are_this_machines_and_an_old_files_model_is_unset() {
     );
 }
 
-#[test]
 fn a_persons_runtime_or_model_set_before_is_named_as_replaced() {
     let set = |scope: Scope, key: &str| Event::SettingSet {
         scope,
@@ -757,7 +820,6 @@ fn apply(host: &mut Host, path: &Path, text: &str, now_ms: u64) -> Result<(), St
     prepare(host.world(), path, text)?.apply(host, path, now_ms)
 }
 
-#[test]
 fn apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away() {
     let path = Path::new("config.toml");
     let mut host = host();
@@ -768,7 +830,6 @@ fn apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away() {
     assert_eq!(host.world().daemon_host, None);
 }
 
-#[test]
 fn a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_away() {
     let path = Path::new("config.toml");
     let mut host = host();
@@ -791,7 +852,6 @@ fn a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_awa
     assert!(host.world().disk_limits.is_empty());
 }
 
-#[test]
 fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
     let path = Path::new("config.toml");
     let mut host = host();
@@ -862,7 +922,6 @@ fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
     );
 }
 
-#[test]
 fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_and_zero() {
     let checkout = "\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/src/rota\"\n";
     let rota = ROTA.replacen("\n[[agent]]", &format!("{checkout}\n[[agent]]"), 1);
@@ -929,7 +988,6 @@ fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_a
     }
 }
 
-#[test]
 fn apply_refuses_an_old_file_or_a_key_it_does_not_know_and_changes_nothing() {
     let path = Path::new("config.toml");
     let mut host = host();
@@ -945,7 +1003,6 @@ fn apply_refuses_an_old_file_or_a_key_it_does_not_know_and_changes_nothing() {
     }
 }
 
-#[test]
 fn apply_refuses_a_file_that_leaves_the_build_unable_to_start_and_applies_none_of_it() {
     let path = Path::new("config.toml");
     let mut host = host();
@@ -956,7 +1013,6 @@ fn apply_refuses_a_file_that_leaves_the_build_unable_to_start_and_applies_none_o
     assert_eq!(host.world().applied, applied, "none of its events");
 }
 
-#[test]
 fn a_folder_of_an_older_log_the_file_no_longer_lists_leaves_once_its_issue_finishes() {
     let (mut w, _) = world().replay_onto(&Config::parse(ROTA).expect("parse").events(&world()));
     w.apply(&Event::FolderAdded {
@@ -981,7 +1037,6 @@ fn a_folder_of_an_older_log_the_file_no_longer_lists_leaves_once_its_issue_finis
     assert!(f.leaving && f.holder.is_some(), "it stays while held");
 }
 
-#[test]
 fn a_project_id_that_is_not_a_plain_name_is_refused_as_its_worktrees_folder_would_leave_the_root() {
     for id in [
         "../ankh",
@@ -1030,7 +1085,6 @@ fn escalating(to: &str, more: &str) -> String {
 const WIDE: &str =
     "\n[[agent]]\nid = \"wide\"\nruntime = \"codex\"\nmodel = \"gpt-5-codex\"\neffort = \"high\"\n";
 
-#[test]
 fn an_agents_escalate_to_reaches_each_role_it_runs_with_the_ladder_behind_it() {
     let w = world_of(&escalating("wide", WIDE));
     let g = &w.groups[&GroupId::new("watch")];
@@ -1054,7 +1108,6 @@ fn an_agents_escalate_to_reaches_each_role_it_runs_with_the_ladder_behind_it() {
     );
 }
 
-#[test]
 fn an_escalate_to_that_names_no_agent_or_comes_back_on_itself_is_refused() {
     let unknown = Config::parse(&escalating("vetinari", "")).expect_err("unknown");
     assert_eq!(
@@ -1080,7 +1133,6 @@ fn an_escalate_to_that_names_no_agent_or_comes_back_on_itself_is_refused() {
     );
 }
 
-#[test]
 fn an_agent_on_a_ladder_is_held_to_its_runtime_and_the_effort_cap_to_an_effort_a_runtime_takes() {
     let mut world = runtimes();
     if let Some(gemini) = world
@@ -1143,7 +1195,6 @@ fn taking_accounts() -> World {
     w
 }
 
-#[test]
 fn accounts_are_read_on_this_machine_by_default_and_become_events_once() {
     let config = Config::parse(&with_accounts("")).expect("parsed");
     assert_eq!(
@@ -1188,7 +1239,6 @@ fn accounts_are_read_on_this_machine_by_default_and_become_events_once() {
     );
 }
 
-#[test]
 fn an_account_is_refused_for_a_relative_folder_a_shared_folder_a_twin_or_an_unknown_machine() {
     let refused = |extra: &str, said: &str| {
         let why = Config::parse(&with_accounts(extra)).expect_err(said);
@@ -1216,7 +1266,6 @@ fn an_account_is_refused_for_a_relative_folder_a_shared_folder_a_twin_or_an_unkn
     );
 }
 
-#[test]
 fn an_account_of_a_runtime_that_takes_none_or_a_setting_naming_an_undeclared_one_is_refused() {
     let world = taking_accounts();
     let gemini = Config::parse(&with_accounts(
@@ -1251,7 +1300,6 @@ fn an_account_of_a_runtime_that_takes_none_or_a_setting_naming_an_undeclared_one
     );
 }
 
-#[test]
 fn an_account_list_is_kept_as_one_value_with_commas() {
     let world = world_of(&with_accounts(
         "\n[settings]\naccount = [\"home\", \"work\"]\n",
@@ -1264,7 +1312,6 @@ fn an_account_list_is_kept_as_one_value_with_commas() {
     );
 }
 
-#[test]
 fn an_unquoted_runtimes_list_reads_as_that_runtimes_account_setting() {
     let world = world_of(&with_accounts(
         "\n[settings]\naccount.codex = [\"night\"]\n\n[settings.reviewer]\naccount.claude = [\"home\"]\n",
@@ -1298,7 +1345,6 @@ fn with_variants(extra: &str) -> String {
     )
 }
 
-#[test]
 fn variants_are_read_with_their_pieces_and_become_events_once() {
     let config = Config::parse(&with_variants("")).expect("parsed");
     let [lamp] = config.variants.as_slice() else {
@@ -1317,7 +1363,6 @@ fn variants_are_read_with_their_pieces_and_become_events_once() {
     );
 }
 
-#[test]
 fn a_variants_text_may_come_from_a_file_read_each_time() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/tw-test")
@@ -1346,7 +1391,6 @@ fn a_variants_text_may_come_from_a_file_read_each_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
 fn a_config_piece_under_a_session_folder_is_refused() {
     let refused = |piece: &str, said: &[&str]| {
         let why = Config::parse(&with_variants(piece)).expect_err(piece);
@@ -1368,7 +1412,6 @@ fn a_config_piece_under_a_session_folder_is_refused() {
     .expect("accepted");
 }
 
-#[test]
 fn a_variant_piece_that_cannot_be_run_is_refused_when_the_file_is_read() {
     let refused = |piece: &str, said: &str| {
         let why = Config::parse(&with_variants(piece)).expect_err(said);
@@ -1423,7 +1466,6 @@ fn a_variant_piece_that_cannot_be_run_is_refused_when_the_file_is_read() {
     );
 }
 
-#[test]
 fn a_setting_naming_an_undeclared_variant_is_refused() {
     let world = runtimes();
     let listed = |settings: &str| {

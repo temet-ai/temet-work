@@ -1,9 +1,9 @@
 //! The daemon's start records on disk: marks appended beside a log are read back and counted.
 
+mod each;
 use temet_work::starts::{append, beside, read};
 use temet_work_core::starts::Mark;
 
-#[test]
 fn appended_marks_are_read_back_and_counted() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("starts-appended");
     let _ = std::fs::remove_dir_all(&dir);
@@ -33,7 +33,6 @@ fn appended_marks_are_read_back_and_counted() {
     );
 }
 
-#[test]
 fn the_shipped_unit_stops_where_health_fails_and_tells_the_webhooks() {
     use temet_work_core::starts::{BUDGET, WINDOW_MS};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/systemd");
@@ -61,5 +60,13 @@ fn the_shipped_unit_stops_where_health_fails_and_tells_the_webhooks() {
     assert!(
         failed.contains("ExecStart=%h/.local/bin/temet-work daemon-failed"),
         "{failed}"
+    );
+}
+
+#[test]
+fn the_starts_file_counts_starts_and_the_unit_stops_at_its_budget() {
+    each::cases!(
+        appended_marks_are_read_back_and_counted,
+        the_shipped_unit_stops_where_health_fails_and_tells_the_webhooks,
     );
 }

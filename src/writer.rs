@@ -906,6 +906,11 @@ mod retry_tests {
     use super::*;
 
     #[tokio::test]
+    async fn renewals_report_failures_keep_their_tick_and_without_a_claimer_wait_renew_after() {
+        renewal_failures_are_visible_and_recovery_preserves_the_normal_tick().await;
+        a_renewal_without_a_claimer_waits_renew_after_and_a_failure_retries_on_its_backoff().await;
+    }
+
     async fn renewal_failures_are_visible_and_recovery_preserves_the_normal_tick() {
         let (tx, mut rx) = mpsc::channel(4);
         let mut retry = Retry::default();
@@ -946,7 +951,6 @@ mod retry_tests {
         );
     }
 
-    #[tokio::test]
     async fn a_renewal_without_a_claimer_waits_renew_after_and_a_failure_retries_on_its_backoff() {
         let (tx, mut rx) = mpsc::channel(4);
         let mut retry = Retry::default();

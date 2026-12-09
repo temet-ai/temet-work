@@ -511,13 +511,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn times_request_heads_and_tokens_are_read_as_the_page_needs() {
+        cases![
+            a_time_reads_as_its_utc_date_and_minute,
+            a_request_head_is_read_for_its_method_path_and_token,
+            only_the_same_token_is_the_same,
+        ];
+    }
+
     fn a_time_reads_as_its_utc_date_and_minute() {
         assert_eq!(utc(0), "1970-01-01 00:00 UTC");
         assert_eq!(utc(1_795_000_000_000), "2026-11-18 11:06 UTC");
         assert_eq!(utc(951_782_400_000), "2000-02-29 00:00 UTC");
     }
 
-    #[test]
     fn a_request_head_is_read_for_its_method_path_and_token() {
         let h = parse(
             "GET /events?x=1 HTTP/1.1\r\nHost: a\r\nauthorization: Bearer abc\r\n\
@@ -533,7 +540,6 @@ Cookie: other=1; temet_work_web=def\r\n\r\n",
         assert!(line.method.is_empty() && line.bearer.is_none());
     }
 
-    #[test]
     fn only_the_same_token_is_the_same() {
         assert!(same("abc", "abc"));
         assert!(!same("abd", "abc"));

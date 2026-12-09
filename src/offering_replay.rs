@@ -248,6 +248,13 @@ mod tests {
     }
 
     #[test]
+    fn an_offerings_replay_runs_its_variant_once_and_a_brief_change_runs_on_the_newest_agent() {
+        cases![
+            a_replay_runs_the_command_once_with_the_offerings_variant_and_reports_it,
+            a_brief_passage_change_runs_on_the_newest_agent_with_spans_and_none_without_one,
+        ];
+    }
+
     fn a_replay_runs_the_command_once_with_the_offerings_variant_and_reports_it() {
         let fake = Arc::new(Fake::default());
         let mut part = Replays::new(fake.clone());
@@ -281,7 +288,6 @@ mod tests {
         assert_eq!(calls[0].1, "model = \"opus\"\n");
     }
 
-    #[test]
     fn a_brief_passage_change_runs_on_the_newest_agent_with_spans_and_none_without_one() {
         let fake = Arc::new(Fake::default());
         let mut part = Replays::new(fake.clone());

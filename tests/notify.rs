@@ -9,6 +9,7 @@
     feature = "store-jsonl"
 ))]
 
+mod each;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -258,7 +259,6 @@ fn logged_moves(path: &Path) -> Vec<String> {
     out
 }
 
-#[test]
 fn an_issue_from_new_to_done_posts_one_message_per_stage_change_and_a_restart_none() {
     let listener = listen(&[]);
     let vars = BTreeMap::from([("WATCH_HOOK".to_string(), listener.address.clone())]);
@@ -461,7 +461,6 @@ fn working(vars: &BTreeMap<String, String>, delays: [u64; 3]) -> Host {
     h
 }
 
-#[test]
 fn the_body_holds_each_pull_requests_address_across_repositories() {
     let listener = listen(&[]);
     let vars = BTreeMap::from([("WATCH_HOOK".to_string(), listener.address.clone())]);
@@ -496,7 +495,6 @@ fn ready_both() -> Event {
     }
 }
 
-#[test]
 fn a_listener_that_refuses_gives_the_problem_line_while_the_issue_moves_on() {
     let refusing = closed();
     let vars = BTreeMap::from([("WATCH_HOOK".to_string(), refusing.clone())]);
@@ -521,7 +519,6 @@ fn a_listener_that_refuses_gives_the_problem_line_while_the_issue_moves_on() {
     assert_eq!(stage(&h), Stage::Fixing { round: 1 });
 }
 
-#[test]
 fn a_listener_that_answers_500_twice_takes_the_third_attempt_in_order() {
     let listener = listen(&[500, 500]);
     let vars = BTreeMap::from([("WATCH_HOOK".to_string(), listener.address.clone())]);
@@ -556,7 +553,6 @@ fn a_listener_that_answers_500_twice_takes_the_third_attempt_in_order() {
     assert!(!h.problems().contains_key("notify"), "{:?}", h.problems());
 }
 
-#[test]
 fn an_unset_variable_gives_the_line_at_once() {
     let mut h = working(&BTreeMap::new(), [60_000; 3]);
     h.handle(1_000, ready_both()).expect("ready");
@@ -570,7 +566,6 @@ fn an_unset_variable_gives_the_line_at_once() {
     );
 }
 
-#[test]
 fn a_stopped_daemon_tells_each_distinct_notify_address_once() {
     let hook = listen(&[]);
     let dir = log("notify-daemon-failed")
@@ -606,7 +601,6 @@ fn a_stopped_daemon_tells_each_distinct_notify_address_once() {
     assert!(told[0].text().contains("the clacks are down"));
 }
 
-#[test]
 fn a_health_problem_is_posted_to_the_notify_webhook_once() {
     let hook = listen(&[]);
     let vars = BTreeMap::from([("WATCH_HOOK".to_string(), hook.address.clone())]);
@@ -633,5 +627,18 @@ fn a_health_problem_is_posted_to_the_notify_webhook_once() {
     assert!(
         told[0].contains("2 in the last 10 minutes, budget 1"),
         "{told:?}"
+    );
+}
+
+#[test]
+fn the_notify_webhook_gets_each_message_once() {
+    each::cases!(
+        an_issue_from_new_to_done_posts_one_message_per_stage_change_and_a_restart_none,
+        the_body_holds_each_pull_requests_address_across_repositories,
+        a_listener_that_refuses_gives_the_problem_line_while_the_issue_moves_on,
+        a_listener_that_answers_500_twice_takes_the_third_attempt_in_order,
+        an_unset_variable_gives_the_line_at_once,
+        a_stopped_daemon_tells_each_distinct_notify_address_once,
+        a_health_problem_is_posted_to_the_notify_webhook_once,
     );
 }

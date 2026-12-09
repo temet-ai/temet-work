@@ -2,6 +2,7 @@
 //! file `.temet/flow.toml` with the role files it names. Every key of its project
 //! file, wherever temet-work writes or shows one, carries the comment the one table gives it.
 
+mod each;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -36,7 +37,6 @@ fn comments_match(file: File, text: &str, what: &str) -> usize {
     keys.len()
 }
 
-#[test]
 fn temet_works_own_file_reads_and_each_key_carries_its_comment() {
     let text = read(".temet-work/config.toml");
     let f = files::parse_project(&text).expect("it reads");
@@ -77,7 +77,6 @@ fn documented() -> Vec<(File, String)> {
         .collect()
 }
 
-#[test]
 fn every_example_in_the_docs_reads_and_carries_each_keys_comment() {
     let blocks = documented();
     assert!(
@@ -211,7 +210,6 @@ fn brief(w: &World, role: Role) -> String {
     }
 }
 
-#[test]
 fn temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_without_one_runs_the_default()
  {
     let own = world_with(None, &own_stage_files());
@@ -285,7 +283,6 @@ fn review_project() -> BTreeMap<String, String> {
     .collect()
 }
 
-#[test]
 fn an_issues_worktree_is_in_the_repository_on_its_own_branch() {
     use temet_work_core::flow::{Facts, parse};
     let repo = Path::new("/srv/ankh-morpork/watch");
@@ -306,7 +303,6 @@ fn an_issues_worktree_is_in_the_repository_on_its_own_branch() {
     );
 }
 
-#[test]
 fn temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage() {
     let expected = read("tests/fixtures/stage-files/review/expected-reviewer.txt");
     let w = world_with(None, &review_project());
@@ -356,7 +352,6 @@ fn outside_tests(dir: &Path, text: &str, out: &mut Vec<String>) {
     }
 }
 
-#[test]
 fn the_moved_texts_are_in_no_rust_outside_tests() {
     for text in ["force-with-lease", "File no issue for a defect"] {
         let mut found = Vec::new();
@@ -364,4 +359,16 @@ fn the_moved_texts_are_in_no_rust_outside_tests() {
         outside_tests(&root().join("src"), text, &mut found);
         assert!(found.is_empty(), "{text}: {found:?}");
     }
+}
+
+#[test]
+fn temet_works_own_files_read_and_say_what_they_mean() {
+    each::cases!(
+        temet_works_own_file_reads_and_each_key_carries_its_comment,
+        every_example_in_the_docs_reads_and_carries_each_keys_comment,
+        temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_without_one_runs_the_default,
+        an_issues_worktree_is_in_the_repository_on_its_own_branch,
+        temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage,
+        the_moved_texts_are_in_no_rust_outside_tests,
+    );
 }

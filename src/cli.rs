@@ -1105,6 +1105,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_reads_and_a_bad_command_line_are_parsed_as_they_are_sent() {
+        cases![
+            a_session_filing_names_itself_and_needs_the_issue_format,
+            thread_reuses_the_paginated_timeline_command_and_cache_key,
+            experiment_start_reads_its_variant_and_experiments_reads_nothing,
+            scores_reads_its_grouping_and_start_day,
+            change_show_search_and_ci_read_their_issue_project_and_point,
+            the_analysts_commands_and_the_step_and_text_reads_become_their_commands,
+            json_asks_status_for_the_view_and_is_refused_on_any_other_command,
+            refuses_a_bad_issue_or_command_with_how_to_call_it,
+            a_notes_id_is_a_version_7_uuid_that_sorts_by_when_it_was_made,
+        ];
+    }
+
+    #[test]
+    fn each_command_reads_its_arguments_into_its_request() {
+        cases![
+            move_reads_an_issue_and_one_of_the_views_stage_words,
+            refine_reads_its_title_checks_proofs_and_send_in_one_command,
+            hold_and_resume_are_read_with_no_arguments,
+            stop_and_start_each_take_exactly_one_argument_and_are_in_the_usage,
+            assign_and_unassign_read_an_issue_and_an_agent,
+            ready_reads_a_bare_number_or_repo_number_pairs,
+            ready_takes_a_reply_after_each_reply_flag_and_json_in_one_is_a_word,
+            choose_reads_each_option_and_a_missing_cost_as_none,
+            a_chooses_texts_are_whatever_follows_each_flag,
+            file_reads_project_title_body_and_milestone_and_investigated_its_group,
+            depend_reads_the_issue_and_each_issue_it_waits_for,
+            closed_reads_its_group,
+            reads_a_plan_from_yaml,
+            reads_review_points_one_argument_each,
+            review_reads_each_failed_check_and_open_point_wherever_it_is,
+            reads_set_unset_and_settings_with_a_role_anywhere,
+            reads_overturn_and_proposal,
+        ];
+    }
+
     fn a_session_filing_names_itself_and_needs_the_issue_format() {
         let line = args("file ankh-morpork/watch Wind-WATCH-12 -");
         let body = "## What it is for\nSam Vimes\n## What changes\n- z\n## Done when\n- x\n## Out of scope\n- y\n";
@@ -1130,7 +1167,6 @@ pub(crate) mod tests {
         Err("no files in this test".into())
     }
 
-    #[test]
     fn thread_reuses_the_paginated_timeline_command_and_cache_key() {
         let words = |name: &str| [name, "watch#12", "--after", "51"].map(str::to_owned);
         let thread = request(&words("thread"), None, no_files).unwrap();
@@ -1143,7 +1179,6 @@ pub(crate) mod tests {
         assert!(request(&["thread".into(), "invalid".into()], None, no_files).is_err());
     }
 
-    #[test]
     fn experiment_start_reads_its_variant_and_experiments_reads_nothing() {
         use temet_work_core::experiment::{Better, Origin, Variant};
         let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -1234,7 +1269,6 @@ pub(crate) mod tests {
         assert!(read(&["experiment", "stop", "watch"]).is_err());
     }
 
-    #[test]
     fn scores_reads_its_grouping_and_start_day() {
         use temet_work_core::scores::By;
         let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -1258,7 +1292,6 @@ pub(crate) mod tests {
         assert!(read(&["scores", "watch#12"]).is_err());
     }
 
-    #[test]
     fn change_show_search_and_ci_read_their_issue_project_and_point() {
         let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let read = |words: &[&str]| request(&line(words), None, no_files).map(|r| r.command);
@@ -1333,7 +1366,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn move_reads_an_issue_and_one_of_the_views_stage_words() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(
@@ -1367,7 +1399,6 @@ pub(crate) mod tests {
         assert!(USAGE.contains("temet-work move ISSUE STAGE"));
     }
 
-    #[test]
     fn refine_reads_its_title_checks_proofs_and_send_in_one_command() {
         use temet_work_core::model::Check;
         let read = |line: &[&str]| {
@@ -1473,7 +1504,6 @@ pub(crate) mod tests {
         assert!(USAGE.contains("temet-work refine ISSUE [--title TEXT]"));
     }
 
-    #[test]
     fn hold_and_resume_are_read_with_no_arguments() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("hold"), Ok(Command::Hold));
@@ -1485,7 +1515,6 @@ pub(crate) mod tests {
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
     }
 
-    #[test]
     fn stop_and_start_each_take_exactly_one_argument_and_are_in_the_usage() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(
@@ -1516,7 +1545,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn assign_and_unassign_read_an_issue_and_an_agent() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(
@@ -1546,7 +1574,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn ready_reads_a_bare_number_or_repo_number_pairs() {
         let ready = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(
@@ -1575,7 +1602,6 @@ pub(crate) mod tests {
         assert!(ready("ready ankh#1 ui=").is_err());
     }
 
-    #[test]
     fn ready_takes_a_reply_after_each_reply_flag_and_json_in_one_is_a_word() {
         let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let ready = |line: &[&str]| request(&words(line), None, no_files).map(|r| r.command);
@@ -1642,7 +1668,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn choose_reads_each_option_and_a_missing_cost_as_none() {
         let r = request(
             &choose_words(Some("medium")),
@@ -1656,7 +1681,6 @@ pub(crate) mod tests {
         assert_eq!(r.command, pigeon(None));
     }
 
-    #[test]
     fn a_chooses_texts_are_whatever_follows_each_flag() {
         let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let choose = |words: &[&str]| request(&line(words), None, no_files).map(|r| r.command);
@@ -1708,7 +1732,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn file_reads_project_title_body_and_milestone_and_investigated_its_group() {
         let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let r = request(
@@ -1791,7 +1814,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn the_analysts_commands_and_the_step_and_text_reads_become_their_commands() {
         use temet_work_core::offering::{Change, Gate, Offer};
         let offer = r#"{"project": "ankh", "role": "author", "pattern": "authors miss the rota's edge cases",
@@ -1887,7 +1909,6 @@ pub(crate) mod tests {
         assert!(request(&args("text ankh"), None, no_files).is_err());
     }
 
-    #[test]
     fn depend_reads_the_issue_and_each_issue_it_waits_for() {
         assert_eq!(
             request(&args("depend ankh#2 ankh#1 klatch#4"), None, no_files).map(|r| r.command),
@@ -1907,7 +1928,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn closed_reads_its_group() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(
@@ -1920,7 +1940,6 @@ pub(crate) mod tests {
         assert!(USAGE.contains("\ntemet-work closed GROUP "));
     }
 
-    #[test]
     fn json_asks_status_for_the_view_and_is_refused_on_any_other_command() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("status"), Ok(Command::Status));
@@ -1957,7 +1976,6 @@ pub(crate) mod tests {
         ));
     }
 
-    #[test]
     fn reads_a_plan_from_yaml() {
         let yaml = "checks:\n  - done_when: the clock strikes thirteen\n    proven_by: listening at midnight\n";
         let r = request(
@@ -1974,7 +1992,6 @@ pub(crate) mod tests {
         assert_eq!(plan.checks[0].proven_by, "listening at midnight");
     }
 
-    #[test]
     fn reads_review_points_one_argument_each() {
         let mut a = args("review ankh#1 block");
         a.push("no test for a stopped clock".into());
@@ -1996,7 +2013,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn review_reads_each_failed_check_and_open_point_wherever_it_is() {
         let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let review = |line: &[&str]| request(&words(line), None, no_files).map(|r| r.command);
@@ -2036,7 +2052,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn reads_set_unset_and_settings_with_a_role_anywhere() {
         let set = request(
             &args("set radar --role reviewer runtime codex"),
@@ -2084,7 +2099,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
     fn reads_overturn_and_proposal() {
         let r =
             request(&args("overturn 7 1 it was easier to undo"), None, no_files).expect("request");
@@ -2116,7 +2130,6 @@ pub(crate) mod tests {
         assert!(request(&args("overturn 7"), None, no_files).is_err());
     }
 
-    #[test]
     fn refuses_a_bad_issue_or_command_with_how_to_call_it() {
         assert!(
             request(&args("ready radar"), None, no_files).is_err_and(|e| e.contains("project#key"))
@@ -2128,7 +2141,6 @@ pub(crate) mod tests {
         assert!(request(&args("plan ankh#1 x.yaml"), None, no_files).is_err());
     }
 
-    #[test]
     fn a_notes_id_is_a_version_7_uuid_that_sorts_by_when_it_was_made() {
         let first = fresh_id().expect("an id");
         std::thread::sleep(std::time::Duration::from_millis(2));

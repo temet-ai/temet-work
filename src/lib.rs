@@ -2,6 +2,25 @@
 //! one optional dependency and one `#[cfg]` block here; a service adds itself
 //! to each part it serves inside that part's block. `tests/parts.rs` checks all three.
 
+/// Runs each named case of one test, then fails naming every case that failed.
+#[cfg(test)]
+macro_rules! cases {
+    ($($case:ident),+ $(,)?) => {
+        $crate::run_cases(&[$((stringify!($case), $case as fn())),+])
+    };
+}
+
+/// Runs every case, each caught on its own, and fails naming those that panicked.
+#[cfg(test)]
+pub(crate) fn run_cases(cases: &[(&str, fn())]) {
+    let failed: Vec<&str> = cases
+        .iter()
+        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(failed.is_empty(), "failed cases: {failed:?}");
+}
+
 pub mod check;
 #[cfg(feature = "store")]
 pub mod claimer;

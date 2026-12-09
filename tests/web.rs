@@ -2,6 +2,7 @@
 //! its own token, runs no command, changes when the view changes, and shows only what
 //! the public view holds, escaped.
 
+mod each;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -246,7 +247,6 @@ fn stage_of(view: &PublicView, key: &str) -> StageWord {
         .expect("the issue is open")
 }
 
-#[test]
 fn the_page_opens_with_its_token_in_a_header() {
     let r = start("page-header");
     for path in ["/", "/view.json", "/page.js", "/page.css"] {
@@ -272,7 +272,6 @@ fn the_page_opens_with_its_token_in_a_header() {
     assert_eq!((head.status, head.body.as_str()), (200, ""));
 }
 
-#[test]
 fn the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address() {
     let r = start("page-cookie");
     let first = get(r.at, &format!("/?token={TOKEN}"), None);
@@ -291,7 +290,6 @@ fn the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address() {
     assert_eq!(wrong.status, 401);
 }
 
-#[test]
 fn a_request_without_the_pages_token_gets_401_and_nothing_else() {
     let r = start("page-401");
     for token in [None, Some(OTHER), Some("abc"), Some("")] {
@@ -308,7 +306,6 @@ fn a_request_without_the_pages_token_gets_401_and_nothing_else() {
     assert_eq!(cookie.status, 401);
 }
 
-#[test]
 fn another_method_gets_405_and_another_path_404() {
     let r = start("page-405");
     let post = send(
@@ -757,7 +754,6 @@ fn encoded(text: &str) -> String {
         .collect()
 }
 
-#[test]
 fn the_pages_token_runs_no_command_however_it_is_put() {
     let all = commands();
     let indexes: BTreeSet<usize> = all.iter().map(index).collect();
@@ -951,7 +947,6 @@ fn quick(name: &str) -> web::Serving {
     }
 }
 
-#[test]
 fn a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams() {
     let file = folder("page-new-token").join("web-token");
     web::make_token(&file, false).expect("the first token");
@@ -979,7 +974,6 @@ fn a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams() {
     );
 }
 
-#[test]
 fn a_follower_that_left_frees_its_place_at_the_next_keepalive() {
     let r = start_with(web::Serving {
         connections: 2,
@@ -1007,7 +1001,6 @@ fn fixture_time() -> u64 {
     1_795_000_000_000
 }
 
-#[test]
 fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepalive() {
     let base: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
     let (views, followed) = tokio::sync::watch::channel(Some(Arc::new(base.clone())));
@@ -1051,7 +1044,6 @@ fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepa
     assert!(alive >= 4, "{alive} keepalives in 60 ms");
 }
 
-#[test]
 fn a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline() {
     let r = start_with(web::Serving {
         connections: 1,
@@ -1096,7 +1088,6 @@ fn now() -> u64 {
     NOW.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-#[test]
 fn an_issue_done_15_days_ago_leaves_an_idle_page() {
     use std::sync::atomic::Ordering;
     const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -1225,7 +1216,6 @@ fn private_world() -> World {
     w
 }
 
-#[test]
 fn neither_a_private_field_nor_a_folders_path_reaches_the_json_or_the_page() {
     let w = private_world();
     let remove = temet_work_core::Effect::RemoveWorktree {
@@ -1267,7 +1257,6 @@ fn neither_a_private_field_nor_a_folders_path_reaches_the_json_or_the_page() {
     );
 }
 
-#[test]
 fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_changed() {
     let r = start("page-stream");
     let mut stream = Stream::open(r.at);
@@ -1316,7 +1305,6 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
     assert_eq!(now, second);
 }
 
-#[test]
 fn the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests() {
     let view: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
     let page = web::page(Some(&view));
@@ -1386,7 +1374,6 @@ fn open_rows(page: &str) -> std::collections::BTreeMap<String, &str> {
     rows
 }
 
-#[test]
 fn each_issues_row_shows_its_stage_word_its_pull_requests_states_and_when_it_changed() {
     let words = [
         (StageWord::New, "new"),
@@ -1503,7 +1490,6 @@ fn words(html: &str) -> Vec<String> {
         .collect()
 }
 
-#[test]
 fn the_pages_text_holds_only_the_projections_fields() {
     let view: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
     let mut allowed: BTreeSet<String> = BTreeSet::new();
@@ -1588,7 +1574,6 @@ fn the_pages_text_holds_only_the_projections_fields() {
     );
 }
 
-#[test]
 fn nothing_the_filers_wrote_can_run_script_in_the_page() {
     let mut view: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
     let hostile = [
@@ -1647,7 +1632,6 @@ fn web_token(config: &std::path::Path, args: &[&str]) -> std::process::Output {
         .expect("runs")
 }
 
-#[test]
 fn web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked() {
     use std::os::unix::fs::PermissionsExt;
     let dir = folder("web-token");
@@ -1709,7 +1693,6 @@ fn refused(dir: &std::path::Path, config: &str) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-#[test]
 fn the_daemon_does_not_start_the_page_without_its_own_token_file() {
     use std::os::unix::fs::PermissionsExt;
     let dir = folder("no-token");
@@ -1836,4 +1819,40 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
     let text = String::from_utf8_lossy(&status.stdout);
     assert!(text.contains("Database\n  database round trip: "), "{text}");
     assert!(text.contains("  statements "), "{text}");
+}
+
+#[test]
+fn the_page_serves_only_with_its_own_token() {
+    each::cases!(
+        the_page_opens_with_its_token_in_a_header,
+        the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address,
+        a_request_without_the_pages_token_gets_401_and_nothing_else,
+        another_method_gets_405_and_another_path_404,
+        the_pages_token_runs_no_command_however_it_is_put,
+        a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams,
+        web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked,
+        the_daemon_does_not_start_the_page_without_its_own_token_file,
+    );
+}
+
+#[test]
+fn the_pages_stream_follows_the_view() {
+    each::cases!(
+        a_follower_that_left_frees_its_place_at_the_next_keepalive,
+        a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepalive,
+        a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline,
+        an_issue_done_15_days_ago_leaves_an_idle_page,
+        the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_changed,
+    );
+}
+
+#[test]
+fn the_page_shows_only_the_public_view() {
+    each::cases!(
+        neither_a_private_field_nor_a_folders_path_reaches_the_json_or_the_page,
+        the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests,
+        each_issues_row_shows_its_stage_word_its_pull_requests_states_and_when_it_changed,
+        the_pages_text_holds_only_the_projections_fields,
+        nothing_the_filers_wrote_can_run_script_in_the_page,
+    );
 }

@@ -262,6 +262,15 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     #[test]
+    fn the_watch_hears_its_file_written_renamed_over_or_linked_and_ends_with_its_folder() {
+        cases![
+            a_write_of_the_file_is_heard,
+            a_file_renamed_over_it_is_heard_and_another_file_is_not,
+            a_link_is_followed_to_the_file_it_points_at,
+            a_folder_removed_ends_the_watch_and_says_so,
+        ];
+    }
+
     fn a_write_of_the_file_is_heard() {
         let dir = folder("write");
         let file = dir.join("config.toml");
@@ -271,7 +280,6 @@ mod tests {
         assert_eq!(saves.recv_timeout(WAIT), Ok(Ok(())), "heard the write");
     }
 
-    #[test]
     fn a_file_renamed_over_it_is_heard_and_another_file_is_not() {
         let dir = folder("rename");
         let file = dir.join("config.toml");
@@ -285,7 +293,6 @@ mod tests {
         assert_eq!(saves.recv_timeout(WAIT), Ok(Ok(())), "heard the rename");
     }
 
-    #[test]
     fn a_link_is_followed_to_the_file_it_points_at() {
         let dir = folder("link");
         std::fs::create_dir_all(dir.join("dotfiles")).expect("folder");
@@ -302,7 +309,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_folder_removed_ends_the_watch_and_says_so() {
         let dir = folder("removed");
         let file = dir.join("config.toml");

@@ -4,6 +4,7 @@
 
 #![cfg(feature = "harness-claude")]
 
+mod each;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -45,7 +46,6 @@ fn read(file: &Path) -> serde_json::Value {
     serde_json::from_str(&std::fs::read_to_string(file).expect("file")).expect("json")
 }
 
-#[test]
 fn a_fresh_folder_is_trusted_other_keys_survive_and_a_second_run_writes_nothing() {
     let dir = scratch("fresh");
     let file = dir.join("home/.claude.json");
@@ -84,7 +84,6 @@ fn a_fresh_folder_is_trusted_other_keys_survive_and_a_second_run_writes_nothing(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
 fn the_folder_claude_config_dir_names_holds_the_file_when_it_is_set() {
     let dir = scratch("config");
     let watch = folder(&dir);
@@ -98,7 +97,6 @@ fn the_folder_claude_config_dir_names_holds_the_file_when_it_is_set() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
 fn a_malformed_file_exits_nonzero_naming_it_and_is_left_as_it_was() {
     let dir = scratch("bad");
     let file = dir.join("home/.claude.json");
@@ -112,7 +110,6 @@ fn a_malformed_file_exits_nonzero_naming_it_and_is_left_as_it_was() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
 fn a_runtime_the_build_lacks_or_a_missing_argument_exits_nonzero_saying_why() {
     let dir = scratch("args");
     let out = trust(&dir, false, &["nonesuch", &folder(&dir)]);
@@ -129,7 +126,6 @@ fn a_runtime_the_build_lacks_or_a_missing_argument_exits_nonzero_saying_why() {
 /// `trust-folder codex PATH` with `CODEX_HOME` in `dir/config`: the entry goes
 /// into that folder's `config.toml`, and the file's comment and other keys stay.
 #[cfg(feature = "harness-codex")]
-#[test]
 fn codex_trusts_a_folder_in_the_config_toml_codex_home_names() {
     let dir = scratch("codex");
     let file = dir.join("config/config.toml");
@@ -162,4 +158,16 @@ fn codex_trusts_a_folder_in_the_config_toml_codex_home_names() {
         "nothing under HOME when CODEX_HOME is set"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trust_folder_writes_each_runtimes_trust_entry() {
+    each::cases!(
+        a_fresh_folder_is_trusted_other_keys_survive_and_a_second_run_writes_nothing,
+        the_folder_claude_config_dir_names_holds_the_file_when_it_is_set,
+        a_malformed_file_exits_nonzero_naming_it_and_is_left_as_it_was,
+        a_runtime_the_build_lacks_or_a_missing_argument_exits_nonzero_saying_why,
+        #[cfg(feature = "harness-codex")]
+        codex_trusts_a_folder_in_the_config_toml_codex_home_names,
+    );
 }

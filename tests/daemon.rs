@@ -23,6 +23,20 @@ mod short_dir;
 #[path = "common/mod.rs"]
 mod common;
 
+/// Runs each check in turn inside one test, naming it on standard error
+/// first, so a failure says which check it was.
+macro_rules! checks {
+    ($($(#[$attr:meta])* $check:path),+ $(,)?) => {
+        $(
+            $(#[$attr])*
+            {
+                eprintln!("check: {}", stringify!($check));
+                $check();
+            }
+        )+
+    };
+}
+
 /// A folder of one test's own for its sockets: [`short_dir::ShortDir`].
 fn socket_folder() -> short_dir::ShortDir {
     short_dir::ShortDir::new()
@@ -332,7 +346,6 @@ fn host_on_trackers(
     )
 }
 
-#[test]
 fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
     let (mut host, _) = host();
     assert_eq!(host.advance(0), Ok(1), "one issue synced");
@@ -358,7 +371,6 @@ fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
 /// ankh#1: once the group has its agent, the project's model is named as replaced and
 /// the reviewer runs its agent's model, while the one issue's model still applies.
 #[cfg(feature = "store-jsonl")]
-#[test]
 fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents() {
     use temet_work_core::event::Event;
     use temet_work_core::ids::{GroupId, ProjectId};
@@ -456,7 +468,6 @@ fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_
 /// program, with that agent's model and effort, in a labelled terminal; the
 /// author of the same issue runs the group's other agent, on the fake runtime.
 #[cfg(feature = "harness-codex")]
-#[test]
 fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::model::{Check, Plan};
@@ -531,7 +542,6 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
 /// file names in an `[[extension]]`: the extension makes its program, and the agent's
 /// start names it.
 #[cfg(feature = "harness-bridge")]
-#[test]
 fn an_issues_author_runs_through_the_example_runtime() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Event;
@@ -611,7 +621,6 @@ fn an_issues_author_runs_through_the_example_runtime() {
 /// worked, merged and closed there, and the token the example sends back in a title
 /// reaches no event, problem or started agent.
 #[cfg(feature = "tracker-bridge")]
-#[test]
 fn an_issue_syncs_and_closes_through_the_example_tracker() {
     use std::os::unix::fs::PermissionsExt;
     use temet_work_core::Event;
@@ -706,7 +715,6 @@ fn an_issue_syncs_and_closes_through_the_example_tracker() {
 /// issue to Codex, whose plan mode is its own read-only sandbox, not Claude
 /// Code's, so the author runs Claude in it.
 #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
-#[test]
 fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_mode() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::model::{Check, Plan};
@@ -808,7 +816,6 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     );
 }
 
-#[test]
 fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() {
     let config = CONFIG.replace(
         "path = \"/srv/ankh\"\n",
@@ -841,7 +848,6 @@ fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() 
     assert_eq!(machines, ["mac", "mac"], "{:?}", host.problems());
 }
 
-#[test]
 fn commands_reach_the_daemon_over_its_socket() {
     use temet_work::socket::{self, Reply};
 
@@ -893,7 +899,6 @@ fn commands_reach_the_daemon_over_its_socket() {
     );
 }
 
-#[test]
 fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
     use temet_work::socket::{self, Reply};
 
@@ -951,7 +956,6 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
     ));
 }
 
-#[test]
 fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_until_a_start() {
     use temet_work::socket::{self, Reply};
 
@@ -1108,7 +1112,6 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     );
 }
 
-#[test]
 fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_refused_with_1() {
     use temet_work::socket;
 
@@ -1251,7 +1254,6 @@ fn issue_view(host: &mut Host) -> String {
     }
 }
 
-#[test]
 fn the_issue_command_shows_the_text_the_last_sync_read_above_the_plan() {
     let body = "The clock in the square is slow.\n\nDone is a clock that strikes on time.";
     let (name, mut issue) = tracked("city/ankh", "1", 1);
@@ -1277,7 +1279,6 @@ fn the_issue_command_shows_the_text_the_last_sync_read_above_the_plan() {
     assert!(shown.starts_with("ankh#1  Mend the clock\n"), "{shown}");
 }
 
-#[test]
 fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
     let (world, _) = world().replay_onto(&[temet_work_core::Event::IssueSynced {
         issue: IssueId::new("ankh", "1"),
@@ -1309,7 +1310,6 @@ fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
     assert!(!shown.contains("Text of"), "{shown}");
 }
 
-#[test]
 fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Verdict;
@@ -1491,8 +1491,7 @@ mod settings_commands {
         }
     }
 
-    #[test]
-    fn set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them() {
+    pub(super) fn set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them() {
         use temet_work_core::model::Role;
         let (mut host, _) = host_with();
         host.handle(
@@ -1584,8 +1583,7 @@ mod settings_commands {
         ));
     }
 
-    #[test]
-    fn a_refiners_plan_model_leaves_the_persons_reviewer_model() {
+    pub(super) fn a_refiners_plan_model_leaves_the_persons_reviewer_model() {
         use temet_work_core::model::{Check, Plan, Role};
         let (mut host, starts) = host();
         host.advance(0).expect("sync");
@@ -1660,9 +1658,8 @@ mod settings_commands {
         );
     }
 
-    #[test]
-    fn a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why()
-    {
+    pub(super) fn a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why()
+     {
         let (mut host, _) = host();
         host.advance(0).expect("sync");
         assert!(
@@ -1712,8 +1709,7 @@ mod settings_commands {
         assert!(why.contains("not an agent"), "{why}");
     }
 
-    #[test]
-    fn a_refused_setting_exits_1_and_a_done_one_exits_0() {
+    pub(super) fn a_refused_setting_exits_1_and_a_done_one_exits_0() {
         use temet_work::socket;
         let sockets = crate::socket_folder();
         let path = sockets.path().join("settings-exit.sock");
@@ -1784,7 +1780,6 @@ fn stub_ssh(name: &str, socket: &std::path::Path, body: Option<&str>) -> std::pa
     path
 }
 
-#[test]
 fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
     use temet_work::socket::{self, Local, Ssh, Transport};
 
@@ -1843,7 +1838,6 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
     assert_eq!(local_view, ssh_view);
 }
 
-#[test]
 fn status_json_prints_the_view() {
     use temet_work::socket;
 
@@ -1916,7 +1910,6 @@ fn status_writing_to(
     })
 }
 
-#[test]
 fn status_to_a_gone_reader_is_a_quiet_success() {
     let ended = status_writing_to("gone-reader.sock", || {
         let (reader, writer) = std::io::pipe().expect("pipe");
@@ -1930,7 +1923,6 @@ fn status_to_a_gone_reader_is_a_quiet_success() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
 fn status_to_a_full_device_is_reported_and_exits_2() {
     let ended = status_writing_to("full-device.sock", || {
         std::fs::File::options()
@@ -1948,7 +1940,6 @@ fn status_to_a_full_device_is_reported_and_exits_2() {
     }
 }
 
-#[test]
 fn json_on_a_command_other_than_status_is_refused_with_the_usage() {
     for args in [
         &["parts", "--json"][..],
@@ -1972,7 +1963,6 @@ fn json_on_a_command_other_than_status_is_refused_with_the_usage() {
     }
 }
 
-#[test]
 fn an_address_with_a_path_reaches_that_daemons_socket() {
     use temet_work::socket::{self, Ssh, Transport};
 
@@ -2003,7 +1993,6 @@ fn an_address_with_a_path_reaches_that_daemons_socket() {
     assert!(client.join().expect("client").is_ok());
 }
 
-#[test]
 fn an_agent_commands_arrive_over_ssh_as_its_own() {
     use temet_work::socket;
 
@@ -2077,7 +2066,6 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
     assert_eq!(got[2].0, Some(0), "{got:?}");
 }
 
-#[test]
 fn a_failed_ssh_hop_says_which_step_failed() {
     use temet_work::socket::{self, Ssh, Transport};
 
@@ -2119,7 +2107,6 @@ fn a_failed_ssh_hop_says_which_step_failed() {
     );
 }
 
-#[test]
 fn a_hop_sends_the_clients_build_and_machine_name_on_the_relay_call() {
     use temet_work::socket::{self, Ssh, Transport};
     use temet_work_core::{Command, Request};
@@ -2180,7 +2167,6 @@ fn other_build_refusal() -> String {
     )
 }
 
-#[test]
 fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
     use temet_work::socket::{self, Reply, Ssh, Transport};
     use temet_work_core::{Command, Request};
@@ -2207,7 +2193,6 @@ fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
     assert!(requests.try_recv().is_err(), "the request was forwarded");
 }
 
-#[test]
 fn a_person_at_a_different_build_reads_one_line_and_exit_code_1() {
     let sockets = socket_folder();
     let sock = sockets.path().join("other-build-cli.sock");
@@ -2233,7 +2218,6 @@ fn a_person_at_a_different_build_reads_one_line_and_exit_code_1() {
     assert!(out.stdout.is_empty());
 }
 
-#[test]
 fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
     use temet_work::socket::{self, Caller, Reply};
 
@@ -2285,7 +2269,6 @@ fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
     assert!(requests.try_recv().is_err(), "the request was forwarded");
 }
 
-#[test]
 fn relay_with_no_daemon_exits_non_zero_saying_so() {
     let sockets = socket_folder();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
@@ -2298,7 +2281,6 @@ fn relay_with_no_daemon_exits_non_zero_saying_so() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no temet-work daemon answers at "));
 }
 
-#[test]
 fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Event;
@@ -2541,8 +2523,7 @@ agent = "clerk"
         issue
     }
 
-    #[test]
-    fn both_merge_in_order_after_uis_main_pipeline_and_the_issue_is_closed() {
+    pub(super) fn both_merge_in_order_after_uis_main_pipeline_and_the_issue_is_closed() {
         let mut f = fixture(Checks::Passed, Checks::Passed);
         f.mains
             .lock()
@@ -2593,8 +2574,7 @@ agent = "clerk"
         assert_eq!(&replayed(&f.host), f.host.world());
     }
 
-    #[test]
-    fn ci_failing_on_the_second_repository_sends_the_author_back_naming_it() {
+    pub(super) fn ci_failing_on_the_second_repository_sends_the_author_back_naming_it() {
         let mut f = fixture(
             Checks::Passed,
             Checks::Failed {
@@ -2645,7 +2625,6 @@ fn chosen() -> (Host, Starts, String) {
     (host, starts, text)
 }
 
-#[test]
 fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Event;
@@ -2748,7 +2727,6 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
     );
 }
 
-#[test]
 fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
     use temet_work::socket::{Reply, answer};
 
@@ -2913,8 +2891,7 @@ agent = "clerk"
 "#;
 
     #[cfg(feature = "store-jsonl")]
-    #[test]
-    fn every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown() {
+    pub(super) fn every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown() {
         let dir = crate::socket_folder();
         let log = dir.path().join("events.jsonl");
         let _ = std::fs::remove_file(&log);
@@ -2991,8 +2968,8 @@ agent = "clerk"
         }
     }
 
-    #[test]
-    fn a_request_naming_an_agent_needs_that_agents_own_secret_through_the_command_line() {
+    pub(super) fn a_request_naming_an_agent_needs_that_agents_own_secret_through_the_command_line()
+    {
         let dir = crate::socket_folder();
         let sock = dir.path().join("daemon.sock");
         let plan = dir.path().join("plan.yaml");
@@ -3066,8 +3043,7 @@ agent = "clerk"
         assert_eq!(decision.by, AgentId::new("arbiter-1"));
     }
 
-    #[test]
-    fn an_agent_acts_through_mcp_with_its_secret_and_is_refused_without_it() {
+    pub(super) fn an_agent_acts_through_mcp_with_its_secret_and_is_refused_without_it() {
         use std::io::Write;
         let dir = crate::socket_folder();
         let sock = dir.path().join("daemon.sock");
@@ -3110,8 +3086,7 @@ agent = "clerk"
     }
 
     #[cfg(feature = "store-jsonl")]
-    #[test]
-    fn after_a_restart_running_agents_keep_their_secrets_and_older_ones_their_ids() {
+    pub(super) fn after_a_restart_running_agents_keep_their_secrets_and_older_ones_their_ids() {
         let config = CONFIG.replace(
             "projects = [\"ankh\"]",
             "projects = [\"ankh\"]\nrefining_at_once = 2",
@@ -3303,8 +3278,8 @@ agent = "clerk"
         cmd
     }
 
-    #[test]
-    fn a_person_command_from_an_agent_with_its_variables_unset_is_refused_and_a_persons_is_done() {
+    pub(super) fn a_person_command_from_an_agent_with_its_variables_unset_is_refused_and_a_persons_is_done()
+     {
         let dir = crate::socket_folder();
         let sock = dir.path().join("daemon.sock");
         let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
@@ -3363,8 +3338,8 @@ agent = "clerk"
         &["proposal", "1", "keep"],
     ];
 
-    #[test]
-    fn an_agent_without_its_variables_is_refused_a_persons_commands_on_every_transport() {
+    pub(super) fn an_agent_without_its_variables_is_refused_a_persons_commands_on_every_transport()
+    {
         let dir = crate::socket_folder();
         let sock = dir.path().join("daemon.sock");
         let xdg = dir.path().join("xdg");
@@ -3456,8 +3431,7 @@ agent = "clerk"
         assert!(w.decisions.values().all(|d| d.overturned_to.is_none()));
     }
 
-    #[test]
-    fn a_person_command_through_the_relay_needs_the_person_token_and_reads_pass() {
+    pub(super) fn a_person_command_through_the_relay_needs_the_person_token_and_reads_pass() {
         let dir = crate::socket_folder();
         let sock = dir.path().join("daemon.sock");
         let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
@@ -3568,8 +3542,7 @@ agent = "clerk"
             .count()
     }
 
-    #[test]
-    fn a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once() {
+    pub(super) fn a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once() {
         let (mut host, starts) = short();
         host.advance(0).expect("advance");
         let mut alone = file("Wind the clock");
@@ -3662,8 +3635,8 @@ agent = "clerk"
         );
     }
 
-    #[test]
-    fn an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing() {
+    pub(super) fn an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing()
+     {
         let (mut host, starts) = short();
         host.advance(0).expect("advance");
         let investigator = &host.world().agents[&AgentId::new("investigator-1")];
@@ -3959,11 +3932,28 @@ mod reads {
         }
     }
 
+    /// A folder of one check's own inside `root`, for its copies and socket.
+    fn own(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("check folder");
+        dir
+    }
+
     #[test]
-    fn each_read_answers_a_json_request_on_the_socket() {
-        let dir = scratch("json");
-        let (bare, first) = origin(&dir);
-        let mut host = host(&dir, &bare);
+    fn reads_answer_on_the_socket_and_through_the_command_line_from_one_origin() {
+        let root = scratch("reads");
+        let (bare, first) = origin(&root);
+        eprintln!("check: each_read_answers_a_json_request_on_the_socket");
+        each_read_answers_a_json_request_on_the_socket(&root, &bare, &first);
+        eprintln!("check: a_note_sent_twice_with_one_id_is_recorded_once_and_read_back");
+        a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(&root, &bare);
+        eprintln!("check: the_command_line_prints_each_read_and_exits_1_on_a_refusal");
+        the_command_line_prints_each_read_and_exits_1_on_a_refusal(&root, &bare);
+    }
+
+    fn each_read_answers_a_json_request_on_the_socket(root: &Path, bare: &Path, first: &str) {
+        let dir = own(root, "json");
+        let mut host = host(&dir, bare);
         let path = dir.join("daemon.sock");
         let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
         let lines = [
@@ -4019,11 +4009,9 @@ mod reads {
         assert_eq!(host.world().applied, 2);
     }
 
-    #[test]
-    fn a_note_sent_twice_with_one_id_is_recorded_once_and_read_back() {
-        let dir = scratch("note");
-        let (bare, _) = origin(&dir);
-        let mut host = host(&dir, &bare);
+    fn a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(root: &Path, bare: &Path) {
+        let dir = own(root, "note");
+        let mut host = host(&dir, bare);
         let path = dir.join("daemon.sock");
         let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
         let note = r#"{"by":null,"person":"PERSON","command":{"command":"note","issue":{"project":"ankh","key":"1"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#
@@ -4064,11 +4052,9 @@ mod reads {
         );
     }
 
-    #[test]
-    fn the_command_line_prints_each_read_and_exits_1_on_a_refusal() {
-        let dir = scratch("cli");
-        let (bare, _) = origin(&dir);
-        let mut host = host(&dir, &bare);
+    fn the_command_line_prints_each_read_and_exits_1_on_a_refusal(root: &Path, bare: &Path) {
+        let dir = own(root, "cli");
+        let mut host = host(&dir, bare);
         let path = dir.join("daemon.sock");
         let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
         let cases: Vec<Vec<&str>> = vec![
@@ -4152,8 +4138,7 @@ mod moves {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::view::StageWord;
 
-    #[test]
-    fn a_moves_reply_says_the_stage_and_names_the_pull_request_left_open() {
+    pub(super) fn a_moves_reply_says_the_stage_and_names_the_pull_request_left_open() {
         let (mut host, starts) = host();
         host.advance(0).expect("sync");
         let issue = IssueId::new("ankh", "1");
@@ -4484,7 +4469,6 @@ fn refine_ankh_1(title: Option<&str>, checks: &[(&str, &str)], send: bool) -> Co
     }
 }
 
-#[test]
 fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_view_show_it() {
     use temet_work::socket::{Reply, answer};
 
@@ -4561,7 +4545,6 @@ fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_vie
     assert_eq!(replayed(&host).issues, host.world().issues);
 }
 
-#[test]
 fn a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged() {
     use temet_work::socket::{Reply, answer};
 
@@ -4588,7 +4571,6 @@ fn a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged() {
     assert_eq!(titled.title("1"), "Mend the clock");
 }
 
-#[test]
 fn a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_checks() {
     use temet_work::socket::{Reply, answer};
 
@@ -4639,7 +4621,6 @@ fn a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_c
 /// A Claude agent starts with a fresh session id, logged with its start; the reading
 /// of its session reaches the view; and no event the daemon logs holds any of it.
 #[cfg(feature = "harness-claude")]
-#[test]
 fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
     let mut runtimes = harness::Harnesses::default();
     runtimes.add(Box::new(claude::harness::Claude));
@@ -4800,7 +4781,6 @@ fn ankh_1_problems(host: &Host) -> Vec<String> {
         .collect()
 }
 
-#[test]
 fn a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem() {
     let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
@@ -4814,7 +4794,6 @@ fn a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_probl
     assert!(!text.contains("close ankh#1 in its tracker"), "{text}");
 }
 
-#[test]
 fn a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it() {
     let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
@@ -4844,7 +4823,6 @@ fn a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync
     assert!(host.problems().is_empty(), "{:?}", host.problems());
 }
 
-#[test]
 fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile() {
     let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
@@ -4953,8 +4931,7 @@ mod setup {
         }
     }
 
-    #[test]
-    fn an_authors_start_keeps_the_head_its_folder_was_prepared_at() {
+    pub(super) fn an_authors_start_keeps_the_head_its_folder_was_prepared_at() {
         let (mut host, starts) = host_running(
             world(),
             fake_runtimes(),
@@ -4996,8 +4973,7 @@ mod setup {
         socket::answer(host, 1, &request, &Peer::Person).expect("answer")
     }
 
-    #[test]
-    fn a_step_start_keeps_the_default_branch_head_and_the_synced_text() {
+    pub(super) fn a_step_start_keeps_the_default_branch_head_and_the_synced_text() {
         let (mut host, _) = host_tracking(world(), fake_runtimes(), CONFIG, None, tracker());
         read_head(&mut host);
         host.advance(0).expect("sync");
@@ -5010,8 +4986,7 @@ mod setup {
         assert_eq!(step.brief, Some(text_key("Walk the beat")));
     }
 
-    #[test]
-    fn the_steps_reply_and_the_issue_command_show_a_steps_setup() {
+    pub(super) fn the_steps_reply_and_the_issue_command_show_a_steps_setup() {
         let (mut host, _) = host_tracking(world(), fake_runtimes(), CONFIG, None, tracker());
         read_head(&mut host);
         host.advance(0).expect("sync");
@@ -5041,4 +5016,148 @@ mod setup {
             assert!(shown.contains(line), "missing {line:?} in:\n{shown}");
         }
     }
+}
+
+#[test]
+fn the_daemon_starts_agents_from_what_it_synced_and_keeps_their_setup() {
+    checks![
+        a_synced_issue_gets_a_refiner_in_a_labelled_terminal,
+        #[cfg(feature = "store-jsonl")]
+        a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents,
+        #[cfg(feature = "harness-codex")]
+        a_reviewer_whose_agent_runs_codex_starts_the_codex_program,
+        #[cfg(feature = "harness-bridge")]
+        an_issues_author_runs_through_the_example_runtime,
+        #[cfg(feature = "tracker-bridge")]
+        an_issue_syncs_and_closes_through_the_example_tracker,
+        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+        a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_mode,
+        a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there,
+        #[cfg(feature = "harness-claude")]
+        a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading,
+        setup::an_authors_start_keeps_the_head_its_folder_was_prepared_at,
+        setup::a_step_start_keeps_the_default_branch_head_and_the_synced_text,
+        setup::the_steps_reply_and_the_issue_command_show_a_steps_setup,
+    ];
+}
+
+#[test]
+fn agents_start_on_their_runner_and_account_and_wait_out_a_usage_limit() {
+    checks![
+        limits::a_limit_holds_back_no_other_start_and_status_shows_no_accounts,
+        limits::a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours,
+        limits::a_daemon_started_again_keeps_the_wait,
+        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+        accounts::a_claude_agent_starts_under_the_first_listed_account,
+        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+        accounts::a_codex_agent_starts_under_its_runtimes_own_list_and_is_trusted_in_that_folder,
+        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+        accounts::with_no_account_set_agents_start_on_the_daemons_own_sign_in,
+        #[cfg(feature = "harness-claude")]
+        corpus::an_agents_manifest_lists_the_files_its_fixture_holds,
+        #[cfg(feature = "runner-tmux")]
+        runners::a_runner_set_to_tmux_globally_starts_every_agent_in_tmux,
+        #[cfg(feature = "runner-tmux")]
+        runners::a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux,
+        #[cfg(feature = "runner-tmux")]
+        runners::with_no_runner_set_every_agent_starts_on_the_builds_default,
+        #[cfg(feature = "runner-tmux")]
+        runners::a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux,
+        #[cfg(feature = "runner-tmux")]
+        runners::two_issues_run_at_once_one_on_herdr_and_one_on_tmux,
+        #[cfg(feature = "runner-tmux")]
+        runners::an_unreadable_tmux_screen_shows_unknown_in_status,
+    ];
+}
+
+#[test]
+fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
+    checks![
+        commands_reach_the_daemon_over_its_socket,
+        a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume,
+        a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_until_a_start,
+        a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_refused_with_1,
+        settings_commands::set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them,
+        settings_commands::a_refiners_plan_model_leaves_the_persons_reviewer_model,
+        settings_commands::a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why,
+        settings_commands::a_refused_setting_exits_1_and_a_done_one_exits_0,
+        investigations::a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once,
+        investigations::an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing,
+    ];
+}
+
+#[test]
+fn issues_move_through_plan_review_choices_and_refines() {
+    checks![
+        the_issue_command_shows_the_text_the_last_sync_read_above_the_plan,
+        the_issue_command_before_the_first_sync_says_the_text_was_not_read,
+        an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer,
+        an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief,
+        an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log,
+        a_person_overturns_an_agents_recorded_choice_through_the_daemon,
+        a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_view_show_it,
+        a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged,
+        a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_checks,
+        moves::a_moves_reply_says_the_stage_and_names_the_pull_request_left_open,
+    ];
+}
+
+#[test]
+fn merges_close_issues_and_a_refused_close_clears() {
+    checks![
+        two_repositories::both_merge_in_order_after_uis_main_pipeline_and_the_issue_is_closed,
+        two_repositories::ci_failing_on_the_second_repository_sends_the_author_back_naming_it,
+        a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem,
+        a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it,
+        a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile,
+    ];
+}
+
+#[test]
+fn requests_reach_the_daemon_through_the_socket_ssh_and_the_relay() {
+    checks![
+        the_same_request_gets_equal_replies_through_the_socket_and_through_ssh,
+        status_json_prints_the_view,
+        status_to_a_gone_reader_is_a_quiet_success,
+        #[cfg(target_os = "linux")]
+        status_to_a_full_device_is_reported_and_exits_2,
+        json_on_a_command_other_than_status_is_refused_with_the_usage,
+        an_address_with_a_path_reaches_that_daemons_socket,
+        an_agent_commands_arrive_over_ssh_as_its_own,
+        a_failed_ssh_hop_says_which_step_failed,
+        a_hop_sends_the_clients_build_and_machine_name_on_the_relay_call,
+        a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon,
+        a_person_at_a_different_build_reads_one_line_and_exit_code_1,
+        the_relay_compares_the_client_with_the_daemons_build_not_its_own,
+        relay_with_no_daemon_exits_non_zero_saying_so,
+    ];
+}
+
+#[test]
+fn agents_and_persons_are_told_apart_on_every_transport() {
+    checks![
+        #[cfg(feature = "store-jsonl")]
+        senders::every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown,
+        senders::a_request_naming_an_agent_needs_that_agents_own_secret_through_the_command_line,
+        senders::an_agent_acts_through_mcp_with_its_secret_and_is_refused_without_it,
+        #[cfg(feature = "store-jsonl")]
+        senders::after_a_restart_running_agents_keep_their_secrets_and_older_ones_their_ids,
+        senders::a_person_command_from_an_agent_with_its_variables_unset_is_refused_and_a_persons_is_done,
+        senders::an_agent_without_its_variables_is_refused_a_persons_commands_on_every_transport,
+        senders::a_person_command_through_the_relay_needs_the_person_token_and_reads_pass,
+    ];
+}
+
+#[test]
+fn the_daemon_answers_over_tcp_only_a_right_token_at_its_build() {
+    checks![
+        tcp::a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered,
+        tcp::a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent,
+        tcp::listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address,
+        tcp::a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_the_loop,
+        tcp::a_tcp_request_is_a_persons_only_with_the_person_token,
+        tcp::the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable,
+        tcp::temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it,
+        tcp::the_same_request_gets_equal_replies_through_the_socket_and_through_tcp,
+    ];
 }

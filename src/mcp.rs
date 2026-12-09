@@ -1009,6 +1009,49 @@ mod tests {
     }
 
     #[test]
+    fn each_level_offers_only_its_tools_and_the_server_answers_its_protocol() {
+        cases![
+            the_read_level_lists_only_the_views_and_the_reads_of_code,
+            a_command_above_the_level_is_refused_and_not_sent,
+            set_and_unset_are_offered_only_at_the_act_level,
+            choose_is_offered_at_act_becomes_the_command_lines_choice_and_is_refused_at_read,
+            a_plan_is_structured_not_yaml,
+            a_plan_may_carry_task_level_settings,
+            the_plan_tool_says_a_model_is_the_authors,
+            initialize_answers_and_a_notification_gets_nothing,
+        ];
+    }
+
+    #[test]
+    fn each_read_tool_sends_the_command_the_command_line_sends() {
+        cases![
+            experiments_is_a_read_that_sends_the_experiments_command,
+            the_analysts_tools_and_the_step_and_text_reads_send_their_commands,
+            scores_is_a_read_with_its_grouping_and_start_day,
+            thread_is_available_as_a_read_and_sends_the_existing_history_command,
+            change_show_search_and_ci_become_the_command_lines_reads_at_the_read_level,
+        ];
+    }
+
+    #[test]
+    fn each_act_tool_becomes_the_request_the_command_line_sends() {
+        cases![
+            a_review_becomes_the_same_request_the_command_line_sends,
+            ready_takes_the_pull_request_of_each_repository,
+            overturn_and_proposal_become_the_same_requests_the_command_line_sends,
+            move_is_offered_at_act_only_and_becomes_the_command_lines,
+            refine_is_offered_at_act_only_and_becomes_the_command_lines,
+            hold_and_resume_are_offered_at_act_only_and_become_the_command_lines,
+            stop_and_start_are_offered_at_act_only_and_become_the_command_lines,
+            assign_and_unassign_are_offered_at_act_only_and_become_the_command_lines,
+            file_and_investigated_become_the_same_requests_the_command_line_sends,
+            depend_acts_and_becomes_the_same_request_the_command_line_sends,
+            closed_becomes_the_same_request_the_command_line_sends,
+            tell_is_an_act_tool_and_preserves_the_sender_and_message,
+            settings_set_and_unset_become_the_commands_the_command_line_sends,
+        ];
+    }
+
     fn the_read_level_lists_only_the_views_and_the_reads_of_code() {
         let mut read = names(Level::Read);
         read.sort();
@@ -1039,7 +1082,6 @@ mod tests {
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
-    #[test]
     fn experiments_is_a_read_that_sends_the_experiments_command() {
         let mut sent = Vec::new();
         call(Level::Read, "experiments", json!({}), &mut sent);
@@ -1049,7 +1091,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn the_analysts_tools_and_the_step_and_text_reads_send_their_commands() {
         let mut sent = Vec::new();
         call(
@@ -1132,7 +1173,6 @@ mod tests {
         assert!(sent.is_empty());
     }
 
-    #[test]
     fn scores_is_a_read_with_its_grouping_and_start_day() {
         let mut sent = Vec::new();
         call(
@@ -1157,7 +1197,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn thread_is_available_as_a_read_and_sends_the_existing_history_command() {
         let mut sent = Vec::new();
         call(
@@ -1175,7 +1214,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn change_show_search_and_ci_become_the_command_lines_reads_at_the_read_level() {
         let cases = [
             (
@@ -1254,7 +1292,6 @@ mod tests {
         assert!(sent.is_empty());
     }
 
-    #[test]
     fn a_command_above_the_level_is_refused_and_not_sent() {
         let mut sent = Vec::new();
         let answer = call(Level::Read, "ready", json!({"issue": "ankh#1"}), &mut sent);
@@ -1262,7 +1299,6 @@ mod tests {
         assert!(sent.is_empty());
     }
 
-    #[test]
     fn a_review_becomes_the_same_request_the_command_line_sends() {
         let mut sent = Vec::new();
         let answer = call(
@@ -1300,7 +1336,6 @@ mod tests {
         assert!(sent.is_empty());
     }
 
-    #[test]
     fn ready_takes_the_pull_request_of_each_repository() {
         let mut sent = Vec::new();
         call(
@@ -1324,7 +1359,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn overturn_and_proposal_become_the_same_requests_the_command_line_sends() {
         let mut sent = Vec::new();
         call(
@@ -1365,7 +1399,6 @@ mod tests {
         assert!(!names(Level::Read).contains(&"proposal".to_string()));
     }
 
-    #[test]
     fn move_is_offered_at_act_only_and_becomes_the_command_lines() {
         let mut sent = Vec::new();
         call(
@@ -1385,7 +1418,6 @@ mod tests {
         assert!(!names(Level::Read).contains(&"move".to_string()));
     }
 
-    #[test]
     fn refine_is_offered_at_act_only_and_becomes_the_command_lines() {
         assert!(names(Level::Act).contains(&"refine".to_string()));
         assert!(!names(Level::Read).contains(&"refine".to_string()));
@@ -1444,7 +1476,6 @@ mod tests {
         assert!(sent.is_empty(), "a check with no done_when is not sent");
     }
 
-    #[test]
     fn hold_and_resume_are_offered_at_act_only_and_become_the_command_lines() {
         let mut sent = Vec::new();
         call(Level::Act, "hold", json!({}), &mut sent);
@@ -1457,7 +1488,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn stop_and_start_are_offered_at_act_only_and_become_the_command_lines() {
         let mut sent = Vec::new();
         call(Level::Act, "stop", json!({"agent": "author-3"}), &mut sent);
@@ -1488,7 +1518,6 @@ mod tests {
         assert!(refused.is_empty(), "nothing is sent at read");
     }
 
-    #[test]
     fn assign_and_unassign_are_offered_at_act_only_and_become_the_command_lines() {
         let mut sent = Vec::new();
         call(
@@ -1532,7 +1561,6 @@ mod tests {
         assert!(sent.is_empty());
     }
 
-    #[test]
     fn choose_is_offered_at_act_becomes_the_command_lines_choice_and_is_refused_at_read() {
         assert!(names(Level::Act).contains(&"choose".to_string()));
         assert!(!names(Level::Read).contains(&"choose".to_string()));
@@ -1564,7 +1592,6 @@ mod tests {
         assert_eq!(sent[0].by, Some(AgentId::new("reviewer-1")));
     }
 
-    #[test]
     fn file_and_investigated_become_the_same_requests_the_command_line_sends() {
         let mut sent = Vec::new();
         call(
@@ -1597,7 +1624,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn depend_acts_and_becomes_the_same_request_the_command_line_sends() {
         assert!(names(Level::Act).contains(&"depend".to_string()));
         assert!(!names(Level::Read).contains(&"depend".to_string()));
@@ -1625,7 +1651,6 @@ mod tests {
         assert!(refused.to_string().contains("is not an issue"), "{refused}");
     }
 
-    #[test]
     fn closed_becomes_the_same_request_the_command_line_sends() {
         let mut sent = Vec::new();
         call(Level::Read, "closed", json!({"group": "watch"}), &mut sent);
@@ -1638,7 +1663,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_plan_is_structured_not_yaml() {
         let mut sent = Vec::new();
         call(
@@ -1650,7 +1674,6 @@ mod tests {
         assert!(matches!(&sent[0].command, Command::Plan { plan, .. } if plan.checks.len() == 1));
     }
 
-    #[test]
     fn tell_is_an_act_tool_and_preserves_the_sender_and_message() {
         assert!(names(Level::Act).contains(&"tell".into()));
         assert!(!names(Level::Read).contains(&"tell".into()));
@@ -1673,7 +1696,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn set_and_unset_are_offered_only_at_the_act_level() {
         let read = names(Level::Read);
         assert!(read.contains(&"settings".to_string()));
@@ -1689,7 +1711,6 @@ mod tests {
         assert!(sent.is_empty(), "nothing above the level was sent");
     }
 
-    #[test]
     fn settings_set_and_unset_become_the_commands_the_command_line_sends() {
         let mut sent = Vec::new();
         call(
@@ -1754,7 +1775,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_plan_may_carry_task_level_settings() {
         let mut sent = Vec::new();
         call(
@@ -1772,7 +1792,6 @@ mod tests {
         assert_eq!(plan.settings["ci"], Setting::Flag(false));
     }
 
-    #[test]
     fn the_plan_tool_says_a_model_is_the_authors() {
         let plan = tools()
             .into_iter()
@@ -1791,7 +1810,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn initialize_answers_and_a_notification_gets_nothing() {
         let mut send = |_: &Request| Err("not called".to_string());
         let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}});
