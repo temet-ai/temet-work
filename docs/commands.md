@@ -499,8 +499,10 @@ repository to be a project: the daemon holds any repository a client asks for.
   `in_reply_to`), `comments` (its conversation), `compare` (`ahead_by` and `behind_by`
   its base branch, and `status`) and `failed`: each failed check run with `id`, `name`,
   `conclusion`, `url`, `job` (its Actions job, when it is one), `lines` (the last 40 lines
-  its job's failed steps wrote, without their times or colours, blank lines and the
-  lines of tests that passed or ran slow) and `why` (why it has no lines: not
+  its job's failed steps wrote up to the last line that says something failed, passing
+  over the runner's own `Process completed with exit code N`; without their times or
+  colours, blank lines and the lines of tests that passed or ran slow) and `why` (why it
+  has no lines: not
   an Actions job, or the log could not be read). An ask for a head the pull request is no
   longer at is refused, naming the head it is at.
 - The daemon reads a page once for each head. A second ask for the same head is answered
