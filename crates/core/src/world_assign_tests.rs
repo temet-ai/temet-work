@@ -236,7 +236,8 @@ fn two_with_the_arbiter() -> World {
 }
 
 #[test]
-fn a_persons_assign_of_a_reviewer_moves_it_and_the_issue_it_left_gets_a_fresh_one_at_once() {
+fn a_persons_assign_of_a_reviewer_moves_it_with_a_fresh_brief_only_past_ci_and_its_old_issue_gets_another()
+ {
     let mut w = two_in_review();
     let events = w.events(None, &assign("2", "reviewer-1")).expect("taken");
     assert_eq!(
@@ -265,10 +266,7 @@ fn a_persons_assign_of_a_reviewer_moves_it_and_the_issue_it_left_gets_a_fresh_on
     );
     assert_eq!(w.running(&issue("1"), Role::Reviewer), None);
     assert!(!w.agents.values().any(|a| a.ended_waited_on));
-}
 
-#[test]
-fn no_reviewer_is_assigned_or_handed_to_an_issue_whose_ci_has_not_passed() {
     let mut w = two_in_review();
     w.apply(&Event::ReviewFinished {
         issue: issue("2"),
@@ -306,10 +304,7 @@ fn no_reviewer_is_assigned_or_handed_to_an_issue_whose_ci_has_not_passed() {
         World::stage_needs(&w.issues[&issue("2")]),
         Some(Role::Reviewer)
     );
-}
 
-#[test]
-fn a_moved_reviewers_verdict_waits_for_its_brief_and_its_old_issues_commands_are_refused() {
     let mut w = two_in_review();
     person(&mut w, &assign("2", "reviewer-1"));
     let why = w
@@ -352,10 +347,7 @@ fn a_moved_reviewers_verdict_waits_for_its_brief_and_its_old_issues_commands_are
         w.issues[&issue("2")].reviews[0].reviewer,
         Some(by("reviewer-1"))
     );
-}
 
-#[test]
-fn a_moved_agent_is_sent_the_brief_a_fresh_one_would_start_with_after_a_line_saying_so() {
     let mut w = two_in_review();
     person(&mut w, &assign("2", "reviewer-1"));
     let text = w.moved_brief(&by("reviewer-1")).expect("a brief");
@@ -373,7 +365,7 @@ fn a_moved_agent_is_sent_the_brief_a_fresh_one_would_start_with_after_a_line_say
 }
 
 #[test]
-fn a_persons_assign_of_a_refiner_moves_it_and_its_plan_for_the_new_issue_is_taken_at_once() {
+fn a_persons_assign_of_a_refiner_or_arbiter_moves_it_and_its_work_on_the_new_issue_is_taken() {
     let mut w = two_refining();
     assert_eq!(
         person(&mut w, &assign("2", "refiner-1")),
@@ -396,10 +388,7 @@ fn a_persons_assign_of_a_refiner_moves_it_and_its_plan_for_the_new_issue_is_take
     let events = w.events(Some(&by("refiner-1")), &plan("2")).expect("taken");
     apply_all(&mut w, &events);
     assert_eq!(stage(&w, "2"), Stage::Working, "planned and placed");
-}
 
-#[test]
-fn a_persons_assign_of_an_arbiter_moves_it_and_its_ruling_on_the_new_issue_is_taken() {
     let mut w = two_with_the_arbiter();
     assert_eq!(
         person(&mut w, &assign("2", "arbiter-1")),
@@ -425,7 +414,7 @@ fn a_persons_assign_of_an_arbiter_moves_it_and_its_ruling_on_the_new_issue_is_ta
 }
 
 #[test]
-fn an_assign_of_an_author_investigator_unknown_or_ended_agent_is_refused_with_its_reason() {
+fn an_assign_is_refused_with_its_reason_for_the_wrong_agent_role_issue_or_sender() {
     let mut w = two_in_review();
     w.apply(&investigator("investigator-1"));
     assert_eq!(
@@ -449,10 +438,7 @@ fn an_assign_of_an_author_investigator_unknown_or_ended_agent_is_refused_with_it
         refused(&w, &assign("2", "reviewer-1")),
         "reviewer-1 has ended; only a running agent is assigned"
     );
-}
 
-#[test]
-fn an_assign_of_an_agent_on_the_issue_or_of_another_group_or_project_is_refused() {
     let mut w = two_in_review();
     w.apply(&started_on(
         "reviewer-7",
@@ -484,10 +470,7 @@ fn an_assign_of_an_agent_on_the_issue_or_of_another_group_or_project_is_refused(
         refused(&w, &assign("9", "reviewer-1")),
         "there is no issue ankh#9"
     );
-}
 
-#[test]
-fn an_assign_of_a_role_the_issues_stage_does_not_need_now_names_the_role_it_needs() {
     let mut w = two_in_review();
     w.apply(&started("refiner-3", Role::Refiner, "1"));
     assert_eq!(
@@ -534,10 +517,7 @@ fn an_assign_of_a_role_the_issues_stage_does_not_need_now_names_the_role_it_need
             crate::text::stage(Stage::Fixing { round: 1 })
         )
     );
-}
 
-#[test]
-fn an_assign_to_a_paused_issue_is_refused_whether_held_or_out_of_scope() {
     let mut w = two_in_review();
     w.apply(&Event::Held);
     assert_eq!(
@@ -551,10 +531,7 @@ fn an_assign_to_a_paused_issue_is_refused_whether_held_or_out_of_scope() {
         refused(&w, &assign("2", "reviewer-1")),
         "ankh#2 is paused: it left its group's scope, and no work starts on it until it is back"
     );
-}
 
-#[test]
-fn an_assign_or_unassign_from_an_agent_is_refused_since_only_a_person_assigns() {
     let w = two_in_review();
     assert_eq!(
         w.events(Some(&by("author-1")), &assign("2", "reviewer-1")),
@@ -575,7 +552,7 @@ fn an_assign_or_unassign_from_an_agent_is_refused_since_only_a_person_assigns() 
 }
 
 #[test]
-fn an_unassigned_author_is_stopped_at_once_and_a_fresh_one_starts_in_its_folders_once_it_has_ended()
+fn an_unassigned_author_is_stopped_and_replaced_once_ended_on_its_folders_branch_and_pull_request()
 {
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
@@ -624,10 +601,7 @@ fn an_unassigned_author_is_stopped_at_once_and_a_fresh_one_starts_in_its_folders
         vec![FolderId::new("f1")],
         "the fresh author holds the issue's folder"
     );
-}
 
-#[test]
-fn an_unassigned_authors_replacement_works_on_its_branch_and_pull_request() {
     let mut w = two_in_review();
     w.apply(&verdict(
         1,
@@ -666,7 +640,7 @@ fn an_unassigned_authors_replacement_works_on_its_branch_and_pull_request() {
 }
 
 #[test]
-fn an_unassigned_reviewer_is_replaced_once_it_has_ended_unless_its_approval_is_in() {
+fn an_unassigned_reviewer_or_refiner_is_replaced_once_it_has_ended_unless_its_approval_is_in() {
     let mut w = two_in_review();
     assert_eq!(
         person(&mut w, &unassign("1", "reviewer-1")),
@@ -685,10 +659,7 @@ fn an_unassigned_reviewer_is_replaced_once_it_has_ended_unless_its_approval_is_i
     person(&mut w, &unassign("1", "reviewer-1"));
     w.apply(&ended("reviewer-1"));
     assert_eq!(w.missing().start, vec![Effect::Merge { issue: issue("1") }]);
-}
 
-#[test]
-fn an_unassigned_refiner_is_replaced_once_it_has_ended() {
     let mut w = two_refining();
     assert_eq!(
         person(&mut w, &unassign("1", "refiner-1")),
@@ -705,7 +676,7 @@ fn an_unassigned_refiner_is_replaced_once_it_has_ended() {
 }
 
 #[test]
-fn an_unassign_of_an_agent_not_on_the_issue_ended_or_unknown_is_refused_with_its_reason() {
+fn an_unassign_of_an_agent_not_on_the_issue_is_refused_and_one_on_a_paused_issue_works() {
     let mut w = two_in_review();
     w.apply(&investigator("investigator-1"));
     assert_eq!(
@@ -744,10 +715,7 @@ fn an_unassign_of_an_agent_not_on_the_issue_ended_or_unknown_is_refused_with_its
         refused(&w, &unassign("1", "reviewer-1")),
         "reviewer-1 has ended; there is nothing to unassign"
     );
-}
 
-#[test]
-fn an_unassign_works_on_a_paused_issue_since_a_stop_starts_no_work() {
     let mut w = two_in_review();
     w.apply(&Event::Held);
     assert_eq!(
@@ -758,7 +726,7 @@ fn an_unassign_works_on_a_paused_issue_since_a_stop_starts_no_work() {
 }
 
 #[test]
-fn replaying_assigns_and_unassigns_gives_the_same_world_which_asks_again_for_stops_and_briefs() {
+fn assigns_and_unassigns_replay_show_in_the_view_and_count_starts_from_the_assign() {
     let mut events = two_in_review_events();
     let mut w = World::replay(&events).0;
     for command in [assign("2", "reviewer-1"), unassign("1", "author-1")] {
@@ -789,10 +757,7 @@ fn replaying_assigns_and_unassigns_gives_the_same_world_which_asks_again_for_sto
             .events(Some(&by("reviewer-2")), &approve("2"))
             .is_err()
     );
-}
 
-#[test]
-fn the_view_and_the_text_say_who_a_person_assigned_and_unassigned_and_who_may_be_assigned() {
     let mut w = two_in_review();
     let of = |v: &crate::View, key: &str| {
         v.issues
@@ -859,10 +824,7 @@ fn the_view_and_the_text_say_who_a_person_assigned_and_unassigned_and_who_may_be
             .any(|a| a.id == by("reviewer-2") && a.unassigned),
         "an ended one is no longer being stopped"
     );
-}
 
-#[test]
-fn an_agent_assigned_to_an_issue_a_person_moved_before_counts_from_its_assign() {
     let mut w = two_refining();
     person(
         &mut w,

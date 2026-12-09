@@ -121,7 +121,8 @@ fn reviewer_brief(w: &World) -> String {
 }
 
 #[test]
-fn a_ready_with_a_bug_test_runs_it_and_holds_the_review_until_it_has_run() {
+fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and_without_one_ci_suffices()
+ {
     let mut w = working(Some(BUG_TEST));
     let effects = w.apply(&ready(vec![]));
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 1 });
@@ -143,10 +144,7 @@ fn a_ready_with_a_bug_test_runs_it_and_holds_the_review_until_it_has_run() {
             .and_then(|t| t.bug.clone()),
         Some(run(RunOutcome::Failed, RunOutcome::Passed))
     );
-}
 
-#[test]
-fn ci_passing_first_still_holds_the_review_until_the_bug_test_has_run() {
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![]));
     let effects = w.apply(&ci_passed());
@@ -154,10 +152,7 @@ fn ci_passing_first_still_holds_the_review_until_the_bug_test_has_run() {
     assert!(!w.missing().start.iter().any(reviews));
     let effects = w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
     assert!(effects.iter().any(reviews), "{effects:?}");
-}
 
-#[test]
-fn a_ready_without_a_bug_test_starts_the_review_once_ci_passes() {
     let mut w = working(None);
     let effects = w.apply(&ready(vec![]));
     assert!(!effects.iter().any(reviews), "{effects:?}");
@@ -175,10 +170,7 @@ fn a_ready_without_a_bug_test_starts_the_review_once_ci_passes() {
     );
     let effects = w.apply(&ci_passed());
     assert!(effects.iter().any(reviews), "{effects:?}");
-}
 
-#[test]
-fn a_run_for_another_round_changes_nothing() {
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![]));
     let before = w.issues[&watch_12()].clone();
@@ -186,10 +178,7 @@ fn a_run_for_another_round_changes_nothing() {
     assert!(effects.is_empty(), "{effects:?}");
     assert_eq!(w.issues[&watch_12()], before);
     assert!(w.missing().start.contains(&run_bug_test(1)));
-}
 
-#[test]
-fn a_run_that_does_not_show_the_bug_or_did_not_run_still_starts_the_review() {
     for outcome in [
         run(RunOutcome::Passed, RunOutcome::Passed),
         BugRun::not_run(
@@ -209,7 +198,8 @@ fn a_run_that_does_not_show_the_bug_or_did_not_run_still_starts_the_review() {
 }
 
 #[test]
-fn a_commit_pushed_while_a_person_is_to_merge_runs_the_bug_test_before_the_new_round() {
+fn the_bug_test_runs_again_for_a_commit_awaiting_a_person_and_holds_the_first_work_folders_build_slot()
+ {
     let mut w = working(Some(BUG_TEST));
     w.apply(&Event::SettingSet {
         scope: crate::settings::Scope::Global,
@@ -241,10 +231,7 @@ fn a_commit_pushed_while_a_person_is_to_merge_runs_the_bug_test_before_the_new_r
     assert!(!effects.iter().any(reviews), "CI first: {effects:?}");
     let effects = w.apply(&ci_passed());
     assert!(effects.iter().any(reviews), "{effects:?}");
-}
 
-#[test]
-fn the_bug_test_holds_the_build_slot_of_the_first_work_folders_machine() {
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![]));
     let i = w.issues[&watch_12()].clone();
@@ -275,7 +262,8 @@ fn the_bug_test_holds_the_build_slot_of_the_first_work_folders_machine() {
 }
 
 #[test]
-fn the_rounds_record_keeps_what_the_change_did_to_its_tests() {
+fn the_round_keeps_and_the_reviewer_is_told_the_changed_tests_and_bug_test_runs_or_that_none_was_read()
+ {
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![removed_test()]));
     w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
@@ -297,10 +285,7 @@ fn the_rounds_record_keeps_what_the_change_did_to_its_tests() {
             bug: Some(run(RunOutcome::Failed, RunOutcome::Passed)),
         })
     );
-}
 
-#[test]
-fn the_reviewer_is_told_what_the_change_removes_and_skips() {
     let mut w = working(None);
     let assertion = TestChange {
         kind: TestChangeKind::AssertionRemoved,
@@ -330,10 +315,7 @@ fn the_reviewer_is_told_what_the_change_removes_and_skips() {
     assert!(
         reviewer_brief(&w).contains("The change removes no test or assertion and skips no test.\n")
     );
-}
 
-#[test]
-fn the_reviewer_is_told_both_runs_of_the_bug_test_and_whether_it_shows_the_bug() {
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![]));
     assert!(
@@ -379,10 +361,7 @@ fn the_reviewer_is_told_both_runs_of_the_bug_test_and_whether_it_shows_the_bug()
         )),
         "{task}"
     );
-}
 
-#[test]
-fn a_round_whose_change_was_not_read_says_so() {
     let mut w = working(None);
     w.apply(&Event::PullRequestReady {
         issue: watch_12(),
@@ -398,7 +377,7 @@ fn a_round_whose_change_was_not_read_says_so() {
 }
 
 #[test]
-fn a_plan_may_name_a_bug_test_and_an_empty_one_is_refused() {
+fn a_plan_may_name_a_bug_test_an_empty_one_is_refused_and_the_refiner_is_asked_for_one() {
     let mut w = watch_12_working();
     let i = w.issues.get_mut(&watch_12()).expect("issue");
     i.stage = Stage::Refining;
@@ -427,10 +406,7 @@ fn a_plan_may_name_a_bug_test_and_an_empty_one_is_refused() {
         Ok(Some(Event::PlanWritten { plan, .. })) => assert_eq!(plan.bug_test, None),
         other => panic!("{other:?}"),
     }
-}
 
-#[test]
-fn the_refiners_brief_asks_for_the_bug_test_of_a_fix() {
     let w = watch_12_working();
     let task = brief::write(
         Role::Refiner,
@@ -449,7 +425,7 @@ fn the_refiners_brief_asks_for_the_bug_test_of_a_fix() {
 }
 
 #[test]
-fn test_files_are_known_by_their_folder_and_name() {
+fn test_files_are_known_by_folder_and_name_and_a_runs_tail_is_thirty_lines_and_four_kilobytes() {
     for path in [
         "tests/watch.rs",
         "crates/core/tests/parts.rs",
@@ -470,10 +446,7 @@ fn test_files_are_known_by_their_folder_and_name() {
     ] {
         assert!(!is_test_path(path), "{path}");
     }
-}
 
-#[test]
-fn a_runs_tail_is_its_last_thirty_lines_and_at_most_four_kilobytes() {
     let lines: Vec<String> = (1..=40).map(|n| format!("line {n}")).collect();
     let t = tail(&lines.join("\n"));
     assert_eq!(t.lines().count(), 30);

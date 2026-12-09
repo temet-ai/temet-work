@@ -89,7 +89,8 @@ fn new_with_the_slot_taken() -> World {
 }
 
 #[test]
-fn a_refine_is_one_event_with_the_title_the_checks_and_the_send_and_replays_to_the_same_state() {
+fn a_persons_refine_is_one_clean_event_kept_apart_from_the_plan_and_refused_when_empty_or_from_an_agent()
+ {
     let mut w = new_with_the_slot_taken();
     let command = refine(
         Some("The gate shuts at dusk"),
@@ -121,10 +122,7 @@ fn a_refine_is_one_event_with_the_title_the_checks_and_the_send_and_replays_to_t
     let i = &w.issues[&issue("1")];
     assert_eq!(i.title, "The gate shuts at dusk");
     assert_eq!(i.person_checks, dusk());
-}
 
-#[test]
-fn the_persons_checks_are_kept_apart_from_the_plan_replaced_emptied_or_kept() {
     let mut w = World::replay(&[group(&["m1"], 1), sync("1", "m1", 1, &[])]).0;
     w.apply(&started("refiner-1", Role::Refiner, "1"));
     run(
@@ -167,10 +165,7 @@ fn the_persons_checks_are_kept_apart_from_the_plan_replaced_emptied_or_kept() {
         Stage::Ready,
         "a save without send moves nothing"
     );
-}
 
-#[test]
-fn a_title_and_checks_are_stored_clean_and_an_empty_title_or_done_when_is_refused() {
     let mut w = World::replay(&[group(&["m1"], 1), sync("1", "m1", 1, &[])]).0;
     let messy = refine(
         Some("  The gate\r\n\tshuts \u{1b}at  dusk "),
@@ -232,10 +227,7 @@ fn a_title_and_checks_are_stored_clean_and_an_empty_title_or_done_when_is_refuse
         )
         .contains("there is no issue ankh#9")
     );
-}
 
-#[test]
-fn only_a_person_refines() {
     let mut w = World::replay(&[group(&["m1"], 1), sync("1", "m1", 1, &[])]).0;
     w.apply(&started("refiner-1", Role::Refiner, "1"));
     let why = w
@@ -251,7 +243,8 @@ fn only_a_person_refines() {
 }
 
 #[test]
-fn a_send_on_a_new_issue_starts_a_refiner_past_refining_at_once_whose_brief_holds_the_checks() {
+fn a_send_before_work_starts_a_refiner_with_the_checks_and_plan_stops_a_running_one_and_counts_starts_again()
+ {
     let mut w = new_with_the_slot_taken();
     let effects = run(
         &mut w,
@@ -278,10 +271,7 @@ fn a_send_on_a_new_issue_starts_a_refiner_past_refining_at_once_whose_brief_hold
         "{task}"
     );
     assert!(!task.contains("It was refined before"), "{task}");
-}
 
-#[test]
-fn a_send_on_a_new_issue_is_refused_when_no_group_covers_it_or_held() {
     let mut w = new_with_the_slot_taken();
     w.apply(&sync("3", "m9", 3, &[]));
     let why = refused(
@@ -305,10 +295,7 @@ fn a_send_on_a_new_issue_is_refused_when_no_group_covers_it_or_held() {
     run(&mut w, &refine(Some("A gate"), None, false));
     assert_eq!(w.issues[&issue("1")].title, "A gate");
     assert_eq!(stage(&w, "1"), Stage::New);
-}
 
-#[test]
-fn a_send_on_a_ready_issue_refines_it_again_with_the_plan_it_replaces_in_the_brief() {
     let mut w = World::replay(&[group(&["m1"], 1), sync("1", "m1", 1, &[])]).0;
     w.apply(&started("refiner-1", Role::Refiner, "1"));
     w.apply(&plan_with("the gate shuts"));
@@ -351,10 +338,7 @@ fn a_send_on_a_ready_issue_refines_it_again_with_the_plan_it_replaces_in_the_bri
         i.person_checks,
         vec![Check::new("the lamp is lit at dusk", "")]
     );
-}
 
-#[test]
-fn a_send_while_refining_stops_the_refiner_refuses_its_plan_and_does_not_count_its_end() {
     let mut w = World::replay(&[group(&["m1"], 1), sync("1", "m1", 1, &[])]).0;
     w.apply(&started("refiner-1", Role::Refiner, "1"));
     let effects = run(
@@ -393,10 +377,7 @@ fn a_send_while_refining_stops_the_refiner_refuses_its_plan_and_does_not_count_i
     assert!(!w.agents[&AgentId::new("refiner-1")].ended_waited_on);
     assert_eq!(w.missing(), Missing::default());
     assert!(w.events(Some(&AgentId::new("refiner-2")), &plan).is_ok());
-}
 
-#[test]
-fn a_send_starts_counting_starts_again() {
     let mut w = World::replay(&[group(&["m1"], 1), sync("1", "m1", 1, &[])]).0;
     for n in 1..=3 {
         let agent = format!("refiner-{n}");
@@ -542,7 +523,7 @@ fn sent_back(mut w: World, running: &[&str]) {
 }
 
 #[test]
-fn a_send_while_working_stops_the_author_and_drops_the_pull_request() {
+fn a_send_during_work_stops_its_agents_and_drops_its_pull_request_until_a_merge_has_begun() {
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     w.issues
@@ -558,32 +539,20 @@ fn a_send_while_working_stops_the_author_and_drops_the_pull_request() {
         .collect::<Vec<_>>();
     assert_eq!(effects, vec![stop("author-1"), release("f1"), refiner("1")]);
     sent_back(w, &["author-1"]);
-}
 
-#[test]
-fn a_send_in_review_stops_the_author_and_reviewer_and_drops_the_pull_request() {
     sent_back(
         reviewed_to(Stage::InReview { round: 1 }),
         &["author-1", "reviewer-1"],
     );
-}
 
-#[test]
-fn a_send_while_fixing_stops_the_author_and_reviewer_and_drops_the_rounds() {
     let w = reviewed_to(Stage::Fixing { round: 1 });
     assert_eq!(w.issues[&issue("1")].reviews.len(), 1);
     sent_back(w, &["author-1", "reviewer-1"]);
-}
 
-#[test]
-fn a_send_with_the_arbiter_stops_the_author_reviewer_and_arbiter() {
     let w = reviewed_to(Stage::Arbitration { round: 3 });
     assert_eq!(w.issues[&issue("1")].reviews.len(), 3);
     sent_back(w, &["arbiter-1", "author-1", "reviewer-1"]);
-}
 
-#[test]
-fn a_send_is_refused_once_a_merge_has_begun_or_the_issue_is_done_and_a_save_still_works() {
     let mut w = reviewed_to(Stage::InReview { round: 1 });
     w.apply(&Event::ReviewFinished {
         issue: issue("1"),
@@ -696,7 +665,7 @@ fn held_by_a_build_group() -> World {
 }
 
 #[test]
-fn a_send_on_an_issue_a_build_group_holds_goes_to_the_group_that_refines_it() {
+fn a_send_goes_to_the_group_that_refines_its_issue_or_is_refused_with_its_waiting_line() {
     let mut w = held_by_a_build_group();
     let effects = run(&mut w, &refine(None, None, true));
     assert!(
@@ -716,10 +685,7 @@ fn a_send_on_an_issue_a_build_group_holds_goes_to_the_group_that_refines_it() {
     apply_all(&mut w, &[ended("author-1"), ended("reviewer-1")]);
     assert_eq!(w.apply(&plan_with("the lamp is lit")), [author("1", "f1")]);
     assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("watch")));
-}
 
-#[test]
-fn a_send_no_group_refines_is_refused_with_its_waiting_line_before_anything_is_taken_back() {
     let mut w = held_by_a_build_group();
     w.apply(&Event::GroupRemoved {
         group: GroupId::new("planning"),
@@ -747,10 +713,7 @@ fn a_send_no_group_refines_is_refused_with_its_waiting_line_before_anything_is_t
     assert_eq!(w.issues, before.issues);
     run(&mut w, &refine(Some("A gate"), None, false));
     assert_eq!(w.issues[&issue("1")].title, "A gate");
-}
 
-#[test]
-fn a_send_on_a_new_issue_goes_to_the_group_that_refines_it_not_the_first_that_covers_it() {
     let mut w = World::replay(&[
         doing("assay", &[Step::Investigate]),
         doing("watch", &[Step::Refine]),

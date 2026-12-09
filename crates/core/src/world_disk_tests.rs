@@ -35,7 +35,7 @@ fn review(round: u8) -> Effect {
 }
 
 #[test]
-fn a_machine_below_its_limit_starts_no_refiner_and_lists_the_problem() {
+fn a_machine_below_its_limit_starts_no_refiner_and_lists_the_problem_until_it_is_back_above() {
     let mut w = World::default();
     limit(&mut w, LOCAL, 20);
     free(&mut w, LOCAL, 5 * GB);
@@ -56,10 +56,7 @@ fn a_machine_below_its_limit_starts_no_refiner_and_lists_the_problem() {
                 .to_string()
         )])
     );
-}
 
-#[test]
-fn a_machine_back_above_its_limit_starts_again_and_its_problem_clears() {
     let mut w = World::default();
     limit(&mut w, LOCAL, 20);
     free(&mut w, LOCAL, 5 * GB);
@@ -72,7 +69,8 @@ fn a_machine_back_above_its_limit_starts_again_and_its_problem_clears() {
 }
 
 #[test]
-fn an_author_waits_while_its_folders_machine_is_short_and_starts_once_it_has_room() {
+fn a_short_machine_starts_no_author_reviewer_arbiter_or_investigation_but_running_agents_still_hear()
+ {
     let mut w = World::default();
     limit(&mut w, "morpork", 20);
     w.apply(&group(&["m1"], 1));
@@ -96,10 +94,7 @@ fn an_author_waits_while_its_folders_machine_is_short_and_starts_once_it_has_roo
     }));
     free(&mut w, "morpork", 21 * GB);
     assert_eq!(w.missing().start, vec![author("1", "f1")]);
-}
 
-#[test]
-fn a_short_machine_starts_no_reviewer_or_arbiter_but_tells_the_reviewer_that_runs() {
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     limit(&mut w, LOCAL, 20);
@@ -122,10 +117,7 @@ fn a_short_machine_starts_no_reviewer_or_arbiter_but_tells_the_reviewer_that_run
     }));
     w.apply(&started("reviewer-1", Role::Reviewer, "1"));
     assert!(!w.waits_for_disk(&review(1)));
-}
 
-#[test]
-fn a_running_author_on_a_short_machine_still_hears_its_fixes() {
     let mut w = in_review();
     w.apply(&Event::Told {
         issue: issue("1"),
@@ -145,10 +137,7 @@ fn a_running_author_on_a_short_machine_still_hears_its_fixes() {
             .any(|e| matches!(e, Effect::RequestFix { issue: i, .. } if i == &issue("1"))),
         "{out:?}"
     );
-}
 
-#[test]
-fn a_short_machine_begins_no_investigation_until_it_has_room() {
     let mut w = World::default();
     w.apply(&group(&["m1"], 1));
     limit(&mut w, LOCAL, 20);
@@ -165,7 +154,7 @@ fn a_short_machine_begins_no_investigation_until_it_has_room() {
 }
 
 #[test]
-fn a_machine_with_no_limit_is_never_held_and_is_still_listed() {
+fn a_machine_with_no_limit_or_no_reading_is_not_held_and_an_old_reading_says_its_age() {
     let mut w = World::default();
     free(&mut w, LOCAL, 0);
     w.apply(&group(&["m1"], 1));
@@ -173,10 +162,7 @@ fn a_machine_with_no_limit_is_never_held_and_is_still_listed() {
     assert!(w.disk_problems(0).is_empty());
     assert_eq!(w.disk_machines(), vec![MachineId::new(LOCAL)]);
     assert_eq!(w.disk_line(&MachineId::new(LOCAL)), "0.0 GB free, no limit");
-}
 
-#[test]
-fn a_machine_not_read_yet_is_not_held() {
     let mut w = World::default();
     limit(&mut w, LOCAL, 20);
     w.apply(&group(&["m1"], 1));
@@ -186,10 +172,7 @@ fn a_machine_not_read_yet_is_not_held() {
         w.disk_line(&MachineId::new(LOCAL)),
         "not read yet, limit 20 GB"
     );
-}
 
-#[test]
-fn an_old_reading_says_how_old_it_is() {
     let mut w = World::default();
     limit(&mut w, LOCAL, 20);
     free(&mut w, LOCAL, 12_340_000_000);
@@ -211,7 +194,8 @@ fn an_old_reading_says_how_old_it_is() {
 }
 
 #[test]
-fn the_machines_read_are_this_one_and_each_with_a_listed_folder_with_their_paths() {
+fn the_machines_read_are_those_with_listed_folders_and_a_replay_without_disk_builds_the_same_world()
+{
     let mut w = World {
         worktrees: Some("/srv/state/worktrees".into()),
         readers: Some("/srv/state/readers".into()),
@@ -234,10 +218,7 @@ fn the_machines_read_are_this_one_and_each_with_a_listed_folder_with_their_paths
         w.disk_paths(&MachineId::new(LOCAL)),
         vec!["/srv/state/worktrees", "/srv/state/readers"]
     );
-}
 
-#[test]
-fn a_replay_that_knows_no_disk_builds_the_same_issues_folders_and_agents() {
     let mut w = World::default();
     limit(&mut w, LOCAL, 20);
     limit(&mut w, "morpork", 20);

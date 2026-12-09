@@ -39,7 +39,7 @@ fn in_readers_folder(launch: &Launch) {
 }
 
 #[test]
-fn reviewer_1_on_watch_12_starts_while_author_1_holds_the_only_work_folder() {
+fn every_reader_role_starts_while_author_1_holds_the_only_work_folder() {
     let mut w = author_1_holds_the_only_folder();
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
     apply_all(&mut w, &ready);
@@ -55,10 +55,7 @@ fn reviewer_1_on_watch_12_starts_while_author_1_holds_the_only_work_folder() {
     assert_eq!(launch.agent, AgentId::new("reviewer-1"));
     in_readers_folder(&launch);
     assert_eq!(w.machine_waits(), vec![]);
-}
 
-#[test]
-fn a_refiner_starts_while_author_1_holds_the_only_work_folder() {
     let mut w = author_1_holds_the_only_folder();
     let watch_13 = IssueId::new("watch", "13");
     let effects = w.apply(&Event::IssueSynced {
@@ -81,10 +78,7 @@ fn a_refiner_starts_while_author_1_holds_the_only_work_folder() {
     let launch = reader(&w, Role::Refiner, &watch_13);
     assert_eq!(launch.agent, AgentId::new("refiner-1"));
     in_readers_folder(&launch);
-}
 
-#[test]
-fn an_arbiter_starts_while_author_1_holds_the_only_work_folder() {
     let mut w = author_1_holds_the_only_folder();
     w.apply(&Event::SettingSet {
         scope: Scope::Task(watch_12()),
@@ -110,10 +104,7 @@ fn an_arbiter_starts_while_author_1_holds_the_only_work_folder() {
     let launch = reader(&w, Role::Arbiter, &watch_12());
     assert_eq!(launch.agent, AgentId::new("arbiter-1"));
     in_readers_folder(&launch);
-}
 
-#[test]
-fn an_investigator_starts_while_author_1_holds_the_only_work_folder() {
     let mut w = author_1_holds_the_only_folder();
     w.apply(&Event::InvestigationStarted {
         group: GroupId::new("watch"),
@@ -128,7 +119,8 @@ fn an_investigator_starts_while_author_1_holds_the_only_work_folder() {
 }
 
 #[test]
-fn a_reader_on_another_machine_runs_in_the_readers_folder_there() {
+fn a_reader_runs_in_its_machines_readers_folder_or_none_and_an_agents_folder_is_its_work_folder_first()
+ {
     let mut w = author_1_holds_the_only_folder();
     w.apply(&Event::SettingSet {
         scope: Scope::Task(watch_12()),
@@ -151,18 +143,12 @@ fn a_reader_on_another_machine_runs_in_the_readers_folder_there() {
     assert_eq!(launch.machine, MachineId::new("uberwald"));
     assert_eq!(launch.brief.folder, readers_of_watch());
     assert_eq!(w.machine_waits(), vec![]);
-}
 
-#[test]
-fn without_a_readers_folder_a_reader_runs_in_no_folder() {
     let w = watch_12_working();
     assert_eq!(w.readers, None);
     let launch = reader(&w, Role::Reviewer, &watch_12());
     assert_eq!(launch.brief.folder, None);
-}
 
-#[test]
-fn an_agents_folder_is_its_work_folder_or_else_its_readers_folder() {
     let mut w = author_1_holds_the_only_folder();
     w.apply(&Event::AgentStarted {
         effort: None,
@@ -243,7 +229,7 @@ const IN_A_CHECKOUT: &str =
 const NOT_YOURS: &str = "This folder is not yours";
 
 #[test]
-fn a_reader_on_a_machine_with_a_checkout_of_its_project_shares_a_worktree_of_it() {
+fn a_reader_shares_a_worktree_of_a_checkout_on_its_machine_or_else_keeps_the_empty_folder() {
     let w = with_a_checkout_here();
     let watch = pid("watch");
     assert_eq!(
@@ -265,10 +251,7 @@ fn a_reader_on_a_machine_with_a_checkout_of_its_project_shares_a_worktree_of_it(
         assert!(launch.brief.task.contains(IN_A_CHECKOUT), "{role:?}");
         assert!(!launch.brief.task.contains(NOT_YOURS), "{role:?}");
     }
-}
 
-#[test]
-fn a_reader_on_a_machine_with_no_checkout_of_its_project_keeps_the_empty_folder() {
     let w = author_1_holds_the_only_folder();
     let launch = reader(&w, Role::Refiner, &watch_12());
     in_readers_folder(&launch);
@@ -296,7 +279,8 @@ fn a_reader_on_a_machine_with_no_checkout_of_its_project_keeps_the_empty_folder(
 }
 
 #[test]
-fn a_main_folder_is_a_checkout_and_one_leaving_the_configuration_is_none() {
+fn a_main_folder_is_a_checkout_no_author_gets_the_readers_folder_and_an_investigator_reads_the_shared_checkout()
+ {
     let mut w = author_1_holds_the_only_folder();
     w.apply(&Event::FolderAdded {
         folder: FolderId::new("main"),
@@ -312,10 +296,7 @@ fn a_main_folder_is_a_checkout_and_one_leaving_the_configuration_is_none() {
         folder: FolderId::new("main"),
     });
     assert_eq!(w.checkout_on(&watch, &here), None);
-}
 
-#[test]
-fn an_author_is_never_given_the_readers_folder() {
     let w = with_a_checkout_here();
     let launch = w
         .launch(
@@ -338,10 +319,7 @@ fn an_author_is_never_given_the_readers_folder() {
             .values()
             .all(|f| Some(std::path::PathBuf::from(&f.path)) != readers_of_watch())
     );
-}
 
-#[test]
-fn an_investigator_reads_its_first_repository_in_the_shared_checkout() {
     let mut w = with_a_checkout_here();
     w.apply(&Event::InvestigationStarted {
         group: GroupId::new("watch"),
@@ -387,7 +365,8 @@ fn reviewer_1_runs_here(w: &mut World) {
 }
 
 #[test]
-fn a_reader_starting_beside_a_live_one_uses_the_shared_checkout_as_it_stands() {
+fn the_readers_worktree_is_shared_as_it_stands_removed_when_unused_and_its_text_follows_the_machine()
+ {
     let mut w = with_a_checkout_here();
     let launch = reader(&w, Role::Refiner, &watch_12());
     assert_eq!(w.readers_checkout(&launch).map(|r| r.in_use), Some(false));
@@ -396,10 +375,7 @@ fn a_reader_starting_beside_a_live_one_uses_the_shared_checkout_as_it_stands() {
     assert_eq!(w.readers_checkout(&launch).map(|r| r.in_use), Some(true));
     assert!(w.readers_folder_in_use(&pid("watch"), &MachineId::new(LOCAL), None));
     assert!(!w.readers_folder_in_use(&pid("watch"), &MachineId::new("uberwald"), None));
-}
 
-#[test]
-fn the_readers_worktree_is_removed_once_its_checkout_leaves_and_no_reader_runs_in_it() {
     let mut w = with_a_checkout_here();
     reviewer_1_runs_here(&mut w);
     let effects = w.apply(&Event::FolderRemoved {
@@ -428,10 +404,7 @@ fn the_readers_worktree_is_removed_once_its_checkout_leaves_and_no_reader_runs_i
         ),
         "{effects:?}"
     );
-}
 
-#[test]
-fn a_running_readers_folder_text_follows_the_machine_it_runs_on_not_the_setting() {
     let mut w = with_a_checkout_here();
     reviewer_1_runs_here(&mut w);
     w.apply(&Event::SettingSet {
