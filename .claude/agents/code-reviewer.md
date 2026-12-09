@@ -51,3 +51,5 @@ Verdict: PASS | REVISE
 ## Advice
 - <one line each>
 ```
+
+As arbiter, start with the prompt's `Ruling:` line instead.

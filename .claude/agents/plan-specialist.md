@@ -15,6 +15,8 @@ Call `ask` before `git show`, `gh`, `Read` or `grep`, and follow up with `contin
 - `code`: a named function at the plan's commit, and the tests that cover it.
 - `temet-work`: how the running daemon behaves today, read only.
 
+If the plan starts `Change: none`, check each done-when's evidence on the default branch instead.
+
 ## What makes the verdict REVISE
 
 Say REVISE only for one of these, and name which one each point is:

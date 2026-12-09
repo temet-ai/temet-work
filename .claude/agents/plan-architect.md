@@ -19,6 +19,8 @@ Call `ask` before `git show`, `gh`, `Read` or `grep`, and follow up with `contin
 - `github`: the other issues and their links.
 - `temet-work`: how the running daemon behaves today, read only.
 
+If the plan starts `Change: none`, check its finding against the default branch instead.
+
 ## What makes the verdict REVISE
 
 Say REVISE only for one of these, and name which one each point is:
