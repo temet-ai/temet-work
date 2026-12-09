@@ -33,29 +33,27 @@ fn every_file_under_sql_is_a_statement_the_store_sends() {
 }
 
 #[test]
-fn each_method_sends_one_statement_and_a_commit_one_more_to_notify() {
-    let db = Db::new();
+fn each_method_sends_one_statement_and_each_frequent_read_uses_its_index() {
+    Db::new().each(&[
+        (
+            "each method sends one statement and a commit one more to notify",
+            each_method_sends_one_statement,
+        ),
+        (
+            "each frequent read uses its index",
+            each_frequent_read_uses_its_index,
+        ),
+    ]);
+}
+
+fn each_method_sends_one_statement(db: &Db) {
     let store = db.store("vimes");
     let (made, _) = made(batches());
     block_on(store.load()).expect("a load");
-    let mut conn = db.conn();
-    let mut sent_n = |what: &str, want: i64, call: &mut dyn FnMut()| {
-        db.rt
-            .block_on(sqlx::raw_sql("SELECT pg_stat_statements_reset()").execute(&mut conn))
-            .expect("the counts reset");
+    let sent_n = |what: &str, want: i64, call: &mut dyn FnMut()| {
+        db.count_from_now();
         call();
-        let n: i64 = db
-            .rt
-            .block_on(
-                sqlx::query(
-                    "SELECT coalesce(sum(calls), 0)::bigint AS n FROM pg_stat_statements
-                     WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                       AND query NOT LIKE '%pg_stat_statements%'",
-                )
-                .fetch_one(&mut conn),
-            )
-            .expect("the counts")
-            .get("n");
+        let n = db.sent();
         assert_eq!(n, want, "{what} sent {n} statements");
     };
     sent_n("a commit of four batches", 2, &mut || {
@@ -67,7 +65,7 @@ fn each_method_sends_one_statement_and_a_commit_one_more_to_notify() {
     sent_n("a commit of objects alone", 1, &mut || {
         block_on(store.commit(vec![objects_only.clone()])).expect("a commit");
     });
-    let mut sent = |what: &str, call: &mut dyn FnMut()| sent_n(what, 1, call);
+    let sent = |what: &str, call: &mut dyn FnMut()| sent_n(what, 1, call);
     sent("a load", &mut || {
         block_on(store.load()).expect("a load");
     });
@@ -136,9 +134,7 @@ fn each_method_sends_one_statement_and_a_commit_one_more_to_notify() {
     });
 }
 
-#[test]
-fn each_frequent_read_uses_its_index() {
-    let db = Db::new();
+fn each_frequent_read_uses_its_index(db: &Db) {
     let mut conn = db.conn();
     for (what, statement, index) in [
         ("events_after", sql::EVENTS_AFTER, "events_by_xid"),

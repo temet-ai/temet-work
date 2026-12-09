@@ -1,16 +1,12 @@
 //! A replay's own database on the test server: made, listed, held, refused a drop while
 //! held, dropped once let go; and a user who may not make a database is told so.
 
+mod common;
+
+use common::runtime as rt;
 use postgres::replay::{create, drop, hold, left_behind, may_create, name};
 use postgres::store::testdb::admin;
 use sqlx::Connection;
-
-fn rt() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime")
-}
 
 #[test]
 fn a_held_replay_database_is_not_dropped_and_a_let_go_one_is() {
