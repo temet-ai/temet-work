@@ -221,6 +221,30 @@ fn timed(log: &[Event]) -> Vec<(u64, &Event)> {
 }
 
 #[test]
+fn each_batch_reports_what_changed_and_a_world_started_from_its_objects_is_the_replayed_one() {
+    each_batch_reports_exactly_the_objects_whose_value_changed();
+    a_world_started_from_its_objects_is_the_replayed_one();
+}
+
+#[test]
+fn a_merge_and_a_move_back_to_new_report_the_objects_they_settle_or_remove() {
+    a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan();
+    a_move_back_to_new_reports_its_plan_and_rounds_removed();
+}
+
+#[test]
+fn a_done_issue_held_out_acts_reads_back_and_reopens_as_the_whole_one() {
+    a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one();
+    a_held_out_issue_read_back_shows_as_the_whole_one();
+    a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds();
+}
+
+#[test]
+fn the_cases_log_and_an_agents_start_keep_what_they_record() {
+    the_cases_log_holds_a_canary_a_try_and_a_held_slot();
+    a_loop_agents_start_records_its_effort();
+}
+
 fn each_batch_reports_exactly_the_objects_whose_value_changed() {
     for log in logs() {
         let mut w = World::default();
@@ -249,7 +273,6 @@ fn each_batch_reports_exactly_the_objects_whose_value_changed() {
     }
 }
 
-#[test]
 fn a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan() {
     let mut l = merging();
     let mut snapshot = Snapshot::of(&l.w);
@@ -275,7 +298,6 @@ fn a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan() {
     assert!(l.w.issues[&twelve()].plan.is_some() && !l.w.issues[&twelve()].reviews.is_empty());
 }
 
-#[test]
 fn a_move_back_to_new_reports_its_plan_and_rounds_removed() {
     let mut l = fixing();
     let mut snapshot = Snapshot::of(&l.w);
@@ -304,7 +326,6 @@ fn reopen() -> Event {
     synced(twelve(), 12)
 }
 
-#[test]
 fn a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one() {
     let mut all = logs();
     all.push(closed_by_a_person().log);
@@ -345,7 +366,6 @@ fn a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one() {
     assert!(held > 0, "some fixture holds a done issue with a plan");
 }
 
-#[test]
 fn a_held_out_issue_read_back_shows_as_the_whole_one() {
     let l = closed_by_a_person();
     let (replayed, _) = World::default().replay_at(timed(&l.log));
@@ -379,7 +399,6 @@ fn a_held_out_issue_read_back_shows_as_the_whole_one() {
     assert!(w.held_out.contains_key(&twelve()));
 }
 
-#[test]
 fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {
     let l = closed_by_a_person();
     let at = 1_800_000_000_000;
@@ -408,7 +427,6 @@ fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {
     assert!(again.held_out.is_empty());
 }
 
-#[test]
 fn the_cases_log_holds_a_canary_a_try_and_a_held_slot() {
     let (w, _) = World::default().replay_at(timed(&cased()));
     let cases: Vec<_> = w.cases.values().collect();
@@ -423,7 +441,6 @@ fn the_cases_log_holds_a_canary_a_try_and_a_held_slot() {
     );
 }
 
-#[test]
 fn a_world_started_from_its_objects_is_the_replayed_one() {
     for log in logs() {
         let (replayed, _) = World::default().replay_at(timed(&log));
@@ -450,7 +467,6 @@ fn a_world_started_from_its_objects_is_the_replayed_one() {
     }
 }
 
-#[test]
 fn a_loop_agents_start_records_its_effort() {
     let mut w = World::replay(&in_review().log).0;
     w.apply(&Event::AgentStarted {

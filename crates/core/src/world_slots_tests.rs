@@ -217,6 +217,27 @@ fn three_ready_on_local(limit: Option<Event>) -> (World, Vec<Effect>) {
 }
 
 #[test]
+fn a_machines_slots_limit_only_its_own_authors_and_without_slots_its_folders_do() {
+    a_full_machine_starts_the_third_author_only_when_one_of_the_first_two_releases();
+    a_machine_without_slots_starts_as_many_authors_as_it_has_folders();
+    slots_on_another_machine_do_not_limit_this_one();
+}
+
+#[test]
+fn a_reviewer_takes_a_slot_where_it_runs_and_two_machines_reviewing_each_other_do_not_deadlock() {
+    a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting();
+    a_reviewer_on_another_machine_is_counted_where_it_runs();
+    two_machines_reviewing_each_others_issues_do_not_deadlock();
+}
+
+#[test]
+fn an_approved_or_stopped_issue_gives_its_slot_up_and_slots_replay_and_show_as_they_were() {
+    an_approved_issue_holds_no_slot_and_a_later_fix_waits_for_one();
+    a_person_stopped_issue_gives_its_slot_up();
+    a_restart_replays_slots_as_they_were();
+    status_shows_each_machines_slots_in_use();
+}
+
 fn a_full_machine_starts_the_third_author_only_when_one_of_the_first_two_releases() {
     let (mut w, effects) = three_ready_on_local(Some(slots(LOCAL, Some(2))));
     assert_eq!(authors(&effects), vec![issue("1"), issue("2")]);
@@ -239,7 +260,6 @@ fn a_full_machine_starts_the_third_author_only_when_one_of_the_first_two_release
     assert_eq!(holds(&w, "3"), Some(LOCAL));
 }
 
-#[test]
 fn a_machine_without_slots_starts_as_many_authors_as_it_has_folders() {
     let (_, effects) = three_ready_on_local(None);
     assert_eq!(authors(&effects), vec![issue("1"), issue("2"), issue("3")]);
@@ -249,13 +269,11 @@ fn a_machine_without_slots_starts_as_many_authors_as_it_has_folders() {
     assert!(w.slots.is_empty());
 }
 
-#[test]
 fn slots_on_another_machine_do_not_limit_this_one() {
     let (_, effects) = three_ready_on_local(Some(slots(MAC, Some(1))));
     assert_eq!(authors(&effects), vec![issue("1"), issue("2"), issue("3")]);
 }
 
-#[test]
 fn a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting() {
     let mut w = World::default();
     apply_all(
@@ -297,7 +315,6 @@ fn a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting() {
     assert_eq!(holds(&w, "1"), None);
 }
 
-#[test]
 fn a_reviewer_on_another_machine_is_counted_where_it_runs() {
     let mut w = World::default();
     apply_all(
@@ -349,7 +366,6 @@ fn a_reviewer_on_another_machine_is_counted_where_it_runs() {
     assert_eq!(reviews(&w.missing().start), vec![issue("1")]);
 }
 
-#[test]
 fn two_machines_reviewing_each_others_issues_do_not_deadlock() {
     let mut w = World::default();
     apply_all(
@@ -383,7 +399,6 @@ fn two_machines_reviewing_each_others_issues_do_not_deadlock() {
     assert!(reviews(&w.missing().start).contains(&issue("1")));
 }
 
-#[test]
 fn an_approved_issue_holds_no_slot_and_a_later_fix_waits_for_one() {
     let mut w = World::default();
     apply_all(
@@ -439,7 +454,6 @@ fn an_approved_issue_holds_no_slot_and_a_later_fix_waits_for_one() {
     assert!(w.waiting_on(&w.agents[&AgentId::new("author-1")]));
 }
 
-#[test]
 fn a_person_stopped_issue_gives_its_slot_up() {
     let mut w = World::default();
     apply_all(
@@ -469,7 +483,6 @@ fn a_person_stopped_issue_gives_its_slot_up() {
     );
 }
 
-#[test]
 fn a_restart_replays_slots_as_they_were() {
     let events = [
         slots(LOCAL, Some(1)),
@@ -504,7 +517,6 @@ fn a_restart_replays_slots_as_they_were() {
     );
 }
 
-#[test]
 fn status_shows_each_machines_slots_in_use() {
     let (w, _) = three_ready_on_local(None);
     let text = crate::text::text(&w, &BTreeMap::new());

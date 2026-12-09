@@ -218,6 +218,24 @@ fn point(
 }
 
 #[test]
+fn each_check_waits_runs_and_passes_or_fails_with_the_review_and_goes_back_to_waiting_when_it_is_undone()
+ {
+    a_new_plan_shows_each_check_as_waiting_and_the_log_holds_it();
+    the_authors_ready_sets_every_check_running_unless_the_review_is_waived();
+    an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_waiting();
+    the_reviewers_verdict_marks_each_check_passed_or_failed();
+    a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiting();
+}
+
+#[test]
+fn an_authors_replies_answer_each_point_and_reach_the_next_round_and_every_arbiter() {
+    the_first_ready_after_a_block_carries_one_reply_for_each_point();
+    after_a_fix_ruling_the_replies_answer_the_reviewers_last_block();
+    the_next_round_resolves_each_point_or_keeps_it_open();
+    an_arbiter_is_given_every_review_round_with_each_reply_and_state();
+    a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_one();
+}
+
 fn a_new_plan_shows_each_check_as_waiting_and_the_log_holds_it() {
     let mut w = refining(3);
     let written = events(&mut w, "refiner-1", &plan()).expect("a plan");
@@ -230,7 +248,6 @@ fn a_new_plan_shows_each_check_as_waiting_and_the_log_holds_it() {
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
 }
 
-#[test]
 fn the_authors_ready_sets_every_check_running_unless_the_review_is_waived() {
     let mut w = planned(1);
     run(&mut w, "author-2", &ready(&[]));
@@ -268,7 +285,6 @@ fn run_as_person(w: &mut World, command: &Command) {
     }
 }
 
-#[test]
 fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_waiting() {
     let mut w = planned(1);
     run(&mut w, "author-2", &ready(&[]));
@@ -313,7 +329,6 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
     assert_eq!(w.issues[&watch4()].stage, Stage::Done);
 }
 
-#[test]
 fn the_reviewers_verdict_marks_each_check_passed_or_failed() {
     let mut w = planned(3);
     run(&mut w, "author-2", &ready(&[]));
@@ -349,7 +364,6 @@ fn the_reviewers_verdict_marks_each_check_passed_or_failed() {
     assert_eq!(checks(&w), [Some(Passed), Some(Passed)]);
 }
 
-#[test]
 fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiting() {
     let mut w = planned(1);
     run(&mut w, "author-2", &ready(&[]));
@@ -392,7 +406,6 @@ fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiti
     assert_eq!(checks(&w), [Some(Passed), Some(Passed)]);
 }
 
-#[test]
 fn the_first_ready_after_a_block_carries_one_reply_for_each_point() {
     let mut w = planned(3);
     let why = refused(&mut w, "author-2", &ready(&["early"]));
@@ -441,7 +454,6 @@ fn the_first_ready_after_a_block_carries_one_reply_for_each_point() {
     run(&mut w, "author-2", &ready(&[]));
 }
 
-#[test]
 fn after_a_fix_ruling_the_replies_answer_the_reviewers_last_block() {
     let mut w = planned(1);
     run(&mut w, "author-2", &ready(&[]));
@@ -472,7 +484,6 @@ fn after_a_fix_ruling_the_replies_answer_the_reviewers_last_block() {
     );
 }
 
-#[test]
 fn the_next_round_resolves_each_point_or_keeps_it_open() {
     let mut w = planned(3);
     run(&mut w, "author-2", &ready(&[]));
@@ -626,7 +637,6 @@ const FIRST_TWO_ROUNDS: &str = "Review rounds:\n  \
     2. the rope is frayed\n       The author's reply: a new rope is on order\n       \
     State: resolved by round 3\n";
 
-#[test]
 fn an_arbiter_is_given_every_review_round_with_each_reply_and_state() {
     let (mut w, effects) = blocked_three_times();
     let brief = arbiter_brief(&mut w, &effects, "arbiter-1");
@@ -659,7 +669,6 @@ fn an_arbiter_is_given_every_review_round_with_each_reply_and_state() {
     );
 }
 
-#[test]
 fn a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_one() {
     let (mut w, effects) = blocked_three_times();
     arbiter_brief(&mut w, &effects, "arbiter-1");

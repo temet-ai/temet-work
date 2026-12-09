@@ -377,48 +377,60 @@ fn done() -> Logged {
 /// What a move of watch#12 back to new must leave: no group, plan, folder,
 /// agent or change; each of `running` stopped and each of `held` released; and
 /// a fresh refiner once watch#13's plan frees the refining slot.
-fn moves_back_to_new(mut l: Logged, running: &[&str], held: &[&str]) {
+fn moves_back_to_new(case: &str, mut l: Logged, running: &[&str], held: &[&str]) {
     let effects = l.person(&move_to(twelve(), StageWord::New));
     let i = &l.w.issues[&twelve()];
-    assert_eq!((i.stage, &i.group, &i.plan), (Stage::New, &None, &None));
+    assert_eq!(
+        (i.stage, &i.group, &i.plan),
+        (Stage::New, &None, &None),
+        "{case}"
+    );
     let stops: Vec<&Effect> = effects
         .iter()
         .filter(|e| matches!(e, Effect::StopAgent { .. }))
         .collect();
-    assert_eq!(stops.len(), running.len(), "{effects:?}");
+    assert_eq!(stops.len(), running.len(), "{case}: {effects:?}");
     for a in running {
-        assert!(effects.contains(&stop(a)), "{a}: {effects:?}");
+        assert!(effects.contains(&stop(a)), "{case}, {a}: {effects:?}");
     }
     for f in held {
-        assert!(effects.contains(&release(f)), "{f}: {effects:?}");
+        assert!(effects.contains(&release(f)), "{case}, {f}: {effects:?}");
     }
     assert!(
         l.w.folders
             .values()
-            .all(|f| f.holder.as_ref() != Some(&twelve()))
+            .all(|f| f.holder.as_ref() != Some(&twelve())),
+        "{case}"
     );
-    assert_eq!((&i.folder, i.other_folders.len()), (&None, 0));
-    assert!(i.pulls.is_empty() && i.branches.is_empty() && i.closed.is_empty());
-    assert!(i.fix.is_empty() && i.reviews.is_empty());
+    assert_eq!((&i.folder, i.other_folders.len()), (&None, 0), "{case}");
+    assert!(
+        i.pulls.is_empty() && i.branches.is_empty() && i.closed.is_empty(),
+        "{case}"
+    );
+    assert!(i.fix.is_empty() && i.reviews.is_empty(), "{case}");
     assert_eq!(
         (i.round, i.review_ok, i.checks_ok, i.review_waived, i.told),
-        (0, false, None, false, false)
+        (0, false, None, false, false),
+        "{case}"
     );
-    assert!(!starts_on(&effects, &twelve()), "{effects:?}");
+    assert!(!starts_on(&effects, &twelve()), "{case}: {effects:?}");
     let effects = l.apply(plan_of(watch("13")));
-    assert!(effects.contains(&refiner_of(twelve())), "{effects:?}");
-    assert_eq!(l.w.issues[&twelve()].stage, Stage::Refining);
+    assert!(
+        effects.contains(&refiner_of(twelve())),
+        "{case}: {effects:?}"
+    );
+    assert_eq!(l.w.issues[&twelve()].stage, Stage::Refining, "{case}");
     let fresh =
         l.w.launch(&group(), Role::Refiner, &twelve(), None)
             .expect("a refiner's launch")
             .agent;
-    assert!(!running.contains(&fresh.0.as_str()), "{fresh}");
-    assert!(l.w.running(&twelve(), Role::Refiner).is_none());
+    assert!(!running.contains(&fresh.0.as_str()), "{case}: {fresh}");
+    assert!(l.w.running(&twelve(), Role::Refiner).is_none(), "{case}");
     l.replayed();
 }
 
 #[test]
-fn refining_moves_back_to_new_and_waits_for_a_slot() {
+fn every_stage_with_a_plan_moves_back_to_new_and_refining_waits_for_a_slot() {
     let mut l = refining();
     let effects = l.person(&move_to(twelve(), StageWord::New));
     assert!(effects.contains(&refiner_of(watch("13"))), "{effects:?}");
@@ -428,64 +440,69 @@ fn refining_moves_back_to_new_and_waits_for_a_slot() {
     let effects = l.apply(plan_of(watch("13")));
     assert!(effects.contains(&refiner_of(twelve())), "{effects:?}");
     l.replayed();
-}
-
-#[test]
-fn ready_moves_back_to_new() {
-    moves_back_to_new(ready(), &[], &[]);
-}
-
-#[test]
-fn working_moves_back_to_new() {
-    moves_back_to_new(working(&["w1"]), &["author-1"], &["w1"]);
-}
-
-#[test]
-fn in_review_moves_back_to_new() {
-    moves_back_to_new(in_review(), &["author-1", "reviewer-1"], &["w1"]);
-}
-
-#[test]
-fn fixing_moves_back_to_new() {
-    moves_back_to_new(fixing(), &["author-1", "reviewer-1"], &["w1"]);
-}
-
-#[test]
-fn with_the_arbiter_moves_back_to_new() {
-    moves_back_to_new(
-        arbitration(),
-        &["author-1", "reviewer-1", "arbiter-1"],
-        &["w1"],
-    );
+    let cases: [(&str, Logged, &[&str], &[&str]); 5] = [
+        ("ready", ready(), &[], &[]),
+        ("working", working(&["w1"]), &["author-1"], &["w1"]),
+        (
+            "in review",
+            in_review(),
+            &["author-1", "reviewer-1"],
+            &["w1"],
+        ),
+        ("fixing", fixing(), &["author-1", "reviewer-1"], &["w1"]),
+        (
+            "with the arbiter",
+            arbitration(),
+            &["author-1", "reviewer-1", "arbiter-1"],
+            &["w1"],
+        ),
+    ];
+    for (case, l, running, held) in cases {
+        moves_back_to_new(case, l, running, held);
+    }
 }
 
 /// What a move of watch#12 back to ready must leave: its plan and group, each
 /// check waiting, round 0 and no change; each of `running` stopped, folder w1
 /// released, and a fresh author placed there once author-1 has ended.
-fn moves_back_to_ready(mut l: Logged, running: &[&str]) {
+fn moves_back_to_ready(case: &str, mut l: Logged, running: &[&str]) {
     let effects = l.person(&move_to(twelve(), StageWord::Ready));
     let i = &l.w.issues[&twelve()];
-    assert_eq!((i.stage, &i.group), (Stage::Ready, &Some(group())));
+    assert_eq!(
+        (i.stage, &i.group),
+        (Stage::Ready, &Some(group())),
+        "{case}"
+    );
     let checks = &i.plan.as_ref().expect("the plan is kept").checks;
-    assert_eq!(checks.len(), 1);
-    assert!(checks.iter().all(|c| c.state == Some(CheckState::Waiting)));
+    assert_eq!(checks.len(), 1, "{case}");
+    assert!(
+        checks.iter().all(|c| c.state == Some(CheckState::Waiting)),
+        "{case}"
+    );
     for a in running {
-        assert!(effects.contains(&stop(a)), "{a}: {effects:?}");
+        assert!(effects.contains(&stop(a)), "{case}, {a}: {effects:?}");
     }
-    assert!(effects.contains(&release("w1")), "{effects:?}");
-    assert_eq!(l.w.folders[&FolderId::new("w1")].holder, None);
-    assert_eq!(i.folder, None);
-    assert!(i.pulls.is_empty() && i.branches.is_empty() && i.closed.is_empty());
-    assert!(i.fix.is_empty() && i.reviews.is_empty());
+    assert!(effects.contains(&release("w1")), "{case}: {effects:?}");
+    assert_eq!(l.w.folders[&FolderId::new("w1")].holder, None, "{case}");
+    assert_eq!(i.folder, None, "{case}");
+    assert!(
+        i.pulls.is_empty() && i.branches.is_empty() && i.closed.is_empty(),
+        "{case}"
+    );
+    assert!(i.fix.is_empty() && i.reviews.is_empty(), "{case}");
     assert_eq!(
         (i.round, i.review_ok, i.checks_ok, i.review_waived),
-        (0, false, None, false)
+        (0, false, None, false),
+        "{case}"
     );
-    assert!(!starts_on(&effects, &twelve()), "{effects:?}");
-    assert!(l.w.missing().start.contains(&stop("author-1")));
+    assert!(!starts_on(&effects, &twelve()), "{case}: {effects:?}");
+    assert!(l.w.missing().start.contains(&stop("author-1")), "{case}");
     let effects = l.apply(ended("author-1"));
-    assert!(effects.contains(&author_of(twelve(), "w1")), "{effects:?}");
-    assert!(!l.w.agents[&agent("author-1")].ended_waited_on);
+    assert!(
+        effects.contains(&author_of(twelve(), "w1")),
+        "{case}: {effects:?}"
+    );
+    assert!(!l.w.agents[&agent("author-1")].ended_waited_on, "{case}");
     let fresh =
         l.w.launch(
             &group(),
@@ -495,32 +512,26 @@ fn moves_back_to_ready(mut l: Logged, running: &[&str]) {
         )
         .expect("an author's launch")
         .agent;
-    assert!(!running.contains(&fresh.0.as_str()), "{fresh}");
+    assert!(!running.contains(&fresh.0.as_str()), "{case}: {fresh}");
     l.replayed();
 }
 
 #[test]
-fn working_moves_back_to_ready() {
-    moves_back_to_ready(working(&["w1"]), &["author-1"]);
-}
-
-#[test]
-fn in_review_moves_back_to_ready() {
-    moves_back_to_ready(in_review(), &["author-1", "reviewer-1"]);
-}
-
-#[test]
-fn fixing_moves_back_to_ready() {
-    moves_back_to_ready(fixing(), &["author-1", "reviewer-1"]);
-}
-
-#[test]
-fn with_the_arbiter_moves_back_to_ready() {
-    moves_back_to_ready(arbitration(), &["author-1", "reviewer-1", "arbiter-1"]);
-}
-
-#[test]
-fn back_to_ready_starts_a_new_author_only_once_the_old_one_has_ended() {
+fn every_stage_with_an_author_moves_back_to_ready_and_a_new_author_starts_once_the_old_one_has_ended()
+ {
+    let cases: [(&str, Logged, &[&str]); 4] = [
+        ("working", working(&["w1"]), &["author-1"]),
+        ("in review", in_review(), &["author-1", "reviewer-1"]),
+        ("fixing", fixing(), &["author-1", "reviewer-1"]),
+        (
+            "with the arbiter",
+            arbitration(),
+            &["author-1", "reviewer-1", "arbiter-1"],
+        ),
+    ];
+    for (case, l, running) in cases {
+        moves_back_to_ready(case, l, running);
+    }
     let mut l = working(&["w1"]);
     let effects = l.person(&move_to(twelve(), StageWord::Ready));
     assert!(!starts_on(&effects, &twelve()), "{effects:?}");
@@ -753,17 +764,12 @@ fn every_other_move_is_refused_with_its_reason_and_becomes_no_event() {
 }
 
 #[test]
-fn an_unknown_issue_is_refused() {
+fn an_unknown_issue_is_refused_and_an_agent_may_not_move_an_issue() {
     let l = working(&["w1"]);
     assert_eq!(
         l.refused(None, &move_to(watch("99"), StageWord::New)),
         "there is no issue watch#99"
     );
-}
-
-#[test]
-fn an_agent_may_not_move_an_issue() {
-    let l = working(&["w1"]);
     let why = l.refused(Some("author-1"), &move_to(twelve(), StageWord::Ready));
     assert!(
         why.starts_with("move is a person's: author-1 is an agent"),
@@ -847,6 +853,20 @@ fn the_reply_says_the_new_stage_and_names_each_pull_request_left_open() {
 }
 
 #[test]
+fn a_move_keeps_decisions_and_settings_is_logged_replays_alike_and_starts_nothing_while_held() {
+    decisions_and_settings_stay_after_a_move();
+    the_move_is_in_the_log_and_a_replay_gives_the_same_world();
+    a_move_is_taken_while_held_and_starts_nothing_until_resumed();
+}
+
+#[test]
+fn an_agent_started_before_a_move_is_refused_and_stopped_again_and_uses_no_start() {
+    an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines();
+    an_old_agent_that_ends_after_the_move_uses_no_start();
+    an_old_author_is_refused_and_stopped_again_while_a_new_one_works_in_another_folder();
+    an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute();
+}
+
 fn decisions_and_settings_stay_after_a_move() {
     let mut l = working(&["w1"]);
     l.run(
@@ -877,7 +897,6 @@ fn decisions_and_settings_stay_after_a_move() {
     l.replayed();
 }
 
-#[test]
 fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
     let mut l = watch_project(&["w1"]);
     l.apply(synced(twelve(), 5));
@@ -931,7 +950,6 @@ fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
     assert_eq!(l.w.issues[&twelve()].stage, Stage::Working);
 }
 
-#[test]
 fn an_old_author_is_refused_and_stopped_again_while_a_new_one_works_in_another_folder() {
     let mut l = working(&["w1", "w2"]);
     let effects = l.person(&move_to(twelve(), StageWord::Ready));
@@ -965,7 +983,6 @@ fn an_old_author_is_refused_and_stopped_again_while_a_new_one_works_in_another_f
     assert_eq!(l.w.issues[&twelve()].stage, Stage::InReview { round: 1 });
 }
 
-#[test]
 fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
     let mut l = arbitration();
     l.person(&move_to(twelve(), StageWord::Ready));
@@ -1015,7 +1032,6 @@ fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
     }
 }
 
-#[test]
 fn an_old_agent_that_ends_after_the_move_uses_no_start() {
     let mut l = watch_project(&["w1"]);
     l.apply(Event::SettingSet {
@@ -1036,7 +1052,6 @@ fn an_old_agent_that_ends_after_the_move_uses_no_start() {
     assert!(missing.given_up.is_empty(), "{missing:?}");
 }
 
-#[test]
 fn a_move_is_taken_while_held_and_starts_nothing_until_resumed() {
     let mut l = working(&["w1", "w2"]);
     l.apply(Event::Held);
@@ -1052,7 +1067,6 @@ fn a_move_is_taken_while_held_and_starts_nothing_until_resumed() {
     assert!(effects.contains(&author_of(twelve(), "w2")), "{effects:?}");
 }
 
-#[test]
 fn the_move_is_in_the_log_and_a_replay_gives_the_same_world() {
     let mut l = in_review();
     l.person(&move_to(twelve(), StageWord::New));

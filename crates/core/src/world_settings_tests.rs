@@ -100,6 +100,57 @@ fn blocked(w: &mut World, issue: &IssueId, round: u8) -> Vec<Effect> {
 }
 
 #[test]
+fn review_rounds_starts_and_notify_reach_only_what_they_are_set_for() {
+    review_rounds_on_one_issue_sends_only_that_issue_to_the_arbiter();
+    starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue();
+    notify_is_a_persons_to_set_for_a_project_and_names_a_variable_or_a_file();
+}
+
+#[test]
+fn a_model_or_runtime_reaches_only_the_agents_and_runtimes_it_is_set_for() {
+    a_runtime_or_model_a_person_set_on_a_project_before_agents_is_not_read_and_set_refuses_one_there();
+    a_model_reaches_only_its_runtime();
+    a_plain_model_keeps_the_runtime_it_was_written_for();
+    a_runtimes_own_model_reaches_the_agents_of_that_runtime_only();
+    a_tasks_model_comes_before_its_agents_and_a_plain_one_is_its_runtimes_key();
+    a_reviewers_only_runtime_reaches_reviewers_and_not_authors();
+    a_plans_model_reaches_an_author_whose_runtime_takes_it_and_is_refused_for_one_that_does_not();
+}
+
+#[test]
+fn with_no_settings_the_codes_values_hold_and_an_older_logs_retired_settings_replay_as_nothing() {
+    with_no_settings_every_value_is_the_one_the_code_had();
+    an_old_role_value_for_a_setting_not_read_per_role_replays_as_nothing();
+    an_older_log_with_commands_and_a_group_model_reads_ci_and_keeps_the_model_unread();
+    an_older_logs_deploy_verify_and_run_in_settings_replay_as_nothing();
+}
+
+#[test]
+fn an_author_takes_a_folder_on_its_issues_machine_and_waits_ready_until_one_is_free() {
+    an_author_takes_a_folder_on_its_issues_machine_and_any_folder_without_one();
+    an_unpinned_issue_leaves_a_pinned_issue_its_only_folder();
+    an_unpinned_issue_still_takes_the_only_free_folder();
+    a_machine_for_one_role_or_one_task_wins_where_the_chain_says();
+    an_issue_waits_ready_for_a_folder_on_its_machine_and_starts_when_one_is_released();
+    an_issue_waiting_for_something_else_is_not_waiting_for_a_machine();
+    an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none();
+}
+
+#[test]
+fn a_reader_runs_on_its_machine_in_a_readers_folder_or_here_without_one() {
+    a_reader_runs_in_the_readers_folder_on_its_machine_not_in_the_authors_folder_there();
+    a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_there();
+    a_project_with_no_folder_runs_a_reader_here_or_on_the_machine_named();
+}
+
+#[test]
+fn a_setting_is_taken_listed_and_unset_only_at_the_levels_that_read_it() {
+    a_setting_is_refused_at_a_level_that_never_reads_it();
+    a_setting_is_accepted_at_the_levels_that_read_it();
+    an_unread_level_value_from_the_log_can_be_unset();
+    the_listing_passes_over_a_value_at_a_level_that_never_reads_it();
+}
+
 fn review_rounds_on_one_issue_sends_only_that_issue_to_the_arbiter() {
     let mut w = working();
     set(
@@ -173,7 +224,6 @@ fn name_agents(w: &mut World, agents: &[(Role, &str, &str, &str, Option<&str>)])
     });
 }
 
-#[test]
 fn a_runtime_or_model_a_person_set_on_a_project_before_agents_is_not_read_and_set_refuses_one_there()
  {
     let mut w = working();
@@ -329,7 +379,6 @@ fn briefed(w: &World, role: Role, key: &str) -> Option<String> {
         .model
 }
 
-#[test]
 fn a_model_reaches_only_its_runtime() {
     let mut w = two_runtimes();
     for key in ["1", "2"] {
@@ -369,7 +418,6 @@ fn a_model_reaches_only_its_runtime() {
     assert_eq!(launch.brief.runtime.as_deref(), Some("beta"));
 }
 
-#[test]
 fn a_plain_model_keeps_the_runtime_it_was_written_for() {
     use crate::command::Command;
     use crate::ids::AgentId;
@@ -507,7 +555,6 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
     assert_eq!(author(&w).as_deref(), Some("opus"));
 }
 
-#[test]
 fn a_runtimes_own_model_reaches_the_agents_of_that_runtime_only() {
     let mut w = two_runtimes();
     set(
@@ -531,7 +578,6 @@ fn a_runtimes_own_model_reaches_the_agents_of_that_runtime_only() {
     assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("sonnet"));
 }
 
-#[test]
 fn a_tasks_model_comes_before_its_agents_and_a_plain_one_is_its_runtimes_key() {
     let mut w = two_runtimes();
     let text = |t: &str| Value::Text(t.into());
@@ -578,7 +624,6 @@ fn a_tasks_model_comes_before_its_agents_and_a_plain_one_is_its_runtimes_key() {
     assert_eq!(klatch(&w, Role::Reviewer).as_deref(), Some("gpt-x"));
 }
 
-#[test]
 fn a_reviewers_only_runtime_reaches_reviewers_and_not_authors() {
     let mut w = working();
     set(
@@ -607,7 +652,6 @@ fn a_reviewers_only_runtime_reaches_reviewers_and_not_authors() {
     assert_eq!(runtime(Role::Reviewer, "klatch"), None);
 }
 
-#[test]
 fn starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue() {
     let mut w = working();
     set(
@@ -653,7 +697,6 @@ fn starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue() {
     )));
 }
 
-#[test]
 fn with_no_settings_every_value_is_the_one_the_code_had() {
     let w = working();
     assert!(w.settings.is_empty());
@@ -700,7 +743,6 @@ fn with_no_settings_every_value_is_the_one_the_code_had() {
     assert_eq!(w.setting(&issue, None, "review_rounds"), None);
 }
 
-#[test]
 fn an_old_role_value_for_a_setting_not_read_per_role_replays_as_nothing() {
     let old = [
         r#"{"SettingSet":{"scope":{"Project":"ankh"},"role":"Reviewer","key":"review_rounds","value":1,"by":"person"}}"#,
@@ -730,7 +772,6 @@ fn an_old_role_value_for_a_setting_not_read_per_role_replays_as_nothing() {
     )));
 }
 
-#[test]
 fn an_older_log_with_commands_and_a_group_model_reads_ci_and_keeps_the_model_unread() {
     let mut w = working();
     w.apply(&Event::ProjectCommandsSet {
@@ -776,7 +817,6 @@ fn an_older_log_with_commands_and_a_group_model_reads_ci_and_keeps_the_model_unr
     assert_eq!(launch.brief.model, None);
 }
 
-#[test]
 fn an_older_logs_deploy_verify_and_run_in_settings_replay_as_nothing() {
     let ankh = || Scope::Project(ProjectId::new("ankh"));
     let mut log = vec![Event::ProjectAdded {
@@ -933,7 +973,6 @@ fn readers_on(machine: &str) -> Option<(String, String)> {
     Some((machine.into(), format!("{READERS}/ankh")))
 }
 
-#[test]
 fn an_author_takes_a_folder_on_its_issues_machine_and_any_folder_without_one() {
     let mut w = machines(&BOTH);
     machine(&mut w, task("1"), None, "mac");
@@ -1042,7 +1081,6 @@ fn watch_author(key: &str, folder: &str) -> Effect {
     }
 }
 
-#[test]
 fn an_unpinned_issue_leaves_a_pinned_issue_its_only_folder() {
     let mut w = pinned_below_unpinned(None);
     let effects = close_blocker(&mut w);
@@ -1060,7 +1098,6 @@ fn an_unpinned_issue_leaves_a_pinned_issue_its_only_folder() {
     assert_eq!(w.machine_waits(), vec![]);
 }
 
-#[test]
 fn an_unpinned_issue_still_takes_the_only_free_folder() {
     let mut w = pinned_below_unpinned(Some("WATCH-10"));
     let effects = close_blocker(&mut w);
@@ -1078,7 +1115,6 @@ fn an_unpinned_issue_still_takes_the_only_free_folder() {
     );
 }
 
-#[test]
 fn a_machine_for_one_role_or_one_task_wins_where_the_chain_says() {
     let mut w = machines(&BOTH);
     machine(&mut w, ankh(), None, "mac");
@@ -1099,7 +1135,6 @@ fn a_machine_for_one_role_or_one_task_wins_where_the_chain_says() {
     assert_eq!(place_of(&w, Role::Reviewer, "1"), readers_on("local"));
 }
 
-#[test]
 fn a_reader_runs_in_the_readers_folder_on_its_machine_not_in_the_authors_folder_there() {
     let mut w = machines(&BOTH);
     machine(&mut w, ankh(), None, "mac");
@@ -1108,7 +1143,6 @@ fn a_reader_runs_in_the_readers_folder_on_its_machine_not_in_the_authors_folder_
     assert_eq!(w.machine_waits(), vec![]);
 }
 
-#[test]
 fn an_issue_waits_ready_for_a_folder_on_its_machine_and_starts_when_one_is_released() {
     let mut w = machines(&[("a-local", "local"), ("b-mac", "mac"), ("c-local", "local")]);
     machine(&mut w, task("1"), None, "mac");
@@ -1147,7 +1181,6 @@ fn an_issue_waits_ready_for_a_folder_on_its_machine_and_starts_when_one_is_relea
     assert_eq!(w.machine_waits(), vec![]);
 }
 
-#[test]
 fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_there() {
     let mut w = machines(&BOTH);
     let mut fresh = machines(&BOTH);
@@ -1241,7 +1274,6 @@ fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_the
     assert_eq!(w.machine_waits(), vec![]);
 }
 
-#[test]
 fn an_issue_waiting_for_something_else_is_not_waiting_for_a_machine() {
     let mut w = machines(&[("a-local", "local")]);
     plan(&mut w, "1");
@@ -1262,7 +1294,6 @@ fn an_issue_waiting_for_something_else_is_not_waiting_for_a_machine() {
     assert_eq!(w.machine_waits(), vec![]);
 }
 
-#[test]
 fn an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none() {
     let project = |id: &str| Event::ProjectAdded {
         project: ProjectId::new(id),
@@ -1346,7 +1377,6 @@ fn an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none() {
     assert_eq!(w.machine_waits(), vec![]);
 }
 
-#[test]
 fn a_project_with_no_folder_runs_a_reader_here_or_on_the_machine_named() {
     let mut w = machines(&[]);
     let launch = |w: &World| {
@@ -1472,7 +1502,6 @@ fn logged(target: &str, key: &str, value: Value, by: &str) -> Event {
     }
 }
 
-#[test]
 fn a_setting_is_refused_at_a_level_that_never_reads_it() {
     let w = refining();
     for (target, level) in [("ankh#44", "task"), ("ankh:Clocks", "milestone")] {
@@ -1529,7 +1558,6 @@ fn a_setting_is_refused_at_a_level_that_never_reads_it() {
     );
 }
 
-#[test]
 fn a_setting_is_accepted_at_the_levels_that_read_it() {
     let w = refining();
     let refiner = AgentId::new("refiner-1");
@@ -1595,7 +1623,6 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
     }
 }
 
-#[test]
 fn an_unread_level_value_from_the_log_can_be_unset() {
     let mut w = refining();
     w.apply(&logged(
@@ -1626,7 +1653,6 @@ fn an_unread_level_value_from_the_log_can_be_unset() {
     assert!(w.settings.is_empty(), "{:?}", w.settings);
 }
 
-#[test]
 fn the_listing_passes_over_a_value_at_a_level_that_never_reads_it() {
     let mut w = refining();
     for event in [
@@ -1749,7 +1775,6 @@ fn plan_with(settings: &[(&str, &str)]) -> Command {
     }
 }
 
-#[test]
 fn a_plans_model_reaches_an_author_whose_runtime_takes_it_and_is_refused_for_one_that_does_not() {
     let refiner = AgentId::new("refiner-1");
     let opus = plan_with(&[("model", "opus"), ("effort", "high")]);
@@ -1823,7 +1848,6 @@ fn a_plans_model_reaches_an_author_whose_runtime_takes_it_and_is_refused_for_one
     );
 }
 
-#[test]
 fn notify_is_a_persons_to_set_for_a_project_and_names_a_variable_or_a_file() {
     let w = refining();
     for value in ["env:HOOK", "file:/home/vimes/.config/temet-work/hook"] {
