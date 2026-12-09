@@ -725,6 +725,15 @@ fn a_pull_request_page_is_read_once_per_head() {
     );
     assert_eq!(page["sha"], "aaa");
     assert_eq!(page["base"], "main");
+    for key in ["title", "url", "branch", "author", "created_at", "body"] {
+        assert!(
+            page[key].is_string(),
+            "the page carries the pull request's {key}"
+        );
+    }
+    let runs = page["checks"].as_array().expect("every check run");
+    assert!(runs.len() >= 2, "{runs:?}");
+    assert!(runs.iter().all(|r| r["name"].is_string()), "{runs:?}");
     assert_eq!(page["changed_files"], 2);
     assert_eq!(page["files"][0]["patch"], "@@ -1 +1 @@\n-leak\n+dry");
     assert_eq!(
