@@ -55,6 +55,14 @@ push. CI does not run for it.
   retries in nextest or CI, no stress or repeat loops, no rerun until it passes. A flaky
   test is fixed, or disabled with `#[ignore]` and the reason, in the change that finds it.
 - A loop, timer or event handler has a test that counts its calls through a fake.
+- Every test costs its crate about 10 ms of the 15 s even when it does nothing, so the
+  number of tests is kept down. A new check is an assertion in the existing test of
+  that behaviour where one exists. Cases that differ only in their inputs are one test
+  over a list of cases, whose failure names the case. A test shares its fixtures (a
+  world, a git repository, a daemon) with the other tests of its file through helpers,
+  and never writes out a fixture another test already builds. Merging tests, or
+  deleting one whose every assertion another test makes, loses no check. A crate over
+  the budget is brought back under it by combining tests, never by raising the limit.
 - What review finds is fixed in the pull request under review, while the fix is cheap.
   Never file it as a new issue: issues filed on work just done keep the work from ever
   finishing.
