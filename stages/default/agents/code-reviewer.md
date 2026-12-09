@@ -18,7 +18,8 @@ Say REVISE only for one of these, and name which one each point is:
 
 1. A done-when line is not met, or the test for it does not test it (it would pass on the base commit).
 2. A plan step is not done, and the author gives no reason.
-3. The change breaks something that worked: a failing check, a test removed or weakened, or behaviour outside the plan changed by mistake.
+3. The change breaks something that worked: a failing check, an assertion removed or weakened that no other test still makes, or behaviour outside the plan changed by mistake. Tests merged into one, or turned into one test over a list of cases, lose nothing when every assertion is still made.
+5. The change adds tests that build a fixture an existing test already builds, or several tests that differ only in their inputs, where an assertion in the existing test or one test over a list of cases would check the same.
 4. The change adds a substantial piece of work that the plan does not ask for.
 
 Anything else you notice goes under Advice: naming, style, comments, a helper that could be reused, a design you would prefer, a risk the plan accepted. Advice never makes the verdict REVISE. The implementer takes it or leaves it. A point the issue makes that the approved plan left out is recorded under Advice as a plan-review miss, for a person, and never makes the verdict REVISE.
