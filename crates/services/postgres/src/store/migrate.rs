@@ -276,11 +276,7 @@ async fn apply(
         .execute(&mut *conn)
         .await
         .map_err(failed("making the ledger"))?;
-    sqlx::query("SELECT set_config('lock_timeout', $1, false)")
-        .bind(format!("{}ms", table_wait.as_millis()))
-        .execute(&mut *conn)
-        .await
-        .map_err(failed("setting the lock timeout"))?;
+    let lock_timeout = format!("{}ms", table_wait.as_millis());
     let applied: Vec<(String, String)> = sqlx::query_as(
         "SELECT version, checksum FROM public.temet_work_migrations ORDER BY version",
     )
@@ -296,6 +292,11 @@ async fn apply(
         .bind(m.version())
         .bind(m.file)
         .bind(m.checksum());
+        sqlx::query("SELECT set_config('lock_timeout', $1, false)")
+            .bind(&lock_timeout)
+            .execute(&mut *conn)
+            .await
+            .map_err(failed(&what))?;
         if m.no_transaction() {
             sqlx::raw_sql("SET transaction_timeout = 0; SET statement_timeout = '60s'")
                 .execute(&mut *conn)

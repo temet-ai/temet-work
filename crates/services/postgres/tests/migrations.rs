@@ -204,6 +204,11 @@ fn a_database_missing_a_migration_is_refused_by_name_and_migrated_once_no_lock_h
             sqlx::raw_sql("BEGIN; SELECT count(*) FROM temet_work.issues").execute(&mut reader),
         )
         .expect("a reader holds the table");
+    assert_eq!(
+        TABLE_WAIT,
+        Duration::from_secs(1),
+        "a migration waits a second for a table"
+    );
     let table_wait = Duration::from_millis(100);
     let started = Instant::now();
     let failed = db.rt.block_on(migrate_waiting(

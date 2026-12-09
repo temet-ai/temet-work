@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, MutexGuard};
 
 use postgres::store::PgStore;
 use postgres::store::testdb::TestDb;
@@ -34,13 +35,36 @@ pub type Case = fn(&Db);
 pub struct Db {
     pub rt: tokio::runtime::Runtime,
     db: Option<TestDb>,
+    kept: Mutex<Option<PgConnection>>,
 }
 
 impl Db {
     pub fn new() -> Self {
         let rt = runtime();
         let db = rt.block_on(TestDb::new()).unwrap_or_else(|e| panic!("{e}"));
-        Self { rt, db: Some(db) }
+        Self {
+            rt,
+            db: Some(db),
+            kept: Mutex::new(None),
+        }
+    }
+
+    /// The one connection [`Db::run`], [`Db::expire`] and the statement counts use,
+    /// made at first use.
+    fn kept(&self) -> MutexGuard<'_, Option<PgConnection>> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.is_none() {
+            *kept = Some(self.conn());
+        }
+        kept
+    }
+
+    /// Closes the kept connection, on the runtime that made it.
+    fn let_go(&mut self) {
+        let kept = self.kept.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(conn) = kept.take() {
+            let _ = self.rt.block_on(conn.close());
+        }
     }
 
     pub fn options(&self) -> PgConnectOptions {
@@ -60,13 +84,13 @@ impl Db {
             .expect("a connection")
     }
 
-    /// Runs `sql` on a connection of its own.
+    /// Runs `sql` on the kept connection.
     pub fn run(&self, sql: &'static str) {
-        let mut conn = self.conn();
+        let mut kept = self.kept();
+        let conn = kept.as_mut().expect("a connection");
         self.rt
-            .block_on(sqlx::raw_sql(sql).execute(&mut conn))
+            .block_on(sqlx::raw_sql(sql).execute(conn))
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
-        let _ = self.rt.block_on(conn.close());
     }
 
     /// Empties every table, as a database fresh from the template has them.
@@ -76,7 +100,8 @@ impl Db {
 
     /// Ends the claim on `on`, as if its term ran out a second ago.
     pub fn expire(&self, on: &Stream) {
-        let mut conn = self.conn();
+        let mut kept = self.kept();
+        let conn = kept.as_mut().expect("a connection");
         self.rt
             .block_on(
                 sqlx::query(
@@ -85,10 +110,9 @@ impl Db {
                 )
                 .bind(on.kind())
                 .bind(on.key())
-                .execute(&mut conn),
+                .execute(conn),
             )
             .expect("the claim lapses");
-        let _ = self.rt.block_on(conn.close());
     }
 
     /// Sets every database's statement counts back to nothing.
@@ -98,10 +122,18 @@ impl Db {
 
     /// How many statements were sent to it since [`Db::count_from_now`].
     pub fn sent(&self) -> i64 {
-        let db = self.db.as_ref().expect("a database");
+        let mut kept = self.kept();
+        let conn = kept.as_mut().expect("a connection");
         self.rt
-            .block_on(db.calls_like("%"))
-            .unwrap_or_else(|e| panic!("{e}"))
+            .block_on(
+                sqlx::query_scalar(
+                    "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements
+                     WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND query NOT LIKE '%pg_stat_statements%'",
+                )
+                .fetch_one(conn),
+            )
+            .expect("the statement counts")
     }
 
     /// Runs each case on this database, emptied before every case but the first and
@@ -114,9 +146,11 @@ impl Db {
         let mut failed = Vec::new();
         for (n, (name, case)) in cases.iter().enumerate() {
             if n > 0 {
+                self.let_go();
                 self.rt = runtime();
                 self.empty();
             }
+            eprintln!("case: {name}");
             match catch_unwind(AssertUnwindSafe(|| run(self, case))) {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => failed.push(format!("{name}: {e}")),
@@ -143,6 +177,7 @@ impl Db {
 
 impl Drop for Db {
     fn drop(&mut self) {
+        self.let_go();
         if let Some(db) = self.db.take() {
             let _ = self.rt.block_on(db.drop());
         }
