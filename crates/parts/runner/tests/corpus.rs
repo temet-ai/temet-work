@@ -5,10 +5,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
+use runner::Runners;
 use runner::corpus::{self, Found};
-use runner::{Feed, Program, Runner, RunnerError, Runners, Start, TerminalId, Update};
 use temet_work_core::corpus::{Dir, Rule, Side, Subject, hash_of, matches};
 use temet_work_core::host::carry_out_here;
 use temet_work_core::ids::{AgentId, MachineId, ProjectId};
@@ -16,19 +15,23 @@ use temet_work_core::records::{TEXT_BYTES, key_of};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Effect, Event, Outcome, World};
 
+mod local;
+
+use local::{Local, Scratch, part};
+
 /// A folder of the test's own, removed when the test ends.
 struct Tree {
     root: PathBuf,
+    _scratch: Scratch,
 }
 
 impl Tree {
     fn new(case: &str) -> Self {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join("corpus")
-            .join(format!("{}-{case}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("the test's folder");
-        Self { root }
+        let scratch = Scratch::new("corpus", case);
+        Self {
+            root: scratch.0.clone(),
+            _scratch: scratch,
+        }
     }
 
     /// The config folder, `ankh-config`, under the test's folder.
@@ -36,17 +39,14 @@ impl Tree {
         self.root.join("ankh-config")
     }
 
+    /// The config folder as the script is given it.
+    fn dir(&self) -> Dir {
+        Dir::Path(self.config().display().to_string())
+    }
+
     /// Writes `bytes` at `path` under the config folder.
     fn put(&self, path: &str, bytes: &[u8]) {
-        let at = self.config().join(path);
-        std::fs::create_dir_all(at.parent().expect("a parent")).expect("folders");
-        std::fs::write(at, bytes).expect("write");
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        local::put(&self.config(), path, bytes);
     }
 }
 
@@ -63,7 +63,7 @@ fn rules() -> Vec<Rule> {
 /// Runs `script` with `sh` where `path` is on PATH and `home` is HOME; its
 /// standard output.
 fn sh(script: &str, path: &str, home: &Path) -> Vec<u8> {
-    let sh = on_path("sh", &std::env::var("PATH").expect("PATH")).expect("sh");
+    let sh = on_path("sh", &system_path()).expect("sh");
     let out = Command::new(sh)
         .arg("-c")
         .arg(script)
@@ -102,7 +102,7 @@ fn paths(found: &[Found]) -> BTreeSet<String> {
 }
 
 #[test]
-fn the_rules_decide_the_same_files_in_the_script_and_in_the_code_hosts_listing() {
+fn the_script_lists_the_files_the_rules_decide_with_their_hash_size_and_whole_path() {
     let paths_in_tree = [
         "CLAUDE.md",
         "sub/CLAUDE.md",
@@ -145,31 +145,22 @@ fn the_rules_decide_the_same_files_in_the_script_and_in_the_code_hosts_listing()
             .map(String::from)
         )
     );
-    let found = listed(
-        &Dir::Path(t.config().display().to_string()),
-        &rules,
-        &t.root,
-    )
-    .expect("a listing");
-    assert_eq!(paths(&found), expected);
+    let found = listed(&t.dir(), &rules, &t.root).expect("a listing");
+    assert_eq!(
+        paths(&found),
+        expected,
+        "the script and the code host's rules"
+    );
     for f in &found {
         let want = format!("{}: Sam Vimes walks the Watch\n", f.path);
         assert_eq!(f.text.as_deref(), Some(want.as_bytes()), "{}", f.path);
     }
-}
 
-#[test]
-fn the_script_prints_the_core_hash_and_size_and_a_path_with_spaces_and_a_quote_whole() {
     let t = Tree::new("hash");
     let text = "Commander Vimes — 'the Watch' needs a new boot\n".as_bytes();
     t.put("CLAUDE.md", text);
     t.put("rules/the Watch's rules.md", b"one\n");
-    let found = listed(
-        &Dir::Path(t.config().display().to_string()),
-        &rules(),
-        &t.root,
-    )
-    .expect("a listing");
+    let found = listed(&t.dir(), &rules, &t.root).expect("a listing");
     assert_eq!(
         found,
         vec![
@@ -189,42 +180,27 @@ fn the_script_prints_the_core_hash_and_size_and_a_path_with_spaces_and_a_quote_w
     );
 }
 
-/// A folder of the tools the script uses, linked from the system's, and no
-/// `sha256sum`; `shasum` is a shim that records its arguments and hashes with
-/// the system's `sha256sum`. Returns the folder and the file the shim writes.
-fn shim_dir(t: &Tree, with_shasum: bool) -> (PathBuf, PathBuf) {
-    let bin = t.root.join("bin");
-    std::fs::create_dir_all(&bin).expect("bin");
-    let path = system_path();
-    for tool in ["find", "sort", "wc", "tr", "cut", "base64"] {
-        let real = on_path(tool, &path).unwrap_or_else(|| panic!("{tool} is on PATH"));
-        std::os::unix::fs::symlink(real, bin.join(tool)).expect("link");
-    }
-    let log = t.root.join("shasum-args");
-    if with_shasum {
-        let real = on_path("sha256sum", &path).expect("sha256sum is on PATH");
-        let shim = format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}'\n",
-            log.display(),
-            real.display()
-        );
-        std::fs::write(bin.join("shasum"), shim).expect("shim");
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(bin.join("shasum"), std::fs::Permissions::from_mode(0o755))
-            .expect("mode");
-    }
-    (bin, log)
-}
-
 /// A tool in the repository that prints a path and fails.
 const FAILS_AFTER_A_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/tools/fails-after-a-path"
 );
 
+/// A folder `bin` under the tree's folder with `tools` linked from the
+/// system's PATH.
+fn bin_of(t: &Tree, tools: &[&str]) -> PathBuf {
+    let bin = t.root.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let path = system_path();
+    for tool in tools {
+        let real = on_path(tool, &path).unwrap_or_else(|| panic!("{tool} is on PATH"));
+        std::os::unix::fs::symlink(real, bin.join(tool)).expect("link");
+    }
+    bin
+}
+
 #[test]
 fn failed_listing_hashing_sizing_or_reading_never_reports_a_complete_corpus() {
-    let path = system_path();
     for (tool, why) in [
         ("find", "cannot list"),
         ("wc", "cannot size"),
@@ -233,17 +209,13 @@ fn failed_listing_hashing_sizing_or_reading_never_reports_a_complete_corpus() {
     ] {
         let t = Tree::new(&format!("failed-{tool}"));
         t.put("CLAUDE.md", b"Sam Vimes walks the beat\n");
-        let bin = t.root.join("bin");
-        std::fs::create_dir_all(&bin).expect("bin");
-        for linked in ["find", "sort", "wc", "tr", "cut", "base64", "sha256sum"] {
-            if linked == tool || (linked == "sha256sum" && tool == "shasum") {
-                continue;
-            }
-            let real = on_path(linked, &path).unwrap_or_else(|| panic!("{linked} is on PATH"));
-            std::os::unix::fs::symlink(real, bin.join(linked)).expect("link");
-        }
+        let linked: Vec<&str> = ["find", "sort", "wc", "tr", "cut", "base64", "sha256sum"]
+            .into_iter()
+            .filter(|l| *l != tool && !(*l == "sha256sum" && tool == "shasum"))
+            .collect();
+        let bin = bin_of(&t, &linked);
         std::os::unix::fs::symlink(FAILS_AFTER_A_PATH, bin.join(tool)).expect("failing tool");
-        let dir = Dir::Path(t.config().display().to_string());
+        let dir = t.dir();
         let out = sh(
             &corpus::script(&dir, &rules()),
             &bin.display().to_string(),
@@ -257,53 +229,56 @@ fn failed_listing_hashing_sizing_or_reading_never_reports_a_complete_corpus() {
 }
 
 #[test]
-fn the_script_falls_back_to_shasum_when_sha256sum_is_not_on_path() {
-    let t = Tree::new("shasum");
-    t.put("CLAUDE.md", b"The Librarian says ook\n");
-    let (bin, log) = shim_dir(&t, true);
-    assert!(on_path("sha256sum", bin.to_str().expect("utf-8")).is_none());
-    let dir = Dir::Path(t.config().display().to_string());
-    let out = sh(
-        &corpus::script(&dir, &rules()),
-        bin.to_str().expect("utf-8"),
-        &t.root,
-    );
-    let found = corpus::parse(&out).expect("a listing");
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].sha256, hash_of(b"The Librarian says ook\n"));
-    assert_eq!(
-        found[0].text.as_deref(),
-        Some(&b"The Librarian says ook\n"[..])
-    );
-    assert_eq!(std::fs::read_to_string(log).expect("log"), "-a 256\n");
+fn without_sha256sum_the_script_hashes_with_shasum_and_without_either_lists_nothing() {
+    for with_shasum in [true, false] {
+        let case = if with_shasum { "shasum" } else { "no-sum" };
+        let t = Tree::new(case);
+        t.put("CLAUDE.md", b"The Librarian says ook\n");
+        let bin = bin_of(&t, &["find", "sort", "wc", "tr", "cut", "base64"]);
+        let log = t.root.join("shasum-args");
+        if with_shasum {
+            let real = on_path("sha256sum", &system_path()).expect("sha256sum is on PATH");
+            let shim = format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}'\n",
+                log.display(),
+                real.display()
+            );
+            std::fs::write(bin.join("shasum"), shim).expect("shim");
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(bin.join("shasum"), std::fs::Permissions::from_mode(0o755))
+                .expect("mode");
+        }
+        let bin = bin.to_str().expect("utf-8");
+        assert!(on_path("sha256sum", bin).is_none(), "{case}");
+        let dir = t.dir();
+        let out = sh(&corpus::script(&dir, &rules()), bin, &t.root);
+        if with_shasum {
+            let found = corpus::parse(&out).expect("a listing");
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].sha256, hash_of(b"The Librarian says ook\n"));
+            assert_eq!(
+                found[0].text.as_deref(),
+                Some(&b"The Librarian says ook\n"[..])
+            );
+            assert_eq!(std::fs::read_to_string(&log).expect("log"), "-a 256\n");
+        } else {
+            let why = corpus::parse(&out).expect_err("no listing");
+            assert!(why.contains("sha256sum"), "{why}");
+            let read = corpus::read(&dir, "", Ok(&String::from_utf8_lossy(&out)), TEXT_BYTES);
+            assert!(read.half.files.is_empty());
+            assert!(read.half.why.expect("a reason").contains("sha256sum"));
+        }
+    }
 }
 
 #[test]
-fn with_neither_sha256sum_nor_shasum_the_read_says_so_and_lists_nothing() {
-    let t = Tree::new("no-sum");
-    t.put("CLAUDE.md", b"The Librarian says ook\n");
-    let (bin, _) = shim_dir(&t, false);
-    let dir = Dir::Path(t.config().display().to_string());
-    let out = sh(
-        &corpus::script(&dir, &rules()),
-        bin.to_str().expect("utf-8"),
-        &t.root,
-    );
-    let why = corpus::parse(&out).expect_err("no listing");
-    assert!(why.contains("sha256sum"), "{why}");
-    let read = corpus::read(&dir, "", Ok(&String::from_utf8_lossy(&out)), TEXT_BYTES);
-    assert!(read.half.files.is_empty());
-    assert!(read.half.why.expect("a reason").contains("sha256sum"));
-}
-
-#[test]
-fn a_file_that_is_not_utf_8_and_one_over_the_limit_are_listed_and_not_kept() {
+fn a_file_not_utf_8_over_the_limit_or_not_matching_its_hash_is_listed_and_not_kept() {
     let t = Tree::new("unkept");
     t.put("CLAUDE.md", b"Ook\n");
     t.put("rules/a-bin.md", &[0xff, 0xfe, 0x00, b'x']);
     t.put("rules/b-big.md", b"The Patrician sees all of it, always");
     t.put("rules/c-empty.md", b"");
-    let dir = Dir::Path(t.config().display().to_string());
+    let dir = t.dir();
     let out = sh(
         &corpus::script_limited(&dir, &rules(), 10),
         &system_path(),
@@ -338,10 +313,7 @@ fn a_file_that_is_not_utf_8_and_one_over_the_limit_are_listed_and_not_kept() {
         read.texts.keys().map(String::as_str).collect::<Vec<_>>(),
         ["CLAUDE.md", "rules/c-empty.md"]
     );
-}
 
-#[test]
-fn bytes_that_do_not_hash_to_the_listed_hash_are_listed_without_their_text() {
     let good = hash_of(b"abc");
     let wrong = hash_of(b"abd");
     let out = format!(
@@ -353,7 +325,8 @@ fn bytes_that_do_not_hash_to_the_listed_hash_are_listed_without_their_text() {
             .iter()
             .map(|f| (f.path.as_str(), f.text.is_some()))
             .collect::<Vec<_>>(),
-        [("a.md", true), ("b.md", false), ("c.md", false)]
+        [("a.md", true), ("b.md", false), ("c.md", false)],
+        "bytes that do not hash to the listed hash"
     );
     let read = corpus::read(&Dir::Home(".claude".into()), "", Ok(&out), TEXT_BYTES);
     assert_eq!(
@@ -422,66 +395,6 @@ fn a_missing_folder_a_failed_read_and_a_listing_that_ends_early_keep_their_reaso
     }
 }
 
-/// A runner that runs each program to its end on this machine, with HOME set.
-struct Local {
-    home: PathBuf,
-}
-
-struct Quiet;
-
-impl Feed for Quiet {
-    fn updates(&self) -> Vec<Update> {
-        Vec::new()
-    }
-}
-
-impl Runner for Local {
-    fn id(&self) -> &'static str {
-        "local"
-    }
-
-    fn is_default(&self) -> bool {
-        true
-    }
-
-    fn start(&self, _start: &Start) -> Result<TerminalId, RunnerError> {
-        Err(RunnerError::NotBuilt("terminals".into()))
-    }
-
-    fn exec(&self, _machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
-        let out = Command::new(&program.argv[0])
-            .args(&program.argv[1..])
-            .envs(program.env.iter().cloned())
-            .env("HOME", &self.home)
-            .output()
-            .map_err(|e| RunnerError::Other(e.to_string()))?;
-        if out.status.success() {
-            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-        Err(RunnerError::Other(format!(
-            "{} exited {:?}",
-            program.argv[0],
-            out.status.code()
-        )))
-    }
-
-    fn send(&self, _: &TerminalId, _: &str, _: bool) -> Result<runner::Delivery, RunnerError> {
-        Err(RunnerError::NotBuilt("terminals".into()))
-    }
-
-    fn screen(&self, _: &TerminalId) -> Result<String, RunnerError> {
-        Err(RunnerError::NotBuilt("terminals".into()))
-    }
-
-    fn stop(&self, _: &TerminalId) -> Result<(), RunnerError> {
-        Err(RunnerError::NotBuilt("terminals".into()))
-    }
-
-    fn feed(&self) -> Arc<dyn Feed> {
-        Arc::new(Quiet)
-    }
-}
-
 fn subject() -> Subject {
     Subject::Agent {
         agent: AgentId::new("author-1"),
@@ -530,17 +443,14 @@ fn finished(outcome: Outcome) -> (temet_work_core::corpus::Half, Vec<(String, St
 }
 
 #[test]
-fn the_part_reads_a_config_folder_and_sends_only_the_texts_the_world_has_no_mark_for() {
+fn the_part_reads_a_config_folder_sends_only_unmarked_texts_and_says_why_it_cannot() {
     let t = Tree::new("part");
     let (a, b) = ("Ook\n", "The Librarian, once more\n");
     t.put("CLAUDE.md", a.as_bytes());
     t.put("rules/one.md", a.as_bytes());
     t.put("rules/two.md", b.as_bytes());
     t.put("rules/bin.md", &[0xff, 0x00]);
-    let mut part = Runners::default();
-    part.add(Box::new(Local {
-        home: t.root.clone(),
-    }));
+    let mut part = part(Local::new(&t.root));
     let mut world = World::default();
     let effect = read_config(Dir::Home("ankh-config".into()), LOCAL);
 
@@ -589,27 +499,19 @@ fn the_part_reads_a_config_folder_and_sends_only_the_texts_the_world_has_no_mark
         panic!("{outcome:?}");
     };
     assert!(effects.is_empty(), "{effects:?}");
-}
 
-#[test]
-fn the_part_reports_a_folder_it_cannot_read_with_its_reason_and_no_files() {
-    let t = Tree::new("part-gone");
-    let mut part = Runners::default();
-    part.add(Box::new(Local {
-        home: t.root.clone(),
-    }));
     let world = World::default();
-    let effect = read_config(
+    let gone = read_config(
         Dir::Path(t.root.join("nowhere").display().to_string()),
         "mac",
     );
-    let (half, kept) = finished(carry_out_here(&mut part, &effect, &world, 0));
+    let (half, kept) = finished(carry_out_here(&mut part, &gone, &world, 3));
     assert!(half.files.is_empty() && kept.is_empty());
     let why = half.why.expect("a reason");
     assert!(why.ends_with(" on mac is not there"), "{why}");
 
     let mut none = Runners::default();
-    let (half, _) = finished(carry_out_here(&mut none, &effect, &world, 0));
+    let (half, _) = finished(carry_out_here(&mut none, &gone, &world, 0));
     assert!(half.files.is_empty());
-    assert!(half.why.is_some());
+    assert!(half.why.is_some(), "no runner to read it");
 }

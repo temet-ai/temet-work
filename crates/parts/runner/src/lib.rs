@@ -4587,92 +4587,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_starts_recorded_with_the_runtime_that_made_its_program_and_its_briefs_model() {
-        let mut w = world();
-        let mut part = runners();
-        let mut launch = w
-            .launch(
-                &GroupId::new("watch"),
-                Role::Author,
-                &IssueId::new("ankh", "1"),
-                Some(&FolderId::new("f1")),
-            )
-            .expect("launch");
-        launch.brief.model = Some("octavo".into());
-        let run = Effect::Run {
-            launch: Box::new(launch),
-            runtime: "hex".into(),
-            program: Program {
-                argv: vec!["cat".into()],
-                env: vec![],
-            },
-            before: None,
-            resume: None,
-        };
-        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
-            panic!("not started");
-        };
-        let [Event::AgentStarted { runtime, model, .. }] = events.as_slice() else {
-            panic!("{events:?}");
-        };
-        assert_eq!(
-            (runtime.as_deref(), model.as_deref()),
-            (Some("hex"), Some("octavo"))
-        );
-        for e in &events {
-            w.apply(e);
-        }
-        let agent = w.agents.values().next().expect("started");
-        assert_eq!(
-            (agent.runtime.as_deref(), agent.model.as_deref()),
-            (Some("hex"), Some("octavo"))
-        );
-    }
-
-    #[test]
-    fn an_agent_starts_recorded_with_the_effort_its_brief_named_and_the_host_fills_the_rest() {
-        let w = world();
-        let mut part = runners();
-        let mut launch = w
-            .launch(
-                &GroupId::new("watch"),
-                Role::Author,
-                &IssueId::new("ankh", "1"),
-                Some(&FolderId::new("f1")),
-            )
-            .expect("launch");
-        launch.brief.effort = Some("xhigh".into());
-        let run = Effect::Run {
-            launch: Box::new(launch),
-            runtime: "hex".into(),
-            program: Program {
-                argv: vec!["cat".into()],
-                env: vec![],
-            },
-            before: None,
-            resume: None,
-        };
-        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
-            panic!("not started");
-        };
-        let [
-            Event::AgentStarted {
-                effort,
-                brief,
-                base,
-                issue_text,
-                ..
-            },
-        ] = events.as_slice()
-        else {
-            panic!("{events:?}");
-        };
-        assert_eq!(effort.as_deref(), Some("xhigh"));
-        assert_eq!((brief, base, issue_text), (&None, &None, &None));
-    }
-
-    #[test]
-    fn a_launch_with_a_variant_starts_recorded_with_its_variant() {
+    fn an_agent_starts_recorded_with_its_runtime_brief_model_effort_account_and_variant() {
         use temet_work_core::model::AgentAccount;
         use temet_work_core::variants::{Do, Piece, Place, Variant, VariantUsed, digest};
         let secret = "Sam Vimes' rules, which the record never holds";
@@ -4696,6 +4611,8 @@ mod tests {
                     Some(&FolderId::new("f1")),
                 )
                 .expect("launch");
+            launch.brief.model = Some("octavo".into());
+            launch.brief.effort = Some("xhigh".into());
             launch.variant = variant;
             launch.account = account.then(|| AgentAccount {
                 name: "work".into(),
@@ -4748,6 +4665,39 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e, Event::AgentVariant { .. })),
             "{events:?}"
+        );
+
+        let (mut w, events) = start(None, false);
+        let [
+            Event::AgentStarted {
+                runtime,
+                model,
+                effort,
+                brief,
+                base,
+                issue_text,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            (runtime.as_deref(), model.as_deref(), effort.as_deref()),
+            (Some("hex"), Some("octavo"), Some("xhigh"))
+        );
+        assert_eq!(
+            (brief, base, issue_text),
+            (&None, &None, &None),
+            "the host fills the rest"
+        );
+        for e in &events {
+            w.apply(e);
+        }
+        let agent = w.agents.values().next().expect("started");
+        assert_eq!(
+            (agent.runtime.as_deref(), agent.model.as_deref()),
+            (Some("hex"), Some("octavo"))
         );
     }
 
@@ -5491,7 +5441,7 @@ mod tests {
     }
 
     #[test]
-    fn after_a_restart_an_agent_missing_from_the_first_list_has_ended() {
+    fn after_a_restart_an_agent_missing_from_the_first_list_has_ended_and_one_on_it_stays() {
         let mut w = world();
         let gone = run(&mut runners(), &mut w, &["cat"]);
         let (mut part, handle) = shared();
@@ -5506,10 +5456,7 @@ mod tests {
             }],
             "{fresh} started after the list was taken"
         );
-    }
 
-    #[test]
-    fn after_a_restart_an_agent_on_the_list_stays_whatever_poll_its_updates_come_in() {
         let mut w = world();
         let live = run(&mut runners(), &mut w, &["cat"]);
         let (mut part, handle) = shared();
@@ -5530,7 +5477,7 @@ mod tests {
     }
 
     #[test]
-    fn sending_to_a_terminal_that_is_gone_ends_its_agent() {
+    fn sending_or_continuing_to_a_terminal_that_is_gone_ends_its_agent() {
         let mut w = world();
         let (mut part, handle) = shared();
         let author = run(&mut part, &mut w, &["cat"]);
@@ -5557,12 +5504,10 @@ mod tests {
                 agent: author,
                 state: AgentState::Ended,
                 lost: false,
-            }]
+            }],
+            "sent a fix"
         );
-    }
 
-    #[test]
-    fn continuing_a_terminal_that_is_gone_ends_its_agent() {
         let t1 = TerminalId("t1".into());
         for answer in [RunnerError::Gone, RunnerError::Unknown(t1.clone())] {
             let mut w = world();
@@ -5633,23 +5578,32 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_seen_working_whose_runner_cannot_tell_is_unknown() {
-        let mut w = world();
-        let (mut part, handle) = shared();
-        let author = run(&mut part, &mut w, &["cat"]);
-        let t1 = TerminalId("t1".into());
-        states_at(&mut part, &mut w, &author, 0);
-        handle.fake.lock().expect("fake").work(&t1);
-        assert_eq!(
-            states_at(&mut part, &mut w, &author, 1),
-            vec![working_now()]
-        );
-        handle.fake.lock().expect("fake").no_status(&t1);
-        assert_eq!(
-            states_at(&mut part, &mut w, &author, 2),
-            vec![AgentState::Unknown]
-        );
-        assert_eq!(w.agents[&author].state, AgentState::Unknown);
+    fn an_agent_seen_working_whose_runner_cannot_tell_is_unknown_and_an_idle_one_stays_idle() {
+        for (seen_working, then) in [(true, AgentState::Unknown), (false, AgentState::Idle)] {
+            let mut w = world();
+            let (mut part, handle) = shared();
+            let author = run(&mut part, &mut w, &["cat"]);
+            let t1 = TerminalId("t1".into());
+            states_at(&mut part, &mut w, &author, 0);
+            if seen_working {
+                handle.fake.lock().expect("fake").work(&t1);
+                assert_eq!(
+                    states_at(&mut part, &mut w, &author, 1),
+                    vec![working_now()]
+                );
+            }
+            handle.fake.lock().expect("fake").no_status(&t1);
+            let reported = states_at(&mut part, &mut w, &author, 2);
+            if seen_working {
+                assert_eq!(reported, vec![AgentState::Unknown]);
+            } else {
+                assert_eq!(reported, vec![], "an idle agent stays idle");
+            }
+            assert_eq!(
+                w.agents[&author].state, then,
+                "seen working: {seen_working}"
+            );
+        }
     }
 
     #[test]
@@ -5690,21 +5644,6 @@ mod tests {
         );
         assert!(screen_of(&handle.fake).contains("- no test for a stopped clock"));
         assert_eq!(part.waiting(), 0);
-    }
-
-    #[test]
-    fn an_idle_agent_whose_runner_cannot_tell_stays_idle() {
-        let mut w = world();
-        let (mut part, handle) = shared();
-        let author = run(&mut part, &mut w, &["cat"]);
-        states_at(&mut part, &mut w, &author, 0);
-        handle
-            .fake
-            .lock()
-            .expect("fake")
-            .no_status(&TerminalId("t1".into()));
-        assert_eq!(states_at(&mut part, &mut w, &author, 1), vec![]);
-        assert_eq!(w.agents[&author].state, AgentState::Idle);
     }
 
     #[test]
@@ -6019,8 +5958,24 @@ mod tests {
         part.adapters[part.terminals[&agent.0].0].id
     }
 
+    /// The setting `runner` set to `name` for every agent, from the file.
+    fn global_runner(w: &mut World, name: &str) {
+        w.apply(&Event::SettingSet {
+            scope: temet_work_core::settings::Scope::Global,
+            role: None,
+            key: "runner".into(),
+            value: temet_work_core::settings::Value::Text(name.into()),
+            by: "file".into(),
+        });
+    }
+
     #[test]
-    fn two_adapters_the_default_runs_until_a_setting_names_the_other() {
+    fn two_adapters_kept_in_order_the_default_runs_until_a_setting_names_the_other_which_must_exist()
+     {
+        let part = two();
+        assert_eq!(part.ids(), ["first", "second"]);
+        assert_eq!(part.id(), "runner");
+
         let mut w = world();
         let mut part = two();
         let first = run(&mut part, &mut w, &["cat"]);
@@ -6036,24 +5991,45 @@ mod tests {
         assert_eq!(held_by(&part, &second), "second");
         assert!(part.screen(&second.0).is_ok());
         assert!(part.screen(&first.0).is_ok());
-    }
 
-    #[test]
-    fn two_adapters_each_judge_only_the_agents_they_hold() {
         let mut w = world();
         let mut part = two();
         let first = run(&mut part, &mut w, &["cat"]);
-        w.apply(&Event::SettingSet {
-            scope: temet_work_core::settings::Scope::Global,
-            role: None,
-            key: "runner".into(),
-            value: temet_work_core::settings::Value::Text("second".into()),
-            by: "file".into(),
-        });
+        global_runner(&mut w, "second");
         let second = run(&mut part, &mut w, &["cat"]);
-        assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
+        assert_eq!(
+            due_here(&mut part, &w, 0).events,
+            vec![],
+            "each judges only the agents it holds"
+        );
         assert_eq!(w.agents[&first].state, AgentState::Idle);
         assert_eq!(w.agents[&second].state, AgentState::Idle);
+
+        let mut w = world();
+        let mut part = two();
+        global_runner(&mut w, "nonesuch");
+        let launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            resume: None,
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        assert!(matches!(
+            carry(&mut part, &run, &w),
+            Outcome::Failed(e) if e.contains("nonesuch") && e.contains("first, second")
+        ));
     }
 
     /// After a restart the part holds no terminal: an agent on the second
@@ -6069,13 +6045,7 @@ mod tests {
             part.add(Box::new(second.clone()));
             part
         };
-        w.apply(&Event::SettingSet {
-            scope: temet_work_core::settings::Scope::Global,
-            role: None,
-            key: "runner".into(),
-            value: temet_work_core::settings::Value::Text("second".into()),
-            by: "file".into(),
-        });
+        global_runner(&mut w, "second");
         let mut before = both();
         let agent = run(&mut before, &mut w, &["cat"]);
         step(&mut before, &mut w, 0);
@@ -6179,41 +6149,6 @@ mod tests {
     }
 
     #[test]
-    fn two_adapters_a_setting_naming_one_the_build_lacks_is_a_problem_listing_the_ones_it_has() {
-        let mut w = world();
-        let mut part = two();
-        w.apply(&Event::SettingSet {
-            scope: temet_work_core::settings::Scope::Global,
-            role: None,
-            key: "runner".into(),
-            value: temet_work_core::settings::Value::Text("nonesuch".into()),
-            by: "file".into(),
-        });
-        let launch = w
-            .launch(
-                &GroupId::new("watch"),
-                Role::Author,
-                &IssueId::new("ankh", "1"),
-                Some(&FolderId::new("f1")),
-            )
-            .expect("launch");
-        let run = Effect::Run {
-            launch: Box::new(launch),
-            before: None,
-            resume: None,
-            program: Program {
-                argv: vec!["cat".into()],
-                env: vec![],
-            },
-            runtime: "fake".into(),
-        };
-        assert!(matches!(
-            carry(&mut part, &run, &w),
-            Outcome::Failed(e) if e.contains("nonesuch") && e.contains("first, second")
-        ));
-    }
-
-    #[test]
     fn a_reminder_follows_the_settings_of_its_agents_issue() {
         let mut w = world();
         let mut part = runners();
@@ -6249,15 +6184,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn keeps_adapters_in_the_order_added() {
-        let mut part = Runners::default();
-        part.add(Box::new(FakeRunner::named("first")));
-        part.add(Box::new(FakeRunner::named("second")));
-        assert_eq!(part.ids(), ["first", "second"]);
-        assert_eq!(part.id(), "runner");
     }
 
     /// Starts the `run` helper's author on a work folder on `machine`.
@@ -6365,7 +6291,8 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_on_another_machine_is_trusted_there_before_its_agent_starts_on_every_start() {
+    fn a_folder_is_trusted_on_its_machine_before_every_start_and_a_start_with_nothing_first_runs_nothing()
+     {
         let fake = FakeRunner::default();
         let calls = fake.calls();
         let mut part = Runners::default();
@@ -6382,6 +6309,34 @@ mod tests {
         assert_eq!(
             calls_of(&calls),
             [trust, "start on far", trust, "start on far"]
+        );
+
+        run_on(&mut part, "far", None);
+        run_on(&mut part, LOCAL, None);
+        assert_eq!(calls_of(&calls)[4..], ["start on far", "start on here"]);
+
+        let outcome = run_on(&mut part, LOCAL, Some(trust_far()));
+        assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+        assert_eq!(
+            calls_of(&calls)[6..],
+            [
+                "exec on here: temet-work trust-folder fake /work",
+                "start on here"
+            ]
+        );
+        let calls = calls.lock().expect("calls");
+        let fake::Call::Exec { program, .. } = &calls[6] else {
+            panic!("{calls:?}");
+        };
+        let bin = std::env::current_exe().expect("exe");
+        let bin = bin.parent().expect("folder").display().to_string();
+        assert!(
+            program
+                .env
+                .iter()
+                .any(|(k, v)| k == "PATH" && v.starts_with(&format!("{bin}:"))),
+            "the folder of the daemon's programs comes first: {:?}",
+            program.env
         );
     }
 
@@ -6770,13 +6725,15 @@ mod tests {
     }
 
     #[test]
-    fn every_machine_with_a_folder_and_this_one_is_read_once_a_minute_with_or_without_a_limit() {
+    fn every_machine_is_read_once_a_minute_at_once_when_its_limit_changes_and_kept_until_it_leaves()
+    {
         assert_eq!(READ_DISK_EVERY_MS, 60_000);
         let fake = FakeRunner::default().prints("-c", DF);
         let calls = fake.calls();
+        let handle = fake.clone();
         let mut part = Runners::default();
         part.add(Box::new(fake));
-        let w = two_machines();
+        let mut w = two_machines();
         due_here(&mut part, &w, 1_000);
         let reads = disk_reads(&calls);
         assert_eq!(reads.len(), 2, "{reads:?}");
@@ -6797,44 +6754,26 @@ mod tests {
         assert_eq!(disk_reads(&calls).len(), 2, "not before a minute");
         due_here(&mut part, &w, 61_000);
         assert_eq!(disk_reads(&calls).len(), 4);
-    }
 
-    #[test]
-    fn a_machine_whose_limit_changes_is_read_at_once() {
-        let fake = FakeRunner::default().prints("-c", DF);
-        let calls = fake.calls();
-        let mut part = Runners::default();
-        part.add(Box::new(fake));
-        let mut w = two_machines();
-        due_here(&mut part, &w, 1_000);
         w.disk_limits.insert(MachineId::new("mac"), 20);
-        due_here(&mut part, &w, 2_000);
+        due_here(&mut part, &w, 62_000);
         let reads = disk_reads(&calls);
-        assert_eq!(reads.len(), 3, "{reads:?}");
-        assert!(reads[2].starts_with("exec on mac: "), "{reads:?}");
-    }
+        assert_eq!(reads.len(), 5, "a changed limit is read at once: {reads:?}");
+        assert!(reads[4].starts_with("exec on mac: "), "{reads:?}");
 
-    #[test]
-    fn a_failed_disk_read_keeps_the_last_reading_and_a_machine_that_leaves_drops_it() {
-        let fake = FakeRunner::default().prints("-c", DF);
-        let handle = fake.clone();
-        let mut part = Runners::default();
-        part.add(Box::new(fake));
-        let mut w = two_machines();
-        due_here(&mut part, &w, 1_000);
         assert_eq!(part.disk_free().len(), 2);
         let handle = handle.exec_fails(RunnerError::Unreached("no route to the mac".into()));
-        due_here(&mut part, &w, 61_000);
+        due_here(&mut part, &w, 122_000);
         let free = part.disk_free();
         assert_eq!(free.len(), 2, "a failed read keeps the last one");
-        assert_eq!(free[&MachineId::new("mac")].read_ms, 1_000);
+        assert_eq!(free[&MachineId::new("mac")].read_ms, 62_000);
         let _ = handle.exec_works().prints("-c", "df: no such file\n");
-        due_here(&mut part, &w, 121_000);
+        due_here(&mut part, &w, 182_000);
         assert_eq!(part.disk_free().len(), 2, "no figure: the last one stays");
         w.apply(&Event::FolderRemoved {
             folder: FolderId::new("f2"),
         });
-        due_here(&mut part, &w, 122_000);
+        due_here(&mut part, &w, 183_000);
         assert_eq!(
             part.disk_free().keys().collect::<Vec<_>>(),
             [&MachineId::new(LOCAL)]
@@ -6956,12 +6895,8 @@ mod tests {
     }
 
     #[test]
-    fn the_read_period_is_a_minute() {
-        assert_eq!(READ_USAGE_EVERY_MS, 60_000);
-    }
-
-    #[test]
     fn a_live_agents_session_is_read_once_a_minute_and_an_ended_agents_not_at_all() {
+        assert_eq!(READ_USAGE_EVERY_MS, 60_000);
         let fake = FakeRunner::default().prints("agent-usage", READING);
         let calls = fake.calls();
         let mut part = Runners::default();
@@ -7026,7 +6961,8 @@ mod tests {
     }
 
     #[test]
-    fn an_account_not_signed_in_is_listed_under_problems_until_a_check_finds_it_signed_in() {
+    fn an_account_not_signed_in_is_a_problem_until_a_check_finds_it_signed_in_and_a_failed_check_never_says_so()
+     {
         let fake = FakeRunner::default().prints(
             "signed-in",
             "{\"signed_in\":false,\"why\":\"fake says loggedIn is not true\"}\n",
@@ -7060,10 +6996,7 @@ mod tests {
         w.sign_in_programs.clear();
         due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS + 2);
         assert_eq!(part.problem(), None);
-    }
 
-    #[test]
-    fn a_check_that_could_not_run_or_answer_never_says_not_signed_in() {
         let unreached = sign_in_found(Err(RunnerError::Unreached("no route to lancre".into())));
         let why = unreached.expect_err("a line");
         assert!(why.starts_with("cannot check the sign-in: "), "{why}");
@@ -7182,48 +7115,6 @@ mod tests {
             })
         );
         assert_eq!(shown.usage.map(|u| u.tokens), Some(1_250_000));
-    }
-
-    #[test]
-    fn a_start_with_nothing_to_run_first_runs_nothing_first() {
-        let fake = FakeRunner::default();
-        let calls = fake.calls();
-        let mut part = Runners::default();
-        part.add(Box::new(fake));
-        run_on(&mut part, "far", None);
-        run_on(&mut part, LOCAL, None);
-        assert_eq!(calls_of(&calls), ["start on far", "start on here"]);
-    }
-
-    #[test]
-    fn a_folder_on_this_machine_is_trusted_by_the_same_program_with_the_daemons_path() {
-        let fake = FakeRunner::default();
-        let calls = fake.calls();
-        let mut part = Runners::default();
-        part.add(Box::new(fake));
-        let outcome = run_on(&mut part, LOCAL, Some(trust_far()));
-        assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
-        assert_eq!(
-            calls_of(&calls),
-            [
-                "exec on here: temet-work trust-folder fake /work",
-                "start on here"
-            ]
-        );
-        let calls = calls.lock().expect("calls");
-        let fake::Call::Exec { program, .. } = &calls[0] else {
-            panic!("{calls:?}");
-        };
-        let bin = std::env::current_exe().expect("exe");
-        let bin = bin.parent().expect("folder").display().to_string();
-        assert!(
-            program
-                .env
-                .iter()
-                .any(|(k, v)| k == "PATH" && v.starts_with(&format!("{bin}:"))),
-            "the folder of the daemon's programs comes first: {:?}",
-            program.env
-        );
     }
 
     #[test]
@@ -7354,7 +7245,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reader_on_a_machine_with_a_checkout_makes_the_readers_folder_its_worktree_before_it_starts()
+    fn a_reader_on_a_machine_with_a_checkout_makes_the_readers_folder_its_worktree_and_elsewhere_uses_it_as_it_is()
      {
         let fake =
             FakeRunner::default().prints("-c", "done 0123456789abcdef0123456789abcdef01234567\n");
@@ -7392,16 +7283,16 @@ mod tests {
                 "start on far".to_string()
             ]
         );
-    }
 
-    #[test]
-    fn a_reader_on_a_machine_with_no_checkout_runs_in_the_folder_as_it_is() {
         let fake = FakeRunner::default();
         let calls = fake.calls();
         let mut part = Runners::default();
         part.add(Box::new(fake));
         let outcome = reader_on(&mut part, "uberwald");
-        assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Done { .. }),
+            "with no checkout it runs in the folder as it is: {outcome:?}"
+        );
         assert_eq!(
             calls_of(&calls),
             [
@@ -7545,7 +7436,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_on_another_machine_reaches_the_daemon_over_ssh() {
+    fn an_agent_elsewhere_reaches_the_daemon_over_ssh_and_a_local_one_keeps_its_environment() {
         let (starts, problem) = start_on("mac", Some("omit"));
         assert_eq!(problem, None);
         let env = env_of(&starts[0]);
@@ -7554,10 +7445,30 @@ mod tests {
         assert!(!env.contains_key("TEMET_WORK_SOCKET"), "{env:?}");
         assert!(!env.contains_key("PATH"), "{env:?}");
         assert!(env.contains_key("TEMET_WORK_AGENT"));
+
+        let (starts, problem) = start_on(LOCAL, Some("omit"));
+        assert_eq!(problem, None);
+        let env = env_of(&starts[0]);
+        assert_eq!(starts[0].machine, None);
+        assert!(!env.contains_key("TEMET_WORK_DAEMON"), "{env:?}");
+        assert!(env["PATH"].contains(':'), "{env:?}");
+        assert!(env.contains_key("TEMET_WORK_AGENT"));
+
+        let (starts, problem) = start_on("mac", None);
+        assert!(starts.is_empty(), "no daemon_host, no start elsewhere");
+        let why = problem.expect("a problem");
+        assert!(
+            why.contains("daemon_host") && why.contains("machine"),
+            "{why}"
+        );
     }
 
     #[test]
-    fn each_secret_is_new_and_made_without_reading_a_file() {
+    fn each_secret_is_new_and_made_without_reading_a_file_and_its_digest_is_sha256_hex() {
+        assert_eq!(
+            digest("abc").0,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         let mut secrets = Secrets {
             seed: Ok([7; 32]),
             made: 0,
@@ -7583,7 +7494,8 @@ mod tests {
     }
 
     #[test]
-    fn the_daemons_own_socket_rides_in_the_address() {
+    fn the_daemon_address_carries_its_socket_a_local_agent_its_path_and_a_relative_socket_is_refused()
+     {
         assert_eq!(
             daemon_env(
                 Some("omit"),
@@ -7595,10 +7507,6 @@ mod tests {
                 "ssh://omit/run/user/1000/temet-work/daemon.sock".to_string()
             )])
         );
-    }
-
-    #[test]
-    fn a_local_agent_gets_the_daemons_own_temet_work_by_its_path() {
         let env = daemon_env(None, None, Some(Path::new("/opt/watch/bin"))).expect("env");
         assert!(
             env.contains(&(
@@ -7618,10 +7526,6 @@ mod tests {
             remote.iter().all(|(k, _)| k != "TEMET_WORK_BIN"),
             "{remote:?}"
         );
-    }
-
-    #[test]
-    fn a_relative_daemon_socket_is_a_problem_for_a_remote_agent_not_a_silent_default() {
         let why = daemon_env(Some("omit"), Some("daemon.sock"), None).expect_err("refused");
         assert!(
             why.contains("TEMET_WORK_SOCKET") && why.contains("absolute"),
@@ -7631,17 +7535,6 @@ mod tests {
             daemon_env(None, Some("daemon.sock"), None).is_ok(),
             "a local agent is unaffected"
         );
-    }
-
-    #[test]
-    fn a_local_agent_keeps_the_environment_it_had() {
-        let (starts, problem) = start_on(LOCAL, Some("omit"));
-        assert_eq!(problem, None);
-        let env = env_of(&starts[0]);
-        assert_eq!(starts[0].machine, None);
-        assert!(!env.contains_key("TEMET_WORK_DAEMON"), "{env:?}");
-        assert!(env["PATH"].contains(':'), "{env:?}");
-        assert!(env.contains_key("TEMET_WORK_AGENT"));
     }
 
     #[test]
@@ -7719,25 +7612,6 @@ mod tests {
             assert!(!shown.contains(secret.as_str()), "{shown}");
         }
         assert!(shown.contains("<hidden>"), "{shown}");
-    }
-
-    #[test]
-    fn a_digest_is_sha256_in_lowercase_hex() {
-        assert_eq!(
-            digest("abc").0,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn no_agent_starts_on_another_machine_without_daemon_host() {
-        let (starts, problem) = start_on("mac", None);
-        assert!(starts.is_empty());
-        let why = problem.expect("a problem");
-        assert!(
-            why.contains("daemon_host") && why.contains("machine"),
-            "{why}"
-        );
     }
 
     /// The problem left once the author of ankh#1, which is being worked on,
@@ -8461,20 +8335,6 @@ mod tests {
     }
 
     #[test]
-    fn persons_stop_answered_gone_or_unknown_ends_the_agent() {
-        for answer in [
-            RunnerError::Gone,
-            RunnerError::Unknown(TerminalId("t1".into())),
-        ] {
-            let (mut w, mut part, handle, author) =
-                persons_stop_refused(&[timed_out(), answer.clone()]);
-            let events = step(&mut part, &mut w, 60_000);
-            assert_eq!(stops(&handle), 2, "{answer:?}");
-            assert!(ended(&events, &author), "{answer:?}: {events:?}");
-        }
-    }
-
-    #[test]
     fn persons_stop_that_works_ends_the_agent_and_removes_its_terminal() {
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
@@ -8557,31 +8417,38 @@ mod tests {
         assert_eq!(part.waiting(), 0, "what waited for it is dropped");
     }
 
-    /// A stop of the loop's that fails, then is answered with `answer` at the
-    /// minute: the retries end and the agent is reported ended.
-    fn retry_answered(answer: RunnerError) {
-        let (mut w, mut part, handle, author, _) = stop_refused(&[timed_out(), answer.clone()]);
-        let events = step(&mut part, &mut w, 60_000);
-        assert_eq!(stops(&handle), 2, "{answer:?}");
-        assert!(ended(&events, &author), "{answer:?}: {events:?}");
-        assert!(
-            matches!(part.screen(&author.0), Err(RunnerError::Unknown(_))),
-            "{answer:?}: its terminal is dropped"
-        );
-        for at in [62_000, 120_000, 180_000] {
-            assert_eq!(step(&mut part, &mut w, at), [], "{answer:?} at {at} ms");
+    #[test]
+    fn a_refused_stop_of_the_loops_or_a_persons_answered_gone_or_unknown_at_the_minute_ends_the_agent()
+     {
+        for person in [false, true] {
+            for answer in [
+                RunnerError::Gone,
+                RunnerError::Unknown(TerminalId("t1".into())),
+            ] {
+                let case = format!(
+                    "{} stop, {answer:?}",
+                    if person { "a person's" } else { "the loop's" }
+                );
+                let refusals = [timed_out(), answer];
+                let (mut w, mut part, handle, author) = if person {
+                    persons_stop_refused(&refusals)
+                } else {
+                    let (w, part, handle, author, _) = stop_refused(&refusals);
+                    (w, part, handle, author)
+                };
+                let events = step(&mut part, &mut w, 60_000);
+                assert_eq!(stops(&handle), 2, "{case}");
+                assert!(ended(&events, &author), "{case}: {events:?}");
+                assert!(
+                    matches!(part.screen(&author.0), Err(RunnerError::Unknown(_))),
+                    "{case}: its terminal is dropped"
+                );
+                for at in [62_000, 120_000, 180_000] {
+                    assert_eq!(step(&mut part, &mut w, at), [], "{case} at {at} ms");
+                }
+                assert_eq!(stops(&handle), 2, "{case}: no more tries");
+            }
         }
-        assert_eq!(stops(&handle), 2, "{answer:?}: no more tries");
-    }
-
-    #[test]
-    fn stop_agent_retry_answered_gone_ends_the_agent() {
-        retry_answered(RunnerError::Gone);
-    }
-
-    #[test]
-    fn stop_agent_retry_answered_unknown_ends_the_agent() {
-        retry_answered(RunnerError::Unknown(TerminalId("t1".into())));
     }
 
     #[test]
@@ -9571,33 +9438,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_is_removed_a_minute_after_a_stop_that_failed_and_not_sooner() {
-        let t1 = TerminalId("t1".into());
-        let (mut w, mut part, handle, author) = working_author(0);
-        let before = screen_of(&handle.fake);
-        {
-            let mut fake = handle.fake.lock().expect("lock");
-            fake.lose_to_shell(&t1);
-            fake.fail_next_stop(RunnerError::Other("t1 is still live after kill".into()));
-        }
-        let polled = step(&mut part, &mut w, 1_000);
-        assert!(ended_lost(&polled, &author), "{polled:?}");
-        assert_eq!(stops(&handle), 1);
-        for at in [2_000, 30_000, 60_999] {
-            step(&mut part, &mut w, at);
-            assert_eq!(stops(&handle), 1, "tried again at {at} ms");
-        }
-        step(&mut part, &mut w, 61_000);
-        assert_eq!(stops(&handle), 2, "a minute after the first");
-        for at in [62_000, 121_000, 181_000, 600_000] {
-            step(&mut part, &mut w, at);
-        }
-        assert_eq!(stops(&handle), 2, "stopped");
-        assert_eq!(screen_of(&handle.fake), before, "typed into the shell");
-    }
-
-    #[test]
-    fn the_shell_removal_backs_off_after_each_refusal() {
+    fn the_shell_removal_is_tried_a_minute_after_a_refusal_and_backs_off_after_each_one() {
         let t1 = TerminalId("t1".into());
         let (mut w, mut part, handle, author) = working_author(0);
         let before = screen_of(&handle.fake);
@@ -9615,7 +9456,7 @@ mod tests {
                 .enumerate()
                 .all(|(n, pair)| pair[1] - pair[0] == STOP_AGAIN_MS * (1 << n))
         );
-        let mut polls: Vec<u64> = (0..54).map(|k| 1_000 + k * 10_000).collect();
+        let mut polls: Vec<u64> = (0..60).map(|k| 1_000 + k * 10_000).collect();
         polls.extend(tries[1..].iter().map(|t| t - 1));
         polls.sort_unstable();
         for at in polls {
@@ -10184,7 +10025,8 @@ mod tests {
     }
 
     #[test]
-    fn a_feed_that_is_not_following_is_opened_by_one_try_at_a_time_a_few_seconds_apart() {
+    fn a_feed_not_following_is_opened_one_try_at_a_time_less_often_while_closed_and_afresh_once_open()
+     {
         let watched = Watched::default();
         watched
             .stopped_following
@@ -10194,26 +10036,30 @@ mod tests {
         let w = world();
         disks_read(&mut part, &w);
         let first = part.due(&w, 0);
-        assert_eq!(first.work.len(), 1);
+        assert_eq!(first.work.len(), 1, "the first try");
         assert!(part.due(&w, 1).work.is_empty(), "one try at a time");
         for work in first.work {
-            assert_eq!(settle_all(&mut part, &w, 10, work), []);
+            assert_eq!(settle_all(&mut part, &w, 10, work), [], "the first try");
         }
         assert_eq!(watched.follows.load(std::sync::atomic::Ordering::SeqCst), 1);
         let due = part.due(&w, 20);
-        assert!(due.work.is_empty());
-        assert_eq!(due.next_ms, Some(10 + FOLLOW_AGAIN_MS));
-        assert_eq!(part.due(&w, 10 + FOLLOW_AGAIN_MS).work.len(), 1);
-    }
+        assert!(due.work.is_empty(), "a few seconds apart");
+        assert_eq!(
+            due.next_ms,
+            Some(10 + FOLLOW_AGAIN_MS),
+            "a few seconds apart"
+        );
+        assert_eq!(
+            part.due(&w, 10 + FOLLOW_AGAIN_MS).work.len(),
+            1,
+            "the second try"
+        );
 
-    #[test]
-    fn a_feed_that_stays_closed_is_tried_less_often_and_one_that_opens_starts_over() {
         use std::sync::atomic::Ordering::SeqCst;
         let watched = Watched::default();
         watched.stopped_following.store(true, SeqCst);
         let mut part = Runners::default();
         part.add(Box::new(watched.clone()));
-        let w = world();
         disks_read(&mut part, &w);
         let mut now = 0;
         let mut waits = Vec::new();
@@ -10229,17 +10075,22 @@ mod tests {
         }
         assert_eq!(
             waits,
-            [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]
+            [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000],
+            "tried less often while it stays closed"
         );
         watched.stopped_following.store(false, SeqCst);
-        assert!(part.due(&w, now).work.is_empty());
+        assert!(part.due(&w, now).work.is_empty(), "open: no try");
         watched.stopped_following.store(true, SeqCst);
         let due = part.due(&w, now);
-        assert_eq!(due.work.len(), 1);
+        assert_eq!(due.work.len(), 1, "closed again");
         for work in due.work {
-            assert_eq!(settle_all(&mut part, &w, now, work), []);
+            assert_eq!(settle_all(&mut part, &w, now, work), [], "closed again");
         }
-        assert_eq!(part.due(&w, now).next_ms, Some(now + FOLLOW_AGAIN_MS));
+        assert_eq!(
+            part.due(&w, now).next_ms,
+            Some(now + FOLLOW_AGAIN_MS),
+            "the wait starts over"
+        );
     }
 
     #[test]
@@ -10547,7 +10398,7 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_that_starts_for_an_agent_stopped_meanwhile_is_stopped() {
+    fn a_start_send_or_stop_that_comes_back_for_an_agent_that_ended_meanwhile_changes_nothing() {
         let (mut part, handle) = shared();
         let mut w = world();
         let launch = w
@@ -10559,7 +10410,7 @@ mod tests {
             )
             .expect("launch");
         let agent = launch.agent.clone();
-        let run = Effect::Run {
+        let start = Effect::Run {
             launch: Box::new(launch),
             before: None,
             resume: None,
@@ -10569,7 +10420,7 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+        let Outcome::Later { events, work } = part.carry_out(&start, &w, 0) else {
             panic!("the start is work");
         };
         apply(&mut w, &events);
@@ -10579,19 +10430,16 @@ mod tests {
         let Outcome::Done { events, .. } = part.carry_out(&stop, &w, 0) else {
             panic!("ended at once");
         };
-        assert!(ended(&events, &agent), "{events:?}");
+        assert!(ended(&events, &agent), "start: {events:?}");
         apply(&mut w, &events);
         assert_eq!(
             settle_all(&mut part, &w, 0, work),
             [],
-            "nothing more to say"
+            "start: nothing more to say"
         );
-        assert_eq!(stops(&handle), 1, "its terminal is stopped");
-        assert!(part.terminals.is_empty());
-    }
+        assert_eq!(stops(&handle), 1, "start: its terminal is stopped");
+        assert!(part.terminals.is_empty(), "start");
 
-    #[test]
-    fn a_send_that_comes_back_for_an_agent_that_ended_meanwhile_changes_nothing() {
         let (mut part, _handle) = shared();
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
@@ -10608,12 +10456,9 @@ mod tests {
             state: AgentState::Ended,
             lost: false,
         });
-        assert_eq!(settle_all(&mut part, &w, 0, work), [], "no told");
-        assert_eq!(part.waiting(), 0);
-    }
+        assert_eq!(settle_all(&mut part, &w, 0, work), [], "send: no told");
+        assert_eq!(part.waiting(), 0, "send");
 
-    #[test]
-    fn a_stop_that_comes_back_for_an_agent_that_ended_meanwhile_is_taken_quietly() {
         let (mut part, handle) = shared();
         let mut w = world();
         disks_read(&mut part, &w);
@@ -10632,12 +10477,16 @@ mod tests {
             state: AgentState::Ended,
             lost: false,
         });
-        assert_eq!(settle_all(&mut part, &w, 0, work), []);
-        assert_eq!(stops(&handle), 1);
-        assert!(part.terminals.is_empty());
+        assert_eq!(
+            settle_all(&mut part, &w, 0, work),
+            [],
+            "stop: taken quietly"
+        );
+        assert_eq!(stops(&handle), 1, "stop");
+        assert!(part.terminals.is_empty(), "stop");
         assert!(
             part.due(&w, STOP_AGAIN_MS).work.is_empty(),
-            "nothing tried again"
+            "stop: nothing tried again"
         );
     }
 
