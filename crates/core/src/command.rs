@@ -216,7 +216,7 @@ pub enum Command {
         #[serde(default)]
         role: Option<Role>,
     },
-    /// The arbiter's ruling once review rounds ran out.
+    /// The arbiter's ruling on a disputed review.
     Rule {
         /// The issue.
         issue: IssueId,
@@ -1149,7 +1149,8 @@ impl World {
                     from_role: Role::Arbiter,
                     to,
                     text: format!(
-                        "The arbiter's ruling on {issue}, final: {verdict}.\n{}",
+                        "{}{issue}, final: {verdict}.\n{}",
+                        crate::brief::RULING,
                         decision.reason
                     ),
                     at: 0,

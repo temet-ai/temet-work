@@ -77,6 +77,16 @@ fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_through_restarts() {
     assert_eq!(db.events_of("Held"), 1);
 }
 
+#[test]
+fn the_new_review_rules_are_recorded_once_through_restarts() {
+    let db = Database::new();
+    let dir = dir("start-loop-rules");
+    for _ in 0..3 {
+        db.round_here(&dir, "", false).expect("a round");
+    }
+    assert_eq!(db.events_of("LoopRulesChanged"), 1);
+}
+
 /// A person's model for ankh's reviewers, in a log in the old shape, is no longer
 /// read: the start names it once, with where it is and who set it, and goes on.
 #[test]

@@ -185,6 +185,9 @@ pub struct World {
     /// What each project's own `.temet-work/config.toml` said at the head of its
     /// default branch, as last read ([`Event::ProjectFileRead`]).
     pub project_files: BTreeMap<ProjectId, crate::files::ProjectFileState>,
+    /// The keys no longer read that each project's applied file gives, with the
+    /// commit it was read at. Kept in memory only.
+    pub ignored_keys: BTreeMap<ProjectId, (String, Vec<String>)>,
     /// What the build's services offer for the settings that name one, put in by
     /// the host. It is not built from events.
     pub catalog: BTreeMap<String, crate::settings::Choice>,
@@ -2452,6 +2455,7 @@ impl World {
             self.stopped_issues
                 .retain(|id, _| id.project != p || self.issues.contains_key(id));
             self.project_files.remove(&p);
+            self.ignored_keys.remove(&p);
         }
         out.retain(|_| true);
         out

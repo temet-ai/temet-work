@@ -500,6 +500,7 @@ impl World {
             settings: _,
             plain_models: _,
             project_files: _,
+            ignored_keys: _,
             milestones: _,
             updated: _,
             held: _,

@@ -1381,9 +1381,6 @@ pub struct ProjectFileState {
     /// Only that event moves it, so a report that failed is listed again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<String>,
-    /// A line for each key of the applied file that is no longer read.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ignored: Vec<String>,
 }
 
 impl crate::world::World {
@@ -1426,7 +1423,13 @@ impl crate::world::World {
         };
         state.error = None;
         state.applied = Some(commit.to_string());
-        state.ignored.clone_from(&file.ignored);
+        if file.ignored.is_empty() {
+            self.ignored_keys.remove(project);
+        } else {
+            self.ignored_keys
+                .insert(project.clone(), (commit.to_string(), file.ignored.clone()));
+        }
+        let state = self.project_files.entry(project.clone()).or_default();
         state.tracker = file
             .tracker
             .clone()
@@ -1506,16 +1509,15 @@ impl crate::world::World {
                 format!("{why}; {kept}"),
             ))
         });
-        let ignored = self.project_files.iter().filter_map(|(p, s)| {
-            let applied = s.applied.as_ref().filter(|_| !s.ignored.is_empty())?;
-            Some((
+        let ignored = self.ignored_keys.iter().map(|(p, (commit, lines))| {
+            (
                 format!(
                     "{p}'s {} at {}, a key no longer read",
                     File::Project.path(),
-                    short(applied)
+                    short(commit)
                 ),
-                format!("{}; remove it from the file", s.ignored.join("; ")),
-            ))
+                format!("{}; remove it from the file", lines.join("; ")),
+            )
         });
         errors.chain(ignored).collect()
     }

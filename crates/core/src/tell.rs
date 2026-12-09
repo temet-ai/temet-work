@@ -304,7 +304,9 @@ impl World {
                     }));
                 }
                 Some(_) => {}
-                None if self.needs(i, role) || self.stopped_issues.contains_key(issue) => {}
+                None if self.needs(i, role)
+                    || self.stopped_issues.contains_key(issue)
+                    || !unheard.iter().any(|m| crate::brief::asks_answer(&m.text)) => {}
                 None => {
                     if let Ok(last) = self.call_of(issue, role) {
                         out.push(Effect::StartAgent {

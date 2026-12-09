@@ -206,6 +206,53 @@ fn a_ruling_sends_a_message_that_asks_no_answer_to_each_running_agent_of_the_iss
 }
 
 #[test]
+fn a_ruling_waiting_for_a_reviewer_that_ended_starts_no_reviewer() {
+    let mut w = arbitrating();
+    rule(&mut w, "1 upheld: the dusk test fails\n2 rejected: no bell");
+    w.apply(&crate::tell::tests::ended("reviewer-1"));
+    assert!(!w.missing().start.iter().any(starts_a_reviewer));
+    assert!(!w.deliveries(&watch_12()).iter().any(|e| matches!(
+        e,
+        Effect::StartAgent {
+            role: Role::Reviewer,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does() {
+    for text in [
+        "ok",
+        "OK.",
+        "done 1a2b3c",
+        "Done: 1a2b3c",
+        "The arbiter's ruling on watch#12, final: it merges.",
+    ] {
+        assert!(!crate::brief::asks_answer(text), "{text}");
+    }
+    for text in [
+        "okay, why the bell?",
+        "no: the dusk test passes",
+        "Is the lamp lit at dusk?",
+    ] {
+        assert!(crate::brief::asks_answer(text), "{text}");
+    }
+    let question = crate::model::Message {
+        n: 1,
+        issue: watch_12(),
+        from: agent("arbiter-1"),
+        from_role: Role::Arbiter,
+        to: Role::Author,
+        text: "Is the lamp lit at dusk?".into(),
+        at: 0,
+        heard_by: None,
+        not_heard: None,
+    };
+    assert!(crate::brief::told(&question).contains("Answer it before you go on"));
+}
+
+#[test]
 fn an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue() {
     let (mut w, mut log) = in_review();
     let blocked = Event::ReviewFinished {

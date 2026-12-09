@@ -60,7 +60,8 @@ temet-work ready ISSUE PULL|REPO=PULL...     the pull request is open and the ch
                                             --reply TEXT once for each of its points
 temet-work review ISSUE approve
 temet-work review ISSUE block POINT...      what to fix, one argument each; --failed N
-                                            for each check that does not hold, and
+                                            for each check that does not hold (a block
+                                            with none counts as an approve), and
                                             --open N for each point of the round before
                                             still not dealt with, each counted from 1; on
                                             an issue that changes several repositories,

@@ -805,8 +805,7 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
 /// followed by the command that answers it.
 pub fn told(message: &crate::model::Message) -> String {
     let issue = &message.issue;
-    let first = message.text.split_whitespace().next().unwrap_or_default();
-    if message.from_role == Role::Arbiter || matches!(first, "ok" | "done") {
+    if !asks_answer(&message.text) {
         return format!(
             "Message {n} on {issue} from {from}, its {role}, which asks for no answer:\n{text}",
             n = message.n,
@@ -824,6 +823,21 @@ pub fn told(message: &crate::model::Message) -> String {
         role = message.from_role.name(),
         text = message.text,
     )
+}
+
+/// How an arbiter's ruling sent to the issue's running agents begins.
+pub const RULING: &str = "The arbiter's ruling on ";
+
+/// Whether a message of `text` asks its reader for an answer: all but a ruling
+/// ([`RULING`]) and one whose first word is ok or done, in any case.
+pub fn asks_answer(text: &str) -> bool {
+    let first = text
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(|c: char| c.is_ascii_punctuation())
+        .to_ascii_lowercase();
+    !(text.starts_with(RULING) || first == "ok" || first == "done")
 }
 
 /// [`told`] as it reaches an agent of `issue` now: an author whose issue is in
