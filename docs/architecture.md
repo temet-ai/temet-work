@@ -521,7 +521,9 @@ The instruction text both systems give a session is built the same way from the 
   the `---` header), then a blank line, then the stage's `brief`.
 - An arbiter of such a stage is told the body of the role file its `arbiter` names.
 
-Each part is trimmed, and a missing part is left out. temet-workd maps each stage to a step of
+Each part is trimmed, and a missing part is left out. A role the project's stage file gives
+no text, such as the arbiter of a review stage that names none, is told the default set's text
+for that role, after a sentence saying so (`temet_work_core::flow::unnamed_role`). temet-workd maps each stage to a step of
 its loop by the stage's kind, as TemeT classifies it: a session stage with `checkout =
 "worktree"` is the author's step, any other session stage before it is the refiner's (the
 plan), a stage with `reviewers` after the author's step is review, with its `arbiter` the

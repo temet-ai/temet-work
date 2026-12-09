@@ -301,6 +301,27 @@ fn a_flow_whose_author_works_in_no_worktree_keeps_its_review_and_a_broken_one_is
 }
 
 #[test]
+fn a_review_stage_that_names_no_arbiter_gives_the_arbiter_the_default_arbiters_text() {
+    let flow = "[[stage]]\nname = \"build\"\ncheckout = \"worktree\"\nbrief = \"Build it.\"\n\
+                [[stage]]\nname = \"review\"\nreviewers = [\"vimes\"]\nbrief = \"Judge it.\"\n";
+    let w = watch(Some(&[(FILE.to_string(), flow.to_string())]));
+    let arbiter = w.stage_text(&six(), &ankh(), Role::Arbiter);
+    let default = DEFAULT_AGENTS
+        .iter()
+        .find(|(n, _)| *n == "arbiter")
+        .map(|(_, t)| body(t))
+        .unwrap();
+    assert!(
+        arbiter.starts_with(&format!("{}\n\n{default}", unnamed_role("arbiter"))),
+        "{arbiter}"
+    );
+    assert!(!arbiter.contains(ON_DEFAULT), "{arbiter}");
+    let reviewer = w.stage_text(&six(), &ankh(), Role::Reviewer);
+    assert!(reviewer.starts_with("Judge it."), "{reviewer}");
+    assert!(!reviewer.contains("stages/default"), "{reviewer}");
+}
+
+#[test]
 fn a_role_files_header_is_left_out_of_its_body() {
     assert_eq!(body("---\nname: x\n---\n\nSay it.\n"), "Say it.");
     assert_eq!(body("No header.\n"), "No header.");

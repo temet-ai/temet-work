@@ -39,6 +39,15 @@ pub const DEFAULT_AGENTS: [(&str, &str); 4] = [
 pub const ON_DEFAULT: &str = "This project has no .temet/flow.toml, so it runs on the default \
 stages from temet-work's stages/default/; `temet flow . init` copies them into the project.";
 
+/// What the prompt of a role the project's stage file gives no text says, before
+/// the default set's text for that role.
+pub fn unnamed_role(role: &str) -> String {
+    format!(
+        "This project's .temet/flow.toml gives the {role} no instructions, so the {role} is \
+         told the default from temet-work's stages/default/."
+    )
+}
+
 /// What a stage does, by the keys it sets, as TemeT reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -429,6 +438,13 @@ impl World {
         let said = flow.instruction(role, &agents);
         if !said.is_empty() {
             parts.push(said);
+        } else if !default {
+            let (flow, agents) = default_set();
+            let said = flow.instruction(role, &agents);
+            if !said.is_empty() {
+                parts.push(unnamed_role(role.name()));
+                parts.push(said);
+            }
         }
         if matches!(
             role,
