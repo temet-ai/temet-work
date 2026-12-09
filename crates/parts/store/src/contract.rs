@@ -589,6 +589,12 @@ pub trait Store: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// A round trip to the store that reads and writes nothing: Ok when the
+    /// store answered.
+    fn ping(&self) -> Call<'_, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Keeps `batches` in order, all or none, once durable. It keeps nothing when another daemon
     /// holds or took over a written stream's claim, or a stream's last number in a shared store is
     /// not [`expected`]; the refusal names that claim or stream, as [`refused_on`] reads it.

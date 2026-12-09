@@ -634,6 +634,12 @@ impl Daemon {
         self.public.subscribe()
     }
 
+    /// What the status page asks `/health` of: a round trip to the store that
+    /// writes nothing, and no way to commit.
+    pub fn store_check(&self) -> crate::web::Health {
+        crate::web::Health::new(self.keep.pinger())
+    }
+
     /// The state, before the loop starts.
     pub fn host(&mut self) -> &mut Host {
         &mut self.host

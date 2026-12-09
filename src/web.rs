@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use temet_work_core::public::PublicView;
@@ -35,6 +36,13 @@ const WRITE_WITHIN: Duration = Duration::from_secs(10);
 /// it was opened with is no longer the page's.
 const KEEPALIVE: Duration = Duration::from_secs(15);
 
+/// How long `/health` waits for the store.
+const HEALTH_WITHIN: Duration = Duration::from_secs(2);
+
+/// How long a store round trip that `/health` stopped waiting for may go on
+/// before its thread gives up.
+const PING_ENDS: Duration = Duration::from_secs(60);
+
 /// How the page is served. [`Serving::new`] gives the daemon's.
 #[derive(Clone, Debug)]
 pub struct Serving {
@@ -50,6 +58,50 @@ pub struct Serving {
     /// The time now, in milliseconds since 1970: each view is served as at it
     /// ([`PublicView::at`]).
     pub clock: fn() -> u64,
+    /// What `/health` asks the store; none answers that the store is fine.
+    pub health: Option<Health>,
+    /// How long `/health` waits for the store before it answers 503.
+    pub health_within: Duration,
+}
+
+/// The store, as `/health` asks it: one round trip at a time, which writes nothing.
+#[derive(Clone)]
+pub struct Health {
+    ping: crate::writer::Pinger,
+    in_flight: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for Health {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Health")
+    }
+}
+
+impl Health {
+    /// A check that runs `ping` for each request.
+    pub fn new(ping: crate::writer::Pinger) -> Self {
+        Self {
+            ping,
+            in_flight: Arc::default(),
+        }
+    }
+
+    /// Whether the store answered within `wait`. A round trip that has not
+    /// ended counts as no answer, and no other starts until it does.
+    fn answers(&self, wait: Duration) -> bool {
+        if self.in_flight.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ping = (self.ping)();
+        let flag = Arc::clone(&self.in_flight);
+        std::thread::spawn(move || {
+            let out = within(ping, PING_ENDS);
+            flag.store(false, Ordering::SeqCst);
+            let _ = tx.send(out);
+        });
+        matches!(rx.recv_timeout(wait), Ok(Some(Ok(()))))
+    }
 }
 
 impl Serving {
@@ -62,6 +114,8 @@ impl Serving {
             head_within: HEAD_WITHIN,
             keepalive: KEEPALIVE,
             clock: crate::daemon::now_ms,
+            health: None,
+            health_within: HEALTH_WITHIN,
         }
     }
 }
@@ -315,6 +369,40 @@ fn answer(mut stream: TcpStream, serving: &Serving, views: Views) {
         .filter(|t| !t.contains('&'));
     let carried = head.bearer.as_deref().or(head.cookie.as_deref());
     let plain = "text/plain; charset=utf-8";
+    if head.path == "/health" {
+        let head_only = head.method == "HEAD";
+        if head.method != "GET" && !head_only {
+            respond(
+                &mut stream,
+                "405 Method Not Allowed",
+                "Allow: GET, HEAD\r\n",
+                plain,
+                b"",
+                false,
+            );
+        } else if !head.query.is_empty() {
+            respond(&mut stream, "404 Not Found", "", plain, b"", head_only);
+        } else {
+            let fine = serving
+                .health
+                .as_ref()
+                .is_none_or(|h| h.answers(serving.health_within));
+            let (status, body) = if fine {
+                ("200 OK", r#"{"store":"ok"}"#)
+            } else {
+                ("503 Service Unavailable", r#"{"store":"no answer"}"#)
+            };
+            respond(
+                &mut stream,
+                status,
+                "",
+                "application/json",
+                body.as_bytes(),
+                head_only,
+            );
+        }
+        return;
+    }
     let right = |t: &str| !token.is_empty() && same(t, &token);
     if !carried.is_some_and(right) && !from_query.is_some_and(right) {
         respond(
