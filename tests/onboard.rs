@@ -208,10 +208,10 @@ fn add(dir: &Path, a: AddAnswers, host: &Fake, print: bool) -> Result<Added, Str
     onboard::add(a, &machine, MACHINE, host, None, print)
 }
 
-/// One `rota` repository with Cargo.lock and a workflow serves add given its address and
-/// a path to clone into, then add from its checkout.
+/// One `rota` repository with Cargo.lock and a workflow serves add from its checkout,
+/// then add given its address and a path to clone into.
 #[test]
-fn given_a_repository_add_clones_it_where_the_answer_says_and_a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file()
+fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file_and_given_a_repository_add_clones_it_where_the_answer_says()
  {
     let dir = folder("rust");
     let rota = fixture(
@@ -222,31 +222,6 @@ fn given_a_repository_add_clones_it_where_the_answer_says_and_a_rust_project_wit
             (".github/workflows/ci.yml", "on: push\n"),
         ],
     );
-    let cloner = Fake {
-        dir: dir.clone(),
-        ..Fake::default()
-    };
-    let into = dir.join("elsewhere").join("rota");
-    let a = onboard::answers(&[
-        "github:ankh-morpork/rota".into(),
-        "--path".into(),
-        into.to_string_lossy().into_owned(),
-        "--authors".into(),
-        "1".into(),
-        "--group".into(),
-        "night".into(),
-    ])
-    .unwrap()
-    .0;
-    let cloned = add(&dir, a, &cloner, false).expect("added from the address");
-    assert!(into.join("Cargo.lock").is_file());
-    assert!(
-        cloned
-            .said
-            .iter()
-            .any(|s| s.starts_with("cloned github:ankh-morpork/rota"))
-    );
-
     let host = Fake {
         dir: dir.clone(),
         ..Fake::default()
@@ -301,6 +276,31 @@ fn given_a_repository_add_clones_it_where_the_answer_says_and_a_rust_project_wit
         .expect("listed");
     assert_eq!(p.path, rota.to_string_lossy());
     assert!(config.groups[0].projects.contains(&"rota".to_string()));
+
+    let cloner = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let into = dir.join("elsewhere").join("rota");
+    let a = onboard::answers(&[
+        "github:ankh-morpork/rota".into(),
+        "--path".into(),
+        into.to_string_lossy().into_owned(),
+        "--authors".into(),
+        "1".into(),
+        "--group".into(),
+        "night".into(),
+    ])
+    .unwrap()
+    .0;
+    let cloned = add(&dir, a, &cloner, false).expect("added from the address");
+    assert!(into.join("Cargo.lock").is_file());
+    assert!(
+        cloned
+            .said
+            .iter()
+            .any(|s| s.starts_with("cloned github:ankh-morpork/rota"))
+    );
 }
 
 /// One `ledger` repository with uv.lock and a workflow serves `add --print` from its
