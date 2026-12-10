@@ -961,7 +961,12 @@ fn true_here(file: &std::path::Path, text: String, check_here: bool) -> Result<S
         // The loop's own check says why it does not parse.
         return Ok(text);
     };
-    let untrue = crate::check::untrue(&config, &crate::check::Local, &crate::agent_program);
+    let untrue = crate::check::untrue(
+        &config,
+        &crate::check::Local,
+        &crate::agent_program,
+        &crate::sandbox_programs,
+    );
     if untrue.is_empty() {
         Ok(text)
     } else {

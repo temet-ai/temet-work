@@ -32,7 +32,15 @@ pub trait Here {
     fn project_file(&self, path: &Path) -> Result<(String, Option<String>), String>;
     /// Whether anything is at `path`.
     fn exists(&self, path: &Path) -> bool;
+    /// This machine's system, as Rust names it (`linux`, `macos`).
+    fn os(&self) -> &'static str;
+    /// Whether `program` is in a folder on `PATH`. Nothing is run.
+    fn installed(&self, program: &str) -> bool;
 }
+
+/// What a runtime's sandbox needs on a system ([`crate::sandbox_programs`]):
+/// given the runtime's id and the system, the programs.
+pub type Needs<'a> = &'a dyn Fn(&str, &str) -> Vec<String>;
 
 /// This machine.
 pub struct Local;
@@ -60,6 +68,15 @@ fn git(path: &Path, args: &[&str]) -> Result<String, String> {
 impl Here for Local {
     fn exists(&self, path: &Path) -> bool {
         path.exists() || path.is_symlink()
+    }
+
+    fn os(&self) -> &'static str {
+        std::env::consts::OS
+    }
+
+    fn installed(&self, program: &str) -> bool {
+        std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
     }
 
     fn origin(&self, path: &Path) -> Result<String, String> {
@@ -149,6 +166,7 @@ fn sample(a: &AgentConf, permission: &str) -> Brief {
         session_id: None,
         compact_at: None,
         subagent_model: None,
+        sandbox: None,
     }
 }
 
@@ -183,12 +201,15 @@ pub fn checks_here() -> bool {
 pub const CHECK_HERE: &str = "TEMET_WORK_CHECK_HERE";
 
 /// Each value of `config` that is not true of this machine: a checkout that is
-/// missing or not the project's repository, or an agent whose program does not
-/// run here. `program` gives the program a brief would start.
+/// missing or not the project's repository, an agent whose program does not
+/// run here, or a role whose agents run in their runtime's sandbox here when a
+/// program that sandbox needs is not installed. `program` gives the program a
+/// brief would start, and `needs` the programs a runtime's sandbox needs.
 pub fn untrue(
     config: &Config,
     here: &dyn Here,
     program: &dyn Fn(&Brief) -> Result<Program, String>,
+    needs: Needs,
 ) -> Vec<String> {
     let mut out = Vec::new();
     for p in &config.projects {
@@ -233,6 +254,73 @@ pub fn untrue(
             }
         }
     }
+    out.extend(sandbox_untrue(config, here, needs));
+    out
+}
+
+/// One line for each program a role's sandbox needs on this machine that is
+/// not installed, for each group whose agents of that role run in their
+/// runtime's sandbox (`sandbox`) on this machine: where `machine` is unset or
+/// `local` for the role. The settings are read as the machine file gives them,
+/// at each of the group's projects and areas and each of its milestones there;
+/// one set by a person or a project's own file is not seen, and an agent whose
+/// sandbox cannot start ends at its start instead.
+fn sandbox_untrue(config: &Config, here: &dyn Here, needs: Needs) -> Vec<String> {
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::settings::{SANDBOX, Scope};
+    use temet_work_core::world::LOCAL;
+    let world = World::default()
+        .replay_onto(&config.events(&World::default()))
+        .0;
+    let os = here.os();
+    let mut out = Vec::new();
+    for g in &config.groups {
+        let mut scopes: Vec<Scope> = Vec::new();
+        for (id, area) in g
+            .projects
+            .iter()
+            .map(|p| (p, false))
+            .chain(g.areas.iter().map(|a| (a, true)))
+        {
+            let of = ProjectId::new(id);
+            scopes.extend(g.milestones.iter().map(|m| Scope::Milestone {
+                of: of.clone(),
+                name: m.clone(),
+            }));
+            scopes.push(if area {
+                Scope::Area(of)
+            } else {
+                Scope::Project(of)
+            });
+        }
+        if scopes.is_empty() {
+            scopes.push(Scope::Global);
+        }
+        for (role, agent) in config.agents_of(g) {
+            let here_in_sandbox = scopes.iter().any(|s| {
+                let on = matches!(
+                    world.resolve(s, Some(role), SANDBOX).map(|r| r.value),
+                    Some(Value::Flag(true))
+                );
+                let machine = world.text_at(s, Some(role), "machine");
+                on && machine.as_deref().is_none_or(|m| m == LOCAL)
+            });
+            if !here_in_sandbox {
+                continue;
+            }
+            for program in needs(&agent.runtime, os)
+                .iter()
+                .filter(|p| !here.installed(p))
+            {
+                out.push(format!(
+                    "group {}: its {} agents run in their runtime's sandbox (sandbox) on this \
+                     machine, which needs {program}; it is not on PATH",
+                    g.id,
+                    role.name()
+                ));
+            }
+        }
+    }
     out
 }
 
@@ -243,6 +331,7 @@ pub fn check(
     world: &World,
     here: &dyn Here,
     program: &dyn Fn(&Brief) -> Result<Program, String>,
+    needs: Needs,
 ) -> Report {
     let mut r = Report::default();
     let config = match Config::parse(text) {
@@ -404,7 +493,7 @@ pub fn check(
             text.push_str(&format!("  {}: {}\n", v.id, pieces.join("; ")));
         }
     }
-    r.untrue.extend(untrue(&config, here, program));
+    r.untrue.extend(untrue(&config, here, program, needs));
     if r.untrue.is_empty() {
         text.push_str("Every value is true of this machine.\n");
     } else {
@@ -451,6 +540,110 @@ mod tests {
         fn project_file(&self, _: &Path) -> Result<(String, Option<String>), String> {
             Ok(("4f1c0a2e9b7d3c5a1e0f".into(), self.file.map(String::from)))
         }
+        fn os(&self) -> &'static str {
+            "linux"
+        }
+        fn installed(&self, program: &str) -> bool {
+            self.programs.contains(&program)
+        }
+    }
+
+    /// [`Fake`] on the system `os`, with only `installed` on `PATH`.
+    struct On {
+        fake: Fake,
+        os: &'static str,
+        installed: Vec<&'static str>,
+    }
+
+    impl Here for On {
+        fn exists(&self, path: &Path) -> bool {
+            self.fake.exists(path)
+        }
+        fn origin(&self, path: &Path) -> Result<String, String> {
+            self.fake.origin(path)
+        }
+        fn runs(&self, program: &str) -> Result<(), String> {
+            self.fake.runs(program)
+        }
+        fn project_file(&self, path: &Path) -> Result<(String, Option<String>), String> {
+            self.fake.project_file(path)
+        }
+        fn os(&self) -> &'static str {
+            self.os
+        }
+        fn installed(&self, program: &str) -> bool {
+            self.installed.contains(&program)
+        }
+    }
+
+    /// Claude's sandbox needs bubblewrap and socat on Linux; nothing else
+    /// needs anything.
+    fn needs(runtime: &str, os: &str) -> Vec<String> {
+        if runtime == "claude" && os == "linux" {
+            vec!["bwrap".into(), "socat".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn names_this_machine_without_bwrap_when_a_group_runs_sandboxed_agents() {
+        let rota = || Fake {
+            checkouts: [(
+                "/home/vimes/src/rota",
+                "git@github.com:ankh-morpork/rota.git",
+            )]
+            .into(),
+            programs: vec!["claude", "gemini"],
+            file: None,
+        };
+        let on = |os, installed: &[&'static str]| On {
+            fake: rota(),
+            os,
+            installed: installed.to_vec(),
+        };
+        let sandboxed = format!("{FILE}\n[settings.author]\nsandbox = true\n");
+        let lines = |file: &str, here: &On| -> Vec<String> {
+            check(file, &world(), here, &program, &needs)
+                .untrue
+                .into_iter()
+                .filter(|u| u.contains("sandbox"))
+                .collect()
+        };
+        assert_eq!(
+            lines(&sandboxed, &on("linux", &["socat"])),
+            [
+                "group watch: its author agents run in their runtime's sandbox (sandbox) on this \
+                 machine, which needs bwrap; it is not on PATH"
+            ]
+        );
+        assert_eq!(
+            lines(&sandboxed, &on("linux", &["bwrap", "socat"])),
+            [""; 0]
+        );
+        assert_eq!(lines(&sandboxed, &on("macos", &[])), [""; 0], "Seatbelt");
+        assert_eq!(
+            lines(FILE, &on("linux", &[])),
+            [""; 0],
+            "the sandbox is off"
+        );
+        // Set at the group's milestone, it is seen there.
+        let milestone = format!(
+            "{FILE}\n[[milestone]]\nof = \"rota\"\nname = \"Next\"\n\
+             [milestone.settings.author]\nsandbox = true\n"
+        );
+        assert_eq!(lines(&milestone, &on("linux", &["socat"])).len(), 1);
+        // The authors run on another machine, which this one cannot look at.
+        let elsewhere = sandboxed
+            .replace(
+                "authors = 3\n",
+                "authors = 3\n\n[[project.checkout]]\nmachine = \"lancre\"\npath = \"/srv/rota\"\n",
+            )
+            .replace("sandbox = true\n", "sandbox = true\nmachine = \"lancre\"\n");
+        assert_eq!(lines(&elsewhere, &on("linux", &[])), [""; 0]);
+        // The reviewers run gemini, whose sandbox needs nothing here.
+        let reviewers = format!("{FILE}\n[settings.reviewer]\nsandbox = true\n");
+        assert_eq!(lines(&reviewers, &on("linux", &[])), [""; 0]);
     }
 
     fn program(b: &Brief) -> Result<Program, String> {
@@ -508,7 +701,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: Some("[checkout]\nsetup = \"uv sync\"\n"),
         };
-        let r = check(FILE, &world(), &here, &program);
+        let r = check(FILE, &world(), &here, &program, &needs);
         assert!(r.untrue.is_empty(), "{:?}", r.untrue);
         for said in [
             "rota: github:ankh-morpork/rota",
@@ -541,7 +734,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: None,
         };
-        let r = check(&file, &world(), &here, &program);
+        let r = check(&file, &world(), &here, &program, &needs);
         assert!(
             r.text.contains(
                 "Accounts\n  work: claude on local, folder /home/vimes/.claude-work\n  \
@@ -567,7 +760,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude"],
             file: Some("[checks]\nretries = 2\n"),
         };
-        let r = check(FILE, &world(), &here, &program);
+        let r = check(FILE, &world(), &here, &program, &needs);
         for said in [
             "project rota: /home/vimes/src/rota is a checkout of https://github.com/klatch/rota, not of github:ankh-morpork/rota",
             "agent wide: its runtime gemini's program gemini does not run here: No version is set for shim",
@@ -585,7 +778,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: None,
         };
-        let r = check(FILE, &world(), &gone, &program);
+        let r = check(FILE, &world(), &gone, &program, &needs);
         assert_eq!(
             r.untrue,
             ["project rota: /home/vimes/src/rota is not there"]
@@ -603,7 +796,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: Some("[checks]\nretries = 2\n"),
         };
-        let r = check(&file, &world(), &gone, &program);
+        let r = check(&file, &world(), &gone, &program, &needs);
         assert!(r.untrue.is_empty(), "{:?}", r.untrue);
         assert!(
             r.text.contains(
@@ -620,7 +813,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: None,
         };
-        let r = check(&file, &world(), &other, &program);
+        let r = check(&file, &world(), &other, &program, &needs);
         assert_eq!(
             r.untrue,
             [
@@ -687,7 +880,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: None,
         };
-        let r = check(&file, &w, &here, &program);
+        let r = check(&file, &w, &here, &program, &needs);
         for said in [
             "agent deep: turbo is not an effort claude takes; it takes low, high",
             "agent wide: gemini takes no effort",
@@ -717,7 +910,7 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: None,
         };
-        let r = check(&file, &world(), &here, &program);
+        let r = check(&file, &world(), &here, &program, &needs);
         for said in [
             "project rota and project klatch share the path /home/vimes/src/rota",
             "project ephebe: /srv/worktrees/ephebe and /srv/worktrees",

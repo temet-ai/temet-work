@@ -37,7 +37,7 @@ pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 pub use temet_work_core::corpus::{Ask, Dir, Rule, Spec, Subject};
 pub use temet_work_core::ids::{AgentId, IssueId, MachineId, ProjectId};
 pub use temet_work_core::launch::{
-    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun,
+    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun, Sandbox,
 };
 
 pub mod input;
@@ -101,6 +101,15 @@ pub trait Harness: Send {
     /// permission, and no effort.
     fn takes(&self) -> Takes {
         Takes::default()
+    }
+
+    /// The programs this runtime's own sandbox needs on a machine whose
+    /// system is `os` (as Rust names it: `linux`, `macos`), for an agent whose
+    /// brief names a sandbox ([`Brief::sandbox`]). `temet-work check` looks for
+    /// them before anything starts. The default needs none: a runtime with no
+    /// sandbox of its own ignores the brief's.
+    fn sandbox_programs(&self, _os: &str) -> Vec<String> {
+        Vec::new()
     }
 
     /// Marks `folder` as one the person lets agents work in, before an agent
@@ -911,6 +920,14 @@ impl Harnesses {
     /// the ids it has.
     pub fn program(&self, id: &str, brief: &Brief) -> Result<Program, String> {
         Ok(self.runtime(id)?.program(brief))
+    }
+
+    /// The programs the runtime `id`'s sandbox needs on a machine whose system
+    /// is `os` ([`Harness::sandbox_programs`]); none when this build lacks it.
+    pub fn sandbox_programs(&self, id: &str, os: &str) -> Vec<String> {
+        self.runtime(id)
+            .map(|r| r.sandbox_programs(os))
+            .unwrap_or_default()
     }
 
     /// What the runtime `id` takes ([`Harness::takes`]); none when this build
@@ -2287,6 +2304,7 @@ mod tests {
             session_id: None,
             compact_at: None,
             subagent_model: None,
+            sandbox: None,
         };
         assert_eq!(
             part.program("fake", &brief).map(|p| p.argv),

@@ -20,13 +20,23 @@ pub const FAMILY: &str = "harness";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version.
-pub const MINOR: u32 = 3;
+pub const MINOR: u32 = 4;
 
 /// The trait methods no request names: the runtime's id; whether it is the
 /// build's default, which the build decides; and its input box check, a
 /// function the part that runs terminals calls on a screen's text; the
-/// built-in runtime's instruction-file rules; and its resume capability.
-pub const IN_PROCESS: &[&str] = &["id", "is_default", "input_check", "corpus", "resumes"];
+/// built-in runtime's instruction-file rules; its resume capability; and the
+/// programs its sandbox needs, which `temet-work check` asks of a runtime in
+/// this process before anything starts. An extension's sandbox programs are
+/// not checked: its own start fails as it would.
+pub const IN_PROCESS: &[&str] = &[
+    "id",
+    "is_default",
+    "input_check",
+    "corpus",
+    "resumes",
+    "sandbox_programs",
+];
 
 /// A call to a runtime, by its method's name.
 #[derive(

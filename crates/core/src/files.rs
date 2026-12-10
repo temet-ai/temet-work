@@ -284,6 +284,27 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "sandbox",
+        "sandbox",
+        "whether an agent's shell commands run in its runtime's own sandbox, for a runtime that has one (Claude Code): false when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "sandbox_hosts",
+        "sandbox_hosts",
+        "the hosts a sandboxed agent's shell commands may reach, separated by commas: the code host of each repository it works on when left out, and always its model provider",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "sandbox_write",
+        "sandbox_write",
+        "folders a sandboxed agent's shell commands may write besides its work folders, separated by commas, each starting with / or ~/",
+    ),
+    setting(
+        Machine,
+        "settings",
         "fresh_at",
         "fresh_at",
         "tokens of context at or over which an author is replaced by a fresh one when a review round blocks: 200000 when left out",

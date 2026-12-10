@@ -34,6 +34,15 @@
 //! that folder's, and its folder is trusted in that folder's `.claude.json`.
 //! `claude auth status --json` says whether the folder is signed in
 //! ([`judge_auth_status`]).
+//!
+//! When the `sandbox` setting is on, the brief names a sandbox, and the
+//! `--settings` an agent starts or resumes with turn on Claude Code's own
+//! sandbox around its shell commands ([`sandbox_settings`]): they write only
+//! the brief's folders and reach only its hosts and the model provider's. The
+//! Read, Edit and Write tools are not in it; they follow the permission mode.
+//! `temet-work` runs outside it, and the agent is told how to call it so that
+//! it does ([`SANDBOX_NOTE`]). On Linux the sandbox needs bubblewrap and socat
+//! ([`Claude::sandbox_programs`]).
 
 use std::path::Path;
 
@@ -105,7 +114,7 @@ impl Harness for Claude {
         // person's own ([`statusline`]); a reader's denies its checkouts.
         argv.push("--settings".into());
         argv.push(settings_arg(brief));
-        argv.push(brief.task.clone());
+        argv.push(sandboxed_text(brief, &brief.task));
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
         Program { argv, env }
@@ -113,6 +122,16 @@ impl Harness for Claude {
 
     fn takes_session_id(&self) -> bool {
         true
+    }
+
+    /// Claude Code's sandbox runs on bubblewrap and socat on Linux; on macOS
+    /// it uses Seatbelt, which the system has.
+    fn sandbox_programs(&self, os: &str) -> Vec<String> {
+        if os == "linux" {
+            vec!["bwrap".into(), "socat".into()]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The files Claude Code loads: its config folder (`CLAUDE_CONFIG_DIR` in
@@ -149,7 +168,7 @@ impl Harness for Claude {
         }
         argv.push("--settings".into());
         argv.push(settings_arg(brief));
-        argv.push(resume.message.clone());
+        argv.push(sandboxed_text(brief, &resume.message));
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
         Some(Program { argv, env })
@@ -554,14 +573,73 @@ pub const READER_DENY: [&str; 6] = [
 ];
 
 /// The value of `--settings` for `brief`: temet-work's status line
-/// ([`statusline::settings`]), and for a reader its denied commands
-/// ([`READER_DENY`]).
+/// ([`statusline::settings`]), for a reader its denied commands
+/// ([`READER_DENY`]), and when the brief names a sandbox, Claude Code's
+/// sandbox around its shell commands ([`sandbox_settings`]).
 fn settings_arg(brief: &Brief) -> String {
     let mut settings = statusline::settings();
     if READERS.contains(&brief.role) {
         settings["permissions"] = serde_json::json!({ "deny": READER_DENY });
     }
+    if let Some(sandbox) = &brief.sandbox {
+        settings["sandbox"] = sandbox_settings(brief, sandbox);
+    }
     settings.to_string()
+}
+
+/// The commands that run outside the sandbox: `temet-work`, so it reaches the
+/// daemon's socket here, or `ssh` to the daemon's machine, which the sandbox
+/// would refuse. Claude Code lets a Bash call out only when every command in
+/// it is one of these.
+pub const SANDBOX_EXCLUDED: [&str; 1] = ["temet-work *"];
+
+/// Claude Code's `sandbox` settings for `sandbox`: on; a start that cannot
+/// run it fails, so an agent a person put in a sandbox never runs outside
+/// one; a refused command is never run again outside it, which in
+/// bypassPermissions would need no approval; `temet-work` runs outside it
+/// ([`SANDBOX_EXCLUDED`]); writes go to the brief's folders and connections
+/// to its hosts and the model provider's ([`provider_hosts`]).
+fn sandbox_settings(brief: &Brief, sandbox: &::harness::Sandbox) -> serde_json::Value {
+    let mut hosts = sandbox.hosts.clone();
+    for host in provider_hosts(brief) {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    serde_json::json!({
+        "enabled": true,
+        "failIfUnavailable": true,
+        "allowUnsandboxedCommands": false,
+        "excludedCommands": SANDBOX_EXCLUDED,
+        "filesystem": { "allowWrite": sandbox.write },
+        "network": { "allowedDomains": hosts },
+    })
+}
+
+/// The hosts of the model provider a session of `brief` calls, which its
+/// shell commands may reach too: the session sends everything there already.
+pub fn provider_hosts(_brief: &Brief) -> Vec<String> {
+    vec!["api.anthropic.com".into()]
+}
+
+/// What a sandboxed agent is told before its task or message: how to call
+/// `temet-work` so the call runs outside the sandbox.
+pub const SANDBOX_NOTE: &str = "Your Bash commands run in Claude Code's sandbox: they write \
+only your work folders, the folders listed for it and the temporary folder, and reach only \
+the hosts listed for it. A `temet-work` command runs outside the sandbox, and so reaches \
+temet-work's daemon, only as a Bash call that holds that one command and nothing else: no \
+`cd`, `&&`, `;`, pipe, here-document or redirection. Where this brief gives `-` and a \
+here-document, write the text with the Write tool to a new file under /tmp and give that \
+file's path in place of `-` (`temet-work note` and `temet-work plan` take a FILE); for \
+`temet-work file`, give the body as one quoted argument in place of `-`.";
+
+/// `text`, with [`SANDBOX_NOTE`] before it when `brief` names a sandbox.
+fn sandboxed_text(brief: &Brief, text: &str) -> String {
+    if brief.sandbox.is_some() {
+        format!("{SANDBOX_NOTE}\n\n{text}")
+    } else {
+        text.to_string()
+    }
 }
 
 fn own_env(brief: &Brief) -> Vec<(String, String)> {
@@ -772,6 +850,7 @@ mod tests {
             session_id: None,
             compact_at: None,
             subagent_model: None,
+            sandbox: None,
         }
     }
 
@@ -900,6 +979,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_sandboxed_agent_runs_in_claude_codes_sandbox() {
+        let write = [
+            "/home/vimes/worktrees/rota/1",
+            "/home/vimes/src/rota/.git",
+            "~/.cargo",
+        ];
+        let brief = Brief {
+            sandbox: Some(::harness::Sandbox {
+                write: write.map(String::from).to_vec(),
+                hosts: vec!["github.com".into(), "*.github.com".into()],
+            }),
+            ..brief()
+        };
+        let started = Claude.program(&brief).argv;
+        let resumed = Claude
+            .resume_program(&brief, &resume())
+            .expect("claude resumes")
+            .argv;
+        for (argv, text) in [(started, "do it"), (resumed, "carry on")] {
+            let settings = settings_of(&argv);
+            let sandbox = &settings["sandbox"];
+            assert_eq!(sandbox["enabled"], true, "{settings}");
+            assert_eq!(sandbox["failIfUnavailable"], true);
+            assert_eq!(sandbox["allowUnsandboxedCommands"], false);
+            assert_eq!(
+                sandbox["excludedCommands"],
+                serde_json::json!(["temet-work *"])
+            );
+            assert_eq!(
+                sandbox["filesystem"]["allowWrite"],
+                serde_json::json!(write)
+            );
+            assert_eq!(
+                sandbox["network"]["allowedDomains"],
+                serde_json::json!(["github.com", "*.github.com", "api.anthropic.com"])
+            );
+            assert_eq!(settings["statusLine"], statusline::settings()["statusLine"]);
+            let last = argv.last().expect("a prompt");
+            assert!(last.starts_with(SANDBOX_NOTE), "{last}");
+            assert!(last.ends_with(text), "{last}");
+        }
+    }
+
+    #[test]
+    fn without_the_setting_the_settings_hold_no_sandbox() {
+        let started = Claude.program(&brief()).argv;
+        let resumed = Claude
+            .resume_program(&brief(), &resume())
+            .expect("claude resumes")
+            .argv;
+        for (argv, text) in [(started, "do it"), (resumed, "carry on")] {
+            assert!(settings_of(&argv).get("sandbox").is_none());
+            assert_eq!(argv.last().map(String::as_str), Some(text));
+        }
+    }
+
+    #[test]
+    fn claudes_sandbox_needs_bwrap_and_socat_on_linux_only() {
+        assert_eq!(Claude.sandbox_programs("linux"), ["bwrap", "socat"]);
+        assert!(Claude.sandbox_programs("macos").is_empty());
     }
 
     #[test]

@@ -4553,7 +4553,7 @@ mod plan_settings {
                     "review_rounds is the same for every role, so it takes no --role; the \
                      settings that take a role are: runtime, model, effort, runner, machine, \
                      account, variant, permission, remind_after, reminders, starts, compact_at, subagent_model, \
-                     brief"
+                     sandbox, sandbox_hosts, sandbox_write, brief"
                 );
             }
         }
@@ -4645,7 +4645,8 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, variant, permission, review_rounds, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, trial_issues, investigate, setup, brief, \
+                 compact_at, subagent_model, sandbox, sandbox_hosts, sandbox_write, fresh_at, \
+                 trial_issues, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
                  keep_writes:"
             ),

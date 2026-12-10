@@ -244,9 +244,13 @@ fn check(args: &[String]) -> ExitCode {
         worktrees: Some(temet_work::config::default_worktrees()),
         ..temet_work_core::World::default()
     };
-    let report = temet_work::check::check(&text, &world, &temet_work::check::Local, &|brief| {
-        temet_work::agent_program_with(&extensions, brief)
-    });
+    let report = temet_work::check::check(
+        &text,
+        &world,
+        &temet_work::check::Local,
+        &|brief| temet_work::agent_program_with(&extensions, brief),
+        &|runtime, os| temet_work::sandbox_programs_with(&extensions, runtime, os),
+    );
     print!("{}: {}", path.display(), report.text);
     if report.untrue.is_empty() {
         ExitCode::SUCCESS

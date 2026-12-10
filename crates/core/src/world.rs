@@ -3021,6 +3021,24 @@ impl World {
             .as_ref()
             .map(crate::variants::Variant::passages)
             .unwrap_or_default();
+        // An author may write every folder it holds; another role only its own.
+        let holds: Vec<FolderId> = if role == Role::Author {
+            folder
+                .into_iter()
+                .chain(&i.folder)
+                .chain(&i.other_folders)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let sandbox = self.sandbox_for(
+            &Scope::Task(issue.clone()),
+            role,
+            path.as_deref(),
+            &holds,
+            &self.repos_of(i),
+        );
         Some(Launch {
             agent,
             group: group.clone(),
@@ -3040,6 +3058,7 @@ impl World {
                         .unwrap_or_default(),
                     compact_at: self.setting_count(issue, Some(role), "compact_at"),
                     subagent_model: self.setting_text(issue, Some(role), "subagent_model"),
+                    sandbox,
                     ..brief::write(
                         role,
                         i,

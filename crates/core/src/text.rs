@@ -1761,6 +1761,7 @@ radar#44, author
   sync_every     60      built in
   ci_every       30      built in
   effort_cap     high    built in
+  sandbox        false   built in
   fresh_at       200000  built in
   trial_issues   5       built in
 ";

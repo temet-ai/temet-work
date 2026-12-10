@@ -338,7 +338,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 29] = [
+pub const SPECS: [Spec; 32] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -540,6 +540,37 @@ pub const SPECS: [Spec; 29] = [
         levels: EVERY_LEVEL,
     },
     Spec {
+        key: SANDBOX,
+        kind: Kind::Flag,
+        about: "whether an agent's shell commands run in its runtime's own sandbox, which lets \
+                them write only its work folders and the folders sandbox_write lists and reach \
+                only the hosts sandbox_hosts lists, for a runtime that has one (Claude Code)",
+        agents: Agents::MayNot(
+            "it decides what every later agent on the issue may write and reach",
+        ),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: SANDBOX_HOSTS,
+        kind: Kind::Text,
+        about: "the hosts a sandboxed agent's shell commands may reach, separated by commas, \
+                each a name, *.name or an address with an optional :port; the code host of each \
+                repository the agent works on when none is set, and always its model provider",
+        agents: Agents::MayNot("it decides which hosts every later agent on the issue may reach"),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: SANDBOX_WRITE,
+        kind: Kind::Text,
+        about: "folders a sandboxed agent's shell commands may write besides its work folders, \
+                separated by commas, each starting with / or ~/, such as ~/.cargo",
+        agents: Agents::MayNot("it decides which folders every later agent on the issue may write"),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
         key: "fresh_at",
         kind: Kind::Count(1),
         about: "tokens of context at or over which an author, when a review round blocks, is \
@@ -654,6 +685,54 @@ pub const NOTIFY: &str = "notify";
 /// compacts it.
 pub const COMPACT_AT: &str = "compact_at";
 
+/// The setting that runs an agent's shell commands in its runtime's sandbox
+/// ([`crate::sandbox`]).
+pub const SANDBOX: &str = "sandbox";
+
+/// The setting that lists the hosts a sandboxed agent may reach.
+pub const SANDBOX_HOSTS: &str = "sandbox_hosts";
+
+/// The setting that lists the folders a sandboxed agent may write besides its
+/// work folders.
+pub const SANDBOX_WRITE: &str = "sandbox_write";
+
+/// Refuses a `sandbox_hosts` entry that is not a host name, `*.name` or an
+/// address, with an optional `:port`.
+fn check_hosts(value: &str) -> Result<(), String> {
+    for host in crate::sandbox::list(value) {
+        let name = host.strip_prefix("*.").unwrap_or(&host);
+        let (name, port) = match name.rsplit_once(':') {
+            Some((n, p)) if !n.contains(':') => (n, Some(p)),
+            _ => (name, None),
+        };
+        let good_name = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':');
+        let good_port = port.is_none_or(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+        if !good_name || !good_port {
+            return Err(format!(
+                "{SANDBOX_HOSTS} takes host names, *.name or addresses with an optional :port, \
+                 separated by commas, with no scheme or path, not {host}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a `sandbox_write` entry that does not start with `/` or `~/`.
+fn check_folders(value: &str) -> Result<(), String> {
+    match crate::sandbox::list(value)
+        .into_iter()
+        .find(|f| !f.starts_with('/') && !f.starts_with("~/"))
+    {
+        Some(f) => Err(format!(
+            "{SANDBOX_WRITE} takes folders that start with / or ~/, separated by commas, not {f}"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The fewest and the most tokens [`COMPACT_AT`] takes: the range the default
 /// runtime takes for its own compaction size.
 const COMPACT_LEAST: u64 = 100_000;
@@ -765,6 +844,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "ci_every" => Value::Number(30),
         "effort_cap" => Value::Text("high".into()),
         "fresh_at" => Value::Number(200_000),
+        SANDBOX => Value::Flag(false),
         "trial_issues" => Value::Number(5),
         KEEP_AGENT_CHANGES => Value::Number(30),
         KEEP_WRITES => Value::Number(30),
@@ -790,6 +870,12 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
         (Kind::OneOf(words), Value::Text(t)) if words.contains(&t.as_str()) => Ok(()),
         (Kind::OneOf(words), _) => wrong(&format!("one of {}", words.join(", "))),
         (Kind::Text, Value::Text(t)) if key == NOTIFY && !t.trim().is_empty() => check_reference(t),
+        (Kind::Text, Value::Text(t)) if key == SANDBOX_HOSTS && !t.trim().is_empty() => {
+            check_hosts(t)
+        }
+        (Kind::Text, Value::Text(t)) if key == SANDBOX_WRITE && !t.trim().is_empty() => {
+            check_folders(t)
+        }
         (Kind::Text, Value::Text(t)) if !t.trim().is_empty() => Ok(()),
         (Kind::Text, _) => wrong("a word or a command"),
     }
@@ -1767,6 +1853,36 @@ mod level {
     }
 
     #[test]
+    fn sandbox_lists_take_hosts_and_folders_and_nothing_else() {
+        for ok in [
+            "github.com",
+            "github.com, *.github.com",
+            "example.com:8443,10.0.0.1",
+        ] {
+            assert_eq!(
+                parse_value(SANDBOX_HOSTS, ok),
+                Ok(Value::Text(ok.into())),
+                "{ok}"
+            );
+        }
+        for refused in [
+            "https://example.com",
+            "example.com/watch",
+            "ankh morpork",
+            "x:y",
+        ] {
+            let why = parse_value(SANDBOX_HOSTS, refused).expect_err(refused);
+            assert!(why.contains("host names"), "{why}");
+        }
+        for ok in ["~/.cargo", "/home/vimes/.cache, ~/.rustup"] {
+            assert_eq!(parse_value(SANDBOX_WRITE, ok), Ok(Value::Text(ok.into())));
+        }
+        let why = parse_value(SANDBOX_WRITE, "~/.cargo, target").expect_err("relative");
+        assert!(why.contains("not target"), "{why}");
+        assert_eq!(builtin(SANDBOX), Some(Value::Flag(false)));
+    }
+
+    #[test]
     fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_runtime_setup_and_briefs()
     {
         let mut keys: Vec<&str> = specs()
@@ -1792,6 +1908,9 @@ mod level {
                 "review_rounds",
                 "runner",
                 "runtime",
+                "sandbox",
+                "sandbox_hosts",
+                "sandbox_write",
                 "setup",
                 "subagent_model",
                 "trial_issues",
@@ -1830,6 +1949,9 @@ mod level {
             "starts",
             "compact_at",
             "subagent_model",
+            "sandbox",
+            "sandbox_hosts",
+            "sandbox_write",
             "brief",
         ];
         let every = [

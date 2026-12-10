@@ -357,6 +357,29 @@ pub fn agent_program(
     agent_program_with(&ext::Extensions::none(), brief)
 }
 
+/// The programs the sandbox of `runtime` needs on a machine whose system is
+/// `os` (`linux`, `macos`), for `temet-work check`; none for a runtime this
+/// build lacks or one with no sandbox of its own.
+pub fn sandbox_programs(runtime: &str, os: &str) -> Vec<String> {
+    sandbox_programs_with(&ext::Extensions::none(), runtime, os)
+}
+
+/// [`sandbox_programs`], with the runtimes of `extensions` too, whose
+/// programs are not known here and so are none.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn sandbox_programs_with(extensions: &ext::Extensions, runtime: &str, os: &str) -> Vec<String> {
+    #[cfg(feature = "harness")]
+    {
+        harnesses_with(extensions)
+            .map(|part| part.sandbox_programs(runtime, os))
+            .unwrap_or_default()
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Vec::new()
+    }
+}
+
 /// [`agent_program`], with the runtimes of `extensions` too.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn agent_program_with(

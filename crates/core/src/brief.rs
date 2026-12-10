@@ -671,6 +671,7 @@ pub fn write(
         session_id: None,
         compact_at: None,
         subagent_model: None,
+        sandbox: None,
     }
 }
 
@@ -1424,6 +1425,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
         session_id: None,
         compact_at: None,
         subagent_model: None,
+        sandbox: None,
     }
 }
 

@@ -343,6 +343,13 @@ impl World {
             .as_ref()
             .map(crate::variants::Variant::passages)
             .unwrap_or_default();
+        let sandbox = self.sandbox_for(
+            &scope,
+            Role::Investigator,
+            folder.as_deref(),
+            &[],
+            &self.group_repos(g),
+        );
         Some(Launch {
             agent: investigation.agent.clone(),
             group: group.clone(),
@@ -361,6 +368,7 @@ impl World {
                     .unwrap_or_default(),
                 compact_at: self.count_at(&scope, Some(Role::Investigator), "compact_at"),
                 subagent_model: self.text_at(&scope, Some(Role::Investigator), "subagent_model"),
+                sandbox,
                 ..brief::investigate(
                     &brief::Investigating {
                         group: g,

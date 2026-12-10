@@ -114,6 +114,26 @@ pub struct Brief {
     /// The model its subagents run (`subagent_model`); none for its own model.
     #[serde(default)]
     pub subagent_model: Option<String>,
+    /// The runtime's own sandbox its shell commands run in (`sandbox`); none
+    /// when the setting is off, or for a runtime the setting does not reach.
+    /// Since harness 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<Sandbox>,
+}
+
+/// What a sandboxed agent's shell commands may write and reach
+/// ([`crate::sandbox`]).
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Sandbox {
+    /// The folders they may write: the agent's work folders, the git folder
+    /// of each worktree's checkout, and the `sandbox_write` folders. A `~/`
+    /// entry is read on the agent's machine, so these are text, not paths.
+    pub write: Vec<String>,
+    /// The hosts they may reach: `sandbox_hosts`, else the code host of each
+    /// repository the agent works on. The runtime adds its model provider's.
+    pub hosts: Vec<String>,
 }
 
 /// One line the program that checks an account's sign-in prints

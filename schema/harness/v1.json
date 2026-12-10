@@ -66,6 +66,17 @@
             "null"
           ]
         },
+        "sandbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sandbox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The runtime's own sandbox its shell commands run in (`sandbox`); none\nwhen the setting is off, or for a runtime the setting does not reach.\nSince harness 1.2."
+        },
         "session_id": {
           "default": null,
           "description": "The id its runtime is to give its session, for a runtime that takes one,\nso the session's own file is found again; the harness part sets it, and\nthe agent's start logs it.",
@@ -885,6 +896,30 @@
         }
       ]
     },
+    "Sandbox": {
+      "description": "What a sandboxed agent's shell commands may write and reach\n([`crate::sandbox`]).",
+      "properties": {
+        "hosts": {
+          "description": "The hosts they may reach: `sandbox_hosts`, else the code host of each\nrepository the agent works on. The runtime adds its model provider's.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "write": {
+          "description": "The folders they may write: the agent's work folders, the git folder\nof each worktree's checkout, and the `sandbox_write` folders. A `~/`\nentry is read on the agent's machine, so these are text, not paths.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "write",
+        "hosts"
+      ],
+      "type": "object"
+    },
     "Session": {
       "description": "An agent's session, as a reader of its runtime's own files finds it\n([`Harness::usage`]).",
       "properties": {
@@ -984,7 +1019,8 @@
     "is_default",
     "input_check",
     "corpus",
-    "resumes"
+    "resumes",
+    "sandbox_programs"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -993,5 +1029,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.3"
+  "version": "1.4"
 }
