@@ -37,6 +37,8 @@ pub enum TextRole {
     Danger,
     /// Text in the accent, such as a time set for a milestone.
     Accent,
+    /// Text in the colour of a link, such as a card's count or the link that switches its view.
+    Link,
     /// An issue's title: up to two lines, then an ellipsis.
     Title,
     /// A check's done-when while it is shut: its first [`CHECK_LINES`] lines, the last ending
@@ -98,6 +100,7 @@ pub(crate) fn in_role<E: Styled>(el: E, role: TextRole, cx: &App) -> E {
             .text_color(colour::muted(cx)),
         TextRole::Danger => el.text_color(colour::intent_text(cx, Intent::Danger)),
         TextRole::Accent => el.text_color(colour::hue_text(cx, Hue::Accent)),
+        TextRole::Link => el.text_color(colour::intent_text(cx, Intent::Primary)),
         TextRole::Title => type_of(
             el,
             &look::get(cx, "IssueTable", "tm-issue-title tm-issues", rest),

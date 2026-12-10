@@ -313,6 +313,7 @@ impl Shared {
                 | Command::Change { .. }
                 | Command::Notes { .. }
                 | Command::Timeline { .. }
+                | Command::Runs { .. }
                 | Command::Scores { .. }
                 | Command::Experiments
                 | Command::Decisions { .. }

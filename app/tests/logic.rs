@@ -485,24 +485,19 @@ fn the_view_and_group_by_controls_map_to_what_the_middle_draws() {
 #[test]
 fn the_pane_shows_a_tab_for_each_part_an_issue_has() {
     assert_eq!(
-        tabs_shown(true, true, true, true),
-        [
-            IssueTab::Plan,
-            IssueTab::Pull,
-            IssueTab::Review,
-            IssueTab::Decisions
-        ]
+        tabs_shown(true, true, true),
+        [IssueTab::Plan, IssueTab::Pull, IssueTab::Decisions]
     );
-    assert_eq!(tabs_shown(false, false, true, false), [IssueTab::Review]);
-    assert!(tabs_shown(false, false, false, false).is_empty());
+    assert_eq!(tabs_shown(false, false, true), [IssueTab::Decisions]);
+    assert!(tabs_shown(false, false, false).is_empty());
     let view = sample::project_view();
     let full = &view.details[&SharedString::from("clacks#212")];
     assert_eq!(full.plan.as_ref().map(|p| p.checks.len()), Some(12));
-    assert_eq!(full.rounds.as_ref().map(Vec::len), Some(1));
+    assert_eq!(full.card.reviews.len(), 1);
     assert_eq!(full.decisions.as_ref().map(Vec::len), Some(11));
     let quiet = &view.details[&SharedString::from("clacks#228")];
     assert!(
-        quiet.plan.is_none() && quiet.rounds.is_none() && quiet.decisions.is_none(),
+        quiet.plan.is_none() && quiet.card.reviews.is_empty() && quiet.decisions.is_none(),
         "a new issue has its facts only"
     );
 }
@@ -1056,5 +1051,196 @@ fn list_state_cases() {
             body: json!([1]),
             version: Some(7),
         }
+    );
+}
+
+#[test]
+fn the_stages_card_maps_each_stage_and_run_and_reads_again_at_most_once_a_second() {
+    use std::time::{Duration, Instant};
+    use temet_work_app::components::controls::workflow_switch::SwitchLook;
+    use temet_work_app::components::labels::stage_square::SquareLook;
+    use temet_work_app::components::lists::run_row::{RunLead, RunLine};
+    use temet_work_app::components::lists::stage_row::RowEnd;
+    use temet_work_app::stages::{self, CardIssue, Next, Read, Reads};
+
+    let view = sample::stages_view();
+    let issue = |key: &str| {
+        let i = view
+            .issues
+            .iter()
+            .find(|i| i.id == key)
+            .expect("in the sample");
+        CardIssue::of(&view, i)
+    };
+    let now = sample::NOW_MS;
+    let looped = stages::card(
+        &issue("watch#12"),
+        Some(&Read::Loop(sample::stages_runs())),
+        None,
+        now,
+    );
+    let keys: Vec<&str> = looped.stages.iter().map(|s| s.row.key.as_ref()).collect();
+    assert_eq!(
+        keys,
+        [
+            "refining",
+            "ready",
+            "working",
+            "fixing",
+            "in_review",
+            "merging"
+        ]
+    );
+    assert_eq!(
+        (looped.done, looped.total),
+        (6, 6),
+        "with arbiter never ran and is left out once the review passed"
+    );
+    assert!(looped.switch.is_none(), "the loop's issue has no switch");
+    let review = &looped.stages[4];
+    assert_eq!(review.row.end, RowEnd::Verdict { passed: true });
+    for run in &review.runs {
+        assert!(run.details.contains("Machine: pseudopolis"));
+        assert!(run.details.contains("Model: ") && run.details.contains("Effort: "));
+        assert!(run.details.contains("Started: ") && run.details.contains("Duration: "));
+    }
+    assert_eq!(review.row.detail.as_deref(), Some("PASS from angua"));
+    assert_eq!(
+        review
+            .runs
+            .iter()
+            .map(|r| (r.lead, r.rule_above))
+            .collect::<Vec<_>>(),
+        [
+            (
+                RunLead::Square(SquareLook::Needs { sent_back: true }),
+                false
+            ),
+            (RunLead::Square(SquareLook::Done), true)
+        ],
+        "round 2 under a rule"
+    );
+    assert_eq!(
+        review.runs[0].lines[..2],
+        [
+            RunLine::Point("The bell rings twice when the shutter jams".into()),
+            RunLine::Reply("A jammed shutter now rings once and logs the jam".into())
+        ]
+    );
+    assert!(
+        review.runs[0]
+            .lines
+            .iter()
+            .any(|l| matches!(l, RunLine::Note { kind, .. } if kind == "finding"))
+    );
+    assert_eq!(
+        looped.stages[5]
+            .row
+            .pull
+            .as_ref()
+            .map(|p| p.number.as_ref()),
+        Some("31")
+    );
+
+    let read = Read::Workflow {
+        workflow: sample::stages_workflow(),
+        steps: sample::stages_steps(),
+    };
+    let flow = stages::card(&issue("watch#14"), Some(&read), Some("refused"), now);
+    let rows: Vec<(&str, SquareLook)> = flow
+        .stages
+        .iter()
+        .map(|s| (s.row.key.as_ref(), s.row.look))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("plan", SquareLook::Done),
+            ("plan-review", SquareLook::Done),
+            ("implement", SquareLook::Done),
+            ("review", SquareLook::AtWork { idle: false }),
+            ("merge", SquareLook::Next(5)),
+        ]
+    );
+    assert_eq!(flow.at_work.as_deref(), Some("review"));
+    assert_eq!(
+        flow.problem.as_deref(),
+        Some("Can't read the stages: refused")
+    );
+    let at_review = &flow.stages[3];
+    assert_eq!(at_review.row.round.as_ref().map(|r| r.0), Some(2));
+    assert_eq!(
+        at_review.row.detail.as_deref(),
+        Some("angua \u{b7} started 4 min ago")
+    );
+    assert_eq!(at_review.runs[1].lead, RunLead::Number(2));
+    assert!(at_review.runs[1].details.contains("Machine: pseudopolis"));
+    assert!(at_review.runs[1].details.contains("Model: "));
+    assert!(
+        !at_review.runs[1].details.contains("Duration: "),
+        "an open run has no final duration"
+    );
+    assert_eq!(
+        flow.stages[2].row.detail.as_deref(),
+        Some("run 2 \u{b7} carrot \u{b7} pseudopolis \u{b7} 11:21\u{2013}12:30")
+    );
+    let switch = flow.switch.clone().expect("a kept workflow has a switch");
+    assert_eq!(
+        (switch.look, switch.stage.as_ref()),
+        (SwitchLook::Runs, "review")
+    );
+    let order: Vec<u64> = flow.in_order().iter().map(|r| r.started_ms).collect();
+    assert!(order.windows(2).all(|w| w[0] <= w[1]) && order.len() == 6);
+
+    let mut stopped = sample::stages_workflow();
+    stopped.until = Some("implement".into());
+    let done = &sample::stages_steps()[..5];
+    assert!(stages::at_stop(&stopped, &done[..3]));
+    assert!(
+        !stages::at_stop(&stopped, done),
+        "a stage past the stop ran"
+    );
+    match stages::switch_command(&stopped, true, 1) {
+        Command::SetWorkflow {
+            runs,
+            until,
+            at_ms,
+            expect,
+            ..
+        } => {
+            assert!(runs && until.is_none(), "at its stop it runs on to the end");
+            assert_eq!((at_ms, expect), (stopped.at_ms + 1, Some(stopped.at_ms)));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let mut reads = Reads::default();
+    let cases = [
+        ("open", reads.open(ms(0)), Next::Send),
+        (
+            "a change inside the second",
+            reads.changed(ms(100)),
+            Next::Wait(Duration::from_millis(900)),
+        ),
+        ("another while armed", reads.changed(ms(200)), Next::Nothing),
+        ("the armed read", reads.due(ms(1_000)), Next::Send),
+        ("nothing armed", reads.due(ms(1_100)), Next::Nothing),
+        (
+            "a change past the second",
+            reads.changed(ms(2_500)),
+            Next::Send,
+        ),
+    ];
+    for (case, got, want) in cases {
+        assert_eq!(got, want, "{case}");
+    }
+    reads.changed(ms(2_600));
+    reads.shut();
+    assert_eq!(
+        reads.due(ms(3_600)),
+        Next::Nothing,
+        "a shut pane reads nothing"
     );
 }

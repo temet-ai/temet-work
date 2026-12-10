@@ -90,6 +90,7 @@ struct Inner {
     pinging: Vec<Waker>,
     /// How many pings have been called.
     pings: usize,
+    runs_reads: usize,
 }
 
 impl Fake {
@@ -147,6 +148,11 @@ impl Fake {
     /// How many pings have been called, answered or not.
     pub fn pings(&self) -> usize {
         self.inner().pings
+    }
+
+    /// How many runs reads have been called across this fake's handles.
+    pub fn runs_reads(&self) -> usize {
+        self.inner().runs_reads
     }
 
     /// Lets every held commit go on, and those after it.
@@ -320,6 +326,11 @@ impl Store for Fake {
                 after: Default::default(),
             })
         })
+    }
+
+    fn runs(&self, issue: IssueId) -> Call<'_, Result<Vec<crate::contract::Happened>, StoreError>> {
+        self.inner().runs_reads += 1;
+        Box::pin(crate::contract::read_runs(self, issue))
     }
 
     fn prune(&self, keep: Retention) -> Call<'_, Result<Pruned, StoreError>> {
@@ -646,6 +657,11 @@ mod tests {
     #[test]
     fn the_fake_keeps_the_contract() {
         assert_eq!(crate::tests::check(&mut Harness(Fake::default())), Ok(()));
+    }
+
+    #[test]
+    fn the_fake_reads_an_issues_runs() {
+        assert_eq!(crate::tests::runs(&mut Harness(Fake::default())), Ok(()));
     }
 
     #[test]

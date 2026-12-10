@@ -1,6 +1,6 @@
-//! Plumbing: the daemon's summary, plus the projects and issues the window follows, read over
-//! one `watch_summary` connection into an entity the window observes; marked stale and
-//! reconnected with [`Backoff`] when it fails. Commands go with [`send`]. It draws nothing.
+//! Plumbing that draws nothing: the daemon's summary and what the window follows, read over one
+//! `watch_summary` connection into an entity, marked stale and reconnected with [`Backoff`] when
+//! it fails. Commands go with [`send`], reads with [`read`].
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -17,6 +17,7 @@ use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
 use temet_work_core::follow::{Change, Followed, Key, Mirror};
+use temet_work_core::ids::IssueId;
 use temet_work_core::launch::person_token_path;
 use temet_work_core::records::Record;
 use temet_work_core::{Command, Reply, Request, View};
@@ -88,6 +89,8 @@ pub enum DaemonEvent {
     Touched(Vec<Key>),
     /// Records the daemon kept, which another window may have set or removed.
     Records(Vec<Record>),
+    /// The issues whose kept workflow or steps changed.
+    News(Vec<IssueId>),
 }
 
 /// The daemon's state as the app last read it: what its summary and what the window follows
@@ -276,6 +279,12 @@ impl Daemon {
                 }
                 return;
             }
+            Ok(Heard::News(issues)) => {
+                if !issues.is_empty() {
+                    cx.emit(DaemonEvent::News(issues));
+                }
+                return;
+            }
             Ok(Heard::Changes(changes)) => {
                 if first {
                     self.mirror = Mirror::default();
@@ -318,6 +327,24 @@ pub async fn send(
     send_with(path, command, person, executor).await
 }
 
+/// Sends `command`, a read, to the daemon at `path` as a person's request, and gives the
+/// daemon's reply as it came, or why there is none: its refusal, no socket, or no answer once
+/// [`COMMAND_DEADLINE`] has passed on `executor`'s clock.
+pub async fn read(
+    path: PathBuf,
+    command: Command,
+    executor: &BackgroundExecutor,
+) -> Result<Reply, Problem> {
+    let person = person_token(&person_token_path(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    ));
+    match over_socket(path, command, person, COMMAND_DEADLINE, executor).await? {
+        Reply::Refused { why } => Err(Problem::Refused { why }),
+        reply => Ok(reply),
+    }
+}
+
 /// [`send`], with `person` as the request's person token.
 pub async fn send_with(
     path: PathBuf,
@@ -337,6 +364,7 @@ pub async fn send_with(
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
         | Reply::Notes { .. }
+        | Reply::Runs { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. }
         | Reply::Heard { .. }
@@ -363,10 +391,12 @@ pub fn person_token(file: &Path) -> Option<String> {
 /// was not one.
 type Sent = Result<Heard, Problem>;
 
-/// What the follower's reading thread heard: changes to the summary, or records the daemon kept.
+/// What the follower's reading thread heard: changes to the summary, records the daemon kept, or
+/// the issues whose workflow or steps changed.
 enum Heard {
     Changes(Vec<Change>),
     Records(Vec<Record>),
+    News(Vec<IssueId>),
 }
 
 /// The connection a follower reads, shut down when it is dropped so its reading thread ends.
@@ -515,10 +545,21 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         let answer = match serde_json::from_str::<Reply>(&line) {
             Ok(Reply::Changed { changes, .. }) => Ok(Heard::Changes(changes)),
             Ok(Reply::Records { records, .. }) if !was_first => Ok(Heard::Records(records)),
+            Ok(Reply::Workflow { workflows }) if !was_first => Ok(Heard::News(
+                workflows.into_iter().map(|w| w.issue).collect(),
+            )),
+            Ok(Reply::Steps { steps }) if !was_first => {
+                let mut issues: Vec<IssueId> = Vec::new();
+                for step in steps {
+                    if !issues.contains(&step.issue) {
+                        issues.push(step.issue);
+                    }
+                }
+                Ok(Heard::News(issues))
+            }
             Ok(
-                Reply::Workflow { .. }
-                | Reply::Steps { .. }
-                | Reply::Notes { .. }
+                Reply::Notes { .. }
+                | Reply::Runs { .. }
                 | Reply::Records { .. }
                 | Reply::Text { .. }
                 | Reply::Leases { .. }
@@ -537,14 +578,15 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Workflow { .. }
                 | Reply::Steps { .. }
                 | Reply::Notes { .. }
+                | Reply::Runs { .. }
                 | Reply::Records { .. }
                 | Reply::Text { .. }
                 | Reply::Leases { .. }
                 | Reply::Heard { .. }
                 | Reply::Health { .. },
             ) => Err(Problem::Unreadable {
-                why: "a view, a repository's state, a write, a workflow, steps, notes or leases \
-                      in place of the summary's changes"
+                why: "a view, a repository's state, a write, a workflow, steps, notes, runs or \
+                      leases in place of the summary's changes"
                     .into(),
             }),
             Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
@@ -571,7 +613,7 @@ async fn over_socket(
     let (answer, answered) = oneshot::channel();
     let reader = std::thread::Builder::new()
         .name("temet-work-socket".into())
-        .spawn(move || read(&path, &command, person.as_deref(), deadline, answer));
+        .spawn(move || ask_once(&path, &command, person.as_deref(), deadline, answer));
     if let Err(e) = reader {
         return Err(Problem::Unreadable { why: e.to_string() });
     }
@@ -587,7 +629,7 @@ async fn over_socket(
 /// The reading thread: connects to the socket at `path`, hands the answer over, and only then
 /// closes the connection, so whoever waits for the connection to end (the app's tests do) finds
 /// the answer already handed over.
-fn read(
+fn ask_once(
     path: &Path,
     command: &Command,
     person: Option<&str>,

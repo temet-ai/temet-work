@@ -12,6 +12,7 @@ pub mod stage_button;
 pub mod tabs;
 pub mod text_area;
 pub mod toggle_group;
+pub mod workflow_switch;
 
 pub use attention_button::AttentionButton;
 pub use button::Button;
@@ -24,3 +25,4 @@ pub use stage_button::StageButton;
 pub use tabs::Tabs;
 pub use text_area::TextArea;
 pub use toggle_group::ToggleGroup;
+pub use workflow_switch::WorkflowSwitch;

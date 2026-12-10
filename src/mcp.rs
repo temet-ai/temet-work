@@ -222,6 +222,12 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type": "object", "properties": {"issue": issue_field(), "after": {"type": "string"}}, "required": ["issue"]}),
         },
         Tool {
+            name: "runs",
+            description: "The issue's runs by stage, from refining to merging: each run's agent, role, machine, runtime, model, effort, start, end, round, how it ended and, for a review or an arbiter, its verdict. As JSON.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {"issue": issue_field()}, "required": ["issue"]}),
+        },
+        Tool {
             name: "scores",
             description: "Issues and steps scored from what happened to them: merges, review rounds, CI failures, escalations, a person's overturns, moves, re-runs and corrections, and reverts, grouped by brief, agent, stage, workflow, project, lessons, corpus or piece, each group with its count and 95% intervals. since is YYYY-MM-DD.",
             acts: false,
@@ -720,6 +726,9 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             issue: issue(args)?,
             after: maybe(args, "after"),
         },
+        "runs" => Command::Runs {
+            issue: issue(args)?,
+        },
         "scores" => Command::Scores {
             by: Some(
                 maybe(args, "by")
@@ -1169,6 +1178,7 @@ pub fn handle(
                         | Reply::Write { .. }
                         | Reply::Workflow { .. }
                         | Reply::Steps { .. }
+                        | Reply::Runs { .. }
                         | Reply::Notes { .. }
                         | Reply::Records { .. }
                         | Reply::Text { .. }
@@ -1280,6 +1290,7 @@ mod tests {
                 "issue",
                 "notes",
                 "offerings",
+                "runs",
                 "scores",
                 "screen",
                 "search",
@@ -1292,7 +1303,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 52);
+        assert_eq!(names(Level::Act).len(), 53);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1430,6 +1441,13 @@ mod tests {
 
     fn change_show_search_and_ci_become_the_command_lines_reads_at_the_read_level() {
         let cases = [
+            (
+                "runs",
+                json!({"issue": "watch#12"}),
+                Command::Runs {
+                    issue: IssueId::new("watch", "12"),
+                },
+            ),
             (
                 "change",
                 json!({"issue": "city#12", "project": "guild", "by_commit": true}),

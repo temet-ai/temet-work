@@ -1446,6 +1446,7 @@ impl World {
             }
             | C::Decisions { issue, .. }
             | C::Timeline { issue, .. }
+            | C::Runs { issue }
             | C::Change { issue, .. }
             | C::Ci { issue }
             | C::Steps {

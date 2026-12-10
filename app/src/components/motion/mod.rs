@@ -1,8 +1,9 @@
-//! Motion: how the window's parts move, played in GPUI from `MOVEMENTS` in the theme's tokens:
-//! [`Travel`] (travel), [`Clip`] (leave and join), [`Tick`], [`Change`] and [`Tween`]. Under
-//! reduced motion each does what its `reduced` rule says. [`clock`] times the [`marks`].
+//! Motion played in GPUI from `MOVEMENTS`: [`Travel`], [`Clip`] (leave and join), [`Tick`],
+//! [`Change`] and [`Tween`], each following its `reduced` rule under reduced motion. [`clock`]
+//! times the [`marks`] and what [`grow`] builds up and reveals.
 
 pub mod clock;
+pub mod grow;
 pub mod marks;
 
 use std::cell::RefCell;
@@ -56,8 +57,14 @@ pub mod steps {
     pub const CHANGE_NEW: (&str, bool, usize) = ("change", false, 1);
     /// unfold: a menu opening downward from where it is asked for.
     pub const UNFOLD: (&str, bool, usize) = ("unfold", false, 0);
+    /// reveal: a body growing open on its height.
+    pub const REVEAL_OPEN: (&str, bool, usize) = ("reveal", false, 0);
+    /// reveal: a body shrinking shut on its height.
+    pub const REVEAL_SHUT: (&str, bool, usize) = ("reveal", true, 0);
+    /// step: the delay between parts that build up one after another.
+    pub const STEP: (&str, bool, usize) = ("step", false, 0);
     /// Every step above.
-    pub const ALL: [(&str, bool, usize); 12] = [
+    pub const ALL: [(&str, bool, usize); 15] = [
         TRAVEL_LEAD,
         TRAVEL_OTHER,
         TRAVEL_ARRIVE,
@@ -70,6 +77,9 @@ pub mod steps {
         CHANGE_OLD,
         CHANGE_NEW,
         UNFOLD,
+        REVEAL_OPEN,
+        REVEAL_SHUT,
+        STEP,
     ];
 }
 
@@ -1049,6 +1059,8 @@ mod tests {
             assert_eq!(has(s.to, "clip"), word(to), "{id:?}");
         }
         assert!(has(step(steps::TRAVEL_COLUMNS).to, "width").is_some());
+        assert_eq!(has(step(steps::REVEAL_OPEN).to, "height"), word("auto"));
+        assert_eq!(has(step(steps::REVEAL_SHUT).to, "height"), word("rest"));
         for id in [steps::TICK_OLD, steps::TICK_NEW] {
             let s = step(id);
             assert!(has(s.to, "translateY").is_some() && has(s.to, "opacity").is_some());

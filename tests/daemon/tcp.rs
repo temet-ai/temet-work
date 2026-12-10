@@ -551,11 +551,12 @@ fn variant(command: &Command) -> usize {
         Command::Machine { .. } => 81,
         Command::Arbitrate { .. } => 82,
         Command::BriefParts { .. } => 75,
+        Command::Runs { .. } => 83,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 76;
+const VARIANTS: usize = 84;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -946,6 +947,28 @@ fn one_of_each() -> Vec<Command> {
             project: temet_work_core::ids::ProjectId::new("ankh"),
             issue: None,
             files: Default::default(),
+        },
+        Command::Hear,
+        Command::Heard {
+            messages: Vec::new(),
+        },
+        Command::WatchSummary,
+        Command::Follow {
+            what: temet_work_core::follow::Followed::Project(ankh.clone()),
+        },
+        Command::Unfollow {
+            what: temet_work_core::follow::Followed::Project(ankh.clone()),
+        },
+        Command::Machine {
+            change: temet_work_core::machine::MachineChange::ProjectRemove { id: "watch".into() },
+        },
+        Command::Arbitrate {
+            issue: IssueId::new("ankh", "999"),
+            text: "Which bell?".into(),
+            options: Vec::new(),
+        },
+        Command::Runs {
+            issue: IssueId::new("ankh", "1"),
         },
     ];
     assert_eq!(

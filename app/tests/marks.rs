@@ -79,3 +79,45 @@ fn a_tick_renders_the_marks_at_work_and_reduced_motion_asks_for_none_of_their_fr
         "{still} frames asked under reduced motion"
     );
 }
+
+#[test]
+fn stages_card_builds_up_on_the_shared_clock_and_asks_for_no_frame_once_built() {
+    use temet_work_app::components::motion::grow;
+    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Archivo"));
+    let cx: &'static mut TestAppContext = Box::leak(Box::new(
+        TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text),
+    ));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.text_system()
+            .add_fonts(assets::faces())
+            .expect("the faces load");
+        theme::apply(cx, "dark").expect("the dark theme");
+        cx.set_global(Clock::Fixed(1_000));
+    });
+    let page = cx.new(|_| {
+        let mut page = Project::new(sample::stages_project_view(), Some("watch#12".into()));
+        page.set_reader(|command, _| gpui::Task::ready(sample::stages_answer(&command)));
+        page
+    });
+    let root = page.clone();
+    let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
+    draw(vcx);
+    draw(vcx);
+    let before = grow::asked();
+    let mut building = Vec::new();
+    for now in [1_016, 1_100, 1_200, 1_300] {
+        tick(vcx, now);
+        building.push(grow::asked());
+    }
+    assert!(
+        building.windows(2).all(|w| w[1] > w[0]) && building[0] > before,
+        "each tick while the rows build up asks for a frame: {before} then {building:?}"
+    );
+    tick(vcx, 2_000);
+    let built = grow::asked();
+    for now in [2_016, 2_032, 3_000] {
+        tick(vcx, now);
+    }
+    assert_eq!(grow::asked(), built, "no frame once the rows are built");
+}

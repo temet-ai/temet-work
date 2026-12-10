@@ -3,10 +3,12 @@
 //! data's agents on `assets/sample-view.json`, the stopped daemon's view.
 
 use gpui::SharedString;
-use temet_work_core::View;
-use temet_work_core::ids::{AgentId, GroupId};
+use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
 use temet_work_core::machine::{MachineAgent, MachineGroup, MachineProject, MachineView};
+use temet_work_core::model::{IssueStep, IssueWorkflow, Role, Stage as CoreStage};
+use temet_work_core::runs::{Run, RunEnd, RunVerdict, StageRuns};
 use temet_work_core::view::{StageWord, StateWord};
+use temet_work_core::{Command, Reply, View};
 
 use crate::pages::project::ProjectView;
 use crate::view_map;
@@ -192,4 +194,200 @@ pub fn running_view() -> ProjectView {
 /// The issue open in the pane when the window opens, as the radar page opens it.
 pub fn selected() -> Option<SharedString> {
     Some("clacks#212".into())
+}
+
+/// The Stages card's sample, edited by hand.
+const STAGES_VIEW: &str = include_str!("../assets/stages-view.json");
+
+/// The Stages card's sample: two issues of ankh-morpork/watch, one the loop worked from refining
+/// to its merge, the other with a kept workflow in its review stage's second round.
+pub fn stages_view() -> View {
+    serde_json::from_str(STAGES_VIEW).expect("the stages sample parses")
+}
+
+/// The page's view of the Stages card's sample.
+pub fn stages_project_view() -> ProjectView {
+    view_map::project_view(&stages_view(), None, NOW_MS).expect("the sample has a project")
+}
+
+/// The sample's day at `hour`:`minute` UTC, in milliseconds since 1970.
+fn at(hour: u64, minute: u64) -> u64 {
+    NOW_MS - 13 * 3_600_000 - 30 * 60_000 + (hour * 60 + minute) * 60_000
+}
+
+/// What the daemon answers the Stages card's reads on its sample: the kept workflow and its steps,
+/// the loop's runs, and the notes of a stage; a refusal for anything else.
+pub fn stages_answer(command: &Command) -> Result<Reply, String> {
+    let watch = |key: &str| IssueId::new("watch", key);
+    match command {
+        Command::Workflow { issue: Some(i), .. } => Ok(Reply::Workflow {
+            workflows: (*i == watch("14"))
+                .then(stages_workflow)
+                .into_iter()
+                .collect(),
+        }),
+        Command::Steps { issue: Some(i), .. } if *i == watch("14") => Ok(Reply::Steps {
+            steps: stages_steps(),
+        }),
+        Command::Runs { issue } if *issue == watch("12") => Ok(Reply::Runs {
+            issue: issue.clone(),
+            stages: stages_runs(),
+        }),
+        Command::Notes { stage, .. } => Ok(Reply::Done {
+            text: format!("the notes of {}", stage.as_deref().unwrap_or("the issue")),
+        }),
+        other => Err(format!("the sample has no answer to {}", other.name())),
+    }
+}
+
+/// The sample's kept workflow: plan, plan-review, implement, review and merge, running by itself.
+pub fn stages_workflow() -> IssueWorkflow {
+    let stages = ["plan", "plan-review", "implement", "review", "merge"]
+        .map(|key| serde_json::json!({ "key": key }))
+        .to_vec();
+    IssueWorkflow {
+        issue: IssueId::new("watch", "14"),
+        stages: Some(stages),
+        planned: true,
+        runs: true,
+        until: None,
+        at_ms: at(9, 55),
+    }
+}
+
+/// The kept workflow's steps: each stage once, the review sending the work back once, and its
+/// second round under way.
+pub fn stages_steps() -> Vec<IssueStep> {
+    let step = |n: u32, stage: &str, agent: &str, run: (&str, &str), from: u64, to: Option<u64>| {
+        let seat = stage.contains("review").then_some("reviewer-1");
+        serde_json::from_value(serde_json::json!({
+            "issue": { "project": "watch", "key": "14" },
+            "step": n,
+            "stage": stage,
+            "seat": seat,
+            "kind": "session",
+            "machine": "pseudopolis",
+            "started_ms": from,
+            "ended_ms": to,
+            "until_ms": null,
+            "result": to.map(|_| serde_json::json!({ "note": format!("n-14-{n}") })),
+            "version": 1,
+            "was": null,
+            "body": {},
+            "runtime": run.0,
+            "model": run.1,
+            "effort": "high",
+            "agent": agent,
+        }))
+        .expect("a step")
+    };
+    let claude = ("claude", "opus");
+    let codex = ("codex", "gpt-5");
+    vec![
+        step(1, "plan", "vimes", claude, at(10, 0), Some(at(10, 12))),
+        step(
+            2,
+            "plan-review",
+            "angua",
+            codex,
+            at(10, 13),
+            Some(at(10, 20)),
+        ),
+        step(
+            3,
+            "implement",
+            "carrot",
+            claude,
+            at(10, 21),
+            Some(at(11, 5)),
+        ),
+        step(4, "review", "angua", codex, at(11, 6), Some(at(11, 20))),
+        step(
+            5,
+            "implement",
+            "carrot",
+            claude,
+            at(11, 21),
+            Some(at(12, 30)),
+        ),
+        step(6, "review", "angua", codex, at(13, 26), None),
+    ]
+}
+
+/// The loop's runs: refined by vimes, worked by carrot, reviewed by angua with REVISE in round 1
+/// and PASS in round 2, fixed between them, and merged.
+pub fn stages_runs() -> Vec<StageRuns> {
+    let run =
+        |agent: &str, role: Role, runtime: &str, model: &str, round: u8, span: (u64, u64)| Run {
+            agent: Some(AgentId::new(agent)),
+            role: Some(role),
+            machine: Some(MachineId::new("pseudopolis")),
+            runtime: Some(runtime.into()),
+            model: Some(model.into()),
+            effort: Some("high".into()),
+            started_ms: span.0,
+            ended_ms: Some(span.1),
+            round,
+            end: RunEnd::Finished,
+            verdict: None,
+        };
+    let reviewed = |round: u8, span: (u64, u64), verdict: RunVerdict| Run {
+        verdict: Some(verdict),
+        ..run("angua", Role::Reviewer, "codex", "gpt-5", round, span)
+    };
+    let merged = Run {
+        agent: None,
+        role: None,
+        machine: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        ..run("", Role::Author, "", "", 0, (at(10, 21), at(10, 22)))
+    };
+    vec![
+        StageRuns {
+            stage: CoreStage::Refining,
+            runs: vec![run(
+                "vimes",
+                Role::Refiner,
+                "claude",
+                "sonnet",
+                0,
+                (at(8, 30), at(8, 42)),
+            )],
+        },
+        StageRuns {
+            stage: CoreStage::Working,
+            runs: vec![run(
+                "carrot",
+                Role::Author,
+                "claude",
+                "opus",
+                0,
+                (at(9, 0), at(9, 40)),
+            )],
+        },
+        StageRuns {
+            stage: CoreStage::Fixing { round: 1 },
+            runs: vec![run(
+                "carrot",
+                Role::Author,
+                "claude",
+                "opus",
+                1,
+                (at(9, 56), at(10, 10)),
+            )],
+        },
+        StageRuns {
+            stage: CoreStage::InReview { round: 2 },
+            runs: vec![
+                reviewed(1, (at(9, 42), at(9, 55)), RunVerdict::Revise),
+                reviewed(2, (at(10, 12), at(10, 20)), RunVerdict::Approve),
+            ],
+        },
+        StageRuns {
+            stage: CoreStage::Merging,
+            runs: vec![merged],
+        },
+    ]
 }

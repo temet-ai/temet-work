@@ -1,6 +1,6 @@
-//! IssuePane: the right column: the selected issue's title, key and stage, its actions menu, then
-//! its facts, plan, pull request, review rounds and decisions as tabs, each shown only when its
-//! data is given. The head stays put while the rest scrolls; q or the close button closes it.
+//! IssuePane: the right column: the selected issue's title, key and stage and its actions menu,
+//! then its Stages card, its facts, and its plan, pull request and decisions as tabs, each shown
+//! only when its data is given. The head stays put while the rest scrolls; q or close closes it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,7 +28,7 @@ use crate::composites::decisions::decision_row::{
 };
 use crate::composites::issues::check_list::{CheckList, PlanCheck};
 use crate::composites::issues::issue_actions::IssueActions;
-use crate::composites::issues::review_rounds::{ReviewRound, ReviewRounds};
+use crate::composites::issues::stages_card::StagesCard;
 use crate::theme::space;
 
 /// The tabs of an issue's pane.
@@ -36,19 +36,17 @@ use crate::theme::space;
 pub enum IssueTab {
     Plan,
     Pull,
-    Review,
     Decisions,
 }
 
 impl IssueTab {
-    pub const ALL: [IssueTab; 4] = [Self::Plan, Self::Pull, Self::Review, Self::Decisions];
+    pub const ALL: [IssueTab; 3] = [Self::Plan, Self::Pull, Self::Decisions];
 
     /// The tab's id.
     pub fn id(self) -> &'static str {
         match self {
             Self::Plan => "plan",
             Self::Pull => "pull",
-            Self::Review => "review",
             Self::Decisions => "decisions",
         }
     }
@@ -115,7 +113,7 @@ pub struct IssuePane {
     facts: Option<Vec<PropertyItem>>,
     plan: Option<IssuePlan>,
     pull: Option<IssuePullRequest>,
-    rounds: Option<Vec<ReviewRound>>,
+    stages: Option<StagesCard>,
     decisions: Option<Vec<IssueDecision>>,
     tab: Option<IssueTab>,
     on_tab_change: Option<OnTabChange>,
@@ -142,7 +140,7 @@ impl IssuePane {
             facts: None,
             plan: None,
             pull: None,
-            rounds: None,
+            stages: None,
             decisions: None,
             tab: None,
             on_tab_change: None,
@@ -205,9 +203,9 @@ impl IssuePane {
         self
     }
 
-    /// The review rounds; an empty list says the issue is not reviewed yet.
-    pub fn rounds(mut self, rounds: Option<Vec<ReviewRound>>) -> Self {
-        self.rounds = rounds;
+    /// The Stages card, first under the head.
+    pub fn stages(mut self, stages: Option<StagesCard>) -> Self {
+        self.stages = stages;
         self
     }
 
@@ -255,11 +253,10 @@ impl IssuePane {
 }
 
 /// The tabs an issue shows, in order: one for each part of its data that is given.
-pub fn tabs_shown(plan: bool, pull: bool, rounds: bool, decisions: bool) -> Vec<IssueTab> {
+pub fn tabs_shown(plan: bool, pull: bool, decisions: bool) -> Vec<IssueTab> {
     [
         (plan, IssueTab::Plan),
         (pull, IssueTab::Pull),
-        (rounds, IssueTab::Review),
         (decisions, IssueTab::Decisions),
     ]
     .into_iter()
@@ -319,7 +316,6 @@ impl RenderOnce for IssuePane {
         let shown = tabs_shown(
             self.plan.is_some(),
             self.pull.is_some(),
-            self.rounds.is_some(),
             self.decisions.is_some(),
         );
         let close = self.on_close.clone().map(|on_close| {
@@ -446,15 +442,6 @@ impl RenderOnce for IssuePane {
                 props.into_any_element(),
             ));
         }
-        if let Some(rounds) = self.rounds {
-            let count = rounds.len();
-            panels.push((
-                IssueTab::Review,
-                "Review",
-                Some(count),
-                ReviewRounds::new(rounds).into_any_element(),
-            ));
-        }
         if let Some(decisions) = self.decisions {
             let plain: Vec<Decision> = decisions.iter().map(|d| d.decision.clone()).collect();
             let shared = one_deadline(&plain);
@@ -524,6 +511,7 @@ impl RenderOnce for IssuePane {
             .min_h_0()
             .gap(space::s5(cx))
             .overflow_y_scroll()
+            .children(self.stages)
             .children(facts)
             .children(content);
         div()

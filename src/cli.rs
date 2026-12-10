@@ -31,6 +31,8 @@ temet-work brief print ISSUE [--stage S] [--json]  what each stage of the issue'
 temet-work brief check PROJECT [--at COMMIT]  the conflicts between the stages of the project's workflow, each
                                             with the path and line of both sides; --at reads the checkout's
                                             files at COMMIT
+temet-work runs ISSUE                       the issue's runs by stage, as JSON: who ran each, on which
+                                            machine and model, from when to when
 temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus|piece] [--since YYYY-MM-DD]
                                             issues and steps scored from what happened to them
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
@@ -915,6 +917,13 @@ pub fn request_in_session(
             } else {
                 Command::Decisions { issue, after }
             }
+        }
+        "runs" => {
+            let s = args.get(1).map(String::as_str).ok_or("missing ISSUE")?;
+            let issue = IssueId::parse(s).ok_or_else(|| {
+                format!("{s} is not an issue; write project#key, such as radar#44")
+            })?;
+            Command::Runs { issue }
         }
         "scores" => {
             let (rest, by) = take(args, "--by")?;

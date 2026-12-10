@@ -638,6 +638,12 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
+    /// The runs of an issue, by the stage each belonged to ([`crate::runs`]),
+    /// answered with data. Anyone may ask; it changes nothing.
+    Runs {
+        /// The issue.
+        issue: IssueId,
+    },
     /// Scores of issues and steps, read from the whole log and grouped
     /// ([`crate::scores`]). Anyone may ask; it changes nothing.
     Scores {
@@ -1079,6 +1085,7 @@ impl Command {
             | Self::EndStep { issue, .. }
             | Self::ImportSteps { issue, .. }
             | Self::Timeline { issue, .. }
+            | Self::Runs { issue }
             | Self::Decisions { issue, .. }
             | Self::Start { issue } => Some(issue),
             Self::Plan { issue, .. }
@@ -2144,6 +2151,7 @@ impl World {
             | Command::Change { issue, .. }
             | Command::Ci { issue }
             | Command::Timeline { issue, .. }
+            | Command::Runs { issue }
             | Command::Decisions { issue, .. } => {
                 at(issue)?;
                 return Ok(None);

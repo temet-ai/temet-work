@@ -74,6 +74,13 @@ pub enum Reply {
         /// The notes.
         notes: Vec<crate::model::Note>,
     },
+    /// An issue's runs by stage, for the `runs` command ([`crate::runs`]).
+    Runs {
+        /// The issue.
+        issue: crate::ids::IssueId,
+        /// Its stages with runs, from refining to merging.
+        stages: Vec<crate::runs::StageRuns>,
+    },
     /// Records, for `set_record` (the record set) and `records` (one kind,
     /// newest write first); a client that follows the view is sent one for
     /// each set and removal kept ([`news`]).

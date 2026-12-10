@@ -1,0 +1,262 @@
+{
+ "projects": [
+  {
+   "id": "watch",
+   "tracker_name": "ankh-morpork/watch",
+   "issues_url": "https://tracker.example.com/ankh-morpork/watch/issues",
+   "code_url": "https://git.example.com/ankh-morpork/watch",
+   "area": null,
+   "done": 1
+  }
+ ],
+ "milestones": [
+  {
+   "project": "watch",
+   "id": "Hogswatch",
+   "done": 1,
+   "total": 2,
+   "due": null,
+   "run": {
+    "state": "with_group",
+    "since_ms": null,
+    "until": null,
+    "pending": {}
+   }
+  }
+ ],
+ "groups": [
+  {
+   "id": "night-watch",
+   "name": "Night Watch",
+   "projects": [
+    "watch"
+   ],
+   "milestones": [
+    "Hogswatch"
+   ],
+   "refining_at_once": 2,
+   "does": [
+    "refine",
+    "author",
+    "review",
+    "arbitrate"
+   ]
+  }
+ ],
+ "issues": [
+  {
+   "id": "watch#14",
+   "title": "Read the night watch rota from the clacks",
+   "stage": "in_review",
+   "stage_text": "in review, round 2",
+   "milestone": "Hogswatch",
+   "group": "night-watch",
+   "depends_on": [],
+   "round": 2,
+   "pulls": [
+    {
+     "repo": "watch",
+     "number": "33",
+     "merged": false
+    }
+   ],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [
+    {
+     "round": 1,
+     "reviewer": "angua",
+     "verdict": "block",
+     "points": [
+      {
+       "text": "The rota skips the last shift of the night",
+       "reply": "The last shift is read up to dawn",
+       "state": null
+      }
+     ]
+    }
+   ],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [
+    {
+     "id": "n-14-1",
+     "kind": "result",
+     "by": null,
+     "stage": "plan",
+     "round": null,
+     "at_ms": 1795860720000,
+     "text": "Plan: read the rota from the Tump tower each dusk",
+     "cut": false
+    },
+    {
+     "id": "n-14-2",
+     "kind": "result",
+     "by": null,
+     "stage": "plan-review",
+     "round": null,
+     "at_ms": 1795861200000,
+     "text": "Verdict: PASS\nThe plan names its tests",
+     "cut": false
+    },
+    {
+     "id": "n-14-3",
+     "kind": "result",
+     "by": null,
+     "stage": "implement",
+     "round": null,
+     "at_ms": 1795863900000,
+     "text": "Reads the rota at dusk and fills the watch house board",
+     "cut": false
+    },
+    {
+     "id": "n-14-4",
+     "kind": "result",
+     "by": null,
+     "stage": "review",
+     "round": null,
+     "at_ms": 1795864800000,
+     "text": "Verdict: REVISE\nThe rota skips the last shift of the night\nChecked against the Pseudopolis Yard rota",
+     "cut": false
+    },
+    {
+     "id": "n-14-5",
+     "kind": "result",
+     "by": null,
+     "stage": "implement",
+     "round": null,
+     "at_ms": 1795869000000,
+     "text": "The last shift is read up to dawn",
+     "cut": false
+    }
+   ],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "watch#12",
+   "title": "Ring the bell when a clacks message arrives",
+   "stage": "done",
+   "stage_text": "done",
+   "milestone": "Hogswatch",
+   "group": "night-watch",
+   "depends_on": [],
+   "round": 2,
+   "pulls": [
+    {
+     "repo": "watch",
+     "number": "31",
+     "merged": true
+    }
+   ],
+   "review_ok": true,
+   "checks_ok": true,
+   "agents": [
+    "vimes",
+    "carrot",
+    "angua"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [
+    {
+     "round": 1,
+     "reviewer": "angua",
+     "verdict": "block",
+     "points": [
+      {
+       "text": "The bell rings twice when the shutter jams",
+       "reply": "A jammed shutter now rings once and logs the jam",
+       "state": "resolved"
+      },
+      {
+       "text": "No test sends a message through two towers",
+       "reply": "Added a test across Tump and Sto Lat",
+       "state": "resolved"
+      }
+     ]
+    },
+    {
+     "round": 2,
+     "reviewer": "angua",
+     "verdict": "approve",
+     "points": []
+    }
+   ],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [
+    {
+     "id": "n-12-1",
+     "kind": "result",
+     "by": "vimes",
+     "stage": "refine",
+     "round": null,
+     "at_ms": 1795855260000,
+     "text": "Plan: ring the bell from the clacks listener\nThree checks.",
+     "cut": false
+    },
+    {
+     "id": "n-12-2",
+     "kind": "result",
+     "by": "carrot",
+     "stage": "author",
+     "round": null,
+     "at_ms": 1795858740000,
+     "text": "Rings the bell on each message from the listener",
+     "cut": false
+    },
+    {
+     "id": "n-12-3",
+     "kind": "finding",
+     "by": "angua",
+     "stage": "review",
+     "round": 1,
+     "at_ms": 1795859640000,
+     "text": "Verdict: REVISE\nThe bell rings twice when the shutter jams\nRead the listener against two towers",
+     "cut": false
+    },
+    {
+     "id": "n-12-4",
+     "kind": "result",
+     "by": "carrot",
+     "stage": "author",
+     "round": 1,
+     "at_ms": 1795860540000,
+     "text": "Rings once on a jam; a test across two towers",
+     "cut": false
+    },
+    {
+     "id": "n-12-5",
+     "kind": "result",
+     "by": "angua",
+     "stage": "review",
+     "round": 2,
+     "at_ms": 1795861140000,
+     "text": "Verdict: PASS",
+     "cut": false
+    }
+   ],
+   "used": [],
+   "messages": []
+  }
+ ],
+ "done": 1,
+ "agents": [],
+ "decisions": [],
+ "problems": {},
+ "held": false,
+ "held_since": null,
+ "as_of_ms": 1795872600000
+}
