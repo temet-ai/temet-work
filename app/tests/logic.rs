@@ -1088,22 +1088,18 @@ fn the_stages_card_maps_each_stage_and_run_and_reads_again_at_most_once_a_second
             "working",
             "fixing",
             "in_review",
-            "arbitration",
             "merging"
         ]
     );
     assert_eq!(
         (looped.done, looped.total),
-        (6, 7),
-        "with arbiter never ran"
+        (6, 6),
+        "with arbiter never ran and is left out once the review passed"
     );
     assert!(looped.switch.is_none(), "the loop's issue has no switch");
     let review = &looped.stages[4];
     assert_eq!(review.row.end, RowEnd::Verdict { passed: true });
-    assert_eq!(
-        review.row.detail.as_deref(),
-        Some("round 2 \u{b7} PASS from angua")
-    );
+    assert_eq!(review.row.detail.as_deref(), Some("PASS from angua"));
     assert_eq!(
         review
             .runs
@@ -1133,7 +1129,7 @@ fn the_stages_card_maps_each_stage_and_run_and_reads_again_at_most_once_a_second
             .any(|l| matches!(l, RunLine::Note { kind, .. } if kind == "finding"))
     );
     assert_eq!(
-        looped.stages[6]
+        looped.stages[5]
             .row
             .pull
             .as_ref()

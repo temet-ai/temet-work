@@ -266,7 +266,6 @@ impl RenderOnce for StagesCard {
         let shut = shown.shut_share(window, cx);
 
         let right = size::col_right(cx, window.viewport_size().width);
-        let narrow = right <= px(360.);
         let wide = right >= px(600.);
         let facts = self.facts;
         let any_runs = facts.stages.iter().any(|s| !s.runs.is_empty());
@@ -288,26 +287,27 @@ impl RenderOnce for StagesCard {
                 .debug_selector(|| "stages-view".to_string())
                 .flex_none()
                 .cursor_pointer()
-                .child(Text::new(TextRole::Accent).child(word));
+                .child(Text::new(TextRole::Link).child(word));
             if let Some(handler) = self.on_view.clone() {
                 link = link.on_click(move |_, window, cx| handler(to, window, cx));
             }
             link
         });
-        let head = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(32.))
-            .px(px(10.))
-            .gap(px(8.))
-            .children(switch)
-            .child(Heading::new("Stages"))
-            .child(Text::new(TextRole::Code).child(
-                Text::new(TextRole::Accent).child(format!("{}/{}", facts.done, facts.total)),
-            ))
-            .child(div().flex_1())
-            .children(link);
+        let head =
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(32.))
+                .px(px(10.))
+                .gap(px(8.))
+                .children(switch)
+                .child(Heading::new("Stages"))
+                .child(Text::new(TextRole::Code).child(
+                    Text::new(TextRole::Link).child(format!("{}/{}", facts.done, facts.total)),
+                ))
+                .child(div().flex_1())
+                .children(link);
         let line = |text: SharedString, selector: &'static str| {
             div()
                 .debug_selector(move || selector.to_string())
@@ -345,7 +345,8 @@ impl RenderOnce for StagesCard {
             StagesView::Stages => {
                 for (i, stage) in facts.stages.iter().enumerate() {
                     let key = stage.row.key.clone();
-                    let mut row = StageRow::new(stage.row.clone()).narrow(narrow);
+                    let mut row =
+                        StageRow::new(stage.row.clone()).open(shown.open.as_ref() == Some(&key));
                     if let Some(handler) = self.on_row.clone() {
                         let key = key.clone();
                         row = row.on_click(move |window, cx| handler(&key, window, cx));

@@ -195,22 +195,22 @@ fn when(
     )
 }
 
-/// The first line of a note's text.
-fn first_line(text: &str) -> SharedString {
-    s(text
-        .lines()
+/// The first line of a note's text that is not a verdict or a ruling, which the run's square
+/// already shows; none when there is no other.
+fn first_line(text: &str) -> Option<SharedString> {
+    text.lines()
         .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or_default())
+        .find(|l| !l.is_empty() && !l.starts_with("Verdict:") && !l.starts_with("Ruling:"))
+        .map(s)
 }
 
-fn note_line(n: &NoteLine) -> RunLine {
-    RunLine::Note {
+fn note_line(n: &NoteLine) -> Option<RunLine> {
+    Some(RunLine::Note {
         id: s(n.id.clone()),
         kind: s(n.kind.clone()),
-        text: first_line(&n.text),
+        text: first_line(&n.text)?,
         stage: n.stage.clone().map(SharedString::from),
-    }
+    })
 }
 
 /// Whether a note written at `at_ms` falls inside a run's time; one with no time falls in any.
@@ -335,6 +335,12 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
         let name = loop_name(word);
         let key = s(word.name());
         let runs = runs_of(word);
+        if runs.is_empty()
+            && matches!(word, StageWord::Fixing | StageWord::Arbitration)
+            && rank(issue.stage) > rank(StageWord::InReview)
+        {
+            continue;
+        }
         let last = runs.last().copied();
         let review = matches!(word, StageWord::InReview | StageWord::Arbitration);
         let is_current = current == Some(i);
@@ -384,11 +390,11 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
             if let (true, Some(verdict)) = (review, r.verdict) {
                 let arbiter = r.role == Some(Role::Arbiter);
                 let from = who.map(|w| format!(" from {w}")).unwrap_or_default();
-                return s(format!(
-                    "round {} \u{b7} {}{from}",
-                    r.round,
-                    verdict_word(verdict, arbiter)
-                ));
+                let word = verdict_word(verdict, arbiter);
+                return s(match r.round {
+                    0 | 1 => format!("round {} \u{b7} {word}{from}", r.round.max(1)),
+                    _ => format!("{word}{from}"),
+                });
             }
             let parts: Vec<String> = [
                 (runs.len() > 1).then(|| format!("run {}", runs.len())),
@@ -455,7 +461,7 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
                                 && n.by == r.agent
                                 && inside(n.at_ms, r.started_ms, r.ended_ms)
                         })
-                        .map(note_line),
+                        .filter_map(note_line),
                 );
                 RunRowFacts {
                     id: s(format!("{}-{n}", word.name())),
@@ -689,7 +695,11 @@ fn workflow_card(
                     (false, false) => "REVISE",
                 };
                 let from = who.map(|w| format!(" from {w}")).unwrap_or_default();
-                return s(format!("round {round} \u{b7} {word}{from}"));
+                return s(if round >= 2 {
+                    format!("{word}{from}")
+                } else {
+                    format!("round {round} \u{b7} {word}{from}")
+                });
             }
             let parts: Vec<String> = [
                 (mine.len() > 1).then(|| format!("run {}", mine.len())),
@@ -775,7 +785,7 @@ fn workflow_card(
                                     && note.at_ms != 0
                                     && inside(note.at_ms, st.started_ms, st.ended_ms))
                         })
-                        .map(note_line),
+                        .filter_map(note_line),
                 );
                 RunRowFacts {
                     id: s(format!("{key}-{n}")),

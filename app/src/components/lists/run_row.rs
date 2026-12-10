@@ -229,10 +229,15 @@ impl RenderOnce for RunRow {
                 }
             }
         });
-        let mut all = div().flex().flex_col().flex_none();
-        if f.rule_above {
-            all = all.border_t(px(1.)).border_color(colour::edge_quiet(cx));
-        }
-        all.child(line).children(under.collect::<Vec<_>>())
+        let rule = f
+            .rule_above
+            .then(|| div().ml(px(38.)).h(px(1.)).bg(colour::edge_quiet(cx)));
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .children(rule)
+            .child(line)
+            .children(under.collect::<Vec<_>>())
     }
 }

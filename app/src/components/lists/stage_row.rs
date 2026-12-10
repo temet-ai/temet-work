@@ -13,7 +13,7 @@ use crate::components::labels::stage_square::{SquareLook, SquareSize, StageSquar
 use crate::components::labels::state_mark::{AgentState, StateMark};
 use crate::components::look::code;
 use crate::components::overlays::tooltip::Tooltip;
-use crate::theme::{Hue, colour, text};
+use crate::theme::{Intent, colour, text};
 
 /// How tall a stage row is, in pixels.
 pub const STAGE_ROW_HEIGHT: f32 = 34.;
@@ -71,7 +71,7 @@ type OnPull = Rc<dyn Fn(&RowPull, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct StageRow {
     facts: StageRowFacts,
-    narrow: bool,
+    open: bool,
     on_click: Option<OnClick>,
     on_stop: Option<OnAgent>,
     on_pull: Option<OnPull>,
@@ -81,16 +81,17 @@ impl StageRow {
     pub fn new(facts: StageRowFacts) -> Self {
         Self {
             facts,
-            narrow: false,
+            open: false,
             on_click: None,
             on_stop: None,
             on_pull: None,
         }
     }
 
-    /// Drops the runtime, at the pane's narrowest width.
-    pub fn narrow(mut self, narrow: bool) -> Self {
-        self.narrow = narrow;
+    /// Whether its stage is open under it: its runs then carry the detail, which the row leaves
+    /// out.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
         self
     }
 
@@ -132,7 +133,7 @@ fn action(
         .flex()
         .items_center()
         .text_size(text::small(cx))
-        .text_color(colour::hue_text(cx, Hue::Accent))
+        .text_color(colour::intent_text(cx, Intent::Primary))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
@@ -174,11 +175,15 @@ impl RenderOnce for StageRow {
                         .child(format!("round {round}")),
                 )
         });
-        let runtime = f
-            .runtime
-            .clone()
-            .filter(|_| !self.narrow)
-            .map(|runtime| code(div(), cx).flex_none().text_size(small).child(runtime));
+        let runtime = f.runtime.clone().map(|runtime| {
+            code(div(), cx)
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(small)
+                .child(runtime)
+        });
         let detail = div()
             .flex_1()
             .min_w_0()
@@ -187,7 +192,7 @@ impl RenderOnce for StageRow {
             .text_ellipsis()
             .text_size(small)
             .text_color(muted)
-            .children(f.detail.clone());
+            .children(f.detail.clone().filter(|_| !self.open));
         let mut actions = Vec::new();
         if let (Some(agent), Some(stop)) = (f.stop.clone(), self.on_stop) {
             actions.push(
@@ -200,7 +205,8 @@ impl RenderOnce for StageRow {
                 .into_any_element(),
             );
         }
-        if let (Some(pull), Some(open)) = (f.pull.clone(), self.on_pull) {
+        if let (Some(pull), Some(open)) = (f.pull.clone().filter(|p| p.url.is_some()), self.on_pull)
+        {
             let word = format!("Open #{}", pull.number);
             actions.push(
                 action(format!("stage-pull-{key}"), word, cx, move |w, cx| {
@@ -220,8 +226,8 @@ impl RenderOnce for StageRow {
                 .justify_end()
                 .gap(px(12.))
                 .items_center()
-                .opacity(0.)
-                .group_hover(group.clone(), |s| s.opacity(1.))
+                .hidden()
+                .group_hover(group.clone(), |s| s.flex())
                 .children(actions)
         });
         let end = match f.end.clone() {

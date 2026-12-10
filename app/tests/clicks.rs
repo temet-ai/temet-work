@@ -2718,9 +2718,20 @@ fn stages_card_reads_once_on_open_draws_a_row_per_stage_and_opening_rows_reads_n
     }
     click(vcx, "stage-row-in_review");
     assert!(drawn(vcx, "run-row-in_review-1"), "both rounds");
+    last_click(vcx, "run-note-in_review-0-4");
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| p.toast().cloned()).as_deref(),
+        Some("the notes of review"),
+        "a note's click reads its stage's notes"
+    );
+    draw(vcx);
     click(vcx, "stages-view");
     assert!(drawn(vcx, "run-row-refining-0") && !drawn(vcx, "stage-row-refining"));
-    assert_eq!(reads.names().len(), 4, "opening and shutting reads nothing");
+    assert_eq!(
+        reads.names(),
+        ["workflow", "steps", "workflow", "runs", "notes"],
+        "opening and shutting reads nothing"
+    );
 }
 
 #[test]
@@ -2827,7 +2838,7 @@ fn stages_reads_again_only_on_a_change_once_a_second_and_a_failed_read_keeps_the
     let facts = vcx
         .read_entity(&page, |p, _| p.stages_facts())
         .expect("the card");
-    assert_eq!(facts.stages.len(), 7, "the rows read before stay");
+    assert_eq!(facts.stages.len(), 6, "the rows read before stay");
     assert_eq!(
         facts.problem.as_deref(),
         Some("Can't read the stages: no answer within 5 s")
