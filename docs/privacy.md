@@ -2,6 +2,14 @@
 
 <!-- Reference, not reassurance: one plain sentence per fact, no stacked "never"/"only". -->
 
+The daemon keeps how a person ran each milestone, in the database's `facts` table under the kind
+`milestone_run`: the project or area and milestone name, its state, when the state began, the
+stage a run goes up to and the times set for run, resume, pause and stop. It also reads the
+issue numbers of each client record of kind `order` and key `issues/…` into memory when the
+record is set or loaded, to start a milestone's issues in the order a person kept; they are not
+kept anywhere else. The view, `status --json` and the window's watch carry the run of each
+milestone.
+
 Account outage detection keeps a health record in the database's `facts` table: the runtime,
 machine and declared account name, a consecutive failure count capped at three, up to two
 issue ids from that streak, the last failed turn's error line, the next recovery time and

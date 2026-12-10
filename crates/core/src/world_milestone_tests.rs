@@ -178,6 +178,10 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
     assert_eq!(run.pending[&Action::Stop].at_ms, 9_000);
     assert_eq!(w.apply(&wsync("2", "Hogswatch", 2)), vec![], "no refiner");
     assert_eq!(
+        crate::text::issue_stage(&w, &w.issues[&wi("2")]),
+        "new, Hogswatch is paused"
+    );
+    assert_eq!(
         w.apply(&wsync("3", "Soul Cake", 3)),
         vec![wrefiner("3")],
         "another milestone's issue starts"

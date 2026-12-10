@@ -268,6 +268,8 @@ pub(crate) fn issue_stage(world: &World, issue: &Issue) -> String {
     let at = stage(issue.stage);
     if world.out_of_scope(issue) {
         format!("{at}, out of scope")
+    } else if let Some(why) = world.milestone_wait(issue) {
+        format!("{at}, {why}")
     } else {
         at
     }

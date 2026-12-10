@@ -1023,6 +1023,19 @@ When the issue is back in its group's lists it carries on from the stage it reac
 agent that stage needs starts or is told, or the merge goes ahead. An issue with a plan is
 not refined again.
 
+### A milestone's run
+
+A group's `milestones` say which milestones it works. A person's run of a milestone
+(`temet-work milestone run`, `pause`, `resume` and `stop`, or the window's run button) sits
+beside that list and changes none of it. A milestone is worked with its group until a person
+runs it; then it is running, paused or stopped, and running may go up to a stage only. A paused
+or stopped milestone, or one run past its stage, starts no new refiner, author, review round,
+fix or merge on its issues with nothing merged; agents at work finish their stage. Another
+milestone of the group is not affected, and a run does not move a milestone ahead of the group's
+others. A hold of the daemon wins over every run: a held daemon starts nothing, whatever its
+milestones' runs say. The issues of a milestone start in the order a person kept them in the
+window (the `order` records of `issues/MILESTONE`), then in the tracker's order.
+
 ### The work queue and investigations
 
 A group that refines or authors has a work queue: the refining, ready and new issues in its

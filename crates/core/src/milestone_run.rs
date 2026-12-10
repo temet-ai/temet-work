@@ -247,6 +247,24 @@ impl crate::World {
                 .any(|i| i.id.project == *project && i.milestone.as_ref() == Some(milestone))
     }
 
+    /// Why nothing new starts on `issue` while its milestone's run holds it, as a clause such as
+    /// `Hogswatch is paused`; none when the run lets it go on, or it has a pull request merged.
+    pub(crate) fn milestone_wait(&self, issue: &crate::model::Issue) -> Option<String> {
+        if !issue.merged.is_empty() || issue.stage == Stage::Done || !self.milestone_blocks(issue) {
+            return None;
+        }
+        let milestone = issue.milestone.as_ref()?;
+        let run = self
+            .milestone_runs
+            .get(&(issue.id.project.clone(), milestone.clone()))?;
+        Some(match (run.state, run.until) {
+            (RunState::Running, Some(until)) => {
+                format!("{milestone} runs only to {}", until.name())
+            }
+            (state, _) => format!("{milestone} is {}", state.name()),
+        })
+    }
+
     /// The event a person's run, pause, resume, stop or cancel of a milestone becomes, or why it
     /// is refused. An agent's is refused; so is one the milestone's run does not allow now.
     pub(crate) fn check_milestone_run(
