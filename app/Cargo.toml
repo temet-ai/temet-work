@@ -54,6 +54,11 @@ name = "clicks"
 required-features = ["shots"]
 
 [[test]]
+# The moving marks on the page, counted through a fixed clock.
+name = "marks"
+required-features = ["shots"]
+
+[[test]]
 # AgentRow's columns and the Agents view, drawn the same way.
 name = "agent_rows"
 required-features = ["shots"]

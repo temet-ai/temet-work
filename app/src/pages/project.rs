@@ -1548,8 +1548,16 @@ impl Project {
     }
 }
 
+static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times the page has been rendered, for tests that count the work a tick does.
+pub fn renders() -> usize {
+    RENDERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Render for Project {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.note_pane_change(cx);
         let page = cx.entity().downgrade();
         let actions_focus = self.actions_focus(cx);

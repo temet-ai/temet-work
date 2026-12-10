@@ -13,7 +13,7 @@ use tokens::Tokens;
 use values::{Curve, Rgba};
 
 /// The intents, and how StatusTag and StageTag draw each status and stage.
-pub use values::{Intent, StageView, StatusView};
+pub use values::{FillFrom, Hue, Intent, MarkKind, StageView, StatusView};
 
 /// StatusTag's map: a status's word, icon and intent, by its name, such as `inProgress`.
 pub fn status(name: &str) -> Option<&'static StatusView> {
@@ -23,6 +23,75 @@ pub fn status(name: &str) -> Option<&'static StatusView> {
 /// StageTag's map: a stage's icon, by its name.
 pub fn stage(name: &str) -> Option<&'static StageView> {
     tokens::STAGES.iter().find(|s| s.name == name)
+}
+
+/// A workflow stage's map, by its name such as `plan-review`: the stages an outside client keeps
+/// at the daemon that take a colour by name.
+pub fn workflow_stage(name: &str) -> Option<&'static StageView> {
+    tokens::WORKFLOW_STAGES.iter().find(|s| s.name == name)
+}
+
+/// Where a stage's colour comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageColour {
+    /// None: the waiting outline.
+    Waiting,
+    /// One of the tokens `--tm-stage-*`, `--tm-done` or the accent.
+    Hue(Hue),
+    /// The colour the stage's workflow gives it.
+    Own(Rgba),
+}
+
+/// How a stage's square is drawn: its colour, the mark that moves while an agent works at it and
+/// the edge it fills from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StageLook {
+    pub colour: StageColour,
+    pub mark: Option<MarkKind>,
+    pub fill: FillFrom,
+}
+
+/// The look of the stage named `name`, a daemon stage or a workflow stage; `own` is the colour
+/// its workflow gives it, which wins over its name's. A stage no map has takes the accent, the
+/// sweep mark and its four edges.
+pub fn stage_look(name: &str, own: Option<Rgba>) -> StageLook {
+    let view = stage(name).or_else(|| workflow_stage(name));
+    let colour = match (own, view) {
+        (Some(own), _) => StageColour::Own(own),
+        (None, Some(view)) => view.hue.map_or(StageColour::Waiting, StageColour::Hue),
+        (None, None) => StageColour::Hue(Hue::Accent),
+    };
+    match view {
+        Some(view) => StageLook {
+            colour,
+            mark: view.mark,
+            fill: view.fill,
+        },
+        None => StageLook {
+            colour,
+            mark: Some(MarkKind::Sweep),
+            fill: FillFrom::Edges,
+        },
+    }
+}
+
+/// A colour's relative luminance, from 0 to 1.
+pub fn luminance(colour: Rgba) -> f32 {
+    let channel = |shift: u32| {
+        let v = ((colour.0 >> shift) & 0xff) as f32 / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8)
+}
+
+/// The contrast ratio of two colours, from 1 to 21.
+pub fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Every status in StatusTag's map, in its order.
@@ -324,6 +393,56 @@ pub mod colour {
 
     use super::{Active, Intent, active, c, is_light, mixed};
 
+    /// A stage's colour token, in the theme in force.
+    pub fn hue(cx: &App, hue: super::Hue) -> Hsla {
+        use super::Hue;
+        let t = active(cx);
+        match hue {
+            Hue::Refining => c(t.tm_stage_refining),
+            Hue::Working => c(t.tm_stage_working),
+            Hue::Fixing => c(t.tm_stage_fixing),
+            Hue::Review => c(t.tm_stage_review),
+            Hue::Arbiter => c(t.tm_stage_arbiter),
+            Hue::Merging => c(t.tm_stage_merging),
+            Hue::Install => c(t.tm_stage_install),
+            Hue::Done => c(t.tm_done),
+            Hue::Accent => intent_fill(cx, Intent::Primary),
+        }
+    }
+    /// A stage's colour for small text: the install stage's own, which reads where its fill
+    /// colour is too dark; any other stage's colour.
+    pub fn hue_text(cx: &App, hue: super::Hue) -> Hsla {
+        match hue {
+            super::Hue::Install => c(active(cx).tm_stage_install_text),
+            other => self::hue(cx, other),
+        }
+    }
+    /// A stage's colour as its look says; none for the waiting outline.
+    pub fn stage(cx: &App, colour: super::StageColour) -> Option<Hsla> {
+        match colour {
+            super::StageColour::Waiting => None,
+            super::StageColour::Hue(hue) => Some(self::hue(cx, hue)),
+            super::StageColour::Own(own) => Some(c(own)),
+        }
+    }
+    /// The mark drawn on a filled square: black over a fill whose relative luminance is over
+    /// 0.179, else white.
+    pub fn on_fill(fill: Hsla) -> Hsla {
+        let rgb = fill.to_rgb();
+        let channel = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance = 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
+        if luminance > 0.179 {
+            gpui::black()
+        } else {
+            gpui::white()
+        }
+    }
     /// The shade over the page behind a modal dialog, such as an Alert (`--tm-backdrop`).
     pub fn backdrop(cx: &App) -> Hsla {
         c(active(cx).tm_backdrop)
@@ -665,7 +784,7 @@ pub mod motion {
 
     use gpui::App;
 
-    pub use super::values::{Curve, MotionValue, Movement, ReducedKind, Step};
+    pub use super::values::{Curve, MotionValue, Movement, Pace, ReducedKind, Step};
     use super::{active, tokens};
 
     /// How long the hue edge of the panel the person is in takes to drift one way, before it
@@ -1333,6 +1452,72 @@ mod tests {
             };
             assert_eq!(Curve(x1, y1, x2, y2), t.tm_ease_out, "{theme}");
         }
+    }
+
+    #[test]
+    fn stage_tokens_and_the_stage_map() {
+        for (theme, t) in tokens::THEMES {
+            let stage_tokens = [
+                t.tm_done,
+                t.tm_stage_arbiter,
+                t.tm_stage_fixing,
+                t.tm_stage_install,
+                t.tm_stage_install_text,
+                t.tm_stage_merging,
+                t.tm_stage_refining,
+                t.tm_stage_review,
+                t.tm_stage_working,
+            ];
+            for token in stage_tokens {
+                assert_eq!(token.0 & 0xff, 0xff, "{theme}: {token:?} is not set");
+                if theme == "light" {
+                    let ratio = contrast(token, t.tm_surface_page);
+                    assert!(
+                        ratio >= 3.,
+                        "{theme}: {token:?} has {ratio} against the page"
+                    );
+                }
+            }
+        }
+        use FillFrom::{Bottom, Edges, Left, Middle, Top};
+        use MarkKind::{Blocks, Fall, Join, Lines, Read, Sweep};
+        let hue = StageColour::Hue;
+        let cases = [
+            ("new", StageColour::Waiting, None, Edges),
+            ("refining", hue(Hue::Refining), Some(Lines), Left),
+            ("ready", StageColour::Waiting, None, Edges),
+            ("working", hue(Hue::Working), Some(Blocks), Bottom),
+            ("fixing", hue(Hue::Fixing), Some(Blocks), Bottom),
+            ("in review", hue(Hue::Review), Some(Read), Left),
+            ("with arbiter", hue(Hue::Arbiter), Some(Read), Left),
+            ("merging", hue(Hue::Merging), Some(Join), Middle),
+            ("done", hue(Hue::Done), None, Edges),
+            ("plan", hue(Hue::Refining), Some(Lines), Left),
+            ("plan-review", hue(Hue::Review), Some(Read), Left),
+            ("review", hue(Hue::Review), Some(Read), Left),
+            ("implement", hue(Hue::Working), Some(Blocks), Bottom),
+            ("merge", hue(Hue::Merging), Some(Join), Middle),
+            ("install", hue(Hue::Install), Some(Fall), Top),
+            ("deploy", hue(Hue::Accent), Some(Sweep), Edges),
+        ];
+        for (name, colour, mark, fill) in cases {
+            assert_eq!(
+                stage_look(name, None),
+                StageLook { colour, mark, fill },
+                "{name}"
+            );
+        }
+        for stage in crate::components::labels::stage_tag::Stage::ALL {
+            assert!(self::stage(stage.name()).is_some(), "{}", stage.name());
+        }
+        let own = Rgba(0x112233ff);
+        let owned = stage_look("plan", Some(own));
+        assert_eq!(owned.colour, StageColour::Own(own));
+        assert_eq!(owned.mark, Some(Lines));
+        assert_eq!(
+            stage_look("deploy", Some(own)).colour,
+            StageColour::Own(own)
+        );
     }
 
     /// Every `look::get(cx, "Part", "variant", State::X)` in the app's source, as written.

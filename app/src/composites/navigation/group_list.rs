@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
 use crate::components::labels::heading::Heading;
+use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::Status;
 use crate::components::lists::list_row::ListRow;
 use crate::components::lists::row_group_head::RowGroupHead;
@@ -24,6 +25,10 @@ pub struct GroupListAgent {
     pub status: Status,
     /// How long it has been in its state, such as "14m".
     pub since: Option<SharedString>,
+    /// Since when it has been in its state, as the clock shows it, such as "14:02".
+    pub since_at: Option<SharedString>,
+    /// The stage of the issue it is on, whose colour its mark takes while it works.
+    pub stage: Option<Stage>,
     /// Its own line on what it is doing.
     pub activity: Option<SharedString>,
     pub context: Option<ContextFill>,
@@ -47,6 +52,8 @@ impl GroupListAgent {
             model: None,
             status,
             since: None,
+            since_at: None,
+            stage: None,
             activity: None,
             context: None,
             usage: None,
@@ -139,6 +146,8 @@ impl RenderOnce for GroupList {
                     .on(agent.on)
                     .model(agent.model)
                     .since(agent.since)
+                    .since_at(agent.since_at)
+                    .stage(agent.stage)
                     .activity(agent.activity)
                     .context(agent.context)
                     .usage(agent.usage)

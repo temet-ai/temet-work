@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::icon::IconName;
+use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::Status;
 use crate::components::nav::agent_row::AgentRow;
 use crate::components::nav::area_card::AreaCard;
@@ -45,6 +46,10 @@ pub struct SideNavAgent {
     /// How long it has been in that state, such as "14m", before the mark; none when the daemon's
     /// view does not say.
     pub since: Option<SharedString>,
+    /// Since when it has been in that state, as the clock shows it, such as "14:02".
+    pub since_at: Option<SharedString>,
+    /// The stage of the issue it is on, whose colour its mark takes while it works.
+    pub stage: Option<Stage>,
     /// A stop the person sent is on its way: "Stopping" in place of the state.
     pub stopping: bool,
     /// Why the person's stop failed: the Error icon and "Not stopped" in place of the state, and
@@ -66,6 +71,8 @@ impl SideNavAgent {
             detail: None,
             status,
             since: None,
+            since_at: None,
+            stage: None,
             stopping: false,
             stop_error: None,
             stopped: false,
@@ -557,6 +564,8 @@ impl Drawing {
             .on(a.on.clone())
             .detail(a.detail.clone())
             .since(a.since.clone())
+            .since_at(a.since_at.clone())
+            .stage(a.stage)
             .show_mark(Some(a.status) != self.usual)
             .stopping(a.stopping)
             .stop_error(a.stop_error.clone())

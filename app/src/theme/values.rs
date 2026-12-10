@@ -37,12 +37,64 @@ pub struct StatusView {
     pub intent: Intent,
 }
 
-/// How StageTag draws one stage of an issue: its icon and name, in the default colour.
+/// A stage's colour, as the tokens `--tm-stage-*` and `--tm-done` hold it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hue {
+    Refining,
+    Working,
+    Fixing,
+    Review,
+    Arbiter,
+    Merging,
+    Install,
+    Done,
+    /// The accent: a stage the workflow gives no colour of its own.
+    Accent,
+}
+
+/// The mark that moves inside a stage's square while an agent works at that stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkKind {
+    Lines,
+    Blocks,
+    Read,
+    Join,
+    Fall,
+    Sweep,
+}
+
+/// The edge a stage's square fills from when its stage is done or needs a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FillFrom {
+    Edges,
+    Left,
+    Bottom,
+    Top,
+    Middle,
+}
+
+/// How a stage is drawn: its icon and name, its colour (none draws the waiting outline), the
+/// mark that moves while an agent works at it, and the edge its square fills from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StageView {
     pub name: &'static str,
     /// The Blueprint icon, such as `git-merge`.
     pub icon: &'static str,
+    pub hue: Option<Hue>,
+    /// None where no agent works at the stage.
+    pub mark: Option<MarkKind>,
+    pub fill: FillFrom,
+}
+
+/// How a movement's step keeps its time, besides a cubic Bézier curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pace {
+    /// The step's `curve`.
+    Curve,
+    /// A spring: how long it takes to settle in about, and its damping (1 has no overshoot).
+    Spring { response: Duration, damping: f32 },
+    /// Linear legs through `(share of the time, share of the way)` points, ending at `(1, 1)`.
+    Legs(&'static [(f32, f32)]),
 }
 
 /// One layer of a box shadow.
@@ -129,6 +181,7 @@ pub struct Step {
     pub delay: Option<Duration>,
     /// When several elements take the step one after another: the gap between them.
     pub stagger: Option<Duration>,
+    pub pace: Pace,
 }
 
 /// What a movement does under reduced motion.

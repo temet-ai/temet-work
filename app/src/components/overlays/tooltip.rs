@@ -142,7 +142,12 @@ fn bubble(
     } else {
         text.line_height(look.height - look.padding.top - look.padding.bottom)
     };
-    let text = text.child(content);
+    let text = text
+        .debug_selector({
+            let said = content.clone();
+            move || format!("tooltip-{said}")
+        })
+        .child(content);
     let (side, mut el) = match placement {
         Placement::Top => (Placement::Bottom, div().flex().flex_col_reverse()),
         Placement::Bottom => (Placement::Top, div().flex().flex_col()),

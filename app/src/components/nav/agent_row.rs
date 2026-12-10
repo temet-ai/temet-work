@@ -12,8 +12,9 @@ use gpui::{
 use crate::components::Intent;
 use crate::components::labels::attention_text::AttentionText;
 use crate::components::labels::icon::{Icon, IconName};
+use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::state_mark::StateMark;
 use crate::components::labels::status_tag::Status;
-use crate::components::nav::agent_mark::AgentMark;
 use crate::components::nav::bracket::{Bracket, Piece};
 use crate::components::nav::drag::{Hook, drag_hook};
 use crate::components::nav::project_colour::ProjectColour;
@@ -167,6 +168,8 @@ pub struct AgentRow {
     status: Status,
     show_mark: bool,
     since: Option<SharedString>,
+    since_at: Option<SharedString>,
+    stage: Option<Stage>,
     stopping: bool,
     stop_error: Option<SharedString>,
     stopped: bool,
@@ -202,6 +205,8 @@ impl AgentRow {
             status,
             show_mark: true,
             since: None,
+            since_at: None,
+            stage: None,
             stopping: false,
             stop_error: None,
             stopped: false,
@@ -256,6 +261,19 @@ impl AgentRow {
     /// How long it has been in its state, such as "14m", beside the mark.
     pub fn since(mut self, since: Option<SharedString>) -> Self {
         self.since = since;
+        self
+    }
+
+    /// Since when it has been in its state, as the clock shows it, such as "14:02": the mark's
+    /// tooltip says it.
+    pub fn since_at(mut self, since_at: Option<SharedString>) -> Self {
+        self.since_at = since_at;
+        self
+    }
+
+    /// The stage of the issue it works on, whose colour its mark takes while it works.
+    pub fn stage(mut self, stage: Option<Stage>) -> Self {
+        self.stage = stage;
         self
     }
 
@@ -384,8 +402,11 @@ impl AgentRow {
                 .text_size(text::tiny(cx))
                 .child(since)
         });
-        let mark = (self.show_mark || self.dense)
-            .then(|| AgentMark::new(format!("mark-{}", self.id), self.status));
+        let mark = (self.show_mark || self.dense).then(|| {
+            StateMark::of(format!("mark-{}", self.id), self.status)
+                .stage(self.stage)
+                .since(self.since_at.clone())
+        });
         let row = div().flex().items_center().gap(space::s3(cx));
         if mark_first {
             row.children(mark).children(since).into_any_element()

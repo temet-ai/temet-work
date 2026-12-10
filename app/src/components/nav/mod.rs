@@ -1,6 +1,5 @@
-//! Navigation: the rows, cards, tiles, brackets and marks of the navigation column.
+//! Navigation: the rows, cards, tiles and brackets of the navigation column.
 
-pub mod agent_mark;
 pub mod agent_row;
 pub mod area_card;
 pub mod bracket;
@@ -18,7 +17,6 @@ pub mod rail_area;
 pub mod rail_cell;
 pub mod waiting_count;
 
-pub use agent_mark::AgentMark;
 pub use agent_row::AgentRow;
 pub use area_card::AreaCard;
 pub use bracket::Bracket;

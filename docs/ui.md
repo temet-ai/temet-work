@@ -41,10 +41,10 @@ with the `--tm-nav-*-radius` tokens, rather than cut.
 
 | Rule | How |
 |---|---|
-| No colour, background, font, text size, corner radius or shadow of your own. Layout spacing between parts is yours. | The theme module's values, which the components already read; `--tm-surface-*` for a surface. Blueprint's extended colours (turquoise, cerulean, sepia and the rest) count as your own. |
+| No colour, background, font, text size, corner radius or shadow of your own. Layout spacing between parts is yours. | The theme module's values, which the components already read; `--tm-surface-*` for a surface. Blueprint's extended colours (turquoise, cerulean, sepia and the rest) count as your own. The one set a component may use besides the intents and the accent is the stage colours and `--tm-done` (see Stage colours and moving marks). |
 | The accent marks the primary action, progress, selection and focus. | The primary intent. |
 | Meaning comes from an intent: success, warning or danger. | The `intent` prop. |
-| Status is an icon, a word and a colour together, never colour alone. | StatusTag. No coloured dot, coloured word or coloured tag on its own. |
+| A state is shown by a mark alone, with its word in a tooltip: the mark's shape says the state and its colour says the stage, so neither relies on colour. | StateMark for an agent's state; StatusTag where a status needs its word on screen, such as a check's result. No coloured dot, coloured word or coloured tag on its own. |
 | The attention colour goes on labels, borders and buttons, never as a fill behind content. | AttentionText, AttentionButton, CutPanel with `attention`. |
 
 ### Text and icons
@@ -63,7 +63,7 @@ themes also make these choices, which another theme can make differently:
 | Choice | Where it is set |
 |---|---|
 | Greys are tinted toward plum, not neutral. | The grey ramps in each theme in `tokens.rs`. |
-| Success is blue, warning yellow, danger red, so red never stands against green. | Blueprint's green ramp, which holds blue. |
+| Success is blue, warning yellow, danger red; done is the terminal green, drawn only on marks whose shape differs from every attention mark (a tick against "!" or a back arrow). | Blueprint's green ramp holds blue; `--tm-done` is the green. |
 | No teal, cyan or brown. | Blueprint's turquoise, cerulean and sepia stay unused. |
 | A warning tag or callout has no yellow wash. In dark it is outlined; in light a minimal warning tag is a neutral tag whose icon and word say warning. | Tag's and Callout's looks. |
 | Corners are 2 px. | `--bp-surface-border-radius`. |
@@ -117,12 +117,12 @@ These rules hold the layers in place:
 | Folder | Holds |
 |---|---|
 | `components/controls/` | what a person presses, picks or types in: Button, AttentionButton, SegmentedControl, RadioGroup, InputGroup, TextArea, FormGroup, Tabs |
-| `components/labels/` | text and marks: Text, Heading, HeadingTitle, Fact, AttentionText, Icon, Tag, StatusTag, StageTag, and `spans` for text in runs |
+| `components/labels/` | text and marks: Text, Heading, HeadingTitle, Fact, AttentionText, Icon, Tag, StatusTag, StageTag, StageSquare, StateMark, and `spans` for text in runs |
 | `components/feedback/` | what says how something stands: Callout, Toast, OverlayToaster, ProgressBar, Meter |
 | `components/overlays/` | what opens over the page: Dialog, Alert, Popover, Menu, MenuItem, MenuDivider, Tooltip |
 | `components/surfaces/` | grounds and frames: AppShell, CutPanel, Section, Card, HeadRow, PaneBody, StatusBar, DragGhost, and what a drag of the column's edge carries |
 | `components/lists/` | rows, tables and the board's grid: ListRow, TableRow, HTMLTable, PropertyList, PlusMinusTree, RowGroupHead, BoardCell, ColumnHead, LaneHead, and `reveal`, a row's action shown under the pointer |
-| `components/nav/` | the nav bar's pieces: NavHead, ProjectsBar, AreaCard, ProjectHeading, ProjectTile, GroupHead, Bracket, AgentRow, AgentMark, FoldButton, WaitingCount, NavNote, LooseProjects, RailArea, RailCell, ProjectColour, and the drag helpers |
+| `components/nav/` | the nav bar's pieces: NavHead, ProjectsBar, AreaCard, ProjectHeading, ProjectTile, GroupHead, Bracket, AgentRow, FoldButton, WaitingCount, NavNote, LooseProjects, RailArea, RailCell, ProjectColour, and the drag helpers |
 | `components/motion/` | the movements the parts play |
 | `components/look.rs` | not a part: the helpers that turn a part's look into GPUI style, for the components only |
 | `composites/navigation/` | SideNav, PageHeader, GroupList |
@@ -175,9 +175,52 @@ Nothing in the app bakes a token's value in.
 | Spacing and sizes | `--bp-surface-spacing` | |
 | Shape | `--bp-surface-border-radius` (2 px), `--tm-cut` (8 px) | |
 | Icons | Blueprint's icons, 16 and 20 px | SVG files embedded in the app |
-| Motion | `--tm-d-*` durations, `--tm-ease-*` curves, `--tm-rise`, `--tm-slide`; the movements in `MOVEMENTS` | the hue edge drifts one way over `--tm-d-drift` (16 s) at `--tm-ease-linear` and back, and stays still under reduced motion. `MOVEMENTS` holds each movement's steps (what moves, from and to which values, duration, curve, delay, stagger) and its rule under reduced motion, every token resolved. `app/src/components/motion/` plays the ones the window uses and takes every number from that table: travel (an item that changes place moves from where it was drawn, the one the person moved on `--tm-d-panel` over the others, the rest on `--tm-d-small`, an item new to the layout opening downward once they have made room), leave (closing upward to its top edge before the layout changes), join (drawing in from its left edge), tick (a value rising out of its box as the new one rises in) and a size easing to a new value. A movement that starts during another goes on from where things are drawn, and what a click changes is in force at once. Under reduced motion each does what its rule says: what appears or leaves fades, and a change of place or size is at once |
+| Motion | `--tm-d-*` durations, `--tm-ease-*` curves, `--tm-rise`, `--tm-slide`; the movements in `MOVEMENTS` | the hue edge drifts one way over `--tm-d-drift` (16 s) at `--tm-ease-linear` and back, and stays still under reduced motion. `MOVEMENTS` holds each movement's steps (what moves, from and to which values, duration, curve, delay, stagger) and its rule under reduced motion, every token resolved. `app/src/components/motion/` plays the ones the window uses and takes every number from that table: travel (an item that changes place moves from where it was drawn, the one the person moved on `--tm-d-panel` over the others, the rest on `--tm-d-small`, an item new to the layout opening downward once they have made room), leave (closing upward to its top edge before the layout changes), join (drawing in from its left edge), tick (a value rising out of its box as the new one rises in) and a size easing to a new value. A movement that starts during another goes on from where things are drawn, and what a click changes is in force at once. Under reduced motion each does what its rule says: what appears or leaves fades, and a change of place or size is at once. Marks move too: `components/motion/clock.rs` is the one clock, the time since 1970, and a moving mark's phase is that time modulo its cycle, so two squares of one stage show one frame at one instant; each moving mark is a view of its own that asks for its next frame itself, and none is asked for while no mark is at work or under reduced motion, when a mark draws its held frame. See Stage colours and moving marks |
 | Status words | StatusTag's map: each status's word, icon and intent | 9 statuses |
-| Stages | StageTag's map: each stage's icon | the daemon's 11 stages, in its order |
+| Stages | StageTag's map: each stage's icon, colour, moving mark and fill edge; `WORKFLOW_STAGES` for the stages of an outside client's workflow | the daemon's 9 stages, in its order, and 6 workflow stages |
+| Stage colours | `--tm-stage-refining`, `-working`, `-fixing`, `-review`, `-arbiter`, `-merging`, `-install`, `-install-text` and `--tm-done`, set in both themes | each light value is its dark hue darkened until it has 3:1 contrast with `--tm-surface-page` |
+
+### Stage colours and moving marks
+
+Decided on 7 Dec 2026, taken from temet-herdr: each stage has a colour of its own and done is the
+terminal green; marks move, on one shared clock; a state is a mark alone, its word in a tooltip.
+The window keeps its 2 px corners and no pills; temet-herdr's rounded chips and per-space tint are
+not taken (the accent stands where it uses the tint).
+
+Each daemon stage takes the colour, moving mark and fill edge of the temet-herdr stage that does
+the same work (a decision of #436):
+
+| Daemon stage | Colour, dark | Like | Moving mark | Fills from |
+|---|---|---|---|---|
+| new, ready | none: the waiting outline | | none | its four edges |
+| refining | `#f2c14e` amber | plan | lines | left |
+| working, fixing | `#8dd3fb` light blue | implement | blocks | bottom |
+| in review, with arbiter | `#b79cff` violet | review | read | left |
+| merging | `#ece6d6` off-white | merge | join | both sides to the middle |
+| done | `#3fae6a` terminal green | | none | its four edges |
+
+Fixing keeps the working colour, as temet-herdr keeps an issue review sent back in the implement
+colour. Amber is on refining and not on working or fixing because amber and the red-orange
+attention colour look alike to a person with red-green colour blindness. The stages of a workflow
+an outside client keeps at the daemon take colours by name: plan as refining, plan-review and review
+as in review, implement as working, merge as merging, and install `#3a5ee6` (`#8098f6` for small
+text) with the fall mark, filling from the top. A stage whose workflow gives it a `color` takes that
+colour; any other takes the accent, the sweep mark and its four edges.
+
+The moving marks, as shares of the square's size: lines (3 bars growing from the left, 2400 ms),
+blocks (3 blocks dropping in, lowest first, then folding down, 2400 ms), read (a band crossing to the
+right and back, 3600 ms), join (two halves sliding in and parting, 2400 ms), fall (a band falling
+through, 1600 ms) and sweep (a band crossing left to right, 1600 ms). Nothing spins. Under reduced
+motion a mark draws its held frame.
+
+The motion values are in `MOVEMENTS`: hover 120 ms ease-out; reveal 220 ms ease-out (it replaces
+grow); step 30 ms; slide, a spring of response 260 ms and damping 1; follow, a spring of response
+50 ms and damping 1; progress 600 ms ease-out (it replaces the bar's fill); fill 520 ms in linear
+legs (27% at half the time, 58% at 80%); burst out to 1.5 times over 150 ms and back over 290 ms;
+mark-in 80 ms after 460 ms; stack 460 ms ease-out. Their rules: a reveal grows the thing on its
+height or width and a move slides it, and a fade alone is never the animation; something that
+appears builds up in steps, its area first and then what is inside, one step apart; springs have no
+overshoot (damping 1). Under reduced motion fills, bursts and slides happen at once.
 
 ## Components
 
@@ -189,7 +232,7 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 |---|---|---|
 | AppShell | regions: nav bar, main area, side pane, optional top bar; `sideOver`, the pane over the right of the main column, where only a wide child (StageBoard) runs under it (`wide_child`); a side holding IssuePane neither pads nor scrolls and ends where the pane ends, no taller than the window, with an edge under it (`side_fit`); `nav_width`, the left column at the width the person dragged its edge to, between `--tm-col-left-min` and `--tm-col-left-max`, folding to the rail (`nav_collapsed`, `--tm-col-rail`) when let go under the midpoint between rail and min; `status`, a status row under the columns | |
 | Icon | 16, 20 px; `intent`, as ProblemList draws its icon in the danger colour | `icon` |
-| Button | `variant` solid, minimal, outlined; `intent` none, primary; `size` small, medium; `icon`; `loading`; `disabled`. A loading button draws Blueprint's spinner standing still | `button` |
+| Button | `variant` solid, minimal, outlined; `intent` none, primary; `size` small, medium; `icon`; `loading`; `disabled`. A loading button draws Blueprint's spinner as one held frame | `button` |
 | AttentionButton | `size` small; `loading`, drawn as a disabled small outlined Button with its spinner | `button` |
 | AttentionText | | `label` |
 | Tag | `minimal`; `intent` none, primary, success, warning, danger; `icon`; `interactive`. | `tag` |
@@ -198,7 +241,7 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 | StageTag | `stage` (9: new, refining, ready, working, in review, fixing, with arbiter, merging, done); `round`, shown after in review, fixing and with arbiter ("fixing, round 1"). | Tag and Icon |
 | Tooltip | `compact`; `placement` | `tooltip` |
 | ProgressBar | `intent` primary; `stripes` off; `animate` off | `progress` |
-| Spinner | in a loading Button only, standing still: no motion token holds Blueprint's 500 ms turn | `canvas` |
+| Spinner | in a loading Button only, as one held frame: nothing in the window spins, and the moving marks of StageSquare are its motion | `canvas` |
 | InputGroup | `leftIcon` (search); `size` small, medium; `intent` danger; `fill`; `disabled`. | `input` (Input) |
 | TextArea | `fill`; `autoResize`; `disabled`; the code face. | `input` (Textarea) |
 | SegmentedControl | `intent` primary; `size` small | `button` (ToggleGroup) |
@@ -239,8 +282,9 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 | ProjectTile | a project's square tile in its colour, by place down the column (n mod 5), with its letters in white (`tile_text`) | |
 | GroupHead | a group's name in capitals in its project's colour, its milestones muted after it | |
 | Bracket | the rounded line in the project's colour that joins a group's agents | |
-| AgentRow | an agent, in two forms. Under its group in SideNav: name, the issue it is on in the code face, then its time in state and its AgentMark at the end. `dense`, as GroupList lists it: one line of columns at the `--tm-agent-col-*` widths, so the rows line up: the name and issue, with the FolderShared icon and a count when 2 or more live agents share its work folder; the model; the AgentMark and the time in state, such as 14m; the activity, the agent's own line, cut with an ellipsis; a 10-cell context gauge filled to the rounded share of the window, with the percentage, or the tokens alone when the window is not known; usage in tokens (`84k`, `1.3M`), or dollars (`$12.34`) where a cost is given; the last 30 minutes, a mark a minute coloured by state, full height when working, blocked or failed, half when idle, a stub when ended and an empty slot before the agent started, with the count of each on hover. A column draws its value only when set and keeps its width when not, so an agent with no reading has empty context and usage cells. As the row narrows its columns drop: the series first, then the gauge, then usage; the name and issue, model, state and activity stay. Either form is dragged onto an IssueCard to assign the agent | |
-| AgentMark | an agent's state as a small mark: a spinner while it runs (standing still), a ring when idle, a clock while it waits, a dot when it passed, the icon and word when blocked or failed | |
+| AgentRow | an agent, in two forms. Under its group in SideNav: name, the issue it is on in the code face, then its time in state and its StateMark at the end. `dense`, as GroupList lists it: one line of columns at the `--tm-agent-col-*` widths, so the rows line up: the name and issue, with the FolderShared icon and a count when 2 or more live agents share its work folder; the model; the StateMark and the time in state, such as 14m; the activity, the agent's own line, cut with an ellipsis; a 10-cell context gauge filled to the rounded share of the window, with the percentage, or the tokens alone when the window is not known; usage in tokens (`84k`, `1.3M`), or dollars (`$12.34`) where a cost is given; the last 30 minutes, a mark a minute coloured by state, full height when working, blocked or failed, half when idle, a stub when ended and an empty slot before the agent started, with the count of each on hover. A column draws its value only when set and keeps its width when not, so an agent with no reading has empty context and usage cells. As the row narrows its columns drop: the series first, then the gauge, then usage; the name and issue, model, state and activity stay. Either form is dragged onto an IssueCard to assign the agent | |
+| StageSquare | one stage of one issue as a square in the stage's colour, at 11 px (rows, cards), 13 px (board cards), 16 px (a run's outcome) or 18 px (the Stages card's rows), always with 2 px corners, 3 px between squares. Five looks: done (filled, with a tick, or the stage's own icon at 18 px), needs a person (filled in the attention colour, with "!", or a back arrow when a review sent the issue back), at work (a 1.5 px outline with the stage's moving mark inside, still while its agent is idle), next (outline and its number in the code face, 10 px semibold) and waiting (a dashed muted outline at 50%, with its number). A square that becomes done or needs a person fills from its stage's edge, bursts out and eases back, then shows its mark; under reduced motion it takes its end state at once. The mark on a fill is black over a fill whose relative luminance is over 0.179, else white | `div`, `canvas` |
+| StateMark | an agent's state as a mark alone: working is an 11 px StageSquare at work in its issue's stage colour (the accent and the sweep without a stage), blocked an 11 px attention square with "!", idle a 7 px muted ring, done a 7 px `--tm-done` dot, failed an 11 px attention outline with a cross, waiting the clock icon, ended a 7 px dashed muted ring. Its tooltip says the word and since when ("Working since 14:02") | Tooltip |
 | FoldButton | the minus that folds an area or a project, the plus that opens it | |
 | WaitingCount | the Notifications icon and how many things wait on a person | |
 | NavNote | small muted text after a name, such as what a folded project holds | |
@@ -296,4 +340,4 @@ request, beside the main workspace's job. Run the app's tests locally with
 | Every `look::get` the app makes names a look both themes have | `app/src/theme.rs` tests | built |
 | The window: each theme at 1440, 1280 and 1700 px wide, each tab of the issue pane, the issues grouped by stage and by group, the Agents view from the view fixture a minute after its `as_of_ms` (`live-dark-1440-agents`), and nothing waiting on the person, drawn offscreen with GPUI's headless renderer, with no window or compositor; the board also at 1214 and 1755 px (`page-pages-temet-work-radar--board-dark-1214`); each screen of Add project over the page, with Discworld answers and both files written by the core's own writers (`page-pages-temet-work-radar--add-project`) | `cargo run --example shots --features shots -- DIR` in `app/` | built; compared by eye |
 | Add project asks the questions of `files::QUESTIONS` that `add` asks, in their order, each field labelled with its question and helped by its key's comment in `files::KEYS` (the core's own strings), and sends the answers `add` takes | `app/tests/add_project.rs`; drawn, with the commands it sends, in `app/tests/clicks.rs` | built |
-| StageTag, Tag, CheckList, CutPanel, TextArea, InputGroup, RadioGroup, RefineDialog, DecisionRow, IssueCard, StageBoard and AgentRow each on the page ground in each theme at 1440 px, AgentRow also 760 px wide with its series and gauge dropped: the `part-` shots (`part-temet-stagetag--all-stages-dark`; a name such as `part-temet-agentrow` asks for every shot it begins) | the same command | built; compared by eye |
+| StageSquare (all stages in each look, and each moving mark at 0, 25, 50 and 75% of its cycle) and StateMark (each state), then StageTag, Tag, CheckList, CutPanel, TextArea, InputGroup, RadioGroup, RefineDialog, DecisionRow, IssueCard, StageBoard and AgentRow each on the page ground in each theme at 1440 px, AgentRow also 760 px wide with its series and gauge dropped: the `part-` shots (`part-temet-stagetag--all-stages-dark`; a name such as `part-temet-agentrow` asks for every shot it begins) | the same command | built; compared by eye |

@@ -14,6 +14,7 @@ use gpui_component::Root;
 use temet_work_app::components::Intent;
 use temet_work_app::components::controls::input_group::InputGroup;
 use temet_work_app::components::labels::stage_tag::Stage;
+use temet_work_app::components::labels::state_mark::{AgentState, StateMark};
 use temet_work_app::components::labels::status_tag::Status;
 use temet_work_app::components::lists::property_list::PropertyItem;
 use temet_work_app::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard};
@@ -1478,6 +1479,11 @@ fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .expect("clacks#215 has a pane");
             detail.id = Some(IssueId::new("clacks", "215"));
             detail.moves = vec![Stage::New, Stage::Ready];
+            for lane in &mut view.lanes {
+                for issue in lane.issues.iter_mut().filter(|i| i.key == "clacks#215") {
+                    issue.moves = Some(vec![Stage::New, Stage::Ready]);
+                }
+            }
             p.set_view(Some(view));
             p.set_mode(ViewMode::Board);
             p.close();
@@ -1705,4 +1711,41 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
     assert_eq!(sent.borrow().len(), 3);
     last_click(vcx, "add-close");
     assert!(vcx.read_entity(&page, |p, _| p.adding().is_none()));
+}
+
+struct MarkHolder;
+
+impl gpui::Render for MarkHolder {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div().p(px(40.)).child(
+            StateMark::new("holder", AgentState::Working)
+                .stage(Some(Stage::InReview))
+                .since(Some("14:02".into())),
+        )
+    }
+}
+
+#[test]
+fn hovering_a_state_mark_shows_its_word_and_since_when() {
+    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Archivo"));
+    let cx: &'static mut TestAppContext = Box::leak(Box::new(
+        TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text),
+    ));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.text_system()
+            .add_fonts(assets::faces())
+            .expect("the faces load");
+        theme::apply(cx, "dark").expect("the dark theme");
+    });
+    let (_, holder) = cx.add_window_view(|_, _| MarkHolder);
+    draw(holder);
+    assert!(!drawn(holder, "tooltip-Working since 14:02"));
+    let bounds = holder
+        .debug_bounds("state-mark-holder")
+        .expect("the mark is drawn");
+    holder.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    draw(holder);
+    draw(holder);
+    assert!(drawn(holder, "tooltip-Working since 14:02"));
 }
