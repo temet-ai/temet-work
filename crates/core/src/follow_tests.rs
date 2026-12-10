@@ -151,10 +151,7 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
     let all = Snapshot::of(&view, 1);
     let first = all.heard_by(&Following::default());
     let keys: Vec<&Key> = first.items.keys().collect();
-    let projects = keys
-        .iter()
-        .filter(|k| matches!(k, Key::Project(_)))
-        .count();
+    let projects = keys.iter().filter(|k| matches!(k, Key::Project(_))).count();
     assert_eq!(projects, 2, "{keys:?}");
     assert!(
         keys.iter()
@@ -162,8 +159,14 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
         "{keys:?}"
     );
     let sent = text(&first.puts());
-    assert!(!sent.contains(NOTE) && !sent.contains("rota fair"), "{sent}");
-    assert!(sent.contains("watch#12"), "the issue at work is named: {sent}");
+    assert!(
+        !sent.contains(NOTE) && !sent.contains("rota fair"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("watch#12"),
+        "the issue at work is named: {sent}"
+    );
 
     let after = Snapshot::of(&view_after_vimes_is_blocked(), 2);
     let changes = first.diff(&after.heard_by(&Following::default()));
@@ -171,8 +174,16 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
         panic!("vimes is held");
     };
     assert_eq!(changes, vec![Change::Put(Item::Agent(vimes.clone()))]);
-    assert_eq!(all.diff(&after), changes, "the whole state changed the same");
-    assert_eq!(Snapshot::of(&view, 3).view(), view, "a whole snapshot reads back as its view");
+    assert_eq!(
+        all.diff(&after),
+        changes,
+        "the whole state changed the same"
+    );
+    assert_eq!(
+        Snapshot::of(&view, 3).view(),
+        view,
+        "a whole snapshot reads back as its view"
+    );
 }
 
 fn view_after_vimes_is_blocked() -> View {
@@ -207,15 +218,16 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
     let keys: Vec<Key> = changes.iter().map(Change::key).collect();
     assert_eq!(
         keys,
-        vec![
-            Key::Issue("watch#12".into()),
-            Key::Issue("watch#13".into())
-        ],
+        vec![Key::Issue("watch#12".into()), Key::Issue("watch#13".into())],
         "the followed project's issues and none of guild's"
     );
     sent.apply(&changes);
     let view = sent.view();
-    let issue = view.issues.iter().find(|i| i.id == "watch#12").expect("held");
+    let issue = view
+        .issues
+        .iter()
+        .find(|i| i.id == "watch#12")
+        .expect("held");
     assert_eq!(issue.notes.len(), 1);
     assert!(
         !view.issues.iter().any(|i| i.id == "guild#3"),

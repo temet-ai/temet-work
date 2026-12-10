@@ -153,7 +153,8 @@ impl Daemon {
                     }),
                     Ok(Some(Err(Problem::Refused { why }))) if unknown_watch(&why) => {
                         drop(following);
-                        let _ = this.update(cx, |d, cx| d.take(Err(Problem::DaemonTooOld), false, cx));
+                        let _ =
+                            this.update(cx, |d, cx| d.take(Err(Problem::DaemonTooOld), false, cx));
                         return;
                     }
                     Ok(Some(answer)) => answer,
@@ -271,9 +272,7 @@ impl Daemon {
                     self.mirror = Mirror::default();
                 }
                 let touched = self.mirror.apply(&changes);
-                let changed = self.problem.is_some()
-                    || self.view.is_none()
-                    || !touched.is_empty();
+                let changed = self.problem.is_some() || self.view.is_none() || !touched.is_empty();
                 if changed {
                     self.view = Some(self.mirror.view());
                 }

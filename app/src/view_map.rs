@@ -1134,5 +1134,12 @@ pub fn sync(page: &mut Project, daemon: &Daemon) {
     let counts = daemon
         .view()
         .map(|_| daemon.mirror().decision_counts().into_iter().collect());
-    show_with(page, daemon.view(), counts, daemon.problem(), daemon.path(), now);
+    show_with(
+        page,
+        daemon.view(),
+        counts,
+        daemon.problem(),
+        daemon.path(),
+        now,
+    );
 }

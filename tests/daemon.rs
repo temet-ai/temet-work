@@ -1907,7 +1907,9 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
     let mut answer = |command| {
         socket::answer(&mut host, 1, &Request::new(None, command), &Peer::Person).expect("answer")
     };
-    let whole = serde_json::to_string(&answer(Command::View)).expect("json").len();
+    let whole = serde_json::to_string(&answer(Command::View))
+        .expect("json")
+        .len();
     let reply = answer(Command::WatchSummary);
     let summary = serde_json::to_string(&reply).expect("json").len();
     eprintln!("summary {summary} bytes, whole view {whole} bytes");

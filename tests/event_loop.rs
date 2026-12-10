@@ -380,15 +380,28 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
     let keys: Vec<Key> = first.iter().map(Change::key).collect();
     assert!(
         keys.contains(&Key::Project(ProjectId::new("ankh")))
-            && !keys.iter().any(|k| matches!(k, Key::Issue(_) | Key::Detail(_))),
+            && !keys
+                .iter()
+                .any(|k| matches!(k, Key::Issue(_) | Key::Detail(_))),
         "{keys:?}"
     );
     let project = Followed::Project(ProjectId::new("ankh"));
     let issue = Followed::Issue(twelve.clone());
     for (command, hears) in [
-        (Command::Follow { what: project }, vec![Key::Issue("ankh#12".into())]),
-        (Command::Follow { what: issue.clone() }, vec![Key::Detail("ankh#12".into())]),
-        (Command::Unfollow { what: issue }, vec![Key::Detail("ankh#12".into())]),
+        (
+            Command::Follow { what: project },
+            vec![Key::Issue("ankh#12".into())],
+        ),
+        (
+            Command::Follow {
+                what: issue.clone(),
+            },
+            vec![Key::Detail("ankh#12".into())],
+        ),
+        (
+            Command::Unfollow { what: issue },
+            vec![Key::Detail("ankh#12".into())],
+        ),
     ] {
         let gone = matches!(command, Command::Unfollow { .. });
         let changes = ask_summary(&mut follower, &writer, command);

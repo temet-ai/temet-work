@@ -448,12 +448,7 @@ fn follow(
 
 /// Hands `request` to the loop and waits for its answer: relayed when the connection is.
 /// `None` when the loop has stopped.
-fn ask(
-    mut request: Request,
-    relayed: bool,
-    person: &Path,
-    tx: &Sender<Pending>,
-) -> Option<Reply> {
+fn ask(mut request: Request, relayed: bool, person: &Path, tx: &Sender<Pending>) -> Option<Reply> {
     request.relayed |= relayed;
     let (reply, answered) = mpsc::channel();
     let peer = peer_of(&request, person);
@@ -585,7 +580,9 @@ fn follow_summary(
             Heard::Gone => return,
             Heard::Snapshot(snapshot) => {
                 let changes = sent.diff(&snapshot.heard_by(&following));
-                if !changes.is_empty() && !write_changed(writer, &mut sent, changes, snapshot.version) {
+                if !changes.is_empty()
+                    && !write_changed(writer, &mut sent, changes, snapshot.version)
+                {
                     return;
                 }
             }
@@ -626,7 +623,8 @@ fn follow_summary(
                             continue;
                         }
                         _ => refuse(
-                            "this connection follows a summary: it takes follow and unfollow".into(),
+                            "this connection follows a summary: it takes follow and unfollow"
+                                .into(),
                         ),
                     },
                     Err(e) => refuse(format!("not a request: {e}")),
@@ -1557,9 +1555,7 @@ fn answer_here(
                     changes: held
                         .items
                         .iter()
-                        .filter(|(key, _)| {
-                            matches!(key, Key::Issue(_) | Key::Detail(_))
-                        })
+                        .filter(|(key, _)| matches!(key, Key::Issue(_) | Key::Detail(_)))
                         .map(|(_, item)| Change::Put(item.clone()))
                         .collect(),
                 }

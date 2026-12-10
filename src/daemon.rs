@@ -1297,8 +1297,8 @@ impl Daemon {
     fn view_line(&mut self) -> Option<Arc<str>> {
         let public = self.public.receiver_count() > 0 && !self.current(self.public_viewed.as_ref());
         let follow = self.views.receiver_count() > 0 && !self.current(self.viewed.as_ref());
-        let summary = self.snapshots.receiver_count() > 0
-            && !self.current(self.snapshot_viewed.as_ref());
+        let summary =
+            self.snapshots.receiver_count() > 0 && !self.current(self.snapshot_viewed.as_ref());
         if !public && !follow && !summary {
             self.view_owed = None;
             return None;
@@ -1624,7 +1624,10 @@ agent = "clerk"
         assert_eq!(d.view_builds, 1, "twenty changes in one interval");
         let _whole = d.views().follow();
         VIEW_NOW.with(|now| now.set(built + VIEW_EVERY_MS));
-        assert!(batch_ends(&mut d).is_some(), "the whole view, from the same build");
+        assert!(
+            batch_ends(&mut d).is_some(),
+            "the whole view, from the same build"
+        );
         let second = d.snapshot_out.take().expect("and the snapshot");
         assert_eq!(second.version, 2);
         assert_eq!(d.view_builds, 2, "one build serves both followers");
