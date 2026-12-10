@@ -27,8 +27,9 @@ use crate::components::nav::project_tile::ProjectTile;
 use crate::components::nav::projects_bar::ProjectsBar;
 use crate::components::nav::rail_area::RailArea;
 use crate::components::nav::rail_cell::RailCell;
+use crate::components::overlays::{Menu, MenuItem};
 use crate::composites::navigation::group_list::AgentDrag;
-use crate::theme::space;
+use crate::theme::{Intent, space};
 
 /// An agent under its group.
 #[derive(Clone, Debug, PartialEq)]
@@ -299,6 +300,11 @@ pub struct SideNav {
     on_move_project: Option<OnMoveProject>,
     on_move_area: Option<OnMoveArea>,
     on_add_project: Option<OnAdd>,
+    on_manage: Option<OnAdd>,
+    managing: bool,
+    on_groups: Option<OnId>,
+    on_remove_project: Option<OnId>,
+    menu_open: Option<SharedString>,
     agent_view: Option<AgentView>,
 }
 
@@ -324,6 +330,11 @@ impl SideNav {
             on_move_project: None,
             on_move_area: None,
             on_add_project: None,
+            on_manage: None,
+            managing: false,
+            on_groups: None,
+            on_remove_project: None,
+            menu_open: None,
             agent_view: None,
         }
     }
@@ -443,6 +454,44 @@ impl SideNav {
         self
     }
 
+    /// Opens the menu of the project `id` at first: for screenshots and tests.
+    pub fn menu_open(mut self, id: Option<SharedString>) -> Self {
+        self.menu_open = id;
+        self
+    }
+
+    /// Called by the Manage button beside Add project. Without it there is no button.
+    pub fn on_manage(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_manage = Some(Rc::new(handler));
+        self
+    }
+
+    /// Whether Manage is on show: its button takes the primary intent.
+    pub fn managing(mut self, managing: bool) -> Self {
+        self.managing = managing;
+        self
+    }
+
+    /// Called with a project's id by Groups in its heading's menu. Without it the menu has no
+    /// Groups.
+    pub fn on_groups(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_groups = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called with a project's id by Remove project in its heading's menu. Without it the menu
+    /// has no Remove project.
+    pub fn on_remove_project(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_remove_project = Some(Rc::new(handler));
+        self
+    }
+
     /// Draws an agent's row from what `view` gives for it in its project, such as a view of its
     /// own, in place of the row the nav makes; a row `view` gives none for is made by the nav.
     pub fn agent_view(
@@ -519,6 +568,9 @@ struct Drawing {
     draggable: bool,
     usual: Option<Status>,
     on_move_project: Option<OnMoveProject>,
+    on_groups: Option<OnId>,
+    on_remove_project: Option<OnId>,
+    menu_open: Option<SharedString>,
     /// Each project's area (none for the projects in no area), and the ids in each list.
     area_of: HashMap<SharedString, Option<SharedString>>,
     lists: HashMap<Option<SharedString>, Vec<SharedString>>,
@@ -598,6 +650,33 @@ impl Drawing {
                     };
                     handler(&drag.id, &place, window, cx);
                 });
+        }
+        if self.on_groups.is_some() || self.on_remove_project.is_some() {
+            let (on_groups, on_remove, id) = (
+                self.on_groups.clone(),
+                self.on_remove_project.clone(),
+                p.id.clone(),
+            );
+            heading = heading.menu_open(self.menu_open.as_ref() == Some(&p.id));
+            heading = heading.menu(move |dismiss, _, _| {
+                let item = |key: &str, text: &str, icon, on: &OnId| {
+                    let (on, id, dismiss) = (on.clone(), id.clone(), dismiss.clone());
+                    MenuItem::new(format!("project-{key}-{id}"), text.to_string())
+                        .icon(icon)
+                        .on_click(move |_, window, cx| {
+                            dismiss(window, cx);
+                            on(&id, window, cx);
+                        })
+                };
+                let mut menu = Menu::new();
+                if let Some(on) = &on_groups {
+                    menu = menu.child(item("groups", "Groups", IconName::FolderShared, on));
+                }
+                if let Some(on) = &on_remove {
+                    menu = menu.child(item("remove", "Remove project", IconName::Trash, on));
+                }
+                menu.into_any_element()
+            });
         }
         let groups = open.then(|| {
             p.groups.iter().map(move |g| {
@@ -691,6 +770,9 @@ impl RenderOnce for SideNav {
             draggable: self.draggable_agents,
             usual: self.usual,
             on_move_project: self.on_move_project.clone(),
+            on_groups: self.on_groups.clone(),
+            on_remove_project: self.on_remove_project.clone(),
+            menu_open: self.menu_open.clone(),
             area_of,
             lists,
             agent_view: self.agent_view.clone(),
@@ -782,14 +864,34 @@ impl RenderOnce for SideNav {
             .min_w_0()
             .children(head)
             .child(
-                ProjectsBar::new().children(self.on_add_project.clone().map(|handler| {
-                    Button::new("add-project")
-                        .variant(Variant::Minimal)
-                        .size(Size::Small)
-                        .icon(IconName::Add)
-                        .tooltip("Add project")
-                        .on_click(move |_, window, cx| handler(window, cx))
-                })),
+                ProjectsBar::new().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::s1(cx))
+                        .children(self.on_manage.clone().map(|handler| {
+                            let managing = self.managing;
+                            let button = Button::new("manage")
+                                .variant(Variant::Minimal)
+                                .size(Size::Small)
+                                .icon(IconName::Wrench)
+                                .tooltip("Manage");
+                            let button = if managing {
+                                button.intent(Intent::Primary)
+                            } else {
+                                button
+                            };
+                            button.on_click(move |_, window, cx| handler(window, cx))
+                        }))
+                        .children(self.on_add_project.clone().map(|handler| {
+                            Button::new("add-project")
+                                .variant(Variant::Minimal)
+                                .size(Size::Small)
+                                .icon(IconName::Add)
+                                .tooltip("Add project")
+                                .on_click(move |_, window, cx| handler(window, cx))
+                        })),
+                ),
             )
             .children(areas)
             .children(loose)

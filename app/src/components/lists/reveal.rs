@@ -19,3 +19,12 @@ pub fn reveal(action: impl IntoElement) -> Div {
         .group_hover(ROW_GROUP, |style| style.opacity(SHOWN))
         .child(action)
 }
+
+/// [`reveal`] that is shown whether or not the pointer is on the row, when `shown`.
+pub fn reveal_if(action: impl IntoElement, shown: bool) -> Div {
+    if shown {
+        div().flex().opacity(SHOWN).child(action)
+    } else {
+        reveal(action)
+    }
+}

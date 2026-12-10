@@ -491,6 +491,16 @@ pub struct Tokens {
     pub tm_leading_page: f32,
     /// `--tm-leading-pane`
     pub tm_leading_pane: f32,
+    /// `--tm-manage-col-agent`
+    pub tm_manage_col_agent: Px,
+    /// `--tm-manage-col-end`
+    pub tm_manage_col_end: Px,
+    /// `--tm-manage-col-id`
+    pub tm_manage_col_id: Px,
+    /// `--tm-manage-col-milestones`
+    pub tm_manage_col_milestones: Px,
+    /// `--tm-manage-col-stages`
+    pub tm_manage_col_stages: Px,
     /// `--tm-meter-inline-width`
     pub tm_meter_inline_width: Px,
     /// `--tm-nav-card-radius`
@@ -945,6 +955,11 @@ pub const DARK: Tokens = Tokens {
     tm_label_width_narrow: Px(60.0),
     tm_leading_page: 1.2,
     tm_leading_pane: 1.3,
+    tm_manage_col_agent: Px(200.0),
+    tm_manage_col_end: Px(44.0),
+    tm_manage_col_id: Px(120.0),
+    tm_manage_col_milestones: Px(200.0),
+    tm_manage_col_stages: Px(400.0),
     tm_meter_inline_width: Px(140.0),
     tm_nav_card_radius: Px(10.0),
     tm_nav_indent: Px(20.0),
@@ -1355,6 +1370,11 @@ pub const LIGHT: Tokens = Tokens {
     tm_label_width_narrow: Px(60.0),
     tm_leading_page: 1.2,
     tm_leading_pane: 1.3,
+    tm_manage_col_agent: Px(200.0),
+    tm_manage_col_end: Px(44.0),
+    tm_manage_col_id: Px(120.0),
+    tm_manage_col_milestones: Px(200.0),
+    tm_manage_col_stages: Px(400.0),
     tm_meter_inline_width: Px(140.0),
     tm_nav_card_radius: Px(10.0),
     tm_nav_indent: Px(20.0),

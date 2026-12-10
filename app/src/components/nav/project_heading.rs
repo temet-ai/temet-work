@@ -10,6 +10,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
 };
 
+use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::icon::IconName;
 use crate::components::nav::drag::{
     DropHook, DropLook, Half, Hook, bounds_probe, drag_hook, drop_hook,
@@ -19,6 +20,7 @@ use crate::components::nav::nav_note::NavNote;
 use crate::components::nav::project_colour::ProjectColour;
 use crate::components::nav::project_tile::ProjectTile;
 use crate::components::nav::waiting_count::WaitingCount;
+use crate::components::overlays::popover::Popover;
 use crate::theme::{colour, shape, size, space, text};
 
 /// The name takes at most this share of its row, so its
@@ -27,7 +29,15 @@ const NAME_SHARE: f32 = 0.6;
 /// The rule on the rest of the row: 45% of the project's colour, over transparent.
 pub const RULE_FAINT: f32 = 45.;
 
+/// The group a heading belongs to, which its revealed menu button shows on.
+const HEADING_GROUP: &str = "tm-project-heading";
+/// The menu button's opacity, hidden and shown.
+const HIDDEN: f32 = 0.;
+const SHOWN: f32 = 1.;
+
 type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Builds the menu's content, given what closes the menu once an item has done its work.
+type MenuBuilder = Rc<dyn Fn(OnClick, &mut Window, &mut App) -> AnyElement>;
 
 #[derive(IntoElement)]
 pub struct ProjectHeading {
@@ -40,6 +50,8 @@ pub struct ProjectHeading {
     note: Option<SharedString>,
     waiting: usize,
     fold: Option<(bool, OnClick)>,
+    menu: Option<MenuBuilder>,
+    menu_open: bool,
     on_select: Option<OnClick>,
     drag: Option<Hook>,
     drop: Option<DropHook>,
@@ -63,6 +75,8 @@ impl ProjectHeading {
             note: None,
             waiting: 0,
             fold: None,
+            menu: None,
+            menu_open: false,
             on_select: None,
             drag: None,
             drop: None,
@@ -99,6 +113,22 @@ impl ProjectHeading {
         self
     }
 
+    /// The project's actions menu behind a button shown on the heading under the pointer and
+    /// while the menu is open. `menu` builds its content while it is open, given what closes it.
+    pub fn menu(
+        mut self,
+        menu: impl Fn(OnClick, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
+
+    /// Opens the menu at first: for screenshots and tests.
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
+        self
+    }
+
     /// Called when the heading is clicked.
     pub fn on_select(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
@@ -123,7 +153,7 @@ impl ProjectHeading {
 }
 
 impl RenderOnce for ProjectHeading {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (_, row_radius, _) = shape::nav_radii(cx);
         let n = self.colour.number();
         let rule = if self.shown {
@@ -179,11 +209,62 @@ impl RenderOnce for ProjectHeading {
                 .on_click(move |window, cx| handler(window, cx))
                 .into_any_element()
         });
+        let first_open = self.menu_open;
+        let menu_state = window.use_keyed_state(
+            ElementId::Name(format!("project-{}-menu-open", self.id).into()),
+            cx,
+            move |_, _| first_open,
+        );
+        let menu_open = self.menu.is_some() && *menu_state.read(cx);
+        let actions = self.menu.map(|menu| {
+            let toggle = menu_state.clone();
+            let close = menu_state.clone();
+            let dismiss: OnClick = Rc::new(move |_, cx| {
+                close.update(cx, |open, cx| {
+                    *open = false;
+                    cx.notify();
+                });
+            });
+            let mut popover =
+                Popover::new(ElementId::Name(format!("project-{}-menu", self.id).into()))
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!("project-{}-actions", self.id).into(),
+                        ))
+                        .variant(Variant::Minimal)
+                        .size(Size::Small)
+                        .icon(IconName::More),
+                    )
+                    .is_open(menu_open)
+                    .on_interaction(move |open, _, cx| {
+                        toggle.update(cx, |state, cx| {
+                            *state = open;
+                            cx.notify();
+                        });
+                    });
+            if menu_open {
+                popover = popover.content(menu(dismiss, window, cx));
+            }
+            let area = div()
+                .id(ElementId::Name(
+                    format!("project-{}-menu-area", self.id).into(),
+                ))
+                .flex()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(popover);
+            if menu_open {
+                area.opacity(SHOWN)
+            } else {
+                area.opacity(HIDDEN)
+                    .group_hover(HEADING_GROUP, |style| style.opacity(SHOWN))
+            }
+        });
         let hover = colour::hover(cx);
         let wash = colour::selected_fill(cx);
         let bounds = Rc::new(Cell::new(None));
         let mut heading = div()
             .id(ElementId::Name(format!("heading-{}", self.id).into()))
+            .group(HEADING_GROUP)
             .relative()
             .flex()
             .items_center()
@@ -196,6 +277,7 @@ impl RenderOnce for ProjectHeading {
             .child(bounds_probe(bounds.clone()))
             .child(row)
             .children(self.note.map(NavNote::new))
+            .children(actions)
             .children(
                 (self.waiting > 0)
                     .then(|| WaitingCount::new(format!("waiting-{}", self.id), self.waiting)),

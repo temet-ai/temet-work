@@ -939,6 +939,10 @@ pub mod size {
     pub fn label(cx: &App) -> Pixels {
         size_of(active(cx).tm_label_width)
     }
+    /// The column widths ManagePage's three tables share.
+    pub fn manage_columns(cx: &App) -> ManageColumns {
+        ManageColumns::of(active(cx))
+    }
     /// A bar set inline at the end of a line, such as a milestone's progress.
     pub fn meter_inline(cx: &App) -> Pixels {
         size_of(active(cx).tm_meter_inline_width)
@@ -1261,6 +1265,29 @@ pub mod size {
                 minute: size_of(t.tm_agent_minute),
                 minute_gap: size_of(t.tm_agent_minute_gap),
                 bar: size_of(t.tm_agent_bar),
+            }
+        }
+    }
+
+    /// The columns of ManagePage's tables, the same in each: the first holds an id, the last a
+    /// row's action, and the three between are those of a group's milestones, stages and agent.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ManageColumns {
+        pub id: Pixels,
+        pub milestones: Pixels,
+        pub stages: Pixels,
+        pub agent: Pixels,
+        pub end: Pixels,
+    }
+
+    impl ManageColumns {
+        pub(super) fn of(t: &super::Tokens) -> Self {
+            Self {
+                id: size_of(t.tm_manage_col_id),
+                milestones: size_of(t.tm_manage_col_milestones),
+                stages: size_of(t.tm_manage_col_stages),
+                agent: size_of(t.tm_manage_col_agent),
+                end: size_of(t.tm_manage_col_end),
             }
         }
     }

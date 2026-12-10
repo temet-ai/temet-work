@@ -228,6 +228,11 @@ impl Socket {
         }
     }
 
+    /// How many lines followers have sent after their first.
+    fn told(&self) -> usize {
+        self.later.lock().expect("lines").len()
+    }
+
     fn ended(&self) -> usize {
         self.ended.load(Ordering::SeqCst)
     }
@@ -551,6 +556,7 @@ fn what_the_window_follows_is_asked_once_each_and_again_on_a_new_connection(
     settle(cx);
     wait(cx, RECONNECT_FROM);
     until(cx, |_| socket.asks() == 2);
+    until(cx, |_| socket.told() == 4);
     assert_eq!(
         socket.later(4)[3],
         command(&project, true),

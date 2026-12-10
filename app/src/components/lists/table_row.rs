@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::components::labels::text::{TextRole, in_role};
+use crate::components::lists::reveal::ROW_GROUP;
 use crate::components::look::{baseline, below_baseline, code, padded, type_of};
 use crate::theme::look::{self, Look, State};
 use crate::theme::{size, space, text};
@@ -182,6 +183,7 @@ type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct TableRow {
     id: ElementId,
     selected: bool,
+    centered: bool,
     on_click: Option<OnClick>,
     cells: Vec<Td>,
     head: Option<Th>,
@@ -194,6 +196,7 @@ impl TableRow {
         Self {
             id: id.into(),
             selected: false,
+            centered: false,
             on_click: None,
             cells: Vec::new(),
             head: None,
@@ -204,6 +207,12 @@ impl TableRow {
     /// Draws the row as the selected one.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Centres each cell's content across the row's height, as a row of controls wants.
+    pub fn centered(mut self, centered: bool) -> Self {
+        self.centered = centered;
         self
     }
 
@@ -265,16 +274,21 @@ impl RenderOnce for TableRow {
         let selector = format!("{}", self.id);
         let mut row = div()
             .id(self.id)
+            .group(ROW_GROUP)
             .debug_selector({
                 let selector = selector.clone();
                 || selector
             })
             .flex()
-            .items_start()
             .w_full()
             .bg(rest.background)
             .children(head)
             .children(cells);
+        row = if self.centered {
+            row.items_center()
+        } else {
+            row.items_start()
+        };
         if !rest.shadow.is_empty() {
             row = row.shadow(rest.shadow);
         }

@@ -79,6 +79,14 @@ struct PageStory {
     tab: Option<IssueTab>,
     /// Add project, open on the screen this gives.
     adding: Option<fn() -> AddDraft>,
+    /// Manage in place of the project, opened for the project this names.
+    managing: Option<Option<&'static str>>,
+    /// The project whose SideNav menu is open.
+    menu: Option<&'static str>,
+    /// The daemon's answer shown in the Toast, or its refusal.
+    answer: Option<Result<&'static str, &'static str>>,
+    /// The Manage row whose Remove shows, as if the pointer were on it.
+    reveal: Option<&'static str>,
 }
 
 const fn story(id: &'static str) -> PageStory {
@@ -90,6 +98,10 @@ const fn story(id: &'static str) -> PageStory {
         selected: Some("clacks#212"),
         tab: None,
         adding: None,
+        managing: None,
+        menu: None,
+        answer: None,
+        reveal: None,
     }
 }
 
@@ -140,6 +152,41 @@ const PAGES: &[PageStory] = &[
     PageStory {
         tab: Some(IssueTab::Plan),
         ..story("plan-checks")
+    },
+    PageStory {
+        selected: None,
+        managing: Some(None),
+        ..story("manage")
+    },
+    PageStory {
+        selected: None,
+        managing: Some(Some("ankh")),
+        ..story("manage-project")
+    },
+    PageStory {
+        selected: None,
+        menu: Some("clacks"),
+        ..story("manage-menu")
+    },
+    PageStory {
+        selected: None,
+        managing: Some(None),
+        answer: Some(Ok("removed agent quick from the machine file")),
+        ..story("manage-answer")
+    },
+    PageStory {
+        selected: None,
+        managing: Some(None),
+        answer: Some(Err(
+            "agent steady is named by group grand-trunk; give the group another agent first",
+        )),
+        ..story("manage-refused")
+    },
+    PageStory {
+        selected: None,
+        managing: Some(None),
+        reveal: Some("agent-quick"),
+        ..story("manage-remove")
     },
     adding("add-project-source", add_source),
     adding("add-project-read", add_read),
@@ -497,6 +544,18 @@ fn main() -> gpui::Result<()> {
                         page.set_tab(tab);
                     }
                     page.set_adding(page_story.adding.map(|draft| draft()));
+                    if let Some(focus) = page_story.managing {
+                        page.open_manage(focus.map(Into::into));
+                    }
+                    if let Some(row) = page_story.reveal {
+                        page.reveal_manage_remove(row);
+                    }
+                    if let Some(id) = page_story.menu {
+                        page.open_project_menu(id);
+                    }
+                    if let Some(answer) = page_story.answer {
+                        page.sent(answer.map(String::from).map_err(String::from));
+                    }
                     page
                 });
                 cx.new(|cx| Root::new(page, window, cx))

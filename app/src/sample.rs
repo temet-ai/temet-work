@@ -5,6 +5,7 @@
 use gpui::SharedString;
 use temet_work_core::View;
 use temet_work_core::ids::{AgentId, GroupId};
+use temet_work_core::machine::{MachineAgent, MachineGroup, MachineProject, MachineView};
 use temet_work_core::view::{StageWord, StateWord};
 
 use crate::pages::project::ProjectView;
@@ -18,7 +19,81 @@ pub const NOW_MS: u64 = 1_795_872_600_000;
 
 /// The stopped daemon's view: no agent runs.
 pub fn view() -> View {
-    serde_json::from_str(SAMPLE_VIEW).expect("the sample view parses")
+    let mut view: View = serde_json::from_str(SAMPLE_VIEW).expect("the sample view parses");
+    view.machine = Box::new(machine());
+    view
+}
+
+/// What the sample's machine file lists: three projects, two groups and three agents, one of
+/// which no group uses.
+pub fn machine() -> MachineView {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    MachineView {
+        projects: vec![
+            MachineProject {
+                id: "clacks".into(),
+                authors: "3".into(),
+                path: "/home/vimes/src/clacks".into(),
+                groups: words(&["grand-trunk"]),
+            },
+            MachineProject {
+                id: "ankh".into(),
+                authors: "main".into(),
+                path: "/home/vimes/src/ankh".into(),
+                groups: words(&["grand-trunk", "night-watch"]),
+            },
+            MachineProject {
+                id: "quirm".into(),
+                authors: String::new(),
+                path: String::new(),
+                groups: Vec::new(),
+            },
+        ],
+        groups: vec![
+            MachineGroup {
+                id: "grand-trunk".into(),
+                name: "grand-trunk".into(),
+                projects: words(&["clacks", "ankh"]),
+                milestones: words(&["0.4", "0.5"]),
+                does: words(&["refine", "author", "review"]),
+                agent: "steady".into(),
+            },
+            MachineGroup {
+                id: "night-watch".into(),
+                name: "Night Watch".into(),
+                projects: words(&["ankh"]),
+                milestones: Vec::new(),
+                does: words(&["review", "arbitrate", "investigate"]),
+                agent: "deep".into(),
+            },
+        ],
+        agents: vec![
+            MachineAgent {
+                id: "steady".into(),
+                runtime: "claude".into(),
+                model: "sonnet".into(),
+                effort: Some("medium".into()),
+                escalate_to: Some("deep".into()),
+                used_by: words(&["grand-trunk"]),
+            },
+            MachineAgent {
+                id: "deep".into(),
+                runtime: "claude".into(),
+                model: "opus".into(),
+                effort: Some("high".into()),
+                escalate_to: None,
+                used_by: words(&["night-watch"]),
+            },
+            MachineAgent {
+                id: "quick".into(),
+                runtime: "codex".into(),
+                model: "gpt-5".into(),
+                effort: None,
+                escalate_to: None,
+                used_by: Vec::new(),
+            },
+        ],
+    }
 }
 
 /// The agents the data runs while the daemon runs: id, issue, model, state, and what each is

@@ -1093,6 +1093,7 @@ pub fn project_view_with(
         milestones,
         details,
         daemon: daemon(view, now_ms),
+        machine: (*view.machine).clone(),
     })
 }
 
