@@ -44,6 +44,12 @@ pub enum Command {
         #[serde(default)]
         print: bool,
     },
+    /// A person's: changes the machine's projects, groups or agents as an edit of the
+    /// machine file would; the daemon checks it as a save, applies it and writes the file.
+    Machine {
+        /// The edit.
+        change: crate::machine::MachineChange,
+    },
     /// The state as text.
     Status,
     /// The state as data ([`View`](crate::View)), for a front end.
@@ -987,6 +993,7 @@ impl Command {
             | Self::Write { .. }
             | Self::ReadRepo { .. }
             | Self::AddProject { .. }
+            | Self::Machine { .. }
             | Self::Closed { .. }
             | Self::Screen { .. }
             | Self::Show { .. }
@@ -1972,6 +1979,19 @@ impl World {
                     ));
                 }
                 return Ok(None);
+            }
+            Command::Machine { change } => {
+                if let Some(by) = by {
+                    return Err(format!(
+                        "{} is a person's: {by} is an agent, and the machine file says what \
+                         this machine runs",
+                        change.name()
+                    ));
+                }
+                return match self.machine_refusal(change) {
+                    Some(why) => Err(why),
+                    None => Ok(None),
+                };
             }
             Command::Status
             | Command::View

@@ -30,6 +30,9 @@ fn main() -> ExitCode {
         Some("daemon-failed") => return daemon_failed(&args[1..]),
         Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
+        Some("project") if args.get(1).is_some_and(|a| a == "add") => {
+            return onboard("add", &args[2..]);
+        }
         Some("agent-usage") => return agent_usage(&args[1..]),
         Some("statusline") => return statusline(&args[1..]),
         Some("hook") => return hook(&args[1..]),
@@ -382,12 +385,16 @@ fn check(args: &[String]) -> ExitCode {
 fn onboard(which: &str, args: &[String]) -> ExitCode {
     use std::io::IsTerminal;
     let mut path = temet_work::config::default_config();
+    let mut own_file = false;
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         if arg == "--config" {
             match it.next() {
-                Some(file) => path = std::path::PathBuf::from(file),
+                Some(file) => {
+                    path = std::path::PathBuf::from(file);
+                    own_file = true;
+                }
                 None => {
                     eprintln!("--config needs a file");
                     return ExitCode::from(2);
@@ -407,6 +414,15 @@ usage: temet-work {which} <folder or repository> [--flag value]... [--print]"
             return ExitCode::from(2);
         }
     };
+    if which == "add" && !print && !own_file && !std::io::stdin().is_terminal() {
+        let command = temet_work_core::Command::AddProject {
+            answers: answers.clone(),
+            print,
+        };
+        if let Some(done) = through_the_daemon(command) {
+            return done;
+        }
+    }
     let machine = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -430,6 +446,31 @@ usage: temet-work {which} <folder or repository> [--flag value]... [--print]"
             eprintln!("refused: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// Sends `command` as the person to the daemon and says how it ends; none when no daemon
+/// answers, so the caller does what it does without one.
+fn through_the_daemon(command: temet_work_core::Command) -> Option<ExitCode> {
+    let transport = socket::from_env().ok()?;
+    let shell = temet_work::token::Shell::here(false);
+    let person = temet_work::token::person_for_client(&shell, || {
+        let path = temet_work::token::person_path();
+        temet_work::token::read_as(&path, temet_work::token::Kind::Person)
+    })
+    .ok()
+    .flatten();
+    let request = temet_work_core::Request {
+        person,
+        ..temet_work_core::Request::new(None, command)
+    };
+    match socket::send_request(transport.as_ref(), &request) {
+        Ok(Reply::Done { text }) => Some(output(text.trim_end())),
+        Ok(Reply::Refused { why }) => {
+            eprintln!("refused: {why}");
+            Some(ExitCode::from(1))
+        }
+        Ok(_) | Err(_) => None,
     }
 }
 

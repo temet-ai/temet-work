@@ -233,3 +233,129 @@ fn the_first_command_on_a_service_managers_socket_starts_the_daemon_and_is_answe
         "{said}"
     );
 }
+
+/// A daemon given no machine file but its database, by `--database env:NAME` or by
+/// `TEMET_WORK_DATABASE`, starts on what the database holds, lists its projects, groups
+/// and agents, and writes the file; with neither it stops as it always did.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_with_no_machine_file_starts_from_the_database_it_is_given() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let db = Database::new();
+    let seed = dir("start-no-file-seed");
+    let group = "[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\ndoes = [\"refine\"]\n\
+                 agent = \"deep\"\n";
+    let seeded = db.workd(&seed, &format!("{ANKH}{DEEP}{group}"), &["--once"]);
+    assert!(seeded.status.success(), "{seeded:?}");
+
+    let started = |name: &str, args: &[&str], env: Option<(&str, &str)>| {
+        let dir = dir(name);
+        let file = dir.join("absent.toml");
+        let socket = dir.join("d.sock");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_temet-workd"));
+        command
+            .args(args)
+            .arg("--config")
+            .arg(&file)
+            .arg("--log")
+            .arg(dir.join("events.jsonl"))
+            .env("TEMET_WORK_SANDBOX", "1")
+            .env("TEMET_WORK_SOCKET", &socket)
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("HOME", &dir)
+            .env_remove("TEMET_WORK_DATABASE")
+            .env_remove("LISTEN_FDS")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some((name, value)) = env {
+            command.env(name, value);
+        }
+        let mut daemon = command.spawn().expect("temet-workd runs");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !socket.exists() && daemon.try_wait().expect("polled").is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "no socket at {}",
+                socket.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let status = Command::new(env!("CARGO_BIN_EXE_temet-work"))
+            .args(["status", "--json"])
+            .env("TEMET_WORK_SOCKET", &socket)
+            .env_remove("TEMET_WORK_DAEMON")
+            .env_remove("TEMET_WORK_AGENT")
+            .env_remove(temet_work_core::launch::SECRET_VAR)
+            .output()
+            .expect("runs");
+        let _ = daemon.kill();
+        let said = daemon.wait_with_output().expect("ended");
+        (
+            status,
+            String::from_utf8_lossy(&said.stderr).into_owned(),
+            file,
+        )
+    };
+    for (name, args, env) in [
+        (
+            "start-no-file-flag",
+            vec!["--database", "env:TEMET_WORK_TEST_STORE"],
+            Some((with_database::VAR, db.url())),
+        ),
+        (
+            "start-no-file-env",
+            Vec::new(),
+            Some(("TEMET_WORK_DATABASE", db.url())),
+        ),
+    ] {
+        let env = env.map(|(n, v)| (n, v.to_string()));
+        let (status, said, file) =
+            started(name, &args, env.as_ref().map(|(n, v)| (*n, v.as_str())));
+        let stdout = String::from_utf8_lossy(&status.stdout);
+        assert!(status.status.success(), "{name}: {status:?}\n{said}");
+        let view: temet_work_core::View =
+            serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{name}: {e}: {stdout}"));
+        let ids = |v: Vec<&str>| v.join(",");
+        assert_eq!(
+            ids(view
+                .machine
+                .projects
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect()),
+            "ankh",
+            "{name}: {said}"
+        );
+        assert_eq!(
+            ids(view.machine.groups.iter().map(|g| g.id.as_str()).collect()),
+            "watch"
+        );
+        assert_eq!(
+            ids(view.machine.agents.iter().map(|a| a.id.as_str()).collect()),
+            "deep"
+        );
+        let written = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            written.contains("id = \"ankh\"") && written.contains("agent = \"deep\""),
+            "{written}"
+        );
+    }
+
+    let neither = dir("start-no-file-neither");
+    let refused = Command::new(env!("CARGO_BIN_EXE_temet-workd"))
+        .arg("--config")
+        .arg(neither.join("absent.toml"))
+        .arg("--log")
+        .arg(neither.join("events.jsonl"))
+        .env("TEMET_WORK_SANDBOX", "1")
+        .env("XDG_CONFIG_HOME", &neither)
+        .env("HOME", &neither)
+        .env_remove("TEMET_WORK_DATABASE")
+        .output()
+        .expect("runs");
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("cannot read the configuration"), "{said}");
+}

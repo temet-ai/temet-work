@@ -163,6 +163,7 @@ impl Command {
         match self {
             Self::ReadRepo { .. } => "read_repo",
             Self::AddProject { .. } => "add_project",
+            Self::Machine { .. } => "machine",
             Self::Status => "status",
             Self::View => "view",
             Self::Watch => "watch",

@@ -6,6 +6,7 @@ pub mod board;
 pub mod daemon;
 pub mod decisions;
 pub mod issues;
+pub mod manage;
 pub mod milestones;
 pub mod navigation;
 pub mod projects;

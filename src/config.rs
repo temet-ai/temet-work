@@ -2153,11 +2153,40 @@ pub struct Prepared {
 /// it. Refused when it does not parse, is in the old shape, has two authors share a
 /// path, names what this build lacks, or leaves a world that cannot start.
 pub fn prepare(world: &World, path: &Path, text: &str) -> Result<Prepared, String> {
+    prepare_from(world, path, text, false)
+}
+
+/// [`prepare`] for a text the daemon wrote from what it holds: the settings, accounts,
+/// machines and variants the file would otherwise remove stay as the world has them.
+pub fn prepare_listed(world: &World, path: &Path, text: &str) -> Result<Prepared, String> {
+    prepare_from(world, path, text, true)
+}
+
+fn prepare_from(
+    world: &World,
+    path: &Path,
+    text: &str,
+    listed_only: bool,
+) -> Result<Prepared, String> {
     let at = |e: String| format!("{}: {e}", path.display());
     let config = Config::parse(text).map_err(at)?;
     config.check_paths(&worktrees_of(world)).map_err(at)?;
     config.check_build(world).map_err(at)?;
-    let events = config.events(world);
+    let mut events = config.events(world);
+    if listed_only {
+        events.retain(|e| {
+            !matches!(
+                e,
+                Event::SettingSet { .. }
+                    | Event::SettingUnset { .. }
+                    | Event::MachineSet { .. }
+                    | Event::AccountSet { .. }
+                    | Event::AccountRemoved { .. }
+                    | Event::VariantSet { .. }
+                    | Event::VariantRemoved { .. }
+            )
+        });
+    }
     let (after, _) = world.clone().replay_onto(&events);
     let unready = after.unready();
     if !unready.is_empty() {
@@ -2173,6 +2202,19 @@ impl Prepared {
     pub fn apply(self, host: &mut Host, _path: &Path, now_ms: u64) -> Result<(), String> {
         host.set_daemon_host(self.config.daemon_host.clone());
         host.set_disk_limits(self.config.disk_limits());
+        host.set_listed_agents(
+            self.config
+                .agents
+                .iter()
+                .map(|a| temet_work_core::machine::ListedAgent {
+                    id: a.id.clone(),
+                    runtime: a.runtime.clone(),
+                    model: a.model.clone(),
+                    effort: a.effort.clone(),
+                    escalate_to: a.escalate_to.clone(),
+                })
+                .collect(),
+        );
         for event in self.events {
             host.handle(now_ms, event)?;
         }

@@ -1,12 +1,12 @@
-//! `temet-workd [--config FILE] [--log FILE] [--hold] [--once]`, the daemon: it reads
-//! the configuration, rebuilds its state from the event log and runs the event loop.
+//! `temet-workd [--config FILE] [--database REF] [--log FILE] [--hold] [--once]`, the
+//! daemon; a database given by `--database` or `TEMET_WORK_DATABASE` needs no file.
 //! `--version` prints the version and build id, `--build` the build id alone.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use temet_work::config::{self, Config};
-use temet_work::daemon::{Daemon, now_ms};
+use temet_work::daemon::{Daemon, MachineFiles as _, now_ms};
 use temet_work::socket;
 use temet_work_core::starts::Mark;
 
@@ -28,6 +28,7 @@ fn run() -> Result<(), String> {
     let mut log_path = xdg("XDG_STATE_HOME", ".local/state", "events.jsonl");
     let mut once = false;
     let mut hold = false;
+    let mut database: Option<String> = None;
     let mut command: Option<Command> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -47,6 +48,12 @@ fn run() -> Result<(), String> {
                     .ok_or("--config needs a file")?
             }
             "--log" => log_path = args.next().map(PathBuf::from).ok_or("--log needs a file")?,
+            "--database" => {
+                database = Some(
+                    args.next()
+                        .ok_or("--database needs env:NAME or file:PATH")?,
+                );
+            }
             "--once" => once = true,
             "--hold" => hold = true,
             "--version" => {
@@ -83,13 +90,30 @@ fn run() -> Result<(), String> {
         let _ = START_RECORDS.set(records);
     }
     config::set_machine_file(config_path.clone());
-    let text = std::fs::read_to_string(&config_path).map_err(|e| {
-        format!(
-            "cannot read the configuration at {}: {e}. docs/configuration.md has an example.",
-            config_path.display()
-        )
-    })?;
-    let parsed = Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
+    let reference = database.or_else(|| {
+        std::env::var_os("TEMET_WORK_DATABASE")
+            .filter(|v| !v.is_empty())
+            .map(|_| "env:TEMET_WORK_DATABASE".to_string())
+    });
+    let text = match std::fs::read_to_string(&config_path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && reference.is_some() => None,
+        Err(e) => {
+            return Err(format!(
+                "cannot read the configuration at {}: {e}. docs/configuration.md has an \
+                 example, and --database FILE or TEMET_WORK_DATABASE starts the daemon on an \
+                 existing database without one.",
+                config_path.display()
+            ));
+        }
+    };
+    let mut parsed = match &text {
+        Some(text) => Config::parse(text).map_err(|e| format!("{}: {e}", config_path.display()))?,
+        None => Config::default(),
+    };
+    if reference.is_some() {
+        parsed.store_database = reference;
+    }
     if let Some(command) = command {
         return database_command(&command, &parsed, &config_path, &log_path);
     }
@@ -143,7 +167,21 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", config_path.display()))?;
     let keep = runtime.block_on(store_for(&parsed, &config_path))?;
     #[allow(unused_mut)]
-    let mut starting = temet_work::starting(&keep, &log_path, parts, &config_path, &text)?;
+    let mut starting =
+        temet_work::starting(&keep, &log_path, parts, &config_path, text.as_deref())?;
+    let text = match starting.written().map(str::to_string) {
+        Some(written) => {
+            if !once {
+                temet_work::daemon::DiskFiles.write(&config_path, &written)?;
+                eprintln!(
+                    "temet-workd: no machine file, so it started on its database and wrote {}",
+                    config_path.display()
+                );
+            }
+            written
+        }
+        None => text.unwrap_or_default(),
+    };
     #[cfg(feature = "store")]
     let shared = if once {
         None

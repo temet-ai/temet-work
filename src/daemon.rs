@@ -76,6 +76,47 @@ struct Watched {
     applied: String,
 }
 
+/// Where the loop reads and writes the machine file when a command changes it.
+pub trait MachineFiles: Send {
+    /// The file's text; none when there is no such file.
+    fn read(&self, path: &std::path::Path) -> Result<Option<String>, String>;
+    /// Replaces the file with `text`, whole or not at all.
+    fn write(&self, path: &std::path::Path, text: &str) -> Result<(), String>;
+}
+
+/// [`MachineFiles`] on the disk: a write is a temporary file renamed into place, with the
+/// mode the file had.
+pub struct DiskFiles;
+
+impl MachineFiles for DiskFiles {
+    fn read(&self, path: &std::path::Path) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: cannot read it: {e}", path.display())),
+        }
+    }
+
+    fn write(&self, path: &std::path::Path, text: &str) -> Result<(), String> {
+        let at = |e: std::io::Error| format!("{}: cannot write it: {e}", path.display());
+        let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(at)?;
+        }
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{}.tmp", std::process::id()));
+        let temporary = PathBuf::from(name);
+        std::fs::write(&temporary, text).map_err(at)?;
+        if let Some(mode) = mode {
+            let _ = std::fs::set_permissions(&temporary, mode);
+        }
+        std::fs::rename(&temporary, path).map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            at(e)
+        })
+    }
+}
+
 /// How often, at least, a loop that shares its store looks at its renewals.
 #[cfg(feature = "store")]
 const PAUSE_CHECK_MS: u64 = 1_000;
@@ -211,6 +252,8 @@ pub struct Daemon {
     /// Whether each save is held to this machine ([`true_here`]): outside the
     /// test sandbox, or when a test asks ([`Daemon::check_here`]).
     check_here: bool,
+    /// Where a command that changes the machine file reads and writes it.
+    files: Box<dyn MachineFiles>,
     /// The store it shares with other daemons, when it does
     /// ([`Daemon::share`]).
     #[cfg(feature = "store")]
@@ -373,6 +416,7 @@ impl Daemon {
             clock,
             config: None,
             check_here: crate::check::checks_here(),
+            files: Box::new(DiskFiles),
             #[cfg(feature = "store")]
             shared: None,
             scoring: Scoring::Idle,
@@ -562,6 +606,12 @@ impl Daemon {
         Ok(())
     }
 
+    /// Makes the loop read and write the machine file through `files`, for a test that counts
+    /// them.
+    pub fn machine_files(&mut self, files: Box<dyn MachineFiles>) {
+        self.files = files;
+    }
+
     /// Names the configuration file an [`Input::Config`] comes from, with the
     /// text already applied, without watching it: [`Daemon::watch_config`]'s
     /// second half, for a test that sends the inputs itself.
@@ -589,46 +639,130 @@ impl Daemon {
             }
         };
         let path = watched.path.clone();
-        let before = crate::config::Config::parse(&watched.applied).ok();
-        let listened = before.as_ref().and_then(|c| c.listen);
-        let extended = before.as_ref().map(|c| c.extensions.clone());
-        let stored = before.and_then(|c| c.store_database);
         match crate::config::prepare(self.host.world(), &path, &text) {
-            Ok(prepared) => {
-                if prepared.config().listen != listened {
-                    eprintln!(
-                        "temet-workd: listen changed in {}; it applies when the daemon starts again",
-                        path.display()
-                    );
-                }
-                if extended.is_some_and(|e| e != prepared.config().extensions) {
-                    eprintln!(
-                        "temet-workd: extension changed in {}; it applies when the daemon starts \
-                         again",
-                        path.display()
-                    );
-                }
-                if prepared.config().store_database != stored {
-                    eprintln!(
-                        "temet-workd: [store] database changed in {}; it applies when the daemon \
-                         starts again",
-                        path.display()
-                    );
-                }
-                self.health.set_budgets(prepared.config().health.clone());
-                prepared.apply(&mut self.host, &path, now_ms)?;
-                self.host.set_problem(CONFIG_PROBLEM, None);
-                self.config = Some(Watched {
-                    path,
-                    applied: text,
-                });
-            }
+            Ok(prepared) => self.apply_config(now_ms, path, prepared, text)?,
             Err(why) => {
                 let why = format!("{why}; the daemon keeps the file it last read");
                 self.host.set_problem(CONFIG_PROBLEM, Some(why));
             }
         }
         Ok(())
+    }
+
+    /// Applies the machine file `text` at `path`, checked as `prepared`, and keeps it as the
+    /// text last applied. What only a start reads (`listen`, extensions, the database) is
+    /// named when it changed.
+    fn apply_config(
+        &mut self,
+        now_ms: u64,
+        path: PathBuf,
+        prepared: crate::config::Prepared,
+        text: String,
+    ) -> Result<(), String> {
+        let before = self
+            .config
+            .as_ref()
+            .and_then(|w| crate::config::Config::parse(&w.applied).ok());
+        if let Some(before) = before {
+            let now = prepared.config();
+            for (what, changed) in [
+                ("listen", now.listen != before.listen),
+                ("extension", now.extensions != before.extensions),
+                (
+                    "[store] database",
+                    now.store_database != before.store_database,
+                ),
+            ] {
+                if changed {
+                    eprintln!(
+                        "temet-workd: {what} changed in {}; it applies when the daemon starts \
+                         again",
+                        path.display()
+                    );
+                }
+            }
+        }
+        self.health.set_budgets(prepared.config().health.clone());
+        prepared.apply(&mut self.host, &path, now_ms)?;
+        self.host.set_problem(CONFIG_PROBLEM, None);
+        self.config = Some(Watched {
+            path,
+            applied: text,
+        });
+        Ok(())
+    }
+
+    /// The reply to a person's command that changes the machine file: refused for a sender
+    /// that may not send it or a change the world refuses, else [`Daemon::manage`]'s answer.
+    fn machine_reply(
+        &mut self,
+        now_ms: u64,
+        pending: &Pending,
+        change: &temet_work_core::machine::MachineChange,
+    ) -> Result<Reply, String> {
+        let request = match socket::admitted(&self.host, &pending.request, &pending.peer) {
+            Ok(request) => request,
+            Err(why) => return Ok(Reply::Refused { why }),
+        };
+        if let Err(why) = self
+            .host
+            .world()
+            .events(request.by.as_ref(), &request.command)
+        {
+            return Ok(Reply::Refused { why });
+        }
+        Ok(match self.manage(now_ms, change)? {
+            Ok(text) => Reply::Done { text },
+            Err(why) => Reply::Refused { why },
+        })
+    }
+
+    /// Edits the text last applied ([`crate::manage::edit`]), checks it as a save, writes it,
+    /// then applies it. A refusal or a failed write changes nothing; a save not yet applied
+    /// refuses it, and a file that is gone is written again.
+    pub fn manage(
+        &mut self,
+        now_ms: u64,
+        change: &temet_work_core::machine::MachineChange,
+    ) -> Result<Result<String, String>, String> {
+        let Some(watched) = &self.config else {
+            return Ok(Err(
+                "this daemon applies no machine file, so it cannot change one".into(),
+            ));
+        };
+        let (path, applied) = (watched.path.clone(), watched.applied.clone());
+        let on_disk = match self.files.read(&path) {
+            Ok(on_disk) => on_disk,
+            Err(why) => return Ok(Err(why)),
+        };
+        if on_disk.as_ref().is_some_and(|text| *text != applied) {
+            return Ok(Err(format!(
+                "{} was saved and the daemon has not applied it yet{}; send this again once it \
+                 has, or when it is refused, once the file is put right",
+                path.display(),
+                self.host
+                    .problems()
+                    .get(CONFIG_PROBLEM)
+                    .map_or_else(String::new, |why| format!(" ({why})"))
+            )));
+        }
+        let edited = match crate::manage::edit(&applied, change) {
+            Ok(edited) => edited,
+            Err(why) => return Ok(Err(why)),
+        };
+        let text = match true_here(&path, edited.text, self.check_here) {
+            Ok(text) => text,
+            Err(why) => return Ok(Err(why)),
+        };
+        let prepared = match crate::config::prepare(self.host.world(), &path, &text) {
+            Ok(prepared) => prepared,
+            Err(why) => return Ok(Err(why)),
+        };
+        if let Err(why) = self.files.write(&path, &text) {
+            return Ok(Err(why));
+        }
+        self.apply_config(now_ms, path.clone(), prepared, text)?;
+        Ok(Ok(format!("{}; wrote {}", edited.done, path.display())))
     }
 
     /// Where inputs go: the socket's requests and every part's work.
@@ -971,12 +1105,18 @@ impl Daemon {
                     return Ok(());
                 }
                 let started = std::time::Instant::now();
-                let answered = socket::answer_or_defer(
-                    &mut self.host,
-                    now_ms,
-                    &pending.request,
-                    &pending.peer,
-                )?;
+                let answered = if let temet_work_core::Command::Machine { change } =
+                    &pending.request.command
+                {
+                    Answered::now(self.machine_reply(now_ms, &pending, change)?)
+                } else {
+                    socket::answer_or_defer(
+                        &mut self.host,
+                        now_ms,
+                        &pending.request,
+                        &pending.peer,
+                    )?
+                };
                 let by = pending.request.by.as_ref();
                 let hidden = crate::writer::Hidden::of(self.host.world(), by);
                 let answered = self.with_the_store(&pending.request.command, answered, hidden);
@@ -1515,6 +1655,7 @@ agent = "clerk"
             a_bad_file_is_a_problem_until_a_good_one_is_saved,
             the_same_text_again_applies_nothing,
             a_file_it_cannot_read_is_a_problem_and_changes_nothing,
+            a_command_reads_and_writes_the_file_once_and_a_refusal_or_the_written_text_writes_none,
         ];
     }
 
@@ -1711,6 +1852,109 @@ agent = "clerk"
         );
         saved(&mut d, Ok(&more));
         assert_eq!(d.host.world().applied, applied);
+    }
+
+    /// A machine file kept in memory, counting each read and write.
+    #[derive(Clone, Default)]
+    struct Counting {
+        file: Arc<std::sync::Mutex<Option<String>>>,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+        writes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Counting {
+        fn holding(text: &str) -> Self {
+            let files = Self::default();
+            *files.file.lock().expect("file") = Some(text.into());
+            files
+        }
+
+        /// How many reads and writes there were since the last call.
+        fn counted(&self) -> (usize, usize) {
+            let take = |n: &std::sync::atomic::AtomicUsize| n.swap(0, Ordering::SeqCst);
+            (take(&self.reads), take(&self.writes))
+        }
+
+        fn text(&self) -> Option<String> {
+            self.file.lock().expect("file").clone()
+        }
+    }
+
+    impl MachineFiles for Counting {
+        fn read(&self, _: &std::path::Path) -> Result<Option<String>, String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.text())
+        }
+
+        fn write(&self, _: &std::path::Path, text: &str) -> Result<(), String> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            *self.file.lock().expect("file") = Some(text.into());
+            Ok(())
+        }
+    }
+
+    fn a_command_reads_and_writes_the_file_once_and_a_refusal_or_the_written_text_writes_none() {
+        use temet_work_core::machine::MachineChange;
+        let files = Counting::holding(WATCH);
+        let mut d = daemon(WATCH);
+        d.machine_files(Box::new(files.clone()));
+        let rename = |name: &str| MachineChange::GroupSet {
+            id: "watch".into(),
+            name: Some(name.into()),
+            projects: None,
+            milestones: None,
+            does: None,
+            agent: None,
+        };
+        let said = d.manage(0, &rename("Day watch")).expect("taken");
+        assert!(said.is_ok(), "{said:?}");
+        assert_eq!(files.counted(), (1, 1));
+        assert_eq!(
+            d.host.world().groups[&GroupId::new("watch")].name,
+            "Day watch"
+        );
+        let written = files.text().expect("written");
+        assert!(written.contains("name = \"Day watch\""), "{written}");
+        saved(&mut d, Ok(&written));
+        assert_eq!(files.counted(), (0, 0), "the save of what it wrote");
+        let applied = d.host.world().applied;
+        saved(&mut d, Ok(&written));
+        assert_eq!(d.host.world().applied, applied, "and no event");
+        for refused in [
+            MachineChange::GroupRemove {
+                id: "nobody".into(),
+            },
+            MachineChange::AgentRemove { id: "clerk".into() },
+            MachineChange::GroupSet {
+                id: "watch".into(),
+                name: None,
+                projects: Some(vec!["ghost".into()]),
+                milestones: None,
+                does: None,
+                agent: None,
+            },
+        ] {
+            let said = d.manage(0, &refused).expect("taken");
+            assert!(said.is_err(), "{refused:?}: {said:?}");
+            assert_eq!(files.counted(), (1, 0), "{refused:?}");
+        }
+        *files.file.lock().expect("file") = Some(format!("{written}\nnight_shift = true\n"));
+        let said = d.manage(0, &rename("Dusk")).expect("taken");
+        assert!(
+            said.as_ref()
+                .is_err_and(|why| why.contains("has not applied it yet")),
+            "{said:?}"
+        );
+        assert_eq!(files.counted(), (1, 0), "a save not yet applied");
+        *files.file.lock().expect("file") = None;
+        saved(&mut d, Err("config.toml: cannot read it: gone"));
+        assert!(d.host.problems().contains_key(CONFIG_PROBLEM));
+        let said = d.manage(0, &rename("Dusk")).expect("taken");
+        assert!(said.is_ok(), "{said:?}");
+        assert_eq!(files.counted(), (1, 1), "a missing file is written again");
+        assert_eq!(d.host.problems().get(CONFIG_PROBLEM), None);
+        let again = files.text().expect("the file is back");
+        assert!(again.contains("name = \"Dusk\"") && again.contains("[[agent]]"));
     }
 
     fn a_file_it_cannot_read_is_a_problem_and_changes_nothing() {

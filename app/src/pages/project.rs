@@ -14,6 +14,7 @@ use gpui::{
 use temet_work_core::Command;
 use temet_work_core::follow::Followed;
 use temet_work_core::ids::{AgentId, IssueId, ProjectId};
+use temet_work_core::machine::{MachineChange, MachineView};
 use temet_work_core::milestone_run::MilestoneRun;
 use temet_work_core::milestone_run::RunState;
 use temet_work_core::model::Check;
@@ -53,6 +54,7 @@ use crate::composites::issues::issue_table::{
 };
 use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::issues::review_rounds::ReviewRound;
+use crate::composites::manage::ManagePage;
 use crate::composites::milestones::filter_bar::{FilterBar, FilterFacts};
 use crate::composites::milestones::milestone_page::MilestoneFacts;
 use crate::composites::milestones::milestone_panel::MilestonePanel;
@@ -114,6 +116,8 @@ pub struct ProjectView {
     pub daemon: DaemonView,
     /// Where the project's issues are on its tracker, such as `https://github.com/o/r/issues`.
     pub issues_url: Option<SharedString>,
+    /// What the machine file lists, for Manage.
+    pub machine: MachineView,
 }
 
 /// What the status row says of the daemon: whether it answers, whether a person holds it, since
@@ -481,6 +485,10 @@ pub struct Project {
     refining: Option<Refining>,
     /// AddProjectDialog's screen, answers and what it sent, while it is open.
     adding: Option<AddDraft>,
+    /// Manage, while it is on show in place of the project: the project it was opened for.
+    manage: Option<ManageOpen>,
+    /// The project whose SideNav menu is open at first.
+    nav_menu: Option<SharedString>,
     /// The issue the pane held before the one it holds now, which closes while the new one opens.
     previous: Option<SharedString>,
     /// The tab the previous issue's pane was on, which it closes on.
@@ -534,6 +542,14 @@ struct Following {
     issue: Option<IssueId>,
 }
 
+/// Manage on show, and the project it was opened for.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ManageOpen {
+    focus: Option<SharedString>,
+    /// The row, such as `group-night-watch`, whose Remove shows without the pointer on it.
+    revealed: Option<SharedString>,
+}
+
 /// A project or an area the person dragged to another place in SideNav.
 #[derive(Clone, Debug)]
 enum NavMove {
@@ -560,6 +576,8 @@ impl Project {
             actions_focus: None,
             refining: None,
             adding: None,
+            manage: None,
+            nav_menu: None,
             previous: None,
             previous_tab: None,
             left_at: None,
@@ -1347,6 +1365,55 @@ impl Project {
         }
     }
 
+    /// Shows Manage in place of the project, for the project `focus` when given: the issue pane
+    /// closes.
+    pub fn open_manage(&mut self, focus: Option<SharedString>) {
+        self.close();
+        self.actions_open = false;
+        self.dirty = true;
+        self.manage = Some(ManageOpen {
+            focus,
+            revealed: None,
+        });
+    }
+
+    /// Takes Manage away, showing the project again. Returns whether it was on show.
+    pub fn close_manage(&mut self) -> bool {
+        self.dirty = true;
+        self.manage.take().is_some()
+    }
+
+    /// Shows the Remove of the Manage row `row`, such as `agent-quick`, as if the pointer were
+    /// on it: for screenshots.
+    pub fn reveal_manage_remove(&mut self, row: &str) {
+        if let Some(open) = &mut self.manage {
+            open.revealed = Some(row.to_string().into());
+        }
+    }
+
+    /// Opens the menu of the project `id` in SideNav: for screenshots.
+    pub fn open_project_menu(&mut self, id: &str) {
+        self.nav_menu = Some(id.to_string().into());
+        self.dirty = true;
+    }
+
+    /// Whether Manage is on show.
+    pub fn managing(&self) -> bool {
+        self.manage.is_some()
+    }
+
+    /// The project Manage was opened for, while it is on show.
+    pub fn manage_focus(&self) -> Option<&SharedString> {
+        self.manage.as_ref()?.focus.as_ref()
+    }
+
+    /// Sends one change to the machine's projects, groups or agents. The daemon's answer shows
+    /// in the toast, a refusal with the danger intent.
+    pub fn change_machine(&mut self, change: MachineChange, cx: &mut Context<Self>) {
+        self.dirty = true;
+        self.send(Command::Machine { change }, None, cx);
+    }
+
     /// Opens AddProjectDialog on its first screen, empty.
     pub fn open_add(&mut self) {
         self.adding = Some(AddDraft::default());
@@ -1639,6 +1706,8 @@ struct NavFacts {
     selected: SharedString,
     here: bool,
     collapsed: bool,
+    managing: bool,
+    menu: Option<SharedString>,
 }
 
 /// An agent's row in SideNav: the agent, its project's colour and its piece of the bracket.
@@ -1745,6 +1814,7 @@ struct PageFacts {
     grouping: Grouping,
     shown: Option<SharedString>,
     panels: Vec<SharedString>,
+    manage: Option<(MachineView, Option<SharedString>)>,
 }
 
 /// The board's layout and where a drag takes hold, which its cards draw in.
@@ -1956,6 +2026,10 @@ impl Project {
             grouping: self.grouping,
             shown: self.shown().map(|i| i.key.clone()),
             panels: self.parts.panels.iter().map(|(n, _)| n.clone()).collect(),
+            manage: self
+                .manage
+                .as_ref()
+                .map(|m| (self.view.machine.clone(), m.focus.clone())),
         }
     }
 
@@ -2114,9 +2188,15 @@ impl Project {
             blank: self.blank,
             areas,
             projects,
-            selected: self.view.project.clone(),
-            here: self.shown().is_none(),
+            selected: if self.managing() {
+                SharedString::default()
+            } else {
+                self.view.project.clone()
+            },
+            here: self.shown().is_none() && !self.managing(),
             collapsed: self.nav_collapsed,
+            managing: self.managing(),
+            menu: self.nav_menu.clone(),
         };
         let built = page.clone();
         let agents = self.parts.agents.clone();
@@ -2370,6 +2450,50 @@ impl Project {
             })
     }
 
+    /// The toast on show, over the page.
+    fn toaster(&self, page: &WeakEntity<Project>) -> OverlayToaster {
+        let mut toaster = OverlayToaster::new();
+        if let Some(toast) = &self.toast {
+            let icon = match toast.intent {
+                Intent::Danger => IconName::WarningSign,
+                _ => IconName::Notifications,
+            };
+            let page = page.clone();
+            toaster = toaster.child(
+                Toast::new(toast.message.clone())
+                    .title(toast.title.clone())
+                    .icon(icon)
+                    .intent(toast.intent)
+                    .on_dismiss(move |_: &mut Window, cx: &mut App| {
+                        page.update(cx, |p, cx| {
+                            p.dismiss_toast();
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+            );
+        }
+        toaster
+    }
+
+    /// ManagePage, sending each change it hands back to the daemon.
+    fn manage_page(&self, page: &WeakEntity<Project>) -> Option<ManagePage> {
+        let open = self.manage.as_ref()?;
+        let page = page.clone();
+        Some(
+            ManagePage::new(self.view.machine.clone())
+                .focus(open.focus.clone())
+                .revealed(open.revealed.clone())
+                .on_change(move |change: MachineChange, _: &mut Window, cx: &mut App| {
+                    page.update(cx, |p, cx| {
+                        p.change_machine(change, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+        )
+    }
+
     /// AddProjectDialog, while it is open.
     fn add_dialog(&self, page: &WeakEntity<Project>) -> Option<AddProjectDialog> {
         let draft = self.adding.clone()?;
@@ -2424,6 +2548,9 @@ fn nav_build(page: WeakEntity<Project>, agents: Keyed<AgentFacts>) -> Build<NavF
         let collapse = page.clone();
         let move_project = page.clone();
         let move_area = page.clone();
+        let manage = page.clone();
+        let groups = page.clone();
+        let remove = page.clone();
         let agents = agents.clone();
         SideNav::new(f.areas.clone())
             .product("temet-work")
@@ -2432,11 +2559,40 @@ fn nav_build(page: WeakEntity<Project>, agents: Keyed<AgentFacts>) -> Build<NavF
             .here(f.here)
             .draggable_agents(true)
             .collapsed(f.collapsed)
+            .managing(f.managing)
+            .menu_open(f.menu.clone())
             .on_add_project(add_opener(&page))
+            .on_manage(move |_: &mut Window, cx: &mut App| {
+                manage
+                    .update(cx, |p, cx| {
+                        if !p.close_manage() {
+                            p.open_manage(None);
+                        }
+                        p.changed(cx);
+                    })
+                    .ok();
+            })
+            .on_groups(move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                groups
+                    .update(cx, |p, cx| {
+                        p.open_manage(Some(id.clone()));
+                        p.changed(cx);
+                    })
+                    .ok();
+            })
+            .on_remove_project(move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                remove
+                    .update(cx, |p, cx| {
+                        p.change_machine(MachineChange::ProjectRemove { id: id.to_string() }, cx);
+                        p.changed(cx);
+                    })
+                    .ok();
+            })
             .on_select(move |id: &SharedString, _: &mut Window, cx: &mut App| {
                 choose
                     .update(cx, |p, cx| {
-                        if p.choose_project(id) {
+                        let was_managing = p.close_manage();
+                        if p.choose_project(id) || was_managing {
                             p.changed(cx);
                         }
                     })
@@ -2488,7 +2644,8 @@ fn agent_opener(
     let page = page.clone();
     move |id: &SharedString, _: &mut Window, cx: &mut App| {
         page.update(cx, |p, cx| {
-            if p.open_agent(id) {
+            let was_managing = p.close_manage();
+            if p.open_agent(id) || was_managing {
                 p.changed(cx);
             }
         })
@@ -3177,6 +3334,17 @@ impl Render for Project {
                 .into_any_element();
         }
 
+        if let Some(manage) = self.manage_page(&page) {
+            return self
+                .shell(nav, &page)
+                .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
+                .children(notice)
+                .child(manage)
+                .children(add)
+                .child(self.toaster(&page))
+                .into_any_element();
+        }
+
         let view = &self.view;
         let board = self.mode == ViewMode::Board;
         let mut shell = self
@@ -3229,27 +3397,7 @@ impl Render for Project {
             shell = shell.side_fit(Part::view(milestone, cx));
         }
 
-        let mut toaster = OverlayToaster::new();
-        if let Some(toast) = &self.toast {
-            let icon = match toast.intent {
-                Intent::Danger => IconName::WarningSign,
-                _ => IconName::Notifications,
-            };
-            let page = page.clone();
-            toaster = toaster.child(
-                Toast::new(toast.message.clone())
-                    .title(toast.title.clone())
-                    .icon(icon)
-                    .intent(toast.intent)
-                    .on_dismiss(move |_: &mut Window, cx: &mut App| {
-                        page.update(cx, |p, cx| {
-                            p.dismiss_toast();
-                            cx.notify();
-                        })
-                        .ok();
-                    }),
-            );
-        }
+        let toaster = self.toaster(&page);
         let refine = self.refining.as_ref().map(|r| {
             let close_page = page.clone();
             let save_page = page.clone();

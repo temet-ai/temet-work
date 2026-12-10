@@ -34,6 +34,7 @@ pub mod ext;
 mod follow;
 pub mod health;
 pub mod history;
+pub mod manage;
 pub mod mcp;
 pub mod offering_replay;
 pub mod onboard;
@@ -639,28 +640,45 @@ pub struct Starting {
     #[cfg_attr(not(feature = "store"), allow(dead_code))]
     after: temet_work_core::AfterLoad,
     prepared: config::Prepared,
+    written: Option<String>,
 }
 
-/// Loads the daemon's host from `keep` ([`start_after`]) and checks the machine file
-/// `text`, read from `config_path`, against it ([`config::prepare`]), before the
-/// daemon claims or logs anything.
+/// Loads the host from `keep` ([`start_after`]) and checks the machine file `text` against
+/// it ([`config::prepare`]) before the daemon claims or logs anything. With no file the
+/// daemon starts on its store, and [`Starting::written`] is the file it writes.
 pub fn starting(
     keep: &Keep,
     log_path: &Path,
     parts: Vec<Box<dyn Part>>,
     config_path: &Path,
-    text: &str,
+    text: Option<&str>,
 ) -> Result<Starting, String> {
     let (host, after) = start_after(keep, log_path, parts)?;
-    let prepared = config::prepare(host.world(), config_path, text)?;
+    let (prepared, written) = match text {
+        Some(text) => (config::prepare(host.world(), config_path, text)?, None),
+        None => {
+            let written = manage::from_world(host.world());
+            (
+                config::prepare_listed(host.world(), config_path, &written)?,
+                Some(written),
+            )
+        }
+    };
     Ok(Starting {
         host,
         after,
         prepared,
+        written,
     })
 }
 
 impl Starting {
+    /// The machine file the daemon writes at start when it was given none, from what its
+    /// store holds; none when it was given one.
+    pub fn written(&self) -> Option<&str> {
+        self.written.as_deref()
+    }
+
     /// The claims of a daemon whose store other daemons may share: the global stream
     /// and its projects when no daemon holds them, and its share of the open issues
     /// ([`claimer`]), set on its host. None for a store one daemon keeps alone.

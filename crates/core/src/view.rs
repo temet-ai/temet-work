@@ -53,6 +53,10 @@ pub struct View {
     /// costs a reply one pointer.
     #[serde(flatten)]
     pub judged: Box<Judged>,
+    /// What the machine file lists: the projects, groups and agents a person changes with
+    /// `temet-work project`, `group` and `agent`. Empty from a daemon that does not send it.
+    #[serde(default)]
+    pub machine: Box<crate::machine::MachineView>,
 }
 
 /// What came of the review verdicts and arbiter rulings, the part of a [`View`]
@@ -781,6 +785,7 @@ impl View {
             judged: Box::new(Judged {
                 outcomes: outcomes(world),
             }),
+            machine: Box::new(crate::machine::MachineView::of(world)),
         }
     }
 }

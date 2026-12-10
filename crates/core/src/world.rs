@@ -218,6 +218,9 @@ pub struct World {
     /// configuration), put in by [`crate::Host::set_daemon_host`]. None starts no
     /// agent on another machine.
     pub daemon_host: Option<String>,
+    /// The `[[agent]]`s the machine file lists, put in by
+    /// [`crate::Host::set_listed_agents`]. It is not built from events.
+    pub listed_agents: Vec<crate::machine::ListedAgent>,
     /// When each issue last changed, from the times events were applied at.
     pub updated: Updated,
     /// Whether a person has held the daemon (`temet-work hold`, or

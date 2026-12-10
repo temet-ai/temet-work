@@ -36,6 +36,7 @@ use temet_work_core::Command;
 use temet_work_core::files::{AddAnswers, QUESTIONS, RepoSays};
 use temet_work_core::follow::Followed;
 use temet_work_core::ids::{AgentId, IssueId, ProjectId};
+use temet_work_core::machine::MachineChange;
 use temet_work_core::model::Check;
 use temet_work_core::model::Step;
 use temet_work_core::view::StageWord;
@@ -1804,6 +1805,135 @@ fn each_pane_opened_or_closed_and_each_project_chosen_tells_the_daemon_once() {
         click(vcx, selector);
         assert_eq!(take(&follows), told, "{selector}");
     }
+}
+
+#[test]
+fn manage_sends_each_edit_as_a_machine_change_and_shows_the_answer_in_a_toast() {
+    let (page, vcx) = page();
+    let sent = sending(&page, vcx, Ok("removed project clacks"));
+    click(vcx, "project-clacks-actions");
+    last_click(vcx, "project-remove-clacks");
+    assert_eq!(
+        sent.borrow().as_slice(),
+        [Command::Machine {
+            change: MachineChange::ProjectRemove {
+                id: "clacks".into()
+            }
+        }]
+    );
+    let (toast, intent) = vcx.read_entity(&page, |p, _| (p.toast().cloned(), p.toast_intent()));
+    assert_eq!(toast.as_deref(), Some("removed project clacks"));
+    assert_eq!(intent, Some(Intent::None));
+
+    draw(vcx);
+    click(vcx, "project-clacks-actions");
+    click(vcx, "project-groups-clacks");
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| (p.managing(), p.manage_focus().cloned())),
+        (true, Some("clacks".into()))
+    );
+    for id in [
+        "manage-project-ankh",
+        "manage-group-night-watch",
+        "manage-agent-deep",
+    ] {
+        assert!(drawn(vcx, id), "{id} is a row of Manage");
+    }
+
+    let why = "quirm has no checkout on this machine";
+    let sent = sending(&page, vcx, Err(why));
+    let set = |change| Command::Machine { change };
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let group = |id: &str, projects: &[&str], does: &[&str], agent: &str| {
+        let kept = |list: &[&str]| (!list.is_empty()).then(|| words(list));
+        MachineChange::GroupSet {
+            id: id.into(),
+            name: None,
+            projects: kept(projects),
+            milestones: None,
+            does: kept(does),
+            agent: (!agent.is_empty()).then(|| agent.to_string()),
+        }
+    };
+    let edits = [
+        (
+            "manage-group-grand-trunk-projects-quirm",
+            group("grand-trunk", &["clacks", "ankh", "quirm"], &[], ""),
+        ),
+        (
+            "manage-group-night-watch-does-author",
+            group(
+                "night-watch",
+                &[],
+                &["author", "review", "arbitrate", "investigate"],
+                "",
+            ),
+        ),
+        (
+            "manage-group-night-watch-agent-steady",
+            group("night-watch", &[], &[], "steady"),
+        ),
+        (
+            "manage-project-clacks-authors-main",
+            MachineChange::ProjectSet {
+                id: "clacks".into(),
+                authors: Some("main".into()),
+                path: None,
+            },
+        ),
+        (
+            "manage-remove-group-night-watch",
+            MachineChange::GroupRemove {
+                id: "night-watch".into(),
+            },
+        ),
+        (
+            "manage-remove-agent-quick",
+            MachineChange::AgentRemove { id: "quick".into() },
+        ),
+        (
+            "manage-group-grand-trunk-projects-ankh",
+            group("grand-trunk", &["clacks"], &[], ""),
+        ),
+    ];
+    for (selector, change) in &edits {
+        last_click(vcx, selector);
+        assert_eq!(
+            sent.borrow().last(),
+            Some(&set(change.clone())),
+            "{selector}"
+        );
+    }
+    assert_eq!(
+        sent.borrow().len(),
+        edits.len(),
+        "an edit sends one command"
+    );
+    let (toast, intent) = vcx.read_entity(&page, |p, _| (p.toast().cloned(), p.toast_intent()));
+    assert_eq!(
+        toast.as_deref(),
+        Some(why),
+        "a refusal shows as the daemon said it"
+    );
+    assert_eq!(intent, Some(Intent::Danger));
+
+    type_in(vcx, "manage-agent-deep-model", "opus-4");
+    vcx.simulate_keystrokes("enter");
+    draw(vcx);
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&set(MachineChange::AgentSet {
+            id: "deep".into(),
+            runtime: None,
+            model: Some("opus-4".into()),
+            effort: None,
+        }))
+    );
+    click(vcx, "manage");
+    assert!(
+        !vcx.read_entity(&page, |p, _| p.managing()),
+        "the Manage button closes it"
+    );
 }
 
 mod milestone_list {

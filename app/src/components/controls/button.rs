@@ -44,6 +44,7 @@ pub struct Button {
     attention: bool,
     disclosure: bool,
     holds_place: bool,
+    quiet_edge: bool,
     disabled: bool,
     loading: bool,
     focus: Option<FocusHandle>,
@@ -64,6 +65,7 @@ impl Button {
             attention: false,
             disclosure: false,
             holds_place: false,
+            quiet_edge: false,
             disabled: false,
             loading: false,
             focus: None,
@@ -122,6 +124,13 @@ impl Button {
     /// shows or not.
     pub fn holds_place(mut self, holds_place: bool) -> Self {
         self.holds_place = holds_place;
+        self
+    }
+
+    /// Draws an outlined button's edge in the quiet edge colour, as the rules between rows are,
+    /// for a choice among several beside it.
+    pub fn quiet_edge(mut self, quiet_edge: bool) -> Self {
+        self.quiet_edge = quiet_edge;
         self
     }
 
@@ -298,11 +307,18 @@ impl RenderOnce for Button {
                 button_look(cx, self.variant, self.intent, self.size, state)
             }
         };
-        let rest = if off {
+        let mut rest = if off {
             disabled_look(cx, self.variant, self.intent, self.size)
         } else {
             look_in(State::Rest)
         };
+        if self.quiet_edge && self.variant == Variant::Outlined && !off {
+            let edge = colour::edge_quiet(cx);
+            rest.border_colour = rest.border_colour.map(|_| edge);
+            for shadow in &mut rest.shadow {
+                shadow.color = edge;
+            }
+        }
         let hover = look_in(State::Hover);
         let active = look_in(State::Active);
         let selector = format!("{}", self.id);

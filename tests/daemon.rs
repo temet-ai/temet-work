@@ -1920,7 +1920,11 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
     let Reply::Changed { changes, .. } = reply else {
         panic!("{reply:?}")
     };
-    assert_eq!(changes.len(), 22, "daemon, problems and a line per project");
+    assert_eq!(
+        changes.len(),
+        23,
+        "daemon, problems, machine and a line per project"
+    );
 }
 
 /// Runs `status` and `status --json`, each with a standard output from
@@ -5381,4 +5385,183 @@ fn the_daemon_answers_over_tcp_only_a_right_token_at_its_build() {
         tcp::temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it,
         tcp::the_same_request_gets_equal_replies_through_the_socket_and_through_tcp,
     ];
+}
+
+mod machine_commands {
+    //! A person's `group set` and its like change what the daemon works and rewrite its
+    //! machine file, which may be gone.
+    use super::*;
+    use temet_work::daemon::Daemon;
+    use temet_work_core::Event;
+    use temet_work_core::machine::MachineChange;
+
+    /// ankh and clacks, each with one fake tracker issue, in the group `group-1`
+    /// that refines one issue at a time. clacks' issue is the older, so it is taken first.
+    const TWO: &str = r#"# The night watch.
+[[project]]
+id = "ankh"
+repo = "fake:city/ankh"
+path = "/srv/ankh"
+
+[[project]]
+id = "clacks"
+repo = "fake:city/clacks"
+path = "/srv/clacks"
+
+[[agent]]
+id = "clerk"
+runtime = "fake"
+model = "hex"
+effort = "high"
+
+[[group]]
+id = "group-1"
+projects = ["ankh", "clacks"]  # what the group takes
+does = ["refine"]
+agent = "clerk"
+"#;
+
+    /// A daemon on [`TWO`] in a folder of its own, with both issues synced and nothing
+    /// started, since a person held it.
+    fn held(name: &str) -> (Daemon, std::path::PathBuf, short_dir::ShortDir) {
+        let dir = short_dir::ShortDir::new();
+        let file = dir.path().join(format!("{name}.toml"));
+        std::fs::write(&file, TWO).expect("a machine file");
+        let (mut host, _) = host_from(
+            world(),
+            fake_runtimes(),
+            TWO,
+            None,
+            vec![tracked("city/clacks", "1", 1), tracked("city/ankh", "1", 2)],
+        );
+        host.handle(0, Event::Held).expect("held");
+        host.advance(0).expect("both issues synced");
+        assert_eq!(starts_of(&host), (0, 0), "held: nothing started");
+        let mut daemon = Daemon::new(host, temet_work::Keep::nothing(), || 0);
+        daemon.config_applied(file.clone(), TWO.into());
+        (daemon, file, dir)
+    }
+
+    /// How many agents the log shows started on clacks' and on ankh's issues.
+    fn starts_of(host: &Host) -> (usize, usize) {
+        let of = |project: &str| {
+            kept(host)
+                .iter()
+                .filter(|e| matches!(e, Event::AgentStarted { issue: Some(i), .. } if i.project.0 == project))
+                .count()
+        };
+        (of("clacks"), of("ankh"))
+    }
+
+    fn set(words: &[&str]) -> MachineChange {
+        let words: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+        MachineChange::parse("group", "set", "group-1", &words).expect("parses")
+    }
+
+    fn a_group_set_takes_a_project_out_of_a_group_and_rewrites_the_file() {
+        let (mut daemon, file, _dir) = held("set");
+        let said = daemon
+            .manage(1, &set(&["projects=ankh"]))
+            .expect("taken")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(said.contains("changed group group-1"), "{said}");
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert!(
+            text.starts_with("# The night watch.")
+                && text.contains("projects = [\"ankh\"]  # what the group takes"),
+            "{text}"
+        );
+        let host = daemon.host();
+        assert!(
+            kept(host).iter().any(|e| matches!(e,
+                Event::GroupCreated { group, projects, .. }
+                    if group.0 == "group-1"
+                        && projects.iter().map(|p| p.0.as_str()).collect::<Vec<_>>() == ["ankh"])),
+            "the group is made again without clacks"
+        );
+        host.handle(2, Event::Resumed).expect("resumed");
+        host.advance(3).expect("a round");
+        assert_eq!(
+            starts_of(host),
+            (0, 1),
+            "an agent works ankh's issue, none clacks'"
+        );
+    }
+
+    fn a_daemon_whose_file_is_deleted_keeps_running_and_the_next_command_writes_it() {
+        let (mut daemon, file, _dir) = held("deleted");
+        std::fs::remove_file(&file).expect("deleted");
+        let host = daemon.host();
+        let status = temet_work_core::text::text(host.world(), host.problems());
+        assert!(
+            status.contains("ankh#1") && status.contains("clacks#1"),
+            "{status}"
+        );
+        let said = daemon
+            .manage(1, &set(&["name=Night shift"]))
+            .expect("taken")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(said.contains(&file.display().to_string()), "{said}");
+        let text = std::fs::read_to_string(&file).expect("written again");
+        assert!(
+            text.starts_with("# The night watch.")
+                && text.contains("name = \"Night shift\"")
+                && text.contains("# what the group takes"),
+            "{text}"
+        );
+        assert!(daemon.host().problems().get("config").is_none());
+    }
+
+    fn temet_work_add_sends_add_project_to_a_daemon_that_answers() {
+        use temet_work::socket;
+        let sockets = socket_folder();
+        let path = sockets.path().join("add.sock");
+        let requests = socket::listen(&path, &person_file(&path)).expect("listen");
+        let home = sockets.path().join("home");
+        let client = {
+            let (path, home) = (path.clone(), home.clone());
+            std::thread::spawn(move || {
+                std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+                    .args(["add", "github:ankh-morpork/watch", "--authors", "2"])
+                    .stdin(std::process::Stdio::null())
+                    .env("TEMET_WORK_SOCKET", &path)
+                    .env("XDG_CONFIG_HOME", &home)
+                    .env("HOME", &home)
+                    .env_remove("TEMET_WORK_DAEMON")
+                    .env_remove("TEMET_WORK_AGENT")
+                    .env_remove(SECRET_VAR)
+                    .output()
+                    .expect("runs")
+            })
+        };
+        let pending = requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the request");
+        assert!(
+            matches!(&pending.request.command, Command::AddProject { answers, print: false }
+                if answers.source == "github:ankh-morpork/watch"
+                    && answers.authors.as_deref() == Some("2")),
+            "{:?}",
+            pending.request.command
+        );
+        pending.answer(temet_work::socket::Reply::Done {
+            text: "added watch".into(),
+        });
+        let out = client.join().expect("client");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "added watch\n",
+            "{out:?}"
+        );
+        assert!(!home.exists(), "no machine file was written here");
+    }
+
+    #[test]
+    fn a_person_changes_the_machine_with_commands_and_the_file_follows() {
+        checks![
+            a_group_set_takes_a_project_out_of_a_group_and_rewrites_the_file,
+            a_daemon_whose_file_is_deleted_keeps_running_and_the_next_command_writes_it,
+            temet_work_add_sends_add_project_to_a_daemon_that_answers,
+        ];
+    }
 }

@@ -78,7 +78,8 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `ci`, `investigate`, `setup`, `brief`, `webhook_channel` and `notify`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE]` | anyone | any |
-| `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon | no issue |
+| `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon; one that answers is sent the project when `add` asks nothing | no issue |
+| `temet-work project remove\|set ID`, `group add\|remove\|set ID`, `agent add\|remove\|set ID`, each with `key=value` words | a person: changes the machine's projects, groups or agents as an edit of the machine file, which the daemon checks as it checks a save, applies and writes back (see "Changing what the machine runs") | no issue |
 | `temet-work new REPOSITORY [the flags of add]` | a person: makes the repository on the code host, commits `.temet-work/config.toml` in a new checkout as the repository's first commit and pushes it, and writes the machine entry (see "Adding a project"). It needs no daemon | no issue |
 | `temet-work check [--config FILE]` | anyone: reads the machine file and each project's own file, starts nothing, prints what would run, and names each value that is not true of this machine; exits 1 when it names one, and 2 on a wrong command line or a file it cannot read (see "Adding a project"). It needs no daemon | no issue |
 | `temet-work health [--wait SECONDS]` | anyone: says whether the daemon answers, trying for up to `SECONDS`; prints each of the daemon's health readings against its budget and each open health or client problem (docs/configuration.md, "Health readings and their budgets"); and, on the daemon's machine, how often the daemon started in the last 10 minutes and why its last start failed, from the start records `temet-workd` keeps beside its event log (`starts`). It exits 1 when the daemon does not answer, a reading is over its budget, a health or client problem is open, or the daemon started 5 times in those 10 minutes since the last install, the number at which systemd stops it, so an install or a session can check it. The socket command is `{"command":"health"}`, which replies with `readings` and every problem | no issue |
@@ -574,10 +575,47 @@ repository to be a project: the daemon holds any repository a client asks for.
   that finished in the last hour: `id`, `kind`, `state`, `sent_ms`, `done_ms`, `error`,
   `issue` (for `issue`, its number once made, with `url`), and the write's own fields.
 
+## Changing what the machine runs
+
+```
+temet-work project remove ID
+temet-work project set ID authors=N|main path=PATH
+temet-work group add ID projects=A,B does=refine,author agent=ID [milestones=M,N] [name=TEXT]
+temet-work group remove ID
+temet-work group set ID [projects=A,B] [milestones=M,N] [does=STAGES] [agent=ID] [name=TEXT]
+temet-work agent add ID runtime=R model=M [effort=E]
+temet-work agent remove ID
+temet-work agent set ID [runtime=R] [model=M] [effort=E]
+```
+
+These are a person's: an agent's is refused, and the command line sends the person token as it
+does for `hold`. `project add` is `temet-work add` (below). Each command changes the machine
+file as a save of it would, through the daemon (`docs/configuration.md`, "Changing the machine
+file while the daemon runs"): it is checked with what `temet-work check` says and what the
+daemon checks of a save, applied, and written back to the file with its comments kept. A list
+is comma-separated, and an empty one (`milestones=`) is none. `group set ID projects=watch`
+takes every other project out of the group: what it was working there finishes and no new
+agent starts on it. `project remove` takes the project out of every group and area and
+removes its `[[milestone]]` tables, and the reply names them. `agent set ID effort=` takes the
+effort away. An agent a group, or another agent's `escalate_to`, still names is refused for
+removal, as is an id that does not exist or is taken, a stage that is not one, an `authors` that
+is not a count of at least 1 or `main`, and anything the machine file would be refused for.
+`[settings]`, machines, accounts, areas and variants have no command; they stay in the file.
+
+The daemon that applies a file shared with other daemons on one database refuses these unless
+it holds the global claim, and names the daemon that does. Over MCP, with `--allow act`, the
+tools `project`, `group` and `agent` take `verb` (`add`, `remove` or `set`), `id` and the same
+keys. The desktop app's Manage view sends the same commands.
+
+`temet-workd` takes `--database env:NAME|file:PATH` (or `TEMET_WORK_DATABASE`) to start without
+a machine file, on a database that holds its projects, groups and agents; it writes the file.
+
 ## Adding a project
 
-`temet-work add`, `temet-work new` and `temet-work check` run on your machine and need no
-daemon. `add` and `new` write the two files `docs/configuration.md` describes: the project
+`temet-work new` and `temet-work check` run on your machine and need no daemon.
+`temet-work add` (also `temet-work project add`) sends the project to the running daemon when
+it asks you nothing, that is when standard input is not a terminal and no `--config` names
+another file, and writes the files itself as below when no daemon answers. `add` and `new` write the two files `docs/configuration.md` describes: the project
 file in the repository, and the project's entry in the machine file. `check` reads them. A
 running daemon applies the machine file when it is saved. Each of the three takes
 `--config FILE` for a machine file other than this machine's.

@@ -361,6 +361,7 @@ impl Shared {
                 | Command::Hold
                 | Command::Resume
                 | Command::AddProject { .. }
+                | Command::Machine { .. }
                 | Command::Write { .. }
                 | Command::File { .. }
                 | Command::Investigated { .. }
