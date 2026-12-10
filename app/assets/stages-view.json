@@ -123,7 +123,7 @@
      "stage": "review",
      "round": null,
      "at_ms": 1795864800000,
-     "text": "Verdict: REVISE\nThe rota skips the last shift of the night",
+     "text": "Verdict: REVISE\nThe rota skips the last shift of the night\nChecked against the Pseudopolis Yard rota",
      "cut": false
     },
     {
@@ -224,7 +224,7 @@
      "stage": "review",
      "round": 1,
      "at_ms": 1795859640000,
-     "text": "Verdict: REVISE\nThe bell rings twice when the shutter jams",
+     "text": "Verdict: REVISE\nThe bell rings twice when the shutter jams\nRead the listener against two towers",
      "cut": false
     },
     {

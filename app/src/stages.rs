@@ -195,20 +195,28 @@ fn when(
     )
 }
 
-/// The first line of a note's text that is not a verdict or a ruling, which the run's square
-/// already shows; none when there is no other.
-fn first_line(text: &str) -> Option<SharedString> {
+/// The first line of a note's text that the run does not show already: not a verdict or a
+/// ruling, which its square shows, nor one of the points and replies in `shown`.
+fn first_line(text: &str, shown: &[RunLine]) -> Option<SharedString> {
+    let said = |l: &str| {
+        shown.iter().any(|line| match line {
+            RunLine::Point(t) | RunLine::Reply(t) => t.trim() == l,
+            RunLine::Note { .. } => false,
+        })
+    };
     text.lines()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("Verdict:") && !l.starts_with("Ruling:"))
+        .find(|l| {
+            !l.is_empty() && !l.starts_with("Verdict:") && !l.starts_with("Ruling:") && !said(l)
+        })
         .map(s)
 }
 
-fn note_line(n: &NoteLine) -> Option<RunLine> {
+fn note_line(n: &NoteLine, shown: &[RunLine]) -> Option<RunLine> {
     Some(RunLine::Note {
         id: s(n.id.clone()),
         kind: s(n.kind.clone()),
-        text: first_line(&n.text)?,
+        text: first_line(&n.text, shown)?,
         stage: n.stage.clone().map(SharedString::from),
     })
 }
@@ -461,7 +469,8 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
                                 && n.by == r.agent
                                 && inside(n.at_ms, r.started_ms, r.ended_ms)
                         })
-                        .filter_map(note_line),
+                        .filter_map(|n| note_line(n, &lines))
+                        .collect::<Vec<_>>(),
                 );
                 RunRowFacts {
                     id: s(format!("{}-{n}", word.name())),
@@ -785,7 +794,8 @@ fn workflow_card(
                                     && note.at_ms != 0
                                     && inside(note.at_ms, st.started_ms, st.ended_ms))
                         })
-                        .filter_map(note_line),
+                        .filter_map(|n| note_line(n, &lines))
+                        .collect::<Vec<_>>(),
                 );
                 RunRowFacts {
                     id: s(format!("{key}-{n}")),
