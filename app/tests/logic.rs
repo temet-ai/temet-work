@@ -1099,6 +1099,11 @@ fn the_stages_card_maps_each_stage_and_run_and_reads_again_at_most_once_a_second
     assert!(looped.switch.is_none(), "the loop's issue has no switch");
     let review = &looped.stages[4];
     assert_eq!(review.row.end, RowEnd::Verdict { passed: true });
+    for run in &review.runs {
+        assert!(run.details.contains("Machine: pseudopolis"));
+        assert!(run.details.contains("Model: ") && run.details.contains("Effort: "));
+        assert!(run.details.contains("Started: ") && run.details.contains("Duration: "));
+    }
     assert_eq!(review.row.detail.as_deref(), Some("PASS from angua"));
     assert_eq!(
         review
@@ -1169,6 +1174,12 @@ fn the_stages_card_maps_each_stage_and_run_and_reads_again_at_most_once_a_second
         Some("angua \u{b7} started 4 min ago")
     );
     assert_eq!(at_review.runs[1].lead, RunLead::Number(2));
+    assert!(at_review.runs[1].details.contains("Machine: pseudopolis"));
+    assert!(at_review.runs[1].details.contains("Model: "));
+    assert!(
+        !at_review.runs[1].details.contains("Duration: "),
+        "an open run has no final duration"
+    );
     assert_eq!(
         flow.stages[2].row.detail.as_deref(),
         Some("run 2 \u{b7} carrot \u{b7} pseudopolis \u{b7} 11:21\u{2013}12:30")

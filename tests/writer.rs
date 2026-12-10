@@ -643,7 +643,9 @@ fn runs_are_read_from_the_store_then_from_the_cache_and_an_unknown_issue_is_refu
         Reply::Runs { issue, stages } => (issue, stages),
         other => panic!("not runs: {other:?}"),
     };
+    assert_eq!(fake.runs_reads(), 0);
     let (issue, first) = stages(&daemon.send(runs("12")));
+    assert_eq!(fake.runs_reads(), 1);
     assert_eq!(issue, IssueId::new("ankh", "12"));
     assert_eq!(first.len(), 4, "{first:?}");
     let (behind, _) = store::tests::made(vec![vec![Event::AgentStarted {
@@ -665,8 +667,10 @@ fn runs_are_read_from_the_store_then_from_the_cache_and_an_unknown_issue_is_refu
     store::block_on(fake.commit(behind)).expect("kept");
     let (_, again) = stages(&daemon.send(runs("12")));
     assert_eq!(again, first, "the second read came from the cache");
+    assert_eq!(fake.runs_reads(), 1, "the cache made no store read");
     let why = refused(&daemon.send(runs("99")));
     assert!(why.contains("ankh#99"), "{why}");
+    assert_eq!(fake.runs_reads(), 1, "unknown issues never reach the store");
 }
 
 #[test]

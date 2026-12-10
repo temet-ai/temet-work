@@ -257,6 +257,29 @@ fn differs(
     (!parts.is_empty()).then(|| s(parts.join(" \u{b7} ")))
 }
 
+fn run_details(
+    machine: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    started: u64,
+    ended: Option<u64>,
+) -> SharedString {
+    let mut parts: Vec<String> = [
+        machine.map(|m| format!("Machine: {m}")),
+        model.map(|m| format!("Model: {m}")),
+        effort.map(|e| format!("Effort: {e}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    parts.push(format!("Started: {}", clock(started)));
+    if let Some(end) = ended {
+        parts.push(format!("Ended: {}", clock(end)));
+        parts.push(format!("Duration: {}", held_for(end, started)));
+    }
+    s(parts.join(" · "))
+}
+
 fn agent_state(state: StateWord) -> AgentState {
     match state {
         StateWord::Working => AgentState::Working,
@@ -481,6 +504,13 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
                     who,
                     differs: stage_model
                         .and_then(|m| differs(r.model.as_ref(), r.effort.as_ref(), m)),
+                    details: run_details(
+                        r.machine.as_ref().map(|m| m.0.as_str()),
+                        r.model.as_deref(),
+                        r.effort.as_deref(),
+                        r.started_ms,
+                        r.ended_ms,
+                    ),
                     time,
                     took,
                     started_ms: r.started_ms,
@@ -806,6 +836,13 @@ fn workflow_card(
                     who,
                     differs: stage_model
                         .and_then(|m| differs(st.model.as_ref(), st.effort.as_ref(), m)),
+                    details: run_details(
+                        Some(&st.machine.0),
+                        st.model.as_deref(),
+                        st.effort.as_deref(),
+                        st.started_ms,
+                        st.ended_ms,
+                    ),
                     time,
                     took,
                     started_ms: st.started_ms,

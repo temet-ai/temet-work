@@ -228,6 +228,15 @@ fn an_issue_refined_worked_reviewed_twice_fixed_and_merged_lists_each_stage_and_
             ),
         ]
     );
+    for stage in &stages {
+        for run in &stage.runs {
+            if stage.stage != Stage::Merging {
+                assert!(run.role.is_some());
+                assert_eq!(run.runtime.as_deref(), Some("claude"));
+                assert_eq!(run.effort.as_deref(), Some("high"));
+            }
+        }
+    }
     let review = &stages[3].runs;
     assert_eq!(review[0].verdict, Some(RunVerdict::Revise));
     assert_eq!(review[1].verdict, Some(RunVerdict::Approve));
@@ -238,19 +247,49 @@ fn an_issue_refined_worked_reviewed_twice_fixed_and_merged_lists_each_stage_and_
             .all(|r| r.end == RunEnd::Finished)
     );
 
-    let mut world = world();
+    let mut world = self::world();
     let mut fold = Fold::default();
     for (at, event) in &rows {
         world.apply_at(*at, event);
         fold.apply(*at, event);
         let kept = world.issues[&watch_12()].stage;
-        assert!(
-            fold.stage() == kept || (fold.stage() == Stage::Ready && kept == Stage::Working),
-            "after {event:?}: {:?} against {kept:?}",
-            fold.stage()
-        );
+        assert_eq!(fold.stage(), kept, "after {event:?}");
     }
     assert_eq!(fold.stage(), Stage::Done);
+
+    let continued: Vec<_> = rows
+        .into_iter()
+        .filter(|(at, _)| ![5_100, 6_200, 7_100].contains(at))
+        .collect();
+    let stages = runs(&continued);
+    let review = &stages
+        .iter()
+        .find(|s| matches!(s.stage, Stage::InReview { .. }))
+        .expect("review")
+        .runs;
+    assert_eq!(
+        review.len(),
+        2,
+        "a continuing reviewer has a run for each round"
+    );
+    assert_eq!(review[1].agent, Some(AgentId::new("angua")));
+    assert_eq!(
+        review[1].started_ms, 6_100,
+        "passed checks resume the reviewer"
+    );
+    assert_eq!(review[1].ended_ms, Some(7_000));
+    assert_eq!(review[1].verdict, Some(RunVerdict::Approve));
+    let mut world = self::world();
+    let mut fold = Fold::default();
+    for (at, event) in &continued {
+        world.apply_at(*at, event);
+        fold.apply(*at, event);
+        assert_eq!(
+            fold.stage(),
+            world.issues[&watch_12()].stage,
+            "after {event:?}"
+        );
+    }
 }
 
 #[test]

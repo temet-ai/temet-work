@@ -152,6 +152,7 @@ pub struct Fold {
     checks_ok: Option<bool>,
     blocked: bool,
     author: Option<AgentId>,
+    reviewer: Option<AgentId>,
     heads: BTreeMap<ProjectId, String>,
     starts: BTreeMap<AgentId, Start>,
     errors: BTreeMap<AgentId, String>,
@@ -161,8 +162,8 @@ pub struct Fold {
 }
 
 impl Fold {
-    /// The issue's stage as the events read so far leave it. It reads ready
-    /// until an author starts, where the world places the author at once.
+    /// The issue's work phase after the events read so far. An accepted plan
+    /// enters working; an author run opens only when its agent starts.
     pub fn stage(&self) -> Stage {
         self.stage.unwrap_or(Stage::New)
     }
@@ -278,6 +279,9 @@ impl Fold {
                         RunEnd::Finished
                     };
                     self.close_where(at, &end, |_, r| r.agent.as_ref() == Some(agent));
+                    if self.reviewer.as_ref() == Some(agent) {
+                        self.reviewer = None;
+                    }
                     if self.author.as_ref() == Some(agent) {
                         self.author = None;
                     }
@@ -290,13 +294,16 @@ impl Fold {
                 if self.author.as_ref() == Some(agent) {
                     self.author = None;
                 }
+                if self.reviewer.as_ref() == Some(agent) {
+                    self.reviewer = None;
+                }
             }
             Event::AgentStoppedByPerson { agent } => {
                 self.stopped.insert(agent.clone());
             }
             Event::PlanWritten { .. } => {
                 if self.stage() == Stage::Refining {
-                    self.set(Stage::Ready);
+                    self.set(Stage::Working);
                 }
             }
             Event::PullRequestReady { .. } => self.ready(at),
@@ -348,6 +355,7 @@ impl Fold {
                 self.open(stage, at, Some(agent), round_of(stage));
             }
             Role::Reviewer => {
+                self.reviewer = Some(agent.clone());
                 self.open(stage, at, Some(agent), round);
             }
             Role::Arbiter => {
@@ -419,6 +427,15 @@ impl Fold {
             self.fixing(at, round);
         } else if self.review_ok {
             self.merging(at);
+        } else if self.stage() == (Stage::InReview { round })
+            && let Some(agent) = self.reviewer.clone()
+            && !self.runs.iter().any(|(_, r)| {
+                r.role == Some(Role::Reviewer)
+                    && r.round == round
+                    && r.agent.as_ref() == Some(&agent)
+            })
+        {
+            self.open(Stage::InReview { round }, at, Some(&agent), round);
         }
     }
 

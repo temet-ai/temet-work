@@ -458,6 +458,18 @@ pub fn runs(harness: &mut dyn Harness) -> Result<(), String> {
         },
     ]);
     let (batches, _) = made(events);
+    let expected: Vec<_> = batches
+        .iter()
+        .flat_map(|b| {
+            b.events
+                .iter()
+                .enumerate()
+                .filter(|(n, (_, event))| {
+                    b.stream_of(*n) == Stream::Issue(twelve()) && runs::is_read(event)
+                })
+                .map(|(_, (at, event))| (*at, event.clone()))
+        })
+        .collect();
     block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
     let rows = block_on(store.runs(twelve())).map_err(|e| format!("runs: {e}"))?;
     ensure(
@@ -475,6 +487,11 @@ pub fn runs(harness: &mut dyn Harness) -> Result<(), String> {
     let other = block_on(store.runs(IssueId::new("ankh", "99"))).map_err(|e| format!("{e}"))?;
     ensure(other.is_empty(), "runs of an unknown issue gave rows")?;
     let read: Vec<(u64, Event)> = rows.into_iter().map(|h| (h.at_ms, h.event)).collect();
+    ensure(read == expected, "runs changed or omitted an event's data")?;
+    ensure(
+        runs::runs(&read) == runs::runs(&expected),
+        "runs differ from the committed history",
+    )?;
     let stages: Vec<Stage> = runs::runs(&read).iter().map(|s| s.stage).collect();
     ensure(
         stages

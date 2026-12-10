@@ -299,7 +299,7 @@ note, and all of them when a prune lets something go. They are not written anywh
 `runs` read, which the window's Stages card sends, reads one issue's events of the kinds a run
 is built from (agent starts, ends and errors, pull request, review and check results,
 rulings, moves and merges) and the answer, who ran each stage on which machine and model and
-from when to when, goes into the same cache and nowhere else; it keeps nothing. When a
+from when to when, goes into the same cache; the read stores no additional records. When a
 done issue is reopened, its rows are read back into memory before it is worked again.
 
 ### Eval cases

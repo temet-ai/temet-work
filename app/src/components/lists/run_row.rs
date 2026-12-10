@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::components::labels::stage_square::{SquareLook, SquareSize, StageSquare};
 use crate::components::look::code;
+use crate::components::overlays::tooltip::Tooltip;
 use crate::theme::{colour, text};
 
 /// How tall a run's line is, in pixels.
@@ -58,6 +59,8 @@ pub struct RunRowFacts {
     pub who: Option<SharedString>,
     /// The model and effort, where they differ from the stage's.
     pub differs: Option<SharedString>,
+    /// The machine, model, effort and timing, including values the compact row omits.
+    pub details: SharedString,
     /// When it started: `10:02` once done, `started 4 min ago` while it runs.
     pub time: SharedString,
     /// How long it took, once done.
@@ -237,7 +240,14 @@ impl RenderOnce for RunRow {
             .flex_col()
             .flex_none()
             .children(rule)
-            .child(line)
+            .child(
+                Tooltip::new(
+                    ElementId::Name(format!("run-details-{}", f.id).into()),
+                    f.details.clone(),
+                )
+                .compact(true)
+                .child(line),
+            )
             .children(under.collect::<Vec<_>>())
     }
 }

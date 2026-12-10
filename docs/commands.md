@@ -1399,6 +1399,9 @@ issue's stage when its agent started, by role:
 | arbiter | with arbiter |
 | the loop's own merge | merging, a run with no agent, from the stage's start to the merge |
 
+A reviewer that continues into the next round gets another run when that round's checks pass.
+An accepted plan enters the fold's working phase, but no author run opens before its start.
+The live issue's stage describes any wait for placement; placement has no separate event.
 A review that blocks and goes to an arbiter reads as arbitration from the arbiter's start.
 Investigators and the analyst have no run. The map is written once, in `crates/core/src/runs.rs`.
 

@@ -117,6 +117,22 @@ pub struct Holders {
     pub held: Vec<Held>,
 }
 
+pub(crate) async fn read_runs(
+    store: &(impl Store + ?Sized),
+    issue: IssueId,
+) -> Result<Vec<Happened>, StoreError> {
+    let all = every_event(store).await?;
+    let on = Stream::Issue(issue);
+    Ok(all
+        .into_iter()
+        .filter(|f| f.stream == on && temet_work_core::runs::is_read(&f.event))
+        .map(|f| Happened {
+            at_ms: f.at_ms,
+            event: f.event,
+        })
+        .collect())
+}
+
 /// How long a store keeps what it may let go, counted back from `now_ms`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retention {
@@ -363,18 +379,7 @@ pub trait Store: Send + Sync {
     /// oldest first: its agents' ends and errors but none of their other
     /// state changes.
     fn runs(&self, issue: IssueId) -> Call<'_, Result<Vec<Happened>, StoreError>> {
-        Box::pin(async move {
-            let all = every_event(self).await?;
-            let on = Stream::Issue(issue);
-            Ok(all
-                .into_iter()
-                .filter(|f| f.stream == on && temet_work_core::runs::is_read(&f.event))
-                .map(|f| Happened {
-                    at_ms: f.at_ms,
-                    event: f.event,
-                })
-                .collect())
-        })
+        Box::pin(read_runs(self, issue))
     }
 
     /// What happened to `issue`, oldest first, after the position `after`: a

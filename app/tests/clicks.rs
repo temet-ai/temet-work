@@ -2702,6 +2702,17 @@ fn stages_card_reads_once_on_open_draws_a_row_per_stage_and_opening_rows_reads_n
         "the stage at work opens"
     );
     assert!(drawn(vcx, "run-row-review-1"), "its second round's run");
+    let details = vcx.read_entity(&page, |p, _| {
+        p.stages_facts().expect("card").stages[3].runs[1]
+            .details
+            .clone()
+    });
+    let run = vcx.debug_bounds("run-row-review-1").expect("run");
+    vcx.simulate_mouse_move(run.center(), None, Modifiers::none());
+    draw(vcx);
+    draw(vcx);
+    assert!(drawn(vcx, named(format!("tooltip-{details}"))));
+
     click(vcx, "stage-row-plan");
     assert_eq!(open(vcx).as_deref(), Some("plan"));
     click(vcx, "stage-row-plan");
