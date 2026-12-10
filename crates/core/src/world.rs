@@ -441,7 +441,7 @@ fn mark(i: &Issue) -> u64 {
         .map(|p| (p.checks.len(), p.repos.len(), p.settings.len()))
         .hash(&mut h);
     (i.review_ok, i.checks_ok, &i.pulls, &i.merged, i.fix.len()).hash(&mut h);
-    (&i.branches, &i.closed).hash(&mut h);
+    (&i.branches, &i.closed, i.main_red.len()).hash(&mut h);
     (i.told, i.fix_keeps_round, i.round, i.closed_by_loop).hash(&mut h);
     let replies: usize = i.reviews.iter().map(|r| r.replies.len()).sum();
     (i.has_merged, i.review_waived, i.reviews.len(), replies).hash(&mut h);
@@ -907,6 +907,7 @@ impl World {
                     plan: None,
                     review_ok: false,
                     checks_ok: None,
+                    main_red: Vec::new(),
                     pulls: BTreeMap::new(),
                     merged: BTreeSet::new(),
                     branches: BTreeMap::new(),
@@ -945,7 +946,7 @@ impl World {
                     entry.group = None;
                     entry.plan = None;
                     entry.review_ok = false;
-                    entry.checks_ok = None;
+                    entry.forget_checks();
                     entry.pulls.clear();
                     entry.merged.clear();
                     entry.branches.clear();
@@ -1450,7 +1451,7 @@ impl World {
                         i.stage = Stage::InReview { round };
                         i.round = round;
                         i.review_ok = i.review_waived || !reviewed;
-                        i.checks_ok = None;
+                        i.forget_checks();
                         i.fix.clear();
                         i.told = false;
                         i.fix_keeps_round = false;
@@ -1579,11 +1580,29 @@ impl World {
                     }
                 }
             }
+            Event::MainRecovered { issue, repo } => {
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.main_red.retain(|m| &m.repo != repo);
+                }
+            }
             Event::ChecksFinished {
                 issue,
                 passed,
                 failing,
-            } => {
+                on_main,
+            } => 'checks: {
+                if !on_main.is_empty()
+                    && !*passed
+                    && self.issues.get(issue).is_some_and(|i| {
+                        matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
+                    })
+                {
+                    let hold = failing.is_empty();
+                    self.main_red(issue, on_main, hold, &mut out);
+                    if hold {
+                        break 'checks;
+                    }
+                }
                 let person = self.person_merges(issue);
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
                 let round = self.issues.get(issue).map_or(0, |i| i.round);
@@ -1999,7 +2018,7 @@ impl World {
                         i.round = round;
                         i.review_ok = false;
                         i.review_waived = false;
-                        i.checks_ok = None;
+                        i.forget_checks();
                         i.told = false;
                         i.revised_from.clear();
                         i.set_checks(CheckState::Running);
@@ -2156,8 +2175,10 @@ impl World {
                 group,
                 agent,
                 issue,
+                title,
                 ..
             } => {
+                self.main_red_filed_as(&issue.project, title, issue);
                 if let Some(i) = self.investigations.get_mut(group)
                     && i.running()
                     && &i.agent == agent
@@ -3386,7 +3407,7 @@ impl World {
                 .entry(repo.clone())
                 .or_insert_with(|| before.to_string());
         }
-        i.checks_ok = None;
+        i.forget_checks();
         i.told = false;
         i.tells_from = at;
         i.fix.clear();
@@ -3914,3 +3935,7 @@ mod revision;
 #[cfg(test)]
 #[path = "world_slots_tests.rs"]
 mod slots;
+
+#[cfg(test)]
+#[path = "world_main_red_tests.rs"]
+mod main_red_tests;

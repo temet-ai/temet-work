@@ -770,6 +770,22 @@ for one pull request at the same moment share one call (`codehost::share`), and 
 reads a failed job's log once and keeps it, since a finished job never changes. With nothing
 changing, an hour costs only conditional reads (`tests/quiet_hour.rs`).
 
+A check that fails on a pull request is read again on the default branch's head
+(`CodeHost::main_ci`, once for the repository whatever the number of pull requests that failed
+in the same read). When the same check fails there too, `ChecksFinished` carries it in `on_main`,
+not in `failing`: the issue waits as "main is red: CHECK" (`Issue::main_red`) with its round, its
+send-back count and its author's step unchanged, and one issue titled "Main is red: CHECK" is filed
+in the repository's project, by the daemon, unless an open issue of that title or another held issue
+already covers it (`World::main_red`; a second pull request names the one filed). A report that
+also has checks failing only on the pull request goes back to the author with those. While issues
+are held, the part reads the default branch's checks once for each repository every `ci_every`
+(only on a delivery for CI or a push on the default branch while its channel is connected), and
+when each check that holds an issue passes there it asks the code host to run the pull request's
+failed checks again (`CodeHost::rerun`; GitHub re-runs the failed jobs of the head's failed
+workflow runs) and reports `MainRecovered`, so the issue's checks are read again. A new head ends
+the hold. A code host that offers neither read nor run answers `NOT_OFFERED`, and its failures go
+back to the author as before. Nothing is read when no check fails and no issue is held.
+
 A GitHub project can name a webhook channel (`webhook_channel`, `docs/configuration.md`): an
 address that streams the repository's webhook deliveries as server-sent events, in smee's
 protocol. `github::channel` holds one connection per channel, shared by the tracker and
@@ -792,7 +808,7 @@ does. Each service turns deliveries into what its part needs (`tracker::Channel`
 | `pull_request`, `pull_request_review`, `check_suite`, `check_run`, `workflow_run` | the code-host part's read of each pull request in review it names, with CI while the round's CI has not finished |
 | `status`, CI that names no pull request | the code-host part's read of each of the repository's pull requests in review |
 | a `push` to the default branch | the code-host part's read of each of the repository's pull requests in review, at once and again `ci_every` later: GitHub works out whether each one now conflicts after the push, and sends nothing once it has; the read of the main pipeline a merge waits on; and the read of the project's own file at the new head, at once |
-| CI on the default branch | the code-host part's read of the main pipeline a merge waits on, at the next ask to merge |
+| CI on the default branch | the code-host part's read of the main pipeline a merge waits on, at the next ask to merge, and its read of the default branch's checks for the issues that wait on a red default branch |
 
 Neither part reads a project every `sync_every` or `ci_every` while its channel is connected;
 a read that failed is tried again after that time, and so is a read of a pull request that found

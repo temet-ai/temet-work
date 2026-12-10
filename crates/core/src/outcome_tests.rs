@@ -190,6 +190,7 @@ impl Run {
             issue: watch44(),
             passed,
             failing: Vec::new(),
+            on_main: Vec::new(),
         });
     }
 

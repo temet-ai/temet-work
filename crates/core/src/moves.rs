@@ -201,7 +201,7 @@ impl World {
         };
         let folders = i.take_folders();
         i.review_ok = false;
-        i.checks_ok = None;
+        i.forget_checks();
         i.pulls.clear();
         i.merged.clear();
         i.branches.clear();

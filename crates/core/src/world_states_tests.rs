@@ -319,6 +319,7 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
         issue: watch4(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     assert_eq!(w.issues[&watch4()].stage, Stage::Merging);
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
@@ -371,6 +372,7 @@ fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiti
         issue: watch4(),
         passed: false,
         failing: vec!["the bell rings at midnight".into()],
+        on_main: Vec::new(),
     });
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
     run(&mut w, "author-2", &ready(&[]));
@@ -394,6 +396,7 @@ fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiti
         issue: watch4(),
         passed: false,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     assert_eq!(checks(&w), [Some(Passed), Some(Failed)]);
     run(&mut w, "author-2", &ready(&["a new rope"]));
@@ -402,6 +405,7 @@ fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiti
         issue: watch4(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     assert_eq!(checks(&w), [Some(Passed), Some(Passed)]);
 }
@@ -448,6 +452,7 @@ fn the_first_ready_after_a_block_carries_one_reply_for_each_point() {
         issue: watch4(),
         passed: false,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     let why = refused(&mut w, "author-2", &ready(&["the lint is fixed"]));
     assert!(why.contains("no review point to reply to"), "{why}");

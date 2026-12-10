@@ -85,6 +85,25 @@ impl World {
     /// is to merge it. None while a group does the step, and for an issue that
     /// is done or merging by the daemon.
     pub fn waits(&self, issue: &Issue) -> Option<String> {
+        if !issue.main_red.is_empty()
+            && matches!(
+                issue.stage,
+                Stage::InReview { .. } | Stage::Arbitration { .. }
+            )
+        {
+            let checks: Vec<&str> = issue.main_red.iter().map(|m| m.check.as_str()).collect();
+            let mut filed: Vec<String> = Vec::new();
+            for f in issue.main_red.iter().filter_map(|m| m.filed.as_ref()) {
+                if !filed.contains(&f.to_string()) {
+                    filed.push(f.to_string());
+                }
+            }
+            return Some(if filed.is_empty() {
+                format!("main is red: {}", checks.join(", "))
+            } else {
+                format!("main is red: {} ({})", checks.join(", "), filed.join(", "))
+            });
+        }
         if let Some((repo, number, url)) = self.person_to_merge(issue) {
             return Some(match url {
                 Some(url) => format!("a person to merge {url}"),

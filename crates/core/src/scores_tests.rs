@@ -293,6 +293,7 @@ impl Log {
             issue: issue.clone(),
             passed,
             failing: Vec::new(),
+            on_main: Vec::new(),
         });
     }
 

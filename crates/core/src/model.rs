@@ -115,6 +115,25 @@ pub struct Plan {
     pub bug_test: Option<String>,
 }
 
+/// A check of a repository that fails on the default branch's head as well as
+/// on a pull request, which holds the pull request's issue.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MainRed {
+    /// The repository's project.
+    pub repo: ProjectId,
+    /// The check's name.
+    pub check: String,
+    /// The issue filed for it, or the open one that covers it; none while the
+    /// filing is pending or failed.
+    #[serde(default)]
+    pub filed: Option<IssueId>,
+}
+
+/// The title of the issue filed for a check that fails on `repo`'s default branch.
+pub fn main_red_title(check: &str) -> String {
+    format!("Main is red: {check}")
+}
+
 /// An issue as the loop sees it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Issue {
@@ -143,6 +162,10 @@ pub struct Issue {
     pub review_ok: bool,
     /// Whether CI and the checks passed on the current change.
     pub checks_ok: Option<bool>,
+    /// The checks that fail on the default branch's head too, which hold the
+    /// issue in review until they pass there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_red: Vec<MainRed>,
     /// Its pull requests' numbers on the code host, by repository, once the
     /// author names them.
     pub pulls: std::collections::BTreeMap<ProjectId, String>,
@@ -480,6 +503,13 @@ impl Issue {
     /// none.
     pub fn round_before(&self, round: u8) -> Option<&Review> {
         self.reviews.last().filter(|_| round > 1)
+    }
+
+    /// Forgets what CI reported on the pull requests, and with it any hold by
+    /// a check failing on the default branch.
+    pub fn forget_checks(&mut self) {
+        self.checks_ok = None;
+        self.main_red.clear();
     }
 
     /// Sets each of the plan's checks that has a state to `to`. A check from an

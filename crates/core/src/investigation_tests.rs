@@ -1934,6 +1934,7 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             issue: issue.clone(),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         },
         Event::Merged {
             issue: issue.clone(),

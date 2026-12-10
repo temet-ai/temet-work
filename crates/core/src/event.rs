@@ -611,9 +611,23 @@ pub enum Event {
         issue: IssueId,
         /// Whether they passed.
         passed: bool,
-        /// The names of the checks that failed.
+        /// The names of the checks that failed on the pull request only.
         #[serde(default)]
         failing: Vec<String>,
+        /// The checks that failed on the pull request and on the default
+        /// branch's head too, with `filed` empty. A report with these and no
+        /// `failing` holds the issue ([`crate::model::MainRed`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        on_main: Vec<crate::model::MainRed>,
+    },
+    /// The checks that held the issue in `repo` pass on the default branch's
+    /// head, and the code host was asked to run the pull request's checks
+    /// again: the hold in that repository ends.
+    MainRecovered {
+        /// The issue.
+        issue: IssueId,
+        /// The repository whose default branch is green again.
+        repo: ProjectId,
     },
     /// An agent made a decision.
     DecisionMade {
@@ -1320,6 +1334,7 @@ kinds!(
     ReviewFinished,
     AuthorRenewed,
     ChecksFinished,
+    MainRecovered,
     DecisionMade,
     DecisionOverturned,
     RuleProposed,

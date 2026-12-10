@@ -156,6 +156,7 @@ fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_s
         issue: six(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert!(
         !effects.iter().any(|e| matches!(

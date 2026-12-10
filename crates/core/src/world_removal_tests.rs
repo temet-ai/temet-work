@@ -123,6 +123,7 @@ fn approved(key: &str) -> [Event; 2] {
             issue: issue(key),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         },
     ]
 }

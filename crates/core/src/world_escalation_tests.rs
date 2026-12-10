@@ -172,6 +172,7 @@ impl Run {
             issue: watch44(),
             passed: false,
             failing: Vec::new(),
+            on_main: Vec::new(),
         })
     }
 
@@ -770,6 +771,7 @@ fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
         issue: watch44(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     run.apply(Event::AgentStarted {
         effort: None,

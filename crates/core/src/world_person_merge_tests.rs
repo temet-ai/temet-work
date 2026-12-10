@@ -68,6 +68,7 @@ fn an_approved_issue_whose_checks_pass_waits_for_a_person_however_approved_and_w
         issue: watch_12(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     effects.extend(w.apply(&Event::ReviewFinished {
         issue: watch_12(),
@@ -85,6 +86,7 @@ fn an_approved_issue_whose_checks_pass_waits_for_a_person_however_approved_and_w
         issue: issue("1"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     effects.extend(w.apply(&ruling(true)));
     assert!(!effects.iter().any(is_merge), "{effects:?}");
@@ -103,6 +105,7 @@ fn an_approved_issue_whose_checks_pass_waits_for_a_person_however_approved_and_w
         issue: issue("1"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 4 });
     let effects = w.apply(&overturned(0));
@@ -170,6 +173,7 @@ fn merging_two_by_a_person() -> World {
         issue: gld(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert!(!effects.iter().any(is_merge), "{effects:?}");
     for (repo, code) in [

@@ -346,6 +346,7 @@ fn setting_ci_to_false_after_a_second_read_with_no_ci_run_reads_it_ci_every_late
             issue: IssueId::new("ankh", "1"),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         }]
     );
     for e in &reported.events {

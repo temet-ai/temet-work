@@ -222,6 +222,7 @@ impl Run {
             issue: issue.clone(),
             passed,
             failing: Vec::new(),
+            on_main: Vec::new(),
         };
         self.apply(ready(issue));
         for round in 1..=blocks {

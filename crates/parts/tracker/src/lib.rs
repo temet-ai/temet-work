@@ -3996,6 +3996,7 @@ mod tests {
                     issue: ankh_1.clone(),
                     passed: true,
                     failing: vec![],
+                    on_main: Vec::new(),
                 },
             ],
         );

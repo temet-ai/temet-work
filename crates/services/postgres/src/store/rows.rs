@@ -494,6 +494,7 @@ mod tests {
             plan: None,
             review_ok: false,
             checks_ok: Some(true),
+            main_red: vec![],
             pulls: [(ankh.clone(), "57".to_string())].into(),
             merged: Default::default(),
             branches: Default::default(),

@@ -190,6 +190,7 @@ impl Run {
             issue: self.issue.clone(),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         });
         self.apply(Event::Told {
             issue: self.issue.clone(),
@@ -414,6 +415,7 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
         issue: rest.issue.clone(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     rest.apply(Event::Told {
         issue: rest.issue.clone(),

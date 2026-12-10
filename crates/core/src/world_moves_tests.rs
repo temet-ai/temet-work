@@ -313,6 +313,7 @@ fn ci_passed() -> Event {
         issue: twelve(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     }
 }
 
@@ -633,6 +634,7 @@ fn guild_half_merged() -> Logged {
         issue: gld(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     l.apply(Event::ReviewFinished {
         issue: gld(),

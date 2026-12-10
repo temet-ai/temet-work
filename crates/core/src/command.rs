@@ -3252,6 +3252,7 @@ mod tests {
                 issue: issue(),
                 passed: true,
                 failing: vec![],
+                on_main: Vec::new(),
             });
             assert_eq!(w.issues[&issue()].stage, Stage::Merging);
         }
@@ -3472,6 +3473,7 @@ mod tests {
                 issue: issue(),
                 passed: false,
                 failing: vec!["lint".into()],
+                on_main: Vec::new(),
             });
             assert!(refused(&w, &["fixed the lint"]).contains("no review point to reply to"));
             run(&mut w, ready(&[])).expect("ready without replies");

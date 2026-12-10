@@ -145,6 +145,7 @@ fn in_review_with(refiner_runtime: &str) -> (World, Vec<Event>) {
         issue: watch_12(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     };
     for e in more
         .iter()

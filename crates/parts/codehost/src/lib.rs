@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
+use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, MainRed, Stage};
 use temet_work_core::settings::Scope;
 use temet_work_core::tests_changed::{ReadyTests, TestChange};
 use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
@@ -287,6 +287,20 @@ pub trait CodeHost: Send + Sync {
     /// of each failing one's failed steps.
     fn ci<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Vec<CheckRun>>;
 
+    /// Every check of the default branch's head, without logs. A code host that
+    /// cannot say answers [`NOT_OFFERED`].
+    fn main_ci<'a>(&'a self, repo: &'a str) -> Call<'a, Vec<CheckRun>> {
+        let _ = repo;
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
+    /// Asks the code host to run again the failed checks of pull request
+    /// `number`'s head. A code host that cannot answers [`NOT_OFFERED`].
+    fn rerun<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, ()> {
+        let _ = (repo, number);
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
     /// `runs` ([`Pull::runs`]) with each failing one's failed steps' output, as [`CodeHost::ci`]
     /// gives them. A service that keeps logs asks only for those it does not hold; one that gives
     /// no runs with a read gives `runs` back as they are.
@@ -373,6 +387,18 @@ pub trait BlockingCodeHost: Send {
     /// See [`CodeHost::ci`].
     fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError>;
 
+    /// See [`CodeHost::main_ci`].
+    fn main_ci(&mut self, repo: &str) -> Result<Vec<CheckRun>, CodeHostError> {
+        let _ = repo;
+        Err(not_offered())
+    }
+
+    /// See [`CodeHost::rerun`].
+    fn rerun(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        let _ = (repo, number);
+        Err(not_offered())
+    }
+
     /// See [`CodeHost::logs`].
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         let _ = repo;
@@ -442,6 +468,12 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).ci(repo, number)
     }
+    fn main_ci(&mut self, repo: &str) -> Result<Vec<CheckRun>, CodeHostError> {
+        (**self).main_ci(repo)
+    }
+    fn rerun(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        (**self).rerun(repo, number)
+    }
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).logs(repo, runs)
     }
@@ -500,6 +532,12 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).ci(repo, number)
+    }
+    fn main_ci(&mut self, repo: &str) -> Result<Vec<CheckRun>, CodeHostError> {
+        (**self).main_ci(repo)
+    }
+    fn rerun(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        (**self).rerun(repo, number)
     }
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).logs(repo, runs)
@@ -610,6 +648,14 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.ci(repo, number)) })
     }
 
+    fn main_ci<'a>(&'a self, repo: &'a str) -> Call<'a, Vec<CheckRun>> {
+        Box::pin(async move { self.now(|h| h.main_ci(repo)) })
+    }
+
+    fn rerun<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|h| h.rerun(repo, number)) })
+    }
+
     fn logs<'a>(&'a self, repo: &'a str, runs: Vec<CheckRun>) -> Call<'a, Vec<CheckRun>> {
         Box::pin(async move { self.now(|h| h.logs(repo, runs)) })
     }
@@ -687,7 +733,18 @@ pub struct FakeCodeHost {
     /// is not found in a repository named in `closers`, and answers
     /// [`NOT_OFFERED`] in any other. Shared, as `closers` is.
     pub merged_pulls: MergedPulls,
+    /// What `main_ci` answers for each repository; one not named here answers
+    /// [`NOT_OFFERED`]. Shared with the test that holds the fake.
+    pub main_runs: MainRuns,
+    /// Each `main_ci` asked of it, as its repository, in order.
+    pub main_asked: Arc<Mutex<Vec<String>>>,
+    /// Each `rerun` asked of it, as (repo, number), in order; a repository
+    /// with no entry in `main_runs` answers [`NOT_OFFERED`].
+    pub reran: Arc<Mutex<Vec<(String, String)>>>,
 }
+
+/// What a [`FakeCodeHost`]'s `main_ci` answers, by repository.
+pub type MainRuns = Arc<Mutex<BTreeMap<String, Vec<CheckRun>>>>;
 
 /// What a [`FakeCodeHost`] answers when asked which pull request made a
 /// commit, by the commit's id.
@@ -762,6 +819,9 @@ impl FakeCodeHost {
             closers: Arc::default(),
             closers_asked: Arc::default(),
             merged_pulls: Arc::default(),
+            main_runs: Arc::default(),
+            main_asked: Arc::default(),
+            reran: Arc::default(),
         }
     }
 }
@@ -921,6 +981,36 @@ impl BlockingCodeHost for FakeCodeHost {
             .unwrap_or_default())
     }
 
+    fn main_ci(&mut self, repo: &str) -> Result<Vec<CheckRun>, CodeHostError> {
+        self.main_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(repo.to_string());
+        self.main_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(repo)
+            .cloned()
+            .ok_or_else(not_offered)
+    }
+
+    fn rerun(&mut self, repo: &str, number: &str) -> Result<(), CodeHostError> {
+        self.reran
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.to_string(), number.to_string()));
+        if self
+            .main_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(repo)
+        {
+            Ok(())
+        } else {
+            Err(not_offered())
+        }
+    }
+
     fn merged_closers(
         &mut self,
         repo: &str,
@@ -1056,6 +1146,16 @@ pub struct CodeHosts {
     /// The `ci` calls in flight, by code host, repository and pull request, so
     /// asks for the same one at once share a call.
     ci_asks: Arc<CiAsks>,
+    /// The repositories whose default branch's checks are being read for issues
+    /// they hold.
+    main_reading: BTreeSet<ProjectId>,
+    /// When the default branch's checks of each repository with a held issue
+    /// were last read, and how many reads in a row failed.
+    main_checked: BTreeMap<ProjectId, (u64, u32)>,
+    /// The repositories a delivery says the default branch's checks changed in.
+    main_woken: BTreeSet<ProjectId>,
+    /// Why the last read or re-run for each repository's held issues failed.
+    main_errors: BTreeMap<ProjectId, String>,
     /// The repositories whose channel is followed, each with what it is
     /// followed on: the code host, its name for the repository and the address.
     followed: BTreeMap<ProjectId, Followed>,
@@ -1622,6 +1722,32 @@ impl Aim {
 struct PullsRead {
     issue: IssueId,
     pulls: Vec<(ProjectId, String, Result<Pull, String>)>,
+    /// The checks of the default branch's head of each repository whose pull
+    /// request's CI failed.
+    main: BTreeMap<ProjectId, Result<Vec<CheckRun>, String>>,
+}
+
+/// What reading the default branch's checks of a repository for its held issues
+/// found, and what asking for the pull requests' checks to run again answered.
+struct MainChecksRead {
+    repo: ProjectId,
+    main: Result<Vec<CheckRun>, String>,
+    reruns: Vec<(IssueId, Result<(), CodeHostError>)>,
+}
+
+/// An issue held on a repository's default branch: its pull request there and
+/// the checks that hold it.
+#[derive(Clone)]
+struct Held {
+    issue: IssueId,
+    number: String,
+    checks: Vec<String>,
+}
+
+/// Whether `runs` has a check `name` and every one of that name passed.
+fn passes(runs: &[CheckRun], name: &str) -> bool {
+    let mut named = runs.iter().filter(|r| r.name == name).peekable();
+    named.peek().is_some() && named.all(|r| r.state == RunState::Passed)
 }
 
 /// What reading the main pipeline before a merge found.
@@ -1966,6 +2092,7 @@ impl CodeHosts {
             }
             if reconnected && h.connected {
                 self.owed.entry(id.clone()).or_insert(now_ms);
+                self.main_woken.insert(id.clone());
                 self.held.retain(|(repo, _), _| repo != id);
                 for ((_, repo, _), main) in &mut self.main_read {
                     if repo == id {
@@ -2001,6 +2128,7 @@ impl CodeHosts {
                 self.held.remove(&(id.clone(), number.clone()));
             }
             if h.main_ci {
+                self.main_woken.insert(id.clone());
                 for ((_, repo, _), main) in &mut self.main_read {
                     if repo == id {
                         main.woken = true;
@@ -2298,9 +2426,11 @@ impl CodeHosts {
         world: &World,
         issue: &Issue,
         read: Vec<(ProjectId, String, Result<Pull, String>)>,
+        main: &BTreeMap<ProjectId, Result<Vec<CheckRun>, String>>,
     ) -> Result<Vec<Event>, String> {
         let several = issue.pulls.len() > 1;
         let (mut failed, mut pending) = (Vec::new(), false);
+        let mut on_main: Vec<MainRed> = Vec::new();
         let mut events = Vec::new();
         let (mut conflict, mut closed) = (None, Vec::new());
         for (repo, number, pull) in read {
@@ -2401,11 +2531,27 @@ impl CodeHosts {
                 Checks::Pending => pending = true,
                 Checks::None if awaited => pending = true,
                 Checks::Passed | Checks::None => {}
-                Checks::Failed { failing } => failed.extend(
-                    failing
-                        .into_iter()
-                        .map(|c| if several { format!("{c} ({repo})") } else { c }),
-                ),
+                Checks::Failed { failing } => {
+                    let runs = match main.get(&repo) {
+                        Some(Ok(runs)) => runs.as_slice(),
+                        Some(Err(e)) if !e.as_str().eq(NOT_OFFERED) => return Err(e.clone()),
+                        _ => &[],
+                    };
+                    for c in failing {
+                        if runs
+                            .iter()
+                            .any(|r| r.name == c && r.state == RunState::Failed)
+                        {
+                            on_main.push(MainRed {
+                                repo: repo.clone(),
+                                check: c,
+                                filed: None,
+                            });
+                        } else {
+                            failed.push(if several { format!("{c} ({repo})") } else { c });
+                        }
+                    }
+                }
             }
         }
         if issue.stage == Stage::Merging {
@@ -2417,15 +2563,152 @@ impl CodeHosts {
             events.extend(closed);
             return Ok(events);
         }
-        let passed = failed.is_empty();
+        let passed = failed.is_empty() && on_main.is_empty();
         events.extend(
             (issue.checks_ok.is_none() && (!passed || !pending)).then(|| Event::ChecksFinished {
                 issue: issue.id.clone(),
                 passed,
                 failing: failed,
+                on_main,
             }),
         );
         Ok(events)
+    }
+
+    /// Starts one read of the default branch's checks for each repository with
+    /// a held issue ([`Issue::main_red`]), asking each pull request whose held
+    /// checks pass there to run its checks again; and when the next is due.
+    fn read_mains(&mut self, world: &World, now_ms: u64) -> (Vec<Work>, Option<u64>) {
+        let mut held: BTreeMap<ProjectId, Vec<Held>> = BTreeMap::new();
+        for i in world
+            .issues
+            .values()
+            .filter(|i| reads_pulls(world, i) && !i.main_red.is_empty())
+        {
+            let repos: BTreeSet<&ProjectId> = i.main_red.iter().map(|m| &m.repo).collect();
+            for repo in repos {
+                let Some(number) = i.pulls.get(repo).filter(|_| !i.merged.contains(repo)) else {
+                    continue;
+                };
+                held.entry(repo.clone()).or_default().push(Held {
+                    issue: i.id.clone(),
+                    number: number.clone(),
+                    checks: i
+                        .main_red
+                        .iter()
+                        .filter(|m| &m.repo == repo)
+                        .map(|m| m.check.clone())
+                        .collect(),
+                });
+            }
+        }
+        self.main_checked.retain(|repo, _| held.contains_key(repo));
+        self.main_woken.retain(|repo| held.contains_key(repo));
+        self.main_errors.retain(|repo, _| held.contains_key(repo));
+        let (mut work, mut next) = (Vec::new(), None::<u64>);
+        for (repo, issues) in held {
+            if self.main_reading.contains(&repo) {
+                continue;
+            }
+            let every = self.every_of(world, &repo);
+            let due_at = match self.main_checked.get(&repo) {
+                None => 0,
+                Some(_) if self.main_woken.contains(&repo) => 0,
+                Some((_, 0)) if self.connected.contains(&repo) => continue,
+                Some((at, failures)) => at.saturating_add(read_retry_delay(every, *failures)),
+            };
+            if now_ms < due_at {
+                next = Some(next.map_or(due_at, |n| n.min(due_at)));
+                continue;
+            }
+            let failures = self.main_checked.get(&repo).map_or(0, |(_, f)| *f);
+            self.main_woken.remove(&repo);
+            self.main_checked.insert(repo.clone(), (now_ms, failures));
+            let (host, _, name) = match self.host_for(world, &repo) {
+                Ok(route) => route,
+                Err(e) => {
+                    self.main_errors.insert(repo.clone(), e);
+                    self.main_checked.insert(repo, (now_ms, failures + 1));
+                    continue;
+                }
+            };
+            self.main_reading.insert(repo.clone());
+            let lost = repo.clone();
+            let blocks = host.blocks();
+            work.push(self::work(
+                blocks,
+                async move {
+                    let main = host.main_ci(&name).await;
+                    let mut reruns = Vec::new();
+                    if let Ok(runs) = &main {
+                        for held in issues
+                            .iter()
+                            .filter(|h| h.checks.iter().all(|c| passes(runs, c)))
+                        {
+                            let again = host.rerun(&name, &held.number).await;
+                            reruns.push((held.issue.clone(), again));
+                        }
+                    }
+                    MainChecksRead {
+                        repo,
+                        main: main.map_err(|e| e.to_string()),
+                        reruns,
+                    }
+                },
+                move |why| MainChecksRead {
+                    repo: lost,
+                    main: Err(why),
+                    reruns: Vec::new(),
+                },
+            ));
+        }
+        (work, next)
+    }
+
+    /// What reading the default branch's checks for a repository's held issues
+    /// found: each whose pull request was asked to run its checks again is
+    /// released; a failed read or re-run is reported and tried again later.
+    fn main_settled(&mut self, world: &World, read: MainChecksRead, now_ms: u64) -> Outcome {
+        let MainChecksRead { repo, main, reruns } = read;
+        self.main_reading.remove(&repo);
+        let mut error = main.err();
+        let mut events = Vec::new();
+        for (issue, again) in reruns {
+            let held = world
+                .issues
+                .get(&issue)
+                .is_some_and(|i| i.main_red.iter().any(|m| m.repo == repo));
+            match again {
+                Err(e) if !is_not_offered(&e) => error = Some(format!("{issue}: {e}")),
+                Ok(()) | Err(_) => {
+                    if held {
+                        if again.is_err() {
+                            self.pending.insert(issue.clone());
+                        }
+                        events.push(Event::MainRecovered {
+                            issue,
+                            repo: repo.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        let (at, failures) = self.main_checked.get(&repo).copied().unwrap_or((now_ms, 0));
+        match error {
+            Some(why) => {
+                self.main_checked
+                    .insert(repo.clone(), (at, failures.saturating_add(1)));
+                self.main_errors.insert(repo, why);
+            }
+            None => {
+                self.main_checked.insert(repo.clone(), (at, 0));
+                self.main_errors.remove(&repo);
+            }
+        }
+        Outcome::Done {
+            events,
+            effects: Vec::new(),
+        }
     }
 
     /// Whether the main pipeline of `repo`, after its pull request `number` merged, lets the next
@@ -3385,7 +3668,7 @@ impl Part for CodeHosts {
             } else if rechecked {
                 self.recheck.remove(&issue);
             }
-            let ci = i.checks_ok.is_none();
+            let ci = i.checks_ok.is_none() && i.main_red.is_empty();
             let mut reads = Vec::new();
             let mut missing = None;
             for repo in world.repos_of(i) {
@@ -3413,18 +3696,35 @@ impl Part for CodeHosts {
                 .collect();
             let lost_issue = issue.clone();
             let blocks = reads.iter().any(|(_, _, (host, ..))| host.blocks());
+            let asks = Arc::clone(&self.ci_asks);
             work.push(self::work(
                 blocks,
                 async move {
-                    let mut pulls = Vec::new();
-                    for (repo, number, (host, _, name)) in reads {
+                    let (mut pulls, mut main) = (Vec::new(), BTreeMap::new());
+                    for (repo, number, (host, id, name)) in reads {
                         let pull = host
                             .pull(&name, &number, ci)
                             .await
                             .map_err(|e| e.to_string());
+                        let failed = matches!(
+                            &pull,
+                            Ok(Pull {
+                                checks: Some(Checks::Failed { .. }),
+                                ..
+                            })
+                        );
+                        if failed && !main.contains_key(&repo) {
+                            let key = (id, name.clone(), "main".to_string());
+                            let runs = asks
+                                .ask(key, || async {
+                                    host.main_ci(&name).await.map_err(|e| e.to_string())
+                                })
+                                .await;
+                            main.insert(repo.clone(), runs);
+                        }
                         pulls.push((repo, number, pull));
                     }
-                    PullsRead { issue, pulls }
+                    PullsRead { issue, pulls, main }
                 },
                 move |why| PullsRead {
                     issue: lost_issue,
@@ -3432,9 +3732,12 @@ impl Part for CodeHosts {
                         .into_iter()
                         .map(|(repo, number)| (repo, number, Err(why.clone())))
                         .collect(),
+                    main: BTreeMap::new(),
                 },
             ));
         }
+        let (mains, main_next) = self.read_mains(world, now_ms);
+        work.extend(mains);
         let (files, file_next) = self.read_files(world, now_ms);
         work.extend(files);
         let merging = |id: &IssueId| {
@@ -3490,6 +3793,7 @@ impl Part for CodeHosts {
             .chain(retries)
             .chain(rereads)
             .chain(owed)
+            .chain(main_next)
             .chain(file_next)
             .min();
         Due {
@@ -3526,6 +3830,9 @@ impl Part for CodeHosts {
                     Wait::Stuck(why) if main.failures > 1 => Some(format!("{issue}: reading main CI in {repo} failed {} time(s): {why}; retry delay increases up to thirty minutes", main.failures)),
                     _ => None,
                 }))
+                .chain(self.main_errors.iter().map(|(repo, why)| {
+                    format!("{repo}: the default branch's checks, which hold pull requests, could not be read or run again: {why}")
+                }))
                 .chain(self.refused.iter().map(|(repo, why)| {
                     format!("{repo}: a delivery on its channel was refused: {why}")
                 }))
@@ -3551,13 +3858,13 @@ impl Part for CodeHosts {
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
         let note = match note.downcast::<PullsRead>() {
             Ok(read) => {
-                let PullsRead { issue, pulls } = *read;
+                let PullsRead { issue, pulls, main } = *read;
                 self.reading.remove(&issue);
                 let Some(i) = world.issues.get(&issue).filter(|i| reads_pulls(world, i)) else {
                     return Outcome::done();
                 };
                 let i = i.clone();
-                return match self.found(world, &i, pulls) {
+                return match self.found(world, &i, pulls, &main) {
                     Ok(events) => {
                         self.errors.remove(&issue);
                         self.read_retries.remove(&issue);
@@ -3572,6 +3879,10 @@ impl Part for CodeHosts {
                     }
                 };
             }
+            Err(note) => note,
+        };
+        let note = match note.downcast::<MainChecksRead>() {
+            Ok(read) => return self.main_settled(world, *read, now_ms),
             Err(note) => note,
         };
         let note = match note.downcast::<MainRead>() {
@@ -3961,11 +4272,13 @@ mod tests {
                     issue: IssueId::new("ankh", "1"),
                     passed: true,
                     failing: vec![],
+                    on_main: Vec::new(),
                 },
                 Event::ChecksFinished {
                     issue: IssueId::new("ankh", "3"),
                     passed: false,
                     failing: vec!["rust".into()],
+                    on_main: Vec::new(),
                 },
             ]
         );
@@ -4069,6 +4382,7 @@ mod tests {
                 issue: IssueId::new("ankh", "1"),
                 passed: true,
                 failing: vec![],
+                on_main: Vec::new(),
             }]
         );
         assert_eq!(reads_of(&reads), asked(&[("57", true), ("58", true)]));
@@ -4549,6 +4863,171 @@ mod tests {
         assert!(finished(&due_here(&mut part, &w, 300_000).events, "1"));
     }
 
+    fn check(name: &str, state: RunState) -> CheckRun {
+        CheckRun {
+            name: name.into(),
+            state,
+            log: None,
+            summary: String::new(),
+            address: None,
+        }
+    }
+
+    fn red(check: &str) -> MainRed {
+        MainRed {
+            repo: ProjectId::new("ankh"),
+            check: check.into(),
+            filed: None,
+        }
+    }
+
+    #[test]
+    fn a_check_failing_on_the_default_branch_too_is_reported_as_on_main() {
+        let failing = |names: &[&str]| Checks::Failed {
+            failing: names.iter().map(|n| n.to_string()).collect(),
+        };
+        let report = |pull: Checks, main: Option<Vec<CheckRun>>| {
+            let mut host = fake();
+            host.pulls[2].1.checks = Some(pull);
+            if let Some(runs) = main {
+                host.main_runs
+                    .lock()
+                    .expect("main")
+                    .insert("city/ankh".into(), runs);
+            }
+            let mut part = CodeHosts::default();
+            part.add(Box::new(host));
+            due_here(&mut part, &in_review(), 0)
+                .events
+                .into_iter()
+                .find_map(|e| match e {
+                    Event::ChecksFinished {
+                        issue,
+                        passed: false,
+                        failing,
+                        on_main,
+                    } if issue.key == "3" => Some((failing, on_main)),
+                    _ => None,
+                })
+                .expect("a failed report")
+        };
+        let own = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let failed_main = vec![
+            check("rust", RunState::Failed),
+            check("lint", RunState::Passed),
+        ];
+        for (name, pull, main, want) in [
+            (
+                "also on main",
+                failing(&["rust"]),
+                Some(failed_main.clone()),
+                (own(&[]), vec![red("rust")]),
+            ),
+            (
+                "only on the pull request",
+                failing(&["rust"]),
+                Some(vec![check("rust", RunState::Passed)]),
+                (own(&["rust"]), vec![]),
+            ),
+            (
+                "running on main",
+                failing(&["rust"]),
+                Some(vec![check("rust", RunState::Running)]),
+                (own(&["rust"]), vec![]),
+            ),
+            (
+                "absent on main",
+                failing(&["rust"]),
+                Some(vec![]),
+                (own(&["rust"]), vec![]),
+            ),
+            (
+                "main not offered",
+                failing(&["rust"]),
+                None,
+                (own(&["rust"]), vec![]),
+            ),
+            (
+                "mixed",
+                failing(&["rust", "lint"]),
+                Some(failed_main),
+                (own(&["lint"]), vec![red("rust")]),
+            ),
+        ] {
+            assert_eq!(report(pull, main), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn held_issues_cost_one_read_of_main_each_pass_and_a_passing_check_runs_their_checks_again() {
+        let mut host = fake();
+        host.pulls[2].1.checks = Some(Checks::Passed);
+        let (main_runs, main_asked, reran) = (
+            Arc::clone(&host.main_runs),
+            Arc::clone(&host.main_asked),
+            Arc::clone(&host.reran),
+        );
+        let mut w = in_review();
+        let mut part = CodeHosts::default();
+        part.add(Box::new(host));
+        let asked = || main_asked.lock().expect("asked").len();
+        assert!(
+            due_here(&mut part, &w, 0)
+                .events
+                .iter()
+                .all(|e| !matches!(e, Event::MainRecovered { .. }))
+        );
+        assert_eq!(asked(), 0, "nothing failing and nothing held reads no main");
+        for key in ["1", "2"] {
+            let i = w.issues.get_mut(&IssueId::new("ankh", key)).expect("issue");
+            i.checks_ok = None;
+            i.main_red = vec![red("rust")];
+        }
+        main_runs
+            .lock()
+            .expect("main")
+            .insert("city/ankh".into(), vec![check("rust", RunState::Failed)]);
+        let mut recovered = |w: &World, at: u64| {
+            due_here(&mut part, w, at)
+                .events
+                .into_iter()
+                .filter(|e| matches!(e, Event::MainRecovered { .. }))
+                .collect::<Vec<_>>()
+        };
+        assert!(recovered(&w, 1_000).is_empty());
+        assert_eq!(asked(), 1, "two held issues, one read");
+        assert!(recovered(&w, 10_000).is_empty());
+        assert_eq!(asked(), 1, "not again within ci_every");
+        assert!(recovered(&w, 32_000).is_empty());
+        assert_eq!(asked(), 2, "one more each pass while main is red");
+        assert!(reran.lock().expect("reran").is_empty());
+        main_runs
+            .lock()
+            .expect("main")
+            .insert("city/ankh".into(), vec![check("rust", RunState::Passed)]);
+        let events = recovered(&w, 64_000);
+        assert_eq!(asked(), 3);
+        assert_eq!(
+            events,
+            ["1", "2"].map(|key| Event::MainRecovered {
+                issue: IssueId::new("ankh", key),
+                repo: ProjectId::new("ankh"),
+            })
+        );
+        assert_eq!(
+            *reran.lock().expect("reran"),
+            [
+                ("city/ankh".into(), "57".into()),
+                ("city/ankh".into(), "58".into())
+            ]
+        );
+        for e in &events {
+            w.apply(e);
+        }
+        assert!(recovered(&w, 100_000).is_empty());
+        assert_eq!(asked(), 3, "nothing is held any more");
+    }
+
     #[test]
     fn no_ci_reading_waits_unless_the_project_runs_no_ci() {
         let mut w = in_review();
@@ -4831,6 +5310,7 @@ mod tests {
             issue: IssueId::new(project, "1"),
             passed: false,
             failing: vec![host.into()],
+            on_main: Vec::new(),
         }
     }
 
@@ -4982,6 +5462,7 @@ mod tests {
                     issue: gld(),
                     passed: false,
                     failing: vec!["rust (svc)".into()],
+                    on_main: Vec::new(),
                 }]
             );
             let polled = due_here(&mut part(host(Checks::Passed, Checks::Passed)), &w, 0);
@@ -5063,6 +5544,7 @@ mod tests {
             let lost = PullsRead {
                 issue: gld(),
                 pulls: vec![(pid("ui"), "1".into(), Err("the work panicked".into()))],
+                main: BTreeMap::new(),
             };
             assert_eq!(
                 part.settled(Box::new(lost), &w, 1),
@@ -5284,6 +5766,7 @@ mod tests {
                     issue: gld(),
                     passed: false,
                     failing: vec!["fake (ui)".into(), "other (svc)".into()],
+                    on_main: Vec::new(),
                 }]
             );
 
