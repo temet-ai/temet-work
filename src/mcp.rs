@@ -340,11 +340,22 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "rule",
-            description: "The arbiter's ruling once review rounds ran out: approve to merge, or not, with the reason.",
+            description: "The arbiter's ruling once review rounds ran out: approve to merge, or not, with the reason. With question, the ruling on that question an agent put to the arbiter instead: reason is the ruling, final, and it reaches the asker as a message.",
             acts: true,
             schema: json!({"type": "object", "properties": {
-                "issue": issue_field(), "approve": {"type": "boolean"}, "reason": {"type": "string"}
-            }, "required": ["issue", "approve", "reason"]}),
+                "issue": issue_field(), "approve": {"type": "boolean"}, "reason": {"type": "string"},
+                "question": {"type": "integer", "minimum": 1, "description": "The number of the open question this rules; approve is not given then."}
+            }, "required": ["issue", "reason"]}),
+        },
+        Tool {
+            name: "arbitrate",
+            description: "An agent's: put a question to the arbiter of the issue you work on when you cannot go on without a decision you may not make, such as a folder your branch may not touch. Give the question and, if you weighed any, its options. The arbiter's ruling is final and reaches you as a message; your reminders pause until it does. The refiner, author and reviewer may ask; the arbiter and people may not.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "text": {"type": "string", "description": "The question."},
+                "options": {"type": "array", "items": {"type": "string"}, "description": "The options you weighed, if any."}
+            }, "required": ["issue", "text"]}),
         },
         Tool {
             name: "choose",
@@ -861,13 +872,42 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             failed: numbers(args, "failed_checks")?,
             open: numbers(args, "open_points")?,
         },
-        "rule" => Command::Rule {
+        "rule" => {
+            let question = match args.get("question") {
+                Some(_) => Some(
+                    u32::try_from(number(args, "question")?)
+                        .map_err(|_| "question is too large".to_string())?,
+                ),
+                None => None,
+            };
+            Command::Rule {
+                issue: issue(args)?,
+                approve: match (question, args.get("approve").and_then(Value::as_bool)) {
+                    (_, Some(approve)) => approve,
+                    (Some(_), None) => false,
+                    (None, None) => return Err("approve is missing".into()),
+                },
+                reason: text(args, "reason")?,
+                question,
+            }
+        }
+        "arbitrate" => Command::Arbitrate {
             issue: issue(args)?,
-            approve: args
-                .get("approve")
-                .and_then(Value::as_bool)
-                .ok_or("approve is missing")?,
-            reason: text(args, "reason")?,
+            text: text(args, "text")?,
+            options: args
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .map(|o| {
+                            o.as_str()
+                                .map(String::from)
+                                .ok_or_else(|| "each option is text".to_string())
+                        })
+                        .collect::<Result<_, String>>()
+                })
+                .transpose()?
+                .unwrap_or_default(),
         },
         "choose" => {
             let given = |key: &str| {

@@ -449,6 +449,18 @@ struct Count {
     /// Whether a refused try of that stop may have reached the runner: any
     /// refusal but [`RunnerError::Unreached`]. Once set it stays set.
     may_have_stopped: bool,
+    /// Whether the read of its terminal for a stall question is running.
+    stalling: bool,
+}
+
+/// What an agent's issue had moved to ([`World::movement`]) at the agent's last
+/// reminder, kept after its count is dropped.
+#[derive(Clone, Copy)]
+struct Reminded {
+    moved: u64,
+    /// Whether the read of its terminal for a stall question failed at this
+    /// movement, so the next reminder is an ordinary one.
+    read_failed: bool,
 }
 
 /// A stop the loop asked for ([`Effect::StopAgent`]) whose last try failed.
@@ -581,6 +593,13 @@ enum Called {
         read: u64,
         seen_ms: u64,
         line: String,
+    },
+    /// The screen of the terminal of an agent reminded again with no movement on
+    /// its issue since its last reminder, read when the issue's movement was `moved`.
+    Stalled {
+        agent: String,
+        moved: u64,
+        screen: Result<String, RunnerError>,
     },
     /// What the program that reads an agent's session printed, or why it
     /// could not run.
@@ -783,6 +802,8 @@ pub struct Runners {
     started_here: BTreeSet<String>,
     /// The reminder count of each idle or errored agent its issue waits on.
     counts: BTreeMap<String, Count>,
+    /// What each agent's issue had moved to when the agent was last reminded.
+    reminded: BTreeMap<String, Reminded>,
     /// Whether each agent whose terminal has reported to this daemon is past
     /// starting: the terminal has reported working or an error, or its runner a
     /// finished turn.
@@ -1187,6 +1208,12 @@ impl Runners {
         next: &mut Next,
     ) -> Vec<Work> {
         let mut counts = std::mem::take(&mut self.counts);
+        self.reminded.retain(|agent, _| {
+            world
+                .agents
+                .get(&AgentId::new(agent.clone()))
+                .is_some_and(|a| a.state != AgentState::Ended)
+        });
         let mut work = Vec::new();
         for a in world
             .agents
@@ -1258,6 +1285,7 @@ impl Runners {
                 stop_failures: 0,
                 refusal: None,
                 may_have_stopped: false,
+                stalling: false,
             });
         count.saw = saw;
         if starting {
@@ -1277,7 +1305,22 @@ impl Runners {
             self.counts.insert(agent.clone(), count);
             return None;
         }
+        if count.stalling {
+            self.counts.insert(agent.clone(), count);
+            return None;
+        }
         if u64::from(count.nudges) < reminders {
+            let moved = issue.map_or(0, |i| world.movement(i));
+            if let Some(work) = self.stall_read(world, a, &mut count, saw, moved) {
+                self.counts.insert(agent.clone(), count);
+                return Some(work);
+            }
+            let read_failed = self
+                .reminded
+                .get(agent)
+                .is_some_and(|r| r.moved == moved && r.read_failed);
+            self.reminded
+                .insert(agent.clone(), Reminded { moved, read_failed });
             count.since = now_ms;
             count.nudges += 1;
             let last = u64::from(count.nudges) == reminders;
@@ -1326,6 +1369,126 @@ impl Runners {
                 spared,
             },
         ))
+    }
+
+    /// The read of the terminal of an agent reminded again with nothing of its issue moved since
+    /// its last reminder, for a question to the arbiter; none when the agent should be reminded
+    /// as before.
+    fn stall_read(
+        &mut self,
+        world: &World,
+        a: &temet_work_core::model::Agent,
+        count: &mut Count,
+        saw: Saw,
+        moved: u64,
+    ) -> Option<Work> {
+        let issue = a.issue.as_ref()?;
+        let last = self.reminded.get(&a.id.0)?;
+        if saw != Saw::Idle
+            || last.moved != moved
+            || last.read_failed
+            || !matches!(a.role, Role::Refiner | Role::Author | Role::Reviewer)
+            || world.stall_asked(issue, a.role, moved)
+        {
+            return None;
+        }
+        let (i, terminal) = self.terminals.get(&a.id.0).cloned()?;
+        count.stalling = true;
+        let held = Arc::clone(&self.adapters[i].runner);
+        let agent = a.id.0.clone();
+        let lost = agent.clone();
+        Some(Work::blocking_or(
+            move || Called::Stalled {
+                agent,
+                moved,
+                screen: held.screen(&terminal),
+            },
+            move |why| Called::Stalled {
+                agent: lost,
+                moved,
+                screen: Err(panicked(why)),
+            },
+        ))
+    }
+
+    /// Takes in what a stalled agent's terminal showed: its question to the arbiter, or, when
+    /// the read failed or showed nothing, the reminder it would have had.
+    fn after_stalled(
+        &mut self,
+        agent: String,
+        moved: u64,
+        screen: Result<String, RunnerError>,
+        world: &World,
+        now_ms: u64,
+    ) -> Outcome {
+        let id = AgentId::new(agent.clone());
+        let Some(a) = world.agents.get(&id) else {
+            self.counts.remove(&agent);
+            return Outcome::done();
+        };
+        let Some(count) = self.counts.get_mut(&agent) else {
+            return Outcome::done();
+        };
+        count.stalling = false;
+        let issue = a.issue.clone();
+        let text = screen
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .zip(issue.as_ref())
+            .filter(|(_, issue)| world.movement(issue) == moved && world.reminds(a))
+            .map(|(s, issue)| {
+                (
+                    issue.clone(),
+                    temet_work_core::question::stalled_text(a.role, &a.id, issue, &s),
+                )
+            });
+        let Some((issue, text)) = text else {
+            if let Some(r) = self.reminded.get_mut(&agent) {
+                r.read_failed = true;
+            }
+            let before = self.counts.remove(&agent);
+            let work = world
+                .reminds(a)
+                .then(|| {
+                    self.remind_one(
+                        world,
+                        a,
+                        before,
+                        &BTreeMap::new(),
+                        now_ms,
+                        &mut Next::after(now_ms),
+                    )
+                })
+                .flatten();
+            let work = work.or_else(|| {
+                self.deliver(world, &BTreeMap::new(), Some(&agent), now_ms)
+                    .pop()
+            });
+            return match work {
+                Some(work) => Outcome::Later {
+                    events: Vec::new(),
+                    work,
+                },
+                None => Outcome::done(),
+            };
+        };
+        self.counts.remove(&agent);
+        Outcome::Done {
+            events: vec![Event::QuestionAsked {
+                question: temet_work_core::model::Question {
+                    n: world.question_number(&issue),
+                    from: a.id.clone(),
+                    from_role: a.role,
+                    text,
+                    options: Vec::new(),
+                    stall: true,
+                    moved,
+                    ruled: None,
+                },
+                issue,
+            }],
+            effects: Vec::new(),
+        }
     }
 
     /// A line for each agent whose stop after its last reminder keeps failing,
@@ -4209,6 +4372,11 @@ impl Part for Runners {
                 seen_ms,
                 line,
             } => self.after_read(agent, read, seen_ms, line, world, now_ms),
+            Called::Stalled {
+                agent,
+                moved,
+                screen,
+            } => self.after_stalled(agent, moved, screen, world, now_ms),
             Called::Usage { agent, result } => {
                 self.usage_reads.remove(&agent);
                 let id = AgentId::new(agent.clone());
@@ -4594,10 +4762,15 @@ mod tests {
     /// Runs `argv` as an author on ankh#1, applies what the part reports and
     /// returns it.
     fn run_events(part: &mut Runners, w: &mut World, argv: &[&str]) -> Vec<Event> {
+        run_as(part, w, Role::Author, argv)
+    }
+
+    /// [`run_events`] for an agent of `role`.
+    fn run_as(part: &mut Runners, w: &mut World, role: Role, argv: &[&str]) -> Vec<Event> {
         let launch = w
             .launch(
                 &GroupId::new("watch"),
-                Role::Author,
+                role,
                 &IssueId::new("ankh", "1"),
                 Some(&FolderId::new("f1")),
             )
@@ -5267,6 +5440,8 @@ mod tests {
         /// before the fake answers it, as when the stop's call is the first to
         /// reach a herdr-core that restarted.
         lose_on_stop: std::sync::Arc<std::sync::Mutex<Option<TerminalId>>>,
+        /// How many screens the part has read.
+        reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Runner for Shared {
@@ -5291,6 +5466,8 @@ mod tests {
             self.fake.lock().expect("fake").send(t, text, only_if_idle)
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.fake.lock().expect("fake").screen(t)
         }
         fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
@@ -5813,6 +5990,7 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let at = |n: u64| n * 600_000;
+        move_on(&mut w, at(1));
         let polled = due_here(&mut part, &w, at(1)).events;
         apply(&mut w, &polled);
         let screen = part.screen(&author.0).expect("screen");
@@ -5820,6 +5998,7 @@ mod tests {
             screen.contains("ankh#1 is still waiting on you"),
             "{screen}"
         );
+        move_on(&mut w, at(2));
         let polled = due_here(&mut part, &w, at(2)).events;
         apply(&mut w, &polled);
         let ended = due_here(&mut part, &w, at(3)).events;
@@ -7766,8 +7945,24 @@ mod tests {
         i.group = Some(GroupId::new("watch"));
     }
 
-    /// Polls at `now_ms` and applies what the part reports, which it returns.
+    /// Moves ankh#1 on: its pull request has a new head at `now_ms`.
+    fn move_on(w: &mut World, now_ms: u64) {
+        if let Some(i) = w.issues.get_mut(&IssueId::new("ankh", "1")) {
+            i.heads
+                .insert(ProjectId::new("ankh"), format!("head-{now_ms}"));
+        }
+    }
+
+    /// Polls at `now_ms`, with ankh#1 having moved on since the last poll, and applies what the
+    /// part reports, which it returns.
     fn step(part: &mut Runners, w: &mut World, now_ms: u64) -> Vec<Event> {
+        move_on(w, now_ms);
+        still(part, w, now_ms)
+    }
+
+    /// Polls at `now_ms`, with nothing of ankh#1 moved, and applies what the part reports, which
+    /// it returns.
+    fn still(part: &mut Runners, w: &mut World, now_ms: u64) -> Vec<Event> {
         let events = due_here(part, w, now_ms).events;
         for e in &events {
             w.apply_at(now_ms, e);
@@ -8076,6 +8271,172 @@ mod tests {
             step(part, w, from_ms + minute * 60_000);
         }
         author
+    }
+
+    /// The reminders the fake runner has typed so far.
+    fn typed_reminders(handle: &Shared) -> usize {
+        let typed = handle.fake.lock().expect("fake").typed();
+        let typed = typed.lock().expect("typed");
+        typed
+            .iter()
+            .filter(|k| {
+                matches!(k, crate::fake::Keyed::Send(_, text) if text.contains("still waiting on you"))
+            })
+            .count()
+    }
+
+    /// The screens the part has read so far.
+    fn screens_read(handle: &Shared) -> usize {
+        handle.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The questions to the arbiter among `events`.
+    fn questions(events: &[Event]) -> Vec<&temet_work_core::model::Question> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::QuestionAsked { question, .. } => Some(question),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_reminded_with_no_movement_since_its_last_reminder_has_its_last_reply_raised_as_a_question()
+     {
+        let minute = |n: u64| n * 60_000;
+        let working = || {
+            let mut w = world();
+            at_stage(&mut w, temet_work_core::model::Stage::Working);
+            w
+        };
+        {
+            let mut w = working();
+            let (mut part, handle) = shared();
+            let author = run(&mut part, &mut w, &["claude"]);
+            still(&mut part, &mut w, 0);
+            assert!(questions(&still(&mut part, &mut w, minute(10))).is_empty());
+            assert_eq!((typed_reminders(&handle), screens_read(&handle)), (1, 0));
+            let events = still(&mut part, &mut w, minute(20));
+            let [question] = questions(&events)[..] else {
+                panic!("not one question: {events:?}");
+            };
+            assert_eq!(
+                (
+                    question.n,
+                    question.from.clone(),
+                    question.from_role,
+                    question.stall
+                ),
+                (1, author.clone(), Role::Author, true)
+            );
+            assert!(
+                question
+                    .text
+                    .contains("author author-1 of ankh#1 has not moved it since its last reminder"),
+                "{}",
+                question.text
+            );
+            assert_eq!((typed_reminders(&handle), screens_read(&handle)), (1, 1));
+            for at in [30, 31, 90] {
+                let events = still(&mut part, &mut w, minute(at));
+                assert!(
+                    questions(&events).is_empty() && !ended(&events, &author),
+                    "{events:?}"
+                );
+            }
+            assert_eq!(
+                (typed_reminders(&handle), screens_read(&handle)),
+                (1, 1),
+                "no reminder, stop or read while the question waits"
+            );
+
+            let ruling = temet_work_core::Command::Rule {
+                issue: IssueId::new("ankh", "1"),
+                approve: false,
+                reason: "Go on with the plan.".into(),
+                question: Some(1),
+            };
+            for e in w.events(None, &ruling).expect("ruled") {
+                w.apply_at(minute(91), &e);
+            }
+            still(&mut part, &mut w, minute(92));
+            let events = still(&mut part, &mut w, minute(102));
+            assert!(questions(&events).is_empty(), "{events:?}");
+            assert_eq!(
+                (typed_reminders(&handle), screens_read(&handle)),
+                (2, 1),
+                "a stretch that raised its question once is then reminded as before"
+            );
+            still(&mut part, &mut w, minute(112));
+            let stopped = still(&mut part, &mut w, minute(122));
+            assert!(ended(&stopped, &author), "{stopped:?}");
+            assert_eq!(typed_reminders(&handle), 3);
+        }
+        {
+            let mut w = working();
+            let (mut part, handle) = shared();
+            run(&mut part, &mut w, &["claude"]);
+            for at in [0, 10, 20] {
+                assert!(questions(&step(&mut part, &mut w, minute(at))).is_empty());
+            }
+            assert_eq!(
+                (typed_reminders(&handle), screens_read(&handle)),
+                (2, 0),
+                "a head pushed between reminders is movement"
+            );
+        }
+        {
+            let mut w = working();
+            w.apply(&Event::QuestionAsked {
+                issue: IssueId::new("ankh", "1"),
+                question: temet_work_core::model::Question {
+                    n: 1,
+                    from: AgentId::new("author-9"),
+                    from_role: Role::Author,
+                    text: "May schema/ join my folders?".into(),
+                    options: Vec::new(),
+                    stall: false,
+                    moved: 0,
+                    ruled: None,
+                },
+            });
+            let (mut part, handle) = shared();
+            let events = run_as(&mut part, &mut w, Role::Arbiter, &["claude"]);
+            assert!(
+                matches!(events.as_slice(), [Event::AgentStarted { .. }]),
+                "{events:?}"
+            );
+            for at in [0, 10, 20] {
+                assert!(questions(&still(&mut part, &mut w, minute(at))).is_empty());
+            }
+            assert_eq!(
+                (typed_reminders(&handle), screens_read(&handle)),
+                (2, 0),
+                "the arbiter is reminded, never asked about"
+            );
+        }
+        {
+            let mut w = working();
+            let (mut part, handle) = shared();
+            let author = run(&mut part, &mut w, &["claude"]);
+            handle
+                .fake
+                .lock()
+                .expect("fake")
+                .fail_screens(RunnerError::Other("no screen".into()), false);
+            for at in [0, 10, 20] {
+                assert!(questions(&still(&mut part, &mut w, minute(at))).is_empty());
+            }
+            assert_eq!(
+                (typed_reminders(&handle), screens_read(&handle)),
+                (2, 1),
+                "a read that failed leaves the reminder"
+            );
+            let stopped = still(&mut part, &mut w, minute(30));
+            assert!(ended(&stopped, &author), "{stopped:?}");
+            assert_eq!(screens_read(&handle), 1);
+        }
     }
 
     /// When the stop after the last reminder comes due for the agent of
@@ -8983,7 +9344,7 @@ mod tests {
             .lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
-        let errored = step(&mut part, &mut w, nov27(16, 50));
+        let errored = still(&mut part, &mut w, nov27(16, 50));
         drop(part);
 
         let mut again = base;

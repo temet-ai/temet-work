@@ -404,6 +404,7 @@ fn index(c: &Command) -> usize {
         Command::Follow { .. } => 78,
         Command::Unfollow { .. } => 79,
         Command::Machine { .. } => 80,
+        Command::Arbitrate { .. } => 81,
     }
 }
 
@@ -483,6 +484,7 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             approve: true,
             reason: "the clock is wound".into(),
+            question: None,
         },
         Command::Choose {
             issue: issue(),

@@ -153,7 +153,9 @@ impl World {
             .filter(|d| d.issue == *issue && d.outcome.is_none())
             .filter_map(|d| match d.kind {
                 DecisionKind::Ruling { approve } => Some((d.id, approve)),
-                DecisionKind::Choice | DecisionKind::Experiment { .. } => None,
+                DecisionKind::Choice
+                | DecisionKind::Question { .. }
+                | DecisionKind::Experiment { .. } => None,
             })
             .collect();
         for (id, approve) in open {

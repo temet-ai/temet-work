@@ -942,7 +942,9 @@ impl Scorer {
                                     Some(false)
                                 },
                             }),
-                            DecisionKind::Choice | DecisionKind::Experiment { .. } => None,
+                            DecisionKind::Choice
+                            | DecisionKind::Question { .. }
+                            | DecisionKind::Experiment { .. } => None,
                         })
                         .collect();
                 }

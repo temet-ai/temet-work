@@ -855,6 +855,7 @@ fn an_author_past_fresh_at_is_renewed_on_a_fix_ruling_and_not_on_the_block() {
                 issue: watch44(),
                 approve: false,
                 reason: "1 upheld: the clock test fails on a Tuesday".into(),
+                question: None,
             },
         )
         .expect("ruled");

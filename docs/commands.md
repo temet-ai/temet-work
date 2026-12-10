@@ -49,6 +49,8 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work rule ISSUE RULING...` | the arbiter working on ISSUE, or a person. One argument per point of the reviewer's last block, in its order, as `N upheld: why` or `N rejected: why`; a ruling that leaves a point out, or rules one twice or out of order, is refused. With no point upheld the issue merges; otherwise the author is sent the upheld points only, and once its next head passes CI the issue merges with no review after it. The ruling is sent to every running agent of the issue as a message that asks for no answer | with the arbiter |
 | `temet-work rule ISSUE approve REASON` | the arbiter working on ISSUE, or a person | with the arbiter |
 | `temet-work rule ISSUE fix REASON` | the arbiter working on ISSUE, or a person | with the arbiter |
+| `temet-work rule ISSUE --question N -` | the arbiter working on ISSUE, or a person. Reads the ruling on question N from standard input; a question that is ruled already, one that does not exist and an empty ruling are refused. The ruling is final: it is recorded as a decision (kind: question ruling) and sent to the asker's role as a message | any open issue with question N open |
+| `temet-work arbitrate ISSUE [--option TEXT ...] -` | the refiner, author or reviewer working on ISSUE. Reads the question from standard input (at most 8 KiB); the arbiter, people, investigators and agents of other issues are refused, and so is an agent that has a question open already. The daemon starts the issue's arbiter, also when its stage needs none | any open issue, while its agents are allowed to work |
 | `temet-work choose ISSUE --question TEXT --option TEXT --option TEXT [--option TEXT ...] --took TEXT --why TEXT --cost low\|medium\|high` | any agent working on ISSUE, whatever its role; not a person, who decides through settings and overturns. It records a choice the agent made as a decision by that agent: the question, the options weighed (at least two, each once), the one it took, given as its text among the options, why, and what overturning it costs. The point is the issue's merge, the only point the loop has. Work carries on at once: the choice moves no stage, stops no agent and asks for no fix or merge. The reply names the decision, as `decision 1 is recorded`. A choice with no cost or another word for it is refused, naming low, medium and high, and so is one whose taken option is not among the options, which the refusal lists, one with an empty question or reason, and one with fewer than two options or an empty or repeated one. Each flag's text is the argument after it, whatever it says | any |
 | `temet-work overturn DECISION OPTION REASON` | a person only; `DECISION` and `OPTION` are the numbers `status` lists (options count from 1), `REASON` is required | any, if the decision exists, the option is another than the one chosen, and the reason is not empty. What it changes depends on the issue: see below |
 | `temet-work proposal RULE keep` | a person only: the rule moves to kept and ends every brief written from then on | the rule is proposed, on trial, or its trial ended and no person has answered it since |
@@ -185,6 +187,31 @@ whether an agent heard them or delivery failed. `status --json` includes each is
 `messages`, with text cut to 1,000 characters and `cut` marking that. A sender's idle
 reminders pause while the recipient works on an unanswered message and restart when
 an answer arrives or the recipient stops working. Crash retry limits still apply.
+
+## Questions to the arbiter
+
+An agent that cannot go on without a decision it may not make runs `temet-work arbitrate
+watch#12 --option "widen schema/" --option "leave it" -` with the question on standard
+input. The question is recorded on the issue, and the issue needs an arbiter until it is ruled: the daemon starts one as it does for a
+disputed review, and its brief lists each open question with its number and the command
+`temet-work rule watch#12 --question N -`. The ruling is final. It is recorded as a decision a person may overturn, sent to the asker's role as
+a message, and shown by `temet-work decisions` as `(ruling on question N)`. The asker's
+reminders pause until the ruling arrives. The reminder text names `temet-work arbitrate`.
+
+When an agent is reminded and nothing of its issue has moved since its previous reminder
+(no note, no message that is not a ruling, no decision, no question an agent asked, no new
+head of a pull request), the daemon reads its terminal once and puts the end of its last
+reply to the arbiter as a question, instead of reminding it again. That applies to a
+refiner, author or reviewer, once for each stretch of no movement: a role whose earlier
+question of this kind was followed by no other movement is reminded and stopped as
+before. A read that fails raises no question and leaves the reminder. The arbiter is
+never asked about.
+
+In this repository, `scripts/scope --add FOLDER --ruling N` adds a folder to the branch
+`issue-N`'s folders for a session, when decision N is a ruling on a question of
+`temet-work#N` that no person has overturned, as `temet-work decisions` lists it. Without
+`--ruling`, with a decision that is not such a ruling, and for a path that is not one folder,
+it refuses. The engine never widens a branch's folders.
 
 ## How the daemon knows who sent a command
 

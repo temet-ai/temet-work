@@ -5,13 +5,17 @@
 #   scripts/scope                                      show this branch's folders
 #   scripts/scope --all                                show every branch's folders
 #   scripts/scope --check                              the pre-commit check (scripts/hooks/pre-commit)
+#   scripts/scope --add FOLDER --ruling N              add a folder to an issue's branch, on the arbiter's ruling N
 #
 # Paths are from the repository's top. The check applies to Claude Code sessions (CLAUDECODE
 # is set) and passes every other commit. A session's commit may touch only its branch's
 # folders, docs/ and .md files, and Cargo.lock when a Cargo.toml in those folders changes
 # with it.
 # A session names a branch's folders once and does not change them: work in another folder
-# goes on a branch of its own. On the default branch, or with no branch, a session commits
+# goes on a branch of its own, unless the arbiter ruled on a question about it. A session on
+# branch issue-N adds a folder with --add FOLDER --ruling N, where decision N is a ruling on a
+# question of temet-work#N that no person has overturned (temet-work decisions lists it).
+# On the default branch, or with no branch, a session commits
 # only docs/ and .md files, which need no pull request. Landing a branch (a merge, a squash, a rebase, a cherry-pick) is not checked.
 # The folders live as branch.<name>.scope in the worktree's own git config (config.worktree,
 # with extensions.worktreeConfig on), never in the config the shared checkout and the other
@@ -44,6 +48,83 @@ in_scope() { # PATH FOLDER...
         case $path in "$f"/*) return 0 ;; esac
     done
     return 1
+}
+
+one_folder() { # PATH: sets $folder, or refuses
+    local f=$1
+    f=${f#./}
+    f=${f%/}
+    case $f in
+    "" | . | crates | /* | ..* | */..*) say "scope: $f is not one folder of this repository"; exit 1 ;;
+    esac
+    [ -e "$top/$f" ] || [ -d "$(dirname "$top/$f")" ] || { say "scope: no $f in this repository"; exit 1; }
+    folder=$f
+}
+
+ruled() { # ISSUE N: whether decision N of ISSUE is a ruling on a question that no person overturned
+    local issue=$1 n=$2 after="" page more tw=${TEMET_WORK_BIN:-temet-work}
+    for _ in $(seq 1 50); do
+        if [ -n "$after" ]; then
+            page=$("$tw" decisions "$issue" --after "$after" 2>/dev/null) || return 1
+        else
+            page=$("$tw" decisions "$issue" 2>/dev/null) || return 1
+        fi
+        if printf '%s\n' "$page" | awk -v n="$n" '
+            /^decision [0-9]+ / {
+                inside = ($2 == n)
+                if (inside && $0 ~ /^decision [0-9]+ by [^ ]+ \(ruling on question [0-9]+\):/) found = 1
+            }
+            inside && /^  overturned to:/ { overturned = 1 }
+            END { exit !(found && !overturned) }'; then
+            return 0
+        fi
+        more=$(printf '%s\n' "$page" | sed -n 's/^More follow: .* --after \([0-9][0-9]*\)$/\1/p')
+        [ -n "$more" ] || return 1
+        after=$more
+    done
+    return 1
+}
+
+add() { # --add FOLDER --ruling N
+    if [ $# -ne 4 ] || [ "$3" != --ruling ]; then
+        say "scope: refused, --add takes a folder and the arbiter's ruling: scripts/scope --add FOLDER --ruling N"
+        say "Put the question to the arbiter first: temet-work arbitrate ISSUE -, naming the folder and why."
+        exit 1
+    fi
+    local n=$4 num=${branch#issue-}
+    case $n in
+    "" | *[!0-9]*) say "scope: --ruling takes the number of a decision, and $n is not one"; exit 1 ;;
+    esac
+    case $branch in
+    issue-?*) ;;
+    *) say "scope: --add is for a branch named issue-N, which $branch is not"; exit 1 ;;
+    esac
+    case $num in
+    *[!0-9]*) say "scope: --add is for a branch named issue-N, which $branch is not"; exit 1 ;;
+    esac
+    folder=""
+    one_folder "$2"
+    if [ "$(git config --bool extensions.worktreeConfig || true)" != true ]; then
+        say "scope: this repository keeps a branch's folders in each worktree's own config, which"
+        say "needs extensions.worktreeConfig. Turn it on once, in the main checkout:"
+        say "  git config extensions.worktreeConfig true"
+        exit 1
+    fi
+    if [ -z "$(folders "$branch")" ]; then
+        say "scope: branch $branch names no folders yet; name them with scripts/scope FOLDER..."
+        exit 1
+    fi
+    if ! ruled "temet-work#$num" "$n"; then
+        say "scope: refused, decision $n is not a ruling on a question of temet-work#$num that stands"
+        say "(temet-work decisions temet-work#$num lists them; a ruling a person overturned does not count)."
+        exit 1
+    fi
+    if folders "$branch" | grep -qxF -- "$folder"; then
+        say "scope: branch $branch already works in $folder"
+        exit 0
+    fi
+    git config --worktree --add "branch.$branch.scope" "$folder"
+    say "scope: branch $branch works in $(folders "$branch" | tr '\n' ' ')(and docs/ and .md files); $folder added on ruling $n"
 }
 
 check() {
@@ -94,6 +175,12 @@ check() {
 
 case ${1:-} in
 --check) check ;;
+--add)
+    [ -n "$branch" ] || { say "scope: no branch"; exit 1; }
+    [ "$branch" != "$default" ] || { say "scope: $default takes no folders"; exit 1; }
+    add "$@"
+    exit 0
+    ;;
 --all)
     git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r wt; do
         git -C "$wt" config --get-regexp '^branch\..*\.scope$' 2>/dev/null || true
@@ -120,13 +207,8 @@ if [ -n "$session" ] && [ -n "$(folders "$branch")" ]; then
 fi
 names=()
 for f in "$@"; do
-    f=${f#./}
-    f=${f%/}
-    case $f in
-    "" | . | crates | /* | ..* | */..*) say "scope: $f is not one folder of this repository"; exit 1 ;;
-    esac
-    [ -e "$top/$f" ] || [ -d "$(dirname "$top/$f")" ] || { say "scope: no $f in this repository"; exit 1; }
-    names+=("$f")
+    one_folder "$f"
+    names+=("$folder")
 done
 if [ "$(git config --bool extensions.worktreeConfig || true)" != true ]; then
     say "scope: this repository keeps a branch's folders in each worktree's own config, which"

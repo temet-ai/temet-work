@@ -964,6 +964,7 @@ impl World {
                     tests: None,
                     revised_from: BTreeMap::new(),
                     tells_from: 0,
+                    questions: Vec::new(),
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
@@ -1227,6 +1228,25 @@ impl World {
                     kept.not_heard = None;
                     list.push(kept);
                     out.extend(self.deliveries(&message.issue));
+                }
+            }
+            Event::QuestionAsked { issue, question } => {
+                let arbiter = self.running(issue, Role::Arbiter).is_some();
+                if let Some(i) = self.issues.get_mut(issue)
+                    && !i.questions.iter().any(|q| q.n == question.n)
+                {
+                    i.questions.push(question.clone());
+                    if !arbiter
+                        && i.stage != Stage::Done
+                        && let Some(group) = i.group.clone()
+                    {
+                        out.push(Effect::StartAgent {
+                            group,
+                            role: Role::Arbiter,
+                            issue: issue.clone(),
+                            folder: None,
+                        });
+                    }
                 }
             }
             Event::MessageHeard {
@@ -1709,6 +1729,16 @@ impl World {
                     && let Some(e) = self.experiments.get_mut(&id)
                 {
                     e.decision = Some(decision.id);
+                }
+                if let DecisionKind::Question { n } = decision.kind
+                    && let Some(i) = self.issues.get_mut(&decision.issue)
+                    && let Some(q) = i.questions.iter_mut().find(|q| q.n == n)
+                    && q.ruled.is_none()
+                {
+                    q.ruled = Some(decision.id);
+                    if !self.needs(&self.issues[&decision.issue], Role::Arbiter) {
+                        out.extend(self.stop(&decision.issue, &[Role::Arbiter]));
+                    }
                 }
                 if let DecisionKind::Ruling { approve } = decision.kind {
                     let done = self.stop(&decision.issue, &[Role::Arbiter]);
@@ -2853,6 +2883,9 @@ impl World {
         if self.slot_short(i).is_some() {
             return false;
         }
+        if agent.role == Role::Arbiter && i.stage != Stage::Done && i.open_question().is_some() {
+            return true;
+        }
         match (i.stage, agent.role) {
             (Stage::Refining, Role::Refiner) | (Stage::Working, Role::Author) => true,
             (Stage::Fixing { .. }, Role::Author) => i.told || !self.paused(i),
@@ -2932,6 +2965,24 @@ impl World {
                 continue;
             };
             let (role, effect) = match i.stage {
+                stage
+                    if i.open_question().is_some()
+                        && stage != Stage::Done
+                        && !matches!(stage, Stage::Arbitration { .. }) =>
+                {
+                    if self.running(&i.id, Role::Arbiter).is_some() {
+                        continue;
+                    }
+                    (
+                        Role::Arbiter,
+                        Effect::StartAgent {
+                            group,
+                            role: Role::Arbiter,
+                            issue: i.id.clone(),
+                            folder: None,
+                        },
+                    )
+                }
                 Stage::Refining => (
                     Role::Refiner,
                     Effect::StartAgent {

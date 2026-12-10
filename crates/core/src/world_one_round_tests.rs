@@ -39,6 +39,7 @@ fn rule(w: &mut World, reason: &str) -> (Vec<Event>, Vec<Effect>) {
         issue: watch_12(),
         approve: false,
         reason: reason.into(),
+        question: None,
     };
     let events = w
         .events(Some(&agent("arbiter-1")), &command)
@@ -148,6 +149,7 @@ fn a_ruling_that_leaves_a_point_unruled_is_refused() {
         issue: watch_12(),
         approve: false,
         reason: "1 upheld: the dusk test fails".into(),
+        question: None,
     };
     let why = w
         .events(Some(&agent("arbiter-1")), &command)

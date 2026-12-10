@@ -1664,10 +1664,17 @@ pub fn decisions_page(
     let mut out = String::new();
     for d in decisions {
         let took = d.options.get(d.chosen).map_or("", String::as_str);
+        let of = match d.kind {
+            crate::model::DecisionKind::Question { n } => format!(" (ruling on question {n})"),
+            _ => String::new(),
+        };
         let _ = writeln!(
             out,
-            "decision {} by {}: {}\n  took: {took}\n  why: {}",
-            d.id.0, d.by, d.question, d.reason
+            "decision {} by {}{of}: {}\n  took: {took}\n  why: {}",
+            d.id.0,
+            d.by,
+            d.question,
+            d.reason.replace('\n', "\n    ")
         );
         if let Some(to) = d.overturned_to {
             let to = d.options.get(to).map_or("", String::as_str);

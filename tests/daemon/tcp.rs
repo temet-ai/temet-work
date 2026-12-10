@@ -549,6 +549,7 @@ fn variant(command: &Command) -> usize {
         Command::Follow { .. } => 78,
         Command::Unfollow { .. } => 79,
         Command::Machine { .. } => 80,
+        Command::Arbitrate { .. } => 81,
     }
 }
 
@@ -638,6 +639,7 @@ fn one_of_each() -> Vec<Command> {
             issue: ankh_1.clone(),
             approve: true,
             reason: "it keeps time".into(),
+            question: None,
         },
         Command::Choose {
             issue: ankh_1.clone(),

@@ -264,6 +264,7 @@ fn the_authors_ready_sets_every_check_running_unless_the_review_is_waived() {
             issue: watch4(),
             approve: false,
             reason: "the rope must hold a troll".into(),
+            question: None,
         },
     );
     run_as_person(
@@ -300,6 +301,7 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
             issue: watch4(),
             approve: false,
             reason: "the rope must hold a troll".into(),
+            question: None,
         },
     );
     run(&mut w, "author-2", &ready(&["a new rope"]));
@@ -474,6 +476,7 @@ fn after_a_fix_ruling_the_replies_answer_the_reviewers_last_block() {
             issue: watch4(),
             approve: false,
             reason: "a cracked bell does not ring true".into(),
+            question: None,
         },
     );
     let why = refused(&mut w, "author-2", &ready(&[]));
@@ -684,6 +687,7 @@ fn a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_on
             issue: watch4(),
             approve: false,
             reason: "a leaning tower drops its bell".into(),
+            question: None,
         },
     );
     w.apply(&Event::AgentChanged {

@@ -189,6 +189,7 @@ impl Command {
             Self::Unset { .. } => "unset",
             Self::Settings { .. } => "settings",
             Self::Rule { .. } => "rule",
+            Self::Arbitrate { .. } => "arbitrate",
             Self::Choose { .. } => "choose",
             Self::Tell { .. } => "tell",
             Self::Hear => "hear",
@@ -568,6 +569,7 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
             approve: true,
             reason: "fine".into(),
+            question: None,
         };
         assert_eq!(
             w.admit(&sender(Some("arbiter-1"), None, Peer::NONE), &rule),
