@@ -205,9 +205,10 @@ fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_s
 fn an_issue_gets_its_own_worktree_where_the_project_says_and_it_is_removed_once_when_released() {
     let f1 = FolderId::new("f1");
     let author = AgentId::new("author-1");
+    let default = format!("R/{}/issue-6", default_facts().worktrees.unwrap());
     let on_main = [
         ("R/wt/fix-6", "fix-6", Some(own())),
-        ("R/.claude/worktrees/issue-6", "issue-6", None),
+        (default.as_str(), "issue-6", None),
     ];
     for (path, branch, files) in on_main {
         let kind = crate::model::FolderKind::Worktree {

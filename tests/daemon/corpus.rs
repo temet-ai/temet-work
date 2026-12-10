@@ -94,7 +94,7 @@ fn entry(path: &str, text: &str) -> (String, String, u64) {
 pub(super) fn an_agents_manifest_lists_the_files_its_fixture_holds() {
     let dir = socket_folder();
     let config = dir.join("claude-night");
-    let slug = "-srv-worktrees-ankh-1";
+    let slug = "-srv-ankh--claude-worktrees-issue-1";
     write(&config, "CLAUDE.md", CLAUDE_MD);
     write(&config, "rules/style/names.md", RULE);
     write(

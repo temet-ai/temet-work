@@ -688,7 +688,10 @@ fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_end
             project: ankh(),
             machine: MachineId::new("morpork"),
             checkout: "/srv/ankh".into(),
-            path: "/srv/ankh/.claude/worktrees/issue-3".into(),
+            path: format!(
+                "/srv/ankh/{}/issue-3",
+                crate::flow::default_facts().worktrees.unwrap()
+            ),
         }],
         "the issue's own worktree first"
     );
