@@ -43,6 +43,11 @@ fn in_readers_folder_at(launch: &Launch, folder: Option<std::path::PathBuf>) {
     assert_ne!(launch.brief.folder, Some("/srv/watch/w1".into()));
 }
 
+/// The worktrees folder of a project whose stage file sets none.
+fn default_worktrees() -> String {
+    crate::flow::default_facts().worktrees.unwrap_or_default()
+}
+
 /// The readers' worktree inside the checkout at [`CHECKOUT`], in the stage
 /// file's worktrees folder `worktrees`.
 fn readers_in_checkout(worktrees: &str) -> Option<std::path::PathBuf> {
@@ -250,7 +255,7 @@ fn a_reader_shares_a_worktree_of_a_checkout_on_its_machine_or_else_keeps_the_emp
     let here = MachineId::new(LOCAL);
     assert_eq!(
         w.readers_folder(&watch, &here),
-        readers_in_checkout(".claude/worktrees")
+        readers_in_checkout(&default_worktrees())
     );
     assert_eq!(
         w.readers_folder(&watch, &MachineId::new("uberwald")),
@@ -275,7 +280,7 @@ fn a_reader_shares_a_worktree_of_a_checkout_on_its_machine_or_else_keeps_the_emp
     );
     for role in [Role::Refiner, Role::Reviewer, Role::Arbiter] {
         let launch = reader(&w, role, &watch_12());
-        in_readers_folder_at(&launch, readers_in_checkout(".claude/worktrees"));
+        in_readers_folder_at(&launch, readers_in_checkout(&default_worktrees()));
         assert_eq!(
             w.readers_checkout(&launch),
             Some(crate::placement::ReadersCheckout {
@@ -366,7 +371,7 @@ fn a_main_folder_is_a_checkout_no_author_gets_the_readers_folder_and_an_investig
     let launch = w
         .launch_investigator(&GroupId::new("watch"))
         .expect("launch");
-    in_readers_folder_at(&launch, readers_in_checkout(".claude/worktrees"));
+    in_readers_folder_at(&launch, readers_in_checkout(&default_worktrees()));
     assert_eq!(
         w.readers_checkout(&launch).map(|r| (r.project, r.checkout)),
         Some((pid("watch"), checkout()))
@@ -431,7 +436,7 @@ fn the_readers_worktree_is_shared_as_it_stands_removed_when_unused_and_its_text_
             project: pid("watch"),
             machine: MachineId::new(LOCAL),
             checkout: CHECKOUT.into(),
-            path: format!("{CHECKOUT}/.claude/worktrees/readers"),
+            path: format!("{CHECKOUT}/{}/readers", default_worktrees()),
         }),
         "{effects:?}"
     );
@@ -464,9 +469,10 @@ fn the_readers_worktree_is_shared_as_it_stands_removed_when_unused_and_its_text_
             _ => None,
         })
         .collect();
+    let inside = format!("{CHECKOUT}/{}/readers", default_worktrees());
     assert_eq!(
         freed,
-        vec![(CHECKOUT, "/home/vimes/watch/.claude/worktrees/readers")],
+        vec![(CHECKOUT, inside.as_str())],
         "another checkout stays listed, and the freed one takes its readers' worktree: {effects:?}"
     );
 
