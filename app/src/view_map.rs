@@ -11,7 +11,7 @@ use temet_work_core::ids::ProjectId;
 use temet_work_core::milestone_run::MilestoneRun;
 use temet_work_core::model::{CheckState, Cost, Point};
 use temet_work_core::view::{
-    Agent, Decision, Group, Issue, Milestone as ViewMilestone, StageWord, StateWord, VerdictWord,
+    Agent, Decision, Group, Issue, Milestone as ViewMilestone, StageWord, StateWord,
 };
 
 use crate::components::Intent;
@@ -31,7 +31,6 @@ use crate::composites::issues::issue_card::IssueCardAgent;
 use crate::composites::issues::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
 use crate::composites::issues::issue_table::IssueSummary;
 use crate::composites::issues::refine_dialog::RefineCheck;
-use crate::composites::issues::review_rounds::{ReviewPoint, ReviewRound};
 use crate::composites::navigation::group_list::{GroupListAgent, GroupListGroup};
 use crate::composites::navigation::page_header::PageFact;
 use crate::composites::navigation::side_nav::{
@@ -751,8 +750,8 @@ pub fn assigned(view: &View, issue: &Issue) -> Vec<IssueActionsAgent> {
         .collect()
 }
 
-/// An issue's pane: its facts, and what the view holds about its plan, pull request, reviews
-/// and decisions, and what its actions menu offers. A tab whose data is empty is `None`, so the
+/// An issue's pane: its facts, and what the view holds about its plan, pull request, decisions
+/// and Stages card, and what its actions menu offers. A tab whose data is empty is `None`, so the
 /// pane does not show it. Its decisions come costliest to undo first.
 fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
     let plan = (!issue.checks.is_empty()).then(|| IssuePlan {
@@ -786,33 +785,6 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
             files: None,
         })
     });
-    let rounds = (!issue.reviews.is_empty()).then(|| {
-        issue
-            .reviews
-            .iter()
-            .map(|r| ReviewRound {
-                round: usize::from(r.round),
-                by: r
-                    .reviewer
-                    .as_ref()
-                    .map_or_else(|| s("reviewer"), |id| s(id.0.clone())),
-                status: match r.verdict {
-                    VerdictWord::Approve => Status::Passed,
-                    VerdictWord::Block => Status::Blocked,
-                    VerdictWord::Unknown => Status::Open,
-                },
-                points: r
-                    .points
-                    .iter()
-                    .map(|p| ReviewPoint {
-                        text: s(p.text.clone()),
-                        reply: p.reply.clone().map(SharedString::from),
-                        resolved: p.state == Some(temet_work_core::model::PointState::Resolved),
-                    })
-                    .collect(),
-            })
-            .collect()
-    });
     let mut own: Vec<&Decision> = view
         .decisions
         .iter()
@@ -845,7 +817,7 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         facts: facts(view, issue),
         plan,
         pull,
-        rounds,
+        card: crate::stages::CardIssue::of(view, issue),
         decisions: (!decisions.is_empty()).then_some(decisions),
         open,
         person_checks: issue

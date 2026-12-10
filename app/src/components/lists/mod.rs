@@ -10,6 +10,8 @@ pub mod plus_minus_tree;
 pub mod property_list;
 pub mod reveal;
 pub mod row_group_head;
+pub mod run_row;
+pub mod stage_row;
 pub mod table_row;
 pub mod work_line;
 
@@ -21,4 +23,6 @@ pub use list_row::ListRow;
 pub use plus_minus_tree::PlusMinusTree;
 pub use property_list::PropertyList;
 pub use row_group_head::RowGroupHead;
+pub use run_row::RunRow;
+pub use stage_row::StageRow;
 pub use table_row::TableRow;

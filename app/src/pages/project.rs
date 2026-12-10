@@ -53,7 +53,7 @@ use crate::composites::issues::issue_table::{
     GroupBy, IssueSummary, IssueTable, OnSelect, RowTable, issue_row, key_column,
 };
 use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
-use crate::composites::issues::review_rounds::ReviewRound;
+use crate::composites::issues::stages_card::{StagesCard, StagesView};
 use crate::composites::manage::ManagePage;
 use crate::composites::milestones::filter_bar::{FilterBar, FilterFacts};
 use crate::composites::milestones::milestone_page::MilestoneFacts;
@@ -70,9 +70,13 @@ use crate::composites::projects::add_project_dialog::{
 use crate::list_state::{self, rows_in_reach};
 use crate::pages::part::{Build, Counts, Part, Slot};
 use crate::runs;
+use crate::stages::CardIssue;
 
+mod card;
 mod list;
 mod run;
+pub use card::Reader;
+use card::{CardState, PaneCard};
 pub use list::ListCard;
 use list::{ListState, Reach};
 use run::RunUi;
@@ -227,7 +231,8 @@ pub struct IssueDetail {
     pub facts: Vec<IssueFact>,
     pub plan: Option<IssuePlan>,
     pub pull: Option<IssuePullRequest>,
-    pub rounds: Option<Vec<ReviewRound>>,
+    /// What the view holds of it for its Stages card: its reviews, notes, waits and agents.
+    pub card: CardIssue,
     pub decisions: Option<Vec<IssueDecision>>,
     /// How many of its decisions a person can still overturn (`view_map::is_open`), as its card
     /// says.
@@ -479,6 +484,14 @@ pub struct Project {
     actions_open: bool,
     /// How a command reaches the daemon; none on sample data.
     sender: Option<Sender>,
+    /// How the Stages card reads from the daemon; none on sample data.
+    reader: Option<Reader>,
+    /// Each issue's Stages card, by key, kept while the window runs.
+    cards: HashMap<SharedString, CardState>,
+    /// The issue whose card reads now: the one open in the pane.
+    card_for: Option<SharedString>,
+    /// The card's read armed for the end of its second.
+    card_timer: Option<Task<()>>,
     /// The focus of the selected issue's actions button.
     actions_focus: Option<FocusHandle>,
     /// The RefineDialog, while it is open.
@@ -573,6 +586,10 @@ impl Project {
             toast: None,
             actions_open: false,
             sender: None,
+            reader: None,
+            cards: HashMap::new(),
+            card_for: None,
+            card_timer: None,
             actions_focus: None,
             refining: None,
             adding: None,
@@ -1798,9 +1815,15 @@ struct RowFacts {
 struct PaneFacts {
     issue: IssueSummary,
     detail: IssueDetail,
+    card: Option<PaneCard>,
     tab: Option<IssueTab>,
     actions_open: bool,
-    before: Option<(IssueSummary, IssueDetail, Option<IssueTab>)>,
+    before: Option<(
+        IssueSummary,
+        IssueDetail,
+        Option<PaneCard>,
+        Option<IssueTab>,
+    )>,
 }
 
 /// What the page draws itself around its parts, which a view can change without a person.
@@ -1944,6 +1967,7 @@ impl Project {
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         self.clear_moves();
         self.read_list(cx);
+        self.card_reads(cx);
         self.sync_parts(false, cx);
         let page = self.page_facts();
         if self.drawn_page.as_ref() != Some(&page) {
@@ -2052,7 +2076,7 @@ impl Project {
             answering: view.daemon.answering && !self.blank,
             hold: self.hold.clone(),
         };
-        let pane = self.pane_facts();
+        let pane = self.pane_facts(clock::epoch_ms(cx));
         let built = page.clone();
         keep(
             &mut self.parts.header,
@@ -2127,8 +2151,8 @@ impl Project {
         }
     }
 
-    /// The pane's facts, while an issue is open in it.
-    fn pane_facts(&self) -> Option<PaneFacts> {
+    /// The pane's facts at `now_ms`, while an issue is open in it.
+    fn pane_facts(&self, now_ms: u64) -> Option<PaneFacts> {
         let view = &self.view;
         let issue = self.shown()?;
         let before = self
@@ -2140,11 +2164,13 @@ impl Project {
                     .previous_tab
                     .or_else(|| Some(first_tab(view.details.get(&before.key))));
                 let detail = view.details.get(&before.key).cloned().unwrap_or_default();
-                (before.clone(), detail, tab)
+                let card = self.pane_card(&before.key, now_ms);
+                (before.clone(), detail, card, tab)
             });
         Some(PaneFacts {
             issue: issue.clone(),
             detail: view.details.get(&issue.key).cloned().unwrap_or_default(),
+            card: self.pane_card(&issue.key, now_ms),
             tab: self.tab,
             actions_open: self.actions_open,
             before,
@@ -3167,15 +3193,16 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
             &page,
             &f.issue,
             &f.detail,
+            f.card.as_ref(),
             f.tab,
             Some(f.actions_open),
             &focus,
         );
         let mut change = Change::new("pane-change", f.issue.key.clone(), pane);
-        if let Some((before, detail, tab)) = &f.before {
+        if let Some((before, detail, card, tab)) = &f.before {
             change = change.before(
                 before.key.clone(),
-                issue_pane(&page, before, detail, *tab, None, &focus),
+                issue_pane(&page, before, detail, card.as_ref(), *tab, None, &focus),
             );
         }
         change.into_any_element()
@@ -3188,6 +3215,7 @@ fn issue_pane(
     page: &WeakEntity<Project>,
     issue: &IssueSummary,
     detail: &IssueDetail,
+    card: Option<&PaneCard>,
     tab: Option<IssueTab>,
     live: Option<bool>,
     actions_focus: &FocusHandle,
@@ -3246,7 +3274,7 @@ fn issue_pane(
         .here(true)
         .facts(facts)
         .plan(detail.plan.clone())
-        .rounds(detail.rounds.clone())
+        .stages(card.map(|card| stages_card(page, &issue.key, card, live.is_some())))
         .decisions(detail.decisions.clone());
     if live.is_some() {
         let tabs = page.clone();
@@ -3288,6 +3316,68 @@ fn issue_pane(
     pane
 }
 
+/// The Stages card of the issue `key`; with `live`, its clicks reach the page.
+fn stages_card(
+    page: &WeakEntity<Project>,
+    key: &SharedString,
+    card: &PaneCard,
+    live: bool,
+) -> StagesCard {
+    let stages = StagesCard::new(key.clone(), card.facts.clone())
+        .view(card.view)
+        .open(card.open.clone());
+    if !live {
+        return stages;
+    }
+    let (rows, views, switch, stops, notes) = (
+        page.clone(),
+        page.clone(),
+        page.clone(),
+        page.clone(),
+        page.clone(),
+    );
+    stages
+        .on_row(move |stage, _, cx| {
+            rows.update(cx, |p, cx| {
+                p.toggle_stage(stage);
+                p.changed(cx);
+            })
+            .ok();
+        })
+        .on_view(move |view: StagesView, _, cx| {
+            views
+                .update(cx, |p, cx| {
+                    p.set_stages_view(view);
+                    p.changed(cx);
+                })
+                .ok();
+        })
+        .on_switch(move |_, cx| {
+            switch
+                .update(cx, |p, cx| {
+                    p.flip_workflow(cx);
+                    p.changed(cx);
+                })
+                .ok();
+        })
+        .on_stop(move |agent, _, cx| {
+            stops
+                .update(cx, |p, cx| {
+                    p.stop_agent(agent, cx);
+                    p.changed(cx);
+                })
+                .ok();
+        })
+        .on_pull(move |pull, _, cx| {
+            if let Some(url) = &pull.url {
+                open_url(url, cx);
+            }
+        })
+        .on_note(move |stage, _, cx| {
+            notes.update(cx, |p, cx| p.read_notes(stage, cx)).ok();
+        })
+}
+
 static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// How many times the page has been rendered, for tests that count the work a tick does. GPUI
@@ -3299,13 +3389,15 @@ pub fn renders() -> usize {
 impl Render for Project {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.card_reads(cx);
         if self.dirty || self.parts.nav.is_none() {
             self.sync_parts(true, cx);
         }
         self.drawn_page = Some(self.page_facts());
         self.tell_follow(cx);
         self.note_pane_change(cx);
-        if let (Some(pane), Some(facts)) = (&self.parts.pane, self.pane_facts()) {
+        if let (Some(pane), Some(facts)) = (&self.parts.pane, self.pane_facts(clock::epoch_ms(cx)))
+        {
             pane.update(cx, |p, _| p.sync_drawing(facts));
         }
         let page = cx.entity().downgrade();

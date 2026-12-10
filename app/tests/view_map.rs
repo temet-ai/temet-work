@@ -597,22 +597,27 @@ fn a_check_with_no_state_draws_no_status() {
 
 #[test]
 fn an_issues_review_rounds_keep_their_points_and_replies() {
+    use temet_work_core::model::PointState;
+    use temet_work_core::view::VerdictWord;
     let page = watch(&parse(CURRENT));
     let detail = &page.details["watch#4"];
     assert_eq!(detail.round, 3);
-    let rounds = detail.rounds.as_ref().expect("rounds");
+    let rounds = &detail.card.reviews;
     assert_eq!(rounds.len(), 2);
     assert_eq!(rounds[0].round, 1);
-    assert_eq!(rounds[0].by.as_ref(), "reviewer-3");
-    assert_eq!(rounds[0].status, Status::Blocked);
+    assert_eq!(
+        rounds[0].reviewer.as_ref().map(|r| r.0.as_str()),
+        Some("reviewer-3")
+    );
+    assert_eq!(rounds[0].verdict, VerdictWord::Block);
     let points: Vec<_> = rounds[0]
         .points
         .iter()
         .map(|p| {
             (
-                p.text.to_string(),
-                p.reply.clone().map(|r| r.to_string()),
-                p.resolved,
+                p.text.clone(),
+                p.reply.clone(),
+                p.state == Some(PointState::Resolved),
             )
         })
         .collect();
@@ -631,19 +636,20 @@ fn an_issues_review_rounds_keep_their_points_and_replies() {
             ),
         ]
     );
-    assert!(page.details["watch#1"].rounds.is_none());
+    assert!(page.details["watch#1"].card.reviews.is_empty());
 }
 
 #[test]
 fn an_older_review_with_bare_points_maps_with_open_points_and_an_approval() {
+    use temet_work_core::view::VerdictWord;
     let page = watch(&parse(BEFORE_STATES));
-    let rounds = page.details["watch#4"].rounds.as_ref().expect("rounds");
+    let rounds = &page.details["watch#4"].card.reviews;
     assert_eq!(
         rounds[0].points[0].reply.as_deref(),
         Some("recast the bell")
     );
-    assert!(rounds[0].points.iter().all(|p| !p.resolved));
-    assert_eq!(rounds[1].status, Status::Passed);
+    assert!(rounds[0].points.iter().all(|p| p.state.is_none()));
+    assert_eq!(rounds[1].verdict, VerdictWord::Approve);
     assert!(rounds[1].points.is_empty());
 }
 

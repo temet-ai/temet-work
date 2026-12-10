@@ -7,7 +7,7 @@ pub mod issue_card;
 pub mod issue_pane;
 pub mod issue_table;
 pub mod refine_dialog;
-pub mod review_rounds;
+pub mod stages_card;
 
 pub use check_list::CheckList;
 pub use issue_actions::IssueActions;
@@ -15,4 +15,4 @@ pub use issue_card::IssueCard;
 pub use issue_pane::IssuePane;
 pub use issue_table::IssueTable;
 pub use refine_dialog::RefineDialog;
-pub use review_rounds::ReviewRounds;
+pub use stages_card::StagesCard;

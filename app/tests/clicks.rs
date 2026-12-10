@@ -119,10 +119,10 @@ fn a_tab_opens_on_click() {
     );
     click(vcx, "tab-plan");
     assert_eq!(vcx.read_entity(&page, |p, _| p.tab()), Some(IssueTab::Plan));
-    last_click(vcx, "tab-review");
+    last_click(vcx, "tab-decisions");
     assert_eq!(
         vcx.read_entity(&page, |p, _| p.tab()),
-        Some(IssueTab::Review)
+        Some(IssueTab::Decisions)
     );
 }
 
@@ -2633,4 +2633,204 @@ mod milestone_list {
         assert_eq!(typed.as_ref(), "", "Escape clears the field");
         assert_eq!(commands(&sent), []);
     }
+}
+
+/// What the Stages card read, and whether its reads fail.
+struct Reads {
+    sent: Rc<RefCell<Vec<Command>>>,
+    fail: Rc<std::cell::Cell<bool>>,
+}
+
+impl Reads {
+    /// The names of the commands read, in order.
+    fn names(&self) -> Vec<&'static str> {
+        self.sent.borrow().iter().map(|c| c.name()).collect()
+    }
+}
+
+/// The page on the Stages card's sample, ankh-morpork/watch, with its reads answered from the
+/// sample and counted.
+fn stages_page() -> (Entity<Project>, Reads, &'static mut VisualTestContext) {
+    let cx = part_cx();
+    let reads = Reads {
+        sent: Rc::default(),
+        fail: Rc::default(),
+    };
+    let (into, fail) = (reads.sent.clone(), reads.fail.clone());
+    let page = cx.new(move |_| {
+        let mut page = Project::new(sample::stages_project_view(), None);
+        page.set_reader(move |command, _| {
+            into.borrow_mut().push(command.clone());
+            gpui::Task::ready(if fail.get() {
+                Err("no answer within 5 s".into())
+            } else {
+                temet_work_app::sample::stages_answer(&command)
+            })
+        });
+        page
+    });
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let root = page.clone();
+    let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
+    draw(vcx);
+    (page, reads, vcx)
+}
+
+/// A selector made at run time, as `debug_bounds` takes them.
+fn named(selector: String) -> &'static str {
+    Box::leak(selector.into_boxed_str())
+}
+
+#[test]
+fn stages_card_reads_once_on_open_draws_a_row_per_stage_and_opening_rows_reads_nothing() {
+    let (page, reads, vcx) = stages_page();
+    assert!(
+        reads.names().is_empty(),
+        "nothing is read before a pane opens"
+    );
+    click(vcx, "issue-watch#14");
+    assert_eq!(reads.names(), ["workflow", "steps"], "#14 keeps a workflow");
+    for key in ["plan", "plan-review", "implement", "review", "merge"] {
+        assert!(drawn(vcx, named(format!("stage-row-{key}"))), "{key}");
+    }
+    let open = |vcx: &mut VisualTestContext| {
+        vcx.read_entity(&page, |p, _| p.stage_open().map(|s| s.to_string()))
+    };
+    assert_eq!(
+        open(vcx).as_deref(),
+        Some("review"),
+        "the stage at work opens"
+    );
+    assert!(drawn(vcx, "run-row-review-1"), "its second round's run");
+    click(vcx, "stage-row-plan");
+    assert_eq!(open(vcx).as_deref(), Some("plan"));
+    click(vcx, "stage-row-plan");
+    assert_eq!(open(vcx), None, "a second click shuts it");
+    click(vcx, "issue-watch#12");
+    settle(vcx);
+    assert_eq!(
+        reads.names(),
+        ["workflow", "steps", "workflow", "runs"],
+        "#12 is the loop's"
+    );
+    for key in ["refining", "working", "fixing", "in_review", "merging"] {
+        assert!(drawn(vcx, named(format!("stage-row-{key}"))), "{key}");
+    }
+    click(vcx, "stage-row-in_review");
+    assert!(drawn(vcx, "run-row-in_review-1"), "both rounds");
+    click(vcx, "stages-view");
+    assert!(drawn(vcx, "run-row-refining-0") && !drawn(vcx, "stage-row-refining"));
+    assert_eq!(reads.names().len(), 4, "opening and shutting reads nothing");
+}
+
+#[test]
+fn stages_switch_sends_set_workflow_turned_over_and_a_refusal_puts_it_back() {
+    use temet_work_app::components::controls::workflow_switch::SwitchLook;
+    let (page, _reads, vcx) = stages_page();
+    let sent = sending(&page, vcx, Ok("kept"));
+    click(vcx, "issue-watch#14");
+    let look = |vcx: &mut VisualTestContext| {
+        vcx.read_entity(&page, |p, _| {
+            p.stages_facts().and_then(|f| f.switch).map(|s| s.look)
+        })
+    };
+    assert_eq!(look(vcx), Some(SwitchLook::Runs));
+    click(vcx, "switch-watch#14");
+    let kept = sample::stages_workflow();
+    let first = match sent.borrow().as_slice() {
+        [
+            Command::SetWorkflow {
+                issue,
+                stages,
+                runs,
+                until,
+                at_ms,
+                expect,
+                ..
+            },
+        ] => {
+            assert_eq!(issue, &kept.issue);
+            assert_eq!(stages, &kept.stages);
+            assert!(!runs && until.is_none(), "runs turned over");
+            assert_eq!(*expect, Some(kept.at_ms), "expect is the at_ms read");
+            assert!(*at_ms > kept.at_ms);
+            *at_ms
+        }
+        other => panic!("sent {other:?}"),
+    };
+    assert_eq!(look(vcx), Some(SwitchLook::Waits));
+    let sent = sending(&page, vcx, Err("the workflow changed since you read it"));
+    last_click(vcx, "switch-watch#14");
+    assert!(matches!(
+        sent.borrow().as_slice(),
+        [Command::SetWorkflow { runs: true, expect: Some(e), .. }] if *e == first
+    ));
+    let (toast, intent) = vcx.read_entity(&page, |p, _| (p.toast().cloned(), p.toast_intent()));
+    assert_eq!(
+        toast.as_deref(),
+        Some("the workflow changed since you read it")
+    );
+    assert_eq!(intent, Some(Intent::Danger));
+    assert_eq!(
+        look(vcx),
+        Some(SwitchLook::Waits),
+        "the refusal puts it back"
+    );
+}
+
+#[test]
+fn stages_reads_again_only_on_a_change_once_a_second_and_a_failed_read_keeps_the_rows() {
+    let (page, reads, vcx) = stages_page();
+    click(vcx, "issue-watch#12");
+    assert_eq!(reads.names().len(), 2);
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    draw(vcx);
+    assert_eq!(reads.names().len(), 2, "an idle pane reads nothing");
+    let change = |vcx: &mut VisualTestContext, at: u64| {
+        vcx.update(|_, cx| {
+            page.update(cx, |p, cx| {
+                let mut view = p.view().clone();
+                let detail = view.details.get_mut("watch#12").expect("#12");
+                detail.card.updated_ms = Some(at);
+                p.set_view(Some(view));
+                p.apply(cx);
+            })
+        });
+        draw(vcx);
+    };
+    change(vcx, 1);
+    assert_eq!(
+        reads.names().len(),
+        4,
+        "a change past the second reads at once"
+    );
+    for at in 2..5 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        change(vcx, at);
+    }
+    assert_eq!(
+        reads.names().len(),
+        4,
+        "changes inside the second wait for its end"
+    );
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(vcx);
+    assert_eq!(reads.names().len(), 6, "three changes, one read");
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    reads.fail.set(true);
+    change(vcx, 5);
+    assert_eq!(reads.names().len(), 7, "the workflow read failed");
+    let facts = vcx
+        .read_entity(&page, |p, _| p.stages_facts())
+        .expect("the card");
+    assert_eq!(facts.stages.len(), 7, "the rows read before stay");
+    assert_eq!(
+        facts.problem.as_deref(),
+        Some("Can't read the stages: no answer within 5 s")
+    );
+    assert!(drawn(vcx, "stages-problem") && drawn(vcx, "stage-row-refining"));
 }

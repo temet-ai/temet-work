@@ -42,7 +42,6 @@ use temet_work_app::composites::issues::issue_pane::{
 };
 use temet_work_app::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable};
 use temet_work_app::composites::issues::refine_dialog::{RefineCheck, RefineDialog};
-use temet_work_app::composites::issues::review_rounds::{ReviewPoint, ReviewRound};
 use temet_work_app::composites::milestones::meter_list::{MeterList, MeterListItem};
 use temet_work_app::composites::milestones::milestone_panel::MilestonePanel;
 use temet_work_app::composites::navigation::group_list::{
@@ -617,6 +616,67 @@ fn main() -> gpui::Result<()> {
         cx.advance_clock(std::time::Duration::from_millis(500));
         capture(&mut cx, window.into(), dir, name, &faces)?;
     }
+    let stages: [(&str, &str, &str, f32, Option<&str>); 5] = [
+        (
+            "live-dark-1440-stages-workflow",
+            "dark",
+            "watch#14",
+            1440.,
+            None,
+        ),
+        (
+            "live-light-1440-stages-workflow",
+            "light",
+            "watch#14",
+            1440.,
+            None,
+        ),
+        (
+            "live-dark-1440-stages-loop",
+            "dark",
+            "watch#12",
+            1440.,
+            Some("in_review"),
+        ),
+        (
+            "live-light-1440-stages-loop",
+            "light",
+            "watch#12",
+            1440.,
+            Some("in_review"),
+        ),
+        (
+            "live-dark-1440-stages-narrow",
+            "dark",
+            "watch#14",
+            1280.,
+            None,
+        ),
+    ];
+    for (name, theme_name, key, width, open) in stages {
+        if !(wanted(name) || only.iter().any(|o| o == "live-dark-1440-stages")) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        cx.update(|cx| {
+            cx.set_global(temet_work_app::components::motion::clock::Clock::Fixed(
+                sample::NOW_MS,
+            ));
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(width), px(900.)), |window, cx| {
+            let page = cx.new(|_| {
+                let mut page = Project::new(sample::stages_project_view(), Some(key.into()));
+                page.set_reader(|command, _| gpui::Task::ready(sample::stages_answer(&command)));
+                if let Some(stage) = open {
+                    page.toggle_stage(&stage.into());
+                }
+                page
+            });
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        capture(&mut cx, window.into(), dir, name, &faces)?;
+    }
     for s in SHOTS {
         if !wanted(s.name) {
             continue;
@@ -989,7 +1049,6 @@ enum Story {
     Form(Form),
     IssuePaneDecisions,
     IssuePanePlan,
-    IssuePaneReview,
     IssuePanePullRequest,
     IssuePaneFactsOnly,
     IssuePaneNoDecisions,
@@ -1057,7 +1116,6 @@ const PARTS: &[(&str, Story, f32)] = &[
         760.,
     ),
     ("temet-issuepane--plan", Story::IssuePanePlan, 560.),
-    ("temet-issuepane--review", Story::IssuePaneReview, 460.),
     (
         "temet-issuepane--pull-request",
         Story::IssuePanePullRequest,
@@ -1500,33 +1558,6 @@ fn pane(story: Story) -> IssuePane {
         lines: Some((184, 37)),
         files: Some(6),
     };
-    let point = |text: &str, reply: Option<&str>, resolved: bool| ReviewPoint {
-        text: st(text),
-        reply: reply.map(st),
-        resolved,
-    };
-    let rounds = vec![
-        ReviewRound {
-            round: 1,
-            by: st("reviewer \u{b7} Codex"),
-            status: Status::Blocked,
-            points: vec![point(
-                "The token is written to ~/.config in plain text when the keyring is locked.",
-                Some("Now refuses to store and asks to unlock the keyring."),
-                true,
-            )],
-        },
-        ReviewRound {
-            round: 2,
-            by: st("reviewer \u{b7} Codex"),
-            status: Status::InProgress,
-            points: vec![point(
-                "sign_in() swallows the keyring error and returns Ok(()).",
-                None,
-                false,
-            )],
-        },
-    ];
     let option = |id: &str, label: &str| DecisionOption {
         id: st(id),
         label: st(label),
@@ -1612,7 +1643,6 @@ fn pane(story: Story) -> IssuePane {
         _ => {
             let tab = match story {
                 Story::IssuePanePlan => IssueTab::Plan,
-                Story::IssuePaneReview => IssueTab::Review,
                 Story::IssuePanePullRequest => IssueTab::Pull,
                 _ => IssueTab::Decisions,
             };
@@ -1623,7 +1653,6 @@ fn pane(story: Story) -> IssuePane {
             };
             base.plan(Some(plan))
                 .pull(Some(pull))
-                .rounds(Some(rounds))
                 .decisions(Some(decisions))
                 .tab(tab)
         }
@@ -2165,7 +2194,6 @@ impl Render for Gallery {
                 .into_any_element(),
             Story::IssuePaneDecisions
             | Story::IssuePanePlan
-            | Story::IssuePaneReview
             | Story::IssuePanePullRequest
             | Story::IssuePaneFactsOnly
             | Story::IssuePaneNoDecisions => div()

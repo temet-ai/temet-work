@@ -86,6 +86,7 @@ fn main() {
                     let daemon = cx.new(Daemon::new);
                     page.update(cx, |page, cx| view_map::sync(page, daemon.read(cx)));
                     let socket = daemon.read(cx).path().to_path_buf();
+                    let reads = socket.clone();
                     page.update(cx, |page, _| {
                         page.set_sender(move |command, cx| {
                             let path = socket.clone();
@@ -95,7 +96,16 @@ fn main() {
                                     .await
                                     .map_err(|problem| problem.reason())
                             })
-                        })
+                        });
+                        page.set_reader(move |command, cx| {
+                            let path = reads.clone();
+                            let executor = cx.background_executor().clone();
+                            cx.spawn(async move |_| {
+                                daemon::read(path, command, &executor)
+                                    .await
+                                    .map_err(|problem| problem.reason())
+                            })
+                        });
                     });
                     let followed = daemon.downgrade();
                     page.update(cx, |page, _| {
@@ -117,11 +127,18 @@ fn main() {
                     })
                     .detach();
                     let news = page.clone();
-                    cx.subscribe(&daemon, move |_, event: &daemon::DaemonEvent, cx| {
-                        if let daemon::DaemonEvent::Records(records) = event {
-                            news.update(cx, |page, cx| page.records_news(records, cx));
-                        }
-                    })
+                    cx.subscribe(
+                        &daemon,
+                        move |_, event: &daemon::DaemonEvent, cx| match event {
+                            daemon::DaemonEvent::Records(records) => {
+                                news.update(cx, |page, cx| page.records_news(records, cx));
+                            }
+                            daemon::DaemonEvent::News(issues) => {
+                                news.update(cx, |page, cx| page.stages_news(issues, cx));
+                            }
+                            daemon::DaemonEvent::Touched(_) => {}
+                        },
+                    )
                     .detach();
                     let ticking = page.downgrade();
                     let clock = daemon.clone();
