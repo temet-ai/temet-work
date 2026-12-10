@@ -1,7 +1,7 @@
 use super::*;
 use crate::effect::Effect;
 use crate::event::Event;
-use crate::ids::{FolderId, GroupId, MachineId, MilestoneId};
+use crate::ids::{AgentId, FolderId, GroupId, MachineId, MilestoneId};
 use crate::model::Stage as IssueStage;
 
 const OWN: &str = include_str!("../../../tests/fixtures/stage-files/own/.temet/flow.toml");
@@ -49,6 +49,10 @@ fn own() -> Vec<(String, String)> {
 }
 
 fn watch(files: Option<&[(String, String)]>) -> World {
+    watch_in(files, Default::default())
+}
+
+fn watch_in(files: Option<&[(String, String)]>, kind: crate::model::FolderKind) -> World {
     let mut w = World::default();
     w.apply(&Event::ProjectAdded {
         project: ankh(),
@@ -78,7 +82,7 @@ fn watch(files: Option<&[(String, String)]>) -> World {
         project: ankh(),
         machine: MachineId::new("morpork"),
         path: "/srv/ankh/f1".into(),
-        kind: Default::default(),
+        kind,
     });
     w
 }
@@ -198,6 +202,131 @@ fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_s
 }
 
 #[test]
+fn an_issue_gets_its_own_worktree_where_the_project_says_and_it_is_removed_once_when_released() {
+    let f1 = FolderId::new("f1");
+    let author = AgentId::new("author-1");
+    let on_main = [
+        ("R/wt/fix-6", "fix-6", Some(own())),
+        ("R/.claude/worktrees/issue-6", "issue-6", None),
+    ];
+    for (path, branch, files) in on_main {
+        let kind = crate::model::FolderKind::Worktree {
+            checkout: "R".into(),
+        };
+        let mut w = watch_in(files.as_deref(), kind);
+        w.apply(&sync());
+        let prepares = w.apply(&Event::PlanWritten {
+            issue: six(),
+            plan: crate::model::Plan::default(),
+        });
+        assert_eq!(
+            prepares,
+            [Effect::Prepare {
+                issue: six(),
+                folder: f1.clone()
+            }]
+        );
+        assert_eq!(
+            w.worktree_for(&f1, &six()),
+            Some((path.into(), branch.into()))
+        );
+        assert_eq!(w.folders[&f1].work_path(), "/srv/ankh/f1");
+        let effects = w.apply(&Event::FolderPrepared {
+            folder: f1.clone(),
+            issue: six(),
+            commit: None,
+        });
+        assert_eq!(started(&effects), [Role::Author]);
+        w.apply(&Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
+            agent: author.clone(),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(six()),
+            machine: MachineId::new("morpork"),
+            folder: Some(f1.clone()),
+            secret_digest: None,
+            runtime: None,
+            model: None,
+            session_id: None,
+        });
+        let agent = &w.agents[&author];
+        assert_eq!(w.folder_of(agent), Some(path.into()));
+        assert_eq!(w.agent_folder(agent), Some(path.into()));
+
+        let ended = |w: &mut World| {
+            w.apply(&Event::AgentChanged {
+                agent: author.clone(),
+                state: crate::model::AgentState::Ended,
+                lost: false,
+            })
+        };
+        w.apply(&Event::PullRequestReady {
+            issue: six(),
+            pull: None,
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        });
+        w.apply(&Event::ReviewFinished {
+            issue: six(),
+            round: 1,
+            verdict: crate::event::Verdict::Approve,
+            failed: None,
+            open: None,
+        });
+        w.apply(&Event::ChecksFinished {
+            issue: six(),
+            passed: true,
+            failing: vec![],
+            on_main: Vec::new(),
+        });
+        let merged = w.apply(&Event::Merged {
+            issue: six(),
+            repo: None,
+        });
+        let removes = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::RemoveWorktree { .. }))
+                .count()
+        };
+        assert_eq!(
+            removes(&merged),
+            0,
+            "the author still runs in it: {merged:?}"
+        );
+        let effects = ended(&mut w);
+        assert_eq!(
+            effects
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::RemoveWorktree {
+                        path: p, checkout, ..
+                    } => Some((p.as_str(), checkout.as_str())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [(path, "R")]
+        );
+        assert_eq!(removes(&w.missing().start), 1, "asked again until reported");
+        assert_eq!(w.folders[&f1].holder, None);
+        assert!(w.folders[&f1].removing.is_some());
+        w.apply(&Event::WorktreeRemoved { folder: f1.clone() });
+        let f = &w.folders[&f1];
+        assert_eq!(
+            (f.work.clone(), f.removing.clone(), f.prepared.clone()),
+            (None, None, None)
+        );
+        assert_eq!(removes(&w.missing().start), 0);
+        assert_eq!(removes(&w.apply(&sync())), 0);
+    }
+}
+
+#[test]
 fn every_roles_prompt_is_its_role_file_body_then_its_stage_text_plus_facts() {
     let w = watch(Some(&review_files()));
     let text = |role| w.stage_text(&six(), &ankh(), role);
@@ -273,6 +402,21 @@ fn worktree_and_branch_come_from_the_facts_and_an_author_in_no_worktree_keeps_it
              check command, no setup command."
         )
     );
+    assert_eq!(
+        own_facts.commands_line().as_deref(),
+        Some("From the project's .temet/flow.toml: build `make`.")
+    );
+    assert_eq!(none.commands_line(), None);
+    let w = watch(Some(&own()));
+    for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
+        let said = w.stage_text(&six(), &ankh(), role);
+        assert!(
+            said.contains(
+                "From the project's .temet/flow.toml: build `make`.\n\nFrom the defaults"
+            ),
+            "{role:?}: {said}"
+        );
+    }
     assert_eq!(
         none.defaults_line("6", true),
         Some(format!(

@@ -822,19 +822,25 @@ recognise is typed into as before, and so is an agent of another runtime.
 
 ### Worktrees
 
-With `authors = 3`, temet-work makes three git worktrees of the checkout at `path`, in
-`worktrees/rota/1`, `worktrees/rota/2` and `worktrees/rota/3` beside the event log
-(`~/.local/state/temet-work/worktrees/rota/1` with the default log). They share the
-checkout's `.git`. temet-work makes, sets up and removes them through herdr-core on the
-checkout's machine, never on the daemon's loop.
+An issue's author works in a git worktree of the checkout at `path`, made for that issue:
+`PATH/.claude/worktrees/issue-N` on the branch `issue-N`, or where the project's stage file
+(`.temet/flow.toml`, `[project]`) says: its `worktrees` folder and `branch`, so
+`worktrees = "wt"` and `branch = "fix-{n}"` give `PATH/wt/fix-6` on `fix-6` for issue 6. The
+worktree shares the checkout's `.git`; temet-work adds its folder to the checkout's
+`.git/info/exclude`, so the checkout's `git status` does not show it. `authors = 3` says how
+many authors run at once on the machine: the machine file's folders `worktrees/rota/1`..`3`
+beside the event log (`~/.local/state/temet-work/worktrees/rota/1` with the default log) are
+only the places that count them, and a worktree a build before this one left there is removed
+by the next preparation of its folder. temet-work makes, sets up and removes the
+worktrees through herdr-core on the checkout's machine, never on the daemon's loop.
 
-Before an issue's author starts in a worktree, temet-work makes it ready:
+Before an issue's author starts, temet-work makes the worktree ready:
 
 1. It fetches from the code host.
-2. It puts the worktree at the head of the default branch, detached, since your checkout
-   holds the default branch itself.
-3. It removes whatever an earlier author left uncommitted.
-4. It copies in your checkout's instruction files that git ignores in the worktree, through
+2. It makes the worktree on the issue's branch, from the code host's copy of that branch when
+   it has one, else from the head of the default branch. A worktree already there is kept as
+   it is, with its commits and uncommitted files.
+3. It copies in your checkout's instruction files that git ignores in the worktree, through
    a committed `.gitignore` or `.git/info/exclude`, and that neither folder tracks:
    `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at the top, and the files under
    `.claude/rules`, `.claude/agents`, `.claude/skills` and `.claude/commands`. A file that
@@ -844,16 +850,17 @@ Before an issue's author starts in a worktree, temet-work makes it ready:
    longer ignores, is removed. Settings files, hooks and the rest of `.claude` are not
    copied. The worktree ignores every copy, so `git clean -fd` keeps them and `git add -A`
    does not commit them.
-5. It runs the project's `setup` there, such as `uv sync`.
+4. It runs the project's `setup` there, such as `uv sync`: the `setup` of the stage file's
+   `[project]` table when it sets one, else the `setup` setting of the project's file.
 
-The author starts only after `setup` exits 0, so no author branches from leftover changes or
-works without the project's dependencies. A `setup` that fails starts no author, and
-`temet-work status` shows a problem naming the command, the worktree, the exit code and the
-last lines of its output.
+The author starts only after `setup` exits 0, so no author works without the project's
+dependencies. A `setup` that fails starts no author, and `temet-work status` shows a problem
+naming the command, the worktree, the exit code and the last lines of its output.
 
-Lowering `authors` removes the worktrees no issue holds. One an issue holds goes once that
-issue finishes. temet-work never changes the files or the branch of your checkout at `path`;
-it makes worktrees of it.
+When the issue finishes and no agent of it still runs there, temet-work removes its worktree
+(once), and the folder is free for the next issue; the branch stays in the checkout. Lowering
+`authors` removes the folders no issue holds. temet-work never changes the files or the
+branch of your checkout at `path`; it makes worktrees of it.
 
 ### The main folder
 
@@ -1476,7 +1483,7 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
   worktree's path is not a worktree of the checkout at `path`, as when the checkout was
   deleted, or cloned again in place, or a plain folder was left there, the removal deletes
   that one folder, and a preparation deletes it and makes the worktree again. temet-work
-  deletes a folder only under its worktrees folder, never one reached through a symbolic link,
+  deletes a folder only under its worktrees folder (the daemon's, or the project's `worktrees` folder in the checkout for an issue's worktree), never one reached through a symbolic link,
   and a project's `id` is a plain name (letters, digits, `-`, `_` and `.`, starting with a
   letter or a digit), so its worktrees stay inside that folder. A removal that can never be done is not asked for again: once the file no
   longer lists the project, the worktree is tried once and the folder goes; and a removal that

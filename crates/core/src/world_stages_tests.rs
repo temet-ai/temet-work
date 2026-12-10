@@ -151,6 +151,11 @@ impl Run {
                     folder: folder.clone(),
                     issue: issue.clone(),
                 }),
+                Effect::RemoveWorktree { folder, .. } => {
+                    reported.push_back(Event::WorktreeRemoved {
+                        folder: folder.clone(),
+                    });
+                }
                 Effect::StopAgent { agent } => reported.push_back(Event::AgentChanged {
                     agent: agent.clone(),
                     state: AgentState::Ended,

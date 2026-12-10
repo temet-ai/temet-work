@@ -851,18 +851,28 @@ fn shown(world: &World, problems: &BTreeMap<String, String>) -> BTreeMap<String,
 /// is a bare name, such as `work`, is a word like any other, so it is replaced
 /// only where a part says it cannot trust it.
 pub(crate) fn without_paths(world: &World, line: &str) -> String {
-    let mut folders: Vec<&model::Folder> = world.folders.values().collect();
-    folders.sort_by_key(|f| std::cmp::Reverse(f.path.len()));
+    let mut folders: Vec<(&model::Folder, &str)> = world
+        .folders
+        .values()
+        .flat_map(|f| {
+            [
+                Some((f, f.path.as_str())),
+                f.work.as_deref().map(|w| (f, w)),
+            ]
+        })
+        .flatten()
+        .collect();
+    folders.sort_by_key(|(_, p)| std::cmp::Reverse(p.len()));
     let mut line = line.to_string();
-    for f in folders {
+    for (f, shown) in folders {
         let named = format!("folder {}", f.id);
-        let path = f.path.trim_end_matches('/');
+        let path = shown.trim_end_matches('/');
         if path.contains('/') {
             line = line.replace(path, &named);
         } else {
             for after in [":", " on "] {
                 line = line.replace(
-                    &format!("cannot trust {}{after}", f.path),
+                    &format!("cannot trust {}{after}", shown),
                     &format!("cannot trust {named}{after}"),
                 );
             }

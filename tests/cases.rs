@@ -368,9 +368,10 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
     let [git, setup] = sent.as_slice() else {
         panic!("{sent:?}");
     };
-    assert!(git[2].contains("worktree add --detach"), "{git:?}");
-    assert_eq!(setup[4..], ["/srv/worktrees/ledger/1", "uv sync"]);
-    let Effect::Prepare { folder, issue } = prepares[0].clone() else {
+    assert!(git[2].contains("worktree add -B"), "{git:?}");
+    let at = "/home/vimes/src/ledger/.claude/worktrees/issue-12";
+    assert_eq!(setup[4..], [at, "uv sync"]);
+    let Effect::Prepare { folder, .. } = prepares[0].clone() else {
         unreachable!()
     };
     let f = &run.w.folders[&folder];
@@ -388,11 +389,13 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
             .as_deref(),
         Some("uv sync")
     );
-    run.apply(Event::FolderPrepared {
-        commit: None,
-        folder,
-        issue,
-    });
+    let Outcome::Done { events, .. } = outcome else {
+        unreachable!()
+    };
+    for e in events {
+        run.apply(e);
+    }
+    assert_eq!(run.w.folders[&folder].work_path(), at);
     assert!(
         run.started.contains(&Role::Author),
         "the author starts once it is set up"

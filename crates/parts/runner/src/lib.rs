@@ -2800,19 +2800,35 @@ impl Runners {
         let Some(f) = world.folders.get(folder) else {
             return Outcome::Failed(format!("no work folder {folder} is known"));
         };
-        let (git, checkout) = match &f.kind {
+        let (git, checkout, at) = match &f.kind {
             FolderKind::Clone => return Outcome::done(),
-            FolderKind::Worktree { checkout } => (
-                prepare::worktree(checkout, &f.path, &worktrees_of(world)),
-                Some(checkout.as_str()),
-            ),
+            FolderKind::Worktree { checkout } => {
+                let Some((path, branch)) = world.worktree_for(folder, issue) else {
+                    return Outcome::Failed(format!("no worktree is known for {issue}"));
+                };
+                let worktrees = world.worktrees_root(&f.project, checkout);
+                let program = prepare::issue_worktree(prepare::IssueWorktree {
+                    checkout,
+                    path: &path,
+                    branch: &branch,
+                    worktrees: &worktrees,
+                    legacy: &f.path,
+                    pool: &worktrees_of(world),
+                });
+                (program, Some(checkout.as_str()), path)
+            }
             FolderKind::Main => (
                 prepare::main_folder(&f.path),
                 f.clones.then_some(f.path.as_str()),
+                f.path.clone(),
             ),
         };
         let command = world
-            .text_at(&Scope::Project(f.project.clone()), None, "setup")
+            .flow_of(&f.project)
+            .0
+            .facts
+            .setup
+            .or_else(|| world.text_at(&Scope::Project(f.project.clone()), None, "setup"))
             .filter(|s| !s.trim().is_empty());
         let clone = if f.clones {
             let checkout = checkout.unwrap_or(&f.path);
@@ -2834,7 +2850,7 @@ impl Runners {
         } else {
             None
         };
-        let setup = command.map(|s| prepare::setup(&f.path, &s));
+        let setup = command.map(|s| prepare::setup(&at, &s));
         let runner = match self.pick(world, &Scope::Task(issue.clone()), Role::Author) {
             Ok(i) => i,
             Err(e) => return Outcome::Failed(e),
@@ -2845,7 +2861,7 @@ impl Runners {
             folder: folder.clone(),
             issue: issue.clone(),
             machine: machine.clone(),
-            path: f.path.clone(),
+            path: at,
             result: Ok(None),
         };
         let lost = done.clone();
@@ -2946,7 +2962,7 @@ impl Runners {
         };
         let limit = self.bug_test_limit.unwrap_or(bug_test::LIMIT);
         let program = bug_test::run(
-            &f.path,
+            f.work_path(),
             &head,
             (!base.is_empty()).then_some(base.as_str()),
             &command,
@@ -2962,7 +2978,7 @@ impl Runners {
             head,
             runner,
             machine: machine.clone(),
-            path: f.path.clone(),
+            path: f.work_path().to_string(),
             checkout: checkout.clone(),
             result: Ok(String::new()),
         };
@@ -3123,7 +3139,7 @@ impl Runners {
 
     /// Takes in a preparation that came back: the folder is reported prepared for
     /// the issue, or the effect fails with the reason, listed under Problems.
-    fn after_prepare(&mut self, prepared: Prepared, now_ms: u64) -> Outcome {
+    fn after_prepare(&mut self, world: &World, prepared: Prepared, now_ms: u64) -> Outcome {
         let Prepared {
             folder,
             issue,
@@ -3134,10 +3150,22 @@ impl Runners {
         self.preparing.remove(&folder);
         let place = place(&machine);
         let why = match result {
+            Ok(Some(prepare::Said::Done { .. }))
+                if world
+                    .worktree_for(&folder, &issue)
+                    .is_some_and(|(now, _)| now != path) =>
+            {
+                let why = format!(
+                    "the stage file now puts {issue}'s worktree elsewhere than {path}{place}"
+                );
+                eprintln!("not prepared: {folder} for {issue}: {why}");
+                remember_failure(&mut self.unprepared, (folder, issue), now_ms, &why);
+                return Outcome::Failed(why);
+            }
             Ok(Some(prepare::Said::Done { commit })) => {
                 eprintln!("prepared: {folder} ({path}{place}) for {issue}");
                 self.unprepared.remove(&(folder.clone(), issue.clone()));
-                self.not_switched.remove(&(machine, path));
+                self.not_switched.remove(&(machine, path.clone()));
                 return Outcome::Done {
                     events: vec![Event::FolderPrepared {
                         folder,
@@ -3309,7 +3337,13 @@ impl Runners {
             Err(e) => return Outcome::Failed(e),
         };
         self.removing.insert(folder.clone());
-        let program = prepare::remove_worktree(checkout, path, &worktrees_of(world));
+        let pool = worktrees_of(world);
+        let root = if !pool.is_empty() && std::path::Path::new(path).starts_with(&pool) {
+            pool
+        } else {
+            world.worktrees_root(project, checkout)
+        };
+        let program = prepare::remove_worktree(checkout, path, &root);
         let (f, m, p) = (folder.clone(), machine.clone(), path.to_string());
         let (lost_f, lost_m, lost_p) = (folder.clone(), machine.clone(), path.to_string());
         Outcome::later(self.git_work(
@@ -4272,7 +4306,7 @@ impl Part for Runners {
                 }
                 Outcome::done()
             }
-            Called::Prepared(prepared) => self.after_prepare(prepared, now_ms),
+            Called::Prepared(prepared) => self.after_prepare(world, prepared, now_ms),
             Called::BugTested(tested) => self.after_bug_test(tested),
             Called::BugRestored {
                 tested,

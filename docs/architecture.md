@@ -553,9 +553,15 @@ worktrees `.claude/worktrees`, agents `.claude/agents`, and no commands. An issu
 worktree in repository R is `R/WORKTREES/BRANCH` on branch `BRANCH`, so with no `[project]`
 table it is `R/.claude/worktrees/issue-N` on `issue-N`
 (`temet_work_core::flow::Facts::worktree`). An author's prompt names its branch, and every
-prompt names the facts that came from the defaults. temet-workd's authors still work in the
-folders the machine file lists, so its prompts leave the worktree folder out of that list;
-only TemeT places the worktree there today.
+prompt names the facts that came from the defaults, and the build, test, check and setup
+commands the file sets. temet-workd places an author in its own worktree of the checkout at
+that path, on that branch, made when the issue's author is placed and removed once the
+issue's folder is released and no agent runs in it. The machine file's `authors = N` only
+caps how many authors run at once on a machine; a folder's own place
+(`worktrees/<project>/<n>`) is where the old pool worktree was, which the first preparation
+removes. The project's `setup` in
+its stage file runs in that worktree; the machine's `setup` setting is used only where the
+file sets none.
 
 A file that does not read is listed under Problems, and the project runs on the default set
 until it reads. The stage file is read with the project's own file, which is read again only

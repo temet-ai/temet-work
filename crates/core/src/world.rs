@@ -624,7 +624,7 @@ impl World {
     /// worked out when the agent started. None when it runs in no folder.
     pub fn agent_folder(&self, agent: &Agent) -> Option<std::path::PathBuf> {
         if let Some(f) = agent.folder.as_ref().and_then(|f| self.folders.get(f)) {
-            return Some(std::path::PathBuf::from(&f.path));
+            return Some(std::path::PathBuf::from(f.work_path()));
         }
         match (
             agent.role,
@@ -667,6 +667,7 @@ impl World {
                         kind: kind.clone(),
                         prepared: None,
                         prepared_commit: None,
+                        work: None,
                         removing: None,
                         switch_back: None,
                         clones: false,
@@ -688,12 +689,14 @@ impl World {
                 }
             }
             Event::WorktreeRemoved { folder } | Event::WorktreeLeft { folder } => {
+                let left = matches!(event, Event::WorktreeLeft { .. });
                 if let Some(f) = self.folders.get_mut(folder)
                     && f.removing.take().is_some()
                 {
                     f.prepared = None;
                     f.prepared_commit = None;
-                    if f.leaving {
+                    let issue_worktree = f.work.take().is_some();
+                    if f.leaving && (left || !issue_worktree) {
                         self.folders.remove(folder);
                     }
                 }
@@ -711,11 +714,13 @@ impl World {
                 issue,
                 commit,
             } => {
+                let work = self.worktree_for(folder, issue).map(|(path, _)| path);
                 if let Some(f) = self.folders.get_mut(folder)
                     && f.holder.as_ref() == Some(issue)
                 {
                     f.prepared = Some(issue.clone());
                     f.prepared_commit = commit.clone();
+                    f.work = work;
                 }
                 if let Some(i) = self.issues.get(issue)
                     && matches!(i.stage, Stage::Working | Stage::Fixing { .. })
@@ -2387,6 +2392,7 @@ impl World {
         let mut out = self.retarget(out);
         out.retain(|e| !self.waits_for_outage(e));
         self.follow_scope();
+        out.extend(self.drop_released());
         out.extend(self.drop_left());
         let due = self.switch_backs_due();
         out.extend(
@@ -2428,6 +2434,36 @@ impl World {
                 (project.clone(), done)
             })
             .collect()
+    }
+
+    /// Asks, once, for the removal of the issue worktree ([`Folder::work`]) of each
+    /// worktree folder no issue holds and no agent that held it still runs in.
+    fn drop_released(&mut self) -> Vec<Effect> {
+        if !self
+            .folders
+            .values()
+            .any(|f| f.work.is_some() && f.holder.is_none() && f.removing.is_none())
+        {
+            return Vec::new();
+        }
+        let in_use: BTreeSet<FolderId> = self.in_use().into_iter().cloned().collect();
+        let mut out = Vec::new();
+        for f in self
+            .folders
+            .values_mut()
+            .filter(|f| f.holder.is_none() && f.removing.is_none() && !in_use.contains(&f.id))
+        {
+            if let (Some(path), FolderKind::Worktree { checkout }) = (&f.work, &f.kind) {
+                let removal = crate::model::Removal {
+                    machine: f.machine.clone(),
+                    checkout: checkout.clone(),
+                    path: path.clone(),
+                };
+                out.push(Self::removal(f, &removal));
+                f.removing = Some(removal);
+            }
+        }
+        out
     }
 
     /// Takes out each folder, group and project the configuration no longer lists
@@ -2567,6 +2603,32 @@ impl World {
         }
         out.retain(|_| true);
         out
+    }
+
+    /// Where `issue`'s own worktree is made in worktree folder `folder`, and the
+    /// branch it is on, as the issue's project says ([`crate::flow::Facts::worktree`]);
+    /// none for any other kind of folder.
+    pub fn worktree_for(&self, folder: &FolderId, issue: &IssueId) -> Option<(String, String)> {
+        let f = self.folders.get(folder)?;
+        let FolderKind::Worktree { checkout } = &f.kind else {
+            return None;
+        };
+        let (flow, _, _) = self.flow_of(&f.project);
+        let (path, branch) = flow
+            .facts
+            .worktree(std::path::Path::new(checkout), &issue.key);
+        Some((path.to_string_lossy().into_owned(), branch))
+    }
+
+    /// The folder issue worktrees of `project` are made in, in the checkout at
+    /// `checkout`, as its stage file says.
+    pub fn worktrees_root(&self, project: &ProjectId, checkout: &str) -> String {
+        let (flow, _, _) = self.flow_of(project);
+        let folder = flow.facts.or_defaults().worktrees.unwrap_or_default();
+        std::path::Path::new(checkout)
+            .join(folder)
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// The effect that removes `folder`'s worktree as `removal` recorded it.
@@ -3059,7 +3121,7 @@ impl World {
     /// a reader, its readers' folder, made on the agent's machine.
     pub fn folder_of(&self, agent: &Agent) -> Option<std::path::PathBuf> {
         if let Some(f) = agent.folder.as_ref().and_then(|f| self.folders.get(f)) {
-            return Some(std::path::PathBuf::from(&f.path));
+            return Some(std::path::PathBuf::from(f.work_path()));
         }
         match agent.role {
             Role::Author => None,
@@ -3092,7 +3154,10 @@ impl World {
         let held = self.agents.values().filter(|a| a.role == role).count() as u64;
         let n = held.max(self.counters.agents.get(&role).copied().unwrap_or(0)) + 1;
         let (machine, path) = match folder.and_then(|f| self.folders.get(f)) {
-            Some(f) => (f.machine.clone(), Some(std::path::PathBuf::from(&f.path))),
+            Some(f) => (
+                f.machine.clone(),
+                Some(std::path::PathBuf::from(f.work_path())),
+            ),
             None if role == Role::Author => (MachineId::new(LOCAL), None),
             None => self.reader_place(i, role),
         };
@@ -3112,7 +3177,7 @@ impl World {
                         .projects
                         .get(&f.project)
                         .map_or_else(String::new, |p| p.repo.clone()),
-                    path: f.path.clone(),
+                    path: f.work_path().to_string(),
                 })
                 .collect()
         } else {
@@ -3825,7 +3890,12 @@ impl World {
         let taken: BTreeSet<(MachineId, String)> = self
             .folders
             .values()
-            .filter(|f| f.holder.is_some() || in_use.contains(&f.id) || f.switch_back.is_some())
+            .filter(|f| {
+                f.holder.is_some()
+                    || in_use.contains(&f.id)
+                    || f.switch_back.is_some()
+                    || f.work.is_some()
+            })
             .map(place)
             .chain(self.folders.values().filter_map(|f| {
                 f.removing

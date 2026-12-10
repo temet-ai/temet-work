@@ -681,10 +681,24 @@ fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_end
     );
 
     let effects = w.apply(&ended("author-1"));
-    assert_eq!(worktree_removals(&effects), [&remove_worktree(1)]);
+    assert_eq!(
+        worktree_removals(&effects),
+        [&Effect::RemoveWorktree {
+            folder: ankh_1.clone(),
+            project: ankh(),
+            machine: MachineId::new("morpork"),
+            checkout: "/srv/ankh".into(),
+            path: "/srv/ankh/.claude/worktrees/issue-3".into(),
+        }],
+        "the issue's own worktree first"
+    );
     assert!(w.folders[&ankh_1].removing.is_some());
+    assert_eq!(
+        worktree_removals(&w.apply(&removed(1))),
+        [&remove_worktree(1)],
+        "then the slot's old place"
+    );
     w.apply(&removed(1));
-    assert!(w.folders.is_empty());
 }
 
 fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there_until_it_is() {
