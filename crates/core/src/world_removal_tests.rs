@@ -702,6 +702,7 @@ fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_end
         "then the slot's old place"
     );
     w.apply(&removed(1));
+    assert!(w.folders.is_empty());
 }
 
 fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there_until_it_is() {
