@@ -245,6 +245,23 @@ pub enum Command {
         approve: bool,
         /// Why, or what must change.
         reason: String,
+        /// The question it rules (`temet-work rule ISSUE --question N -`), with
+        /// the ruling as `reason`; none for a disputed review.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<u32>,
+    },
+    /// An agent working on an issue puts a question to the arbiter
+    /// (`temet-work arbitrate ISSUE -`), because it cannot go on without a
+    /// decision it may not make. The arbiter's ruling comes back as a message.
+    Arbitrate {
+        /// The issue.
+        issue: IssueId,
+        /// The question.
+        #[serde(default)]
+        text: String,
+        /// The options it weighed, if any.
+        #[serde(default)]
+        options: Vec<String>,
     },
     /// An agent working on an issue sends a message to the agent of another of
     /// its roles (`temet-work tell ISSUE ROLE -`), as a question, an answer or
@@ -1054,6 +1071,7 @@ impl Command {
             | Self::Ready { issue, .. }
             | Self::Review { issue, .. }
             | Self::Rule { issue, .. }
+            | Self::Arbitrate { issue, .. }
             | Self::Choose { issue, .. }
             | Self::Tell { issue, .. }
             | Self::Move { issue, .. }
@@ -1191,6 +1209,14 @@ impl World {
             }
             ruled = self.ruling_messages(decision);
         }
+        if let Event::DecisionMade { decision } = &event
+            && let DecisionKind::Question { n } = decision.kind
+        {
+            ruled.extend(
+                self.question_answer(decision, n)
+                    .map(|message| Event::MessageSent { message }),
+            );
+        }
         let rule = match &event {
             Event::DecisionOverturned {
                 decision,
@@ -1297,7 +1323,11 @@ impl World {
     fn propose(&self, decision: DecisionId, to: usize, reason: &str, by: &str) -> Option<Rule> {
         let d = self.decisions.get(&decision)?;
         if self.rules.values().any(|r| r.decision == decision)
-            || matches!(d.kind, crate::model::DecisionKind::Experiment { .. })
+            || matches!(
+                d.kind,
+                crate::model::DecisionKind::Experiment { .. }
+                    | crate::model::DecisionKind::Question { .. }
+            )
         {
             return None;
         }
@@ -2691,6 +2721,10 @@ impl World {
             Command::Tell { .. } => Event::MessageSent {
                 message: self.tell(by, command)?,
             },
+            Command::Arbitrate { issue, .. } => Event::QuestionAsked {
+                issue: issue.clone(),
+                question: self.asking(by, command)?,
+            },
             Command::Overturn {
                 decision,
                 option,
@@ -2779,8 +2813,20 @@ impl World {
             }
             Command::Rule {
                 issue,
+                question: Some(n),
+                reason,
+                ..
+            } => {
+                self.may_step(by, "rule", Role::Arbiter, issue)?;
+                Event::DecisionMade {
+                    decision: self.question_ruling(by, issue, *n, reason)?,
+                }
+            }
+            Command::Rule {
+                issue,
                 approve,
                 reason,
+                question: None,
             } => {
                 self.may_step(by, "rule", Role::Arbiter, issue)?;
                 let Stage::Arbitration { round } = at(issue)? else {
@@ -3698,6 +3744,7 @@ mod tests {
                         issue: issue(),
                         approve: true,
                         reason: "fine".into(),
+                        question: None,
                     },
                 ),
             ];
@@ -3803,6 +3850,7 @@ mod tests {
                 issue: issue(),
                 approve: true,
                 reason: "good enough".into(),
+                question: None,
             };
             let event = w
                 .check(None, &rule)
@@ -3838,6 +3886,7 @@ mod tests {
                 issue: issue(),
                 approve: false,
                 reason: "a stopped clock is the bug this issue is about".into(),
+                question: None,
             };
             let by = AgentId::new("arbiter-1");
             let event = w.check(Some(&by), &rule).expect("check").expect("event");
@@ -4286,6 +4335,7 @@ mod tests {
                     issue: issue(),
                     approve: false,
                     reason: NOISY.into(),
+                    question: None,
                 },
             ) else {
                 panic!("not a ruling");
@@ -4293,6 +4343,121 @@ mod tests {
             assert_eq!(decision.reason, STORED);
             assert_eq!(w.issues[&issue()].fix, [STORED]);
         }
+    }
+
+    #[test]
+    fn an_agent_puts_a_question_to_the_arbiter_whose_ruling_reaches_the_asker_as_a_message_and_a_decision()
+     {
+        use crate::effect::Effect;
+        let mut w = working();
+        w.apply(&Event::AgentChanged {
+            agent: AgentId::new("arbiter-1"),
+            state: crate::model::AgentState::Ended,
+            lost: false,
+        });
+        let author = AgentId::new("author-1");
+        let arbiter = AgentId::new("arbiter-1");
+        let mut next_arbiter = agent(Role::Arbiter, "ankh", "1");
+        if let Event::AgentStarted { agent: id, .. } = &mut next_arbiter {
+            *id = AgentId::new("arbiter-2");
+        }
+        let ask = |text: &str| Command::Arbitrate {
+            issue: issue(),
+            text: text.into(),
+            options: vec!["widen to schema/".into(), "leave it".into()],
+        };
+        let rule = |n: u32, text: &str| Command::Rule {
+            issue: issue(),
+            approve: false,
+            reason: text.into(),
+            question: Some(n),
+        };
+        let refused = |w: &World, by: Option<&AgentId>, command: &Command, want: &str| {
+            let why = w.events(by, command).expect_err("refused");
+            assert!(why.contains(want), "{why}");
+        };
+        refused(&w, None, &ask("May I?"), "a person decides");
+        refused(&w, Some(&arbiter), &ask("May I?"), "which rules");
+        refused(
+            &w,
+            Some(&AgentId::new("author-2")),
+            &ask("May I?"),
+            "works on ankh#2",
+        );
+        refused(&w, Some(&author), &ask("  "), "has no question");
+
+        let events = w
+            .events(Some(&author), &ask("May schema/ join my folders?"))
+            .expect("asked");
+        let [Event::QuestionAsked { question, .. }] = events.as_slice() else {
+            panic!("not a question: {events:?}");
+        };
+        assert_eq!(
+            (question.n, question.from_role, question.stall),
+            (1, Role::Author, false)
+        );
+        let effects = w.apply(&events[0]);
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Arbiter,
+                    ..
+                }
+            )),
+            "{effects:?}"
+        );
+        refused(
+            &w,
+            Some(&author),
+            &ask("Again?"),
+            "already has a question open",
+        );
+        w.apply(&next_arbiter);
+        let arbiter = AgentId::new("arbiter-2");
+        assert!(w.needs(&w.issues[&issue()], Role::Arbiter));
+        assert!(!w.reminds(&w.agents[&author]));
+
+        refused(&w, Some(&arbiter), &rule(2, "yes"), "has no question 2");
+        refused(
+            &w,
+            Some(&arbiter),
+            &rule(1, "  "),
+            "a ruling needs its text",
+        );
+        let events = w
+            .events(Some(&arbiter), &rule(1, "Yes: widen to schema/."))
+            .expect("ruled");
+        let [
+            Event::DecisionMade { decision },
+            Event::MessageSent { message },
+        ] = events.as_slice()
+        else {
+            panic!("not a decision and a message: {events:?}");
+        };
+        assert_eq!(decision.kind, DecisionKind::Question { n: 1 });
+        assert_eq!(
+            (message.to, message.from_role),
+            (Role::Author, Role::Arbiter)
+        );
+        assert!(
+            message.text.contains("Yes: widen to schema/."),
+            "{}",
+            message.text
+        );
+        let effects: Vec<Effect> = events.iter().flat_map(|e| w.apply(e)).collect();
+        let i = &w.issues[&issue()];
+        assert_eq!(i.questions[0].ruled, Some(decision.id));
+        assert!(i.open_question().is_none());
+        assert!(!w.needs(i, Role::Arbiter));
+        assert!(w.reminds(&w.agents[&author]));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Tell { agent, .. } if *agent == author)),
+            "{effects:?}"
+        );
+        refused(&w, Some(&arbiter), &rule(1, "again"), "is ruled already");
     }
 }
 

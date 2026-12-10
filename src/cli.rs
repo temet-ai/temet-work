@@ -72,6 +72,12 @@ temet-work rule ISSUE RULING...           one argument per point of the last blo
                                             \"N rejected: why\"; none upheld merges
 temet-work rule ISSUE approve REASON
 temet-work rule ISSUE fix REASON
+temet-work rule ISSUE --question N -        the arbiter's: rules question N put to it, the ruling on
+                                            standard input; it reaches the asker as a message
+temet-work arbitrate ISSUE [--option TEXT...] -
+                                            an agent's: puts a question to the arbiter of the issue it
+                                            works on, the question on standard input, when it cannot go
+                                            on without a decision it may not make
 temet-work choose ISSUE --question TEXT --option TEXT --option TEXT [--option TEXT...]
            --took TEXT --why TEXT --cost low|medium|high
                                             an agent's: record a choice on the issue it works on, as
@@ -1045,18 +1051,57 @@ pub fn request_in_session(
             issue: issue()?,
             agent: AgentId::new(arg(2, "AGENT")?),
         },
+        "rule" if args.iter().any(|a| a == "--question") => {
+            let (rest, question) = take(args, "--question")?;
+            let n = question.unwrap_or_default();
+            let from = rest
+                .get(2)
+                .map(String::as_str)
+                .ok_or("missing the ruling: give - and send it on standard input, or a FILE")?;
+            Command::Rule {
+                issue: issue()?,
+                approve: false,
+                reason: read(Path::new(from))?,
+                question: Some(n.parse().map_err(|_| {
+                    format!("--question takes the number of an open question, and {n} is not one")
+                })?),
+            }
+        }
         "rule" => match arg(2, "approve, fix or a point's ruling")? {
             word @ ("approve" | "fix") => Command::Rule {
                 issue: issue()?,
                 approve: word == "approve",
                 reason: args.get(3..).unwrap_or_default().join(" "),
+                question: None,
             },
             _ => Command::Rule {
                 issue: issue()?,
                 approve: false,
                 reason: args.get(2..).unwrap_or_default().join("\n"),
+                question: None,
             },
         },
+        "arbitrate" => {
+            let mut options = Vec::new();
+            let mut rest = vec![args[0].clone()];
+            let mut it = args.iter().skip(1);
+            while let Some(a) = it.next() {
+                if a == "--option" {
+                    options.push(it.next().ok_or("--option needs its text")?.clone());
+                } else {
+                    rest.push(a.clone());
+                }
+            }
+            let from = rest
+                .get(2)
+                .map(String::as_str)
+                .ok_or("missing the question: give - and send it on standard input, or a FILE")?;
+            Command::Arbitrate {
+                issue: issue()?,
+                text: read(Path::new(from))?,
+                options,
+            }
+        }
         "overturn" => {
             let number = |i: usize, what: &str| {
                 let s = arg(i, what)?;

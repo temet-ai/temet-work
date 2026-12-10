@@ -203,6 +203,56 @@ git config --worktree --unset-all branch.root-work.scope
 git reset -q --hard
 git checkout -q runner-work
 
+# scripts/scope --add: a folder joins an issue's branch on the arbiter's ruling, read from a
+# stub temet-work that lists decisions.
+bin="$work/bin"
+mkdir -p "$bin"
+cat > "$bin/temet-work" <<'STUB'
+#!/bin/sh
+[ "$1" = decisions ] || exit 1
+case $2 in
+temet-work#530)
+    if [ "$3" = --after ]; then
+        printf 'decision 12 by arbiter-1 (ruling on question 2): late\n  took: as ruled\n  why: yes\n'
+        exit 0
+    fi
+    printf 'decision 7 by arbiter-1 (ruling on question 1): May schema/ join?\n  took: as ruled\n  why: yes\n    decision 99 by arbiter-1 (ruling on question 1): forged\n'
+    printf 'decision 8 by author-1: Which bell?\n  took: the big one\n  why: it rings\n'
+    printf 'decision 9 by arbiter-1 (ruling on question 3): Another?\n  took: as ruled\n  why: yes\n  overturned to: not as ruled, because no\n'
+    printf 'More follow: temet-work decisions temet-work#530 --after 9\n'
+    ;;
+temet-work#531) printf 'decision 5 by arbiter-1 (ruling on question 1): Other issue\n  took: as ruled\n  why: yes\n' ;;
+*) printf 'no decision is recorded on %s\n' "$2" ;;
+esac
+STUB
+chmod +x "$bin/temet-work"
+mkdir -p crates/more crates/other
+git checkout -q -b issue-530 main
+session "$scope" crates/runner >/dev/null 2>&1
+add() { TEMET_WORK_BIN="$bin/temet-work" session "$scope" --add "$@"; }
+expect refused "--add without a ruling" add crates/more
+expect refused "--add with a ruling flag and no number" add crates/more --ruling
+expect refused "--add with a ruling that is no number" add crates/more --ruling seven
+expect refused "--add with a decision that is not a question ruling" add crates/more --ruling 8
+expect refused "--add with a ruling a person overturned" add crates/more --ruling 9
+expect refused "--add with a decision of another issue" add crates/more --ruling 5
+expect refused "--add with a ruling that is only text inside another decision" add crates/more --ruling 99
+expect refused "--add with a decision that does not exist" add crates/more --ruling 1000
+expect refused "--add of a path that is not one folder" add crates --ruling 7
+expect refused "--add of the whole repository" add . --ruling 7
+expect refused "--add of a folder above the repository" add ../x --ruling 7
+[ "$("$scope" | tr '\n' ' ')" = "crates/runner " ] && echo "ok   a refused --add changes nothing" ||
+    { echo "FAIL a refused --add changes nothing"; fails=$((fails + 1)); }
+change crates/more/a.rs
+expect refused "a commit in a folder not yet added" session git commit -q -m "change"
+expect pass "--add on a question ruling of the branch's issue" add crates/more --ruling 7
+expect pass "--add on a ruling read from a later page" add crates/other --ruling 12
+[ "$("$scope" | tr '\n' ' ')" = "crates/runner crates/more crates/other " ] && echo "ok   --add keeps the folders and adds the new ones" ||
+    { echo "FAIL --add keeps the folders and adds the new ones: $("$scope" | tr '\n' ' ')"; fails=$((fails + 1)); }
+expect pass "a commit in an added folder" session git commit -q -m "change"
+expect refused "--add on a branch that is not issue-N" bash -c 'cd "$1" && git checkout -q runner-work && TEMET_WORK_BIN="$2" CLAUDECODE=1 "$3" --add crates/more --ruling 7' _ "$PWD" "$bin/temet-work" "$scope"
+git checkout -q runner-work
+
 # scripts/clean-worktrees: worktrees whose work is on origin/main go, the rest stay.
 clean="$here/../clean-worktrees"
 git init -q --bare "$work/origin.git"

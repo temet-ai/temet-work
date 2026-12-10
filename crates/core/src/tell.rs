@@ -88,6 +88,9 @@ impl World {
     /// while worked on or fixed, and in review while [`Issue::fixing_in_review`]; a reviewer in
     /// review and an arbiter with the arbiter, each only until the approval is in.
     pub fn needs(&self, issue: &Issue, role: Role) -> bool {
+        if role == Role::Arbiter && issue.stage != Stage::Done && issue.open_question().is_some() {
+            return true;
+        }
         match (issue.stage, role) {
             (Stage::Refining, Role::Refiner)
             | (Stage::Working | Stage::Fixing { .. }, Role::Author) => true,
@@ -407,7 +410,7 @@ impl World {
     /// still waits for this agent's step, so a crash retains its normal
     /// retry accounting and can resume the session.
     pub fn reminds(&self, agent: &Agent) -> bool {
-        self.waiting_on(agent) && !self.awaits_answer(agent)
+        self.waiting_on(agent) && !self.awaits_answer(agent) && !self.asked_arbiter(agent)
     }
 
     /// Whether `agent`, started to hear a message ([`Agent::called`]), has done

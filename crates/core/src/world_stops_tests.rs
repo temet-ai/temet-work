@@ -254,6 +254,7 @@ fn twelve_merging_by_ruling() -> Logged {
             issue: watch("12"),
             approve: true,
             reason: "the gate has its own guard".into(),
+            question: None,
         },
     );
     l.apply(Event::ChecksFinished {

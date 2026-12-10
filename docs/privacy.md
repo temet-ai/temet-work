@@ -489,6 +489,15 @@ An arbiter's ruling (`temet-work rule`) also writes one `MessageSent` from the a
 each role with a running agent on the issue, holding the ruling's text, stored and
 delivered like any other message.
 
+`temet-work arbitrate` stores a question in `QuestionAsked`: its number, the asker's id and
+role, the question text (at most 8 KiB), the options the asker gave, whether the daemon
+raised it for an agent that stopped moving, and then the end of that agent's terminal screen
+(its last reply, at most 4 KiB, control characters dropped), and the decision that ruled it.
+The issue row keeps the question. The ruling (`temet-work rule --question`) is a decision of
+the kind question ruling, with the ruling text as its reason, plus one `MessageSent` to the
+asker's role. Both follow the event log and issue retention, and go to whoever reads the
+issue's decisions or messages, and to the arbiter's brief.
+
 The daemon records `LoopRulesChanged` once, at its first start with this rule, and keeps a
 flag saying it was applied with its counters. The review rounds an older log set for a
 scope are kept with the counters too, as a scope and a number, so that log replays as it

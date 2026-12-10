@@ -403,6 +403,7 @@ fn a_persons_assign_of_a_refiner_or_arbiter_moves_it_and_its_work_on_the_new_iss
         issue: issue(key),
         approve: false,
         reason: "nine strokes, not ten".into(),
+        question: None,
     };
     assert!(
         w.events(Some(&by("arbiter-1")), &rule("1"))

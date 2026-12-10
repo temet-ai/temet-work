@@ -127,6 +127,7 @@ impl World {
             E::DecisionMade { decision } => issue(&decision.issue),
             E::NoteWritten { note } => issue(&note.issue),
             E::MessageSent { message } => issue(&message.issue),
+            E::QuestionAsked { issue: i, .. } => issue(i),
             E::WorkflowSet { workflow } => issue(&workflow.issue),
             E::StepStarted { step }
             | E::StepChanged { step }

@@ -271,13 +271,50 @@ pub struct Issue {
     /// before any.
     #[serde(default, skip_serializing_if = "is_none_yet")]
     pub tells_from: u64,
+    /// The questions its agents put to the arbiter (`temet-work arbitrate`),
+    /// oldest first ([`crate::Event::QuestionAsked`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
 }
 
 fn is_none_yet(n: &u64) -> bool {
     *n == 0
 }
 
+/// A question an agent put to the arbiter because it cannot go on without a
+/// decision it may not make, or that the runner raised for an agent that stalled.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Question {
+    /// Its number on its issue, from 1.
+    pub n: u32,
+    /// The agent that asked.
+    pub from: AgentId,
+    /// The asker's role, which the ruling is sent to.
+    pub from_role: Role,
+    /// The question.
+    pub text: String,
+    /// The options the asker weighed; none when it offered none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    /// Whether the runner raised it from the last reply of an agent that stopped
+    /// moving, not the agent itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stall: bool,
+    /// For a stalled agent's question, the issue's movement when it was raised
+    /// ([`crate::World::movement`]).
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub moved: u64,
+    /// The decision that ruled it, once ruled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruled: Option<DecisionId>,
+}
+
 impl Issue {
+    /// The first question no ruling has answered.
+    pub fn open_question(&self) -> Option<&Question> {
+        self.questions.iter().find(|q| q.ruled.is_none())
+    }
+
     /// Its review rounds: the distinct rounds its reviews finished in, so a
     /// review again in the same round, as after a failed check, counts once.
     pub fn rounds(&self) -> u64 {
@@ -1403,6 +1440,11 @@ pub enum DecisionKind {
     },
     /// Any other choice an agent made, recorded with `choose`.
     Choice,
+    /// The arbiter's ruling on question `n` of the issue ([`Question`]); final.
+    Question {
+        /// The question's number on its issue.
+        n: u32,
+    },
     /// The outcome of an experiment, which the daemon records itself when the
     /// experiment ends ([`crate::experiment`]): option 0 keeps its variant,
     /// option 1 reverts to the control. It is kept in the global stream.

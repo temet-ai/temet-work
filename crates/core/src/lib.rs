@@ -41,6 +41,7 @@ pub mod outage;
 mod outcome;
 pub mod placement;
 pub mod public;
+pub mod question;
 pub mod records;
 pub mod refine;
 pub mod replay;

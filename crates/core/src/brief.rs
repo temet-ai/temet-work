@@ -1058,15 +1058,31 @@ fn role_parts(
             parts
         }
         Role::Arbiter => {
-            let mut parts = vec![
-                Part::Whole(format!(
-                    "The review of {id} ({title}) is disputed, and your ruling is final. It is \
-                     {source}.\n\
-                     {to_review}The plan's checks:\n",
+            let review = matches!(issue.stage, crate::model::Stage::Arbitration { .. })
+                || issue.open_question().is_none();
+            let mut parts = if review {
+                vec![
+                    Part::Whole(format!(
+                        "The review of {id} ({title}) is disputed, and your ruling is final. It is \
+                         {source}.\n\
+                         {to_review}The plan's checks:\n",
+                        title = issue.title,
+                    )),
+                    checks(issue, false, &pointer),
+                ]
+            } else {
+                vec![Part::Whole(format!(
+                    "An agent of {id} ({title}) cannot go on without a decision, and your ruling \
+                     is final. It is {source}. Read what you need of it with temet-work issue {id} \
+                     and temet-work notes {id}.\n",
                     title = issue.title,
-                )),
-                checks(issue, false, &pointer),
-            ];
+                ))]
+            };
+            parts.extend(open_questions(issue));
+            if !review {
+                parts.push(Part::Command(rule_question_command(id)));
+                return parts;
+            }
             parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
             parts.extend(rounds(issue, &pointer));
             parts.extend(passage_text(
@@ -1084,11 +1100,16 @@ fn role_parts(
                 ),
                 Some(id),
             ));
+            let questions = if issue.open_question().is_some() {
+                format!("\n{}", rule_question_command(id))
+            } else {
+                String::new()
+            };
             parts.push(Part::Command(format!(
                 "Then run, with one line per disputed point, in its order: temet-work rule {id} \
                  \"1 upheld: <why>\" \"2 rejected: <why>\" ...\n\
                  With no point upheld it merges; the author fixes the upheld points only, and the \
-                 change merges once CI passes, with no review after it."
+                 change merges once CI passes, with no review after it.{questions}"
             )));
             parts
         }
@@ -1097,6 +1118,43 @@ fn role_parts(
             title = issue.title,
         ))],
     }
+}
+
+/// The questions put to the arbiter that no ruling has answered, each with its number, asker and
+/// options.
+fn open_questions(issue: &Issue) -> Vec<Part> {
+    let mut parts = Vec::new();
+    for q in issue.questions.iter().filter(|q| q.ruled.is_none()) {
+        let how = if q.stall {
+            "stopped moving, and temet-work raised its last reply as a question"
+        } else {
+            "asked"
+        };
+        let options: String = q
+            .options
+            .iter()
+            .enumerate()
+            .map(|(n, o)| format!("\n  option {}: {o}", n + 1))
+            .collect();
+        parts.push(Part::Whole(format!(
+            "Question {n} from the {role} {from}, which {how}:\n{text}{options}\n",
+            n = q.n,
+            role = q.from_role.name(),
+            from = q.from,
+            text = q.text,
+        )));
+    }
+    parts
+}
+
+/// The command that rules the questions put to the arbiter.
+fn rule_question_command(id: &IssueId) -> String {
+    format!(
+        "Rule each open question with its ruling on standard input: temet-work rule {id} \
+         --question N - <<'RULING'\n<the ruling>\nRULING\n\
+         The ruling is final: it reaches the agent that asked as a message, and is recorded as a \
+         decision a person may overturn."
+    )
 }
 
 /// The permission an agent starts with when no setting names one.
@@ -2158,15 +2216,25 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
         ),
         Role::Reviewer => format!("temet-work review {issue} approve, or block with what to fix"),
         Role::Arbiter => format!(
-            "temet-work rule {issue} with one line per disputed point, \"N upheld: why\" or \"N rejected: why\""
+            "temet-work rule {issue} with one line per disputed point, \"N upheld: why\" or \"N rejected: why\", \
+             or temet-work rule {issue} --question N - with the ruling on standard input for each open question"
         ),
         Role::Investigator | Role::Analyst => {
             return format!("{issue} is still waiting on your answer.");
         }
     };
+    let arbitrate = if role == Role::Arbiter {
+        String::new()
+    } else {
+        format!(
+            "If you cannot go on without a decision you may not make, put the question and its \
+             options to the arbiter with temet-work arbitrate {issue} - and the question on \
+             standard input; its ruling comes back as a message. "
+        )
+    };
     format!(
         "{issue} is still waiting on you. First answer any message another agent of this issue \
-         sent you. If your step is done, run: {command}. \
+         sent you. If your step is done, run: {command}. {arbitrate}\
          Another agent of this issue is reached with temet-work tell {issue} ROLE -."
     )
 }
@@ -3619,7 +3687,34 @@ pub(crate) mod tests {
                 ),
                 "{text}"
             );
+            assert_eq!(
+                text.contains("temet-work arbitrate watch#31 -"),
+                role != Role::Arbiter,
+                "{text}"
+            );
         }
+        let mut issue = lamp_issue();
+        issue.stage = Stage::Working;
+        issue.questions.push(crate::model::Question {
+            n: 2,
+            from: AgentId::new("author-4"),
+            from_role: Role::Author,
+            text: "May schema/ join my folders?".into(),
+            options: vec!["widen to schema/".into()],
+            stall: false,
+            moved: 0,
+            ruled: None,
+        });
+        let brief = lamp_task(Role::Arbiter, &issue);
+        for line in [
+            "Question 2 from the author author-4, which asked:\nMay schema/ join my folders?\n  option 1: widen to schema/",
+            "temet-work rule watch#31 --question N - <<'RULING'",
+        ] {
+            assert!(brief.contains(line), "{line} is not in {brief}");
+        }
+        assert!(!brief.contains("is disputed"), "{brief}");
+        issue.questions[0].ruled = Some(crate::ids::DecisionId(9));
+        assert!(!lamp_task(Role::Arbiter, &issue).contains("Question 2"));
     }
 
     fn a_refiner_is_told_the_projects_plan_stage_text() {

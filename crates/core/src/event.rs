@@ -564,6 +564,15 @@ pub enum Event {
         /// The message, with its number on the issue.
         message: crate::model::Message,
     },
+    /// An agent of an issue put a question to its arbiter
+    /// (`temet-work arbitrate`), or the runner raised one for an agent that
+    /// stopped moving. The issue needs an arbiter until it is ruled.
+    QuestionAsked {
+        /// The issue.
+        issue: IssueId,
+        /// The question, with its number on the issue.
+        question: crate::model::Question,
+    },
     /// A message reached the agent it was for: typed into its terminal once
     /// its turn ended, or given as the first prompt of the session resumed to
     /// hear it (`resumed`).
@@ -1390,6 +1399,7 @@ kinds!(
     HandoverRead,
     Told,
     MessageSent,
+    QuestionAsked,
     MessageHeard,
     MessageNotHeard,
     ReviewFinished,

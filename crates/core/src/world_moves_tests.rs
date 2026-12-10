@@ -1025,6 +1025,7 @@ fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
         issue: twelve(),
         approve: true,
         reason: "good enough".into(),
+        question: None,
     };
     let why = l.refused(Some("arbiter-1"), &rule);
     assert!(why.contains("a person moved watch#12 to ready"), "{why}");

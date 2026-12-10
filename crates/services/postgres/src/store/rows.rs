@@ -152,6 +152,7 @@ fn kind_of(object: &Object) -> Option<String> {
             match d.kind {
                 DecisionKind::Ruling { .. } => "ruling",
                 DecisionKind::Choice => "choice",
+                DecisionKind::Question { .. } => "question",
                 DecisionKind::Experiment { .. } => "experiment",
             }
             .to_string(),
@@ -535,6 +536,7 @@ mod tests {
             tests: None,
             revised_from: [(ankh.clone(), "c0ffee".to_string())].into(),
             tells_from: 40,
+            questions: Vec::new(),
         };
         issue.plan = None;
         let _ = world;
