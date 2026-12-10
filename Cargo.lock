@@ -573,6 +573,7 @@ name = "gitlab"
 version = "0.0.1"
 dependencies = [
  "codehost",
+ "jiff",
  "serde_json",
  "tracker",
 ]

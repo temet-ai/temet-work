@@ -10,7 +10,7 @@ publish.workspace = true
 # root package turns each on with its own feature.
 [features]
 default = ["codehost", "tracker"]
-codehost = ["dep:codehost"]
+codehost = ["dep:codehost", "dep:jiff"]
 tracker = ["dep:tracker"]
 # The recorded `glab` the service's tests and the conformance crate run the
 # code host and the tracker against (src/fixture.rs). Never on in a build of
@@ -21,6 +21,7 @@ fixture = ["codehost", "tracker"]
 codehost = { workspace = true, optional = true }
 tracker = { workspace = true, optional = true }
 serde_json.workspace = true
+jiff = { workspace = true, optional = true }
 
 [lints]
 workspace = true

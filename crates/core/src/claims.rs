@@ -110,6 +110,7 @@ impl World {
             | Effect::RequestFix { issue: i, .. }
             | Effect::StartReview { issue: i, .. }
             | Effect::RunBugTest { issue: i, .. }
+            | Effect::ReadHandover { issue: i, .. }
             | Effect::Merge { issue: i }
             | Effect::Close { issue: i }
             | Effect::Brief { issue: i, .. }

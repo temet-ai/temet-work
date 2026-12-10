@@ -7,7 +7,7 @@ use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::codehost::{
     Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, Heard, MergedPull, Pull,
-    PullOfCommit, PullState, RunState, Wake,
+    PullComment, PullOfCommit, PullState, RunState, Wake,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -30,6 +30,10 @@ impl Calls {
             .list(route, Some(key), MOST_CHECKS)
             .await
             .map_err(error)
+    }
+
+    async fn items(&self, route: &str) -> Result<Vec<Value>, CodeHostError> {
+        self.0.list(route, None, MOST_CHECKS).await.map_err(error)
     }
 
     async fn put(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
@@ -412,6 +416,22 @@ pub fn references_page(
 
 /// A time as GitHub writes it, in milliseconds since 1970; 0 when it is
 /// missing or unreadable.
+fn comment_of(c: &Value) -> PullComment {
+    PullComment {
+        by: c
+            .pointer("/user/login")
+            .and_then(Value::as_str)
+            .unwrap_or("someone")
+            .to_string(),
+        text: c
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        at_ms: millis_of(&c["created_at"]),
+    }
+}
+
 fn millis_of(time: &Value) -> u64 {
     time.as_str()
         .and_then(|t| t.parse::<jiff::Timestamp>().ok())
@@ -863,6 +883,33 @@ impl CodeHost for GitHub {
                 merge: merge.to_string(),
                 merged_ms: millis_of(&p["merged_at"]),
             })
+        })
+    }
+
+    fn comments<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        since_ms: u64,
+    ) -> Call<'a, Vec<PullComment>> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let since = i64::try_from(since_ms)
+                .ok()
+                .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                .map_or_else(String::new, |t| format!("&since={t}"));
+            let mut out = Vec::new();
+            for kind in ["issues", "pulls"] {
+                let listed = api
+                    .items(&format!(
+                        "/repos/{repo}/{kind}/{number}/comments?per_page=100{since}"
+                    ))
+                    .await?;
+                out.extend(listed.iter().map(comment_of));
+            }
+            out.retain(|c| c.at_ms >= since_ms);
+            out.sort_by_key(|c| c.at_ms);
+            Ok(out)
         })
     }
 
@@ -1566,5 +1613,39 @@ mod tests {
                 .is_err_and(|e| e.to_string().contains("has not merged"))
         );
         assert!(wait(gh.merged_pull(WATCH, "999999999")).is_err());
+        let since = "&since=2026-12-10T10:00:00Z";
+        let at =
+            |n: &str, kind: &str| format!("/repos/{WATCH}/{kind}/{n}/comments?per_page=100{since}");
+        let posted = |by: &str, body: &str, at: &str| json!({"user": {"login": by}, "body": body, "created_at": at});
+        fake.reply(
+            &at("61", "issues"),
+            Reply::Json(
+                200,
+                json!([
+                    posted("vimes", "Mind the rota.", "2026-12-10T11:00:00Z"),
+                    posted(
+                        "carrot",
+                        "Updated, not posted since.",
+                        "2026-12-09T11:00:00Z"
+                    ),
+                ]),
+            ),
+        );
+        fake.reply(
+            &at("61", "pulls"),
+            Reply::Json(
+                200,
+                json!([posted("colon", "On line 3.", "2026-12-10T10:30:00Z")]),
+            ),
+        );
+        let posted = wait(gh.comments(WATCH, "61", 1_796_896_800_000)).expect("comments");
+        assert_eq!(
+            posted
+                .iter()
+                .map(|c| (c.by.as_str(), c.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("colon", "On line 3."), ("vimes", "Mind the rota.")],
+            "the conversation and the review lines, oldest first, none before the time"
+        );
     }
 }

@@ -1301,6 +1301,7 @@ impl World {
                         notes: self.brief_notes(&self.group_repos(g), Role::Analyst),
                         issue_notes: Vec::new(),
                         passages: Default::default(),
+                        handover: None,
                     },
                     &self.kept_rules(),
                 )

@@ -534,6 +534,20 @@ pub enum Event {
         /// The two runs.
         run: crate::tests_changed::BugRun,
     },
+    /// What the author `from`, whom a new author replaces, pushed and posted on
+    /// the issue's pull requests was read, or could not be; the new author's
+    /// held start goes ahead.
+    HandoverRead {
+        /// The issue.
+        issue: IssueId,
+        /// The replaced author.
+        from: AgentId,
+        /// What each pull request got.
+        repos: Vec<crate::handover::RepoHandover>,
+        /// Why it could not be read; none when it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unread: Option<String>,
+    },
     /// What an issue's agent was to hear reached it: the fixes, or a new round.
     Told {
         /// The issue.
@@ -1373,6 +1387,7 @@ kinds!(
     Refined,
     PullRequestReady,
     BugTestRan,
+    HandoverRead,
     Told,
     MessageSent,
     MessageHeard,

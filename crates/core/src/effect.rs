@@ -131,6 +131,19 @@ pub enum Effect {
         /// The round, from 1.
         round: u8,
     },
+    /// Read what the author `from`, whom the issue's next author replaces, pushed
+    /// and posted since `since_ms`, and report it with [`crate::Event::HandoverRead`];
+    /// the new author starts then.
+    ReadHandover {
+        /// The issue.
+        issue: IssueId,
+        /// The replaced author.
+        from: crate::ids::AgentId,
+        /// When it started, in milliseconds since 1970; 0 when not known.
+        since_ms: u64,
+        /// The pull requests to read.
+        asks: Vec<crate::handover::HandoverAsk>,
+    },
     /// Merge the issue's pull request.
     Merge {
         /// The issue.
@@ -397,6 +410,9 @@ impl Effect {
             Self::RequestFix { issue, .. } => format!("send the fixes for {issue} to its author"),
             Self::StartReview { issue, round } => format!("start review round {round} of {issue}"),
             Self::RunBugTest { issue, .. } => format!("run the bug test of {issue}"),
+            Self::ReadHandover { issue, from, .. } => {
+                format!("read what {from} left on the pull requests of {issue}")
+            }
             Self::Merge { issue } => format!("merge {issue}"),
             Self::Close { issue } => format!("close {issue} in its tracker"),
             Self::ReadIssue { issue } => format!("read {issue} from its tracker"),

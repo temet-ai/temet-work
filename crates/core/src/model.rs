@@ -799,6 +799,10 @@ pub struct Agent {
     /// starts fresh rather than resuming its session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped_idle: bool,
+    /// The head of each of its issue's pull requests when it started: what an
+    /// author that takes its place is told was pushed since.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub heads: std::collections::BTreeMap<ProjectId, String>,
 }
 
 /// What an ended agent used: its last reading, and what that adds to its

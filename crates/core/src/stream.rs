@@ -95,6 +95,7 @@ impl World {
             | E::Refined { issue: i, .. }
             | E::PullRequestReady { issue: i, .. }
             | E::BugTestRan { issue: i, .. }
+            | E::HandoverRead { issue: i, .. }
             | E::Told { issue: i, .. }
             | E::MessageHeard { issue: i, .. }
             | E::MessageNotHeard { issue: i, .. }

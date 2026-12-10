@@ -2013,3 +2013,170 @@ fn a_case_whose_merge_the_repository_lacks_is_unreadable_for_now() {
         "{events:?}"
     );
 }
+
+#[test]
+fn a_replaced_authors_pull_request_is_read_once_per_replacement_and_a_failure_says_why() {
+    use temet_work_core::handover::{HandoverAsk, HandoverComment, HandoverCommit, RepoHandover};
+    let dir = scratch("handover");
+    let origin = Origin::new(&dir, "watch");
+    let ids = origin.import(&[
+        (
+            None,
+            &[("README.md", "The Night Watch\n")],
+            "The watch house",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[("src/bell.rs", "pub fn ring() {}\n")],
+            "Ring the bell",
+            "refs/pull/57/head",
+        ),
+        (
+            Some(":2"),
+            &[("src/clock.rs", "pub fn mend() {}\n")],
+            "Mend the clock\n\nIt ran slow.",
+            "refs/pull/57/head",
+        ),
+    ]);
+    let w = world(&[("watch", "ankh-morpork/watch")]);
+    let from = temet_work_core::ids::AgentId::new("author-1");
+    let ask = |then: &str| Effect::ReadHandover {
+        issue: watch_12(),
+        from: from.clone(),
+        since_ms: 5,
+        asks: vec![HandoverAsk {
+            project: ProjectId::new("watch"),
+            number: "57".into(),
+            then: Some(then.into()),
+        }],
+    };
+    let part_of = |comments: bool| {
+        let mut host = FakeCodeHost::default();
+        host.clones.insert(
+            "ankh-morpork/watch".into(),
+            origin.bare.to_string_lossy().into_owned(),
+        );
+        host.pulls.push((
+            "ankh-morpork/watch".into(),
+            Pull {
+                number: "57".into(),
+                state: PullState::Open,
+                checks: None,
+                conflicting: false,
+                draft: false,
+                branch: "watch-12-night-shift".into(),
+                head: String::new(),
+                runs: None,
+            },
+        ));
+        if comments {
+            host.comments.lock().expect("comments").insert(
+                ("ankh-morpork/watch".into(), "57".into()),
+                Ok(vec![
+                    codehost::PullComment {
+                        by: "sam-vimes".into(),
+                        text: "The  clock\nstill runs slow.".into(),
+                        at_ms: 10,
+                    },
+                    codehost::PullComment {
+                        by: "carrot".into(),
+                        text: "Before it started.".into(),
+                        at_ms: 1,
+                    },
+                ]),
+            );
+        }
+        let counts = (Arc::clone(&host.reads), Arc::clone(&host.comments_asked));
+        let mut part = CodeHosts::default().copies(dir.join("copies"));
+        part.add(Box::new(host));
+        (part, counts)
+    };
+    let settle = |part: &mut CodeHosts, mut outcome: Outcome| loop {
+        match outcome {
+            Outcome::Later { work, .. } => outcome = part.settled(work.wait(), &w, 0),
+            Outcome::Done { events, .. } => break events,
+            other => panic!("not done: {other:?}"),
+        }
+    };
+    let repo = |then: &str, rewritten: bool, commits: &[(usize, &str)]| RepoHandover {
+        project: ProjectId::new("watch"),
+        number: "57".into(),
+        then: Some(then.into()),
+        now: ids[2].clone(),
+        commits: commits
+            .iter()
+            .map(|(n, subject)| HandoverCommit {
+                sha: ids[*n].clone(),
+                subject: (*subject).into(),
+            })
+            .collect(),
+        commits_more: 0,
+        rewritten,
+        comments: vec![HandoverComment {
+            by: "sam-vimes".into(),
+            text: "The clock still runs slow.".into(),
+        }],
+        comments_more: 0,
+    };
+    let read = |repos: Vec<RepoHandover>, unread: Option<String>| {
+        vec![Event::HandoverRead {
+            issue: watch_12(),
+            from: from.clone(),
+            repos,
+            unread,
+        }]
+    };
+    let (mut part, (pulls, comments)) = part_of(true);
+    let first = part.carry_out(&ask(&ids[1]), &w, 0);
+    for _ in 0..2 {
+        assert_eq!(
+            part.carry_out(&ask(&ids[1]), &w, 0),
+            Outcome::done(),
+            "a read under way starts nothing"
+        );
+    }
+    assert_eq!(
+        settle(&mut part, first),
+        read(vec![repo(&ids[1], false, &[(2, "Mend the clock")])], None)
+    );
+    assert_eq!(
+        pulls.lock().expect("pulls").len(),
+        1,
+        "one pull request read"
+    );
+    assert_eq!(
+        *comments.lock().expect("comments"),
+        [("ankh-morpork/watch".to_string(), "57".to_string(), 5)],
+        "one read of the comments, since the old author started"
+    );
+    let lost = "c0ffee".repeat(6);
+    let moved = carry_out_here(&mut part, &ask(&lost), &w, 0);
+    assert_eq!(
+        moved,
+        Outcome::Done {
+            events: read(
+                vec![repo(
+                    &lost,
+                    true,
+                    &[(1, "Ring the bell"), (2, "Mend the clock")]
+                )],
+                None
+            ),
+            effects: Vec::new()
+        },
+        "a head the branch no longer holds lists its commits from the default branch"
+    );
+    let (mut part, _) = part_of(false);
+    let Outcome::Done { events, .. } = carry_out_here(&mut part, &ask(&ids[1]), &w, 0) else {
+        panic!("the read is answered");
+    };
+    assert!(
+        matches!(
+            &events[..],
+            [Event::HandoverRead { repos, unread: Some(why), .. }]
+                if repos.is_empty() && why.contains("the comments of pull request 57")
+        ),
+        "{events:?}"
+    );
+}
