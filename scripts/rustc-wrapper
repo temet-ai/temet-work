@@ -1,0 +1,10 @@
+#!/bin/sh
+# The rustc wrapper cargo runs for this repository (build.rustc-wrapper in .cargo/config.toml).
+# With sccache on PATH it compiles through sccache, whose cache is shared by every checkout
+# and worktree on the machine, so a new worktree's first build takes the dependencies that
+# earlier ones compiled. Without sccache, or with TEMET_SCCACHE=0, it runs rustc as given.
+# Each checkout keeps its own target/, so builds that run at once never share a directory.
+if [ "${TEMET_SCCACHE:-1}" != 0 ] && command -v sccache >/dev/null 2>&1; then
+  exec sccache "$@"
+fi
+exec "$@"
