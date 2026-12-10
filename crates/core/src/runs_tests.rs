@@ -20,7 +20,7 @@ fn start(id: &str, role: Role, machine: &str, model: &str) -> Event {
         machine: MachineId::new(machine),
         folder: (role == Role::Author).then(|| FolderId::new("w1")),
         secret_digest: None,
-        runtime: Some("claude".into()),
+        runtime: Some("golem".into()),
         model: Some(model.into()),
         session_id: None,
         effort: Some("high".into()),
@@ -232,7 +232,7 @@ fn an_issue_refined_worked_reviewed_twice_fixed_and_merged_lists_each_stage_and_
         for run in &stage.runs {
             if stage.stage != Stage::Merging {
                 assert!(run.role.is_some());
-                assert_eq!(run.runtime.as_deref(), Some("claude"));
+                assert_eq!(run.runtime.as_deref(), Some("golem"));
                 assert_eq!(run.effort.as_deref(), Some("high"));
             }
         }

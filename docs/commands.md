@@ -1372,7 +1372,7 @@ merging, each with its runs, oldest first. The window's Stages card reads it for
 loop works, which records no steps.
 
 ```
-{"reply":"runs","issue":{"project":"watch","key":"12"},"stages":[{"stage":"Refining","runs":[{"agent":"vimes","role":"Refiner","machine":"ankh","runtime":"claude","model":"opus","effort":"high","started_ms":1000,"ended_ms":2100,"round":0,"end":"finished","verdict":null}]}]}
+{"reply":"runs","issue":{"project":"watch","key":"12"},"stages":[{"stage":"Refining","runs":[{"agent":"vimes","role":"Refiner","machine":"ankh","runtime":"golem","model":"opus","effort":"high","started_ms":1000,"ended_ms":2100,"round":0,"end":"finished","verdict":null}]}]}
 ```
 
 A run holds its agent, role, machine, runtime, model and effort, its start and end in

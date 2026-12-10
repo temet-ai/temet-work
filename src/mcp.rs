@@ -1290,6 +1290,7 @@ mod tests {
                 "issue",
                 "notes",
                 "offerings",
+                "runs",
                 "scores",
                 "screen",
                 "search",
@@ -1302,7 +1303,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 52);
+        assert_eq!(names(Level::Act).len(), 53);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1440,6 +1441,13 @@ mod tests {
 
     fn change_show_search_and_ci_become_the_command_lines_reads_at_the_read_level() {
         let cases = [
+            (
+                "runs",
+                json!({"issue": "watch#12"}),
+                Command::Runs {
+                    issue: IssueId::new("watch", "12"),
+                },
+            ),
             (
                 "change",
                 json!({"issue": "city#12", "project": "guild", "by_commit": true}),

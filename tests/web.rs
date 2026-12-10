@@ -789,6 +789,25 @@ fn commands() -> Vec<Command> {
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             action: temet_work_core::milestone_run::Action::Pause,
         },
+        Command::Hear,
+        Command::Heard {
+            messages: Vec::new(),
+        },
+        Command::WatchSummary,
+        Command::Follow {
+            what: temet_work_core::follow::Followed::Project(watch()),
+        },
+        Command::Unfollow {
+            what: temet_work_core::follow::Followed::Project(watch()),
+        },
+        Command::Machine {
+            change: temet_work_core::machine::MachineChange::ProjectRemove { id: "watch".into() },
+        },
+        Command::Arbitrate {
+            issue: issue(),
+            text: "Which bell?".into(),
+            options: Vec::new(),
+        },
     ]
 }
 
