@@ -2530,14 +2530,14 @@ impl World {
             .values()
             .filter(|f| {
                 f.leaving
-                    && self.checkout_on(&f.project, &f.machine).is_none()
+                    && !self.checkout_listed(f)
                     && self.readers_folder_in_use(&f.project, &f.machine, None)
             })
             .map(|f| f.id.clone())
             .collect();
         let mut out = Vec::new();
         let mut gone = Vec::new();
-        let mut freed: BTreeMap<(ProjectId, MachineId), String> = BTreeMap::new();
+        let mut freed: BTreeSet<(ProjectId, MachineId, String)> = BTreeSet::new();
         for f in self.folders.values_mut().filter(|f| {
             f.leaving
                 && f.holder.is_none()
@@ -2551,7 +2551,7 @@ impl World {
                 FolderKind::Clone => None,
             };
             if let Some(c) = checkout {
-                freed.insert((f.project.clone(), f.machine.clone()), c);
+                freed.insert((f.project.clone(), f.machine.clone(), c));
             }
             match &f.kind {
                 FolderKind::Worktree { checkout } => {
@@ -2569,11 +2569,12 @@ impl World {
         for id in gone {
             self.folders.remove(&id);
         }
-        for ((project, machine), checkout) in freed {
-            if self.checkout_on(&project, &machine).is_some() {
-                continue;
-            }
-            if let Some(path) = self.readers_folder(&project) {
+        if self.readers.is_some() {
+            for (project, machine, checkout) in freed {
+                if self.checkout_path_listed(&project, &machine, &checkout) {
+                    continue;
+                }
+                let path = self.readers_folder_in(&project, &checkout);
                 out.push(Effect::RemoveReaders {
                     project,
                     machine,

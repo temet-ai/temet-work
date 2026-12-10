@@ -171,8 +171,10 @@ agent = "deep"  # the [[agent]] each role it runs is started as
 
 With `authors = "main"`, one author works in the person's own checkout, at `path`, and
 temet-work makes no worktree for authors. The project's readers on that machine still run
-in a worktree of that checkout, `readers/PROJECT`, which temet-work adds to the checkout's
-list of worktrees and fetches into, so the fetch updates the checkout's `origin/*` refs:
+in a worktree of that checkout, `.claude/worktrees/readers` (under the stage file's
+`worktrees` folder), which temet-work adds to the checkout's list of worktrees, keeps out of
+the checkout's `git status` and fetches into, so the fetch updates the checkout's `origin/*`
+refs:
 
 ```toml
 # ~/.config/temet-work/config.toml
@@ -782,20 +784,23 @@ small", has the details.
 ## Where authors work
 
 Each issue's author works in a folder of its own: a worktree, or the project's main folder.
-A refiner, reviewer, arbiter or investigator never works in one: it runs in the daemon's
-folder for its project, `readers/PROJECT` beside the event log. On a machine where the
+A refiner, reviewer, arbiter or investigator never works in one. On a machine where the
 configuration gives the project a checkout (`path`, `folders_in` or a `[[project.checkout]]`),
-that folder is a detached git worktree of the checkout, shared by all the project's readers
-there. Before each reader starts, the daemon makes it when it is missing, fetches, and puts it
-at the head of the default branch with nothing uncommitted, as it does an author's worktree
-("Worktrees", below). It runs no `setup` there, and the readers build nothing in it. A plain
-folder already at that path, as one from before readers shared a checkout, is removed first,
-but only when no other reader runs there. While another reader runs there the refresh
-removes nothing, and if it fails the new reader starts in the folder as it stands. With no
-other reader there, a refresh that fails starts no reader there for a growing delay, a minute
-at first, and holds back no other start on the machine.
-On a machine with no checkout of the project the folder is empty: the daemon makes it before
-such an agent starts and never empties it.
+it runs in `readers` in the checkout's worktrees folder (`.claude/worktrees/readers`, or under
+the `worktrees` the project's stage file sets), a detached git worktree of the checkout,
+shared by all the project's readers there. Before each reader starts, the daemon makes it when
+it is missing, fetches, and puts it at the head of the default branch with nothing
+uncommitted, as it does an author's worktree ("Worktrees", below). It runs no `setup` there,
+and the readers build nothing in it. A plain folder already at that path, as one from before
+readers shared a checkout, is removed first, but only when no other reader runs there. While
+another reader runs there the refresh removes nothing and makes the folder only when nothing
+is there, and if it fails the new reader starts in the folder as it stands. With no other
+reader there, a refresh that fails starts no reader there for a growing delay, a minute at
+first, and holds back no other start on the machine. The folder the daemon once kept for the
+project, `readers/PROJECT` beside the event log, is removed by the first such reader to start
+with no other reader running; a failed removal is listed under Problems and does not stop it.
+On a machine with no checkout of the project the folder is empty, `readers/PROJECT` beside the
+event log: the daemon makes it before such an agent starts and never empties it.
 
 Before each agent starts in a folder, the `claude` runtime marks the folder trusted
 (`hasTrustDialogAccepted`) in Claude Code's own user file, `.claude.json` in the folder
@@ -1520,7 +1525,7 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
   holds it, or that its worktree is being removed. `status --json` gives a group
   `"leaving": true`.
 - Your own checkout at `path` is left alone: the daemon only stops using it, and removes
-  the readers' worktree it made of it (`readers/PROJECT`) with `git worktree remove
+  the readers' worktree it made of it (`readers` in the worktrees folder) with `git worktree remove
   --force` and `git worktree prune`, once no reader runs there. The removal is asked for
   once; a failed one is listed under Problems, and what it left is yours.
 - Listing the item in the file again adds it back, while it is still finishing or after
@@ -1669,11 +1674,12 @@ and usage. A `temet-work` there without the command, or a machine that cannot be
 leaves the agent's last reading as it was, or its context and usage cells empty, and lists no
 problem: the reading is shown, and the loop decides nothing on it.
 
-A refiner, reviewer, arbiter or investigator on another machine runs in the daemon's folder for
-its project at the same path as on the daemon's machine (`readers/PROJECT` beside the event
-log), so that machine's user must be able to make that path. Where that machine has a checkout
-of the project, herdr-core first runs the worktree script there, which makes the folder a
-worktree of that checkout ("Where authors work", above). Then herdr-core runs
+A refiner, reviewer, arbiter or investigator on another machine runs in the readers' folder of
+its project on that machine: `readers` in the worktrees folder of its checkout there, else the
+daemon's empty folder at the same path as on the daemon's machine (`readers/PROJECT` beside
+the event log), so that machine's user must be able to make that path. Where that machine has
+a checkout of the project, herdr-core first runs the worktree script there, which makes the
+folder a worktree of that checkout ("Where authors work", above). Then herdr-core runs
 `sh -c 'mkdir -p -- "$1" && shift && { [ $# -eq 0 ] || exec "$@"; }' sh PATH`
 there, followed by the trust command when the runtime has one. It makes the folder, then
 trusts it. A folder already there is left as it is. The program is `sh`, so a failure line

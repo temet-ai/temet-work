@@ -281,7 +281,7 @@ impl World {
             .group_repos(group)
             .into_iter()
             .next()
-            .and_then(|first| self.readers_folder(&first));
+            .and_then(|first| self.readers_folder(&first, &machine));
         (machine, folder)
     }
 

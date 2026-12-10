@@ -29,13 +29,29 @@ fn reader(w: &World, role: Role, issue: &IssueId) -> Launch {
         .expect("launch")
 }
 
-/// Whether `launch` runs on this machine in the readers' folder of watch, holding
-/// no work folder.
+/// Whether `launch` runs on this machine in the daemon's empty readers' folder
+/// of watch, holding no work folder.
 fn in_readers_folder(launch: &Launch) {
+    in_readers_folder_at(launch, readers_of_watch());
+}
+
+/// Whether `launch` runs on this machine in `folder`, holding no work folder.
+fn in_readers_folder_at(launch: &Launch, folder: Option<std::path::PathBuf>) {
     assert_eq!(launch.machine, MachineId::new(LOCAL));
     assert_eq!(launch.folder, None);
-    assert_eq!(launch.brief.folder, readers_of_watch());
+    assert_eq!(launch.brief.folder, folder);
     assert_ne!(launch.brief.folder, Some("/srv/watch/w1".into()));
+}
+
+/// The worktrees folder of a project whose stage file sets none.
+fn default_worktrees() -> String {
+    crate::flow::default_facts().worktrees.unwrap_or_default()
+}
+
+/// The readers' worktree inside the checkout at [`CHECKOUT`], in the stage
+/// file's worktrees folder `worktrees`.
+fn readers_in_checkout(worktrees: &str) -> Option<std::path::PathBuf> {
+    Some(format!("{CHECKOUT}/{worktrees}/readers").into())
 }
 
 #[test]
@@ -236,9 +252,35 @@ fn a_reader_shares_a_worktree_of_a_checkout_on_its_machine_or_else_keeps_the_emp
         w.checkout_on(&watch, &MachineId::new(LOCAL)),
         Some(checkout())
     );
+    let here = MachineId::new(LOCAL);
+    assert_eq!(
+        w.readers_folder(&watch, &here),
+        readers_in_checkout(&default_worktrees())
+    );
+    assert_eq!(
+        w.readers_folder(&watch, &MachineId::new("uberwald")),
+        readers_of_watch()
+    );
+    let mut own = w.clone();
+    own.apply(&Event::ProjectFileRead {
+        project: watch.clone(),
+        commit: "5eed1e55b0a710".into(),
+        text: None,
+        briefs: [(
+            crate::flow::FILE.to_string(),
+            "[project]\nworktrees = \"wt\"\n[[stage]]\nname = \"build\"\ncheckout = \"worktree\"\n"
+                .to_string(),
+        )]
+        .into(),
+    });
+    assert_eq!(
+        own.readers_folder(&watch, &here),
+        readers_in_checkout("wt"),
+        "the stage file's worktrees folder"
+    );
     for role in [Role::Refiner, Role::Reviewer, Role::Arbiter] {
         let launch = reader(&w, role, &watch_12());
-        in_readers_folder(&launch);
+        in_readers_folder_at(&launch, readers_in_checkout(&default_worktrees()));
         assert_eq!(
             w.readers_checkout(&launch),
             Some(crate::placement::ReadersCheckout {
@@ -329,7 +371,7 @@ fn a_main_folder_is_a_checkout_no_author_gets_the_readers_folder_and_an_investig
     let launch = w
         .launch_investigator(&GroupId::new("watch"))
         .expect("launch");
-    in_readers_folder(&launch);
+    in_readers_folder_at(&launch, readers_in_checkout(&default_worktrees()));
     assert_eq!(
         w.readers_checkout(&launch).map(|r| (r.project, r.checkout)),
         Some((pid("watch"), checkout()))
@@ -394,7 +436,7 @@ fn the_readers_worktree_is_shared_as_it_stands_removed_when_unused_and_its_text_
             project: pid("watch"),
             machine: MachineId::new(LOCAL),
             checkout: CHECKOUT.into(),
-            path: format!("{READERS}/watch"),
+            path: format!("{CHECKOUT}/{}/readers", default_worktrees()),
         }),
         "{effects:?}"
     );
@@ -403,6 +445,35 @@ fn the_readers_worktree_is_shared_as_it_stands_removed_when_unused_and_its_text_
             |e| matches!(e, Effect::RemoveWorktree { folder, .. } if *folder == FolderId::new("w2"))
         ),
         "{effects:?}"
+    );
+
+    let mut w = with_a_checkout_here();
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("w3"),
+        project: pid("watch"),
+        machine: MachineId::new(LOCAL),
+        path: "/srv/temet-work/worktrees/watch/3".into(),
+        kind: crate::model::FolderKind::Worktree {
+            checkout: "/home/vimes/other-watch".into(),
+        },
+    });
+    let effects = w.apply(&Event::FolderRemoved {
+        folder: FolderId::new("w2"),
+    });
+    let freed: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::RemoveReaders { checkout, path, .. } => {
+                Some((checkout.as_str(), path.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    let inside = format!("{CHECKOUT}/{}/readers", default_worktrees());
+    assert_eq!(
+        freed,
+        vec![(CHECKOUT, inside.as_str())],
+        "another checkout stays listed, and the freed one takes its readers' worktree: {effects:?}"
     );
 
     let mut w = with_a_checkout_here();

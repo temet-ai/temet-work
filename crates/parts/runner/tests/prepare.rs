@@ -1368,30 +1368,41 @@ fn is_done(said: &Option<runner::prepare::Said>) -> bool {
     matches!(said, Some(runner::prepare::Said::Done { .. }))
 }
 
-/// The readers' folder of watch in the folder `name` under the test's folder,
-/// and that folder.
+/// The readers' folder `name` in the checkout's default worktrees folder, and
+/// that folder; `readers` is the name the daemon gives it.
 fn readers_of_watch(r: &Repos, name: &str) -> (PathBuf, PathBuf) {
-    let readers = r.root.join(name);
-    (readers.join("watch"), readers)
+    let worktrees = r.watch.join(".claude/worktrees");
+    (worktrees.join(name), worktrees)
 }
 
-/// The program that makes and refreshes the readers' folder of watch in `name`.
+/// The program that makes and refreshes the readers' folder `name` of watch.
 fn readers_folder(r: &Repos, name: &str) -> Program {
-    let (path, readers) = readers_of_watch(r, name);
+    let (path, worktrees) = readers_of_watch(r, name);
     runner::prepare::readers_folder(
         &r.watch.display().to_string(),
         &path.display().to_string(),
-        &readers.display().to_string(),
+        &worktrees.display().to_string(),
     )
 }
 
-/// The program that refreshes the readers' folder of watch in `name` while
-/// readers run in it.
+/// The program that refreshes the readers' folder `name` of watch while readers
+/// run in it.
 fn refresh_readers_folder(r: &Repos, name: &str) -> Program {
-    let (path, _) = readers_of_watch(r, name);
+    let (path, worktrees) = readers_of_watch(r, name);
     runner::prepare::refresh_readers_folder(
         &r.watch.display().to_string(),
         &path.display().to_string(),
+        &worktrees.display().to_string(),
+    )
+}
+
+/// The program that removes the old readers' folder `old` of the daemon's
+/// readers' folder `root`.
+fn remove_old_readers_folder(r: &Repos, old: &Path, root: &Path) -> Program {
+    runner::prepare::remove_old_readers_folder(
+        &r.watch.display().to_string(),
+        &old.display().to_string(),
+        &root.display().to_string(),
     )
 }
 
@@ -1412,7 +1423,16 @@ fn a_readers_folder_is_a_worktree_at_origins_head_moved_on_to_a_newer_one_while_
     );
     assert!(!path.join(".git").exists(), "still a plain folder");
     std::fs::remove_dir_all(&path).expect("rm");
-    assert!(is_done(&verdict(&r, &readers_folder(&r, "in-use"))));
+    assert!(
+        is_done(&verdict(&r, &refresh_readers_folder(&r, "in-use"))),
+        "one in use finds nothing at the place and makes the worktree"
+    );
+    assert!(worktree_of_checkout(&r, &path));
+    assert_eq!(
+        git(&r.watch, &["status", "--porcelain"]),
+        "",
+        "the worktrees folder is kept out of the checkout's status"
+    );
     let head = r.push_to_origin("The Night Watch, at Pseudopolis Yard\n");
     assert_eq!(
         verdict(&r, &refresh_readers_folder(&r, "in-use")),
@@ -1447,6 +1467,31 @@ fn a_readers_folder_is_a_worktree_at_origins_head_moved_on_to_a_newer_one_while_
     assert!(is_done(&verdict(&r, &readers_folder(&r, "plain"))));
     assert!(detached_at(&path, &head));
     assert_eq!(read(&path, "README").as_deref(), Some(newer));
+    assert_eq!(git(&r.watch, &["status", "--porcelain"]), "");
+
+    let old_root = r.root.join("old-readers");
+    let old = old_root.join("watch");
+    let new = readers_of_watch(&r, "plain").0;
+    let wt = old.to_str().expect("utf-8");
+    git(&r.watch, &["worktree", "add", "--quiet", "--detach", wt]);
+    assert!(listed(&r.watch, &old));
+    assert!(is_done(&verdict(
+        &r,
+        &remove_old_readers_folder(&r, &old, &old_root)
+    )));
+    assert!(!old.exists() && !listed(&r.watch, &old), "the old worktree");
+    assert!(new.exists() && listed(&r.watch, &new), "the new one stays");
+    put(&old, "notes.txt", "the dragon\n");
+    assert!(is_done(&verdict(
+        &r,
+        &remove_old_readers_folder(&r, &old, &old_root)
+    )));
+    assert!(!old.exists(), "a plain old folder goes too");
+    assert!(is_done(&verdict(
+        &r,
+        &remove_old_readers_folder(&r, &old, &old_root)
+    )));
+    assert!(old_root.exists(), "the readers' folder of the daemon stays");
 }
 
 #[test]
