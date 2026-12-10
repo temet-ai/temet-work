@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+# bash, because dash drops environment variables whose names hold a hyphen, such as
+# CARGO_BIN_EXE_temet-work, which integration tests read at compile time.
 # The rustc wrapper cargo runs for this repository (build.rustc-wrapper in .cargo/config.toml).
 # With sccache on PATH it compiles through sccache, whose cache is shared by every checkout
 # and worktree on the machine, so a new worktree's first build takes the dependencies that
