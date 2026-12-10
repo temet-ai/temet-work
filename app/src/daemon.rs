@@ -1,7 +1,8 @@
-//! Plumbing: the daemon's view, followed over its socket with `watch` on one connection and kept
-//! in an entity the window observes, marked stale and reconnected with [`Backoff`] when the
-//! connection fails. Commands go as a person's request with [`send`]. It draws nothing.
+//! Plumbing: the daemon's summary, plus the projects and issues the window follows, read over
+//! one `watch_summary` connection into an entity the window observes; marked stale and
+//! reconnected with [`Backoff`] when it fails. Commands go with [`send`]. It draws nothing.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -11,10 +12,11 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use futures_channel::{mpsc, oneshot};
-use gpui::{BackgroundExecutor, Context, FutureExt, Task, Timeout};
+use gpui::{BackgroundExecutor, Context, EventEmitter, FutureExt, Task, Timeout};
 use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
+use temet_work_core::follow::{Change, Followed, Key, Mirror};
 use temet_work_core::launch::person_token_path;
 use temet_work_core::{Command, Reply, Request, View};
 
@@ -44,8 +46,8 @@ pub enum Problem {
         /// How long the ask waited.
         within: Duration,
     },
-    /// The daemon does not know `watch`, the request the app follows the view with. The app
-    /// and the daemon ship together, so this daemon is older than the app; the app asks it
+    /// The daemon does not know `watch_summary`, the request the app follows the state with. The
+    /// app and the daemon ship together, so this daemon is older than the app; the app asks it
     /// nothing more.
     DaemonTooOld,
 }
@@ -72,22 +74,37 @@ impl fmt::Display for Problem {
             }
             Self::NoAnswer { within } => write!(f, "no answer within {} ms", within.as_millis()),
             Self::DaemonTooOld => f.write_str(
-                "the daemon is too old for this app: it does not know `watch`. Update the daemon",
+                "the daemon is too old for this app: it does not know `watch_summary`. Update the daemon",
             ),
         }
     }
 }
 
-/// The daemon's view as the app last read it. Observers are notified only when what it holds
-/// changes, so a view sent again unchanged does not redraw the window.
+/// What the entity says to the window's parts when the daemon sent something that changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DaemonEvent {
+    /// The items at these keys changed, in the order the daemon sent them.
+    Touched(Vec<Key>),
+}
+
+/// The daemon's state as the app last read it: what its summary and what the window follows
+/// say. Observers are notified only when what it holds changes, so a change sent again does not
+/// redraw the window.
 pub struct Daemon {
     path: PathBuf,
+    mirror: Mirror,
     view: Option<View>,
     problem: Option<Problem>,
-    /// The loop that follows the view. Dropping the entity drops it, which closes the
+    /// What the window follows now, which a new connection asks for again once it is answered.
+    wants: BTreeSet<Followed>,
+    /// Where the lines to the daemon on the current connection go.
+    lines: Option<std::sync::mpsc::Sender<String>>,
+    /// The loop that follows the state. Dropping the entity drops it, which closes the
     /// connection.
     _follows: Task<()>,
 }
+
+impl EventEmitter<DaemonEvent> for Daemon {}
 
 impl Daemon {
     /// Asks the daemon at the socket this process's environment names, by the core's rule
@@ -102,19 +119,22 @@ impl Daemon {
         Self::at(path, cx)
     }
 
-    /// Follows the view of the daemon at `path`: the first view within [`FIRST_VIEW_DEADLINE`]
-    /// on the executor's clock, then each one the daemon sends, and a new connection after a
-    /// [`Backoff`] wait when one fails or ends.
+    /// Follows the summary of the daemon at `path`: the first answer within
+    /// [`FIRST_VIEW_DEADLINE`] on the executor's clock, then each change the daemon sends, and
+    /// a new connection after a [`Backoff`] wait when one fails or ends.
     pub fn at(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let socket = path.clone();
         let follows = cx.spawn(async move |this, cx| {
             let mut backoff = Backoff::new();
             loop {
                 let executor = cx.background_executor().clone();
-                let (following, mut views) = match follow(&socket, FIRST_VIEW_DEADLINE) {
+                let (following, mut views, lines) = match follow(&socket, FIRST_VIEW_DEADLINE) {
                     Ok(followed) => followed,
                     Err(problem) => {
-                        if this.update(cx, |d, cx| d.take(Err(problem), cx)).is_err() {
+                        if this
+                            .update(cx, |d, cx| d.take(Err(problem), false, cx))
+                            .is_err()
+                        {
                             return;
                         }
                         executor.timer(backoff.wait()).await;
@@ -133,7 +153,8 @@ impl Daemon {
                     }),
                     Ok(Some(Err(Problem::Refused { why }))) if unknown_watch(&why) => {
                         drop(following);
-                        let _ = this.update(cx, |d, cx| d.take(Err(Problem::DaemonTooOld), cx));
+                        let _ =
+                            this.update(cx, |d, cx| d.take(Err(Problem::DaemonTooOld), false, cx));
                         return;
                     }
                     Ok(Some(answer)) => answer,
@@ -142,19 +163,26 @@ impl Daemon {
                 if following_on {
                     backoff.reset();
                 }
-                if this.update(cx, |d, cx| d.take(first, cx)).is_err() {
+                if this
+                    .update(cx, |d, cx| {
+                        d.lines = Some(lines);
+                        d.take(first, true, cx);
+                        d.ask_again();
+                    })
+                    .is_err()
+                {
                     return;
                 }
                 if following_on {
                     while let Some(answer) = next(&mut views).await {
-                        if this.update(cx, |d, cx| d.take(answer, cx)).is_err() {
+                        if this.update(cx, |d, cx| d.take(answer, false, cx)).is_err() {
                             return;
                         }
                     }
                     let gone = Err(Problem::Unreadable {
                         why: "the daemon closed the connection".into(),
                     });
-                    if this.update(cx, |d, cx| d.take(gone, cx)).is_err() {
+                    if this.update(cx, |d, cx| d.take(gone, false, cx)).is_err() {
                         return;
                     }
                 }
@@ -164,8 +192,11 @@ impl Daemon {
         });
         Self {
             path,
+            mirror: Mirror::default(),
             view: None,
             problem: None,
+            wants: BTreeSet::new(),
+            lines: None,
             _follows: follows,
         }
     }
@@ -175,12 +206,18 @@ impl Daemon {
         &self.path
     }
 
-    /// The last view the daemon sent; `None` before the first.
+    /// The state the daemon last sent, as a view of what the window follows; `None` before the
+    /// first answer.
     pub fn view(&self) -> Option<&View> {
         self.view.as_ref()
     }
 
-    /// Why the last connection or ask failed; `None` since a good view.
+    /// The items the daemon last sent.
+    pub fn mirror(&self) -> &Mirror {
+        &self.mirror
+    }
+
+    /// Why the last connection or ask failed; `None` since a good answer.
     pub fn problem(&self) -> Option<&Problem> {
         self.problem.as_ref()
     }
@@ -190,20 +227,67 @@ impl Daemon {
         self.view.is_some() && self.problem.is_some()
     }
 
-    fn take(&mut self, answer: Result<View, Problem>, cx: &mut Context<Self>) {
-        let changed = match answer {
-            Ok(view) => {
-                let changed = self.problem.is_some() || self.view.as_ref() != Some(&view);
-                self.view = Some(view);
+    /// What the window follows now.
+    pub fn wants(&self) -> &BTreeSet<Followed> {
+        &self.wants
+    }
+
+    /// Asks the daemon to send `what` too (`on`), or no more of it, as soon as the connection
+    /// is answered and on each new one. Asking for what is followed already asks nothing.
+    pub fn follow(&mut self, what: Followed, on: bool) {
+        let changed = if on {
+            self.wants.insert(what.clone())
+        } else {
+            self.wants.remove(&what)
+        };
+        if changed {
+            self.say(&what, on);
+        }
+    }
+
+    fn say(&self, what: &Followed, on: bool) {
+        let command = if on {
+            Command::Follow { what: what.clone() }
+        } else {
+            Command::Unfollow { what: what.clone() }
+        };
+        if let (Some(lines), Ok(line)) = (
+            &self.lines,
+            serde_json::to_string(&Request::new(None, command)),
+        ) {
+            let _ = lines.send(line);
+        }
+    }
+
+    fn ask_again(&self) {
+        for what in &self.wants {
+            self.say(what, true);
+        }
+    }
+
+    fn take(&mut self, answer: Result<Vec<Change>, Problem>, first: bool, cx: &mut Context<Self>) {
+        let (changed, touched) = match answer {
+            Ok(changes) => {
+                if first {
+                    self.mirror = Mirror::default();
+                }
+                let touched = self.mirror.apply(&changes);
+                let changed = self.problem.is_some() || self.view.is_none() || !touched.is_empty();
+                if changed {
+                    self.view = Some(self.mirror.view());
+                }
                 self.problem = None;
-                changed
+                (changed, touched)
             }
             Err(problem) => {
                 let changed = self.problem.as_ref() != Some(&problem);
                 self.problem = Some(problem);
-                changed
+                (changed, Vec::new())
             }
         };
+        if !touched.is_empty() {
+            cx.emit(DaemonEvent::Touched(touched));
+        }
         if changed {
             cx.notify();
         }
@@ -247,6 +331,7 @@ pub async fn send_with(
         | Reply::Text { .. }
         | Reply::Leases { .. }
         | Reply::Heard { .. }
+        | Reply::Changed { .. }
         | Reply::Health { .. } => Err(Problem::Unreadable {
             why: "data in place of the command's answer".into(),
         }),
@@ -265,9 +350,9 @@ pub fn person_token(file: &Path) -> Option<String> {
     Some(text.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// What the follower's reading thread hands over: each view the daemon sends, or why a line
+/// What the follower's reading thread hands over: each change the daemon sends, or why a line
 /// was not one.
-type Sent = Result<View, Problem>;
+type Sent = Result<Vec<Change>, Problem>;
 
 /// The connection a follower reads, shut down when it is dropped so its reading thread ends.
 struct Following(UnixStream);
@@ -278,10 +363,10 @@ impl Drop for Following {
     }
 }
 
-/// Whether a refusal says the daemon does not know `watch`, as one from before it says of a
-/// request it cannot read.
+/// Whether a refusal says the daemon does not know `watch_summary`, as one from before it says
+/// of a request it cannot read.
 fn unknown_watch(why: &str) -> bool {
-    why.contains("unknown variant `watch`")
+    why.contains("unknown variant `watch_summary`")
 }
 
 /// The waits between tries to connect: [`RECONNECT_FROM`], then twice as long after each try
@@ -323,17 +408,27 @@ async fn next(views: &mut mpsc::UnboundedReceiver<Sent>) -> Option<Sent> {
     std::future::poll_fn(|cx| futures_core::Stream::poll_next(Pin::new(&mut *views), cx)).await
 }
 
-/// Connects to the socket at `path`, asks to follow the view, and hands each reply to the
-/// returned channel from a thread of its own: the first within `deadline` in real time, the
-/// later ones as they come. The channel ends when the connection does.
+/// Connects to the socket at `path`, asks to follow the summary, and hands each reply to the
+/// returned channel from a thread of its own: the first within `deadline`, the later ones as
+/// they come. Lines sent to the returned sender are written by a thread of its own.
 fn follow(
     path: &Path,
     deadline: Duration,
-) -> Result<(Following, mpsc::UnboundedReceiver<Sent>), Problem> {
+) -> Result<
+    (
+        Following,
+        mpsc::UnboundedReceiver<Sent>,
+        std::sync::mpsc::Sender<String>,
+    ),
+    Problem,
+> {
     let stream = UnixStream::connect(path).map_err(|_| Problem::NoSocket {
         path: path.to_path_buf(),
     })?;
     let mine = stream
+        .try_clone()
+        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
+    let writing = stream
         .try_clone()
         .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
     let (sent, views) = mpsc::unbounded();
@@ -341,7 +436,18 @@ fn follow(
         .name("temet-work-follow".into())
         .spawn(move || read_views(&stream, deadline, &sent))
         .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
-    Ok((Following(mine), views))
+    let (lines, to_write) = std::sync::mpsc::channel::<String>();
+    std::thread::Builder::new()
+        .name("temet-work-follow-lines".into())
+        .spawn(move || {
+            for line in to_write {
+                if writeln!(&writing, "{line}").is_err() {
+                    return;
+                }
+            }
+        })
+        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
+    Ok((Following(mine), views, lines))
 }
 
 /// The follower's reading thread: sends the `watch` request, then reads reply lines until the
@@ -356,7 +462,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
     let ask = || -> Result<(), Problem> {
         stream.set_write_timeout(Some(deadline)).map_err(failed)?;
         stream.set_read_timeout(Some(deadline)).map_err(failed)?;
-        let request = Request::new(None, Command::Watch);
+        let request = Request::new(None, Command::WatchSummary);
         let line = serde_json::to_string(&request)
             .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
         writeln!(&*stream, "{line}").map_err(failed)
@@ -392,7 +498,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             let _ = stream.set_read_timeout(None);
         }
         let answer = match serde_json::from_str::<Reply>(&line) {
-            Ok(Reply::View { view }) => Ok(view),
+            Ok(Reply::Changed { changes, .. }) => Ok(changes),
             Ok(
                 Reply::Workflow { .. }
                 | Reply::Steps { .. }
@@ -405,10 +511,11 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             ) if !was_first => continue,
             Ok(Reply::Refused { why }) => Err(Problem::Refused { why }),
             Ok(Reply::Done { text }) => Err(Problem::Unreadable {
-                why: format!("a done reply in place of a view: {text}"),
+                why: format!("a done reply in place of the summary: {text}"),
             }),
             Ok(
-                Reply::Repo { .. }
+                Reply::View { .. }
+                | Reply::Repo { .. }
                 | Reply::Pull { .. }
                 | Reply::Write { .. }
                 | Reply::Workflow { .. }
@@ -420,8 +527,8 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Heard { .. }
                 | Reply::Health { .. },
             ) => Err(Problem::Unreadable {
-                why: "a repository's state, a write, a workflow, steps, notes or leases in place \
-                      of a view"
+                why: "a view, a repository's state, a write, a workflow, steps, notes or leases \
+                      in place of the summary's changes"
                     .into(),
             }),
             Err(e) => Err(Problem::Unreadable { why: e.to_string() }),

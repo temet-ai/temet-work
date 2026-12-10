@@ -2,16 +2,18 @@
 //! and the issues as a board or a list in the middle, the issue open in the pane at the right,
 //! and the status row. The pane's actions menu and Add project send the daemon a person's requests.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, Context, FocusHandle, IntoElement, ParentElement, Pixels, Render, SharedString, Task,
-    WeakEntity, Window,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Pixels,
+    Point, Render, SharedString, Task, WeakEntity, Window,
 };
 use temet_work_core::Command;
-use temet_work_core::ids::{AgentId, IssueId};
+use temet_work_core::follow::Followed;
+use temet_work_core::ids::{AgentId, IssueId, ProjectId};
 use temet_work_core::model::Check;
 use temet_work_core::view::StageWord;
 
@@ -24,10 +26,12 @@ use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::{Status, StatusTag};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::property_list::{PropertyItem, PropertyLink};
-use crate::components::motion::{self, Change};
+use crate::components::motion::{self, Change, Places};
+use crate::components::nav::bracket::Piece;
+use crate::components::nav::project_colour::ProjectColour;
 use crate::components::surfaces::app_shell::AppShell;
 use crate::components::surfaces::status_bar::StatusBar;
-use crate::composites::board::stage_board::{BoardLane, StageBoard};
+use crate::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard, board_card};
 use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
 use crate::composites::daemon::problem_list::{Problem, ProblemList};
 use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
@@ -35,18 +39,21 @@ use crate::composites::issues::issue_card::Dismiss;
 use crate::composites::issues::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
-use crate::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable, key_column};
+use crate::composites::issues::issue_table::{
+    GroupBy, IssueSummary, IssueTable, OnSelect, RowTable, issue_row, key_column,
+};
 use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::issues::review_rounds::ReviewRound;
 use crate::composites::milestones::milestone_panel::MilestonePanel;
 use crate::composites::navigation::group_list::{GroupList, GroupListGroup};
 use crate::composites::navigation::page_header::{PageFact, PageHeader};
 use crate::composites::navigation::side_nav::{
-    SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
+    self, SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
 };
 use crate::composites::projects::add_project_dialog::{
     self, AddDraft, AddEvent, AddProjectDialog, AddScreen, AddSending,
 };
+use crate::pages::part::{Build, Counts, Part, Slot};
 
 /// What the Project page shows, in the shape of its parts' props.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -462,6 +469,28 @@ pub struct Project {
     /// The projects and areas the person dragged to another place in SideNav, in order. The
     /// window holds them, for as long as it runs; the daemon does not know of them.
     nav_moves: Vec<NavMove>,
+    /// Whether a part's facts may differ from what the page holds: the next draw takes them.
+    dirty: bool,
+    /// The page's parts, each made when the page first needs it.
+    parts: Parts,
+    /// What the page drew itself, apart from its parts, when it last drew.
+    drawn_page: Option<PageFacts>,
+    /// Tells the daemon which project and issue the window follows; none on sample data.
+    follow: Option<Follow>,
+    /// The project and issue the window follows now.
+    following: Following,
+    /// The project and issue `follow` was last told of.
+    told: Following,
+}
+
+/// Tells the daemon to follow a project or an issue (true), or to stop (false).
+pub type Follow = Rc<dyn Fn(Followed, bool, &mut App)>;
+
+/// The project and the issue the window follows.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Following {
+    project: Option<ProjectId>,
+    issue: Option<IssueId>,
 }
 
 /// A project or an area the person dragged to another place in SideNav.
@@ -501,6 +530,12 @@ impl Project {
             stops: HashMap::new(),
             hold: HoldState::default(),
             nav_moves: Vec::new(),
+            dirty: true,
+            parts: Parts::default(),
+            drawn_page: None,
+            follow: None,
+            following: Following::default(),
+            told: Following::default(),
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -521,6 +556,7 @@ impl Project {
     /// chose stays: the issue open in the pane or the pane closed, View, Group by and the tab.
     /// The first view the page gets opens its first issue.
     pub fn set_view(&mut self, view: Option<ProjectView>) {
+        self.dirty = true;
         self.blank = view.is_none();
         self.view = view.unwrap_or_default();
         if !self.blank && !self.opened {
@@ -555,9 +591,11 @@ impl Project {
             return false;
         }
         self.chosen = Some(id.clone());
+        self.following.project = Some(ProjectId::new(id.to_string()));
         if &self.view.project != id {
             self.close();
             self.actions_open = false;
+            self.dirty = true;
             if let Some(source) = self.source.clone() {
                 let view = source(Some(id));
                 self.set_view(view);
@@ -607,6 +645,7 @@ impl Project {
 
     pub fn set_nav_collapsed(&mut self, collapsed: bool) {
         self.nav_collapsed = collapsed;
+        self.dirty = true;
     }
 
     /// The person's stop of agent `id`: on its way, or why it failed.
@@ -637,6 +676,7 @@ impl Project {
             pending: Some(command),
             ..HoldState::default()
         };
+        self.dirty = true;
         let task = sender(
             match command {
                 HoldCommand::Hold => Command::Hold,
@@ -648,7 +688,7 @@ impl Project {
             let answer = task.await;
             page.update(cx, |page, cx| {
                 page.hold_answered(command, answer);
-                cx.notify();
+                page.apply(cx);
             })
             .ok();
         })
@@ -657,6 +697,7 @@ impl Project {
 
     /// The daemon's answer to a hold or resume.
     pub fn hold_answered(&mut self, command: HoldCommand, answer: Result<String, String>) {
+        self.dirty = true;
         self.hold = HoldState::default();
         let daemon = &mut self.view.daemon;
         let held = match &answer {
@@ -683,6 +724,7 @@ impl Project {
     /// daemon answers, then "Stopped by you", or "Not stopped" with the daemon's reason under it.
     pub fn stop_agent(&mut self, id: &SharedString, cx: &mut Context<Self>) {
         self.actions_open = false;
+        self.dirty = true;
         let Some(sender) = self.sender.clone() else {
             self.stop_answered(
                 id,
@@ -697,6 +739,7 @@ impl Project {
                 error: None,
             },
         );
+        self.dirty = true;
         let task = sender(
             Command::Stop {
                 agent: AgentId::new(id.to_string()),
@@ -708,7 +751,7 @@ impl Project {
             let answer = task.await;
             page.update(cx, |page, cx| {
                 page.stop_answered(&id, answer);
-                cx.notify();
+                page.apply(cx);
             })
             .ok();
         })
@@ -717,6 +760,7 @@ impl Project {
 
     /// The daemon's answer to the stop of agent `id`.
     pub fn stop_answered(&mut self, id: &SharedString, answer: Result<String, String>) {
+        self.dirty = true;
         match answer {
             Ok(_) => {
                 self.stops.remove(id);
@@ -748,6 +792,7 @@ impl Project {
     /// the answer shows in a toast.
     pub fn start_again(&mut self, key: &SharedString, cx: &mut Context<Self>) {
         self.actions_open = false;
+        self.dirty = true;
         let Some(issue) = self.view.details.get(key).and_then(|d| d.id.clone()) else {
             return;
         };
@@ -784,6 +829,7 @@ impl Project {
 
     /// Moves a project in SideNav to where the person dropped it, for as long as the window runs.
     pub fn move_nav_project(&mut self, id: &SharedString, to: &SideNavPlace) {
+        self.dirty = true;
         self.nav_moves
             .push(NavMove::Project(id.clone(), to.clone()));
     }
@@ -791,6 +837,7 @@ impl Project {
     /// Moves an area's card in SideNav before another (last when none), for as long as the
     /// window runs.
     pub fn move_nav_area(&mut self, id: &SharedString, before: Option<&SharedString>) {
+        self.dirty = true;
         self.nav_moves
             .push(NavMove::Area(id.clone(), before.cloned()));
     }
@@ -834,6 +881,8 @@ impl Project {
         }
         self.selected = Some(key.clone());
         self.tab = tab;
+        self.following.issue = self.view.details.get(key).and_then(|d| d.id.clone());
+        self.dirty = true;
         true
     }
 
@@ -843,6 +892,8 @@ impl Project {
         self.previous = None;
         self.previous_tab = None;
         self.left_at = None;
+        self.following.issue = None;
+        self.dirty = true;
     }
 
     /// Notes which issue the pane closes as another opens, once a frame. The one it drew last
@@ -883,6 +934,7 @@ impl Project {
 
     pub fn set_tab(&mut self, tab: IssueTab) {
         self.tab = Some(tab);
+        self.dirty = true;
     }
 
     pub fn mode(&self) -> ViewMode {
@@ -891,6 +943,7 @@ impl Project {
 
     pub fn set_mode(&mut self, mode: ViewMode) {
         self.mode = mode;
+        self.dirty = true;
     }
 
     pub fn grouping(&self) -> Grouping {
@@ -899,6 +952,7 @@ impl Project {
 
     pub fn set_grouping(&mut self, grouping: Grouping) {
         self.grouping = grouping;
+        self.dirty = true;
     }
 
     /// Sends the page's commands to the daemon with `sender`.
@@ -909,6 +963,52 @@ impl Project {
         self.sender = Some(Rc::new(sender));
     }
 
+    /// Tells the daemon with `follow` which project and issue the window follows: an issue while
+    /// its pane is open, and the project on screen once [`Project::follow_shown`] or a choice of
+    /// one names it. Each change is told once, after the work of the person's action.
+    pub fn set_follow(&mut self, follow: impl Fn(Followed, bool, &mut App) + 'static) {
+        self.follow = Some(Rc::new(follow));
+    }
+
+    /// Follows the project the page shows, unless the window follows one already or the page
+    /// has no view.
+    pub fn follow_shown(&mut self, cx: &mut App) {
+        if self.following.project.is_none() && !self.blank {
+            self.following.project = Some(ProjectId::new(self.view.project.to_string()));
+        }
+        self.tell_follow(cx);
+    }
+
+    /// Tells `follow` what the window follows now, when it differs from what it was told last:
+    /// the issue it stops following first, then the project, then the issue it follows.
+    fn tell_follow(&mut self, cx: &mut App) {
+        let Some(follow) = self.follow.clone() else {
+            return;
+        };
+        if self.told == self.following {
+            return;
+        }
+        let was = std::mem::replace(&mut self.told, self.following.clone());
+        let now = self.following.clone();
+        let mut calls = Vec::new();
+        let issue_changed = was.issue != now.issue;
+        if issue_changed && let Some(issue) = was.issue {
+            calls.push((Followed::Issue(issue), false));
+        }
+        if was.project != now.project {
+            calls.extend(was.project.map(|p| (Followed::Project(p), false)));
+            calls.extend(now.project.map(|p| (Followed::Project(p), true)));
+        }
+        if issue_changed && let Some(issue) = now.issue {
+            calls.push((Followed::Issue(issue), true));
+        }
+        cx.defer(move |cx| {
+            for (followed, on) in calls {
+                follow(followed, on, cx);
+            }
+        });
+    }
+
     /// Whether the selected issue's actions menu is open.
     pub fn actions_open(&self) -> bool {
         self.actions_open
@@ -917,6 +1017,7 @@ impl Project {
     /// Opens or closes the selected issue's actions menu.
     pub fn set_actions_open(&mut self, open: bool) {
         self.actions_open = open;
+        self.dirty = true;
     }
 
     /// The command that moves the selected issue to `stage`, when the daemon gave its id.
@@ -969,6 +1070,7 @@ impl Project {
     /// [`Project::move_to`] does for the selected issue.
     pub fn move_issue(&mut self, key: &SharedString, stage: Stage, cx: &mut Context<Self>) {
         self.actions_open = false;
+        self.dirty = true;
         if let Some(command) = self.move_command_for(key, stage) {
             self.send(command, None, cx);
         }
@@ -1016,6 +1118,7 @@ impl Project {
         cx: &mut Context<Self>,
     ) {
         self.actions_open = false;
+        self.dirty = true;
         let Some(command) = self.agent_command_for(key, verb, agent) else {
             return;
         };
@@ -1074,6 +1177,7 @@ impl Project {
     /// gave no id.
     pub fn open_refine(&mut self, key: &SharedString) {
         self.actions_open = false;
+        self.dirty = true;
         let Some(issue) = self
             .view
             .milestones
@@ -1387,7 +1491,7 @@ fn actions_for(
             refine_page
                 .update(cx, |p, cx| {
                     p.open_refine(&refine_key);
-                    cx.notify();
+                    p.changed(cx);
                 })
                 .ok();
         });
@@ -1400,7 +1504,7 @@ fn actions_for(
                 done(window, cx);
                 page.update(cx, |p, cx| {
                     p.move_issue(&key, stage, cx);
-                    cx.notify();
+                    p.changed(cx);
                 })
                 .ok();
             },
@@ -1418,7 +1522,7 @@ fn actions_for(
             done(window, cx);
             page.update(cx, |p, cx| {
                 p.send_agent_for(&key, verb, agent, cx);
-                cx.notify();
+                p.changed(cx);
             })
             .ok();
         };
@@ -1455,7 +1559,7 @@ fn stop_and_start(
             stop_done(window, cx);
             stop.update(cx, |p, cx| {
                 p.stop_agent(agent, cx);
-                cx.notify();
+                p.changed(cx);
             })
             .ok();
         },
@@ -1469,7 +1573,7 @@ fn stop_and_start(
             start
                 .update(cx, |p, cx| {
                     p.start_again(&key, cx);
-                    cx.notify();
+                    p.changed(cx);
                 })
                 .ok();
         });
@@ -1477,9 +1581,616 @@ fn stop_and_start(
     actions
 }
 
+/// SideNav's facts: the areas and projects with each agent by its id alone, whose row a part of
+/// its own draws.
+#[derive(Clone, PartialEq)]
+struct NavFacts {
+    blank: bool,
+    areas: Vec<SideNavArea>,
+    projects: Vec<SideNavProject>,
+    selected: SharedString,
+    here: bool,
+    collapsed: bool,
+}
+
+/// An agent's row in SideNav: the agent, its project's colour and its piece of the bracket.
+#[derive(Clone, PartialEq)]
+struct AgentFacts {
+    agent: SideNavAgent,
+    colour: ProjectColour,
+    piece: Piece,
+}
+
+/// The page head: the project's name and where it lives, and the View and Group by chosen.
+#[derive(Clone, PartialEq)]
+struct HeaderFacts {
+    title: SharedString,
+    facts: Vec<PageFact>,
+    mode: ViewMode,
+    grouping: Grouping,
+}
+
+/// The status row: the daemon's line, whether it answers, and the person's hold or resume.
+#[derive(Clone, PartialEq)]
+struct StatusFacts {
+    daemon: DaemonView,
+    answering: bool,
+    hold: HoldState,
+}
+
+/// The board: its lanes, the issue open in the pane, and whether the pane lies over it.
+#[derive(Clone, PartialEq)]
+struct BoardFacts {
+    lanes: Vec<BoardLane>,
+    selected: Option<SharedString>,
+    pane_over: bool,
+}
+
+/// An issue's card on the board: the issue in its lane, whether it is open in the pane, and
+/// whether it has an actions menu.
+#[derive(Clone, PartialEq)]
+struct CardFacts {
+    issue: BoardIssue,
+    lane: SharedString,
+    selected: bool,
+    menu: bool,
+}
+
+/// A panel of the list: its milestone's figures, or the summary of all issues, and its issues
+/// by their keys, stages, groups and milestones alone, whose rows parts of their own draw.
+#[derive(Clone, PartialEq)]
+struct PanelFacts {
+    table: SharedString,
+    name: SharedString,
+    due: Option<SharedString>,
+    done: Option<usize>,
+    total: Option<usize>,
+    note: Option<SharedString>,
+    summary: Option<SharedString>,
+    issues: Vec<IssueSummary>,
+    key_width: Pixels,
+    any_agent: bool,
+    by: Option<GroupBy>,
+}
+
+/// An issue's row in the list: the issue, whether it is open in the pane, and what its table
+/// gives it.
+#[derive(Clone, PartialEq)]
+struct RowFacts {
+    issue: IssueSummary,
+    selected: bool,
+    table: RowTable,
+}
+
+/// The issue open in the pane: its row and what its pane shows, the open tab, whether its
+/// actions menu is open, and the issue the pane held before while it closes.
+#[derive(Clone, PartialEq)]
+struct PaneFacts {
+    issue: IssueSummary,
+    detail: IssueDetail,
+    tab: Option<IssueTab>,
+    actions_open: bool,
+    before: Option<(IssueSummary, IssueDetail, Option<IssueTab>)>,
+}
+
+/// What the page draws itself around its parts, which a view can change without a person.
+#[derive(Clone, PartialEq)]
+struct PageFacts {
+    blank: bool,
+    notice: Option<Notice>,
+    newer_build: Option<Notice>,
+    problems: Vec<Problem>,
+    mode: ViewMode,
+    grouping: Grouping,
+    shown: Option<SharedString>,
+    panels: Vec<SharedString>,
+}
+
+/// The board's layout and where a drag takes hold, which its cards draw in.
+type Wiring = Rc<RefCell<Option<(Places, Rc<Cell<Point<Pixels>>>)>>>;
+
+/// Parts by their keys, shared with the part that places them.
+type Keyed<F> = Rc<RefCell<HashMap<SharedString, Entity<Part<F>>>>>;
+
+/// The page's parts. Those of a View not on show are dropped, and made again when it is.
+#[derive(Default)]
+struct Parts {
+    nav: Option<Entity<Part<NavFacts>>>,
+    agents: Keyed<AgentFacts>,
+    header: Option<Entity<Part<HeaderFacts>>>,
+    status: Option<Entity<Part<StatusFacts>>>,
+    pane: Option<Entity<Part<PaneFacts>>>,
+    board: Option<Entity<Part<BoardFacts>>>,
+    cards: Keyed<CardFacts>,
+    /// The board's layout and where a drag takes hold, which its cards draw in.
+    wiring: Wiring,
+    panels: Vec<(SharedString, Entity<Part<PanelFacts>>)>,
+    rows: Keyed<RowFacts>,
+    groups: Option<Entity<Part<Vec<GroupListGroup>>>>,
+}
+
+/// Gives `part` its `facts`, or makes it with them when there is none: while the window draws
+/// with `drawing`, else notifying it of a change.
+fn keep<F: Clone + PartialEq + 'static>(
+    part: &mut Option<Entity<Part<F>>>,
+    facts: F,
+    drawing: bool,
+    slot: Slot,
+    build: impl FnOnce() -> Build<F>,
+    cx: &mut App,
+) {
+    match part {
+        Some(part) => give(part, facts, drawing, cx),
+        None => *part = Some(cx.new(|_| Part::new(facts, slot, build()))),
+    }
+}
+
+/// Gives `part` its `facts`, as [`keep`] does.
+fn give<F: Clone + PartialEq + 'static>(
+    part: &Entity<Part<F>>,
+    facts: F,
+    drawing: bool,
+    cx: &mut App,
+) {
+    part.update(cx, |p, cx| {
+        if drawing {
+            p.sync_drawing(facts);
+        } else {
+            p.sync(facts, cx);
+        }
+    });
+}
+
+/// [`keep`] for parts by key: each of `items` keeps its part or gets one, and a part whose key
+/// is not among them is dropped. `change` gives an existing part its facts.
+fn keep_keyed<F: Clone + PartialEq + 'static>(
+    parts: &Keyed<F>,
+    items: Vec<(SharedString, F)>,
+    drawing: bool,
+    build: impl Fn() -> Build<F>,
+    change: impl Fn(&mut F, F),
+    cx: &mut App,
+) {
+    let mut parts = parts.borrow_mut();
+    let keys: HashSet<&SharedString> = items.iter().map(|(k, _)| k).collect();
+    parts.retain(|k, _| keys.contains(k));
+    for (key, facts) in items {
+        match parts.get(&key) {
+            Some(part) => part.update(cx, |p, cx| {
+                let apply = |f: &mut F| change(f, facts);
+                if drawing {
+                    p.sync_drawing_with(apply);
+                } else {
+                    p.sync_with(apply, cx);
+                }
+            }),
+            None => {
+                let part = cx.new(|_| Part::new(facts, Slot::Cached, build()));
+                parts.insert(key, part);
+            }
+        }
+    }
+}
+
+/// The key of an agent's row: its project and its id.
+fn agent_key(project: &SharedString, agent: &SharedString) -> SharedString {
+    SharedString::from(format!("{project}/{agent}"))
+}
+
+/// The view of the part `key` of `parts`, when there is one.
+fn view_of<F: Clone + PartialEq + 'static>(
+    parts: &Keyed<F>,
+    key: &SharedString,
+    cx: &App,
+) -> Option<AnyElement> {
+    let part = parts.borrow().get(key).cloned()?;
+    Some(Part::view(&part, cx))
+}
+
+/// An issue as the list's panel holds it: by its key, stage, group and milestone alone.
+fn listed(issue: &IssueSummary) -> IssueSummary {
+    IssueSummary {
+        key: issue.key.clone(),
+        title: SharedString::default(),
+        stage: issue.stage,
+        group: issue.group.clone(),
+        milestone: issue.milestone.clone(),
+        agents: Vec::new(),
+        updated: SharedString::default(),
+        decisions: 0,
+    }
+}
+
 impl Project {
+    /// Brings the parts up to date with what the page holds, notifying each part whose facts
+    /// changed, and draws the page again only when what it draws itself changed. Call it after
+    /// changing the page outside a draw, in place of notifying the page.
+    pub fn apply(&mut self, cx: &mut Context<Self>) {
+        self.sync_parts(false, cx);
+        let page = self.page_facts();
+        if self.drawn_page.as_ref() != Some(&page) {
+            self.drawn_page = Some(page);
+            cx.notify();
+        }
+        self.tell_follow(cx);
+    }
+
+    /// [`Project::apply`] for a person's action, which draws the page again as well.
+    pub fn changed(&mut self, cx: &mut Context<Self>) {
+        self.apply(cx);
+        cx.notify();
+    }
+
+    /// How often each part of the page has been drawn and its facts changed, by its id: `nav`,
+    /// `header`, `status`, `pane`, `board`, `groups`, `agent:PROJECT/AGENT`, `card:KEY`,
+    /// `panel:NAME` and `row:KEY`.
+    pub fn part_counts(&self, cx: &App) -> BTreeMap<String, Counts> {
+        fn one<F: Clone + PartialEq + 'static>(
+            all: &mut BTreeMap<String, Counts>,
+            id: String,
+            part: &Entity<Part<F>>,
+            cx: &App,
+        ) {
+            all.insert(id, part.read(cx).counts());
+        }
+        let mut all = BTreeMap::new();
+        let p = &self.parts;
+        if let Some(part) = &p.nav {
+            one(&mut all, "nav".into(), part, cx);
+        }
+        if let Some(part) = &p.header {
+            one(&mut all, "header".into(), part, cx);
+        }
+        if let Some(part) = &p.status {
+            one(&mut all, "status".into(), part, cx);
+        }
+        if let Some(part) = &p.pane {
+            one(&mut all, "pane".into(), part, cx);
+        }
+        if let Some(part) = &p.board {
+            one(&mut all, "board".into(), part, cx);
+        }
+        if let Some(part) = &p.groups {
+            one(&mut all, "groups".into(), part, cx);
+        }
+        for (key, part) in p.agents.borrow().iter() {
+            one(&mut all, format!("agent:{key}"), part, cx);
+        }
+        for (key, part) in p.cards.borrow().iter() {
+            one(&mut all, format!("card:{key}"), part, cx);
+        }
+        for (name, part) in &p.panels {
+            one(&mut all, format!("panel:{name}"), part, cx);
+        }
+        for (key, part) in p.rows.borrow().iter() {
+            one(&mut all, format!("row:{key}"), part, cx);
+        }
+        all
+    }
+
+    /// What the page draws itself around its parts.
+    fn page_facts(&self) -> PageFacts {
+        PageFacts {
+            blank: self.blank,
+            notice: self.notice.clone(),
+            newer_build: self.newer_build.clone(),
+            problems: self.view.problems.clone(),
+            mode: self.mode,
+            grouping: self.grouping,
+            shown: self.shown().map(|i| i.key.clone()),
+            panels: self.parts.panels.iter().map(|(n, _)| n.clone()).collect(),
+        }
+    }
+
+    /// Gives every part on show its facts from what the page holds, as [`keep`] does, and
+    /// makes or drops parts to match.
+    fn sync_parts(&mut self, drawing: bool, cx: &mut Context<Self>) {
+        self.dirty = false;
+        let page = cx.entity().downgrade();
+        let focus = self.actions_focus(cx);
+        self.sync_nav(&page, drawing, cx);
+        let view = &self.view;
+        let header = HeaderFacts {
+            title: view.title.clone(),
+            facts: view.facts.clone(),
+            mode: self.mode,
+            grouping: self.grouping,
+        };
+        let status = StatusFacts {
+            daemon: view.daemon.clone(),
+            answering: view.daemon.answering && !self.blank,
+            hold: self.hold.clone(),
+        };
+        let pane = self.pane_facts();
+        let built = page.clone();
+        keep(
+            &mut self.parts.header,
+            header,
+            drawing,
+            Slot::Cached,
+            || header_build(built),
+            cx,
+        );
+        let built = page.clone();
+        keep(
+            &mut self.parts.status,
+            status,
+            drawing,
+            Slot::Cached,
+            || status_build(built),
+            cx,
+        );
+        if let Some(pane) = pane {
+            let built = page.clone();
+            keep(
+                &mut self.parts.pane,
+                pane,
+                drawing,
+                Slot::Every,
+                || pane_build(built, focus),
+                cx,
+            );
+        }
+        let mode = (!self.blank).then_some(self.mode);
+        if mode == Some(ViewMode::Board) {
+            self.sync_board(&page, drawing, cx);
+        } else {
+            self.parts.board = None;
+            self.parts.cards.borrow_mut().clear();
+        }
+        if mode == Some(ViewMode::List) {
+            self.sync_list(&page, drawing, cx);
+        } else {
+            self.parts.panels.clear();
+            self.parts.rows.borrow_mut().clear();
+        }
+        if mode == Some(ViewMode::Agents) {
+            let groups = self.view.groups.clone();
+            let built = page.clone();
+            keep(
+                &mut self.parts.groups,
+                groups,
+                drawing,
+                Slot::Cached,
+                || groups_build(built),
+                cx,
+            );
+        } else {
+            self.parts.groups = None;
+        }
+    }
+
+    /// The pane's facts, while an issue is open in it.
+    fn pane_facts(&self) -> Option<PaneFacts> {
+        let view = &self.view;
+        let issue = self.shown()?;
+        let before = self
+            .previous
+            .as_ref()
+            .and_then(|key| self.summary(key))
+            .map(|before| {
+                let tab = self
+                    .previous_tab
+                    .or_else(|| Some(first_tab(view.details.get(&before.key))));
+                let detail = view.details.get(&before.key).cloned().unwrap_or_default();
+                (before.clone(), detail, tab)
+            });
+        Some(PaneFacts {
+            issue: issue.clone(),
+            detail: view.details.get(&issue.key).cloned().unwrap_or_default(),
+            tab: self.tab,
+            actions_open: self.actions_open,
+            before,
+        })
+    }
+
+    /// SideNav and its agents' rows.
+    fn sync_nav(&mut self, page: &WeakEntity<Project>, drawing: bool, cx: &mut Context<Self>) {
+        let (mut areas, mut projects) = if self.blank {
+            (Vec::new(), Vec::new())
+        } else {
+            self.nav()
+        };
+        let colours = side_nav::colours(&areas, &projects);
+        let mut rows = Vec::new();
+        for p in areas
+            .iter_mut()
+            .flat_map(|a| a.projects.iter_mut())
+            .chain(projects.iter_mut())
+        {
+            let colour = colours
+                .get(&p.id)
+                .copied()
+                .unwrap_or_else(|| ProjectColour::nth(0));
+            for g in &mut p.groups {
+                let count = g.agents.len();
+                for (k, a) in g.agents.iter_mut().enumerate() {
+                    let agent = std::mem::replace(a, SideNavAgent::new(a.id.clone(), Status::Idle));
+                    rows.push((
+                        agent_key(&p.id, &agent.id),
+                        AgentFacts {
+                            agent,
+                            colour,
+                            piece: Piece::of_agent(k, count),
+                        },
+                    ));
+                }
+            }
+        }
+        let nav = NavFacts {
+            blank: self.blank,
+            areas,
+            projects,
+            selected: self.view.project.clone(),
+            here: self.shown().is_none(),
+            collapsed: self.nav_collapsed,
+        };
+        let built = page.clone();
+        let agents = self.parts.agents.clone();
+        keep(
+            &mut self.parts.nav,
+            nav,
+            drawing,
+            Slot::Every,
+            || nav_build(built, agents),
+            cx,
+        );
+        let built = page.clone();
+        keep_keyed(
+            &self.parts.agents,
+            rows,
+            drawing,
+            || agent_build(built.clone()),
+            |f, new| *f = new,
+            cx,
+        );
+    }
+
+    /// The board and its cards.
+    fn sync_board(&mut self, page: &WeakEntity<Project>, drawing: bool, cx: &mut Context<Self>) {
+        let view = &self.view;
+        let selected = self.selected.clone();
+        let board = BoardFacts {
+            lanes: view.lanes.clone(),
+            selected: selected.clone(),
+            pane_over: self.shown().is_some(),
+        };
+        let cards: Vec<(SharedString, CardFacts)> = view
+            .lanes
+            .iter()
+            .flat_map(|lane| {
+                lane.issues.iter().map(|issue| {
+                    let facts = CardFacts {
+                        issue: issue.clone(),
+                        lane: lane.id.clone(),
+                        selected: selected.as_ref() == Some(&issue.key),
+                        menu: view.details.get(&issue.key).is_some_and(|d| d.id.is_some()),
+                    };
+                    (issue.key.clone(), facts)
+                })
+            })
+            .collect();
+        let built = page.clone();
+        let (cards_shared, wiring) = (self.parts.cards.clone(), self.parts.wiring.clone());
+        keep(
+            &mut self.parts.board,
+            board,
+            drawing,
+            Slot::Every,
+            || board_build(built, cards_shared, wiring),
+            cx,
+        );
+        let built = page.clone();
+        let wiring = self.parts.wiring.clone();
+        keep_keyed(
+            &self.parts.cards,
+            cards,
+            drawing,
+            || card_build(built.clone(), wiring.clone()),
+            |f, new| *f = new,
+            cx,
+        );
+    }
+
+    /// The list's panels and their issues' rows.
+    fn sync_list(&mut self, page: &WeakEntity<Project>, drawing: bool, cx: &mut Context<Self>) {
+        let view = &self.view;
+        let issues = view.milestones.iter().flat_map(|m| &m.issues);
+        let key_width = key_column(issues.clone(), cx);
+        let any_agent = issues.clone().any(|i| !i.agents.is_empty());
+        let selected = self.selected.clone();
+        let rows: Vec<(SharedString, RowFacts)> = issues
+            .map(|issue| {
+                let facts = RowFacts {
+                    issue: issue.clone(),
+                    selected: selected.as_ref() == Some(&issue.key),
+                    table: RowTable::default(),
+                };
+                (issue.key.clone(), facts)
+            })
+            .collect();
+        let panels: Vec<(SharedString, PanelFacts)> = match self.grouping.table() {
+            None => view
+                .milestones
+                .iter()
+                .map(|m| {
+                    let facts = PanelFacts {
+                        table: SharedString::from(format!("issues-{}", m.name)),
+                        name: m.name.clone(),
+                        due: m.due.clone(),
+                        done: Some(m.done),
+                        total: Some(m.total),
+                        note: m.note.clone(),
+                        summary: None,
+                        issues: m.issues.iter().map(listed).collect(),
+                        key_width,
+                        any_agent,
+                        by: None,
+                    };
+                    (m.name.clone(), facts)
+                })
+                .collect(),
+            Some(by) => {
+                let all: Vec<IssueSummary> = view
+                    .milestones
+                    .iter()
+                    .flat_map(|m| m.issues.iter().map(listed))
+                    .collect();
+                let facts = PanelFacts {
+                    table: "issues-all".into(),
+                    name: "All issues".into(),
+                    due: None,
+                    done: None,
+                    total: all.is_empty().then_some(0),
+                    note: None,
+                    summary: Some(all_issues_summary(&view.milestones).into()),
+                    issues: all,
+                    key_width,
+                    any_agent,
+                    by: Some(by),
+                };
+                vec![(SharedString::from("All issues"), facts)]
+            }
+        };
+        let mut kept: Vec<(SharedString, Entity<Part<PanelFacts>>)> = Vec::new();
+        for (name, facts) in panels {
+            let mut part = self
+                .parts
+                .panels
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, p)| p.clone());
+            let built = page.clone();
+            let rows = self.parts.rows.clone();
+            keep(
+                &mut part,
+                facts,
+                drawing,
+                Slot::Every,
+                || panel_build(built, rows),
+                cx,
+            );
+            if let Some(part) = part {
+                kept.push((name, part));
+            }
+        }
+        self.parts.panels = kept;
+        let built = page.clone();
+        keep_keyed(
+            &self.parts.rows,
+            rows,
+            drawing,
+            || row_build(built.clone()),
+            |f, new| {
+                f.issue = new.issue;
+                f.selected = new.selected;
+            },
+            cx,
+        );
+    }
+
     /// The frame, with `nav` in the left column at the width the person left it.
-    fn shell(&self, nav: SideNav, page: &gpui::WeakEntity<Project>) -> AppShell {
+    fn shell(&self, nav: impl IntoElement, page: &WeakEntity<Project>) -> AppShell {
         let width = page.clone();
         let fold = page.clone();
         AppShell::new(nav)
@@ -1496,44 +2207,14 @@ impl Project {
             .on_nav_collapsed_change(move |collapsed, _: &mut Window, cx: &mut App| {
                 fold.update(cx, |p, cx| {
                     p.set_nav_collapsed(collapsed);
-                    cx.notify();
+                    p.changed(cx);
                 })
                 .ok();
             })
     }
 
-    /// The status row: the daemon's hold and how many agents run.
-    fn status_bar(&self, page: &gpui::WeakEntity<Project>) -> StatusBar {
-        let d = &self.view.daemon;
-        let answering = d.answering && !self.blank;
-        let press = |command: HoldCommand| {
-            let page = page.clone();
-            move |_: &mut Window, cx: &mut App| {
-                page.update(cx, |p, cx| {
-                    p.send_hold(command, cx);
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-        let hold = HoldControl::new(d.held)
-            .held_since(d.held_since.clone())
-            .held_for(d.held_for.clone())
-            .answering(answering)
-            .pending(self.hold.pending)
-            .failed(self.hold.failed)
-            .error(self.hold.error.clone())
-            .on_hold(press(HoldCommand::Hold))
-            .on_resume(press(HoldCommand::Resume));
-        let mut start = vec![hold.into_any_element()];
-        if answering {
-            start.push(SharedString::from(d.agents_line()).into_any_element());
-        }
-        StatusBar::new().start(start)
-    }
-
     /// AddProjectDialog, while it is open.
-    fn add_dialog(&self, page: &gpui::WeakEntity<Project>) -> Option<AddProjectDialog> {
+    fn add_dialog(&self, page: &WeakEntity<Project>) -> Option<AddProjectDialog> {
         let draft = self.adding.clone()?;
         let page = page.clone();
         Some(AddProjectDialog::new(draft).is_open(true).on_event(
@@ -1548,37 +2229,141 @@ impl Project {
     }
 }
 
-static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How many times the page has been rendered, for tests that count the work a tick does.
-pub fn renders() -> usize {
-    RENDERS.load(std::sync::atomic::Ordering::Relaxed)
+/// A handler that opens the issue whose key it is called with in the pane.
+fn opener(page: &WeakEntity<Project>) -> OnSelect {
+    let page = page.clone();
+    Rc::new(move |key: &SharedString, _: &mut Window, cx: &mut App| {
+        page.update(cx, |page, cx| {
+            if page.select(key) {
+                page.changed(cx);
+            }
+        })
+        .ok();
+    })
 }
 
-impl Render for Project {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.note_pane_change(cx);
-        let page = cx.entity().downgrade();
-        let actions_focus = self.actions_focus(cx);
-        let open = {
-            let page = page.clone();
-            move |key: &SharedString, _: &mut Window, cx: &mut App| {
-                page.update(cx, |page, cx| {
-                    if page.select(key) {
-                        cx.notify();
-                    }
-                })
-                .ok();
+/// A handler that opens AddProjectDialog.
+fn add_opener(page: &WeakEntity<Project>) -> impl Fn(&mut Window, &mut App) + 'static {
+    let page = page.clone();
+    move |_: &mut Window, cx: &mut App| {
+        page.update(cx, |p, cx| {
+            p.open_add();
+            cx.notify();
+        })
+        .ok();
+    }
+}
+
+/// SideNav, with each agent's row from its part in `agents`.
+fn nav_build(page: WeakEntity<Project>, agents: Keyed<AgentFacts>) -> Build<NavFacts> {
+    Rc::new(move |f: &NavFacts, _: &mut Window, _: &mut App| {
+        if f.blank {
+            return SideNav::new(Vec::new())
+                .product("temet-work")
+                .on_add_project(add_opener(&page))
+                .into_any_element();
+        }
+        let choose = page.clone();
+        let collapse = page.clone();
+        let move_project = page.clone();
+        let move_area = page.clone();
+        let agents = agents.clone();
+        SideNav::new(f.areas.clone())
+            .product("temet-work")
+            .projects(f.projects.clone())
+            .selected(f.selected.clone())
+            .here(f.here)
+            .draggable_agents(true)
+            .collapsed(f.collapsed)
+            .on_add_project(add_opener(&page))
+            .on_select(move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                choose
+                    .update(cx, |p, cx| {
+                        if p.choose_project(id) {
+                            p.changed(cx);
+                        }
+                    })
+                    .ok();
+            })
+            .on_select_agent(agent_opener(&page))
+            .on_collapsed_change(move |collapsed, _: &mut Window, cx: &mut App| {
+                collapse
+                    .update(cx, |p, cx| {
+                        p.set_nav_collapsed(collapsed);
+                        p.changed(cx);
+                    })
+                    .ok();
+            })
+            .on_move_project(
+                move |id: &SharedString, to: &SideNavPlace, _: &mut Window, cx: &mut App| {
+                    move_project
+                        .update(cx, |p, cx| {
+                            p.move_nav_project(id, to);
+                            p.changed(cx);
+                        })
+                        .ok();
+                },
+            )
+            .on_move_area(
+                move |id: &SharedString,
+                      before: Option<&SharedString>,
+                      _: &mut Window,
+                      cx: &mut App| {
+                    move_area
+                        .update(cx, |p, cx| {
+                            p.move_nav_area(id, before);
+                            p.changed(cx);
+                        })
+                        .ok();
+                },
+            )
+            .agent_view(move |project, agent, cx| {
+                view_of(&agents, &agent_key(&project.id, &agent.id), cx)
+            })
+            .into_any_element()
+    })
+}
+
+/// A handler that opens the issue the agent whose id it is called with is on.
+fn agent_opener(
+    page: &WeakEntity<Project>,
+) -> impl Fn(&SharedString, &mut Window, &mut App) + 'static {
+    let page = page.clone();
+    move |id: &SharedString, _: &mut Window, cx: &mut App| {
+        page.update(cx, |p, cx| {
+            if p.open_agent(id) {
+                p.changed(cx);
             }
-        };
+        })
+        .ok();
+    }
+}
+
+/// An agent's row in SideNav.
+fn agent_build(page: WeakEntity<Project>) -> Build<AgentFacts> {
+    Rc::new(move |f: &AgentFacts, _: &mut Window, _: &mut App| {
+        side_nav::agent_row(
+            &f.agent,
+            f.colour,
+            f.piece,
+            true,
+            false,
+            Some(Rc::new(agent_opener(&page))),
+            true,
+        )
+    })
+}
+
+/// The page head, with the View control and, on the list, Group by.
+fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
+    Rc::new(move |f: &HeaderFacts, _: &mut Window, _: &mut App| {
         let on_mode = {
             let page = page.clone();
             move |value: &SharedString, _: &mut Window, cx: &mut App| {
                 if let Some(mode) = ViewMode::from_value(value) {
                     page.update(cx, |page, cx| {
                         page.set_mode(mode);
-                        cx.notify();
+                        page.changed(cx);
                     })
                     .ok();
                 }
@@ -1590,138 +2375,12 @@ impl Render for Project {
                 if let Some(grouping) = Grouping::from_value(value) {
                     page.update(cx, |page, cx| {
                         page.set_grouping(grouping);
-                        cx.notify();
+                        page.changed(cx);
                     })
                     .ok();
                 }
             }
         };
-        let on_tab = {
-            let page = page.clone();
-            move |tab: IssueTab, _: &mut Window, cx: &mut App| {
-                page.update(cx, |page, cx| {
-                    page.set_tab(tab);
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-        let on_close = {
-            let page = page.clone();
-            move |_: &mut Window, cx: &mut App| {
-                page.update(cx, |page, cx| {
-                    page.close();
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-
-        let view = &self.view;
-        let selected = self.selected.clone();
-        let notice: Vec<Callout> = [&self.newer_build, &self.notice]
-            .into_iter()
-            .flatten()
-            .map(|n| {
-                let mut callout = Callout::new().intent(n.intent).title(n.title.clone());
-                for line in &n.lines {
-                    callout = callout.child(line.clone());
-                }
-                callout
-            })
-            .collect();
-        let status = self.status_bar(&page);
-        let open_add = {
-            let page = page.clone();
-            move |_: &mut Window, cx: &mut App| {
-                page.update(cx, |p, cx| {
-                    p.open_add();
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-        let add = self.add_dialog(&page);
-        if self.blank {
-            return self
-                .shell(
-                    SideNav::new(Vec::new())
-                        .product("temet-work")
-                        .on_add_project(open_add),
-                    &page,
-                )
-                .status(status)
-                .children(notice)
-                .children(add)
-                .into_any_element();
-        }
-
-        let (areas, projects) = self.nav();
-        let nav = {
-            let choose = page.clone();
-            let agent = page.clone();
-            let collapse = page.clone();
-            let move_project = page.clone();
-            let move_area = page.clone();
-            SideNav::new(areas)
-                .product("temet-work")
-                .projects(projects)
-                .selected(view.project.clone())
-                .here(self.shown().is_none())
-                .draggable_agents(true)
-                .collapsed(self.nav_collapsed)
-                .on_add_project(open_add)
-                .on_select(move |id: &SharedString, _: &mut Window, cx: &mut App| {
-                    choose
-                        .update(cx, |p, cx| {
-                            if p.choose_project(id) {
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                })
-                .on_select_agent(move |id: &SharedString, _: &mut Window, cx: &mut App| {
-                    agent
-                        .update(cx, |p, cx| {
-                            if p.open_agent(id) {
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                })
-                .on_collapsed_change(move |collapsed, _: &mut Window, cx: &mut App| {
-                    collapse
-                        .update(cx, |p, cx| {
-                            p.set_nav_collapsed(collapsed);
-                            cx.notify();
-                        })
-                        .ok();
-                })
-                .on_move_project(
-                    move |id: &SharedString, to: &SideNavPlace, _: &mut Window, cx: &mut App| {
-                        move_project
-                            .update(cx, |p, cx| {
-                                p.move_nav_project(id, to);
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                )
-                .on_move_area(
-                    move |id: &SharedString,
-                          before: Option<&SharedString>,
-                          _: &mut Window,
-                          cx: &mut App| {
-                        move_area
-                            .update(cx, |p, cx| {
-                                p.move_nav_area(id, before);
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                )
-        };
-
         let control = |id: &'static str, options: Vec<SegmentedControlOption>, value| {
             SegmentedControl::new(id, options)
                 .intent(Intent::Primary)
@@ -1737,12 +2396,12 @@ impl Render for Project {
                         value: v.value().into(),
                     })
                     .collect(),
-                self.mode.value(),
+                f.mode.value(),
             )
             .on_value_change(on_mode)
             .into_any_element(),
         ];
-        if self.mode == ViewMode::List {
+        if f.mode == ViewMode::List {
             actions.push(
                 Text::new(TextRole::Muted)
                     .child("Group by")
@@ -1758,214 +2417,402 @@ impl Render for Project {
                             value: g.value().into(),
                         })
                         .collect(),
-                    self.grouping.value(),
+                    f.grouping.value(),
                 )
                 .on_value_change(on_group)
                 .into_any_element(),
             );
         }
-        let header = PageHeader::new(view.title.clone())
-            .facts(view.facts.clone())
+        PageHeader::new(f.title.clone())
+            .facts(f.facts.clone())
             .actions_label("View")
-            .actions(actions);
+            .actions(actions)
+            .into_any_element()
+    })
+}
+
+/// The status row: the daemon's hold and how many agents run.
+fn status_build(page: WeakEntity<Project>) -> Build<StatusFacts> {
+    Rc::new(move |f: &StatusFacts, _: &mut Window, _: &mut App| {
+        let d = &f.daemon;
+        let press = |command: HoldCommand| {
+            let page = page.clone();
+            move |_: &mut Window, cx: &mut App| {
+                page.update(cx, |p, cx| {
+                    p.send_hold(command, cx);
+                    p.apply(cx);
+                })
+                .ok();
+            }
+        };
+        let hold = HoldControl::new(d.held)
+            .held_since(d.held_since.clone())
+            .held_for(d.held_for.clone())
+            .answering(f.answering)
+            .pending(f.hold.pending)
+            .failed(f.hold.failed)
+            .error(f.hold.error.clone())
+            .on_hold(press(HoldCommand::Hold))
+            .on_resume(press(HoldCommand::Resume));
+        let mut start = vec![hold.into_any_element()];
+        if f.answering {
+            start.push(SharedString::from(d.agents_line()).into_any_element());
+        }
+        StatusBar::new().start(start).into_any_element()
+    })
+}
+
+/// The board, with each card from its part in `cards`, drawn in the board's layout that it
+/// hands them through `wiring`.
+fn board_build(
+    page: WeakEntity<Project>,
+    cards: Keyed<CardFacts>,
+    wiring: Wiring,
+) -> Build<BoardFacts> {
+    Rc::new(move |f: &BoardFacts, _: &mut Window, _: &mut App| {
+        let moving = page.clone();
+        let assigning = page.clone();
+        let menus = page.clone();
+        let cards = cards.clone();
+        let wiring = wiring.clone();
+        let open = opener(&page);
+        StageBoard::new("board", f.lanes.clone())
+            .selected(f.selected.clone())
+            .pane_over(f.pane_over)
+            .on_open(move |key, window, cx| open(key, window, cx))
+            .on_move(move |key, stage, _: &mut Window, cx: &mut App| {
+                moving
+                    .update(cx, |p, cx| {
+                        p.move_issue(key, stage, cx);
+                        p.changed(cx);
+                    })
+                    .ok();
+            })
+            .on_assign(move |agent, key, _: &mut Window, cx: &mut App| {
+                assigning
+                    .update(cx, |p, cx| {
+                        p.send_agent_for(key, Verb::Assign, agent, cx);
+                        p.changed(cx);
+                    })
+                    .ok();
+            })
+            .menu(move |issue, dismiss, _: &mut Window, cx: &mut App| {
+                let page = menus.upgrade()?;
+                let detail = page.read(cx).view.details.get(&issue.key)?.clone();
+                actions_for(&menus, &issue.key, issue.stage, &detail, Some(dismiss))
+                    .map(IntoElement::into_any_element)
+            })
+            .card_view(move |issue, _, places, grab, cx| {
+                wiring.replace(Some((places.clone(), grab.clone())));
+                view_of(&cards, &issue.key, cx)
+            })
+            .into_any_element()
+    })
+}
+
+/// An issue's card on the board, in the board's layout from `wiring`.
+fn card_build(page: WeakEntity<Project>, wiring: Wiring) -> Build<CardFacts> {
+    Rc::new(move |f: &CardFacts, _: &mut Window, _: &mut App| {
+        let Some((places, grab)) = wiring.borrow().clone() else {
+            return gpui::div().into_any_element();
+        };
+        let issue = &f.issue;
+        let mut card = board_card(issue, &f.lane, f.selected, true, &places, &grab);
+        let open = opener(&page);
+        let key = issue.key.clone();
+        card = card.on_open(move |window, cx| open(&key, window, cx));
+        let assigning = page.clone();
+        let key = issue.key.clone();
+        let allowed = issue.assignable.clone();
+        card = card
+            .takes_agent(move |agent| allowed.as_ref().is_none_or(|a| a.contains(agent)))
+            .on_agent_drop(move |agent, _: &mut Window, cx: &mut App| {
+                assigning
+                    .update(cx, |p, cx| {
+                        p.send_agent_for(&key, Verb::Assign, agent, cx);
+                        p.changed(cx);
+                    })
+                    .ok();
+            });
+        if f.menu {
+            let menus = page.clone();
+            let issue = issue.clone();
+            card = card.menu(move |dismiss, _: &mut Window, cx: &mut App| {
+                let detail = menus
+                    .upgrade()
+                    .and_then(|page| page.read(cx).view.details.get(&issue.key).cloned());
+                detail
+                    .and_then(|detail| {
+                        actions_for(&menus, &issue.key, issue.stage, &detail, Some(dismiss))
+                    })
+                    .map(IntoElement::into_any_element)
+                    .unwrap_or_else(|| gpui::div().into_any_element())
+            });
+        }
+        card.into_any_element()
+    })
+}
+
+/// A panel of the list, with each issue's row from its part in `rows`.
+fn panel_build(page: WeakEntity<Project>, rows: Keyed<RowFacts>) -> Build<PanelFacts> {
+    Rc::new(move |f: &PanelFacts, _: &mut Window, _: &mut App| {
+        let mut panel = MilestonePanel::new(f.name.clone());
+        if let Some(summary) = &f.summary {
+            panel = panel.summary(summary.clone());
+        }
+        if let Some(done) = f.done {
+            panel = panel.done(done);
+        }
+        if let Some(total) = f.total {
+            panel = panel.total(total);
+        }
+        if f.summary.is_none() {
+            panel = panel.note(f.note.clone());
+        }
+        if let Some(due) = &f.due {
+            panel = panel.due(due.clone());
+        }
+        let open = opener(&page);
+        let rows = rows.clone();
+        let mut table = IssueTable::new(f.table.clone(), f.issues.clone())
+            .key_width(f.key_width)
+            .on_select(move |key, window, cx| open(key, window, cx))
+            .show_agent(f.any_agent)
+            .row_view(move |key, place, _: &mut Window, cx: &mut App| {
+                let part = rows.borrow().get(key).cloned()?;
+                if part.read(cx).facts().table != place {
+                    part.update(cx, |p, _| p.sync_drawing_with(|f| f.table = place));
+                }
+                Some(Part::view(&part, cx))
+            });
+        if let Some(by) = f.by {
+            table = table.group_by(by).show_milestone(true);
+        }
+        panel.child(table).into_any_element()
+    })
+}
+
+/// An issue's row in the list.
+fn row_build(page: WeakEntity<Project>) -> Build<RowFacts> {
+    Rc::new(move |f: &RowFacts, _: &mut Window, cx: &mut App| {
+        issue_row(&f.issue, f.selected, &f.table, Some(opener(&page)), cx).into_any_element()
+    })
+}
+
+/// The project's agents under their groups, for the Agents view.
+fn groups_build(page: WeakEntity<Project>) -> Build<Vec<GroupListGroup>> {
+    Rc::new(
+        move |groups: &Vec<GroupListGroup>, _: &mut Window, _: &mut App| {
+            GroupList::new(groups.clone())
+                .on_select_agent(agent_opener(&page))
+                .into_any_element()
+        },
+    )
+}
+
+/// The pane of the issue open in it, and the one it held before closing as it opens.
+fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts> {
+    Rc::new(move |f: &PaneFacts, _: &mut Window, _: &mut App| {
+        let pane = issue_pane(
+            &page,
+            &f.issue,
+            &f.detail,
+            f.tab,
+            Some(f.actions_open),
+            &focus,
+        );
+        let mut change = Change::new("pane-change", f.issue.key.clone(), pane);
+        if let Some((before, detail, tab)) = &f.before {
+            change = change.before(
+                before.key.clone(),
+                issue_pane(&page, before, detail, *tab, None, &focus),
+            );
+        }
+        change.into_any_element()
+    })
+}
+
+/// The pane of `issue`, on `tab`. With `live` set, the open pane answers the person, its
+/// actions menu open as `live` says; without, it is the one closing as another opens.
+fn issue_pane(
+    page: &WeakEntity<Project>,
+    issue: &IssueSummary,
+    detail: &IssueDetail,
+    tab: Option<IssueTab>,
+    live: Option<bool>,
+    actions_focus: &FocusHandle,
+) -> IssuePane {
+    let open = opener(page);
+    let actions = live.and_then(|_| actions_for(page, &issue.key, issue.stage, detail, None));
+    let facts = detail
+        .facts
+        .iter()
+        .map(|fact| match &fact.value {
+            FactValue::Text(text) => PropertyItem::new(fact.label.clone(), text.clone()),
+            FactValue::Keys(keys) => PropertyItem::links(
+                fact.label.clone(),
+                keys.iter()
+                    .map(|key| {
+                        let open = open.clone();
+                        let to = key.clone();
+                        PropertyLink::new(format!("waits-for-{key}"), key.clone())
+                            .mono(true)
+                            .on_click(move |window, cx| open(&to, window, cx))
+                    })
+                    .collect(),
+            ),
+            FactValue::Pull { number, checks } => {
+                let mut set = vec![format!("#{number}").into_any_element()];
+                if let Some(passed) = checks {
+                    let (status, words) = if *passed {
+                        (Status::Passed, "Checks passed")
+                    } else {
+                        (Status::Failed, "Checks failed")
+                    };
+                    set.push(StatusTag::new(status).children(words).into_any_element());
+                }
+                PropertyItem::set(fact.label.clone(), set)
+            }
+            FactValue::Link { text, url: None } => {
+                PropertyItem::new(fact.label.clone(), text.clone())
+            }
+            FactValue::Link {
+                text,
+                url: Some(url),
+            } => {
+                let url = url.clone();
+                PropertyItem::links(
+                    fact.label.clone(),
+                    vec![
+                        PropertyLink::new("tracker", text.clone())
+                            .on_click(move |_, cx| open_url(&url, cx)),
+                    ],
+                )
+            }
+        })
+        .collect();
+    let mut pane = IssuePane::new(issue.key.clone(), issue.title.clone(), issue.stage)
+        .round(Some(detail.round))
+        .here(true)
+        .facts(facts)
+        .plan(detail.plan.clone())
+        .rounds(detail.rounds.clone())
+        .decisions(detail.decisions.clone());
+    if live.is_some() {
+        let tabs = page.clone();
+        let closes = page.clone();
+        pane = pane
+            .on_tab_change(move |tab: IssueTab, _: &mut Window, cx: &mut App| {
+                tabs.update(cx, |page, cx| {
+                    page.set_tab(tab);
+                    page.changed(cx);
+                })
+                .ok();
+            })
+            .on_close(move |_: &mut Window, cx: &mut App| {
+                closes
+                    .update(cx, |page, cx| {
+                        page.close();
+                        page.changed(cx);
+                    })
+                    .ok();
+            });
+    }
+    if let Some(tab) = tab {
+        pane = pane.tab(tab);
+    }
+    if let Some(actions) = actions {
+        let page = page.clone();
+        pane = pane
+            .actions(actions)
+            .actions_focus(actions_focus)
+            .actions_open(live.unwrap_or_default())
+            .on_actions(move |open, _: &mut Window, cx: &mut App| {
+                page.update(cx, |p, cx| {
+                    p.set_actions_open(open);
+                    p.changed(cx);
+                })
+                .ok();
+            });
+    }
+    pane
+}
+
+static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times the page has been rendered, for tests that count the work a tick does. GPUI
+/// draws the page in every frame of its window, whichever part the frame is for.
+pub fn renders() -> usize {
+    RENDERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Render for Project {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.dirty || self.parts.nav.is_none() {
+            self.sync_parts(true, cx);
+        }
+        self.drawn_page = Some(self.page_facts());
+        self.tell_follow(cx);
+        self.note_pane_change(cx);
+        if let (Some(pane), Some(facts)) = (&self.parts.pane, self.pane_facts()) {
+            pane.update(cx, |p, _| p.sync_drawing(facts));
+        }
+        let page = cx.entity().downgrade();
+        let notice: Vec<Callout> = [&self.newer_build, &self.notice]
+            .into_iter()
+            .flatten()
+            .map(|n| {
+                let mut callout = Callout::new().intent(n.intent).title(n.title.clone());
+                for line in &n.lines {
+                    callout = callout.child(line.clone());
+                }
+                callout
+            })
+            .collect();
+        let parts = &self.parts;
+        let nav = parts.nav.as_ref().map(|p| Part::view(p, cx));
+        let status = parts.status.as_ref().map(|p| Part::view(p, cx));
+        let add = self.add_dialog(&page);
+        let nav = nav.unwrap_or_else(|| gpui::div().into_any_element());
+        if self.blank {
+            return self
+                .shell(nav, &page)
+                .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
+                .children(notice)
+                .children(add)
+                .into_any_element();
+        }
+
+        let view = &self.view;
         let board = self.mode == ViewMode::Board;
         let mut shell = self
             .shell(nav, &page)
-            .status(status)
+            .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
             .side_over(board)
             .children(notice)
-            .child(header)
+            .children(parts.header.as_ref().map(|p| Part::view(p, cx)))
             .children((!view.problems.is_empty()).then(|| ProblemList::new(view.problems.clone())));
-        if board {
-            let moving = page.clone();
-            let assigning = page.clone();
-            let menus = page.clone();
-            shell = shell.wide_child(
-                StageBoard::new("board", view.lanes.clone())
-                    .selected(selected.clone())
-                    .pane_over(self.shown().is_some())
-                    .on_open(open.clone())
-                    .on_move(move |key, stage, _: &mut Window, cx: &mut App| {
-                        moving
-                            .update(cx, |p, cx| {
-                                p.move_issue(key, stage, cx);
-                                cx.notify();
-                            })
-                            .ok();
-                    })
-                    .on_assign(move |agent, key, _: &mut Window, cx: &mut App| {
-                        assigning
-                            .update(cx, |p, cx| {
-                                p.send_agent_for(key, Verb::Assign, agent, cx);
-                                cx.notify();
-                            })
-                            .ok();
-                    })
-                    .menu(move |issue, dismiss, _: &mut Window, cx: &mut App| {
-                        let page = menus.upgrade()?;
-                        let detail = page.read(cx).view.details.get(&issue.key)?.clone();
-                        actions_for(&menus, &issue.key, issue.stage, &detail, Some(dismiss))
-                            .map(IntoElement::into_any_element)
-                    }),
-            );
-        } else if self.mode == ViewMode::Agents {
-            let agent = page.clone();
-            shell = shell.child(GroupList::new(view.groups.clone()).on_select_agent(
-                move |id: &SharedString, _: &mut Window, cx: &mut App| {
-                    agent
-                        .update(cx, |p, cx| {
-                            if p.open_agent(id) {
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                },
-            ));
-        } else {
-            let key_width = key_column(view.milestones.iter().flat_map(|m| &m.issues), cx);
-            let any_agent = view
-                .milestones
-                .iter()
-                .flat_map(|m| &m.issues)
-                .any(|i| !i.agents.is_empty());
-            match self.grouping.table() {
-                None => {
-                    for m in &view.milestones {
-                        let mut panel = MilestonePanel::new(m.name.clone())
-                            .done(m.done)
-                            .total(m.total)
-                            .note(m.note.clone());
-                        if let Some(due) = &m.due {
-                            panel = panel.due(due.clone());
-                        }
-                        let table = IssueTable::new(
-                            SharedString::from(format!("issues-{}", m.name)),
-                            m.issues.clone(),
-                        )
-                        .key_width(key_width)
-                        .selected(selected.clone())
-                        .on_select(open.clone())
-                        .show_agent(any_agent);
-                        shell = shell.child(panel.child(table));
-                    }
+        match self.mode {
+            ViewMode::Board => {
+                if let Some(board) = &parts.board {
+                    shell = shell.wide_child(Part::view(board, cx));
                 }
-                Some(by) => {
-                    let all: Vec<IssueSummary> = view
-                        .milestones
-                        .iter()
-                        .flat_map(|m| m.issues.clone())
-                        .collect();
-                    let mut panel = MilestonePanel::new("All issues")
-                        .summary(all_issues_summary(&view.milestones));
-                    if all.is_empty() {
-                        panel = panel.total(0);
-                    }
-                    let table = IssueTable::new("issues-all", all)
-                        .key_width(key_width)
-                        .group_by(by)
-                        .show_milestone(true)
-                        .selected(selected.clone())
-                        .on_select(open.clone())
-                        .show_agent(any_agent);
-                    shell = shell.child(panel.child(table));
+            }
+            ViewMode::Agents => {
+                if let Some(groups) = &parts.groups {
+                    shell = shell.child(Part::view(groups, cx));
+                }
+            }
+            ViewMode::List => {
+                for (_, panel) in &parts.panels {
+                    shell = shell.child(Part::view(panel, cx));
                 }
             }
         }
 
-        let actions_open = self.actions_open;
-        let pane_for = |issue: &IssueSummary, tab: Option<IssueTab>, live: bool| {
-            let detail = view.details.get(&issue.key).cloned().unwrap_or_default();
-            let actions = live
-                .then(|| actions_for(&page, &issue.key, issue.stage, &detail, None))
-                .flatten();
-            let facts = detail
-                .facts
-                .iter()
-                .map(|fact| match &fact.value {
-                    FactValue::Text(text) => PropertyItem::new(fact.label.clone(), text.clone()),
-                    FactValue::Keys(keys) => PropertyItem::links(
-                        fact.label.clone(),
-                        keys.iter()
-                            .map(|key| {
-                                let open = open.clone();
-                                let to = key.clone();
-                                PropertyLink::new(format!("waits-for-{key}"), key.clone())
-                                    .mono(true)
-                                    .on_click(move |window, cx| open(&to, window, cx))
-                            })
-                            .collect(),
-                    ),
-                    FactValue::Pull { number, checks } => {
-                        let mut set = vec![format!("#{number}").into_any_element()];
-                        if let Some(passed) = checks {
-                            let (status, words) = if *passed {
-                                (Status::Passed, "Checks passed")
-                            } else {
-                                (Status::Failed, "Checks failed")
-                            };
-                            set.push(StatusTag::new(status).children(words).into_any_element());
-                        }
-                        PropertyItem::set(fact.label.clone(), set)
-                    }
-                    FactValue::Link { text, url: None } => {
-                        PropertyItem::new(fact.label.clone(), text.clone())
-                    }
-                    FactValue::Link {
-                        text,
-                        url: Some(url),
-                    } => {
-                        let url = url.clone();
-                        PropertyItem::links(
-                            fact.label.clone(),
-                            vec![
-                                PropertyLink::new("tracker", text.clone())
-                                    .on_click(move |_, cx| open_url(&url, cx)),
-                            ],
-                        )
-                    }
-                })
-                .collect();
-            let mut pane = IssuePane::new(issue.key.clone(), issue.title.clone(), issue.stage)
-                .round(Some(detail.round))
-                .here(true)
-                .facts(facts)
-                .plan(detail.plan)
-                .rounds(detail.rounds)
-                .decisions(detail.decisions);
-            if live {
-                pane = pane
-                    .on_tab_change(on_tab.clone())
-                    .on_close(on_close.clone());
-            }
-            if let Some(tab) = tab {
-                pane = pane.tab(tab);
-            }
-            if let Some(actions) = actions {
-                let page = page.clone();
-                pane = pane
-                    .actions(actions)
-                    .actions_focus(&actions_focus)
-                    .actions_open(actions_open)
-                    .on_actions(move |open, _: &mut Window, cx: &mut App| {
-                        page.update(cx, |p, cx| {
-                            p.set_actions_open(open);
-                            cx.notify();
-                        })
-                        .ok();
-                    });
-            }
-            pane
-        };
-        if let Some(issue) = self.shown() {
-            let pane = pane_for(issue, self.tab, true);
-            let mut change = Change::new("pane-change", issue.key.clone(), pane);
-            if let Some(before) = self.previous.as_ref().and_then(|key| self.summary(key)) {
-                let tab = self
-                    .previous_tab
-                    .or_else(|| Some(first_tab(view.details.get(&before.key))));
-                change = change.before(before.key.clone(), pane_for(before, tab, false));
-            }
-            shell = shell.side_fit(change);
+        if let (Some(_), Some(pane)) = (self.shown(), &parts.pane) {
+            shell = shell.side_fit(Part::view(pane, cx));
         }
 
         let mut toaster = OverlayToaster::new();

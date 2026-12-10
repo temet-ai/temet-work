@@ -52,6 +52,21 @@ pub enum Command {
     /// connection: a front end follows it instead of asking for `view` again and
     /// again. Admitted as `view` is.
     Watch,
+    /// The state as a summary ([`crate::follow`]), then each change to it: a line per project,
+    /// no issue. Answered with a [`Reply::Changed`](crate::Reply::Changed); the connection then
+    /// reads [`Command::Follow`] and [`Command::Unfollow`] and sends no news lines.
+    WatchSummary,
+    /// On a connection that sent `watch_summary`: also send a project's issues, or an issue's
+    /// notes, messages, reviews, checks, use and decisions, and each change to them.
+    Follow {
+        /// What to send.
+        what: crate::follow::Followed,
+    },
+    /// On a connection that sent `watch_summary`: stop sending what `follow` asked for.
+    Unfollow {
+        /// What to stop sending.
+        what: crate::follow::Followed,
+    },
     /// A repository's state as the part that holds repositories keeps it, as
     /// JSON, for an outside client that would otherwise read the service
     /// itself (`docs/commands.md`, "Repositories for other clients").
@@ -908,6 +923,9 @@ impl Command {
             Self::Status
             | Self::View
             | Self::Watch
+            | Self::WatchSummary
+            | Self::Follow { .. }
+            | Self::Unfollow { .. }
             | Self::Health
             | Self::ReportProblem { .. }
             | Self::Repo { .. }
@@ -1899,6 +1917,9 @@ impl World {
             Command::Status
             | Command::View
             | Command::Watch
+            | Command::WatchSummary
+            | Command::Follow { .. }
+            | Command::Unfollow { .. }
             | Command::Health
             | Command::ReportProblem { .. }
             | Command::Screen { .. } => {
@@ -3310,17 +3331,40 @@ mod tests {
             assert_eq!(Command::View.name(), "view");
         }
         {
-            let line = r#"{"command":"watch"}"#;
-            assert_eq!(serde_json::to_string(&Command::Watch).expect("json"), line);
-            assert_eq!(
-                serde_json::from_str::<Command>(line).expect("parses"),
-                Command::Watch
-            );
-            assert!(!Command::Watch.changes());
-            assert_eq!(Command::Watch.issue(), None);
-            assert_eq!(Command::Watch.name(), "watch");
+            use crate::follow::Followed;
             let w = World::default();
-            assert_eq!(w.events(None, &Command::Watch), Ok(Vec::new()));
+            for (command, line, name) in [
+                (Command::Watch, r#"{"command":"watch"}"#, "watch"),
+                (
+                    Command::WatchSummary,
+                    r#"{"command":"watch_summary"}"#,
+                    "watch_summary",
+                ),
+                (
+                    Command::Follow {
+                        what: Followed::Project(ProjectId::new("watch")),
+                    },
+                    r#"{"command":"follow","what":{"project":"watch"}}"#,
+                    "follow",
+                ),
+                (
+                    Command::Unfollow {
+                        what: Followed::Issue(IssueId::new("watch", "12")),
+                    },
+                    r#"{"command":"unfollow","what":{"issue":{"project":"watch","key":"12"}}}"#,
+                    "unfollow",
+                ),
+            ] {
+                assert_eq!(serde_json::to_string(&command).expect("json"), line);
+                assert_eq!(
+                    serde_json::from_str::<Command>(line).expect("parses"),
+                    command
+                );
+                assert!(!command.changes());
+                assert_eq!(command.issue(), None);
+                assert_eq!(command.name(), name);
+                assert_eq!(w.events(None, &command), Ok(Vec::new()));
+            }
         }
     }
 

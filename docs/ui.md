@@ -83,14 +83,19 @@ Each theme sets its own accent and attention colour.
 The front-end crate is `app/`, a Cargo workspace of its own, so that building the main workspace
 does not compile its UI library. It may depend on `temet-work-core` and on no other crate here,
 and it is the only crate that may use a UI library (`tests/parts.rs`). Every file outside the
-layer folders is plumbing and draws nothing: `app/src/daemon.rs` reads the daemon's view as it
-changes (`watch`, one connection) into an entity the window observes and sends the person's
-commands, such as RefineDialog's `refine`, over the same socket, and `app/src/view_map.rs` maps
-that view into the Project page's props; the page's notice about the daemon (no answer, a stale
-view) is a Callout. `app/src/main.rs` maps the view again at each new minute, without asking the
-daemon, so an agent's time in state and its last 30 minutes move on between views: each series
-drops a minute from its start and gains the agent's state now at its end for each minute the
-clock is past the view's `as_of_ms`.
+layer folders is plumbing and draws nothing: `app/src/daemon.rs` reads the daemon's summary as it
+changes (`watch_summary`, one connection) into an entity the window observes, asks the daemon
+to follow a project when the window shows it and an issue while its pane is open (`follow`, and
+`unfollow` when the window stops showing it, again after each reconnect), and sends the person's
+commands, such as RefineDialog's `refine`, over the same socket; `app/src/view_map.rs` maps what it
+holds into the Project page's props; the page's notice about the daemon (no answer, a stale
+view) is a Callout. The page is split into parts that are entities of their own, each holding the
+facts it draws, and a change from the daemon notifies only the parts whose facts changed: a change
+to one issue's agent redraws that issue's card and the agent's row in SideNav, not the other cards
+and not the page. `app/src/main.rs` maps what it holds again at each new minute, without asking the
+daemon, so an agent's time in state, its last 30 minutes and "N min ago" move on between changes:
+each series drops a minute from its start and gains the agent's state now at its end for each
+minute the clock is past the daemon's `as_of_ms`, and only the parts that show a time redraw.
 
 These rules hold the layers in place:
 

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use temet_work_core::follow::{Change, Following, Key, Snapshot};
 use temet_work_core::host::{Performed, Ticket};
 use temet_work_core::{Host, Peer, Request};
 
@@ -445,11 +446,28 @@ fn follow(
     }
 }
 
+/// Hands `request` to the loop and waits for its answer: relayed when the connection is.
+/// `None` when the loop has stopped.
+fn ask(mut request: Request, relayed: bool, person: &Path, tx: &Sender<Pending>) -> Option<Reply> {
+    request.relayed |= relayed;
+    let (reply, answered) = mpsc::channel();
+    let peer = peer_of(&request, person);
+    tx.send(Pending {
+        request,
+        peer,
+        reply,
+    })
+    .ok()?;
+    Some(answered.recv().unwrap_or(Reply::Refused {
+        why: "the daemon stopped before it answered".into(),
+    }))
+}
+
 /// Answers each request line `lines` sends on `writer`, each judged by its own
 /// person token against the file at `person` ([`peer_of`]); `relayed` marks
 /// every request as relayed, whatever it says.
 fn serve(
-    lines: impl BufRead,
+    lines: impl BufRead + Send + 'static,
     mut writer: impl Write,
     person: &Path,
     relayed: bool,
@@ -457,9 +475,11 @@ fn serve(
     tx: &Sender<Pending>,
     views: Option<crate::daemon::Views>,
 ) {
-    for line in lines.lines() {
+    let mut lines = lines.lines();
+    while let Some(line) = lines.next() {
         let Ok(line) = line else { return };
         let mut following = None;
+        let mut summary = None;
         let reply = match serde_json::from_str::<Request>(&line) {
             Err(e) => match serde_json::from_str::<Question>(&line) {
                 Ok(Question::Build) => Reply::Done { text: build.into() },
@@ -467,37 +487,155 @@ fn serve(
                     why: format!("not a request: {e}"),
                 },
             },
-            Ok(mut request) => {
-                request.relayed |= relayed;
+            Ok(request) => {
                 if request.command == temet_work_core::Command::Watch {
                     following = views.as_ref().map(|v| (v.follow(), v.news()));
                 }
-                let (reply, answered) = mpsc::channel();
-                let peer = peer_of(&request, person);
-                if tx
-                    .send(Pending {
-                        request,
-                        peer,
-                        reply,
-                    })
-                    .is_err()
-                {
-                    return;
+                if request.command == temet_work_core::Command::WatchSummary {
+                    summary = views.as_ref().map(crate::daemon::Views::summary);
                 }
-                answered.recv().unwrap_or(Reply::Refused {
-                    why: "the daemon stopped before it answered".into(),
-                })
+                let Some(reply) = ask(request, relayed, person, tx) else {
+                    return;
+                };
+                reply
             }
         };
         let Ok(text) = serde_json::to_string(&reply) else {
             return;
         };
-        if writeln!(writer, "{text}").is_err() {
+        if writeln!(&mut writer, "{text}").is_err() {
             return;
         }
         if let (Some(following), Reply::View { .. }) = (following, &reply) {
             follow(&mut writer, following, text);
             return;
+        }
+        if let (Some(snapshots), Reply::Changed { changes, .. }) = (summary, &reply) {
+            let mut sent = Snapshot::default();
+            sent.apply(changes);
+            let mut asker = |request: Request| ask(request, relayed, person, tx);
+            follow_summary(&mut writer, lines, snapshots, sent, &mut asker);
+            return;
+        }
+    }
+}
+
+/// Writes `changes` as a [`Reply::Changed`] and takes them into `sent`; false when the write fails.
+fn write_changed(
+    writer: &mut impl Write,
+    sent: &mut Snapshot,
+    changes: Vec<Change>,
+    version: u64,
+) -> bool {
+    sent.apply(&changes);
+    let reply = Reply::Changed { version, changes };
+    serde_json::to_string(&reply).is_ok_and(|text| writeln!(writer, "{text}").is_ok())
+}
+
+/// What a connection that sent `watch_summary` hears and sends after its first answer.
+enum Heard {
+    /// The daemon built a newer snapshot.
+    Snapshot(Arc<Snapshot>),
+    /// A request line.
+    Line(String),
+    /// The connection or the daemon ended.
+    Gone,
+}
+
+/// After the first answer to `watch_summary`, `sent` being what it held: writes each change
+/// that turns it into the newest snapshot heard, and answers the `follow` and `unfollow`
+/// lines read from `lines`; `ask` gives the loop a request. Nothing is sent while nothing changes.
+fn follow_summary(
+    writer: &mut impl Write,
+    lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
+    mut snapshots: tokio::sync::watch::Receiver<Option<Arc<Snapshot>>>,
+    mut sent: Snapshot,
+    ask: &mut dyn FnMut(Request) -> Option<Reply>,
+) {
+    let (requests, mut read) = tokio::sync::mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        for line in lines {
+            let Ok(line) = line else { return };
+            if requests.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut following = Following::default();
+    loop {
+        let heard = temet_work_core::work::block_on(async {
+            tokio::select! {
+                biased;
+                line = read.recv() => line.map_or(Heard::Gone, Heard::Line),
+                changed = snapshots.changed() => match changed {
+                    Ok(()) => snapshots
+                        .borrow_and_update()
+                        .clone()
+                        .map_or(Heard::Gone, Heard::Snapshot),
+                    Err(_) => Heard::Gone,
+                },
+            }
+        });
+        match heard {
+            Heard::Gone => return,
+            Heard::Snapshot(snapshot) => {
+                let changes = sent.diff(&snapshot.heard_by(&following));
+                if !changes.is_empty()
+                    && !write_changed(writer, &mut sent, changes, snapshot.version)
+                {
+                    return;
+                }
+            }
+            Heard::Line(line) => {
+                let refuse = |why: String| Reply::Refused { why };
+                let reply = match serde_json::from_str::<Request>(&line) {
+                    Ok(request) => match request.command.clone() {
+                        temet_work_core::Command::Follow { what } => {
+                            let mut now = following.clone();
+                            now.follow(&what);
+                            match ask(request) {
+                                Some(Reply::Changed { version, changes }) => {
+                                    following = now;
+                                    let changes = changes
+                                        .into_iter()
+                                        .filter(|c| following.hears(&c.key()))
+                                        .collect();
+                                    if !write_changed(writer, &mut sent, changes, version) {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                                Some(other) => other,
+                                None => return,
+                            }
+                        }
+                        temet_work_core::Command::Unfollow { what } => {
+                            following.unfollow(&what);
+                            let gone = sent
+                                .items
+                                .keys()
+                                .filter(|key| !following.hears(key))
+                                .map(|key| Change::Gone(key.clone()))
+                                .collect();
+                            if !write_changed(writer, &mut sent, gone, 0) {
+                                return;
+                            }
+                            continue;
+                        }
+                        _ => refuse(
+                            "this connection follows a summary: it takes follow and unfollow"
+                                .into(),
+                        ),
+                    },
+                    Err(e) => refuse(format!("not a request: {e}")),
+                };
+                let Ok(text) = serde_json::to_string(&reply) else {
+                    return;
+                };
+                if writeln!(writer, "{text}").is_err() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -1399,6 +1537,32 @@ fn answer_here(
             temet_work_core::Command::View | temet_work_core::Command::Watch => Reply::View {
                 view: temet_work_core::View::new(host.world(), host.problems()),
             },
+            temet_work_core::Command::WatchSummary => {
+                let view = temet_work_core::View::new(host.world(), host.problems());
+                let first = Snapshot::of(&view, 0).heard_by(&Following::default());
+                Reply::Changed {
+                    version: 0,
+                    changes: first.puts(),
+                }
+            }
+            temet_work_core::Command::Follow { what } => {
+                let view = temet_work_core::View::new(host.world(), host.problems());
+                let mut following = Following::default();
+                following.follow(what);
+                let held = Snapshot::of(&view, 0).heard_by(&following);
+                Reply::Changed {
+                    version: 0,
+                    changes: held
+                        .items
+                        .iter()
+                        .filter(|(key, _)| matches!(key, Key::Issue(_) | Key::Detail(_)))
+                        .map(|(_, item)| Change::Put(item.clone()))
+                        .collect(),
+                }
+            }
+            temet_work_core::Command::Unfollow { .. } => Reply::Refused {
+                why: "unfollow belongs to a connection that sent watch_summary".into(),
+            },
             temet_work_core::Command::Issue { issue } => Reply::Done {
                 text: temet_work_core::text::issue(host.world(), issue, &host.issue_text(issue))
                     .unwrap_or_default(),
@@ -1963,6 +2127,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Text { .. }
         | Reply::Leases { .. }
         | Reply::Heard { .. }
+        | Reply::Changed { .. }
         | Reply::Health { .. } => {
             return None;
         }

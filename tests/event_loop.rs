@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use temet_work::daemon::{Daemon, now_ms};
 use temet_work::socket;
+use temet_work_core::follow::Change;
 use temet_work_core::{
     Command, Due, Event, Host, Note, Outcome, Part, Reply, Request, Wake, Work, World,
 };
@@ -322,6 +323,111 @@ fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_c
     };
     assert!(view.held, "the new view shows the hold");
     assert_eq!(line_within(&mut follower, QUIET), None);
+}
+
+/// A connection following the summary at `at`, with the writer it sends on and its first
+/// answer's changes.
+fn summary(at: &Path) -> (BufReader<UnixStream>, UnixStream, Vec<Change>) {
+    let stream = UnixStream::connect(at).expect("connect");
+    let writer = stream.try_clone().expect("clone");
+    let mut follower = BufReader::new(stream);
+    let first = ask_summary(&mut follower, &writer, Command::WatchSummary);
+    (follower, writer, first)
+}
+
+/// Sends `command` on `writer` and reads the changes the answer holds.
+fn ask_summary(
+    follower: &mut BufReader<UnixStream>,
+    mut writer: &UnixStream,
+    command: Command,
+) -> Vec<Change> {
+    let line = serde_json::to_string(&request(command)).expect("json");
+    writeln!(writer, "{line}").expect("send");
+    let answer = line_within(follower, Duration::from_secs(2)).expect("an answer at once");
+    let Reply::Changed { changes, .. } = serde_json::from_str::<Reply>(&answer).expect("a reply")
+    else {
+        panic!("{answer}")
+    };
+    changes
+}
+
+fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view() {
+    use temet_work_core::follow::{Followed, Item, Key};
+    use temet_work_core::ids::{IssueId, ProjectId};
+    let at = path("summary");
+    let twelve = IssueId::new("ankh", "12");
+    let synced = Event::IssueSynced {
+        issue: twelve.clone(),
+        title: "The lamp on Treacle Mine Road".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    };
+    let (world, _) = World::replay([
+        &Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "city/ankh".into(),
+            code_host: None,
+            repo: None,
+        },
+        &synced,
+    ]);
+    start_on(&at, world, vec![]);
+    let mut whole = watch(&at);
+    let (mut follower, writer, first) = summary(&at);
+    let keys: Vec<Key> = first.iter().map(Change::key).collect();
+    assert!(
+        keys.contains(&Key::Project(ProjectId::new("ankh")))
+            && !keys
+                .iter()
+                .any(|k| matches!(k, Key::Issue(_) | Key::Detail(_))),
+        "{keys:?}"
+    );
+    let project = Followed::Project(ProjectId::new("ankh"));
+    let issue = Followed::Issue(twelve.clone());
+    for (command, hears) in [
+        (
+            Command::Follow { what: project },
+            vec![Key::Issue("ankh#12".into())],
+        ),
+        (
+            Command::Follow {
+                what: issue.clone(),
+            },
+            vec![Key::Detail("ankh#12".into())],
+        ),
+        (
+            Command::Unfollow { what: issue },
+            vec![Key::Detail("ankh#12".into())],
+        ),
+    ] {
+        let gone = matches!(command, Command::Unfollow { .. });
+        let changes = ask_summary(&mut follower, &writer, command);
+        let named: Vec<Key> = changes.iter().map(Change::key).collect();
+        assert_eq!(named, hears, "{changes:?}");
+        assert_eq!(matches!(changes[0], Change::Gone(_)), gone);
+    }
+
+    let (reply, _) = timed(&at, Command::Hold);
+    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    let next = line_within(&mut whole, Duration::from_secs(2)).expect("the whole view");
+    let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
+        panic!("{next}")
+    };
+    assert!(view.held && view.issues.len() == 1);
+    let line = line_within(&mut follower, Duration::from_secs(2)).expect("the change");
+    let Reply::Changed { changes, .. } = serde_json::from_str::<Reply>(&line).expect("a reply")
+    else {
+        panic!("{line}")
+    };
+    assert!(
+        matches!(changes.as_slice(), [Change::Put(Item::Daemon(d))] if d.held),
+        "only the hold changed: {changes:?}"
+    );
+    assert_eq!(line_within(&mut follower, QUIET), None);
+    assert_eq!(line_within(&mut whole, QUIET), None);
 }
 
 fn a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent() {
@@ -875,6 +981,7 @@ fn a_follower_gets_one_view_per_change() {
         a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes,
         a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
         two_followers_share_the_one_view_built_for_the_change,
+        a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view,
         a_saved_configuration_reaches_a_follower_without_a_restart,
         a_changed_reading_sends_a_new_view_with_no_event,
     );

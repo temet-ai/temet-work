@@ -513,6 +513,8 @@ pub struct Sent {
     pub jobs: Vec<Job>,
     /// The view to publish once it is kept, when it changed.
     pub view: Option<Arc<str>>,
+    /// The snapshot of the state to publish once it is kept, when it changed.
+    pub snapshot: Option<Arc<temet_work_core::follow::Snapshot>>,
 }
 
 impl Sent {
@@ -522,6 +524,7 @@ impl Sent {
             && self.replies.is_empty()
             && self.jobs.is_empty()
             && self.view.is_none()
+            && self.snapshot.is_none()
     }
 }
 
@@ -588,6 +591,8 @@ pub struct Writer {
     pub(crate) batches: mpsc::UnboundedReceiver<Sent>,
     pub(crate) starter: Starter,
     pub(crate) views: Arc<watch::Sender<Option<Arc<str>>>>,
+    /// Where each kept batch's snapshot goes.
+    pub(crate) snapshots: Arc<watch::Sender<Option<Arc<temet_work_core::follow::Snapshot>>>>,
     /// The news every follower hears of a kept batch's events.
     pub(crate) news: broadcast::Sender<Arc<str>>,
     /// The newest generation whose commit failed, with why: its batches, and
@@ -718,6 +723,9 @@ impl Writer {
     fn deliver(&self, s: Sent) {
         if let Some(line) = s.view {
             self.views.send_replace(Some(line));
+        }
+        if let Some(snapshot) = s.snapshot {
+            self.snapshots.send_replace(Some(snapshot));
         }
         crate::daemon::tell(&self.news, s.batch.events.iter().map(|(_, e)| e));
         for (pending, reply) in s.replies {

@@ -20,7 +20,8 @@ use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
 use temet_work_core::event::Event;
-use temet_work_core::ids::ProjectId;
+use temet_work_core::follow::{Followed, Following, Snapshot};
+use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::{Command, Reply, Request, View, World};
 
 /// A tick of the fake clock.
@@ -63,13 +64,19 @@ enum Answer {
     Follow(Vec<String>),
 }
 
+/// The line the daemon answers `watch_summary` with, and sends when the state changes: every
+/// item of `view` a connection hears before it follows anything.
+fn changed(view: &View) -> String {
+    let first = Snapshot::of(view, 0).heard_by(&Following::default());
+    serde_json::to_string(&Reply::Changed {
+        version: 0,
+        changes: first.puts(),
+    })
+    .expect("json")
+}
+
 fn follow(views: &[&View]) -> Answer {
-    Answer::Follow(
-        views
-            .iter()
-            .map(|v| serde_json::to_string(&Reply::View { view: (*v).clone() }).expect("json"))
-            .collect(),
-    )
+    Answer::Follow(views.iter().map(|v| changed(v)).collect())
 }
 
 fn line(reply: &Reply) -> Answer {
@@ -111,6 +118,8 @@ struct Socket {
     followers: Arc<Mutex<Vec<UnixStream>>>,
     /// How many followers' connections the app has closed.
     ended: Arc<AtomicUsize>,
+    /// The lines followers sent after their first, in the order read.
+    later: Arc<Mutex<Vec<String>>>,
     _folder: Folder,
 }
 
@@ -126,6 +135,8 @@ impl Socket {
         let followers: Arc<Mutex<Vec<UnixStream>>> = Arc::default();
         let ended = Arc::new(AtomicUsize::new(0));
         let (held_followers, counted_ends) = (followers.clone(), ended.clone());
+        let later: Arc<Mutex<Vec<String>>> = Arc::default();
+        let read_later = later.clone();
         std::thread::spawn(move || {
             let mut held = Vec::new();
             for (n, stream) in listener.incoming().enumerate() {
@@ -160,10 +171,11 @@ impl Socket {
                             request,
                             rest: String::new(),
                         });
-                        let ends = counted_ends.clone();
+                        let (ends, later) = (counted_ends.clone(), read_later.clone());
                         std::thread::spawn(move || {
-                            let mut rest = String::new();
-                            let _ = reader.read_to_string(&mut rest);
+                            for line in reader.lines().map_while(Result::ok) {
+                                later.lock().expect("lines").push(line);
+                            }
                             ends.fetch_add(1, Ordering::SeqCst);
                         });
                         continue;
@@ -181,13 +193,14 @@ impl Socket {
             seen,
             followers,
             ended,
+            later,
             _folder: folder,
         }
     }
 
     /// Sends `view` to every follower, as a daemon does when its state changes.
     fn to_followers(&self, view: &View) {
-        let text = serde_json::to_string(&Reply::View { view: view.clone() }).expect("json");
+        let text = changed(view);
         for stream in self.followers.lock().expect("followers").iter_mut() {
             let _ = writeln!(stream, "{text}");
         }
@@ -197,6 +210,21 @@ impl Socket {
     fn close_followers(&self) {
         for stream in self.followers.lock().expect("followers").drain(..) {
             let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// The requests followers sent after their first, once there are `n`.
+    fn later(&self, n: usize) -> Vec<Request> {
+        let end = Instant::now() + WAIT;
+        loop {
+            let lines = self.later.lock().expect("lines").clone();
+            if lines.len() >= n || Instant::now() > end {
+                return lines
+                    .iter()
+                    .map(|l| serde_json::from_str(l).expect("a request"))
+                    .collect();
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -300,8 +328,8 @@ fn holds_the_view_the_socket_sends(cx: &mut TestAppContext) {
     let request: Request = serde_json::from_str(&seen.request).expect("a request");
     assert_eq!(
         request,
-        Request::new(None, Command::Watch),
-        "it follows the view"
+        Request::new(None, Command::WatchSummary),
+        "it follows the summary"
     );
 }
 
@@ -313,13 +341,19 @@ const OLDER_VIEW: &str = include_str!("../../crates/core/tests/fixtures/view-bef
 fn holds_the_view_an_older_daemon_sends(cx: &mut TestAppContext) {
     let sent: serde_json::Value = serde_json::from_str(OLDER_VIEW).expect("json");
     assert_eq!(sent.get("milestones"), None, "not an older view");
-    let reply = serde_json::json!({"reply": "view", "view": sent});
-    let socket = Socket::serve(vec![Answer::Follow(vec![reply.to_string()])]);
+    let want: View = serde_json::from_str(OLDER_VIEW).expect("a view");
+    let socket = Socket::serve(vec![follow(&[&want])]);
     let daemon = start(cx, socket.path.clone());
 
     until(cx, |cx| state(cx, &daemon).0.is_some());
-    let want: View = serde_json::from_str(OLDER_VIEW).expect("a view");
-    assert_eq!(state(cx, &daemon), (Some(want), None, false));
+    let (held, problem, _) = state(cx, &daemon);
+    let held = held.expect("a view");
+    assert_eq!(problem, None);
+    assert_eq!(
+        (held.projects, held.groups, held.agents, held.done),
+        (want.projects, want.groups, want.agents, want.done),
+        "the summary of an older view"
+    );
 }
 
 #[gpui::test]
@@ -478,6 +512,53 @@ fn an_unchanged_view_does_not_notify(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_the_window_follows_is_asked_once_each_and_again_on_a_new_connection(
+    cx: &mut TestAppContext,
+) {
+    let socket = Socket::serve(vec![follow(&[&view("a")]), follow(&[&view("a")])]);
+    let daemon = start(cx, socket.path.clone());
+    until(cx, |cx| state(cx, &daemon).0.is_some());
+    let project = Followed::Project(ProjectId::new("watch"));
+    let issue = Followed::Issue(IssueId::new("watch", "12"));
+    daemon.update(cx, |d, _| {
+        d.follow(project.clone(), true);
+        d.follow(issue.clone(), true);
+        d.follow(issue.clone(), true);
+        d.follow(issue.clone(), false);
+    });
+    let command = |what: &Followed, on: bool| {
+        let what = what.clone();
+        Request::new(
+            None,
+            if on {
+                Command::Follow { what }
+            } else {
+                Command::Unfollow { what }
+            },
+        )
+    };
+    assert_eq!(
+        socket.later(3),
+        [
+            command(&project, true),
+            command(&issue, true),
+            command(&issue, false)
+        ],
+        "each follow and stop asked once"
+    );
+
+    socket.close_followers();
+    settle(cx);
+    wait(cx, RECONNECT_FROM);
+    until(cx, |_| socket.asks() == 2);
+    assert_eq!(
+        socket.later(4)[3],
+        command(&project, true),
+        "the new connection asks for what the window still follows, after its first answer"
+    );
+}
+
+#[gpui::test]
 fn a_closed_connection_marks_it_stale_and_the_next_view_clears_the_mark(cx: &mut TestAppContext) {
     let first = view("the clacks are down");
     let second = view("the clacks are slow");
@@ -556,7 +637,7 @@ fn a_daemon_from_before_watch_is_told_it_is_too_old_and_asked_nothing_more(
     let refusal = serde_json::from_str::<Request>(r#"{"by":null,"command":{"command":"nope"}}"#)
         .expect_err("not a request")
         .to_string()
-        .replace("nope", "watch");
+        .replace("nope", "watch_summary");
     let socket = Socket::serve(vec![line(&Reply::Refused {
         why: format!("not a request: {refusal}"),
     })]);
@@ -564,14 +645,14 @@ fn a_daemon_from_before_watch_is_told_it_is_too_old_and_asked_nothing_more(
     let seen = socket.next_seen();
     until(cx, |cx| state(cx, &daemon).1.is_some());
     let request: Request = serde_json::from_str(&seen.request).expect("a request");
-    assert_eq!(request, Request::new(None, Command::Watch));
+    assert_eq!(request, Request::new(None, Command::WatchSummary));
     assert_eq!(
         state(cx, &daemon),
         (None, Some(Problem::DaemonTooOld), false)
     );
     assert_eq!(
         Problem::DaemonTooOld.to_string(),
-        "the daemon is too old for this app: it does not know `watch`. Update the daemon"
+        "the daemon is too old for this app: it does not know `watch_summary`. Update the daemon"
     );
 
     wait(cx, Duration::from_secs(24 * 3600));

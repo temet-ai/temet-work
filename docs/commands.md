@@ -364,6 +364,30 @@ keys notes by their id. A follower
 so slow that it misses one
 has its connection closed, and follows again from a new view.
 
+`watch_summary` (`{"command":"watch_summary"}`) follows a summary of the view instead of the
+whole of it, for a front end that shows every project and opens one at a time; the desktop
+app follows this way. The answer is `{"reply":"changed","version":N,"changes":[...]}`, and
+each later change on the connection is another `changed` reply with only what changed. A
+change is `{"put":ITEM}` (an item's new value, new or not) or `{"gone":KEY}`. An item sits at a
+key: `"daemon"` (whether the daemon is held, since when, the time of its last timed event,
+how many issues are done, the outcome counts), `"problems"`, `{"project":ID}` (the project, how
+many open issues are at each stage, its milestones, its issues with an agent on them or stopped,
+and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue":"project#key"}`
+(the issue as the view carries it, without notes, messages, reviews, plan checks, a person's
+checks and use, and with how many of its decisions are open) and `{"detail":"project#key"}`
+(those fields and the issue's decisions). The first answer holds every key but `issue` and
+`detail`; a view is built at most once a second however many connections follow, and each
+connection is sent only the difference between that build and what it holds.
+
+On the same connection, `{"command":"follow","what":{"project":"watch"}}` also sends the
+`issue` items of that project, and `{"command":"follow","what":{"issue":{"project":"watch","key":"12"}}}`
+the `detail` item of that issue; each is answered with a `changed` reply holding them, and
+changes to them follow. `unfollow` with the same `what` answers with a `changed` reply of removals
+for what had been sent and stops sending it. A connection that follows nothing is sent no issue.
+A line that is not `follow` or `unfollow` is refused. Workflow, step, note, record, text and
+lease news are sent to `watch` followers only. `watch` itself is unchanged: it still sends the
+whole `view` on every change.
+
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`,

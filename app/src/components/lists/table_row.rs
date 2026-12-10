@@ -103,7 +103,7 @@ impl Td {
 
 /// What a row takes from its table: the column widths (`None` takes what is left), whether the
 /// table is compact, interactive or an `Issues` table, and whether the row is the first.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Layout {
     pub columns: Vec<Option<Pixels>>,
     pub compact: bool,

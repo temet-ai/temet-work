@@ -395,6 +395,9 @@ fn index(c: &Command) -> usize {
         Command::Pull { .. } => 69,
         Command::Hear => 70,
         Command::Heard { .. } => 71,
+        Command::WatchSummary => 72,
+        Command::Follow { .. } => 73,
+        Command::Unfollow { .. } => 74,
     }
 }
 

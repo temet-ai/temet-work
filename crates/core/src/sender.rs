@@ -166,6 +166,9 @@ impl Command {
             Self::Status => "status",
             Self::View => "view",
             Self::Watch => "watch",
+            Self::WatchSummary => "watch_summary",
+            Self::Follow { .. } => "follow",
+            Self::Unfollow { .. } => "unfollow",
             Self::Health => "health",
             Self::ReportProblem { .. } => "report_problem",
             Self::Repo { .. } => "repo",
@@ -244,6 +247,9 @@ impl Command {
             Self::Status
                 | Self::View
                 | Self::Watch
+                | Self::WatchSummary
+                | Self::Follow { .. }
+                | Self::Unfollow { .. }
                 | Self::Health
                 | Self::Repo { .. }
                 | Self::Pull { .. }

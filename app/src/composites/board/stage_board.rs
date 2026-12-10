@@ -185,6 +185,15 @@ type OnOpen = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 type OnMove = Rc<dyn Fn(&SharedString, Stage, &mut Window, &mut App)>;
 type OnAssign = Rc<dyn Fn(&SharedString, &SharedString, &mut Window, &mut App)>;
 type MenuFor = Rc<dyn Fn(&BoardIssue, Dismiss, &mut Window, &mut App) -> Option<AnyElement>>;
+type CardView = Rc<
+    dyn Fn(
+        &BoardIssue,
+        &SharedString,
+        &Places,
+        &Rc<Cell<Point<Pixels>>>,
+        &App,
+    ) -> Option<AnyElement>,
+>;
 
 #[derive(IntoElement)]
 pub struct StageBoard {
@@ -198,6 +207,7 @@ pub struct StageBoard {
     menu: Option<MenuFor>,
     limit: usize,
     pane_over: bool,
+    card_view: Option<CardView>,
 }
 
 impl StageBoard {
@@ -215,6 +225,7 @@ impl StageBoard {
             menu: None,
             limit: 4,
             pane_over: false,
+            card_view: None,
         }
     }
 
@@ -283,6 +294,47 @@ impl StageBoard {
         self.pane_over = over;
         self
     }
+
+    /// Draws a card from what `view` gives for its issue in its lane, with the board's layout and
+    /// where a drag takes hold, such as a view of its own, in place of the card the board makes;
+    /// a card `view` gives none for is made by the board.
+    pub fn card_view(
+        mut self,
+        view: impl Fn(
+            &BoardIssue,
+            &SharedString,
+            &Places,
+            &Rc<Cell<Point<Pixels>>>,
+            &App,
+        ) -> Option<AnyElement>
+        + 'static,
+    ) -> Self {
+        self.card_view = Some(Rc::new(view));
+        self
+    }
+}
+
+/// The card for `issue` in lane `lane`, drawn as the one open in the pane when `selected`,
+/// dragged to another stage when `movable`, in the board's layout `places`, `grab` noting where
+/// a drag takes hold. The board's handlers are added by its caller.
+pub fn board_card(
+    issue: &BoardIssue,
+    lane: &SharedString,
+    selected: bool,
+    movable: bool,
+    places: &Places,
+    grab: &Rc<Cell<Point<Pixels>>>,
+) -> IssueCard {
+    IssueCard::new(issue.key.clone(), issue.title.clone())
+        .agents(issue.agents.clone())
+        .decisions(issue.decisions)
+        .updated(issue.updated.clone())
+        .selected(selected)
+        .movable(movable)
+        .drag_from(lane.clone(), issue.stage)
+        .moves(issue.moves.clone())
+        .grab(grab.clone())
+        .places(places.clone())
 }
 
 /// A stage as an id part, such as `in-review`.
@@ -653,7 +705,16 @@ impl RenderOnce for StageBoard {
                 for (key, _, _, slot) in &here {
                     match slot {
                         Slot::Card(issue) => {
-                            let card = self.card(issue, &lane.id, &places, &grab, window, cx);
+                            let card = match self
+                                .card_view
+                                .as_ref()
+                                .and_then(|view| view(issue, &lane.id, &places, &grab, cx))
+                            {
+                                Some(card) => card,
+                                None => self
+                                    .card(issue, &lane.id, &places, &grab, window, cx)
+                                    .into_any_element(),
+                            };
                             let from = dropped
                                 .as_ref()
                                 .filter(|(k, ..)| k == key)
@@ -899,16 +960,14 @@ impl StageBoard {
         window: &mut Window,
         cx: &mut App,
     ) -> IssueCard {
-        let mut card = IssueCard::new(issue.key.clone(), issue.title.clone())
-            .agents(issue.agents.clone())
-            .decisions(issue.decisions)
-            .updated(issue.updated.clone())
-            .selected(self.selected.as_ref() == Some(&issue.key))
-            .movable(self.on_move.is_some())
-            .drag_from(lane.clone(), issue.stage)
-            .moves(issue.moves.clone())
-            .grab(grab.clone())
-            .places(places.clone());
+        let mut card = board_card(
+            issue,
+            lane,
+            self.selected.as_ref() == Some(&issue.key),
+            self.on_move.is_some(),
+            places,
+            grab,
+        );
         if let Some(open) = self.on_open.clone() {
             let key = issue.key.clone();
             card = card.on_open(move |window, cx| open(&key, window, cx));

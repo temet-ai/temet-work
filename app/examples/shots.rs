@@ -516,6 +516,7 @@ fn main() -> gpui::Result<()> {
             _ => FIXTURE.to_string(),
         };
         let (mut cx, faces) = headless(s.theme)?;
+        still(&mut cx);
         let mut fixture: View = serde_json::from_str(&text).expect("the view parses");
         if s.source != Source::File {
             fixture.projects.retain(|p| p.id.0 == "watch");
@@ -574,6 +575,20 @@ fn main() -> gpui::Result<()> {
         }
     }
     Ok(())
+}
+
+/// With `SHOTS_STILL=MS`, fixes the clock at MS milliseconds since 1970 and reduces motion, so
+/// two runs of a shot draw the same pixels.
+fn still(cx: &mut HeadlessAppContext) {
+    if let Some(ms) = std::env::var("SHOTS_STILL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        cx.update(|cx| {
+            cx.set_global(temet_work_app::components::motion::clock::Clock::Fixed(ms));
+            cx.set_reduce_motion(true);
+        });
+    }
 }
 
 /// A headless app with the faces registered and `theme_name` in force; also says which faces

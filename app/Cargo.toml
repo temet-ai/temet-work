@@ -63,6 +63,11 @@ required-features = ["shots"]
 name = "agent_rows"
 required-features = ["shots"]
 
+[[test]]
+# The page's parts, counted through a fixed clock: a new view draws again only what it changed.
+name = "parts"
+required-features = ["shots"]
+
 [dev-dependencies]
 # gpui's fake clock and test app (`TestAppContext`), so the tests wait no real second and
 # open no window.
