@@ -1461,6 +1461,19 @@ started, and prints `listen changed in PATH; it applies when the daemon starts a
 token from `temet-work token --new` needs no restart: the daemon reads the token file for each
 connection.
 
+Changing the file is not the only way. A person's `temet-work project remove|set`,
+`group add|remove|set` and `agent add|remove|set`, their MCP tools, and the Manage view of the
+desktop app each send one command (`docs/commands.md`, "Changing what the machine runs"). The
+daemon makes the command as an edit of the text it last applied, which keeps your comments, the
+order of the entries and every key the command does not name; checks the result as it checks a
+save, with what `temet-work check` says; writes the file; and applies it, so a command and a
+hand save make the same events and the same refusals. A command that is refused changes
+nothing and writes nothing. A file saved by hand and not yet applied, or refused, stops the
+next command, which says so: put the file right first. A file that is gone does not stop the
+daemon: it keeps running on what it holds, and the next command writes the file again. Only
+what the entries list is in the file this way: `[settings]`, machines, accounts, areas and
+variants stay as you keep them in the file.
+
 The watch reads the file once as soon as it is in place, so a save made while the daemon
 was starting is applied too. When the watch stops, as when the file's folder is removed,
 `config` under Problems says so, and a later save is not applied until the daemon starts
@@ -2108,6 +2121,16 @@ is `daemon_host`, or the machine's host name when that is not set.
 signs in as, and `pg_stat_statements` loaded. It writes the role's password once to
 `$XDG_CONFIG_HOME/temet-work/postgres/NAME/temet_work`, with mode 0600, and never prints it.
 It changes no other container.
+
+`temet-workd --database env:NAME|file:PATH`, or the variable `TEMET_WORK_DATABASE` holding
+the address itself, names the database without the machine file, and the daemon then starts
+with no file at all: it loads its projects, groups and agents from the database, and writes
+the file from them (projects with their checkouts, areas, agents and groups; the settings,
+accounts, machines and variants a file once set stay in the database as they are, and are not
+written). With a file, the flag, then the variable, then `[store] database` decide which
+database it is. Without the file and without either, it refuses to start, as before. `listen`,
+`web`, extensions and `daemon_host` are read from the file at start, so a daemon that started
+without one has none of them until a file with them is there and the daemon starts again.
 
 Three commands of `temet-workd` work on the database and exit. Each takes the same `--config`
 as the daemon:

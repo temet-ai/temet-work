@@ -1920,7 +1920,11 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
     let Reply::Changed { changes, .. } = reply else {
         panic!("{reply:?}")
     };
-    assert_eq!(changes.len(), 22, "daemon, problems and a line per project");
+    assert_eq!(
+        changes.len(),
+        23,
+        "daemon, problems, machine and a line per project"
+    );
 }
 
 /// Runs `status` and `status --json`, each with a standard output from
