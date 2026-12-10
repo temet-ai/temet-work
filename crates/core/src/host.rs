@@ -475,6 +475,7 @@ impl Host {
         world.cost_runtimes = parts.iter().flat_map(|p| p.cost_runtimes()).collect();
         world.takes_lessons = parts.iter().any(|p| p.takes_lessons());
         world.takes_replays = parts.iter().any(|p| p.takes_replays());
+        world.takes_stage_checks = parts.iter().any(|p| p.takes_stage_checks());
         let snapshot = Snapshot::of(&world);
         let mut host = Self {
             world,
@@ -1589,6 +1590,7 @@ impl Host {
         world.cost_runtimes = now.cost_runtimes.clone();
         world.takes_lessons = now.takes_lessons;
         world.takes_replays = now.takes_replays;
+        world.takes_stage_checks = now.takes_stage_checks;
         world.addresses = now.addresses.clone();
         world.readers = now.readers.clone();
         world.worktrees = now.worktrees.clone();

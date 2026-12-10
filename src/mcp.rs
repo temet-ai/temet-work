@@ -223,10 +223,10 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "scores",
-            description: "Issues and steps scored from what happened to them: merges, review rounds, CI failures, escalations, a person's overturns, moves, re-runs and corrections, and reverts, grouped by brief, agent, stage, workflow, project, lessons or corpus, each group with its count and 95% intervals. since is YYYY-MM-DD.",
+            description: "Issues and steps scored from what happened to them: merges, review rounds, CI failures, escalations, a person's overturns, moves, re-runs and corrections, and reverts, grouped by brief, agent, stage, workflow, project, lessons, corpus or piece, each group with its count and 95% intervals. since is YYYY-MM-DD.",
             acts: false,
             schema: json!({"type": "object", "properties": {
-                "by": {"type": "string", "enum": ["brief", "agent", "stage", "workflow", "project", "lessons", "corpus"]},
+                "by": {"type": "string", "enum": ["brief", "agent", "stage", "workflow", "project", "lessons", "corpus", "piece"]},
                 "since": {"type": "string"}
             }}),
         },

@@ -1997,6 +1997,18 @@ pub struct SessionFeedback {
     /// the service does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<String>,
+    /// The tokens the session used, all four counts the service gives; none
+    /// when it gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// The most times the session wrote to one file; none when the service
+    /// gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrites: Option<u32>,
+    /// Milliseconds the session waited on tools and answers; none when the
+    /// service gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u64>,
 }
 
 /// What a read of a session found.

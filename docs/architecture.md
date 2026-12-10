@@ -503,7 +503,10 @@ runtime whose part reports a running cost. The analyst's `offer` becomes an `Off
 `World::offering_events` moves every offering through its gates from state, whatever its
 change: replays of the working set and the holdout (`Effect::Replay`), then an experiment, an
 agent variant or the corpus variant `offering-N` that `World::variant_named` reads from the
-offering. The root package's replays part (`src/offering_replay.rs`) carries out each replay
+offering. The core's `stagetext` puts together what each stage of a workflow tells a session and
+`stagecheck` finds the conflicts between the stages; the root package's stage check part
+(`src/stagecheck.rs`) carries out `Effect::CheckStages` before any replay, and `temet-work brief`
+(`src/briefs.rs`) prints the same texts. The root package's replays part (`src/offering_replay.rs`) carries out each replay
 as a child process, a person's `temet-work replay --json` asked for by `gate:offering-N`, and
 the core turns its report into the offering's event (`offering::replay_event`), judged on the
 stage's first replay measure. A code change is filed as an issue

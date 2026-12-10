@@ -51,7 +51,9 @@ pub mod sender;
 pub mod settings;
 mod setup;
 pub mod socket;
+pub mod stagecheck;
 mod stages;
+pub mod stagetext;
 pub mod starts;
 pub mod steps;
 pub mod stream;
@@ -257,6 +259,12 @@ pub trait Part: Send {
     /// Whether this part replays an offering on a case set, carrying out
     /// [`Effect::Replay`].
     fn takes_replays(&self) -> bool {
+        false
+    }
+
+    /// Whether this part checks an offering's stages, carrying out
+    /// [`Effect::CheckStages`].
+    fn takes_stage_checks(&self) -> bool {
         false
     }
 

@@ -550,11 +550,12 @@ fn variant(command: &Command) -> usize {
         Command::Unfollow { .. } => 79,
         Command::Machine { .. } => 80,
         Command::Arbitrate { .. } => 81,
+        Command::BriefParts { .. } => 82,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 75;
+const VARIANTS: usize = 76;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -905,6 +906,11 @@ fn one_of_each() -> Vec<Command> {
             group: watch.clone(),
         },
         Command::Offerings,
+        Command::BriefParts {
+            project: temet_work_core::ids::ProjectId::new("ankh"),
+            issue: None,
+            files: Default::default(),
+        },
         Command::OverturnOffering {
             id: temet_work_core::ids::OfferingId(1),
             gate: temet_work_core::offering::Gate::Working,

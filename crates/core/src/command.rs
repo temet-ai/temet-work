@@ -758,6 +758,19 @@ pub enum Command {
     /// The changes the analyst offered, with what came of each. It changes
     /// nothing.
     Offerings,
+    /// The text each stage of `issue`'s workflow gives a session, as JSON
+    /// ([`crate::stagetext`]), over the instruction files the sender read; with
+    /// no `issue`, one of `project`'s. Anyone may ask; it changes nothing.
+    BriefParts {
+        /// The project.
+        project: ProjectId,
+        /// The issue, else the project's newest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueId>,
+        /// The instruction files the sender read.
+        #[serde(default)]
+        files: crate::stagetext::Files,
+    },
     /// A person's: overturns an offering's step at `gate`; at `offer`, a
     /// withdrawal.
     OverturnOffering {
@@ -1028,6 +1041,7 @@ impl Command {
             | Self::Offer { .. }
             | Self::Analysed { .. }
             | Self::Offerings
+            | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::Hold
             | Self::RunMilestone { .. }
@@ -2118,7 +2132,7 @@ impl World {
             Command::Offer { offer } => {
                 self.offer_offering(by, offer, self.activity.as_of_ms().unwrap_or(0))?
             }
-            Command::Offerings => return Ok(None),
+            Command::Offerings | Command::BriefParts { .. } => return Ok(None),
             Command::OverturnOffering { id, gate, reason } => self.overturn_offering(
                 by,
                 *id,

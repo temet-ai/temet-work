@@ -86,6 +86,7 @@ struct Log {
     at: u64,
     events: Vec<(u64, Event)>,
     decisions: u64,
+    heads: BTreeMap<ProjectId, String>,
 }
 
 impl Log {
@@ -98,6 +99,7 @@ impl Log {
             at: T0,
             events: Vec::new(),
             decisions: 0,
+            heads: BTreeMap::new(),
         }
     }
 
@@ -383,7 +385,7 @@ impl Log {
                     round: None,
                     step: Some(n),
                     session: None,
-                    heads: BTreeMap::new(),
+                    heads: self.heads.clone(),
                     replaces: None,
                     at: 0,
                     at_ms: 0,
@@ -423,6 +425,7 @@ impl Log {
                 verdicts: Vec::new(),
                 lessons: Vec::new(),
                 arm: Some("mod".into()),
+                ..Default::default()
             },
         });
     }
@@ -899,6 +902,9 @@ fn scoring_starts_no_agent_and_every_issue_and_step_measure_is_present() {
         "wall_hours",
         "tokens",
         "cost_cents",
+        "repeated_points",
+        "settled_points",
+        "unchanged_rulings",
     ];
     want_issue.sort_unstable();
     assert_eq!(names(&scores.issues), want_issue);
@@ -912,6 +918,10 @@ fn scoring_starts_no_agent_and_every_issue_and_step_measure_is_present() {
         "overturned",
         "corrections",
         "corpus_tokens",
+        "repeated_points",
+        "settled_points",
+        "unchanged_rulings",
+        "tokens",
     ];
     want_step.sort_unstable();
     assert_eq!(names(&scores.steps), want_step);
@@ -945,6 +955,13 @@ fn scored(brief: &str, accepted: bool, rounds: u32) -> StepScore {
         verdicts: Vec::new(),
         rulings: Vec::new(),
         corrections: None,
+        pieces: Vec::new(),
+        repeated_points: None,
+        settled_points: None,
+        unchanged_rulings: None,
+        tokens: None,
+        rewrites: None,
+        waited_ms: None,
     }
 }
 
@@ -1203,6 +1220,124 @@ fn a_steps_corrections_come_from_its_feedback() {
         first,
         "a replay gives the same scores"
     );
+}
+
+#[test]
+fn scores_count_repeated_settled_and_unchanged_points_per_stage() {
+    use StepKind::Session as S;
+    let file = |path: &str, c: &str| CorpusFile {
+        path: path.into(),
+        sha256: c.repeat(64),
+        size: 10,
+        kept: false,
+    };
+    let two = Corpus {
+        config: Some(Half {
+            from: "/home/vimes/.config".into(),
+            files: vec![file("CLAUDE.md", "a"), file("AGENTS.md", "b")],
+            why: None,
+        }),
+        work: None,
+    };
+    let mut log = Log::new();
+    log.setup();
+    issue_a(&mut log);
+    let b = b();
+    log.synced(&b, false);
+    log.step(
+        &b,
+        1,
+        "implement",
+        S,
+        false,
+        Some("Opened pull request 21."),
+        Some(two),
+    );
+    log.step(
+        &b,
+        2,
+        "review",
+        S,
+        false,
+        Some("Verdict: REVISE\n1. The clock still strikes twelve\n2. The plan sanctions it, yet the bell is silent\n"),
+        None,
+    );
+    log.log(Event::StepFeedback {
+        issue: b.clone(),
+        step: 2,
+        feedback: SessionFeedback {
+            read_ms: log.at,
+            tokens: Some(12_000),
+            rewrites: Some(5),
+            waited_ms: Some(90_000),
+            ..Default::default()
+        },
+    });
+    log.step(&b, 3, "implement", S, false, Some("Pushed again."), None);
+    log.step(
+        &b,
+        4,
+        "review",
+        S,
+        false,
+        Some("Verdict: REVISE\n- the clock  still strikes TWELVE\n- The chime is flat\n"),
+        None,
+    );
+    log.heads = [(sto_lat(), "c0ffee".to_string())].into();
+    log.step(&b, 5, "review", S, false, Some("Ruling: FIX"), None);
+    log.step(&b, 6, "review", S, false, Some("Ruling: APPROVE"), None);
+    log.heads = [(sto_lat(), "decaf".to_string())].into();
+    log.step(&b, 7, "review", S, false, Some("Ruling: APPROVE"), None);
+    let (issues, steps) = log.scorer().score();
+    let counts = |n: u32| {
+        let s = step(&steps, &b, n);
+        (s.repeated_points, s.settled_points, s.unchanged_rulings)
+    };
+    assert_eq!(counts(1), (None, None, None), "work");
+    assert_eq!(counts(2), (Some(0), Some(1), None));
+    assert_eq!(counts(4), (Some(1), Some(0), None));
+    assert_eq!(counts(5), (None, None, Some(0)), "the first ruling");
+    assert_eq!(counts(6), (None, None, Some(1)), "a second on one head");
+    assert_eq!(counts(7), (None, None, Some(0)), "a new head");
+    let i = issue_of(&issues, &b);
+    assert_eq!(
+        (i.repeated_points, i.settled_points, i.unchanged_rulings),
+        (1, 1, 1)
+    );
+    let used = step(&steps, &b, 2);
+    assert_eq!(
+        (used.tokens, used.rewrites, used.waited_ms),
+        (Some(12_000), Some(5), Some(90_000))
+    );
+    assert_eq!(
+        (i.tokens, i.rewrites, i.waited_ms),
+        (Some(12_000), Some(5), Some(90_000))
+    );
+    let reviewer = agent(&steps, "reviewer-1");
+    assert_eq!(
+        (reviewer.repeated_points, reviewer.settled_points),
+        (Some(1), Some(0))
+    );
+    assert_eq!(agent(&steps, "arbiter-1").unchanged_rulings, Some(0));
+    assert_eq!(agent(&steps, "author-1").repeated_points, None);
+    assert_eq!(agent(&steps, "author-1").tokens, Some(120_000));
+
+    let by_piece = group(&issues, &steps, By::Piece, None);
+    let keys: BTreeMap<&str, usize> = by_piece
+        .steps
+        .iter()
+        .map(|g| (g.key.as_str(), g.count))
+        .collect();
+    assert_eq!(keys["CLAUDE.md@aaaaaaaaaaaa"], 1);
+    assert_eq!(keys["AGENTS.md@bbbbbbbbbbbb"], 1);
+    assert_eq!(By::parse("piece"), Ok(By::Piece));
+    let review = group(&issues, &steps, By::Stage, None)
+        .steps
+        .into_iter()
+        .find(|g| g.key == "review")
+        .expect("the review stage");
+    assert_eq!(measure(&review, "repeated_points").value, 0.5);
+    assert_eq!(measure(&review, "settled_points").value, 0.5);
 }
 
 #[test]

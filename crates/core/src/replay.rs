@@ -39,6 +39,18 @@ impl ReplayStage {
             })
     }
 
+    /// This stage and every stage after it, in workflow order.
+    pub fn chain(self) -> &'static [Self] {
+        static ALL: [ReplayStage; 4] = [
+            ReplayStage::Plan,
+            ReplayStage::PlanReview,
+            ReplayStage::Implement,
+            ReplayStage::Review,
+        ];
+        let at = ALL.iter().position(|s| *s == self).unwrap_or(0);
+        &ALL[at..]
+    }
+
     /// The stage's name, as the workflow names it.
     pub fn name(self) -> &'static str {
         match self {
@@ -456,6 +468,53 @@ pub struct ArmCost {
     pub elapsed_ms: u64,
 }
 
+impl ArmCost {
+    /// Counts `run`'s sessions, outcomes, cost and time; not the run itself.
+    pub fn add_sessions(&mut self, run: &Run) {
+        for s in &run.sessions {
+            self.sessions += 1;
+            self.cost_cents += s.cost_cents;
+            self.elapsed_ms += s.elapsed_ms;
+            match s.outcome {
+                Outcome::Failed(_) => self.failed += 1,
+                Outcome::TimedOut => self.timed_out += 1,
+                Outcome::Stopped => self.stopped += 1,
+                Outcome::Noted(_) => {}
+            }
+        }
+    }
+}
+
+/// One stage of a chain replay: its measures in both arms and what its sessions cost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StageReport {
+    /// The stage.
+    pub stage: ReplayStage,
+    /// Each of the stage's measures, with the variant's and the control's mean.
+    pub measures: Vec<MeasureResult>,
+    /// What the stage's sessions cost in both arms, in cents.
+    pub cost_cents: u64,
+    /// Whether the budget or a signal cut the stage short, or stopped the chain before it.
+    pub stopped: bool,
+}
+
+impl StageReport {
+    /// The report of `stage` from its `runs`; stopped and canary runs are not scored.
+    pub fn new(stage: ReplayStage, runs: &[Run], cut: bool) -> Self {
+        let scored: Vec<&Run> = runs.iter().filter(|r| !r.canary && !r.stopped()).collect();
+        Self {
+            stage,
+            measures: stage
+                .measures()
+                .iter()
+                .map(|m| measure_result(*m, &scored))
+                .collect(),
+            cost_cents: runs.iter().map(Run::cost_cents).sum(),
+            stopped: cut || runs.iter().any(Run::stopped),
+        }
+    }
+}
+
 /// What a replay found.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -496,6 +555,9 @@ pub struct Report {
     /// Each scored case's mean on the stage's first measure in each arm.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cases: Vec<CaseScores>,
+    /// Each stage of a chain replay, in workflow order; empty for a replay of one stage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageReport>,
 }
 
 /// One case's mean on its stage's first measure in each arm, over its scored runs.
@@ -551,6 +613,7 @@ impl Report {
             cleanup: Vec::new(),
             notes: Vec::new(),
             cases: Vec::new(),
+            stages: Vec::new(),
         }
     }
 
@@ -575,17 +638,7 @@ impl Report {
                 Arm::Control => &mut report.control,
             };
             cost.runs += 1;
-            for s in &run.sessions {
-                cost.sessions += 1;
-                cost.cost_cents += s.cost_cents;
-                cost.elapsed_ms += s.elapsed_ms;
-                match s.outcome {
-                    Outcome::Failed(_) => cost.failed += 1,
-                    Outcome::TimedOut => cost.timed_out += 1,
-                    Outcome::Stopped => cost.stopped += 1,
-                    Outcome::Noted(_) => {}
-                }
-            }
+            cost.add_sessions(run);
         }
         report.dropped = runs
             .iter()

@@ -39,6 +39,7 @@ fn main() -> ExitCode {
         Some("has-session") => return has_session(&args[1..]),
         Some("ext") => return ext(&args[1..]),
         Some("replay") => return replay(&args[1..]),
+        Some("brief") => return brief(&args[1..]),
         Some("--version") => {
             return output(&format!(
                 "temet-work {} ({})",
@@ -833,6 +834,57 @@ fn mcp(args: &[String]) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// `temet-work brief print|check`: what each stage of a workflow tells a session, and the
+/// conflicts between the stages ([`temet_work::briefs`]).
+fn brief(args: &[String]) -> ExitCode {
+    struct Live(Box<dyn socket::Transport>);
+    impl temet_work::briefs::Daemon for Live {
+        fn ask(&self, command: temet_work_core::Command) -> Result<String, String> {
+            let request = temet_work_core::Request {
+                secret: secret(),
+                ..temet_work_core::Request::new(
+                    std::env::var(cli::AGENT_VAR)
+                        .ok()
+                        .map(temet_work_core::ids::AgentId::new),
+                    command,
+                )
+            };
+            match socket::send_request(self.0.as_ref(), &request)? {
+                Reply::Done { text } => Ok(text),
+                Reply::Refused { why } => Err(format!("refused: {why}")),
+                other => Err(format!("the daemon answered {other:?}")),
+            }
+        }
+    }
+    let transport = match socket::from_env() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let root = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("the current folder: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match temet_work::briefs::run(
+        args,
+        &Live(transport),
+        &root,
+        &temet_work::briefs::config_dir(),
+        &temet_work::briefs::Temet,
+    ) {
+        Ok(text) => output(text.trim_end()),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 /// `temet-work replay`: a replay of a stage on eval cases ([`temet_work::replay`]).

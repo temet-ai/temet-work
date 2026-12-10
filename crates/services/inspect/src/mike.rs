@@ -77,13 +77,7 @@ impl Inspect {
     /// The address of `rest` under the session `session`, once the id is
     /// checked: a session id is letters, digits and hyphens.
     fn url(&self, session: &str, rest: &str) -> Result<String, String> {
-        if session.is_empty()
-            || !session
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
-            return Err(format!("{session:?} is not a session id"));
-        }
+        let session = session_id(session)?;
         Ok(self.api(&format!("sessions/{session}/{rest}")))
     }
 
@@ -329,11 +323,69 @@ fn list<'a>(v: &'a Value, field: Option<&str>) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// The feedback the three answers give: the corrected turns, the verdicts,
-/// and the lessons with the arm.
-pub fn feedback_of(turns: &Value, verdicts: &Value, lessons: &Value) -> SessionFeedback {
+/// `session` when it is a session id: letters, digits and hyphens.
+fn session_id(session: &str) -> Result<&str, String> {
+    if session.is_empty()
+        || !session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(format!("{session:?} is not a session id"));
+    }
+    Ok(session)
+}
+
+/// The sum of the session's four token counts; none when it has none.
+fn tokens_of(session: &Value) -> Option<u64> {
+    let usage = session.get("token_usage")?;
+    let counts = [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+    ]
+    .map(|k| usage.get(k).and_then(Value::as_u64));
+    counts
+        .iter()
+        .any(Option::is_some)
+        .then(|| counts.iter().flatten().sum())
+}
+
+/// The most writes to one file in the file-writes answer; none when it lists
+/// no file.
+fn rewrites_of(writes: &Value) -> Option<u32> {
+    list(writes, Some("files"))
+        .iter()
+        .filter_map(|f| f.get("write_count").and_then(Value::as_u64))
+        .max()
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// The wait in the time-spent answer, in milliseconds; none when it gives none.
+fn waited_of(time: &Value) -> Option<u64> {
+    time.get("totals")?
+        .get("wait_seconds")?
+        .as_f64()
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| (s * 1000.0).round() as u64)
+}
+
+/// The feedback the answers give: the corrected turns, the verdicts, the
+/// lessons with the arm, and from the session, its file writes and its time
+/// spent the tokens, rewrites and wait.
+pub fn feedback_of(
+    turns: &Value,
+    verdicts: &Value,
+    lessons: &Value,
+    session: &Value,
+    writes: &Value,
+    time: &Value,
+) -> SessionFeedback {
     let verdicts = list(verdicts, Some("verdicts"));
     SessionFeedback {
+        tokens: tokens_of(session),
+        rewrites: rewrites_of(writes),
+        waited_ms: waited_of(time),
         read: Read::Found,
         judged: !verdicts.is_empty(),
         corrections: list(turns, None)
@@ -397,7 +449,34 @@ impl Sessions for Inspect {
             let Some(lessons) = self.get(self.url(session, "lessons")?).await? else {
                 return Ok(missing());
             };
-            Ok(feedback_of(&turns, &verdicts, &lessons))
+            let id = session_id(session)?;
+            let usage = self.get(self.api(&format!("sessions/{id}"))).await;
+            let writes = self
+                .get(self.api(&format!("file-writes?session_id={id}&limit=500")))
+                .await;
+            let time = self
+                .get(self.api(&format!("time_spent?session_id={id}")))
+                .await;
+            let absent = Value::Null;
+            Ok(feedback_of(
+                &turns,
+                &verdicts,
+                &lessons,
+                usage
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .unwrap_or(&absent),
+                writes
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .unwrap_or(&absent),
+                time.as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .unwrap_or(&absent),
+            ))
         })
     }
 

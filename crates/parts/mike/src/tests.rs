@@ -94,7 +94,8 @@ fn with(fake: &FakeMike) -> Mike {
 }
 
 /// What the fake holds of a session a person corrected twice: two
-/// corrections, a verdict, a lesson and the arm `mod`.
+/// corrections, a verdict, a lesson, the arm `mod`, and its tokens, rewrites
+/// and wait.
 fn judged() -> SessionFeedback {
     SessionFeedback {
         judged: true,
@@ -122,6 +123,9 @@ fn judged() -> SessionFeedback {
             text: "Read the issue before the code".into(),
         }],
         arm: Some("mod".into()),
+        tokens: Some(3_340),
+        rewrites: Some(5),
+        waited_ms: Some(3_383),
         ..SessionFeedback::default()
     }
 }
@@ -174,6 +178,10 @@ fn a_step_that_ends_in_a_session_brings_its_corrections_and_lesson_arm_once() {
     };
     assert_eq!(feedback.corrections, judged().corrections);
     assert_eq!(feedback.arm.as_deref(), Some("mod"));
+    assert_eq!(
+        (feedback.tokens, feedback.rewrites, feedback.waited_ms),
+        (Some(3_340), Some(5), Some(3_383))
+    );
     assert_eq!(feedback.read_ms, ended + READ_AFTER_MS);
     assert_eq!(kept(&host, 1).feedback.as_ref(), Some(feedback));
     assert_eq!(fake.requests(), 3);

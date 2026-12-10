@@ -122,6 +122,7 @@ impl World {
             | Effect::File { .. }
             | Effect::Analyse { .. }
             | Effect::Replay { .. }
+            | Effect::CheckStages { .. }
             | Effect::Lesson { .. }
             | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
             Effect::RemoveWorktree { project, .. } | Effect::RemoveReaders { project, .. } => {

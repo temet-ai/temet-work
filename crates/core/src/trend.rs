@@ -203,6 +203,13 @@ pub(crate) mod tests {
             verdicts: Vec::new(),
             rulings: Vec::new(),
             corrections: None,
+            pieces: Vec::new(),
+            repeated_points: None,
+            settled_points: None,
+            unchanged_rulings: None,
+            tokens: None,
+            rewrites: None,
+            waited_ms: None,
         }
     }
 

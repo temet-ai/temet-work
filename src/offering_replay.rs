@@ -98,6 +98,7 @@ pub fn args(
         format!("{}.{:02}", budget_cents / 100, budget_cents % 100),
         "--asked-by".into(),
         format!("gate:offering-{}", id.0),
+        "--chain".into(),
         "--json".into(),
     ]
 }
@@ -282,6 +283,7 @@ mod tests {
                 "12.50",
                 "--asked-by",
                 "gate:offering-4",
+                "--chain",
                 "--json"
             ]
         );

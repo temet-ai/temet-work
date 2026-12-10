@@ -21,6 +21,7 @@ pub(crate) fn run_cases(cases: &[(&str, fn())]) {
     assert!(failed.is_empty(), "failed cases: {failed:?}");
 }
 
+pub mod briefs;
 pub mod check;
 #[cfg(feature = "store")]
 pub mod claimer;
@@ -43,6 +44,7 @@ mod retry;
 #[cfg(feature = "store")]
 pub mod shared;
 pub mod socket;
+pub mod stagecheck;
 pub mod starts;
 pub mod token;
 pub mod watch;
@@ -148,6 +150,10 @@ pub fn parts_with_extensions(
     parts.push(Box::new(offering_replay::Replays::new(
         std::sync::Arc::new(offering_replay::Child),
     )));
+    #[cfg(feature = "store")]
+    parts.push(Box::new(stagecheck::StageChecks::new(std::sync::Arc::new(
+        briefs::Temet,
+    ))));
     #[cfg(feature = "mike")]
     {
         #[cfg(feature = "mike-inspect")]

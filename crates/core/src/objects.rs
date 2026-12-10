@@ -562,6 +562,8 @@ impl World {
             cost_runtimes: _,
             takes_lessons: _,
             takes_replays: _,
+            takes_stage_checks: _,
+            offering_checks: _,
         } = self;
         let mut o = BTreeMap::new();
         o.insert(ObjectKey::Log, Object::Log(self.log.clone()));
