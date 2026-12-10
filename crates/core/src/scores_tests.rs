@@ -282,6 +282,9 @@ impl Log {
             }
         };
         self.log(Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue.clone(),
             round,
             verdict,

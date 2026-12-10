@@ -3986,6 +3986,9 @@ mod tests {
                     tests: None,
                 },
                 Event::ReviewFinished {
+                    size: None,
+                    opened: None,
+                    took_ms: None,
                     issue: ankh_1.clone(),
                     round: 1,
                     verdict: Verdict::Approve,

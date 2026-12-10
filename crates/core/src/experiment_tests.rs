@@ -243,6 +243,9 @@ impl Run {
             tests: None,
         };
         let verdict = |round: u8, approve: bool| Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue.clone(),
             round,
             verdict: if approve {

@@ -114,6 +114,9 @@ fn to_merging() -> [Event; 3] {
             tests: None,
         },
         Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue("3"),
             round: 1,
             verdict: Verdict::Approve,

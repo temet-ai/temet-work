@@ -11,6 +11,9 @@ const BELL: &str = "the bell is rung by hand";
 
 fn block(w: &mut World, failed: Option<Vec<usize>>) -> Vec<Effect> {
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 1,
         verdict: Verdict::Block {
@@ -268,6 +271,9 @@ fn ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does() {
 fn an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue() {
     let (mut w, mut log) = in_review();
     let blocked = Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 1,
         verdict: Verdict::Block {

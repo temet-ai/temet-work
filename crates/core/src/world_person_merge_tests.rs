@@ -71,6 +71,9 @@ fn an_approved_issue_whose_checks_pass_waits_for_a_person_however_approved_and_w
         on_main: Vec::new(),
     });
     effects.extend(w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 1,
         verdict: Verdict::Approve,
@@ -163,6 +166,9 @@ fn merging_two_by_a_person() -> World {
     plan_two(&mut w);
     ready_both(&mut w);
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: gld(),
         round: 1,
         verdict: Verdict::Approve,
@@ -276,6 +282,9 @@ fn a_new_head_while_merging_sends_it_back_to_review_and_the_same_or_an_unrecorde
     );
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 2 });
     let effects = w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 2,
         verdict: Verdict::Approve,

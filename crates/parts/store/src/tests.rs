@@ -152,6 +152,9 @@ pub fn batches() -> Vec<Vec<Event>> {
             },
             started("reviewer-1", Role::Reviewer, None),
             Event::ReviewFinished {
+                size: None,
+                opened: None,
+                took_ms: None,
                 issue: twelve(),
                 round: 1,
                 verdict: Verdict::Block {

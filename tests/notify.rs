@@ -218,6 +218,9 @@ fn ready(at: &str) -> Event {
 
 fn reviewed(round: u8, approve: bool) -> Event {
     Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: twelve(),
         round,
         verdict: if approve {

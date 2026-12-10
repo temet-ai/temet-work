@@ -128,6 +128,112 @@ fn window(model: &str) -> Option<u64> {
     WINDOWS.iter().find(|(m, _)| *m == model).map(|(_, w)| *w)
 }
 
+/// Files opened in a transcript since `since_ms`; none on a file read failure.
+pub fn opened_file(file: &Path, since_ms: u64) -> Option<Vec<String>> {
+    let lines = std::io::BufReader::new(std::fs::File::open(file).ok()?).lines();
+    opened(lines, since_ms)
+}
+
+fn opened(
+    lines: impl IntoIterator<Item = std::io::Result<String>>,
+    since_ms: u64,
+) -> Option<Vec<String>> {
+    let mut paths = Vec::new();
+    let mut seen = BTreeSet::new();
+    for line in lines {
+        let line = line.ok()?;
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["type"].as_str() != Some("assistant") {
+            continue;
+        }
+        let at = v["timestamp"]
+            .as_str()
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+            .and_then(|t| u64::try_from(t.as_millisecond()).ok());
+        if at.is_none_or(|at| at < since_ms) {
+            continue;
+        }
+        let Some(content) = v["message"]["content"].as_array() else {
+            continue;
+        };
+        for block in content {
+            if block["type"].as_str() != Some("tool_use") {
+                continue;
+            }
+            let found = match block["name"].as_str() {
+                Some("Read") => block["input"]["file_path"]
+                    .as_str()
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect(),
+                Some("Bash") => block["input"]["command"]
+                    .as_str()
+                    .map(show_paths)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for path in found {
+                let path: String = path.chars().take(200).collect();
+                if paths.len() < 100 && !path.is_empty() && seen.insert(path.clone()) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    Some(paths)
+}
+
+fn show_paths(command: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    for c in command.chars().chain(['\n']) {
+        if escaped {
+            if c != '\n' {
+                word.push(c);
+            }
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_some() {
+            word.push(c);
+        } else if matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')') {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            if matches!(c, '\n' | ';' | '|' | '&' | '(' | ')') && !words.is_empty() {
+                commands.push(std::mem::take(&mut words));
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    commands
+        .into_iter()
+        .filter_map(|words| {
+            let [program, show, project, path, ..] = words.as_slice() else {
+                return None;
+            };
+            if Path::new(program).file_name()?.to_str()? != "temet-work"
+                || show != "show"
+                || project.starts_with('-')
+                || path.starts_with('-')
+            {
+                return None;
+            }
+            Some(format!("{project}:{path}"))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +249,70 @@ mod tests {
 {"type":"assistant","message":{"id":"msg_03","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error"}],"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}
 {"type":"cost-state","sessionId":"1b4e28ba-2fa1-41d2-883f-0016d3cca427","totalCostUSD":0.5}
 {"type":"assistant","message":{"id":"msg_04vi"#;
+
+    #[test]
+    fn opened_files_filter_the_round_deduplicate_and_cap_paths() {
+        let line = |time: &str, tool: &str, input: Value| {
+            serde_json::json!({
+                "type": "assistant", "timestamp": time,
+                "message": { "content": [{"type":"tool_use", "name":tool, "input":input}] }
+            })
+            .to_string()
+        };
+        let since = "2026-12-10T10:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .expect("time")
+            .as_millisecond() as u64;
+        let mut lines = vec![
+            line(
+                "2026-12-10T09:59:59Z",
+                "Read",
+                serde_json::json!({"file_path":"old.rs"}),
+            ),
+            line(
+                "2026-12-10T12:00:00+02:00",
+                "Read",
+                serde_json::json!({"file_path":"src/watch.rs"}),
+            ),
+            line(
+                "2026-12-10T10:00:01.001Z",
+                "Bash",
+                serde_json::json!({"command":"temet-work show watch 'src/night watch.rs' --at 57 && temet-work show guild src/bell.rs | head -20"}),
+            ),
+            line(
+                "2026-12-10T10:00:02Z",
+                "Read",
+                serde_json::json!({"file_path":"src/watch.rs"}),
+            ),
+            line(
+                "2026-12-10T10:00:03Z",
+                "Bash",
+                serde_json::json!({"command":"echo 'temet-work show watch fake.rs'; temet-work show guild src/bell.rs"}),
+            ),
+        ];
+        let read = |lines: &[String]| opened(lines.iter().cloned().map(Ok), since).expect("read");
+        assert_eq!(
+            read(&lines),
+            [
+                "src/watch.rs",
+                "watch:src/night watch.rs",
+                "guild:src/bell.rs"
+            ]
+        );
+        for n in 0..110 {
+            lines.push(line(
+                "2026-12-10T10:00:04Z",
+                "Read",
+                serde_json::json!({"file_path":format!("src/watch_{n}.rs")}),
+            ));
+        }
+        lines.push("{unfinished".into());
+        let found = read(&lines);
+        assert_eq!(found.len(), 100);
+        assert_eq!(found[99], "src/watch_96.rs");
+        assert_eq!(opened([Err(std::io::Error::other("unread"))], since), None);
+        assert_eq!(opened(std::iter::empty(), since), Some(Vec::new()));
+    }
 
     #[test]
     fn a_calls_usage_repeated_on_two_lines_is_counted_once() {

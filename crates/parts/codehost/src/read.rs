@@ -606,6 +606,60 @@ pub fn test_diff(
     })
 }
 
+/// The added and removed lines and changed files between two commits.
+pub fn size(
+    copies: Arc<Copies>,
+    repo: &Repo,
+    project: &temet_work_core::ids::ProjectId,
+    base: &str,
+    head: &str,
+) -> Result<temet_work_core::tests_changed::ChangeSize, String> {
+    repo.with(&copies, |copy| {
+        let stats = text(copy.read(&[
+            "diff",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            "--no-textconv",
+            base,
+            head,
+            "--",
+        ])?);
+        let mut size = temet_work_core::tests_changed::ChangeSize {
+            repo: project.clone(),
+            added: 0,
+            removed: 0,
+            files: 0,
+        };
+        let mut entries = stats.split('\0').filter(|s| !s.is_empty());
+        while let Some(entry) = entries.next() {
+            let mut fields = entry.splitn(3, '\t');
+            let (Some(added), Some(removed), Some(path)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return Err("git returned an unreadable change size".into());
+            };
+            size.added += if added == "-" {
+                0
+            } else {
+                added.parse::<u64>().map_err(|e| e.to_string())?
+            };
+            size.removed += if removed == "-" {
+                0
+            } else {
+                removed.parse::<u64>().map_err(|e| e.to_string())?
+            };
+            size.files += 1;
+            if path.is_empty() {
+                entries.next();
+                entries.next();
+            }
+        }
+        Ok(size)
+    })
+}
+
 /// A merged pull request's change as a case keeps it ([`merged_change`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergedChange {

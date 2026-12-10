@@ -134,6 +134,9 @@ fn passed(key: &str) -> Event {
 
 fn verdict(key: &str, round: u8, approve: bool) -> Event {
     Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue(key),
         round,
         verdict: if approve {

@@ -1946,6 +1946,25 @@ fn tests_changed(issue: &Issue, round: u8) -> Vec<Part> {
     use crate::tests_changed::{RunOutcome, TestChangeKind};
     let report = issue.tests.as_ref().filter(|t| t.round == round);
     let mut parts = Vec::new();
+    match report.and_then(|t| t.size.as_ref()) {
+        None => parts.push(Part::Whole(
+            "The change's size was not read for this round.\n".into(),
+        )),
+        Some(sizes) => {
+            let several = issue.plan.as_ref().is_some_and(|p| p.repos.len() > 1);
+            for s in sizes {
+                let repo = if several {
+                    format!("{}: ", s.repo)
+                } else {
+                    String::new()
+                };
+                parts.push(Part::Whole(format!(
+                    "The change: {repo}+{} -{} lines in {} files.\n",
+                    s.added, s.removed, s.files
+                )));
+            }
+        }
+    }
     match report.and_then(|t| t.changes.as_ref()) {
         None => parts.push(Part::Whole(
             "The change's removed and skipped tests were not read for this round.\n".into(),
@@ -2601,6 +2620,9 @@ pub(crate) mod tests {
         issue.stage = crate::model::Stage::InReview { round: 2 };
         issue.round = 2;
         issue.reviews = vec![crate::model::Review {
+            size: None,
+            opened: None,
+            took_ms: None,
             round: 1,
             reviewer: Some(AgentId::new("reviewer-3")),
             approve: false,
@@ -2807,6 +2829,9 @@ pub(crate) mod tests {
     /// A block of `round` whose `points` have had no reply.
     fn block_of(round: u8, points: Vec<String>) -> crate::model::Review {
         crate::model::Review {
+            size: None,
+            opened: None,
+            took_ms: None,
             round,
             reviewer: None,
             approve: false,
@@ -3063,6 +3088,9 @@ pub(crate) mod tests {
         let watch = [ProjectId::new("watch")];
         issue.pulls.insert(watch[0].clone(), "57".into());
         issue.reviews = vec![crate::model::Review {
+            size: None,
+            opened: None,
+            took_ms: None,
             round: 1,
             reviewer: Some(AgentId::new("reviewer-3")),
             approve: false,

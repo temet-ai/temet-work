@@ -1339,6 +1339,9 @@ fn ready_for_review() -> Event {
 
 fn reviewed(round: u8, approve: bool) -> Event {
     Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: IssueId::new("ankh", "1"),
         round,
         verdict: if approve {

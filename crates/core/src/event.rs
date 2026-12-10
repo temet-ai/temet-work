@@ -599,6 +599,15 @@ pub enum Event {
     },
     /// The reviewer finished a round.
     ReviewFinished {
+        /// Each repository's change size; none when unread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<Vec<crate::tests_changed::ChangeSize>>,
+        /// Files opened by the reviewer; none when unread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened: Option<Vec<String>>,
+        /// Milliseconds from the reviewer's round start to its verdict.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        took_ms: Option<u64>,
         /// The issue.
         issue: IssueId,
         /// The round.

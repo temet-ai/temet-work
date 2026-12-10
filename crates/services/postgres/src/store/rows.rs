@@ -602,6 +602,9 @@ mod tests {
             (
                 ObjectKey::Round(twelve.clone(), 1),
                 Object::Round(Review {
+                    size: None,
+                    opened: None,
+                    took_ms: None,
                     round: 2,
                     reviewer: Some(AgentId::new("reviewer-1")),
                     approve: false,

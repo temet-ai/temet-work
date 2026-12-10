@@ -177,6 +177,9 @@ impl Run {
             }
         };
         self.apply(Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: watch44(),
             round,
             verdict,

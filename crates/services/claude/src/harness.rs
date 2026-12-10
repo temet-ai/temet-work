@@ -132,8 +132,13 @@ impl Harness for Claude {
         Some(::harness::has_session_program(self.id(), folder, id))
     }
 
-    /// The context and usage in the transcript of the session's id, under the
-    /// folder `CLAUDE_CONFIG_DIR` names, else `~/.claude`.
+    /// The files opened since `since_ms` in the session's transcript.
+    fn opened(&self, session: &Session, since_ms: u64) -> Option<Vec<String>> {
+        let file = usage::transcript(&usage::home()?, session.session_id.as_deref()?)?;
+        usage::opened_file(&file, since_ms)
+    }
+
+    /// The latest context and usage from the session transcript.
     fn usage(&self, session: &Session) -> Option<Reading> {
         let id = session.session_id.as_deref()?;
         let file = usage::transcript(&usage::home()?, id)?;

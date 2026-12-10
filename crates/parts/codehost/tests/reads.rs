@@ -1217,7 +1217,12 @@ fn the_bell_rings_at_midnight() {
         ),
         (
             Some(":1"),
-            &[("src/rota.rs", "pub fn rota() { night() }\n")],
+            &[
+                ("src/rota.rs", "pub fn rota() { night() }\n"),
+                ("tests/watch.rs", REMOVED),
+                ("tests/night watch.rs", WATCH_TESTS),
+                ("bell.bin", "\0bell"),
+            ],
             "A night shift",
             "refs/pull/62/head",
         ),
@@ -1286,7 +1291,31 @@ fn the_ready_check_lists_a_removed_test_and_assertion_and_the_reviewer_is_told_t
         ),
         "{task}"
     );
-    let (_, task) = review("62");
+    assert_eq!(
+        tests.size,
+        vec![temet_work_core::tests_changed::ChangeSize {
+            repo: ProjectId::new("watch"),
+            added: 0,
+            removed: 6,
+            files: 1,
+        }]
+    );
+    let (event, task) = review("62");
+    let Event::PullRequestReady {
+        tests: Some(tests), ..
+    } = event
+    else {
+        panic!("size read");
+    };
+    assert_eq!(
+        tests.size,
+        vec![temet_work_core::tests_changed::ChangeSize {
+            repo: ProjectId::new("watch"),
+            added: 1,
+            removed: 1,
+            files: 3,
+        }]
+    );
     assert!(
         task.contains("The change removes no test or assertion and skips no test.\n"),
         "{task}"

@@ -197,6 +197,9 @@ impl Run {
             upto: 0,
         });
         self.apply(Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: self.issue.clone(),
             round: 1,
             verdict: Verdict::Approve,
@@ -425,6 +428,9 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
         upto: 0,
     });
     rest.apply(Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: rest.issue.clone(),
         round: 1,
         verdict: Verdict::Approve,

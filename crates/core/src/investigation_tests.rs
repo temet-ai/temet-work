@@ -1924,6 +1924,9 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             tests: None,
         },
         Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue.clone(),
             round: 1,
             verdict: Verdict::Approve,

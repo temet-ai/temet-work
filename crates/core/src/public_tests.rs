@@ -261,6 +261,9 @@ fn world() -> World {
         w.issues.get_mut(&watch(key)).expect("synced").stage = stage;
     }
     w.issues.get_mut(&watch("4")).expect("synced").reviews = vec![model::Review {
+        size: None,
+        opened: None,
+        took_ms: None,
         round: 1,
         reviewer: Some(AgentId::new("reviewer-3")),
         approve: false,

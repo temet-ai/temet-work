@@ -118,6 +118,9 @@ fn view(extra: &[Event]) -> View {
         .expect("synced")
         .reviews
         .push(model::Review {
+            size: None,
+            opened: None,
+            took_ms: None,
             round: 1,
             reviewer: None,
             approve: false,

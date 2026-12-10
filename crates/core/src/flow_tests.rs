@@ -273,6 +273,9 @@ fn an_issue_gets_its_own_worktree_where_the_project_says_and_it_is_removed_once_
             tests: None,
         });
         w.apply(&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: six(),
             round: 1,
             verdict: crate::event::Verdict::Approve,
