@@ -1292,7 +1292,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 51);
+        assert_eq!(names(Level::Act).len(), 52);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
