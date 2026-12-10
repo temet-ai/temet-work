@@ -364,6 +364,7 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
             issue: issue("1"),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         };
         if checks_first {
             assert_eq!(
@@ -392,6 +393,7 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
         issue: issue("1"),
         passed: false,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert!(matches!(effects.as_slice(), [Effect::RequestFix { .. }]));
     assert_eq!(stage(&w, "1"), Stage::Fixing { round: 1 });
@@ -422,6 +424,7 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
             issue: issue("1"),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         },
     ] {
         w.apply(&e);
@@ -473,6 +476,7 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
             issue: issue("1"),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         });
         let ruling = Event::DecisionMade {
             decision: Decision {
@@ -568,6 +572,7 @@ fn ruled(approve: bool) -> World {
         issue: issue("1"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     w.apply(&ruling(approve));
     w
@@ -622,7 +627,8 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
         w.apply(&Event::ChecksFinished {
             issue: issue("1"),
             passed: true,
-            failing: vec![]
+            failing: vec![],
+            on_main: Vec::new(),
         }),
         vec![Effect::Merge { issue: issue("1") }]
     );
@@ -640,6 +646,7 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
         issue: issue("1"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 4 });
     assert_eq!(
@@ -668,6 +675,7 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
                 issue: issue("1"),
                 passed: true,
                 failing: vec![],
+                on_main: Vec::new(),
             });
         }
         w.apply(&Event::Merged {
@@ -890,6 +898,7 @@ fn an_author_replacing_one_is_given_the_pull_request_to_fix_unless_it_replaced_o
         issue: issue("1"),
         passed: false,
         failing: vec!["tests".into()],
+        on_main: Vec::new(),
     });
 
     let task = replace_author(&mut w, "author-1", "author-2");
@@ -1064,6 +1073,7 @@ fn passed_12() -> Event {
         issue: watch_12(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     }
 }
 
@@ -1608,6 +1618,7 @@ fn each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_reque
         issue: gld(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert_eq!(effects, vec![Effect::Merge { issue: gld() }]);
     let i = &w.issues[&gld()];
@@ -1689,6 +1700,7 @@ fn failed_rust_12() -> Event {
         issue: watch_12(),
         passed: false,
         failing: vec!["rust".into()],
+        on_main: Vec::new(),
     }
 }
 
@@ -1855,6 +1867,7 @@ fn a_closed_or_replaced_pull_request_ends_a_persons_review_waiver_and_its_stoppe
         issue: watch_12(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert_eq!(merging.issues[&watch_12()].stage, Stage::Merging);
 
@@ -1885,6 +1898,7 @@ fn a_closed_or_replaced_pull_request_ends_a_persons_review_waiver_and_its_stoppe
             issue: watch_12(),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         });
         assert_eq!(
             effects,
@@ -2422,6 +2436,7 @@ fn a_ci_failure_refused_merge_or_conflict_keeps_the_review_round_and_a_conflict_
         issue: issue("1"),
         passed: false,
         failing: vec!["tests".into()],
+        on_main: Vec::new(),
     });
     assert_eq!(w.issues[&issue("1")].fix, ["CI check tests failed"]);
     w.apply(&Event::PullRequestReady {
@@ -2440,6 +2455,7 @@ fn a_ci_failure_refused_merge_or_conflict_keeps_the_review_round_and_a_conflict_
         issue: issue("1"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     w.apply(&Event::ReviewFinished {
         issue: issue("1"),
@@ -2565,6 +2581,7 @@ fn checks(passed: bool) -> Event {
         issue: issue("1"),
         passed,
         failing: vec![],
+        on_main: Vec::new(),
     }
 }
 
@@ -2743,6 +2760,7 @@ fn no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_
         issue: issue("1"),
         passed: false,
         failing: vec!["tests".into()],
+        on_main: Vec::new(),
     });
     assert!(
         effects.contains(&Effect::RequestFix {
@@ -3292,6 +3310,7 @@ fn merging_two() -> World {
         issue: gld(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert_eq!(w.issues[&gld()].stage, Stage::Merging);
     w
@@ -3425,6 +3444,7 @@ fn briefs_checks_and_conflicts_name_every_pull_request_or_the_repository_at_faul
         issue: gld(),
         passed: false,
         failing: vec!["rust (api)".into()],
+        on_main: Vec::new(),
     });
     let i = &w.issues[&gld()];
     assert_eq!(i.checks_ok, Some(false));
@@ -3509,6 +3529,7 @@ fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_
         issue: gld(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     assert_eq!(effects, vec![Effect::Merge { issue: gld() }]);
     assert!(
@@ -3545,6 +3566,7 @@ fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_
             issue: gld(),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         },
         Event::Merged {
             issue: gld(),
@@ -3585,6 +3607,7 @@ fn old_single_pull_events_read_as_the_first_repositorys_and_the_text_lists_each_
         issue: gld(),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     w.apply(&Event::Merged {
         issue: gld(),

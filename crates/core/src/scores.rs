@@ -305,7 +305,12 @@ impl Scorer {
         t.first_ms.get_or_insert(at_ms);
         match event {
             Event::Moved { .. } => t.moves += 1,
-            Event::ChecksFinished { passed: false, .. } => t.ci_failed.push(pos),
+            Event::ChecksFinished {
+                passed: false,
+                failing,
+                on_main,
+                ..
+            } if on_main.is_empty() || !failing.is_empty() => t.ci_failed.push(pos),
             _ => {}
         }
         let Some(i) = self.world.issues.get(issue) else {

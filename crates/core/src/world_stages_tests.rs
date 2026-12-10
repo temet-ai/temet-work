@@ -217,6 +217,7 @@ impl Run {
             issue: rota(key),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         });
         self.apply(Event::ReviewFinished {
             issue: rota(key),
@@ -417,6 +418,7 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
         issue: rota("12"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     }));
     assert!(
         !effects
@@ -476,6 +478,7 @@ fn a_held_path_is_never_given_to_a_second_issue() {
         issue: rota("12"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     let before = run.started.len();
     let mut effects = run.apply(Event::ReviewFinished {
@@ -690,6 +693,7 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
             issue: rota("12"),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         });
         assert_eq!(
             run.w.issues[&rota("12")].stage,

@@ -1242,6 +1242,7 @@ fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_the
         issue: issue.clone(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     assert_eq!(
         review,

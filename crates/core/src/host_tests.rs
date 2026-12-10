@@ -1321,6 +1321,7 @@ fn new_to_done() -> Vec<Event> {
             issue: IssueId::new("ankh", "1"),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         },
         Event::Merged {
             issue: IssueId::new("ankh", "1"),

@@ -76,6 +76,7 @@ fn ci_passed() -> Event {
         issue: watch_12(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     }
 }
 

@@ -260,6 +260,7 @@ fn twelve_merging_by_ruling() -> Logged {
         issue: watch("12"),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     assert_eq!(l.w.issues[&watch("12")].stage, Stage::Merging);
     l
@@ -380,6 +381,7 @@ fn missing_asks_again_to_stop_no_agent_that_is_still_needed() {
         issue: watch("12"),
         passed: false,
         failing: vec!["rota".into()],
+        on_main: Vec::new(),
     });
     assert_eq!(l.w.issues[&watch("12")].stage, Stage::Fixing { round: 1 });
     assert_eq!(stops(&l.replayed()), []);
@@ -411,6 +413,7 @@ fn merged_with_author_running_holds_its_folder() {
         issue: watch("12"),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     let effects = l.apply(merged_12());
     assert!(effects.contains(&stop("author-1")), "{effects:?}");

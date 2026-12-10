@@ -36,6 +36,10 @@ impl Calls {
         self.0.put(route, body).await.map_err(error)
     }
 
+    async fn post(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
+        self.0.post(route, body).await.map_err(error)
+    }
+
     /// The pull requests GitHub links to commit `sha` of `repo`; none when
     /// GitHub does not have the commit, which it answers with 422.
     async fn pulls_of(&self, repo: &str, sha: &str) -> Result<Option<Value>, CodeHostError> {
@@ -750,6 +754,42 @@ impl CodeHost for GitHub {
         })
     }
 
+    fn main_ci<'a>(&'a self, repo: &'a str) -> Call<'a, Vec<CheckRun>> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let (runs, statuses) = api.checks_at(repo, "HEAD").await?;
+            Ok(check_runs(&runs, &statuses))
+        })
+    }
+
+    fn rerun<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let p = api.get(&format!("/repos/{repo}/pulls/{number}")).await?;
+            let sha = head_of(&p)?;
+            let listed = api
+                .get(&format!(
+                    "/repos/{repo}/actions/runs?head_sha={sha}&per_page=100"
+                ))
+                .await?;
+            let failed = listed
+                .get("workflow_runs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.get("conclusion").and_then(Value::as_str) == Some("failure"))
+                .filter_map(|r| r.get("id").and_then(Value::as_u64));
+            for id in failed {
+                api.post(
+                    &format!("/repos/{repo}/actions/runs/{id}/rerun-failed-jobs"),
+                    &json!({}),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    }
+
     fn logs<'a>(&'a self, repo: &'a str, runs: Vec<CheckRun>) -> Call<'a, Vec<CheckRun>> {
         Box::pin(self.with_logs(repo, runs))
     }
@@ -1056,6 +1096,74 @@ mod tests {
         assert!(
             wait(gh.main_pipeline("temet-ai/radar", "47"))
                 .is_err_and(|e| e.to_string().contains("has not merged"))
+        );
+    }
+
+    #[test]
+    fn reads_the_checks_of_the_default_branchs_head_and_runs_the_failed_jobs_of_a_pull_requests_failed_runs_again()
+     {
+        let fake = Fake::new();
+        let gh = fake.github();
+        let at = |p: &str| format!("/repos/temet-ai/radar{p}");
+        fake.reply(
+            &at("/commits/HEAD/check-runs?per_page=100"),
+            Reply::Json(
+                200,
+                json!({ "total_count": 2, "check_runs": [
+                    { "name": "test", "status": "completed", "conclusion": "failure" },
+                    { "name": "lint", "status": "completed", "conclusion": "success" },
+                ]}),
+            ),
+        );
+        fake.reply(
+            &at("/commits/HEAD/status?per_page=100"),
+            Reply::Json(
+                200,
+                json!({ "statuses": [{ "context": "deploy", "state": "pending" }] }),
+            ),
+        );
+        let main = wait(gh.main_ci("temet-ai/radar")).expect("main");
+        let states: Vec<(&str, RunState)> =
+            main.iter().map(|r| (r.name.as_str(), r.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("test", RunState::Failed),
+                ("lint", RunState::Passed),
+                ("deploy", RunState::Running)
+            ]
+        );
+        let head = "52a2b12dd7f459d74062dfec6011b22a1f4515e9";
+        fake.reply(
+            &at(&format!("/actions/runs?head_sha={head}&per_page=100")),
+            Reply::Json(
+                200,
+                json!({ "workflow_runs": [
+                    { "id": 11, "conclusion": "failure" },
+                    { "id": 12, "conclusion": "success" },
+                    { "id": 13, "conclusion": "failure" },
+                ]}),
+            ),
+        );
+        for id in [11, 13] {
+            fake.reply(
+                &at(&format!("/actions/runs/{id}/rerun-failed-jobs")),
+                Reply::Json(201, json!({})),
+            );
+        }
+        assert_eq!(wait(gh.rerun("temet-ai/radar", "46")), Ok(()));
+        let posted: Vec<String> = fake
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "POST")
+            .map(|s| s.path)
+            .collect();
+        assert_eq!(
+            posted,
+            [
+                at("/actions/runs/11/rerun-failed-jobs"),
+                at("/actions/runs/13/rerun-failed-jobs")
+            ]
         );
     }
 

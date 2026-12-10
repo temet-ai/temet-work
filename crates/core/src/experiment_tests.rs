@@ -265,6 +265,7 @@ impl Run {
             issue: issue.clone(),
             passed: true,
             failing: Vec::new(),
+            on_main: Vec::new(),
         });
         self.apply(Event::Merged {
             issue: issue.clone(),

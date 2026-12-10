@@ -175,6 +175,7 @@ fn a_fix_ruling_then_the_authors_next_head_passing_ci_tries_the_merge_with_no_re
         issue: watch_12(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     assert!(
         passed.contains(&Effect::Merge { issue: watch_12() }),

@@ -197,6 +197,7 @@ fn ci_passed(key: &str) -> Event {
         issue: issue(key),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     }
 }
 

@@ -565,6 +565,7 @@ fn a_send_during_work_stops_its_agents_and_drops_its_pull_request_until_a_merge_
         issue: issue("1"),
         passed: true,
         failing: vec![],
+        on_main: Vec::new(),
     });
     let next = [Event::Merged {
         issue: issue("1"),

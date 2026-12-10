@@ -124,6 +124,7 @@ fn to_merging() -> [Event; 3] {
             issue: issue("3"),
             passed: true,
             failing: vec![],
+            on_main: Vec::new(),
         },
     ]
 }

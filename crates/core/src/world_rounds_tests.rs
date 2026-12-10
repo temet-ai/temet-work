@@ -64,6 +64,7 @@ fn a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round() {
         issue: watch_12(),
         passed: true,
         failing: Vec::new(),
+        on_main: Vec::new(),
     });
     assert!(w.missing().start.contains(&Effect::StartReview {
         issue: watch_12(),

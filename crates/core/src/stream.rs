@@ -101,6 +101,7 @@ impl World {
             | E::ReviewFinished { issue: i, .. }
             | E::AuthorRenewed { issue: i, .. }
             | E::ChecksFinished { issue: i, .. }
+            | E::MainRecovered { issue: i, .. }
             | E::Merged { issue: i, .. }
             | E::Deployed { issue: i }
             | E::Verified { issue: i, .. }

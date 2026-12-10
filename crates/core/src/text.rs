@@ -2909,6 +2909,7 @@ mod review_rounds {
                 issue: watch12(),
                 passed: false,
                 failing: vec!["lint".into()],
+                on_main: Vec::new(),
             });
             ready(&mut w, &[]);
             verdict(&mut w, 2, &["the bar is bent"], Some(&[]));
@@ -2933,6 +2934,7 @@ mod review_rounds {
                 issue: watch12(),
                 passed: false,
                 failing: Vec::new(),
+                on_main: Vec::new(),
             });
             ready(&mut w, &["a longer chain"]);
             verdict(&mut w, 3, &[], Some(&[]));

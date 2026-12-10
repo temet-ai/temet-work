@@ -25,6 +25,7 @@ fn checks(passed: bool) -> Event {
         issue: watch_12(),
         passed,
         failing: if passed { vec![] } else { vec!["rust".into()] },
+        on_main: Vec::new(),
     }
 }
 
