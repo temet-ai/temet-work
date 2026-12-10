@@ -115,6 +115,51 @@ fn prepared_here(r: &Repos, w: &World, case: &str) {
     assert_eq!(prepare(&mut part, w, 0), prepared(), "{case}");
 }
 
+/// The worktree `name` the part makes in the checkout `watch` by default.
+fn issue_worktree(r: &Repos, name: &str) -> PathBuf {
+    r.watch.join(".claude/worktrees").join(name)
+}
+
+/// The project's stage file, as its file read gives it.
+fn set_stage_file(w: &mut World, text: &str) {
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("watch"),
+        tracker: "github".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    w.apply(&Event::ProjectFileRead {
+        project: ProjectId::new("watch"),
+        commit: "4f1c0a2e9b7d3c5a1e0f".into(),
+        text: None,
+        briefs: [(temet_work_core::flow::FILE.to_string(), text.to_string())]
+            .into_iter()
+            .collect(),
+    });
+}
+
+/// The outcome of preparing `watch-1` for issue `key`, its commit left out.
+fn prepare_for(part: &mut Runners, w: &World, key: &str, now_ms: u64) -> Outcome {
+    let effect = Effect::Prepare {
+        issue: IssueId::new("watch", key),
+        folder: folder(),
+    };
+    let mut outcome = carry_out_here(part, &effect, w, now_ms);
+    if let Outcome::Done { events, .. } = &mut outcome {
+        for e in events {
+            if let Event::FolderPrepared { commit, .. } = e {
+                *commit = None;
+            }
+        }
+    }
+    outcome
+}
+
+fn prepared_for(key: &str) -> Outcome {
+    prepared_as(folder(), IssueId::new("watch", key), None)
+}
+
 fn prepared() -> Outcome {
     prepared_as(folder(), issue(), None)
 }
@@ -194,27 +239,43 @@ fn at_once(part: &mut Runners, w: &World, effects: &[Effect]) -> Vec<Outcome> {
 }
 
 #[test]
-fn a_worktree_is_made_at_origins_head_set_up_reset_after_use_and_removed() {
+fn an_issue_gets_its_own_worktree_on_its_branch_where_the_project_says_set_up_kept_and_removed() {
     let r = repos("worktree");
     git(&r.watch, &["remote", "set-head", "origin", "--delete"]);
     let local = Local::new(&r.root);
     let mut part = local::part(local.clone());
+    let pool = add_worktree(&r, 1);
     let w = worktree_world(&r, 1, "mac", Some("pwd > ../setup-ran"));
-    let wt = worktree(&r, 1);
+    let wt = issue_worktree(&r, "issue-12");
     let main = r.origin_main();
     assert_eq!(
         prepare_raw(&mut part, &w, 0),
-        prepared_at(Some(main.clone()))
+        prepared_at(Some(main.clone())),
+        "the project sets nothing: R/.claude/worktrees/issue-12"
     );
-    assert!(detached_at(&wt, &main), "made at origin's main");
+    assert_eq!(git(&wt, &["symbolic-ref", "--short", "HEAD"]), "issue-12");
+    assert_eq!(
+        git(&wt, &["rev-parse", "HEAD"]),
+        main,
+        "made at origin's main"
+    );
     assert!(listed(&r.watch, &wt));
+    assert!(
+        !listed(&r.watch, &pool) && !pool.exists(),
+        "the pool one is gone"
+    );
+    assert_eq!(
+        git(&r.watch, &["status", "--porcelain"]),
+        "",
+        "the checkout does not show the worktrees folder"
+    );
     assert_eq!(
         git(&r.watch, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
         "refs/remotes/origin/main",
         "origin's HEAD taken from the remote"
     );
     assert_eq!(
-        read(&r.root, "worktrees/watch/setup-ran")
+        read(&r.watch, ".claude/worktrees/setup-ran")
             .as_deref()
             .map(str::trim),
         Some(wt.display().to_string().as_str()),
@@ -227,34 +288,75 @@ fn a_worktree_is_made_at_origins_head_set_up_reset_after_use_and_removed() {
         "the git program, then the setup, sent to the folder's machine"
     );
 
-    git(&wt, &["switch", "--quiet", "-c", "watch-12"]);
     put(&wt, "README", "Carrot was here\n");
     git(&wt, &["commit", "--quiet", "-am", "Carrot was here"]);
-    put(&wt, "README", "and Nobby\n");
     put(&wt, "notes.txt", "the dragon\n");
-    put(&wt, "scratch/plan", "find it\n");
-    put(&wt, "target/debug/watch", "built\n");
-    let head = r.push_to_origin("The Night Watch, at Pseudopolis Yard\n");
+    r.push_to_origin("The Night Watch, at Pseudopolis Yard\n");
     assert_eq!(prepare(&mut part, &w, 1), prepared());
-    assert!(detached_at(&wt, &head), "at the head origin's main has now");
-    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
-    assert_eq!(
-        read(&wt, "README").as_deref(),
-        Some("The Night Watch, at Pseudopolis Yard\n")
+    assert_eq!(read(&wt, "README").as_deref(), Some("Carrot was here\n"));
+    assert!(
+        wt.join("notes.txt").exists(),
+        "a worktree there is kept as it is"
     );
-    assert!(!wt.join("notes.txt").exists() && !wt.join("scratch").exists());
-    assert!(wt.join("target/debug/watch").exists(), "ignored files stay");
+
+    let head = r.push_to_origin("Nobby was here\n");
+    git(
+        &r.seed,
+        &[
+            "push",
+            "--quiet",
+            "../origin.git",
+            "main:refs/heads/issue-13",
+        ],
+    );
+    r.push_to_origin("Colon was here\n");
+    assert_eq!(prepare_for(&mut part, &w, "13", 2), prepared_for("13"));
+    let other = issue_worktree(&r, "issue-13");
+    assert_eq!(
+        git(&other, &["rev-parse", "HEAD"]),
+        head,
+        "from the remote's branch"
+    );
+
+    let mut own = worktree_world(&r, 2, LOCAL, None);
+    set_stage_file(
+        &mut own,
+        "[project]\nworktrees = \"wt\"\nbranch = \"fix-{n}\"\nsetup = \"pwd > ../from-file\"\n",
+    );
+    set_setup(&mut own, "pwd > ../from-settings");
+    let fix = r.watch.join("wt/fix-6");
+    assert_eq!(
+        prepare_for(&mut part, &own, "6", 3),
+        prepared_for("6"),
+        "the project sets worktrees and branch: R/wt/fix-6"
+    );
+    assert_eq!(git(&fix, &["symbolic-ref", "--short", "HEAD"]), "fix-6");
+    assert!(
+        r.watch.join("wt/from-file").exists(),
+        "the stage file's setup ran"
+    );
+    assert!(
+        !r.watch.join("wt/from-settings").exists(),
+        "and not the settings one"
+    );
+    assert_eq!(git(&r.watch, &["status", "--porcelain"]), "");
 
     put(&wt, "notes.txt", "the dragon\n");
     let removal = remove("mac", &r.watch, &wt);
-    assert_eq!(carry_out_here(&mut part, &removal, &w, 2), removed());
+    assert_eq!(carry_out_here(&mut part, &removal, &w, 4), removed());
     assert!(!wt.exists());
     assert!(!listed(&r.watch, &wt));
     assert_eq!(
-        carry_out_here(&mut part, &removal, &w, 3),
+        carry_out_here(&mut part, &removal, &w, 5),
         removed(),
         "removed again"
     );
+    assert_eq!(
+        carry_out_here(&mut part, &remove(LOCAL, &r.watch, &fix), &own, 6),
+        removed(),
+        "under the project's own worktrees folder"
+    );
+    assert!(!fix.exists());
 
     let local = Local::new(&r.root);
     let mut part = local::part(local.clone());
@@ -266,7 +368,7 @@ fn a_worktree_is_made_at_origins_head_set_up_reset_after_use_and_removed() {
         format!(
             "setup `{setup}` in {} exited 3; its last lines: Resolving | error: no \
              pyproject.toml in Pseudopolis Yard",
-            worktree(&r, 2).display()
+            wt.display()
         )
     );
     assert_eq!(local.runs(), 2, "the git program, then the setup");
@@ -288,17 +390,17 @@ fn a_worktree_is_made_at_origins_head_set_up_reset_after_use_and_removed() {
             checkout: r.watch.display().to_string(),
         },
     });
-    let other = IssueId::new("watch", "13");
+    let (one, two) = (IssueId::new("watch", "14"), IssueId::new("watch", "15"));
     let outcomes = at_once(
         &mut part,
         &w,
         &[
             Effect::Prepare {
-                issue: issue(),
+                issue: one.clone(),
                 folder: folder(),
             },
             Effect::Prepare {
-                issue: other.clone(),
+                issue: two.clone(),
                 folder: FolderId::new("watch-2"),
             },
         ],
@@ -306,12 +408,16 @@ fn a_worktree_is_made_at_origins_head_set_up_reset_after_use_and_removed() {
     assert_eq!(
         outcomes,
         [
-            prepared(),
-            prepared_as(FolderId::new("watch-2"), other, None)
+            prepared_as(folder(), one, None),
+            prepared_as(FolderId::new("watch-2"), two, None)
         ],
         "two worktrees of one checkout prepared at once"
     );
-    assert!(detached_at(&worktree(&r, 3), &head) && detached_at(&worktree(&r, 4), &head));
+    for key in ["issue-14", "issue-15"] {
+        let at = issue_worktree(&r, key);
+        assert_eq!(git(&at, &["symbolic-ref", "--short", "HEAD"]), key);
+        assert_eq!(git(&at, &["rev-parse", "HEAD"]), r.origin_main());
+    }
 }
 
 fn switch_back(r: &Repos) -> Effect {
@@ -451,30 +557,19 @@ fn worktree_of_checkout(r: &Repos, wt: &Path) -> bool {
 }
 
 #[test]
-fn a_worktree_of_a_checkout_cloned_again_in_place_or_a_plain_folder_is_made_again() {
+fn a_plain_folder_or_another_repository_where_an_issues_worktree_goes_is_made_again() {
     let r = repos("again");
-    let cloned_again = add_worktree(&r, 3);
-    clone_again_in_place(&r);
-    assert!(!worktree_of_checkout(&r, &cloned_again), "stale before");
-    let plain = worktree(&r, 1);
-    put(&plain, "notes.txt", "the dragon\n");
-    let another = worktree(&r, 2);
-    git(
-        &r.root,
-        &["init", "--quiet", another.to_str().expect("utf-8")],
-    );
-    for (left, n) in [
-        ("plain-folder", 1),
-        ("another-repository", 2),
-        ("cloned-again", 3),
-    ] {
-        let wt = worktree(&r, n);
+    for (left, key) in [("plain-folder", "12"), ("another-repository", "13")] {
+        let wt = issue_worktree(&r, &format!("issue-{key}"));
+        if left == "another-repository" {
+            git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
+        }
         put(&wt, "notes.txt", "the dragon\n");
         let mut part = local::part(Local::new(&r.root));
-        let w = worktree_world(&r, n, LOCAL, None);
+        let w = worktree_world(&r, 1, LOCAL, None);
         assert_eq!(
-            prepare(&mut part, &w, PREPARE_AGAIN_MS),
-            prepared(),
+            prepare_for(&mut part, &w, key, PREPARE_AGAIN_MS),
+            prepared_for(key),
             "{left}"
         );
         assert!(worktree_of_checkout(&r, &wt), "{left}");
@@ -541,6 +636,8 @@ fn a_worktree_is_removed_as_a_folder_when_its_checkout_is_gone_or_cloned_again_a
     }
 
     clone_again_in_place(&r);
+    std::fs::create_dir_all(r.watch.join(".claude/worktrees")).expect("mkdir");
+    std::fs::create_dir_all(r.watch.join("wt")).expect("mkdir");
     let root = r.root.join("worktrees");
     let own = r.root.join("vimes");
     put(&own, "notes/keep", "Sybil\n");
@@ -573,23 +670,53 @@ fn a_worktree_is_removed_as_a_folder_when_its_checkout_is_gone_or_cloned_again_a
     }
     let mut w = worktree_world(&r, 1, LOCAL, None);
     w.worktrees = None;
-    let plain = root.join("watch/plain");
-    std::fs::create_dir_all(&plain).expect("mkdir");
-    let mut part = local::part(Local::new(&r.root));
-    let Outcome::Failed(why) = carry_out_here(&mut part, &remove(LOCAL, &r.watch, &plain), &w, 0)
-    else {
-        panic!("removed with no worktrees folder")
-    };
-    assert!(
-        why.contains("the daemon names no worktrees folder"),
-        "{why}"
-    );
-    assert!(plain.exists());
+    let mut own_folder = w.clone();
+    set_stage_file(&mut own_folder, "[project]\nworktrees = \"wt\"\n");
+    for (case, w, plain, removed_at_once) in [
+        ("no daemon folder", &w, root.join("watch/plain"), false),
+        (
+            "the default folder",
+            &w,
+            r.watch.join(".claude/worktrees/plain"),
+            true,
+        ),
+        (
+            "outside the project's own",
+            &own_folder,
+            r.watch.join(".claude/worktrees/plain"),
+            false,
+        ),
+        (
+            "the project's own",
+            &own_folder,
+            r.watch.join("wt/plain"),
+            true,
+        ),
+    ] {
+        std::fs::create_dir_all(&plain).expect("mkdir");
+        let mut part = local::part(Local::new(&r.root));
+        let outcome = carry_out_here(&mut part, &remove(LOCAL, &r.watch, &plain), w, 0);
+        if removed_at_once {
+            assert_eq!(outcome, removed(), "{case}");
+            assert!(!plain.exists(), "{case}");
+        } else {
+            let Outcome::Failed(why) = outcome else {
+                panic!("{case}: removed")
+            };
+            assert!(
+                why.contains("does not lie under the worktrees folder"),
+                "{case}: {why}"
+            );
+            assert!(plain.exists(), "{case}");
+        }
+    }
 }
 
 const CHECKOUT: &str = "/Users/vimes/watch";
 const WORKTREE: &str = "/Users/vimes/.local/state/temet-work/worktrees/watch/1";
 const WORKTREES: &str = "/Users/vimes/.local/state/temet-work/worktrees";
+const ISSUE_WORKTREES: &str = "/Users/vimes/watch/.claude/worktrees";
+const ISSUE_WORKTREE: &str = "/Users/vimes/watch/.claude/worktrees/issue-12";
 
 /// Every `exec` the fake was given: its machine, the script and the script's
 /// arguments.
@@ -661,19 +788,30 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
         prepared()
     );
     let [(git, args1), (setup, args2)] = two_on_mac(&fake);
-    assert_eq!(args1, [CHECKOUT, WORKTREE, WORKTREES]);
+    assert_eq!(
+        args1,
+        [
+            CHECKOUT,
+            ISSUE_WORKTREE,
+            "issue-12",
+            ISSUE_WORKTREES,
+            WORKTREE,
+            WORKTREES
+        ]
+    );
     for command in [
         r#"git -C "$checkout" worktree prune"#,
-        r#"git -C "$checkout" worktree add --detach "$path""#,
-        r#"git -C "$path" fetch --quiet origin"#,
+        r#"git -C "$checkout" worktree add -B "$branch" "$path" "$start""#,
+        r#"git -C "$checkout" fetch --quiet origin"#,
         "git -C \"$1\" remote set-head origin --auto",
-        r#"git -C "$path" checkout --quiet --detach --force "origin/$default""#,
-        r#"git -C "$path" reset --quiet --hard "origin/$default""#,
-        r#"git -C "$path" clean -fdq"#,
+        r#"git -C "$checkout" worktree remove --force "$legacy""#,
     ] {
         assert!(git.contains(command), "{command} in {git}");
     }
-    assert_eq!(args2, [WORKTREE, "uv sync"]);
+    for never in ["reset --quiet --hard", "clean -fdq"] {
+        assert!(!git.contains(never), "{never} in {git}");
+    }
+    assert_eq!(args2, [ISSUE_WORKTREE, "uv sync"]);
     assert!(setup.contains(r#"sh -c "$setup""#), "{setup}");
 
     let (fake, mut part) = done_on_mac();
@@ -726,6 +864,16 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
     ] {
         assert!(removal.contains(command), "{command} in {removal}");
     }
+
+    let (fake, mut part) = done_on_mac();
+    let issue_removal = remove("mac", Path::new(CHECKOUT), Path::new(ISSUE_WORKTREE));
+    assert_eq!(
+        carry_out_here(&mut part, &issue_removal, &worktree_on_mac(None), 0),
+        removed()
+    );
+    let sent = execs(&fake);
+    assert_eq!(sent.len(), 1, "one removal");
+    assert_eq!(sent[0].2, [CHECKOUT, ISSUE_WORKTREE, ISSUE_WORKTREES]);
 }
 
 #[test]
@@ -739,7 +887,12 @@ fn a_folder_being_prepared_switched_back_or_removed_is_not_worked_on_twice_at_on
         ..on_mac(FolderKind::Main, CHECKOUT, None)
     };
     for (case, effect, w, done) in [
-        ("prepare", prepare, main.clone(), prepared()),
+        (
+            "prepare",
+            prepare,
+            worktree_on_mac(None),
+            prepared_for("12"),
+        ),
         (
             "switch back",
             switch_back_on_mac(),
@@ -1024,8 +1177,9 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
     assert!(!cloning(&r, "three").exists(), "no working folder is left");
     let main = r.origin_main();
     for k in 1..=3 {
-        assert!(detached_at(&worktree(&r, k), &main));
-        assert!(listed(&checkout, &worktree(&r, k)));
+        let wt = checkout.join(format!(".claude/worktrees/issue-1{k}"));
+        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), main);
+        assert!(listed(&checkout, &wt));
     }
 
     let checkout = clone_place(&r, "main");
@@ -1061,7 +1215,7 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
         git(&checkout, &["config", "--get", "remote.origin.url"]),
         r.origin.display().to_string()
     );
-    let wt = worktree(&r, 4);
+    let wt = checkout.join(".claude/worktrees/issue-12");
     let w = clone_world(&r, 4, 1, &checkout, None, true);
     let mut part = local::part(Local::new(&r.root));
     assert_eq!(
@@ -1086,8 +1240,11 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
         !r.root.join("setup-ran").exists(),
         "no setup in the checkout"
     );
-    assert!(r.root.join("worktrees/watch/setup-ran").exists());
-    assert!(detached_at(&worktree(&r, 5), &main));
+    assert!(r.watch.join(".claude/worktrees/setup-ran").exists());
+    assert_eq!(
+        git(&issue_worktree(&r, "issue-12"), &["rev-parse", "HEAD"]),
+        main
+    );
 }
 
 #[test]
@@ -1168,12 +1325,15 @@ fn a_clone_waits_for_the_project_file_and_a_failed_clone_or_setup_is_tried_again
         )
     );
     assert_eq!(local.runs(), 1, "no worktree step after the failed setup");
-    assert!(!worktree(&r, 4).exists(), "no worktree is made");
+    assert!(
+        !checkout.join(".claude/worktrees").exists(),
+        "no worktree is made"
+    );
     assert!(marked(&checkout), "the mark holds the setup owed");
     let w = clone_world(&r, 4, 1, &checkout, Some(HOOKS), true);
     assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
     assert!(hooked(&checkout) && !marked(&checkout));
-    assert!(worktree(&r, 4).exists());
+    assert!(checkout.join(".claude/worktrees/issue-12").exists());
 }
 
 /// Runs `program` on this machine as the part would, and reads its verdict.
@@ -1319,7 +1479,7 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_ignores_and_nothing_els
     let (path, _) = readers_of_watch(&r, "readers");
     assert!(is_done(&verdict(&r, &readers_folder(&r, "readers"))));
     prepared_here(&r, &worktree_world(&r, 1, LOCAL, None), "the worktree");
-    for dir in [path.clone(), worktree(&r, 1)] {
+    for dir in [path.clone(), issue_worktree(&r, "issue-12")] {
         for (rel, text) in copied {
             assert_eq!(read(&dir, rel).as_deref(), Some(text), "{rel} in {dir:?}");
         }

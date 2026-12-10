@@ -301,6 +301,55 @@ fn an_issues_worktree_is_in_the_repository_on_its_own_branch() {
             "fix-6".to_string()
         )
     );
+
+    let project = ProjectId::new("ankh");
+    let folder = temet_work_core::ids::FolderId::new("f1");
+    let mut w = World::default();
+    for e in [
+        Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::FolderAdded {
+            folder: folder.clone(),
+            project: project.clone(),
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            path: "/state/worktrees/ankh/1".into(),
+            kind: temet_work_core::model::FolderKind::Worktree {
+                checkout: repo.display().to_string(),
+            },
+        },
+    ] {
+        w.apply(&e);
+    }
+    let six = IssueId::new("ankh", "6");
+    assert_eq!(
+        w.worktree_for(&folder, &six),
+        Some((
+            "/srv/ankh-morpork/watch/.claude/worktrees/issue-6".to_string(),
+            "issue-6".to_string()
+        ))
+    );
+    w.apply(&Event::ProjectFileRead {
+        project,
+        commit: "9d2f1c3a7b5e".into(),
+        text: None,
+        briefs: [(
+            ".temet/flow.toml".to_string(),
+            read("tests/fixtures/stage-files/own/.temet/flow.toml"),
+        )]
+        .into(),
+    });
+    assert_eq!(
+        w.worktree_for(&folder, &six),
+        Some((
+            "/srv/ankh-morpork/watch/wt/fix-6".to_string(),
+            "fix-6".to_string()
+        ))
+    );
 }
 
 fn temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage() {

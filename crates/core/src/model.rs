@@ -1270,9 +1270,19 @@ pub struct Folder {
     /// the part did not report it, and once the folder is let go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_commit: Option<String>,
+    /// Where its holder's own worktree is, once prepared for that issue, until its
+    /// removal is reported; [`Self::path`] stays the slot's idle place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
 }
 
 impl Folder {
+    /// Where an author works in it: its holder's worktree when it has one,
+    /// else [`Self::path`].
+    pub fn work_path(&self) -> &str {
+        self.work.as_deref().unwrap_or(&self.path)
+    }
+
     /// Whether an author of `issue` may start in it: a hand-made clone always
     /// may, a worktree or main folder once it is prepared for that issue.
     pub fn ready_for(&self, issue: &IssueId) -> bool {

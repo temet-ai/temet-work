@@ -168,6 +168,52 @@ copy_instructions "$checkout" "$path"
 echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
 
+/// Makes `$2` a worktree of checkout `$1` on branch `$3` (from the remote's copy of it, else
+/// the default branch), keeps `$4` out of `git status`, removes the old pool worktree `$5`
+/// under `$6`, and copies in the instruction files; a worktree already there stays as it is.
+const ISSUE_WORKTREE: &str = r#"checkout=$1
+path=$2
+branch=$3
+worktrees=$4
+legacy=$5
+pool=$6
+echo "preparing the worktree $path of $checkout on $branch" >&2
+if [ -n "$legacy" ] && [ -n "$pool" ] && [ "$legacy" != "$path" ]; then
+	case $legacy in
+	"$pool"/?*)
+		if worktree_of "$legacy" "$checkout"; then
+			run "git -C $checkout worktree remove --force $legacy" git -C "$checkout" worktree remove --force "$legacy"
+		fi
+		;;
+	esac
+fi
+if ! worktree_of "$path" "$checkout"; then
+	remove_folder "$path" "$worktrees"
+	parent=$(dirname "$path")
+	run "mkdir -p $parent" mkdir -p "$parent"
+	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
+	run "git fetch origin in $checkout" git -C "$checkout" fetch --quiet origin
+	default_branch "$checkout"
+	start=origin/$default
+	if git -C "$checkout" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+		start=origin/$branch
+	fi
+	run "git -C $checkout worktree add -B $branch $path $start" git -C "$checkout" worktree add -B "$branch" "$path" "$start"
+fi
+case $worktrees in
+*..*) ;;
+"$checkout"/?*)
+	common=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
+		fail "git rev-parse --git-common-dir in $checkout found no git folder"
+	line=/${worktrees#"$checkout"/}/
+	mkdir -p "$common/info" && touch "$common/info/exclude" || fail "cannot write $common/info/exclude"
+	grep -qxF -- "$line" "$common/info/exclude" || printf '%s\n' "$line" >>"$common/info/exclude"
+	;;
+esac
+copy_instructions "$checkout" "$path"
+echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
+"#;
+
 /// Clones the repository at `$4` into the checkout `$1` when nothing is there,
 /// through the working folder `$3` in `$2`, and runs the project's setup `$5`
 /// on a clone still marked to be set up. A checkout with no marker is used as is.
@@ -283,6 +329,34 @@ pub fn worktree(checkout: &str, path: &str, worktrees: &str) -> Program {
     script(
         &format!("{COPY_INSTRUCTIONS}{WORKTREE}"),
         &[checkout, path, worktrees],
+        true,
+    )
+}
+
+/// Where an issue's worktree is made: `path` of the checkout at `checkout`, on
+/// `branch`, with anything else there removed only within `worktrees`; and the
+/// pool worktree `legacy` it replaces, removed when it lies under `pool`.
+#[derive(Clone, Copy, Debug)]
+pub struct IssueWorktree<'a> {
+    /// The person's checkout.
+    pub checkout: &'a str,
+    /// The issue's worktree.
+    pub path: &'a str,
+    /// The issue's branch.
+    pub branch: &'a str,
+    /// The folder the worktree is in.
+    pub worktrees: &'a str,
+    /// The slot's idle path in the daemon's worktrees folder.
+    pub legacy: &'a str,
+    /// The daemon's worktrees folder; empty: the pool worktree is left.
+    pub pool: &'a str,
+}
+
+/// The program that makes an issue's own worktree ([`IssueWorktree`]).
+pub fn issue_worktree(w: IssueWorktree) -> Program {
+    script(
+        &format!("{COPY_INSTRUCTIONS}{ISSUE_WORKTREE}"),
+        &[w.checkout, w.path, w.branch, w.worktrees, w.legacy, w.pool],
         true,
     )
 }

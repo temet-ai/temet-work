@@ -53,7 +53,8 @@ impl World {
             .folders
             .values()
             .filter(|f| !f.leaving && &f.machine == machine)
-            .map(|f| f.path.clone());
+            .flat_map(|f| [Some(f.path.clone()), f.work.clone()])
+            .flatten();
         let daemon = [&self.worktrees, &self.readers]
             .into_iter()
             .flatten()

@@ -419,9 +419,14 @@ pub fn subject(world: &World, key: &str) -> Subject {
             return Subject::Project(f.project.clone());
         }
         if let Some(f) = world.folders.values().find(|f| {
-            !f.path.is_empty()
-                && w.strip_prefix(f.path.trim_end_matches('/'))
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            [Some(f.path.as_str()), f.work.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|p| {
+                    !p.is_empty()
+                        && w.strip_prefix(p.trim_end_matches('/'))
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
         }) {
             return Subject::Project(f.project.clone());
         }

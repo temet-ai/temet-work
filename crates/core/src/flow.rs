@@ -141,6 +141,22 @@ impl Facts {
         format!("{folder}/{name}.md")
     }
 
+    /// The sentence giving each of the build, test, check and setup commands the
+    /// project's file sets; none when it sets none.
+    pub fn commands_line(&self) -> Option<String> {
+        let set: Vec<String> = [
+            (&self.build, "build"),
+            (&self.test, "test"),
+            (&self.check, "check"),
+            (&self.setup, "setup"),
+        ]
+        .into_iter()
+        .filter_map(|(c, what)| Some(format!("{what} `{}`", c.as_ref()?)))
+        .collect();
+        (!set.is_empty())
+            .then(|| format!("From the project's .temet/flow.toml: {}.", set.join(", ")))
+    }
+
     /// The sentence naming each fact of issue `n` that came from the defaults,
     /// the worktree folder only when `worktree`; none when the file sets every one.
     pub fn defaults_line(&self, n: &str, worktree: bool) -> Option<String> {
@@ -461,6 +477,7 @@ impl World {
                     facts.branch(&issue.key)
                 ));
             }
+            parts.extend(facts.commands_line());
             parts.extend(facts.defaults_line(&issue.key, false));
         }
         parts.join("\n\n")
