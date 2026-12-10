@@ -386,6 +386,21 @@ pub fn open_decisions(view: &View) -> HashMap<&str, usize> {
     open
 }
 
+/// How many decisions each issue has, by its id: those not overturned, and those a person can
+/// still overturn.
+pub type Counts = HashMap<String, (usize, usize)>;
+
+/// [`Counts`] worked out from the decisions a view lists.
+pub fn counts_of(view: &View) -> Counts {
+    let mut counts = Counts::new();
+    for d in &view.decisions {
+        let entry = counts.entry(d.issue.clone()).or_default();
+        entry.0 += usize::from(d.overturned_to.is_none());
+        entry.1 += usize::from(is_open(d));
+    }
+    counts
+}
+
 /// The left column's projects, in their areas or at the top level, each with its groups and their
 /// agents, and the count of its decisions that wait on a person, but for the project on screen.
 fn projects(
@@ -557,7 +572,7 @@ fn stage_counts(view: &View, issues: &[&Issue]) -> Vec<(Stage, usize)> {
         .collect()
 }
 
-fn summary(view: &View, issue: &Issue, now_ms: u64) -> IssueSummary {
+fn summary(view: &View, issue: &Issue, now_ms: u64, counts: &Counts) -> IssueSummary {
     IssueSummary {
         key: s(issue.id.clone()),
         title: s(issue.title.clone()),
@@ -571,11 +586,7 @@ fn summary(view: &View, issue: &Issue, now_ms: u64) -> IssueSummary {
         milestone: issue.milestone.as_ref().map(|m| s(m.0.clone())),
         agents: card_agents(view, &issue.id),
         updated: issue.updated_ms.map_or_else(|| s(""), |t| ago(now_ms, t)),
-        decisions: view
-            .decisions
-            .iter()
-            .filter(|d| d.issue == issue.id && d.overturned_to.is_none())
-            .count(),
+        decisions: counts.get(&issue.id).map_or(0, |c| c.0),
     }
 }
 
@@ -682,7 +693,7 @@ pub fn assigned(view: &View, issue: &Issue) -> Vec<IssueActionsAgent> {
 /// An issue's pane: its facts, and what the view holds about its plan, pull request, reviews
 /// and decisions, and what its actions menu offers. A tab whose data is empty is `None`, so the
 /// pane does not show it. Its decisions come costliest to undo first.
-fn detail(view: &View, issue: &Issue) -> IssueDetail {
+fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
     let plan = (!issue.checks.is_empty()).then(|| IssuePlan {
         folder: None,
         merge: None,
@@ -747,7 +758,7 @@ fn detail(view: &View, issue: &Issue) -> IssueDetail {
         .filter(|d| d.issue == issue.id)
         .collect();
     own.sort_by_key(|d| (rank(undo_cost(d.cost)), d.id));
-    let open = own.iter().filter(|d| is_open(d)).count();
+    let open = counts.get(&issue.id).map_or(0, |c| c.1);
     let decisions: Vec<IssueDecision> = own
         .into_iter()
         .map(|d| IssueDecision {
@@ -822,7 +833,7 @@ fn scope_note(groups: &[&Group], milestone: &str, issues: &[&Issue]) -> Option<S
 /// The milestones of `project` that have open issues, with them, in the view's order, then one
 /// for the issues that name none. A milestone with nothing open is counted in its tracker, not
 /// listed.
-fn milestones(view: &View, project: &ProjectId, now_ms: u64) -> Vec<Milestone> {
+fn milestones(view: &View, project: &ProjectId, now_ms: u64, counts: &Counts) -> Vec<Milestone> {
     let issues: Vec<&Issue> = view
         .issues
         .iter()
@@ -846,7 +857,7 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64) -> Vec<Milestone> {
             issues: issues
                 .iter()
                 .filter(|i| i.milestone.as_ref() == Some(&m.id))
-                .map(|i| summary(view, i, now_ms))
+                .map(|i| summary(view, i, now_ms, counts))
                 .collect(),
         })
         .filter(|m| !m.issues.is_empty())
@@ -858,7 +869,7 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64) -> Vec<Milestone> {
                 .as_ref()
                 .is_none_or(|name| !listed.iter().any(|m| &m.id == name))
         })
-        .map(|i| summary(view, i, now_ms))
+        .map(|i| summary(view, i, now_ms, counts))
         .collect();
     if !loose.is_empty() {
         out.push(Milestone {
@@ -880,8 +891,8 @@ fn lanes(
     view: &View,
     milestones: &[Milestone],
     details: &HashMap<SharedString, IssueDetail>,
+    counts: &Counts,
 ) -> Vec<BoardLane> {
-    let open = open_decisions(view);
     milestones
         .iter()
         .map(|m| BoardLane {
@@ -897,7 +908,7 @@ fn lanes(
                     title: i.title.clone(),
                     stage: i.stage,
                     agents: card_agents(view, &i.key),
-                    decisions: open.get(i.key.as_ref()).copied().unwrap_or(0),
+                    decisions: counts.get(i.key.as_ref()).map_or(0, |c| c.1),
                     updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
                     moves: Some(
                         details
@@ -921,6 +932,17 @@ fn lanes(
 /// view, the first project. `now_ms` is the clock, in milliseconds since 1970, for "4 min ago".
 /// `None` when the view lists no projects.
 pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Option<ProjectView> {
+    project_view_with(view, project, now_ms, &counts_of(view))
+}
+
+/// [`project_view`] with the decision counts of each issue given, for a view that lists the
+/// decisions of the issues followed only.
+pub fn project_view_with(
+    view: &View,
+    project: Option<&ProjectId>,
+    now_ms: u64,
+    counts: &Counts,
+) -> Option<ProjectView> {
     let shown = project
         .and_then(|id| view.projects.iter().find(|p| &p.id == id))
         .or_else(|| view.projects.first())?;
@@ -961,9 +983,9 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
         .collect();
     let details = own
         .iter()
-        .map(|i| (s(i.id.clone()), detail(view, i)))
+        .map(|i| (s(i.id.clone()), detail(view, i, counts)))
         .collect();
-    let milestones = milestones(view, id, now_ms);
+    let milestones = milestones(view, id, now_ms, counts);
     let (areas, projects) = projects(view, id, now_ms);
     Some(ProjectView {
         areas,
@@ -980,7 +1002,7 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
                 text: s(text.clone()),
             })
             .collect(),
-        lanes: lanes(view, &milestones, &details),
+        lanes: lanes(view, &milestones, &details, counts),
         groups: agent_groups(view, id, now_ms),
         milestones,
         details,
@@ -1071,13 +1093,29 @@ pub fn show(
     path: &Path,
     now_ms: u64,
 ) {
+    show_with(page, view, view.map(counts_of), problem, path, now_ms);
+}
+
+/// [`show`] with the decision counts of each issue given, as the daemon's items hold them.
+pub fn show_with(
+    page: &mut Project,
+    view: Option<&View>,
+    counts: Option<Counts>,
+    problem: Option<&DaemonProblem>,
+    path: &Path,
+    now_ms: u64,
+) {
     let answering = problem.is_none();
-    let map = move |view: &View, chosen: Option<&SharedString>| {
-        let chosen = chosen.map(|id| ProjectId::new(id.to_string()));
-        project_view(view, chosen.as_ref(), now_ms).map(|mut mapped| {
-            mapped.daemon.answering = answering;
-            mapped
-        })
+    let counts = std::rc::Rc::new(counts.unwrap_or_default());
+    let map = {
+        let counts = counts.clone();
+        move |view: &View, chosen: Option<&SharedString>| {
+            let chosen = chosen.map(|id| ProjectId::new(id.to_string()));
+            project_view_with(view, chosen.as_ref(), now_ms, &counts).map(|mut mapped| {
+                mapped.daemon.answering = answering;
+                mapped
+            })
+        }
     };
     page.set_view(view.and_then(|v| map(v, page.chosen())));
     page.set_source(view.cloned().map(|view| {
@@ -1088,10 +1126,13 @@ pub fn show(
     page.set_notice(notice(view, problem, path));
 }
 
-/// [`show`] for the daemon entity's current state, at the clock's time.
+/// [`show_with`] for the daemon entity's current state, at the clock's time.
 pub fn sync(page: &mut Project, daemon: &Daemon) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    show(page, daemon.view(), daemon.problem(), daemon.path(), now);
+    let counts = daemon
+        .view()
+        .map(|_| daemon.mirror().decision_counts().into_iter().collect());
+    show_with(page, daemon.view(), counts, daemon.problem(), daemon.path(), now);
 }

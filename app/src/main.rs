@@ -97,13 +97,22 @@ fn main() {
                             })
                         })
                     });
+                    let followed = daemon.downgrade();
+                    page.update(cx, |page, _| {
+                        page.set_follow(move |what, on, cx| {
+                            if let Some(daemon) = followed.upgrade() {
+                                daemon.update(cx, |d, _| d.follow(what, on));
+                            }
+                        })
+                    });
                     let shown = page.clone();
                     let reader = daemon.clone();
                     cx.observe(&daemon, move |daemon, cx| {
                         let _ = &reader;
                         shown.update(cx, |page, cx| {
                             view_map::sync(page, daemon.read(cx));
-                            cx.notify();
+                            page.follow_shown(cx);
+                            page.apply(cx);
                         });
                     })
                     .detach();
@@ -120,7 +129,7 @@ fn main() {
                                 .await;
                             let synced = ticking.update(cx, |page, cx| {
                                 view_map::sync(page, clock.read(cx));
-                                cx.notify();
+                                page.apply(cx);
                             });
                             if synced.is_err() {
                                 return;

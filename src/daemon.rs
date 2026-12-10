@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use temet_work_core::follow::Snapshot;
 use temet_work_core::host::{Finished, Flushed, Ticket};
 use temet_work_core::model::Stage;
 use temet_work_core::{Host, PublicView, Reply, View, Wake, World};
@@ -95,6 +96,7 @@ const BLOCKING: usize = 32;
 #[derive(Clone)]
 pub struct Views {
     views: Arc<watch::Sender<Option<Arc<str>>>>,
+    snapshots: Arc<watch::Sender<Option<Arc<Snapshot>>>>,
     news: broadcast::Sender<Arc<str>>,
 }
 
@@ -107,6 +109,11 @@ impl Views {
     /// to it, even one built before the follower's first reply is written.
     pub fn follow(&self) -> watch::Receiver<Option<Arc<str>>> {
         self.views.subscribe()
+    }
+
+    /// A follower of the summary from now on: each snapshot built and kept after this.
+    pub fn summary(&self) -> watch::Receiver<Option<Arc<Snapshot>>> {
+        self.snapshots.subscribe()
     }
 
     /// A follower of the news from now on: each line kept after this.
@@ -152,6 +159,13 @@ pub struct Daemon {
     /// Per part, whether a wake is already in the inbox.
     woken: BTreeMap<&'static str, Arc<AtomicBool>>,
     views: Arc<watch::Sender<Option<Arc<str>>>>,
+    /// The newest snapshot of the state, for the connections that follow the summary
+    /// ([`Views::summary`]).
+    snapshots: Arc<watch::Sender<Option<Arc<Snapshot>>>>,
+    /// The snapshot built since the last batch was handed to the writer.
+    snapshot_out: Option<Arc<Snapshot>>,
+    /// What the last snapshot was built from.
+    snapshot_viewed: Option<Viewed>,
     /// The news every follower hears ([`Views::news`]).
     news: broadcast::Sender<Arc<str>>,
     /// What the last view was built from: the events applied and the problems.
@@ -336,6 +350,9 @@ impl Daemon {
             waiting: BTreeMap::new(),
             woken,
             views,
+            snapshots: Arc::new(watch::Sender::new(None)),
+            snapshot_out: None,
+            snapshot_viewed: None,
             news: broadcast::Sender::new(NEWS),
             viewed: None,
             public: watch::Sender::new(None),
@@ -623,6 +640,7 @@ impl Daemon {
     pub fn views(&self) -> Views {
         Views {
             views: Arc::clone(&self.views),
+            snapshots: Arc::clone(&self.snapshots),
             news: self.news.clone(),
         }
     }
@@ -670,6 +688,7 @@ impl Daemon {
                 batches,
                 starter: self.starter.clone(),
                 views: Arc::clone(&self.views),
+                snapshots: Arc::clone(&self.snapshots),
                 news: self.news.clone(),
                 dead: None,
                 #[cfg(feature = "store")]
@@ -704,7 +723,7 @@ impl Daemon {
     /// Hands a batch, with what waits on it, to the writer: on a shared store, with the
     /// last number the loop applied of each stream it writes.
     fn send(
-        &self,
+        &mut self,
         to_writer: &mpsc::UnboundedSender<Sent>,
         #[cfg_attr(not(feature = "store"), allow(unused_mut))] mut batch: temet_work_core::Batch,
         replies: &mut Vec<(Pending, Reply)>,
@@ -721,6 +740,7 @@ impl Daemon {
             replies: std::mem::take(replies),
             jobs,
             view,
+            snapshot: self.snapshot_out.take(),
         };
         if !sent.is_empty() {
             let _ = to_writer.send(sent);
@@ -1277,7 +1297,9 @@ impl Daemon {
     fn view_line(&mut self) -> Option<Arc<str>> {
         let public = self.public.receiver_count() > 0 && !self.current(self.public_viewed.as_ref());
         let follow = self.views.receiver_count() > 0 && !self.current(self.viewed.as_ref());
-        if !public && !follow {
+        let summary = self.snapshots.receiver_count() > 0
+            && !self.current(self.snapshot_viewed.as_ref());
+        if !public && !follow && !summary {
             self.view_owed = None;
             return None;
         }
@@ -1301,15 +1323,23 @@ impl Daemon {
             });
             self.public_viewed = Some(self.view_key());
         }
-        if !follow {
+        if !follow && !summary {
             return None;
         }
         let started = std::time::Instant::now();
-        let reply = Reply::View {
-            view: View::new(self.host.world(), self.host.problems()),
+        let view = View::new(self.host.world(), self.host.problems());
+        if summary {
+            self.snapshot_out = Some(Arc::new(Snapshot::of(&view, self.view_builds + 1)));
+            self.snapshot_viewed = Some(self.view_key());
+        }
+        let line = if follow {
+            self.viewed = Some(self.view_key());
+            serde_json::to_string(&Reply::View { view })
+                .ok()
+                .map(Arc::from)
+        } else {
+            None
         };
-        self.viewed = Some(self.view_key());
-        let line = serde_json::to_string(&reply).ok().map(Arc::from);
         self.view_builds += 1;
         self.load.views.count(started);
         self.health.view_built((self.clock)(), started);
@@ -1479,6 +1509,7 @@ agent = "clerk"
             a_burst_of_lease_writes_builds_the_view_once,
             the_loop_counts_its_view_builds_and_requests_and_reports_them_each_period,
             changes_within_a_second_of_a_build_are_built_once_when_it_has_passed,
+            followers_of_the_summary_and_of_the_view_share_one_build_each_interval,
             a_saved_file_is_applied,
             a_saved_daemon_host_is_the_one_agents_get_without_a_restart,
             a_bad_file_is_a_problem_until_a_good_one_is_saved,
@@ -1569,6 +1600,45 @@ agent = "clerk"
         assert_eq!(d.view_owed, None);
         VIEW_NOW.with(|now| now.set(built + 5 * VIEW_EVERY_MS));
         assert_eq!(batch_ends(&mut d), None);
+    }
+
+    fn followers_of_the_summary_and_of_the_view_share_one_build_each_interval() {
+        VIEW_NOW.with(|now| now.set(10_000));
+        let mut d = daemon(WATCH);
+        d.view_clock = view_now;
+        assert_eq!(batch_ends(&mut d), None, "nothing follows");
+        assert!(d.snapshot_out.is_none());
+        assert_eq!(d.view_builds, 0, "no follower, no build");
+        let _summary = d.views().summary();
+        assert_eq!(batch_ends(&mut d), None, "no whole view for a summary");
+        let first = d.snapshot_out.take().expect("the summary's first snapshot");
+        assert_eq!(first.version, 1);
+        assert_eq!(d.view_builds, 1);
+        let built = VIEW_NOW.with(std::cell::Cell::get);
+        for step in 1..=20 {
+            VIEW_NOW.with(|now| now.set(built + step * 10));
+            d.host.handle(0, Event::Held).expect("held");
+            assert_eq!(batch_ends(&mut d), None);
+            assert!(d.snapshot_out.is_none(), "built within the interval");
+        }
+        assert_eq!(d.view_builds, 1, "twenty changes in one interval");
+        let _whole = d.views().follow();
+        VIEW_NOW.with(|now| now.set(built + VIEW_EVERY_MS));
+        assert!(batch_ends(&mut d).is_some(), "the whole view, from the same build");
+        let second = d.snapshot_out.take().expect("and the snapshot");
+        assert_eq!(second.version, 2);
+        assert_eq!(d.view_builds, 2, "one build serves both followers");
+        assert!(
+            first.diff(&second).iter().any(|c| matches!(
+                c,
+                temet_work_core::follow::Change::Put(temet_work_core::follow::Item::Daemon(l)) if l.held
+            )),
+            "the hold is the change"
+        );
+        VIEW_NOW.with(|now| now.set(built + 5 * VIEW_EVERY_MS));
+        assert_eq!(batch_ends(&mut d), None, "nothing changed");
+        assert!(d.snapshot_out.is_none());
+        assert_eq!(d.view_builds, 2);
     }
 
     /// The loop takes one read of the saved file.

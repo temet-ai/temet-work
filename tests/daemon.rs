@@ -1872,6 +1872,55 @@ fn status_json_prints_the_view() {
     assert_eq!(view.issues[0].id, "ankh#1");
 }
 
+fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
+    use temet_work::socket;
+    use temet_work_core::Event;
+    use temet_work_core::Reply;
+    use temet_work_core::ids::ProjectId;
+
+    let mut events = Vec::new();
+    for district in 0..20 {
+        let project = format!("district-{district:02}");
+        events.push(Event::ProjectAdded {
+            project: ProjectId::new(&project),
+            tracker: "fake".into(),
+            name: format!("ankh-morpork/{project}"),
+            code_host: None,
+            repo: None,
+        });
+        for key in 1..=50 {
+            events.push(Event::IssueSynced {
+                issue: IssueId::new(&project, key.to_string()),
+                title: format!("Count the lamps of {project} lane {key}"),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: key,
+                closed: false,
+            });
+        }
+    }
+    let mut world = World::default();
+    for event in &events {
+        world.apply(event);
+    }
+    let mut host = Host::new(world, Vec::new());
+    let mut answer = |command| {
+        socket::answer(&mut host, 1, &Request::new(None, command), &Peer::Person).expect("answer")
+    };
+    let whole = serde_json::to_string(&answer(Command::View)).expect("json").len();
+    let reply = answer(Command::WatchSummary);
+    let summary = serde_json::to_string(&reply).expect("json").len();
+    eprintln!("summary {summary} bytes, whole view {whole} bytes");
+    assert!(
+        summary < whole / 10,
+        "summary {summary} bytes, whole view {whole} bytes"
+    );
+    let Reply::Changed { changes, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(changes.len(), 22, "daemon, problems and a line per project");
+}
+
 /// Runs `status` and `status --json`, each with a standard output from
 /// `stdout`, answers each through the socket and returns how each one ended.
 fn status_writing_to(
@@ -5287,6 +5336,7 @@ fn requests_reach_the_daemon_through_the_socket_ssh_and_the_relay() {
     checks![
         the_same_request_gets_equal_replies_through_the_socket_and_through_ssh,
         status_json_prints_the_view,
+        a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view,
         status_to_a_gone_reader_is_a_quiet_success,
         #[cfg(target_os = "linux")]
         status_to_a_full_device_is_reported_and_exits_2,

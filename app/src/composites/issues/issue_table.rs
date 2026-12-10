@@ -5,14 +5,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    Window, canvas, div,
+    AnyElement, App, ElementId, Entity, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, Window, canvas, div,
 };
 
 use crate::components::labels::stage_tag::{Stage, StageTag};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::html_table::HTMLTable;
-use crate::components::lists::table_row::{CellKind, TableRow, Td, Th, key_width};
+use crate::components::lists::table_row::{CellKind, Layout, TableRow, Td, Th, key_width};
 use crate::composites::issues::issue_card::{IssueCardAgent, agent_tag};
 use crate::theme::size::{self, IssueColumns};
 use crate::theme::space;
@@ -48,7 +48,17 @@ pub fn decisions(n: usize) -> String {
     }
 }
 
-type OnSelect = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+/// Called with an issue's key, as when its row is clicked.
+pub type OnSelect = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type RowView = Rc<dyn Fn(&SharedString, RowTable, &mut Window, &mut App) -> Option<AnyElement>>;
+
+/// What an issue's row takes from its table: its place in the table's layout, and the columns
+/// the table draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowTable {
+    pub(crate) layout: Layout,
+    pub(crate) shown: Columns,
+}
 
 /// How the table puts its issues under group rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +129,7 @@ pub struct IssueTable {
     show_agent: Option<bool>,
     show_milestone: bool,
     key_width: Option<Pixels>,
+    row_view: Option<RowView>,
 }
 
 impl IssueTable {
@@ -134,6 +145,7 @@ impl IssueTable {
             show_agent: None,
             show_milestone: false,
             key_width: None,
+            row_view: None,
         }
     }
 
@@ -179,6 +191,67 @@ impl IssueTable {
         self.key_width = Some(width);
         self
     }
+
+    /// Draws an issue's row from what `view` gives for its key in the table's layout, such as a
+    /// view of its own, in place of the row the table makes; a row `view` gives none for is made
+    /// by the table.
+    pub fn row_view(
+        mut self,
+        view: impl Fn(&SharedString, RowTable, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.row_view = Some(Rc::new(view));
+        self
+    }
+}
+
+/// An issue's row: drawn as the selected one when `selected`, a click calling `on_select` with
+/// its key, in `table`'s layout and with its columns.
+pub fn issue_row(
+    issue: &IssueSummary,
+    selected: bool,
+    table: &RowTable,
+    on_select: Option<OnSelect>,
+    cx: &App,
+) -> TableRow {
+    let shown = table.shown;
+    let mut row =
+        TableRow::new(SharedString::from(format!("issue-{}", issue.key))).selected(selected);
+    if let Some(on_select) = on_select {
+        let key = issue.key.clone();
+        row = row.on_click(move |_, window, cx| on_select(&key, window, cx));
+    }
+    row = row
+        .child(Td::new(issue.key.clone()).kind(CellKind::Key))
+        .child(if issue.decisions > 0 {
+            Td::lines(
+                div()
+                    .child(Text::new(TextRole::Title).child(issue.title.clone()))
+                    .child(Text::new(TextRole::Note).child(decisions(issue.decisions))),
+            )
+        } else {
+            Td::new(issue.title.clone()).kind(CellKind::Title)
+        });
+    if shown.stage {
+        row = row.child(Td::element(StageTag::new(issue.stage)));
+    }
+    if shown.milestone {
+        row = row.child(Td::new(issue.milestone.clone().unwrap_or_default()));
+    }
+    if shown.agent {
+        row = row.child(Td::element(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::s2(cx))
+                .children(issue.agents.iter().map(|a| agent_tag(a, cx))),
+        ));
+    }
+    if shown.updated {
+        row = row.child(Td::new(issue.updated.clone()).kind(CellKind::Quiet));
+    }
+    row.layout = table.layout.clone();
+    row
 }
 
 /// The Key column's width for `issues`: wide enough for the longest key whole, and never
@@ -229,7 +302,7 @@ pub fn optional_columns(show_agent: Option<bool>, room: Room) -> (bool, bool) {
 }
 
 /// The columns a table draws, in order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Columns {
     pub stage: bool,
     pub milestone: bool,
@@ -297,52 +370,27 @@ impl RenderOnce for IssueTable {
 
         let selected = self.selected;
         let on_select = self.on_select;
-        let row = |issue: IssueSummary| {
-            let mut row = TableRow::new(SharedString::from(format!("issue-{}", issue.key)))
-                .selected(selected.as_ref() == Some(&issue.key));
-            if let Some(on_select) = on_select.clone() {
-                let key = issue.key.clone();
-                row = row.on_click(move |_, window, cx| on_select(&key, window, cx));
-            }
-            row = row
-                .child(Td::new(issue.key).kind(CellKind::Key))
-                .child(if issue.decisions > 0 {
-                    Td::lines(
-                        div()
-                            .child(Text::new(TextRole::Title).child(issue.title))
-                            .child(Text::new(TextRole::Note).child(decisions(issue.decisions))),
-                    )
-                } else {
-                    Td::new(issue.title).kind(CellKind::Title)
-                });
-            if show_stage {
-                row = row.child(Td::element(StageTag::new(issue.stage)));
-            }
-            if show_milestone {
-                row = row.child(Td::new(issue.milestone.unwrap_or_default()));
-            }
-            if show_agent {
-                row = row.child(Td::element(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(space::s2(cx))
-                        .children(issue.agents.iter().map(|a| agent_tag(a, cx))),
-                ));
-            }
-            if show_updated {
-                row = row.child(Td::new(issue.updated).kind(CellKind::Quiet));
-            }
-            row
-        };
-
-        let mut table = HTMLTable::new()
+        let row_view = self.row_view;
+        let table = HTMLTable::new()
             .compact(true)
             .interactive(on_select.is_some())
             .issues(true)
             .colgroup(colgroup(&columns, shown))
             .thead(heads);
+        let draw = |issue: &IssueSummary, first: bool, window: &mut Window, cx: &mut App| {
+            let place = RowTable {
+                layout: table.layout(first),
+                shown,
+            };
+            if let Some(view) = &row_view
+                && let Some(row) = view(&issue.key, place.clone(), window, cx)
+            {
+                return row;
+            }
+            let on = selected.as_ref() == Some(&issue.key);
+            issue_row(issue, on, &place, on_select.clone(), cx).into_any_element()
+        };
+        let mut bodies: Vec<Vec<AnyElement>> = Vec::new();
         if let Some(by) = self.group_by {
             for (stage, name, issues) in grouped(self.issues, by) {
                 let label = match stage {
@@ -350,7 +398,7 @@ impl RenderOnce for IssueTable {
                     None => name.clone().into_any_element(),
                 };
                 let tally = Text::new(TextRole::Count).child(count(issues.len()));
-                let head =
+                let mut head =
                     TableRow::new(SharedString::from(format!("group-{name}"))).head(Th::element(
                         div()
                             .flex()
@@ -359,11 +407,25 @@ impl RenderOnce for IssueTable {
                             .child(label)
                             .child(tally),
                     ));
-                table = table.tbody(std::iter::once(head).chain(issues.into_iter().map(row)));
+                head.layout = table.layout(true);
+                let mut body = vec![head.into_any_element()];
+                for issue in &issues {
+                    body.push(draw(issue, false, window, cx));
+                }
+                bodies.push(body);
             }
         } else {
-            table = table.tbody(self.issues.into_iter().map(row));
+            let body = self
+                .issues
+                .iter()
+                .enumerate()
+                .map(|(i, issue)| draw(issue, i == 0, window, cx))
+                .collect();
+            bodies.push(body);
         }
+        let table = bodies
+            .into_iter()
+            .fold(table, |table, body| table.tbody_drawn(body));
         let measure = canvas(
             move |bounds, _, cx| {
                 width.update(cx, |w, cx| {

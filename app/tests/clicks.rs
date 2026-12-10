@@ -31,10 +31,11 @@ use temet_work_app::composites::navigation::group_list::{
 };
 use temet_work_app::composites::projects::add_project_dialog::{AddEvent, AddScreen};
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
-use temet_work_app::{assets, sample, theme};
+use temet_work_app::{assets, sample, theme, view_map};
 use temet_work_core::Command;
 use temet_work_core::files::{AddAnswers, QUESTIONS, RepoSays};
-use temet_work_core::ids::{AgentId, IssueId};
+use temet_work_core::follow::Followed;
+use temet_work_core::ids::{AgentId, IssueId, ProjectId};
 use temet_work_core::model::Check;
 use temet_work_core::model::Step;
 use temet_work_core::view::StageWord;
@@ -1748,4 +1749,59 @@ fn hovering_a_state_mark_shows_its_word_and_since_when() {
     draw(holder);
     draw(holder);
     assert!(drawn(holder, "tooltip-Working since 14:02"));
+}
+
+/// What the page told its follow hook, in order.
+type Follows = Rc<RefCell<Vec<(Followed, bool)>>>;
+
+#[test]
+fn each_pane_opened_or_closed_and_each_project_chosen_tells_the_daemon_once() {
+    let view: temet_work_core::View =
+        serde_json::from_str(include_str!("../../crates/core/tests/fixtures/view.json"))
+            .expect("the view parses");
+    let follows: Follows = Rc::default();
+    let into = follows.clone();
+    let cx = part_cx();
+    let page = cx.new(move |cx| {
+        let mut page = Project::blank(None);
+        page.set_follow(move |followed, on, _| into.borrow_mut().push((followed, on)));
+        let path = std::path::Path::new("/run/user/1000/temet-work.sock");
+        view_map::show(&mut page, Some(&view), None, path, 1_795_002_100_000);
+        page.follow_shown(cx);
+        page.follow_shown(cx);
+        page
+    });
+    let root = page.clone();
+    let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
+    draw(vcx);
+    let issue = |key: &str| Followed::Issue(IssueId::parse(key).expect("an issue id"));
+    let project = |id: &str| Followed::Project(ProjectId::new(id));
+    let take = |follows: &Follows| std::mem::take(&mut *follows.borrow_mut());
+    assert_eq!(
+        take(&follows),
+        [(project("unseen"), true), (issue("unseen#1"), true)],
+        "the first view's project and the issue it opens, once"
+    );
+    let steps: [(&'static str, Vec<(Followed, bool)>); 5] = [
+        ("pane-close-unseen#1", vec![(issue("unseen#1"), false)]),
+        ("issue-unseen#1", vec![(issue("unseen#1"), true)]),
+        (
+            "project-watch",
+            vec![
+                (issue("unseen#1"), false),
+                (project("unseen"), false),
+                (project("watch"), true),
+            ],
+        ),
+        ("issue-watch#2", vec![(issue("watch#2"), true)]),
+        (
+            "issue-watch#3",
+            vec![(issue("watch#2"), false), (issue("watch#3"), true)],
+        ),
+    ];
+    for (selector, told) in steps {
+        reveal(vcx, selector);
+        click(vcx, selector);
+        assert_eq!(take(&follows), told, "{selector}");
+    }
 }

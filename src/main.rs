@@ -141,6 +141,7 @@ fn main() -> ExitCode {
             | Reply::Text { .. }
             | Reply::Leases { .. }
             | Reply::Heard { .. }
+            | Reply::Changed { .. }
             | Reply::Health { .. }),
         ) => match serde_json::to_string(&reply) {
             Ok(json) => output(&json),

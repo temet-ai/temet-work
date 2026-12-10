@@ -24,6 +24,15 @@ pub enum Reply {
         /// The state.
         view: View,
     },
+    /// What changed in the summary of the state ([`crate::follow`]), for `watch_summary`
+    /// (every item, as the first answer), `follow` and `unfollow`, and each time the state
+    /// changes after that.
+    Changed {
+        /// Which build of the state this is; larger for a later one.
+        version: u64,
+        /// The changes, in key order.
+        changes: Vec<crate::follow::Change>,
+    },
     /// A repository's state, for the `repo` command: JSON the part that holds
     /// repositories made.
     Repo {
@@ -160,6 +169,18 @@ mod tests {
                     why: "there is no issue watch#2".into(),
                 },
                 r#"{"reply":"refused","why":"there is no issue watch#2"}"#,
+            ),
+            (
+                Reply::Changed {
+                    version: 3,
+                    changes: vec![
+                        crate::follow::Change::Gone(crate::follow::Key::Daemon),
+                        crate::follow::Change::Gone(crate::follow::Key::Agent(
+                            crate::ids::AgentId::new("vimes"),
+                        )),
+                    ],
+                },
+                r#"{"reply":"changed","version":3,"changes":[{"gone":"daemon"},{"gone":{"agent":"vimes"}}]}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&reply).expect("json"), line);

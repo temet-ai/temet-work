@@ -18,6 +18,7 @@ pub mod experiment;
 pub mod files;
 mod fit;
 pub mod flow;
+pub mod follow;
 pub mod health;
 pub mod host;
 pub mod ids;

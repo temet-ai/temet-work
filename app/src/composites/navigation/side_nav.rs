@@ -274,7 +274,9 @@ pub fn move_area(areas: &mut Vec<SideNavArea>, id: &SharedString, before: Option
     areas.insert(at, moved);
 }
 
-type OnId = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+/// Called with a project's or an agent's id, as when its heading or row is clicked.
+pub type OnId = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type AgentView = Rc<dyn Fn(&SideNavProject, &SideNavAgent, &App) -> Option<AnyElement>>;
 type OnCollapsed = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type OnMoveProject = Rc<dyn Fn(&SharedString, &SideNavPlace, &mut Window, &mut App)>;
 type OnMoveArea = Rc<dyn Fn(&SharedString, Option<&SharedString>, &mut Window, &mut App)>;
@@ -297,6 +299,7 @@ pub struct SideNav {
     on_move_project: Option<OnMoveProject>,
     on_move_area: Option<OnMoveArea>,
     on_add_project: Option<OnAdd>,
+    agent_view: Option<AgentView>,
 }
 
 /// Called by the Add project button.
@@ -321,6 +324,7 @@ impl SideNav {
             on_move_project: None,
             on_move_area: None,
             on_add_project: None,
+            agent_view: None,
         }
     }
 
@@ -438,12 +442,75 @@ impl SideNav {
         self.on_add_project = Some(Rc::new(handler));
         self
     }
+
+    /// Draws an agent's row from what `view` gives for it in its project, such as a view of its
+    /// own, in place of the row the nav makes; a row `view` gives none for is made by the nav.
+    pub fn agent_view(
+        mut self,
+        view: impl Fn(&SideNavProject, &SideNavAgent, &App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.agent_view = Some(Rc::new(view));
+        self
+    }
+}
+
+/// Each project's colour, by id: its own, or colour n mod 5 + 1 for the nth project down the
+/// column, the areas' projects first and then those in no area.
+pub fn colours(
+    areas: &[SideNavArea],
+    projects: &[SideNavProject],
+) -> HashMap<SharedString, ProjectColour> {
+    areas
+        .iter()
+        .flat_map(|a| a.projects.iter())
+        .chain(projects.iter())
+        .enumerate()
+        .map(|(n, p)| {
+            (
+                p.id.clone(),
+                p.colour.unwrap_or_else(|| ProjectColour::nth(n)),
+            )
+        })
+        .collect()
+}
+
+/// An agent's row in the nav, in its project's `colour`, as `piece` of its group's bracket.
+/// `show_mark` shows its state's mark, `selected` washes it in the colour, a click calls
+/// `on_select` with its id, and `draggable` lets it be dragged onto an IssueCard.
+pub fn agent_row(
+    a: &SideNavAgent,
+    colour: ProjectColour,
+    piece: Piece,
+    show_mark: bool,
+    selected: bool,
+    on_select: Option<OnId>,
+    draggable: bool,
+) -> AnyElement {
+    let mut row = AgentRow::new(a.id.clone(), a.name.clone(), a.status, colour, piece)
+        .on(a.on.clone())
+        .detail(a.detail.clone())
+        .since(a.since.clone())
+        .since_at(a.since_at.clone())
+        .stage(a.stage)
+        .show_mark(show_mark)
+        .stopping(a.stopping)
+        .stop_error(a.stop_error.clone())
+        .stopped(a.stopped)
+        .selected(selected);
+    if let Some(handler) = on_select {
+        let id = a.id.clone();
+        row = row.on_click(move |window, cx| handler(&id, window, cx));
+    }
+    if draggable {
+        row = row.drag(AgentDrag { id: a.id.clone() });
+    }
+    row.into_any_element()
 }
 
 /// What every row of the column needs to draw itself.
 struct Drawing {
     texts: HashMap<SharedString, String>,
-    order: HashMap<SharedString, usize>,
+    colours: HashMap<SharedString, ProjectColour>,
     selected: Option<SharedString>,
     on_select: Option<OnId>,
     closed: Entity<HashSet<SharedString>>,
@@ -455,6 +522,7 @@ struct Drawing {
     /// Each project's area (none for the projects in no area), and the ids in each list.
     area_of: HashMap<SharedString, Option<SharedString>>,
     lists: HashMap<Option<SharedString>, Vec<SharedString>>,
+    agent_view: Option<AgentView>,
 }
 
 /// Flips whether `id` is folded.
@@ -469,9 +537,10 @@ fn toggle(closed: &Entity<HashSet<SharedString>>, id: &SharedString, cx: &mut Ap
 
 impl Drawing {
     fn colour(&self, p: &SideNavProject) -> ProjectColour {
-        p.colour.unwrap_or_else(|| {
-            ProjectColour::nth(self.order.get(&p.id).copied().unwrap_or_default())
-        })
+        self.colours
+            .get(&p.id)
+            .copied()
+            .unwrap_or_else(|| p.colour.unwrap_or_else(|| ProjectColour::nth(0)))
     }
 
     fn is_selected(&self, p: &SideNavProject) -> bool {
@@ -546,7 +615,7 @@ impl Drawing {
                         g.agents
                             .iter()
                             .enumerate()
-                            .map(|(k, a)| self.agent(a, colour, Piece::of_agent(k, count))),
+                            .map(|(k, a)| self.agent(p, a, colour, Piece::of_agent(k, count), cx)),
                     )
             })
         });
@@ -558,27 +627,27 @@ impl Drawing {
             .into_any_element()
     }
 
-    /// An agent's row.
-    fn agent(&self, a: &SideNavAgent, colour: ProjectColour, piece: Piece) -> AnyElement {
-        let mut row = AgentRow::new(a.id.clone(), a.name.clone(), a.status, colour, piece)
-            .on(a.on.clone())
-            .detail(a.detail.clone())
-            .since(a.since.clone())
-            .since_at(a.since_at.clone())
-            .stage(a.stage)
-            .show_mark(Some(a.status) != self.usual)
-            .stopping(a.stopping)
-            .stop_error(a.stop_error.clone())
-            .stopped(a.stopped)
-            .selected(self.selected_agent.as_ref() == Some(&a.id));
-        if let Some(handler) = self.on_select_agent.clone() {
-            let id = a.id.clone();
-            row = row.on_click(move |window, cx| handler(&id, window, cx));
+    /// An agent's row in project `p`: the one `agent_view` gives, or one the nav makes.
+    fn agent(
+        &self,
+        p: &SideNavProject,
+        a: &SideNavAgent,
+        colour: ProjectColour,
+        piece: Piece,
+        cx: &App,
+    ) -> AnyElement {
+        if let Some(row) = self.agent_view.as_ref().and_then(|view| view(p, a, cx)) {
+            return row;
         }
-        if self.draggable {
-            row = row.drag(AgentDrag { id: a.id.clone() });
-        }
-        row.into_any_element()
+        agent_row(
+            a,
+            colour,
+            piece,
+            Some(a.status) != self.usual,
+            self.selected_agent.as_ref() == Some(&a.id),
+            self.on_select_agent.clone(),
+            self.draggable,
+        )
     }
 }
 
@@ -613,11 +682,7 @@ impl RenderOnce for SideNav {
         }
         let drawing = Drawing {
             texts: tile_text(&names),
-            order: all
-                .iter()
-                .enumerate()
-                .map(|(n, p)| (p.id.clone(), n))
-                .collect(),
+            colours: colours(&self.areas, &self.projects),
             selected: self.selected.clone(),
             on_select: self.on_select.clone(),
             closed,
@@ -628,6 +693,7 @@ impl RenderOnce for SideNav {
             on_move_project: self.on_move_project.clone(),
             area_of,
             lists,
+            agent_view: self.agent_view.clone(),
         };
 
         let toggle_button = self.on_collapsed_change.clone().map(|handler| {

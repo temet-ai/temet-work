@@ -964,6 +964,7 @@ pub fn handle(
                         | Reply::Text { .. }
                         | Reply::Leases { .. }
                         | Reply::Heard { .. }
+                        | Reply::Changed { .. }
                         | Reply::Health { .. }),
                     ) => tool_text(json!(reply).to_string(), false),
                     Err(e) => tool_text(e, true),

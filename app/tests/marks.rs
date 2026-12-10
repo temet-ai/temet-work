@@ -35,13 +35,14 @@ fn draw(vcx: &mut VisualTestContext) {
     vcx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// One tick of the clock: the frame the marks asked for, then the draw it brings. Returns the
-/// frames that were asked for, and the marks and page renders the draw made.
+/// One tick of the clock: the frame the marks asked for, which the test app draws as the update
+/// that runs their callbacks ends. Returns the frames that were asked for, and the marks and page
+/// renders that frame made.
 fn tick(vcx: &mut VisualTestContext, now: u64) -> (usize, usize, usize) {
     vcx.update(|_, cx| cx.set_global(Clock::Fixed(now)));
-    let asked = vcx.update(|window, cx| window.simulate_next_frame(cx));
     let (marks_before, page_before) = (marks::renders(), project::renders());
-    draw(vcx);
+    let asked = vcx.update(|window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
     (
         asked,
         marks::renders() - marks_before,
