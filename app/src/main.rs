@@ -116,6 +116,13 @@ fn main() {
                         });
                     })
                     .detach();
+                    let news = page.clone();
+                    cx.subscribe(&daemon, move |_, event: &daemon::DaemonEvent, cx| {
+                        if let daemon::DaemonEvent::Records(records) = event {
+                            news.update(cx, |page, cx| page.records_news(records, cx));
+                        }
+                    })
+                    .detach();
                     let ticking = page.downgrade();
                     let clock = daemon.clone();
                     cx.spawn(async move |cx| {

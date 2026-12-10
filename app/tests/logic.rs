@@ -788,3 +788,165 @@ fn an_agent_row_has_room_for_its_series_then_its_gauge_then_its_usage() {
         }
     );
 }
+
+#[test]
+fn rows_in_reach() {
+    use temet_work_app::list_state::rows_in_reach;
+    let cases: [(f32, usize, std::ops::Range<usize>); 6] = [
+        (0., 163, 0..50),
+        (200., 163, 0..44),
+        (-3000., 163, 83..150),
+        (-100_000., 163, 163..163),
+        (50_000., 163, 0..0),
+        (0., 0, 0..0),
+    ];
+    for (top, count, want) in cases {
+        let got = rows_in_reach(top, 30., count, 1000.);
+        assert_eq!(got, want, "top {top}, {count} rows");
+    }
+    assert!(rows_in_reach(0., 30., 163, 1000.).len() <= 2 * 1000 / 30 + 2);
+}
+
+#[test]
+fn list_state_cases() {
+    use serde_json::json;
+    use temet_work_app::list_state::{
+        HIDDEN, IssueStatus, Kept, MILESTONES, ORDER, StatusFacts, VIEW, hidden_body, matches,
+        moved_before, order_apply, order_body, record_id, status_of,
+    };
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::records::Record;
+
+    let ids: [(&str, Option<u64>, &str); 4] = [
+        ("Soul Cake", None, "Soul_Cake"),
+        ("Soul Cake", Some(4), "4"),
+        ("", None, "none"),
+        ("0.4-a/b", None, "0.4-a_b"),
+    ];
+    for (title, number, want) in ids {
+        assert_eq!(record_id(title, number), want, "{title}");
+    }
+
+    let found: [(&str, &str, &str, bool); 8] = [
+        ("#12", "ankh-morpork/watch#12", "Mend the kettle", true),
+        ("12", "ankh-morpork/watch#12", "Mend the kettle", true),
+        ("12", "ankh-morpork/watch#120", "Mend the kettle", false),
+        ("12", "ankh-morpork/watch#1", "Take 12 lamps", false),
+        ("KETTLE", "ankh-morpork/watch#3", "Mend the kettle", true),
+        ("#", "ankh-morpork/watch#3", "Mend the kettle", false),
+        ("  ", "ankh-morpork/watch#3", "Mend the kettle", true),
+        ("lamp", "ankh-morpork/watch#3", "Mend the kettle", false),
+    ];
+    for (query, key, title, want) in found {
+        assert_eq!(matches(query, key, title), want, "{query:?} on {key}");
+    }
+
+    let on = StatusFacts::default();
+    let statuses = [
+        (
+            StatusFacts {
+                needs_you: true,
+                agent: true,
+                waits: true,
+                not_started: true,
+            },
+            IssueStatus::NeedsYou,
+        ),
+        (
+            StatusFacts {
+                agent: true,
+                waits: true,
+                ..on
+            },
+            IssueStatus::Busy,
+        ),
+        (
+            StatusFacts {
+                waits: true,
+                not_started: true,
+                ..on
+            },
+            IssueStatus::Waits,
+        ),
+        (
+            StatusFacts {
+                not_started: true,
+                ..on
+            },
+            IssueStatus::NotStarted,
+        ),
+        (on, IssueStatus::Between),
+    ];
+    for (facts, want) in statuses {
+        assert_eq!(status_of(facts), want, "{facts:?}");
+    }
+
+    let names = ["a", "b", "c", "d"].map(String::from);
+    let stored = ["c".to_string(), "x".to_string(), "a".to_string()];
+    assert_eq!(
+        order_apply(&names, |n| n.clone(), &stored),
+        ["c", "a", "b", "d"]
+    );
+    assert_eq!(moved_before(&names, "d", Some("b")), ["a", "d", "b", "c"]);
+    assert_eq!(moved_before(&names, "a", None), ["b", "c", "d", "a"]);
+    assert_eq!(moved_before(&names, "z", Some("a")), names);
+
+    let record = |kind: &str, key: &str, version, body| Record {
+        project: ProjectId::new("ankh-morpork/watch"),
+        kind: kind.into(),
+        key: key.into(),
+        version,
+        at_ms: 0,
+        body,
+    };
+    let mut kept = Kept::default();
+    kept.apply(&record(
+        ORDER,
+        MILESTONES,
+        7,
+        Some(json!([4, "Soul_Cake", 3])),
+    ));
+    kept.apply(&record(ORDER, "issues/3", 8, Some(json!([12, 11]))));
+    kept.apply(&record(VIEW, "folded/4", 9, Some(json!(true))));
+    kept.apply(&record(
+        VIEW,
+        HIDDEN,
+        10,
+        Some(json!(["busy", "done", "nonsense"])),
+    ));
+    kept.apply(&record("issue_thread", "12", 11, Some(json!({}))));
+    assert_eq!(kept.milestone_order(), ["4", "Soul_Cake", "3"]);
+    assert_eq!(kept.issue_order("3"), ["12", "11"]);
+    assert!(kept.folded("4") && !kept.folded("3"));
+    assert_eq!(
+        kept.hidden().into_iter().collect::<Vec<_>>(),
+        [IssueStatus::Busy, IssueStatus::Done]
+    );
+    assert_eq!(kept.version(ORDER, MILESTONES), 7);
+    assert_eq!(kept.version(ORDER, "issues/9"), 0);
+    assert!(kept.body("issue_thread", "12").is_none());
+    kept.apply(&record(VIEW, "folded/4", 12, None));
+    assert!(!kept.folded("4"));
+    assert_eq!(
+        order_body(&["4".into(), "Soul_Cake".into()]),
+        json!([4, "Soul_Cake"])
+    );
+    assert_eq!(
+        hidden_body(
+            &[IssueStatus::Waits, IssueStatus::Busy]
+                .into_iter()
+                .collect()
+        ),
+        json!(["busy", "waits"])
+    );
+    assert_eq!(
+        kept.set(&ProjectId::new("p/q"), ORDER, MILESTONES, json!([1])),
+        Command::SetRecord {
+            project: ProjectId::new("p/q"),
+            kind: "order".into(),
+            key: "milestones".into(),
+            body: json!([1]),
+            version: Some(7),
+        }
+    );
+}

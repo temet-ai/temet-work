@@ -18,6 +18,7 @@ use temet_work_core::command::{
 };
 use temet_work_core::follow::{Change, Followed, Key, Mirror};
 use temet_work_core::launch::person_token_path;
+use temet_work_core::records::Record;
 use temet_work_core::{Command, Reply, Request, View};
 
 /// Why the entity has no view, or why the one it holds is stale.
@@ -85,6 +86,8 @@ impl fmt::Display for Problem {
 pub enum DaemonEvent {
     /// The items at these keys changed, in the order the daemon sent them.
     Touched(Vec<Key>),
+    /// Records the daemon kept, which another window may have set or removed.
+    Records(Vec<Record>),
 }
 
 /// The daemon's state as the app last read it: what its summary and what the window follows
@@ -265,9 +268,15 @@ impl Daemon {
         }
     }
 
-    fn take(&mut self, answer: Result<Vec<Change>, Problem>, first: bool, cx: &mut Context<Self>) {
+    fn take(&mut self, answer: Sent, first: bool, cx: &mut Context<Self>) {
         let (changed, touched) = match answer {
-            Ok(changes) => {
+            Ok(Heard::Records(records)) => {
+                if !records.is_empty() {
+                    cx.emit(DaemonEvent::Records(records));
+                }
+                return;
+            }
+            Ok(Heard::Changes(changes)) => {
                 if first {
                     self.mirror = Mirror::default();
                 }
@@ -320,14 +329,14 @@ pub async fn send_with(
     match reply {
         Reply::Done { text } => Ok(text),
         Reply::Refused { why } => Err(Problem::Refused { why }),
+        Reply::Records { .. } | Reply::Repo { .. } | Reply::Write { .. } => {
+            serde_json::to_string(&reply).map_err(|e| Problem::Unreadable { why: e.to_string() })
+        }
         Reply::View { .. }
-        | Reply::Repo { .. }
         | Reply::Pull { .. }
-        | Reply::Write { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
         | Reply::Notes { .. }
-        | Reply::Records { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. }
         | Reply::Heard { .. }
@@ -352,7 +361,13 @@ pub fn person_token(file: &Path) -> Option<String> {
 
 /// What the follower's reading thread hands over: each change the daemon sends, or why a line
 /// was not one.
-type Sent = Result<Vec<Change>, Problem>;
+type Sent = Result<Heard, Problem>;
+
+/// What the follower's reading thread heard: changes to the summary, or records the daemon kept.
+enum Heard {
+    Changes(Vec<Change>),
+    Records(Vec<Record>),
+}
 
 /// The connection a follower reads, shut down when it is dropped so its reading thread ends.
 struct Following(UnixStream);
@@ -498,7 +513,8 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             let _ = stream.set_read_timeout(None);
         }
         let answer = match serde_json::from_str::<Reply>(&line) {
-            Ok(Reply::Changed { changes, .. }) => Ok(changes),
+            Ok(Reply::Changed { changes, .. }) => Ok(Heard::Changes(changes)),
+            Ok(Reply::Records { records, .. }) if !was_first => Ok(Heard::Records(records)),
             Ok(
                 Reply::Workflow { .. }
                 | Reply::Steps { .. }

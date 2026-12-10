@@ -2,6 +2,7 @@
 
 pub mod attention_button;
 pub mod button;
+pub mod check_row;
 pub mod form_group;
 pub mod input_group;
 pub mod radio_group;

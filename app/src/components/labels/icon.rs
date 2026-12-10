@@ -59,11 +59,13 @@ pub enum IconName {
     FolderOpen,
     FolderClose,
     FolderShared,
+    Filter,
+    FilterKeep,
 }
 
 impl IconName {
     /// Every icon the app embeds.
-    pub const ALL: [IconName; 48] = [
+    pub const ALL: [IconName; 50] = [
         Self::TickCircle,
         Self::Refresh,
         Self::Time,
@@ -112,6 +114,8 @@ impl IconName {
         Self::FolderOpen,
         Self::FolderClose,
         Self::FolderShared,
+        Self::Filter,
+        Self::FilterKeep,
     ];
 
     /// Blueprint's name for the icon, such as `tick-circle`.
@@ -165,6 +169,8 @@ impl IconName {
             Self::FolderOpen => "folder-open",
             Self::FolderClose => "folder-close",
             Self::FolderShared => "folder-shared",
+            Self::Filter => "filter",
+            Self::FilterKeep => "filter-keep",
         }
     }
 

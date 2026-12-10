@@ -6,6 +6,7 @@ pub mod cut_panel;
 pub mod drag_ghost;
 mod edge_drag;
 pub mod head_row;
+pub mod milestone_card;
 pub mod pane_body;
 pub mod section;
 pub mod status_bar;

@@ -3,6 +3,7 @@
 pub mod board_cell;
 pub mod column_head;
 pub mod html_table;
+pub mod issue_line;
 pub mod lane_head;
 pub mod list_row;
 pub mod plus_minus_tree;
@@ -10,6 +11,7 @@ pub mod property_list;
 pub mod reveal;
 pub mod row_group_head;
 pub mod table_row;
+pub mod work_line;
 
 pub use board_cell::BoardCell;
 pub use column_head::ColumnHead;

@@ -17,6 +17,7 @@ use crate::components::Intent;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::Status;
+use crate::components::lists::work_line::WorkFacts;
 use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used};
 use crate::composites::board::stage_board::{BoardIssue, BoardLane};
 use crate::composites::daemon::problem_list::Problem;
@@ -36,6 +37,7 @@ use crate::composites::navigation::side_nav::{
     SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
 };
 use crate::daemon::{Daemon, Problem as DaemonProblem};
+use crate::list_state::{IssueStatus, StatusFacts, status_of};
 use crate::pages::project::{
     DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
 };
@@ -587,7 +589,65 @@ fn summary(view: &View, issue: &Issue, now_ms: u64, counts: &Counts) -> IssueSum
         agents: card_agents(view, &issue.id),
         updated: issue.updated_ms.map_or_else(|| s(""), |t| ago(now_ms, t)),
         decisions: counts.get(&issue.id).map_or(0, |c| c.0),
+        status: issue_status(view, issue),
     }
+}
+
+/// The status the milestone list files `issue` under.
+pub fn issue_status(view: &View, issue: &Issue) -> IssueStatus {
+    let blocked = running_on(view, &issue.id)
+        .any(|a| matches!(a.state, StateWord::Blocked | StateWord::Errored));
+    status_of(StatusFacts {
+        needs_you: blocked || waiting(view).iter().any(|d| d.issue == issue.id),
+        agent: running_on(view, &issue.id).next().is_some(),
+        waits: issue.waits.is_some()
+            || issue
+                .depends_on
+                .iter()
+                .any(|d| view.issues.iter().any(|i| &i.id == d)),
+        not_started: matches!(
+            issue.stage,
+            StageWord::New | StageWord::Ready | StageWord::Unknown
+        ),
+    })
+}
+
+/// The line the milestone's work list gives `issue`, when an agent works on it: its most urgent
+/// agent, how many there are, and how long the agent has been in its state at `now_ms`.
+pub fn work_line(view: &View, issue: &Issue, now_ms: u64) -> Option<WorkFacts> {
+    let rank = |a: &Agent| match a.state {
+        StateWord::Blocked | StateWord::Errored => 0u8,
+        StateWord::Working => 1,
+        _ => 2,
+    };
+    let agents: Vec<&Agent> = running_on(view, &issue.id).collect();
+    let lead = agents.iter().min_by_key(|a| rank(a))?;
+    Some(WorkFacts {
+        key: s(issue.id.clone()),
+        number: s(number(&issue.id)),
+        title: s(issue.title.clone()),
+        stage: stage(issue.stage),
+        round: usize::from(issue.round),
+        agent: s(lead.id.0.clone()),
+        runtime: lead.runtime.clone().map(s),
+        agents: agents.len(),
+        worked: lead
+            .state_since_ms
+            .map_or_else(|| s(""), |since| in_state(now_ms, since)),
+        state: agent_status(lead.state).unwrap_or(Status::Idle),
+        since_at: lead.state_since_ms.map(clock),
+        rank: rank(lead),
+    })
+}
+
+/// The work lines of `issues`, the most urgent first.
+fn work_lines(view: &View, issues: &[&Issue], now_ms: u64) -> Vec<WorkFacts> {
+    let mut lines: Vec<WorkFacts> = issues
+        .iter()
+        .filter_map(|i| work_line(view, i, now_ms))
+        .collect();
+    lines.sort_by_key(|l| l.rank);
+    lines
 }
 
 /// The facts the pane shows for an issue: Group, Waits for, Pull request with its checks, and
@@ -859,6 +919,15 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64, counts: &Counts) ->
                 .filter(|i| i.milestone.as_ref() == Some(&m.id))
                 .map(|i| summary(view, i, now_ms, counts))
                 .collect(),
+            work: work_lines(
+                view,
+                &issues
+                    .iter()
+                    .filter(|i| i.milestone.as_ref() == Some(&m.id))
+                    .copied()
+                    .collect::<Vec<_>>(),
+                now_ms,
+            ),
         })
         .filter(|m| !m.issues.is_empty())
         .collect();
@@ -879,6 +948,19 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64, counts: &Counts) ->
             total: loose.len(),
             note: None,
             taken: true,
+            work: work_lines(
+                view,
+                &issues
+                    .iter()
+                    .filter(|i| {
+                        i.milestone
+                            .as_ref()
+                            .is_none_or(|name| !listed.iter().any(|m| &m.id == name))
+                    })
+                    .copied()
+                    .collect::<Vec<_>>(),
+                now_ms,
+            ),
             issues: loose,
         });
     }

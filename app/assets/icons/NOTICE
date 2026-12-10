@@ -6,3 +6,5 @@ copy of each is that drawing scaled to 20 px, as the set's own icon container sc
 
 Copyright Palantir Technologies, Inc.
 Licensed under the Apache License, Version 2.0; the licence text is in LICENSE beside this file.
+
+filter.svg and filter-keep.svg are drawn for this app, not Blueprint's: a funnel in outline and filled, on both grids.

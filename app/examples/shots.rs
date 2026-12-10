@@ -504,6 +504,26 @@ fn main() -> gpui::Result<()> {
             capture(&mut cx, window.into(), dir, &name, &faces)?;
         }
     }
+    for (name, theme_name) in [
+        ("live-dark-1440-milestones", "dark"),
+        ("live-light-1440-milestones", "light"),
+    ] {
+        if !wanted(name) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        still(&mut cx);
+        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let page = cx.new(|_| milestones_page());
+            page.update(cx, |page, cx| {
+                page.toggle_fold("Soul Cake", cx);
+                page.toggle_status(temet_work_app::list_state::IssueStatus::Busy, cx);
+                page.set_status_panel(true, cx);
+            });
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        capture(&mut cx, window.into(), dir, name, &faces)?;
+    }
     for s in SHOTS {
         if !wanted(s.name) {
             continue;
@@ -575,6 +595,173 @@ fn main() -> gpui::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The milestone list: a folded card with its work list, an open card with a selected row, a
+/// milestone that is all done and one with no issue yet.
+fn milestones_page() -> Project {
+    use temet_work_app::components::labels::status_tag::Status;
+    use temet_work_app::components::lists::work_line::WorkFacts;
+    use temet_work_app::list_state::IssueStatus;
+    use temet_work_app::pages::project::{Milestone, ProjectView};
+    let repo = "ankh-morpork/watch";
+    let issue = |n: u64, title: &str, milestone: &str, stage, status| IssueSummary {
+        key: format!("{repo}#{n}").into(),
+        title: title.to_string().into(),
+        stage,
+        group: None,
+        milestone: Some(milestone.to_string().into()),
+        agents: Vec::new(),
+        updated: "".into(),
+        decisions: 0,
+        status,
+    };
+    let work =
+        |n: u64, title: &str, stage, round, agent: &str, state, rank, worked: &str| WorkFacts {
+            key: format!("{repo}#{n}").into(),
+            number: n.to_string().into(),
+            title: title.to_string().into(),
+            stage,
+            round,
+            agent: agent.to_string().into(),
+            runtime: Some("claude".into()),
+            agents: 1,
+            worked: worked.to_string().into(),
+            state,
+            since_at: Some("14:02".into()),
+            rank,
+        };
+    let milestone = |name: &str, done, total, issues: Vec<IssueSummary>, work| Milestone {
+        name: name.to_string().into(),
+        due: Some("12 Dec".into()),
+        done,
+        total,
+        note: None,
+        taken: true,
+        issues,
+        work,
+    };
+    let soul = vec![
+        issue(
+            11,
+            "Ring the bell at the Watch House",
+            "Soul Cake",
+            Stage::Fixing,
+            IssueStatus::Busy,
+        ),
+        issue(
+            12,
+            "Mend the kettle in the guardroom",
+            "Soul Cake",
+            Stage::InReview,
+            IssueStatus::NeedsYou,
+        ),
+        issue(
+            13,
+            "Count the lamps on Cable Street",
+            "Soul Cake",
+            Stage::Working,
+            IssueStatus::Busy,
+        ),
+        issue(
+            14,
+            "Sweep the yard",
+            "Soul Cake",
+            Stage::Ready,
+            IssueStatus::NotStarted,
+        ),
+    ];
+    let soul_work = vec![
+        work(
+            12,
+            "Mend the kettle in the guardroom",
+            Stage::InReview,
+            1,
+            "reviewer-4",
+            Status::Blocked,
+            0,
+            "6m",
+        ),
+        work(
+            11,
+            "Ring the bell at the Watch House",
+            Stage::Fixing,
+            2,
+            "author-7",
+            Status::Running,
+            1,
+            "14m",
+        ),
+        work(
+            13,
+            "Count the lamps on Cable Street",
+            Stage::Working,
+            0,
+            "author-9",
+            Status::Idle,
+            2,
+            "2h",
+        ),
+    ];
+    let hog = vec![
+        issue(
+            21,
+            "Hang the holly over the gate",
+            "Hogswatch",
+            Stage::Working,
+            IssueStatus::Busy,
+        ),
+        issue(
+            22,
+            "Light the lamps on Short Street",
+            "Hogswatch",
+            Stage::Merging,
+            IssueStatus::Between,
+        ),
+        issue(
+            23,
+            "Send word to the Lancre towers",
+            "Hogswatch",
+            Stage::Ready,
+            IssueStatus::NotStarted,
+        ),
+        issue(
+            24,
+            "Bake the Hogswatch pudding",
+            "Hogswatch",
+            Stage::New,
+            IssueStatus::Waits,
+        ),
+        issue(
+            25,
+            "Polish the helmets",
+            "Hogswatch",
+            Stage::Refining,
+            IssueStatus::Between,
+        ),
+    ];
+    let hog_work = vec![work(
+        21,
+        "Hang the holly over the gate",
+        Stage::Working,
+        0,
+        "author-3",
+        Status::Running,
+        1,
+        "3m",
+    )];
+    let view = ProjectView {
+        project: repo.into(),
+        title: repo.into(),
+        milestones: vec![
+            milestone("Soul Cake", 3, 7, soul, soul_work),
+            milestone("Hogswatch", 5, 10, hog, hog_work),
+            milestone("Cable Street", 4, 4, Vec::new(), Vec::new()),
+            milestone("Small Gods", 0, 0, Vec::new(), Vec::new()),
+        ],
+        ..Default::default()
+    };
+    Project::new(view, Some(format!("{repo}#22").into()))
 }
 
 /// With `SHOTS_STILL=MS`, fixes the clock at MS milliseconds since 1970 and reduces motion, so
@@ -1370,6 +1557,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
         agents: vec![running(agent)],
         updated: st(updated),
         decisions: 0,
+        status: temet_work_app::list_state::IssueStatus::Busy,
     };
     AppShell::new(nav)
         .side_fit(pane(Story::IssuePaneDecisions))
@@ -1437,6 +1625,7 @@ fn radar_issues(id: &'static str) -> IssueTable {
         agents: vec![running(agent)],
         updated: st(updated),
         decisions: 0,
+        status: temet_work_app::list_state::IssueStatus::Busy,
     };
     IssueTable::new(
         id,
@@ -1479,6 +1668,7 @@ fn by_stage_with_milestone() -> IssueTable {
         agents: Vec::new(),
         updated: st(updated),
         decisions: 0,
+        status: temet_work_app::list_state::IssueStatus::Busy,
     };
     IssueTable::new(
         "by-stage",
