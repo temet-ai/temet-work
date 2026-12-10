@@ -559,7 +559,28 @@ fn worktree_of_checkout(r: &Repos, wt: &Path) -> bool {
 #[test]
 fn a_plain_folder_or_another_repository_where_an_issues_worktree_goes_is_made_again() {
     let r = repos("again");
-    for (left, key) in [("plain-folder", "12"), ("another-repository", "13")] {
+    let cloned_again = issue_worktree(&r, "issue-14");
+    let held = r.root.join("held-issue-14");
+    git(
+        &r.watch,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            cloned_again.to_str().expect("utf-8"),
+        ],
+    );
+    std::fs::rename(&cloned_again, &held).expect("mv");
+    clone_again_in_place(&r);
+    std::fs::create_dir_all(cloned_again.parent().expect("parent")).expect("mkdir");
+    std::fs::rename(&held, &cloned_again).expect("mv");
+    assert!(!worktree_of_checkout(&r, &cloned_again), "stale before");
+    for (left, key) in [
+        ("plain-folder", "12"),
+        ("another-repository", "13"),
+        ("cloned-again", "14"),
+    ] {
         let wt = issue_worktree(&r, &format!("issue-{key}"));
         if left == "another-repository" {
             git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
