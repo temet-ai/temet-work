@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Pixels,
-    Point, Render, SharedString, Task, WeakEntity, Window,
+    Point, Render, SharedString, Styled, Task, WeakEntity, Window,
 };
 use temet_work_core::Command;
 use temet_work_core::follow::Followed;
@@ -25,11 +25,15 @@ use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::{Status, StatusTag};
 use crate::components::labels::text::{Text, TextRole};
+use crate::components::lists::issue_line::{IssueLine, Moving, ROW_HEIGHT};
 use crate::components::lists::property_list::{PropertyItem, PropertyLink};
+use crate::components::lists::work_line::{WorkFacts, WorkLine};
 use crate::components::motion::{self, Change, Places};
 use crate::components::nav::bracket::Piece;
+use crate::components::nav::drag::{Half, drag_hook, drop_hook};
 use crate::components::nav::project_colour::ProjectColour;
 use crate::components::surfaces::app_shell::AppShell;
+use crate::components::surfaces::milestone_card::MilestoneCard;
 use crate::components::surfaces::status_bar::StatusBar;
 use crate::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard, board_card};
 use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
@@ -44,7 +48,9 @@ use crate::composites::issues::issue_table::{
 };
 use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::issues::review_rounds::ReviewRound;
+use crate::composites::milestones::filter_bar::{FilterBar, FilterFacts};
 use crate::composites::milestones::milestone_panel::MilestonePanel;
+use crate::composites::milestones::milestone_panel::progress;
 use crate::composites::navigation::group_list::{GroupList, GroupListGroup};
 use crate::composites::navigation::page_header::{PageFact, PageHeader};
 use crate::composites::navigation::side_nav::{
@@ -53,7 +59,20 @@ use crate::composites::navigation::side_nav::{
 use crate::composites::projects::add_project_dialog::{
     self, AddDraft, AddEvent, AddProjectDialog, AddScreen, AddSending,
 };
+use crate::list_state::{self, rows_in_reach};
 use crate::pages::part::{Build, Counts, Part, Slot};
+
+mod list;
+pub use list::ListCard;
+use list::{ListState, Reach};
+
+/// An issue row dragged in the milestone list.
+#[derive(Clone)]
+pub struct DraggedIssue(pub SharedString);
+
+/// A milestone's card dragged in the milestone list.
+#[derive(Clone)]
+pub struct DraggedMilestone(pub SharedString);
 
 /// What the Project page shows, in the shape of its parts' props.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -141,6 +160,8 @@ pub struct Milestone {
     /// Whether a group of the project takes it; its board lane starts closed when none does.
     pub taken: bool,
     pub issues: Vec<IssueSummary>,
+    /// The issues an agent works on, the most urgent first.
+    pub work: Vec<WorkFacts>,
 }
 
 /// A fact's value in the issue's pane.
@@ -481,6 +502,8 @@ pub struct Project {
     following: Following,
     /// The project and issue `follow` was last told of.
     told: Following,
+    /// What the milestone list keeps, reads and has asked for.
+    list: ListState,
 }
 
 /// Tells the daemon to follow a project or an issue (true), or to stop (false).
@@ -536,6 +559,7 @@ impl Project {
             follow: None,
             following: Following::default(),
             told: Following::default(),
+            list: ListState::default(),
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -1651,7 +1675,14 @@ struct PanelFacts {
     key_width: Pixels,
     any_agent: bool,
     by: Option<GroupBy>,
+    card: Option<ListCard>,
 }
+
+/// The rows and panels the list gives its parts.
+type Listed = (
+    Vec<(SharedString, RowFacts)>,
+    Vec<(SharedString, PanelFacts)>,
+);
 
 /// An issue's row in the list: the issue, whether it is open in the pane, and what its table
 /// gives it.
@@ -1660,6 +1691,10 @@ struct RowFacts {
     issue: IssueSummary,
     selected: bool,
     table: RowTable,
+    /// Drawn as a row of a milestone's card, with what became of its move.
+    card: bool,
+    done: bool,
+    moving: Option<Moving>,
 }
 
 /// The issue open in the pane: its row and what its pane shows, the open tab, whether its
@@ -1706,6 +1741,9 @@ struct Parts {
     wiring: Wiring,
     panels: Vec<(SharedString, Entity<Part<PanelFacts>>)>,
     rows: Keyed<RowFacts>,
+    lines: Keyed<WorkFacts>,
+    filter: Option<Entity<Part<FilterFacts>>>,
+    reaches: Rc<RefCell<HashMap<SharedString, Rc<Reach>>>>,
     groups: Option<Entity<Part<Vec<GroupListGroup>>>>,
 }
 
@@ -1798,6 +1836,7 @@ fn listed(issue: &IssueSummary) -> IssueSummary {
         agents: Vec::new(),
         updated: SharedString::default(),
         decisions: 0,
+        status: issue.status,
     }
 }
 
@@ -1806,6 +1845,8 @@ impl Project {
     /// changed, and draws the page again only when what it draws itself changed. Call it after
     /// changing the page outside a draw, in place of notifying the page.
     pub fn apply(&mut self, cx: &mut Context<Self>) {
+        self.clear_moves();
+        self.read_list(cx);
         self.sync_parts(false, cx);
         let page = self.page_facts();
         if self.drawn_page.as_ref() != Some(&page) {
@@ -1864,6 +1905,12 @@ impl Project {
         }
         for (key, part) in p.rows.borrow().iter() {
             one(&mut all, format!("row:{key}"), part, cx);
+        }
+        for (key, part) in p.lines.borrow().iter() {
+            one(&mut all, format!("line:{key}"), part, cx);
+        }
+        if let Some(part) = &p.filter {
+            one(&mut all, "filter".into(), part, cx);
         }
         all
     }
@@ -1943,6 +1990,8 @@ impl Project {
         } else {
             self.parts.panels.clear();
             self.parts.rows.borrow_mut().clear();
+            self.parts.lines.borrow_mut().clear();
+            self.parts.filter = None;
         }
         if mode == Some(ViewMode::Agents) {
             let groups = self.view.groups.clone();
@@ -2094,43 +2143,55 @@ impl Project {
 
     /// The list's panels and their issues' rows.
     fn sync_list(&mut self, page: &WeakEntity<Project>, drawing: bool, cx: &mut Context<Self>) {
+        let plan = self.grouping.table().is_none().then(|| self.plan());
         let view = &self.view;
         let issues = view.milestones.iter().flat_map(|m| &m.issues);
         let key_width = key_column(issues.clone(), cx);
         let any_agent = issues.clone().any(|i| !i.agents.is_empty());
         let selected = self.selected.clone();
-        let rows: Vec<(SharedString, RowFacts)> = issues
-            .map(|issue| {
-                let facts = RowFacts {
-                    issue: issue.clone(),
-                    selected: selected.as_ref() == Some(&issue.key),
-                    table: RowTable::default(),
-                };
-                (issue.key.clone(), facts)
-            })
-            .collect();
-        let panels: Vec<(SharedString, PanelFacts)> = match self.grouping.table() {
-            None => view
-                .milestones
-                .iter()
-                .map(|m| {
-                    let facts = PanelFacts {
-                        table: SharedString::from(format!("issues-{}", m.name)),
-                        name: m.name.clone(),
-                        due: m.due.clone(),
-                        done: Some(m.done),
-                        total: Some(m.total),
-                        note: m.note.clone(),
-                        summary: None,
-                        issues: m.issues.iter().map(listed).collect(),
-                        key_width,
-                        any_agent,
-                        by: None,
-                    };
-                    (m.name.clone(), facts)
-                })
-                .collect(),
-            Some(by) => {
+        let row = |issue: &IssueSummary, moving: Option<Moving>, card: bool| RowFacts {
+            issue: issue.clone(),
+            selected: selected.as_ref() == Some(&issue.key),
+            table: RowTable::default(),
+            card,
+            done: issue.status == list_state::IssueStatus::Done,
+            moving,
+        };
+        let (rows, panels): Listed = match (&plan, self.grouping.table()) {
+            (Some(plan), _) => {
+                let rows = plan
+                    .rows
+                    .iter()
+                    .map(|i| (i.key.clone(), row(i, self.moving_of(&i.key), true)))
+                    .collect();
+                let panels = plan
+                    .cards
+                    .iter()
+                    .map(|(m, card)| {
+                        let facts = PanelFacts {
+                            table: SharedString::from(format!("issues-{}", m.name)),
+                            name: m.name.clone(),
+                            due: m.due.clone(),
+                            done: Some(m.done),
+                            total: Some(m.total),
+                            note: m.note.clone(),
+                            summary: None,
+                            issues: Vec::new(),
+                            key_width,
+                            any_agent,
+                            by: None,
+                            card: Some(card.clone()),
+                        };
+                        (m.name.clone(), facts)
+                    })
+                    .collect();
+                (rows, panels)
+            }
+            (None, by) => {
+                let rows = issues
+                    .map(|i| (i.key.clone(), row(i, None, false)))
+                    .collect();
+                let by = by.unwrap_or(GroupBy::Stage);
                 let all: Vec<IssueSummary> = view
                     .milestones
                     .iter()
@@ -2148,8 +2209,9 @@ impl Project {
                     key_width,
                     any_agent,
                     by: Some(by),
+                    card: None,
                 };
-                vec![(SharedString::from("All issues"), facts)]
+                (rows, vec![(SharedString::from("All issues"), facts)])
             }
         };
         let mut kept: Vec<(SharedString, Entity<Part<PanelFacts>>)> = Vec::new();
@@ -2162,19 +2224,33 @@ impl Project {
                 .map(|(_, p)| p.clone());
             let built = page.clone();
             let rows = self.parts.rows.clone();
+            let lines = self.parts.lines.clone();
+            let reach = self
+                .parts
+                .reaches
+                .borrow_mut()
+                .entry(name.clone())
+                .or_default()
+                .clone();
             keep(
                 &mut part,
                 facts,
                 drawing,
                 Slot::Every,
-                || panel_build(built, rows),
+                || panel_build(built, rows, lines, reach.clone()),
                 cx,
             );
             if let Some(part) = part {
+                reach.me.set(Some(part.entity_id()));
                 kept.push((name, part));
             }
         }
         self.parts.panels = kept;
+        let names: Vec<SharedString> = self.parts.panels.iter().map(|(n, _)| n.clone()).collect();
+        self.parts
+            .reaches
+            .borrow_mut()
+            .retain(|n, _| names.contains(n));
         let built = page.clone();
         keep_keyed(
             &self.parts.rows,
@@ -2184,9 +2260,42 @@ impl Project {
             |f, new| {
                 f.issue = new.issue;
                 f.selected = new.selected;
+                f.card = new.card;
+                f.done = new.done;
+                f.moving = new.moving;
             },
             cx,
         );
+        let (lines, filter) = match plan {
+            Some(plan) => (
+                plan.lines.into_iter().map(|l| (l.key.clone(), l)).collect(),
+                Some(plan.filter),
+            ),
+            None => (Vec::new(), None),
+        };
+        let built = page.clone();
+        keep_keyed(
+            &self.parts.lines,
+            lines,
+            drawing,
+            || line_build(built.clone()),
+            |f, new| *f = new,
+            cx,
+        );
+        match filter {
+            Some(facts) => {
+                let built = page.clone();
+                keep(
+                    &mut self.parts.filter,
+                    facts,
+                    drawing,
+                    Slot::Cached,
+                    || filter_build(built),
+                    cx,
+                );
+            }
+            None => self.parts.filter = None,
+        }
     }
 
     /// The frame, with `nav` in the left column at the width the person left it.
@@ -2554,8 +2663,16 @@ fn card_build(page: WeakEntity<Project>, wiring: Wiring) -> Build<CardFacts> {
 }
 
 /// A panel of the list, with each issue's row from its part in `rows`.
-fn panel_build(page: WeakEntity<Project>, rows: Keyed<RowFacts>) -> Build<PanelFacts> {
-    Rc::new(move |f: &PanelFacts, _: &mut Window, _: &mut App| {
+fn panel_build(
+    page: WeakEntity<Project>,
+    rows: Keyed<RowFacts>,
+    lines: Keyed<WorkFacts>,
+    reach: Rc<Reach>,
+) -> Build<PanelFacts> {
+    Rc::new(move |f: &PanelFacts, window: &mut Window, cx: &mut App| {
+        if let Some(card) = &f.card {
+            return card_view(&page, &rows, &lines, &reach, f, card, window, cx);
+        }
         let mut panel = MilestonePanel::new(f.name.clone());
         if let Some(summary) = &f.summary {
             panel = panel.summary(summary.clone());
@@ -2592,10 +2709,187 @@ fn panel_build(page: WeakEntity<Project>, rows: Keyed<RowFacts>) -> Build<PanelF
     })
 }
 
+/// A milestone's card: its head, the lines of the issues an agent works on, and the rows within
+/// reach of what the window shows, with a spacer in place of the rest.
+#[allow(clippy::too_many_arguments)]
+fn card_view(
+    page: &WeakEntity<Project>,
+    rows: &Keyed<RowFacts>,
+    lines: &Keyed<WorkFacts>,
+    reach: &Rc<Reach>,
+    f: &PanelFacts,
+    card: &ListCard,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let name = card.name.clone();
+    let (done, total) = (f.done.unwrap_or(0), f.total.unwrap_or(0));
+    let mut el = MilestoneCard::new(name.clone())
+        .words(card.words.clone())
+        .due(f.due.clone())
+        .done(done, total, progress(done, total))
+        .folded(card.folded)
+        .empty(card.empty.clone())
+        .drag(drag_hook(DraggedMilestone(name.clone()), name.clone()));
+    let fold = page.clone();
+    let folds = name.clone();
+    el = el.on_fold(move |_, cx| {
+        fold.update(cx, |p, cx| p.toggle_fold(&folds, cx)).ok();
+    });
+    let moving = page.clone();
+    let target = name.clone();
+    el = el.drop(drop_hook::<DraggedMilestone>(
+        move |dragged, half, _, cx| {
+            moving
+                .update(cx, |p, cx| {
+                    p.drop_milestone(&dragged.0, &target, half == Half::Lower, cx)
+                })
+                .ok();
+        },
+    ));
+    let moving = page.clone();
+    let target = name.clone();
+    el = el.drop(drop_hook::<DraggedIssue>(move |dragged, _, _, cx| {
+        moving
+            .update(cx, |p, cx| p.drop_issue(&dragged.0, &target, None, cx))
+            .ok();
+    }));
+    el = el.lines(card.lines.iter().filter_map(|k| view_of(lines, k, cx)));
+
+    let count = card.rows.len();
+    let viewport = f32::from(window.viewport_size().height);
+    let range = rows_in_reach(reach.top.get(), ROW_HEIGHT, count, viewport);
+    *reach.built.borrow_mut() = range.clone();
+    let space = |n: usize| gpui::div().h(gpui::px(n as f32 * ROW_HEIGHT)).w_full();
+    let probe = {
+        let reach = reach.clone();
+        gpui::canvas(
+            move |bounds, window, cx| {
+                let top = f32::from(bounds.top());
+                let want = rows_in_reach(top, ROW_HEIGHT, count, viewport);
+                if want != *reach.built.borrow() {
+                    reach.top.set(top);
+                    if let Some(me) = reach.me.get() {
+                        window.defer(cx, move |_, cx| cx.notify(me));
+                    }
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_0()
+    };
+    if count > 0 {
+        let mut body = gpui::div()
+            .relative()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(probe);
+        body = body.child(space(range.start));
+        for key in &card.rows[range.clone()] {
+            body =
+                body.child(view_of(rows, key, cx).unwrap_or_else(|| space(1).into_any_element()));
+        }
+        body = body.child(space(count - range.end));
+        el = el.child(body);
+    }
+    el.into_any_element()
+}
+
 /// An issue's row in the list.
 fn row_build(page: WeakEntity<Project>) -> Build<RowFacts> {
     Rc::new(move |f: &RowFacts, _: &mut Window, cx: &mut App| {
+        if f.card {
+            return card_row(&page, f);
+        }
         issue_row(&f.issue, f.selected, &f.table, Some(opener(&page)), cx).into_any_element()
+    })
+}
+
+/// An issue's row in a milestone's card.
+fn card_row(page: &WeakEntity<Project>, f: &RowFacts) -> AnyElement {
+    let issue = &f.issue;
+    let number = list_state::number_of(&issue.key).map_or_else(String::new, |n| n.to_string());
+    let mut line = IssueLine::new(
+        issue.key.clone(),
+        number,
+        issue.title.clone(),
+        issue.stage,
+        issue.status,
+    )
+    .selected(f.selected)
+    .done(f.done)
+    .moving(f.moving.clone());
+    let open = opener(page);
+    let key = issue.key.clone();
+    line = line.on_open(move |_, window, cx| open(&key, window, cx));
+    if !f.done {
+        line = line.drag(drag_hook(
+            DraggedIssue(issue.key.clone()),
+            issue.key.clone(),
+        ));
+    }
+    let moving = page.clone();
+    let target = issue.key.clone();
+    line = line.drop(drop_hook::<DraggedIssue>(move |dragged, half, _, cx| {
+        moving
+            .update(cx, |p, cx| {
+                p.drop_on_row(&dragged.0, &target, half == Half::Lower, cx)
+            })
+            .ok();
+    }));
+    line.into_any_element()
+}
+
+/// The line of an issue an agent works on.
+fn line_build(page: WeakEntity<Project>) -> Build<WorkFacts> {
+    Rc::new(move |f: &WorkFacts, _: &mut Window, _: &mut App| {
+        let open = opener(&page);
+        let key = f.key.clone();
+        WorkLine::new(f.clone())
+            .on_open(move |_, window, cx| open(&key, window, cx))
+            .into_any_element()
+    })
+}
+
+/// The search field and the status filter above the cards.
+fn filter_build(page: WeakEntity<Project>) -> Build<FilterFacts> {
+    Rc::new(move |f: &FilterFacts, _: &mut Window, _: &mut App| {
+        let on = |page: &WeakEntity<Project>| page.clone();
+        let (query, toggle, only, all, fold, panel) = (
+            on(&page),
+            on(&page),
+            on(&page),
+            on(&page),
+            on(&page),
+            on(&page),
+        );
+        FilterBar::new(f.clone())
+            .on_query(move |text, _, cx| {
+                query
+                    .update(cx, |p, cx| p.set_query(text.as_ref(), cx))
+                    .ok();
+            })
+            .on_toggle(move |status, _, cx| {
+                toggle.update(cx, |p, cx| p.toggle_status(status, cx)).ok();
+            })
+            .on_only(move |status, _, cx| {
+                only.update(cx, |p, cx| p.only_status(status, cx)).ok();
+            })
+            .on_show_all(move |_, cx| {
+                all.update(cx, |p, cx| p.show_all_statuses(cx)).ok();
+            })
+            .on_fold_all(move |_, cx| {
+                fold.update(cx, |p, cx| p.fold_all(cx)).ok();
+            })
+            .on_panel(move |open, _, cx| {
+                panel.update(cx, |p, cx| p.set_status_panel(open, cx)).ok();
+            })
+            .into_any_element()
     })
 }
 
@@ -2805,8 +3099,27 @@ impl Render for Project {
                 }
             }
             ViewMode::List => {
-                for (_, panel) in &parts.panels {
-                    shell = shell.child(Part::view(panel, cx));
+                if self.grouping.table().is_none() {
+                    let mut list = gpui::div().flex().flex_col().gap(gpui::px(10.));
+                    for (_, panel) in &parts.panels {
+                        list = list.child(Part::view(panel, cx));
+                    }
+                    let mut column = gpui::div().flex().flex_col().gap(gpui::px(12.));
+                    column = column.children(parts.filter.as_ref().map(|p| Part::view(p, cx)));
+                    if parts.panels.is_empty() {
+                        column = column.child(
+                            crate::components::labels::text::Text::new(
+                                crate::components::labels::text::TextRole::Muted,
+                            )
+                            .px(gpui::px(10.))
+                            .child(self.nothing()),
+                        );
+                    }
+                    shell = shell.child(column.child(list.px(gpui::px(10.))));
+                } else {
+                    for (_, panel) in &parts.panels {
+                        shell = shell.child(Part::view(panel, cx));
+                    }
                 }
             }
         }

@@ -1805,3 +1805,499 @@ fn each_pane_opened_or_closed_and_each_project_chosen_tells_the_daemon_once() {
         assert_eq!(take(&follows), told, "{selector}");
     }
 }
+
+mod milestone_list {
+    use super::*;
+    use serde_json::{Value, json};
+    use temet_work_app::components::lists::issue_line::Moving;
+    use temet_work_app::composites::issues::issue_table::IssueSummary;
+    use temet_work_app::list_state::IssueStatus;
+    use temet_work_app::pages::project::{Milestone, ProjectView};
+
+    const REPO: &str = "ankh-morpork/watch";
+
+    fn issue(number: u64, title: &str, milestone: &str, status: IssueStatus) -> IssueSummary {
+        IssueSummary {
+            key: format!("{REPO}#{number}").into(),
+            title: title.to_string().into(),
+            stage: Stage::Working,
+            group: None,
+            milestone: Some(milestone.to_string().into()),
+            agents: Vec::new(),
+            updated: "".into(),
+            decisions: 0,
+            status,
+        }
+    }
+
+    fn milestone(name: &str, issues: Vec<IssueSummary>) -> Milestone {
+        Milestone {
+            name: name.to_string().into(),
+            due: Some("12 Dec".into()),
+            done: 1,
+            total: issues.len() + 1,
+            note: None,
+            taken: true,
+            issues,
+            work: Vec::new(),
+        }
+    }
+
+    /// Soul Cake, then Hogswatch, in the view's order.
+    fn view(moved: bool) -> ProjectView {
+        let mut soul = vec![
+            issue(11, "Ring the bell", "Soul Cake", IssueStatus::Busy),
+            issue(12, "Mend the kettle", "Soul Cake", IssueStatus::NotStarted),
+            issue(13, "Count the lamps", "Soul Cake", IssueStatus::Waits),
+            issue(14, "Sweep the yard", "Soul Cake", IssueStatus::NeedsYou),
+        ];
+        let mut hog = vec![issue(
+            21,
+            "Hang the holly",
+            "Hogswatch",
+            IssueStatus::Between,
+        )];
+        if moved {
+            let mut gone = soul.remove(1);
+            gone.milestone = Some("Hogswatch".into());
+            hog.push(gone);
+        }
+        ProjectView {
+            project: REPO.into(),
+            title: REPO.into(),
+            milestones: vec![milestone("Soul Cake", soul), milestone("Hogswatch", hog)],
+            ..Default::default()
+        }
+    }
+
+    /// What the daemon answers: the records and the repository it holds, and how it answers a
+    /// set and a write.
+    #[derive(Default)]
+    struct Daemon {
+        records: Vec<Value>,
+        refuse_sets: Option<&'static str>,
+        write: Option<Value>,
+    }
+
+    fn record(kind: &str, key: &str, version: u64, body: Value) -> Value {
+        json!({"project": REPO, "kind": kind, "key": key, "version": version, "at_ms": 0, "body": body})
+    }
+
+    fn answer(daemon: &Daemon, command: &Command) -> Result<String, String> {
+        let text = |v: Value| Ok(v.to_string());
+        match command {
+            Command::Records { kind, .. } => {
+                let of: Vec<&Value> = daemon
+                    .records
+                    .iter()
+                    .filter(|r| r["kind"] == *kind)
+                    .collect();
+                text(json!({"reply": "records", "records": of, "next": null}))
+            }
+            Command::Repo { .. } => text(json!({"reply": "repo", "state": {
+                "milestones": [
+                    {"number": 3, "title": "Hogswatch"},
+                    {"number": 4, "title": "Soul Cake"},
+                ],
+                "closed": [{"number": 30, "title": "Light the lamps", "milestone": 3}],
+            }})),
+            Command::SetRecord { .. } | Command::RemoveRecord { .. } => match daemon.refuse_sets {
+                Some(why) => Err(why.to_string()),
+                None => text(json!({"reply": "records", "records": [], "next": null})),
+            },
+            Command::Write { id, .. } => text(
+                daemon
+                    .write
+                    .clone()
+                    .unwrap_or_else(|| json!({"reply": "write", "id": id, "state": "pending"})),
+            ),
+            _ => Ok("done".into()),
+        }
+    }
+
+    type Sent = Rc<RefCell<Vec<Command>>>;
+    type Held = Rc<RefCell<Daemon>>;
+
+    /// The list of `view` for `ankh-morpork/watch`, with a fake daemon behind its sender.
+    fn list(
+        view: ProjectView,
+        daemon: Daemon,
+    ) -> (Entity<Project>, &'static mut VisualTestContext, Sent, Held) {
+        let (page, vcx) = page();
+        let sent: Sent = Rc::default();
+        let held: Held = Rc::new(RefCell::new(daemon));
+        let (into, from) = (sent.clone(), held.clone());
+        vcx.update(|_, cx| {
+            page.update(cx, |p, cx| {
+                p.set_sender(move |command, _| {
+                    let reply = answer(&from.borrow(), &command);
+                    into.borrow_mut().push(command);
+                    gpui::Task::ready(reply)
+                });
+                p.set_view(Some(view));
+                p.apply(cx);
+            })
+        });
+        for _ in 0..3 {
+            draw(vcx);
+        }
+        (page, vcx, sent, held)
+    }
+
+    fn drawn(vcx: &mut VisualTestContext, selector: &str) -> bool {
+        let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+        vcx.debug_bounds(selector).is_some()
+    }
+
+    fn top_of(vcx: &mut VisualTestContext, selector: &'static str) -> f32 {
+        f32::from(vcx.debug_bounds(selector).expect("drawn").top())
+    }
+
+    fn commands(sent: &Sent) -> Vec<Command> {
+        std::mem::take(&mut *sent.borrow_mut())
+    }
+
+    #[test]
+    fn typing_a_number_leaves_only_that_issue() {
+        let (_, vcx, sent, _) = list(view(false), Daemon::default());
+        commands(&sent);
+        for key in [11, 12, 13, 21] {
+            assert!(drawn(vcx, &format!("issue-{REPO}#{key}")), "#{key}");
+        }
+        type_into(vcx, "list-search", "#12");
+        for (key, want) in [
+            (11, false),
+            (12, true),
+            (13, false),
+            (14, false),
+            (21, false),
+        ] {
+            assert_eq!(drawn(vcx, &format!("issue-{REPO}#{key}")), want, "#{key}");
+        }
+        assert!(
+            !drawn(vcx, "milestone-Hogswatch"),
+            "a milestone left with no issue is not drawn"
+        );
+        assert_eq!(commands(&sent), [], "a search sends nothing");
+    }
+
+    #[test]
+    fn only_on_needs_you_hides_every_other_status() {
+        let (page, vcx, sent, _) = list(view(false), Daemon::default());
+        commands(&sent);
+        click(vcx, "status-filter");
+        let row = vcx
+            .debug_bounds("check-needs_you")
+            .expect("the panel is open");
+        vcx.simulate_mouse_move(row.center(), None, Modifiers::none());
+        draw(vcx);
+        draw(vcx);
+        last_click(vcx, "only-needs_you");
+        let Some(Command::SetRecord {
+            kind, key, body, ..
+        }) = commands(&sent).pop()
+        else {
+            panic!("a record was set");
+        };
+        assert_eq!(
+            (kind.as_str(), key.as_str()),
+            ("view", "status/hidden"),
+            "kept as one record"
+        );
+        assert_eq!(
+            body,
+            json!(["busy", "between", "waits", "not_started", "done"])
+        );
+        draw(vcx);
+        assert!(drawn(vcx, &format!("issue-{REPO}#14")));
+        assert!(!drawn(vcx, &format!("issue-{REPO}#11")));
+        assert!(!drawn(vcx, &format!("issue-{REPO}#21")));
+        let _ = page;
+    }
+
+    /// Presses on `from`, moves `moves` times towards `to` and lets go there.
+    fn drag_in(
+        vcx: &mut VisualTestContext,
+        from: &'static str,
+        to: &'static str,
+        moves: usize,
+    ) -> bool {
+        let start = vcx.debug_bounds(from).expect("start").center();
+        let end = vcx.debug_bounds(to).expect("target").center();
+        vcx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+        let mut was = false;
+        for step in 1..=moves {
+            let share = step as f32 / moves as f32;
+            let at = point(
+                start.x + (end.x - start.x) * share + px(1.),
+                start.y + (end.y - start.y) * share + px(1.),
+            );
+            vcx.simulate_mouse_move(at, gpui::MouseButton::Left, Modifiers::none());
+            if step == 1 {
+                draw(vcx);
+            }
+            was |= vcx.update(|_, cx| cx.has_active_drag());
+        }
+        vcx.simulate_mouse_move(end, gpui::MouseButton::Left, Modifiers::none());
+        draw(vcx);
+        vcx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+        draw(vcx);
+        draw(vcx);
+        was
+    }
+
+    fn stored() -> Vec<Value> {
+        vec![
+            record("order", "milestones", 7, json!([4, 3])),
+            record("view", "status/hidden", 2, json!([])),
+        ]
+    }
+
+    #[test]
+    fn dragging_hogswatch_above_soul_cake_sends_set_record_with_the_new_order() {
+        let daemon = Daemon {
+            records: stored(),
+            ..Default::default()
+        };
+        let (page, vcx, sent, held) = list(view(false), daemon);
+        commands(&sent);
+        assert!(
+            top_of(vcx, "milestone-Soul Cake") < top_of(vcx, "milestone-Hogswatch"),
+            "Soul Cake first, as stored"
+        );
+        assert!(drawn(vcx, &format!("issue-{REPO}#30")), "done this week");
+
+        held.borrow_mut().refuse_sets = Some("the record is at version 9, not 7");
+        assert!(drag_in(
+            vcx,
+            "milestone-Hogswatch",
+            "milestone-Soul Cake",
+            10
+        ));
+        let sent_now = commands(&sent);
+        let sets: Vec<&Command> = sent_now
+            .iter()
+            .filter(|c| matches!(c, Command::SetRecord { .. }))
+            .collect();
+        assert_eq!(
+            sets,
+            [&Command::SetRecord {
+                project: ProjectId::new(REPO),
+                kind: "order".into(),
+                key: "milestones".into(),
+                body: json!([3, 4]),
+                version: Some(7),
+            }],
+            "ten mouse moves send one command"
+        );
+        let (toast, intent) = vcx.read_entity(&page, |p, _| (p.toast().cloned(), p.toast_intent()));
+        assert_eq!(
+            toast.as_deref(),
+            Some("the record is at version 9, not 7"),
+            "the refusal's reason shows"
+        );
+        assert_eq!(intent, Some(Intent::Danger));
+        assert!(
+            top_of(vcx, "milestone-Soul Cake") < top_of(vcx, "milestone-Hogswatch"),
+            "a refusal puts the order back"
+        );
+        assert!(
+            sent_now
+                .iter()
+                .any(|c| matches!(c, Command::Records { kind, .. } if kind == "order")),
+            "and the kept order is read again"
+        );
+
+        held.borrow_mut().refuse_sets = None;
+        assert!(drag_in(
+            vcx,
+            "milestone-Hogswatch",
+            "milestone-Soul Cake",
+            3
+        ));
+        assert!(
+            top_of(vcx, "milestone-Hogswatch") < top_of(vcx, "milestone-Soul Cake"),
+            "an accepted drop shows at once"
+        );
+    }
+
+    #[test]
+    fn dropping_an_issue_on_another_milestone_sends_a_move_write() {
+        let daemon = Daemon {
+            records: stored(),
+            ..Default::default()
+        };
+        let (page, vcx, sent, held) = list(view(false), daemon);
+        commands(&sent);
+        let key = format!("{REPO}#12");
+        let moving = |vcx: &mut VisualTestContext, key: &str| {
+            let key = key.to_string();
+            vcx.read_entity(&page, move |p, _| p.move_of(&key))
+        };
+        assert!(drag_in(
+            vcx,
+            "issue-ankh-morpork/watch#12",
+            "milestone-Hogswatch",
+            4
+        ));
+        let sent_now = commands(&sent);
+        let writes: Vec<&Command> = sent_now
+            .iter()
+            .filter(|c| matches!(c, Command::Write { .. }))
+            .collect();
+        assert!(
+            matches!(
+                writes.as_slice(),
+                [Command::Write { repo, write: temet_work_core::write::Write::Move { issue: 12, milestone: Some(3) }, .. }] if repo == REPO
+            ),
+            "{writes:?}"
+        );
+        assert_eq!(
+            sent_now
+                .iter()
+                .filter(|c| matches!(c, Command::SetRecord { .. }))
+                .count(),
+            2,
+            "the order of each milestone"
+        );
+        assert_eq!(moving(vcx, &key), Some(Moving::Pending));
+
+        let asked = |sent: &Sent| {
+            sent.borrow()
+                .iter()
+                .filter(|c| matches!(c, Command::Write { .. }))
+                .count()
+        };
+        for _ in 0..14 {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            vcx.run_until_parked();
+        }
+        assert_eq!(asked(&sent), 12, "asked again every 5 s, at most 12 times");
+        assert_eq!(moving(vcx, &key), None, "and then let go");
+        commands(&sent);
+
+        held.borrow_mut().write = Some(json!({"reply": "write", "id": "x", "state": "failed",
+            "kind": "move", "why": "Validation failed", "status": 422}));
+        assert!(drag_in(
+            vcx,
+            "issue-ankh-morpork/watch#13",
+            "milestone-Hogswatch",
+            4
+        ));
+        assert_eq!(
+            moving(vcx, &format!("{REPO}#13")),
+            Some(Moving::Failed("Validation failed".into())),
+            "failed, with the reason"
+        );
+        commands(&sent);
+
+        held.borrow_mut().write = None;
+        assert!(drag_in(
+            vcx,
+            "issue-ankh-morpork/watch#14",
+            "milestone-Hogswatch",
+            4
+        ));
+        assert_eq!(moving(vcx, &format!("{REPO}#14")), Some(Moving::Pending));
+        vcx.update(|_, cx| {
+            page.update(cx, |p, cx| {
+                let mut moved = view(true);
+                let mut gone = moved.milestones[0].issues.remove(2);
+                gone.milestone = Some("Hogswatch".into());
+                moved.milestones[1].issues.push(gone);
+                p.set_view(Some(moved));
+                p.apply(cx);
+            })
+        });
+        assert_eq!(
+            moving(vcx, &format!("{REPO}#14")),
+            None,
+            "pending clears when the view shows it moved"
+        );
+    }
+
+    #[test]
+    fn a_page_built_from_stored_records_draws_the_milestones_in_their_order() {
+        let daemon = Daemon {
+            records: vec![
+                record("order", "milestones", 7, json!([3, 4])),
+                record("order", "issues/4", 8, json!([13, 12, 11, 14])),
+                record("view", "folded/4", 9, json!(true)),
+                record("view", "status/hidden", 10, json!(["done"])),
+            ],
+            ..Default::default()
+        };
+        let (_, vcx, sent, _) = list(view(false), daemon);
+        let sent = commands(&sent);
+        let count = |f: fn(&Command) -> bool| sent.iter().filter(|c| f(c)).count();
+        assert_eq!(count(|c| matches!(c, Command::Records { .. })), 2);
+        assert_eq!(count(|c| matches!(c, Command::Repo { .. })), 1);
+        assert_eq!(sent.len(), 3, "a project read is three requests");
+        assert!(
+            top_of(vcx, "milestone-Hogswatch") < top_of(vcx, "milestone-Soul Cake"),
+            "Hogswatch first, as stored"
+        );
+        assert!(drawn(vcx, &format!("issue-{REPO}#21")));
+        assert!(
+            !drawn(vcx, &format!("issue-{REPO}#11")),
+            "Soul Cake is folded"
+        );
+        assert!(!drawn(vcx, &format!("issue-{REPO}#30")), "Done is hidden");
+    }
+
+    #[test]
+    fn a_milestone_of_163_issues_builds_only_rows_in_reach() {
+        let many: Vec<IssueSummary> = (1..=163)
+            .map(|n| {
+                issue(
+                    n,
+                    &format!("Polish lamp {n}"),
+                    "Soul Cake",
+                    IssueStatus::NotStarted,
+                )
+            })
+            .collect();
+        let view = ProjectView {
+            project: REPO.into(),
+            title: REPO.into(),
+            milestones: vec![milestone("Soul Cake", many)],
+            ..Default::default()
+        };
+        let (_, vcx, _, _) = list(view, Daemon::default());
+        let screen = f32::from(vcx.update(|w, _| w.viewport_size()).height);
+        let most =
+            (2. * screen / temet_work_app::components::lists::issue_line::ROW_HEIGHT) as usize + 2;
+        let built = |vcx: &mut VisualTestContext| {
+            (1..=163)
+                .filter(|n| drawn(vcx, &format!("issue-{REPO}#{n}")))
+                .collect::<Vec<u64>>()
+        };
+        let top = built(vcx);
+        assert!(
+            !top.is_empty() && top.len() <= most,
+            "{} rows at the top",
+            top.len()
+        );
+        assert_eq!(top[0], 1);
+        let main = vcx.debug_bounds("main").expect("the main column");
+        for _ in 0..8 {
+            vcx.simulate_event(ScrollEvent {
+                position: main.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-500.))),
+                ..Default::default()
+            });
+            draw(vcx);
+        }
+        for _ in 0..3 {
+            draw(vcx);
+        }
+        let later = built(vcx);
+        assert!(
+            !later.is_empty() && later.len() <= most,
+            "{} rows after a scroll",
+            later.len()
+        );
+        assert!(later[0] > 20, "the rows moved with the scroll: {later:?}");
+    }
+}

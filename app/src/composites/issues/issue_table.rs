@@ -14,6 +14,7 @@ use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::html_table::HTMLTable;
 use crate::components::lists::table_row::{CellKind, Layout, TableRow, Td, Th, key_width};
 use crate::composites::issues::issue_card::{IssueCardAgent, agent_tag};
+use crate::list_state::IssueStatus;
 use crate::theme::size::{self, IssueColumns};
 use crate::theme::space;
 
@@ -37,6 +38,8 @@ pub struct IssueSummary {
     /// How many decisions the agents took on it are still open to overturn, said under its
     /// title ("11 decisions"); nothing when none are.
     pub decisions: usize,
+    /// What the milestone list files it under in its status filter.
+    pub status: IssueStatus,
 }
 
 /// "1 decision" or "11 decisions".

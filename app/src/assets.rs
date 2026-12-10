@@ -33,6 +33,8 @@ macro_rules! font {
 
 /// Every embedded file, by its path.
 pub const FILES: &[(&str, &[u8])] = icons![
+    "filter",
+    "filter-keep",
     "tick-circle",
     "refresh",
     "time",
