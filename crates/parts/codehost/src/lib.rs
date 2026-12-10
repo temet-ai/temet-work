@@ -17,6 +17,7 @@ use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Pa
 
 pub mod channel;
 pub mod copy;
+mod handover;
 pub mod read;
 pub mod share;
 pub mod tests_diff;
@@ -201,6 +202,17 @@ pub struct Closer {
     pub merged_ms: u64,
 }
 
+/// A comment on a pull request, as [`CodeHost::comments`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullComment {
+    /// Who posted it.
+    pub by: String,
+    /// Its text.
+    pub text: String,
+    /// When it was posted, in milliseconds since 1970.
+    pub at_ms: u64,
+}
+
 /// A merged pull request, as [`CodeHost::merged_pull`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergedPull {
@@ -325,6 +337,19 @@ pub trait CodeHost: Send + Sync {
         Box::pin(std::future::ready(Err(not_offered())))
     }
 
+    /// The comments posted on pull request `number` at or after `since_ms`, oldest first, from
+    /// its conversation and, where the code host has them, its reviews' lines. A code host that
+    /// cannot say answers [`NOT_OFFERED`].
+    fn comments<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        since_ms: u64,
+    ) -> Call<'a, Vec<PullComment>> {
+        let _ = (repo, number, since_ms);
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
     /// Where the service hears, without asking, that a repository's pull
     /// requests or their CI changed ([`channel`]); none for a service that has
     /// no such channel. The part asks for it once, when the service is added.
@@ -421,6 +446,17 @@ pub trait BlockingCodeHost: Send {
         Err(not_offered())
     }
 
+    /// See [`CodeHost::comments`].
+    fn comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        since_ms: u64,
+    ) -> Result<Vec<PullComment>, CodeHostError> {
+        let _ = (repo, number, since_ms);
+        Err(not_offered())
+    }
+
     /// See [`CodeHost::channel`].
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         None
@@ -487,6 +523,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
         (**self).merged_pull(repo, number)
     }
+    fn comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        since_ms: u64,
+    ) -> Result<Vec<PullComment>, CodeHostError> {
+        (**self).comments(repo, number, since_ms)
+    }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
     }
@@ -551,6 +595,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
         (**self).merged_pull(repo, number)
+    }
+    fn comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        since_ms: u64,
+    ) -> Result<Vec<PullComment>, CodeHostError> {
+        (**self).comments(repo, number, since_ms)
     }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
@@ -668,6 +720,15 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.merged_pull(repo, number)) })
     }
 
+    fn comments<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        since_ms: u64,
+    ) -> Call<'a, Vec<PullComment>> {
+        Box::pin(async move { self.now(|h| h.comments(repo, number, since_ms)) })
+    }
+
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         self.channel.clone()
     }
@@ -741,10 +802,18 @@ pub struct FakeCodeHost {
     /// Each `rerun` asked of it, as (repo, number), in order; a repository
     /// with no entry in `main_runs` answers [`NOT_OFFERED`].
     pub reran: Arc<Mutex<Vec<(String, String)>>>,
+    /// What `comments` answers for each (repo, number); one not named here
+    /// answers [`NOT_OFFERED`]. Shared, as `closers` is.
+    pub comments: Comments,
+    /// Each `comments` asked of it, as (repo, number, since), in order.
+    pub comments_asked: Arc<Mutex<Vec<(String, String, u64)>>>,
 }
 
 /// What a [`FakeCodeHost`]'s `main_ci` answers, by repository.
 pub type MainRuns = Arc<Mutex<BTreeMap<String, Vec<CheckRun>>>>;
+
+/// What a [`FakeCodeHost`]'s `comments` answers, by (repo, number).
+pub type Comments = Arc<Mutex<BTreeMap<(String, String), Result<Vec<PullComment>, CodeHostError>>>>;
 
 /// What a [`FakeCodeHost`] answers when asked which pull request made a
 /// commit, by the commit's id.
@@ -822,6 +891,8 @@ impl FakeCodeHost {
             main_runs: Arc::default(),
             main_asked: Arc::default(),
             reran: Arc::default(),
+            comments: Arc::default(),
+            comments_asked: Arc::default(),
         }
     }
 }
@@ -1028,6 +1099,24 @@ impl BlockingCodeHost for FakeCodeHost {
             .unwrap_or_else(|| Err(not_offered()))
     }
 
+    fn comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        since_ms: u64,
+    ) -> Result<Vec<PullComment>, CodeHostError> {
+        self.comments_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.to_string(), number.to_string(), since_ms));
+        self.comments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(repo.to_string(), number.to_string()))
+            .cloned()
+            .unwrap_or_else(|| Err(not_offered()))
+    }
+
     fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
         let answer = self
             .merged_pulls
@@ -1197,6 +1286,8 @@ pub struct CodeHosts {
     list_failed: BTreeMap<ProjectId, u64>,
     /// The cases being read, by project and key.
     finding: BTreeSet<(ProjectId, String)>,
+    /// The replaced authors whose pull requests are being read.
+    handing: BTreeSet<temet_work_core::ids::AgentId>,
 }
 
 /// How long after a failed listing of a project's merged issues the next one
@@ -3947,6 +4038,14 @@ impl Part for CodeHosts {
             Ok(read) => return self.case_read(*read),
             Err(note) => note,
         };
+        let note = match note.downcast::<handover::HandoverPulled>() {
+            Ok(pulled) => return self.handover_pulled(*pulled),
+            Err(note) => note,
+        };
+        let note = match note.downcast::<handover::HandoverDone>() {
+            Ok(done) => return self.handover_done(*done),
+            Err(note) => note,
+        };
         match note.downcast::<ReadyChecked>() {
             Ok(checked) => ready_checked(world, *checked),
             Err(_) => Outcome::done(),
@@ -3971,6 +4070,15 @@ impl Part for CodeHosts {
         }
         if let Effect::FindCase { project, key, pull } = effect {
             return self.find_case(world, project, key, pull.as_deref());
+        }
+        if let Effect::ReadHandover {
+            issue,
+            from,
+            since_ms,
+            asks,
+        } = effect
+        {
+            return self.read_handover(world, issue, from, *since_ms, asks);
         }
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;

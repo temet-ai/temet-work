@@ -354,6 +354,9 @@ pub struct World {
     /// The projects whose eval cases a person asked for
     /// ([`crate::cases::CaseProject`]).
     pub case_projects: BTreeMap<ProjectId, crate::cases::CaseProject>,
+    /// What each replaced author pushed and posted, by that author, as
+    /// [`Event::HandoverRead`] reported it ([`crate::handover`]); not kept.
+    pub handovers: BTreeMap<AgentId, crate::handover::Handover>,
     /// The eval cases, by project and key, without their diffs and texts,
     /// which the store alone keeps ([`crate::cases::Case`]).
     pub cases: BTreeMap<(ProjectId, String), crate::cases::Case>,
@@ -1086,6 +1089,11 @@ impl World {
                         called,
                         worked_since_heard: false,
                         stopped_idle: false,
+                        heads: issue
+                            .as_ref()
+                            .and_then(|id| self.issues.get(id))
+                            .map(|i| i.heads.clone())
+                            .unwrap_or_default(),
                     },
                 );
                 if let Some(id) = issue {
@@ -1520,6 +1528,12 @@ impl World {
                     }
                 }
             }
+            Event::HandoverRead {
+                from,
+                repos,
+                unread,
+                ..
+            } => self.keep_handover(from, repos, unread),
             Event::AuthorRenewed { issue, .. } => {
                 let at = self.applied;
                 if let Some(i) = self.issues.get_mut(issue) {
@@ -2391,6 +2405,7 @@ impl World {
         });
         let mut out = self.retarget(out);
         out.retain(|e| !self.waits_for_outage(e));
+        let mut out = self.handing_over(out);
         self.follow_scope();
         out.extend(self.drop_released());
         out.extend(self.drop_left());
@@ -2872,6 +2887,7 @@ impl World {
     pub fn missing(&self) -> Missing {
         let mut out = self.missing_without_outages();
         out.start.retain(|e| !self.waits_for_outage(e));
+        out.start = self.handing_over(std::mem::take(&mut out.start));
         out
     }
 
@@ -3213,6 +3229,11 @@ impl World {
                     .cloned()
                     .collect(),
                 passages,
+                handover: if role == Role::Author {
+                    self.handover_text(issue)
+                } else {
+                    None
+                },
             },
             &self.pulled(i),
             &self.rules_for(issue, group),
@@ -3343,6 +3364,10 @@ impl World {
             ),
             _ if last.lost_waited_on => brief::resume_message(role, issue, &last.id),
             _ => brief::resume_after_end(role, issue, &last.id),
+        };
+        let message = match self.handover_text(issue).filter(|_| last.lost_waited_on) {
+            Some(handover) => format!("{message}\n\n{handover}"),
+            None => message,
         };
         Some(crate::launch::Resume {
             from: last.id.clone(),
@@ -4125,6 +4150,10 @@ mod escalation;
 #[cfg(test)]
 #[path = "world_resume_tests.rs"]
 mod resume;
+
+#[cfg(test)]
+#[path = "world_handover_tests.rs"]
+mod handover;
 
 #[cfg(test)]
 #[path = "world_rounds_tests.rs"]

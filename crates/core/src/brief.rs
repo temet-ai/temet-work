@@ -49,6 +49,9 @@ pub struct Workplace {
     /// The passages of the brief a corpus variant withholds, replaces or adds
     /// to ([`crate::variants`]); none for an agent that runs no variant.
     pub passages: Passages,
+    /// What the author this agent replaces pushed and posted
+    /// ([`crate::handover`]); none for an agent that replaces none.
+    pub handover: Option<String>,
 }
 
 /// `parts` of passage `which` as a variant leaves them, between the marks of
@@ -549,6 +552,7 @@ fn with_notes(
     role: Role,
     heard: &[Note],
     passages: &Passages,
+    handover: Option<&str>,
 ) -> Vec<Part> {
     let at = match parts.last() {
         Some(Part::Command(_)) => parts.len() - 1,
@@ -566,6 +570,7 @@ fn with_notes(
         "Notes earlier agents wrote on it, a handoff of your role first",
     );
     added.extend(passage(passages, &Passage::Heard, heard, Some(issue)));
+    added.extend(handover.map(|text| Part::Whole(format!("{text}\n"))));
     parts.splice(at..at, added);
     parts
 }
@@ -647,6 +652,7 @@ pub fn written(
         notes,
         issue_notes,
         passages,
+        handover,
         ..
     } = place;
     let parts = with_notes(
@@ -655,6 +661,7 @@ pub fn written(
         role,
         &issue_notes,
         &passages,
+        handover.as_deref(),
     );
     let (task, spans) = with_rules(parts, &notes, rules, &passages, Some(&issue.id));
     let brief = Brief {
@@ -714,7 +721,7 @@ pub fn moved(
         &none,
     ));
     with_rules(
-        with_notes(parts, &issue.id, role, rules.heard, &none),
+        with_notes(parts, &issue.id, role, rules.heard, &none, None),
         rules.own,
         rules.kept,
         &none,

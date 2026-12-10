@@ -552,6 +552,7 @@ impl World {
             counters: _,
             case_projects: _,
             cases: _,
+            handovers: _,
             analyses: _,
             offerings: _,
             falls: _,

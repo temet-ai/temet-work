@@ -168,6 +168,88 @@ pub fn change(
     Ok(out)
 }
 
+/// What a pull request's branch got since a commit, as [`pushed_since`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    /// The commit at its head.
+    pub now: String,
+    /// Whether the commit asked for is no longer on the branch.
+    pub rewritten: bool,
+    /// The commits since, oldest first, at most the most asked for.
+    pub commits: Vec<temet_work_core::handover::HandoverCommit>,
+    /// How many more commits there are than `commits` lists.
+    pub more: u64,
+}
+
+/// The commits pull request `pull` got since `then`, else since its branch left the
+/// default branch, when `then` is not given or no longer on the branch, at most `most` of them.
+pub fn pushed_since(
+    copies: &Copies,
+    pull: &Pull,
+    then: Option<&str>,
+    most: usize,
+) -> Result<Pushed, String> {
+    let what = pull.repo.what();
+    pull.repo.with(copies, |copy| {
+        let now = copy.resolve(
+            &Point::Pull {
+                number: pull.number.clone(),
+                head: pull.head.clone(),
+            },
+            &what,
+        )?;
+        let kept = match then.filter(|t| t.len() >= 4 && t.chars().all(|c| c.is_ascii_hexdigit())) {
+            Some(t) => {
+                let ran = copy.read_with_code(&["merge-base", "--is-ancestor", t, &now])?;
+                ran.code == Some(0)
+            }
+            None => false,
+        };
+        let from = match then {
+            Some(t) if kept => t.to_string(),
+            _ => {
+                let main = copy.resolve(&Point::Default, &what)?;
+                text(copy.read(&["merge-base", &main, &now]).map_err(|e| {
+                    format!(
+                        "pull request {} of {what} shares no history with its default branch: {e}",
+                        pull.number
+                    )
+                })?)
+                .trim()
+                .to_string()
+            }
+        };
+        let range = format!("{from}..{now}");
+        let total = text(copy.read(&["rev-list", "--count", &range])?)
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        let max = format!("--max-count={most}");
+        let listed = text(copy.read(&[
+            "log",
+            "--reverse",
+            "--no-color",
+            "--format=%H%x1f%s",
+            &max,
+            &range,
+        ])?);
+        let commits: Vec<temet_work_core::handover::HandoverCommit> = listed
+            .lines()
+            .filter_map(|l| l.split_once('\x1f'))
+            .map(|(sha, subject)| temet_work_core::handover::HandoverCommit {
+                sha: sha.to_string(),
+                subject: subject.to_string(),
+            })
+            .collect();
+        Ok(Pushed {
+            now,
+            rewritten: then.is_some() && !kept,
+            more: total.saturating_sub(commits.len() as u64),
+            commits,
+        })
+    })
+}
+
 /// The text of the file at `path` at `commit`; none when the commit has no
 /// file there, as when the path is missing or names a folder.
 fn file_at(copy: &Copy<'_>, commit: &str, path: &str) -> Result<Option<String>, String> {

@@ -353,6 +353,7 @@ fn missing_starts_an_author_once_the_one_fixing_in_review_has_ended() {
     let mut w = ci_failed_on_the_push();
     assert!(!w.missing().start.iter().any(is_author_start));
     w.apply(&ended("author-1"));
+    crate::handover::answer_empty(&mut w);
     assert!(
         w.missing().start.iter().any(is_author_start),
         "{:?}",

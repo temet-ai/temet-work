@@ -834,6 +834,7 @@ fn ended(agent: &str) -> Event {
 /// that author's task as it starts.
 fn replace_author(w: &mut World, agent: &str, next: &str) -> String {
     w.apply(&ended(agent));
+    crate::handover::answer_empty(w);
     assert_eq!(w.missing().start, vec![author("1", "f1")]);
     let launch = w
         .launch(
@@ -1081,6 +1082,7 @@ fn passed_12() -> Event {
 /// place, `next`.
 fn next_author_12(w: &mut World, agent: &str, next: &str) -> String {
     w.apply(&ended(agent));
+    crate::handover::answer_empty(w);
     let start = Effect::StartAgent {
         group: GroupId::new("watch"),
         role: Role::Author,

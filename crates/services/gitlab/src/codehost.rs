@@ -4,7 +4,8 @@
 pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};
 use ::codehost::{
-    BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullOfCommit, PullState, RunState,
+    BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullComment, PullOfCommit, PullState,
+    RunState,
 };
 use serde_json::Value;
 
@@ -249,6 +250,48 @@ impl BlockingCodeHost for GitLab {
             args.extend(["--sha", head]);
         }
         self.run(&args).map(|_| ())
+    }
+
+    fn comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        since_ms: u64,
+    ) -> Result<Vec<PullComment>, CodeHostError> {
+        let out = self.run(&[
+            "api",
+            &format!(
+                "projects/{}/merge_requests/{number}/notes?sort=desc&order_by=created_at&per_page=100",
+                encode(repo)
+            ),
+        ])?;
+        let notes: Vec<Value> =
+            serde_json::from_str(&out).map_err(|e| parse_error("glab api notes", e))?;
+        let mut comments: Vec<PullComment> = notes
+            .iter()
+            .filter(|n| n.get("system").and_then(Value::as_bool) != Some(true))
+            .map(|n| PullComment {
+                by: n
+                    .pointer("/author/username")
+                    .and_then(Value::as_str)
+                    .unwrap_or("someone")
+                    .to_string(),
+                text: n
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                at_ms: n
+                    .get("created_at")
+                    .and_then(Value::as_str)
+                    .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+                    .and_then(|t| u64::try_from(t.as_millisecond()).ok())
+                    .unwrap_or(0),
+            })
+            .filter(|c| c.at_ms >= since_ms)
+            .collect();
+        comments.sort_by_key(|c| c.at_ms);
+        Ok(comments)
     }
 
     fn pull_of_commit(
@@ -529,6 +572,29 @@ mod tests {
         let none = json!({"iid": 3, "state": "opened"});
         let mut host = GitLab::with(Box::new(Spy(Seen::default(), Ok(none.to_string()))));
         assert_eq!(host.pull(REPO, "3", true).expect("parses").branch, "");
+        let notes = json!([
+            {"author": {"username": "vimes"}, "body": "Mind the rota.", "system": false, "created_at": "2026-12-10T10:00:00.000Z"},
+            {"author": {"username": "vimes"}, "body": "added 1 commit", "system": true, "created_at": "2026-12-10T11:00:00.000Z"},
+            {"author": {"username": "carrot"}, "body": "Before it started.", "system": false, "created_at": "2026-12-09T10:00:00.000Z"},
+            {"author": {"username": "colon"}, "body": "Later still.", "system": false, "created_at": "2026-12-10T12:00:00.000Z"},
+        ]);
+        let seen = Seen::default();
+        let mut host = GitLab::with(Box::new(Spy(Arc::clone(&seen), Ok(notes.to_string()))));
+        let since = 1_796_896_800_000;
+        let comments = host.comments(REPO, "3", since).expect("parses");
+        assert_eq!(
+            comments
+                .iter()
+                .map(|c| (c.by.as_str(), c.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("vimes", "Mind the rota."), ("colon", "Later still.")],
+            "oldest first, with no system note and none before the time"
+        );
+        assert!(
+            seen.lock().expect("seen")[0][1].contains("/merge_requests/3/notes?"),
+            "{:?}",
+            seen.lock().expect("seen")
+        );
     }
 
     #[test]
