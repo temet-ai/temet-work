@@ -1,6 +1,9 @@
 //! Motion: how the window's parts move, played in GPUI from `MOVEMENTS` in the theme's tokens:
 //! [`Travel`] (travel), [`Clip`] (leave and join), [`Tick`], [`Change`] and [`Tween`]. Under
-//! reduced motion each does what its `reduced` rule says.
+//! reduced motion each does what its `reduced` rule says. [`clock`] times the [`marks`].
+
+pub mod clock;
+pub mod marks;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -121,6 +124,26 @@ fn eased(
     }
     window.request_animation_frame();
     token::ease(curve)(t)
+}
+
+/// How far `step` has got when a share `t` of its duration has gone, from 0 to 1, by its pace:
+/// its curve, its linear legs, or a spring that settles without overshoot.
+pub fn paced(step: &Step, t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    match step.pace {
+        token::Pace::Curve => token::ease(step.curve)(t),
+        token::Pace::Legs(legs) => legs
+            .windows(2)
+            .find(|pair| t <= pair[1].0)
+            .map_or(1., |pair| {
+                let [(t0, p0), (t1, p1)] = [pair[0], pair[1]];
+                p0 + (p1 - p0) * (t - t0) / (t1 - t0).max(f32::EPSILON)
+            }),
+        token::Pace::Spring { .. } => {
+            let x = 6. * t;
+            1. - (1. + x) * (-x).exp()
+        }
+    }
 }
 
 /// Whether `step` of a movement that started at `start` is over.

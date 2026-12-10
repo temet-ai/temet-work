@@ -1,7 +1,10 @@
 //! Icon: one of Blueprint's icons, drawn from the SVG files embedded in the app
 //! (`app/assets/icons`, served by `crate::assets`).
 
-use gpui::{App, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, svg};
+use gpui::{
+    App, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Transformation, Window,
+    radians, svg,
+};
 
 use crate::theme;
 
@@ -198,6 +201,7 @@ pub struct Icon {
     side: Option<Pixels>,
     color: Option<Hsla>,
     intent: Option<crate::theme::Intent>,
+    turned: bool,
 }
 
 impl Icon {
@@ -208,7 +212,14 @@ impl Icon {
             side: None,
             color: None,
             intent: None,
+            turned: false,
         }
+    }
+
+    /// The icon turned half a circle: an arrow pointing right points left.
+    pub fn turned(mut self) -> Self {
+        self.turned = true;
+        self
     }
 
     /// The size, on Blueprint's 16 px or 20 px grid.
@@ -257,8 +268,12 @@ impl RenderOnce for Icon {
             .color
             .or_else(|| self.intent.map(|i| theme::colour::intent_fill(cx, i)))
             .unwrap_or_else(|| window.text_style().color);
+        let turn = if self.turned { 0.5 } else { 0. };
         svg()
             .path(self.icon.path(self.size))
+            .with_transformation(Transformation::rotate(radians(
+                std::f32::consts::TAU * turn,
+            )))
             .size(side)
             .flex_none()
             .text_color(color)

@@ -17,7 +17,9 @@ use temet_work_app::components::controls::input_group::{InputGroup, Size as Inpu
 use temet_work_app::components::controls::radio_group::{Radio, RadioGroup};
 use temet_work_app::components::controls::text_area::TextArea;
 use temet_work_app::components::labels::icon::IconName;
+use temet_work_app::components::labels::stage_square::{SquareLook, SquareSize, StageSquare};
 use temet_work_app::components::labels::stage_tag::{Stage, StageTag};
+use temet_work_app::components::labels::state_mark::{AgentState, StateMark};
 use temet_work_app::components::labels::status_tag::{Status, StatusTag};
 use temet_work_app::components::labels::tag::Tag;
 use temet_work_app::components::lists::property_list::PropertyItem;
@@ -668,6 +670,9 @@ enum Story {
     StageBoardDefault,
     AgentRowFull,
     AgentRowNarrow,
+    StageSquareAllStages,
+    StageSquareMoving,
+    StateMarkAllStates,
 }
 
 /// Each part shot: its id, the part, and the frame's height.
@@ -769,7 +774,176 @@ const PARTS: &[(&str, Story, f32)] = &[
     ("temet-stageboard--default", Story::StageBoardDefault, 900.),
     ("temet-agentrow--full", Story::AgentRowFull, 200.),
     ("temet-agentrow--narrow", Story::AgentRowNarrow, 200.),
+    (
+        "temet-stagesquare--all-stages",
+        Story::StageSquareAllStages,
+        400.,
+    ),
+    ("temet-stagesquare--moving", Story::StageSquareMoving, 200.),
+    (
+        "temet-statemark--all-states",
+        Story::StateMarkAllStates,
+        100.,
+    ),
 ];
+
+/// The stages the StageSquare shots draw: the daemon's nine, then the workflow's named ones.
+const SQUARE_STAGES: [&str; 15] = [
+    "new",
+    "refining",
+    "ready",
+    "working",
+    "fixing",
+    "in review",
+    "with arbiter",
+    "merging",
+    "done",
+    "plan",
+    "plan-review",
+    "implement",
+    "review",
+    "merge",
+    "install",
+];
+
+/// A caption beside a row of marks.
+fn caption(text: &str, cx: &App) -> AnyElement {
+    div()
+        .w(px(130.))
+        .flex_none()
+        .text_size(theme::text::small(cx))
+        .text_color(theme::colour::muted(cx))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+/// Each stage's square in its five looks at 11 and 18 px, and the sent-back arrow.
+fn stage_square_rows(cx: &App) -> AnyElement {
+    let looks = [
+        ("done", SquareLook::Done),
+        ("needs", SquareLook::Needs { sent_back: false }),
+        ("at work", SquareLook::AtWork { idle: false }),
+        ("next", SquareLook::Next(2)),
+        ("waiting", SquareLook::Waiting(3)),
+    ];
+    let gap = theme::space::s3(cx);
+    let mut rows: Vec<AnyElement> = SQUARE_STAGES
+        .iter()
+        .map(|stage| {
+            let squares = [SquareSize::Row, SquareSize::Stage]
+                .into_iter()
+                .flat_map(|size| {
+                    looks.iter().map(move |(word, look)| {
+                        StageSquare::new(format!("{stage}-{word}-{size:?}"), *stage, size, *look)
+                    })
+                });
+            div()
+                .flex()
+                .items_center()
+                .gap(gap)
+                .child(caption(stage, cx))
+                .children(squares)
+                .into_any_element()
+        })
+        .collect();
+    rows.push(
+        div()
+            .flex()
+            .items_center()
+            .gap(gap)
+            .child(caption("sent back", cx))
+            .children([SquareSize::Row, SquareSize::Stage].map(|size| {
+                StageSquare::new(
+                    format!("sent-back-{size:?}"),
+                    "fixing",
+                    size,
+                    SquareLook::Needs { sent_back: true },
+                )
+            }))
+            .into_any_element(),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::space::s2(cx))
+        .children(rows)
+        .into_any_element()
+}
+
+/// Each moving mark at 0, 25, 50 and 75% of its cycle, at 18 and 11 px.
+fn moving_mark_rows(cx: &App) -> AnyElement {
+    let marks = [
+        ("lines", "refining"),
+        ("blocks", "working"),
+        ("read", "in review"),
+        ("join", "merging"),
+        ("fall", "install"),
+        ("sweep", "deploy"),
+    ];
+    let gap = theme::space::s3(cx);
+    let rows = marks.iter().map(|(mark, stage)| {
+        let squares = [SquareSize::Stage, SquareSize::Row]
+            .into_iter()
+            .flat_map(|size| {
+                [0., 0.25, 0.5, 0.75].map(|phase| {
+                    StageSquare::new(
+                        format!("{mark}-{size:?}-{phase}"),
+                        *stage,
+                        size,
+                        SquareLook::AtWork { idle: false },
+                    )
+                    .at_phase(phase)
+                })
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap(gap)
+            .child(caption(&format!("{mark} ({stage})"), cx))
+            .children(squares)
+            .into_any_element()
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::space::s2(cx))
+        .children(rows)
+        .into_any_element()
+}
+
+/// Each agent state's mark, then a working agent at each stage.
+fn state_mark_rows(cx: &App) -> AnyElement {
+    let gap = theme::space::s3(cx);
+    let row = |label: &str, marks: Vec<StateMark>| {
+        div()
+            .flex()
+            .items_center()
+            .gap(gap)
+            .child(caption(label, cx))
+            .children(marks)
+            .into_any_element()
+    };
+    let states: Vec<StateMark> = AgentState::ALL
+        .iter()
+        .map(|state| {
+            StateMark::new(format!("state-{}", state.word()), *state).since(Some("14:02".into()))
+        })
+        .collect();
+    let working: Vec<StateMark> = Stage::ALL
+        .iter()
+        .map(|stage| {
+            StateMark::new(format!("working-{}", stage.name()), AgentState::Working)
+                .stage(Some(*stage))
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::space::s2(cx))
+        .child(row("states", states))
+        .child(row("working, by stage", working))
+        .into_any_element()
+}
 
 /// An agent on a card, running.
 fn running(id: &str) -> IssueCardAgent {
@@ -777,6 +951,8 @@ fn running(id: &str) -> IssueCardAgent {
         id: id.to_string().into(),
         label: id.to_string().into(),
         status: Status::Running,
+        since_at: Some("14:02".into()),
+        stage: Some(Stage::Working),
         stopped: false,
     }
 }
@@ -1730,6 +1906,9 @@ impl Render for Gallery {
                         .into_any_element()
                 })
                 .into_any_element(),
+            Story::StageSquareAllStages => stage_square_rows(cx),
+            Story::StageSquareMoving => moving_mark_rows(cx),
+            Story::StateMarkAllStates => state_mark_rows(cx),
             Story::AgentRowFull | Story::AgentRowNarrow => {
                 div().children(agent_rows()).into_any_element()
             }

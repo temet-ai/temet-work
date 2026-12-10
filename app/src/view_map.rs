@@ -213,6 +213,8 @@ pub fn list_agent(view: &View, a: &Agent, now_ms: u64) -> GroupListAgent {
         model: a.model.clone().map(SharedString::from),
         status,
         since: a.state_since_ms.map(|since| in_state(now_ms, since)),
+        since_at: a.state_since_ms.map(clock),
+        stage: agent_stage(view, a),
         activity: a.activity.clone().map(SharedString::from),
         context: a.context.map(|c| ContextFill {
             tokens: c.tokens,
@@ -457,15 +459,26 @@ pub fn card_agents(view: &View, issue: &str) -> Vec<IssueCardAgent> {
             id: s(a.id.0.clone()),
             label: s(a.id.0.clone()),
             status: agent_status(a.state).unwrap_or(Status::Idle),
+            since_at: a.state_since_ms.map(clock),
+            stage: agent_stage(view, a),
             stopped: a.stopped_by_person,
         })
         .collect()
 }
 
+/// The stage of the issue an agent is on, which its mark takes the colour of while it works.
+fn agent_stage(view: &View, a: &Agent) -> Option<Stage> {
+    let id = a.issue.as_deref()?;
+    view.issues
+        .iter()
+        .find(|i| i.id == id)
+        .map(|i| stage(i.stage))
+}
+
 /// An agent as SideNav lists it: its id, the issue it is on, its state (idle when it is on no
 /// issue) and how long it has been in it at `now_ms`, whether a person stopped it, and on hover
 /// what it is doing and where it runs.
-fn nav_agent(a: &Agent, now_ms: u64) -> SideNavAgent {
+fn nav_agent(view: &View, a: &Agent, now_ms: u64) -> SideNavAgent {
     let status = match &a.issue {
         Some(_) => agent_status(a.state).unwrap_or(Status::Idle),
         None => Status::Idle,
@@ -487,6 +500,8 @@ fn nav_agent(a: &Agent, now_ms: u64) -> SideNavAgent {
         detail: (!detail.is_empty()).then(|| s(detail)),
         status,
         since: a.state_since_ms.map(|since| in_state(now_ms, since)),
+        since_at: a.state_since_ms.map(clock),
+        stage: agent_stage(view, a),
         stopping: false,
         stop_error: None,
         stopped: a.stopped_by_person,
@@ -520,7 +535,7 @@ pub fn nav_groups(view: &View, project: &ProjectId, now_ms: u64) -> Vec<SideNavG
                         .is_none_or(|issue| project_of(issue) == project.0);
                     (a.state != StateWord::Ended && here) || stopped.contains(&a.id.0.as_str())
                 })
-                .map(|a| nav_agent(a, now_ms))
+                .map(|a| nav_agent(view, a, now_ms))
                 .collect(),
         })
         .collect()

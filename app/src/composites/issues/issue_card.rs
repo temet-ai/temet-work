@@ -16,14 +16,15 @@ use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::attention_text::AttentionText;
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::labels::stage_tag::Stage;
-use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::state_mark::StateMark;
+use crate::components::labels::status_tag::Status;
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::motion::{self, Clip, Places, Tick, steps};
 use crate::components::overlays::popover::Popover;
 use crate::components::surfaces::card::Card;
 use crate::composites::issues::dragged_card::DraggedCard;
 use crate::composites::navigation::group_list::AgentDrag;
-use crate::theme::{size, space};
+use crate::theme::{size, space, text};
 
 /// An agent on the card.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,14 +33,18 @@ pub struct IssueCardAgent {
     pub id: SharedString,
     /// The agent as the card names it, such as author-71.
     pub label: SharedString,
-    /// The agent's state, as a StatusTag.
+    /// The agent's state, as a StateMark.
     pub status: Status,
+    /// Since when it has been in that state, as the clock shows it, such as "14:02".
+    pub since_at: Option<SharedString>,
+    /// The stage of the issue it is on, whose colour its mark takes while it works.
+    pub stage: Option<Stage>,
     /// A person stopped it: its tag says so in place of its state, as the left column does.
     pub stopped: bool,
 }
 
-/// An agent's tag, on a card or in the issue table's Agent cell: its state and name, or the Stop
-/// icon and its name in the attention colour when a person stopped it.
+/// An agent's tag, on a card or in the issue table's Agent cell: its state mark and name, or the
+/// Stop icon and its name in the attention colour when a person stopped it.
 pub fn agent_tag(agent: &IssueCardAgent, cx: &App) -> AnyElement {
     if agent.stopped {
         return AttentionText::new()
@@ -54,8 +59,18 @@ pub fn agent_tag(agent: &IssueCardAgent, cx: &App) -> AnyElement {
             )
             .into_any_element();
     }
-    StatusTag::new(agent.status)
-        .children(agent.label.clone())
+    div()
+        .flex()
+        .items_center()
+        .gap(space::s2(cx))
+        .whitespace_nowrap()
+        .text_size(text::small(cx))
+        .child(
+            StateMark::of(format!("mark-{}", agent.id), agent.status)
+                .stage(agent.stage)
+                .since(agent.since_at.clone()),
+        )
+        .child(agent.label.clone())
         .into_any_element()
 }
 
