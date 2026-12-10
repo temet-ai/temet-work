@@ -110,7 +110,7 @@ fn stage_check_finds_each_conflict_between_stages() {
                     "review",
                     &[(
                         "temet_work_core::brief::write",
-                        "Name the fix you have in mind.",
+                        "Suggest a fix you have in mind.",
                     )],
                 ),
             ],

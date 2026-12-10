@@ -207,7 +207,7 @@ const PLAN_REVIEW_DECIDES: &[&str] = &[
 const REVIEW_OVERRIDES: &[&str] = &["the plan sanctions it", "the plan allows it"];
 
 const REVIEW_WRITES_THE_FIX: &[&str] = &[
-    "the fix you have in mind",
+    "fix you have in mind",
     "say what to do",
     "and what to do",
     "what to do about it",
@@ -228,6 +228,7 @@ const FILES_AN_ISSUE: &[&str] = &[
     "file a new issue",
     "file it as an issue",
     "file a follow-up issue",
+    "file one with",
 ];
 
 const NEVER_FILES: &[&str] = &[
@@ -236,6 +237,7 @@ const NEVER_FILES: &[&str] = &[
     "do not file an issue",
     "does not file an issue",
     "never opens a new issue",
+    "never in a new issue",
 ];
 
 const SENDS_BACK: &[&str] = &[
@@ -401,9 +403,12 @@ pub fn check(stages: &[StageText]) -> Vec<Finding> {
                 .map(move |(set, cite)| (*s, set, cite))
         })
         .collect();
-    if let Some((first, rest)) = judged.split_first()
-        && let Some(other) = rest.iter().find(|r| r.1 != first.1)
-    {
+    if let Some((first, other)) = judged.iter().find_map(|a| {
+        judged
+            .iter()
+            .find(|b| a.1 != b.1 && a.2.source != b.2.source)
+            .map(|b| (a, b))
+    }) {
         out.push(finding(
             Kind::Reopens,
             vec![first.0.stage.clone(), other.0.stage.clone()],

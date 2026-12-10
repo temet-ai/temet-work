@@ -246,7 +246,6 @@ impl Plan {
                 .iter()
                 .filter(|(step, _)| flow.stage_of(*step).is_some_and(|s| s.name == stage.name))
                 .map(|(_, role)| *role)
-                .filter(|role| *role != Role::Arbiter || stage.arbiter.is_some())
                 .collect();
             if roles.is_empty() {
                 let mut parts = Self::leading(files, &agent_paths);
@@ -334,6 +333,7 @@ impl Plan {
                         && !p.starts_with(BRIEFS)
                         && !p.ends_with(LESSONS)
                         && !agent_paths.contains(p)
+                        && !p.starts_with(".claude/agents/")
                 })
                 .map(|(source, text)| TextPart {
                     source: source.clone(),
