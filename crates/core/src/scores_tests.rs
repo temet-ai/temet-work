@@ -1234,7 +1234,7 @@ fn scores_count_repeated_settled_and_unchanged_points_per_stage() {
     let two = Corpus {
         config: Some(Half {
             from: "/home/vimes/.config".into(),
-            files: vec![file("CLAUDE.md", "a"), file("AGENTS.md", "b")],
+            files: vec![file("NOTES.md", "a"), file("AGENTS.md", "b")],
             why: None,
         }),
         work: None,
@@ -1328,7 +1328,7 @@ fn scores_count_repeated_settled_and_unchanged_points_per_stage() {
         .iter()
         .map(|g| (g.key.as_str(), g.count))
         .collect();
-    assert_eq!(keys["CLAUDE.md@aaaaaaaaaaaa"], 1);
+    assert_eq!(keys["NOTES.md@aaaaaaaaaaaa"], 1);
     assert_eq!(keys["AGENTS.md@bbbbbbbbbbbb"], 1);
     assert_eq!(By::parse("piece"), Ok(By::Piece));
     let review = group(&issues, &steps, By::Stage, None)

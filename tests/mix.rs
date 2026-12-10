@@ -23,6 +23,7 @@ fn the_build_returns_each_compiled_in_part_once() {
     if cfg!(feature = "store") {
         want.push("store");
         want.push("offering-replays");
+        want.push("stage-checks");
     }
     if cfg!(feature = "mike") {
         want.push("mike");

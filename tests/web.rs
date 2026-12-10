@@ -398,14 +398,14 @@ fn index(c: &Command) -> usize {
         Command::ResumeMilestone { .. } => 72,
         Command::StopMilestone { .. } => 73,
         Command::CancelMilestoneAt { .. } => 74,
-        Command::Hear => 75,
-        Command::Heard { .. } => 76,
-        Command::WatchSummary => 77,
-        Command::Follow { .. } => 78,
-        Command::Unfollow { .. } => 79,
-        Command::Machine { .. } => 80,
-        Command::Arbitrate { .. } => 81,
-        Command::BriefParts { .. } => 82,
+        Command::Hear => 76,
+        Command::Heard { .. } => 77,
+        Command::WatchSummary => 78,
+        Command::Follow { .. } => 79,
+        Command::Unfollow { .. } => 80,
+        Command::Machine { .. } => 81,
+        Command::Arbitrate { .. } => 82,
+        Command::BriefParts { .. } => 75,
     }
 }
 

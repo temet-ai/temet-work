@@ -157,11 +157,13 @@ fn brief_print_lists_each_stages_parts_in_order_with_their_source() {
     );
     let review = &stages[3];
     let sources: Vec<&str> = review.parts.iter().map(|p| p.source.as_str()).collect();
-    let config_file = format!("{}/CLAUDE.md", config.display());
+    assert!(
+        sources[0].ends_with("brief-print-config/CLAUDE.md"),
+        "{sources:?}"
+    );
     assert_eq!(
-        sources,
+        sources[1..],
         [
-            config_file.as_str(),
             "AGENTS.md",
             ".claude/rules/notes.md",
             ".claude/agents/code-reviewer.md",

@@ -67,8 +67,8 @@ const FLOW_FILE: &str = crate::flow::FILE;
 /// The folder of a project's briefs for a role, in the work folder.
 const BRIEFS: &str = ".temet-work/briefs/";
 
-/// The file mike writes its accepted lessons to.
-const LESSONS: &str = "mike-lessons.md";
+/// The end of the name of the file that holds the project's accepted lessons.
+const LESSONS: &str = "-lessons.md";
 
 fn lesson_parts(path: &str, text: &str) -> Vec<TextPart> {
     let mut parts = Vec::new();
@@ -333,7 +333,7 @@ impl Plan {
                         && !p.starts_with(BRIEFS)
                         && !p.ends_with(LESSONS)
                         && !agent_paths.contains(p)
-                        && !p.starts_with(".claude/agents/")
+                        && !p.contains("/agents/")
                 })
                 .map(|(source, text)| TextPart {
                     source: source.clone(),

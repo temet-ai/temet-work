@@ -22,7 +22,7 @@ const PLAN_REVIEW: (&str, &str) = (
 );
 
 const REVIEW_STANDARD: (&str, &str) = (
-    ".claude/agents/code-reviewer.md",
+    "docs/roles/code-reviewer.md",
     "Read the pull request.\nJudge it against the done-when and the plan.\n",
 );
 
@@ -37,7 +37,7 @@ fn stage_check_finds_each_conflict_between_stages() {
         "Review the pull request.\n\nA plan that departs from the issue is a block, even when the plan\nsanctions it.\n",
     );
     let arbiter_fix = (
-        ".claude/agents/arbiter.md",
+        "docs/roles/arbiter.md",
         "Rule PASS or FIX.\nA FIX sends the work back to the author once more.\n",
     );
     let arbiter_ends = (
@@ -45,7 +45,7 @@ fn stage_check_finds_each_conflict_between_stages() {
         "When the work has not changed since the last ruling, end the loop and rule PASS.\n",
     );
     let ask_author = (
-        ".claude/agents/plan-architect.md",
+        "docs/roles/plan-architect.md",
         "Ask the author before you give REVISE.\n",
     );
     let author_closed = (
@@ -122,7 +122,7 @@ fn stage_check_finds_each_conflict_between_stages() {
                 "review",
                 &[
                     (
-                        ".claude/agents/code-reviewer.md",
+                        "docs/roles/code-reviewer.md",
                         "File an issue for a fault outside the change.",
                     ),
                     ("AGENTS.md", "Never file one for what review finds."),
@@ -130,7 +130,7 @@ fn stage_check_finds_each_conflict_between_stages() {
             )],
             vec![(
                 Kind::Contradicts,
-                vec![(".claude/agents/code-reviewer.md", 1), ("AGENTS.md", 1)],
+                vec![("docs/roles/code-reviewer.md", 1), ("AGENTS.md", 1)],
             )],
         ),
     ];
