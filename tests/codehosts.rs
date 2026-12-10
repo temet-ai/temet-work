@@ -121,6 +121,7 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
                 issue: IssueId::new("guild", "1"),
                 passed: false,
                 failing: vec!["unit-tests".into()],
+                on_main: Vec::new(),
             },
             Event::PullHead {
                 issue: IssueId::new("watch", "1"),
@@ -132,6 +133,7 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
                 issue: IssueId::new("watch", "1"),
                 passed: true,
                 failing: vec![],
+                on_main: Vec::new(),
             },
         ]
     );
