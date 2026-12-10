@@ -443,6 +443,7 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
     }
     assert_eq!(
         w.apply(&Event::Merged {
+            commit: None,
             issue: issue("1"),
             repo: None
         }),
@@ -700,6 +701,7 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
             });
         }
         w.apply(&Event::Merged {
+            commit: None,
             issue: issue("1"),
             repo: None,
         });
@@ -2435,6 +2437,7 @@ fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_
         i.stage = Stage::Merging;
     }
     w.apply(&Event::Merged {
+        commit: None,
         issue: issue("1"),
         repo: None,
     });
@@ -3130,6 +3133,7 @@ fn an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_afte
         verdict(1, Verdict::Approve),
         checks(true),
         Event::Merged {
+            commit: None,
             issue: issue("1"),
             repo: None,
         },
@@ -3336,6 +3340,7 @@ fn ready_both(w: &mut World) -> Vec<Effect> {
 
 fn merged(w: &mut World, repo: &str) -> Vec<Effect> {
     w.apply(&Event::Merged {
+        commit: None,
         issue: gld(),
         repo: Some(pid(repo)),
     })
@@ -3625,6 +3630,7 @@ fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_
             on_main: Vec::new(),
         },
         Event::Merged {
+            commit: None,
             issue: gld(),
             repo: Some(pid("ui")),
         },
@@ -3669,6 +3675,7 @@ fn old_single_pull_events_read_as_the_first_repositorys_and_the_text_lists_each_
         on_main: Vec::new(),
     });
     w.apply(&Event::Merged {
+        commit: None,
         issue: gld(),
         repo: None,
     });

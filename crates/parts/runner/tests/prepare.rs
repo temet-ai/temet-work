@@ -1590,3 +1590,83 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_ignores_and_nothing_els
     );
     assert!(path.join(".claude/rules/nobby.md").exists());
 }
+
+#[test]
+fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
+    let r = repos("after-merge");
+    let mut w = worktree_world(&r, 1, LOCAL, None);
+    let project = ProjectId::new("watch");
+    w.apply(&Event::ProjectAdded {
+        project: project.clone(),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    let commit = r.origin_main();
+    let run = temet_work_core::after_merge::Run {
+        commit: commit.clone(),
+        issues: Default::default(),
+        commands: vec![temet_work_core::flow::Run {
+            command:
+                r#"echo ran >> calls; test "$(git rev-parse HEAD)" = "$1" && printf '%s\n' "$1""#
+                    .into(),
+            on: MachineId::new(LOCAL),
+            timeout_minutes: 1,
+        }],
+    };
+    w.projects
+        .get_mut(&project)
+        .expect("project")
+        .after_merge
+        .running = Some(run);
+    let effect = Effect::RunAfterMerge {
+        project: project.clone(),
+    };
+    let mut runner = part(Local::new(&r.root));
+    let outcome = carry_out_here(&mut runner, &effect, &w, 0);
+    assert!(
+        matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: true, tail, .. }] if tail.contains(&commit))),
+        "{outcome:?}"
+    );
+    let path = r.watch.join(".claude/worktrees/after-merge-0");
+    assert_eq!(read(&path, "calls").as_deref(), Some("ran\n"));
+    let mut restarted = part(Local::new(&r.root));
+    assert_eq!(carry_out_here(&mut restarted, &effect, &w, 0), outcome);
+    assert_eq!(read(&path, "calls").as_deref(), Some("ran\n"));
+    let newer = r.push_to_origin("The watch house is repaired\n");
+    let run = w
+        .projects
+        .get_mut(&project)
+        .expect("project")
+        .after_merge
+        .running
+        .as_mut()
+        .expect("run");
+    run.commit = newer;
+    run.commands[0].command = "echo last failure line; exit 42".into();
+    let outcome = carry_out_here(&mut runner, &effect, &w, 0);
+    assert!(
+        matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: false, tail, .. }] if tail.contains("last failure line"))),
+        "{outcome:?}"
+    );
+    let newer = r.push_to_origin("The watch house has a bell\n");
+    let run = w
+        .projects
+        .get_mut(&project)
+        .expect("project")
+        .after_merge
+        .running
+        .as_mut()
+        .expect("run");
+    run.commit = newer;
+    run.commands[0].command = "sleep 10".into();
+    run.commands[0].timeout_minutes = 0;
+    let outcome = carry_out_here(&mut runner, &effect, &w, 0);
+    assert!(
+        matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: false, tail, .. }] if tail.contains("timed out"))),
+        "{outcome:?}"
+    );
+    assert_eq!(git(&r.watch, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(git(&r.watch, &["status", "--porcelain"]), "");
+}

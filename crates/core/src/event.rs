@@ -746,11 +746,25 @@ pub enum Event {
     /// The change merged: one repository's pull request, or (from older logs, and
     /// when left out) all of them.
     Merged {
+        /// The commit merged into the default branch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
         /// The issue.
         issue: IssueId,
         /// The repository whose pull request merged.
         #[serde(default)]
         repo: Option<ProjectId>,
+    },
+    /// A project's command after a merge finished.
+    AfterMergeRan {
+        /// The project.
+        project: ProjectId,
+        /// The merged commit.
+        commit: String,
+        /// Whether all commands passed.
+        passed: bool,
+        /// The last output lines or why it could not run.
+        tail: String,
     },
     /// The change deployed. Older logs hold these, from when temet-work
     /// deployed what merged; they change nothing.
@@ -1449,6 +1463,7 @@ kinds!(
     ExperimentAssigned,
     ExperimentEnded,
     Merged,
+    AfterMergeRan,
     Deployed,
     Verified,
     Retried,

@@ -246,6 +246,7 @@ impl Run {
             "{issue} merging"
         );
         self.apply(Event::Merged {
+            commit: None,
             issue: issue.clone(),
             repo: None,
         });

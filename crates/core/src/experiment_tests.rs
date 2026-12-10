@@ -271,6 +271,7 @@ impl Run {
             on_main: Vec::new(),
         });
         self.apply(Event::Merged {
+            commit: None,
             issue: issue.clone(),
             repo: None,
         });

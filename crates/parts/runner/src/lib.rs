@@ -24,6 +24,7 @@ use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, Wor
 pub use temet_work_core::launch::Program;
 pub use temet_work_core::work::Wake;
 
+mod after_merge;
 pub mod bug_test;
 mod case;
 pub mod corpus;
@@ -554,6 +555,11 @@ enum Sending {
 
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
+    AfterMerge {
+        project: ProjectId,
+        commit: String,
+        result: Result<String, RunnerError>,
+    },
     Opened {
         events: Vec<Event>,
         reviewer: temet_work_core::ids::AgentId,
@@ -903,6 +909,7 @@ pub struct Runners {
     /// The bug tests running, by issue and review round: each runs once at a
     /// time, however often the loop asks.
     bug_tests: BTreeSet<(IssueId, u8)>,
+    after_merges: BTreeSet<(ProjectId, String)>,
     /// How long one run of a bug test or a case's tests may take;
     /// [`bug_test::LIMIT`] when not set.
     bug_test_limit: Option<Duration>,
@@ -4309,6 +4316,23 @@ impl Part for Runners {
             return Outcome::done();
         };
         match *called {
+            Called::AfterMerge {
+                project,
+                commit,
+                result,
+            } => {
+                self.after_merges.remove(&(project.clone(), commit.clone()));
+                let (passed, tail) = after_merge::result(result);
+                Outcome::Done {
+                    events: vec![Event::AfterMergeRan {
+                        project,
+                        commit,
+                        passed,
+                        tail,
+                    }],
+                    effects: Vec::new(),
+                }
+            }
             Called::Opened {
                 mut events,
                 reviewer,
@@ -4756,6 +4780,7 @@ impl Part for Runners {
                 }
             }
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
+            Effect::RunAfterMerge { project } => self.run_after_merge(world, project),
             Effect::RunBugTest { issue, round } => self.run_bug_test(world, issue, *round),
             Effect::RunCase { project, key } => self.run_case(world, project, key),
             Effect::SwitchBack { machine, path } => self.switch_back(world, machine, path, now_ms),

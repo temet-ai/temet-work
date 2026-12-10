@@ -326,6 +326,7 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
     assert_eq!(w.issues[&watch4()].stage, Stage::Merging);
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
     w.apply(&Event::Merged {
+        commit: None,
         issue: watch4(),
         repo: None,
     });

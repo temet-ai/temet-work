@@ -1760,6 +1760,7 @@ fn close_by_loop(w: &mut World, project: &str, key: &str) {
     let issue = IssueId::new(project, key);
     w.issues.get_mut(&issue).expect("held").stage = Stage::Merging;
     w.apply(&Event::Merged {
+        commit: None,
         issue: issue.clone(),
         repo: None,
     });
@@ -1940,6 +1941,7 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             on_main: Vec::new(),
         },
         Event::Merged {
+            commit: None,
             issue: issue.clone(),
             repo: None,
         },

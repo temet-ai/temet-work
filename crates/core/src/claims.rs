@@ -113,6 +113,7 @@ impl World {
             | Effect::ReadOpened { issue: i, .. }
             | Effect::ReadHandover { issue: i, .. }
             | Effect::Merge { issue: i }
+            | Effect::Reopen { issue: i }
             | Effect::Close { issue: i }
             | Effect::Brief { issue: i, .. }
             | Effect::Tell { issue: i, .. }
@@ -126,7 +127,9 @@ impl World {
             | Effect::CheckStages { .. }
             | Effect::Lesson { .. }
             | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
-            Effect::RemoveWorktree { project, .. } | Effect::RemoveReaders { project, .. } => {
+            Effect::RunAfterMerge { project }
+            | Effect::RemoveWorktree { project, .. }
+            | Effect::RemoveReaders { project, .. } => {
                 self.decides(&Stream::Project(project.clone()))
             }
             Effect::ReadIssue { issue } => self.writes(&Stream::Project(issue.project.clone())),

@@ -554,3 +554,18 @@ session's start, with a ten-second execution limit. Claude reads `Read.file_path
 project prefix. File contents are not kept by this read. With no reviewer session the
 opened paths and elapsed time are unread. These facts appear in the reviewer brief,
 issue status and thread, and follow the existing retention of review events and rounds.
+
+## Commands after merges
+
+The project record keeps the running and newest waiting merge commits, their commands,
+machine names, timeout limits and affected issue ids. Issues keep the repositories whose
+commands must pass before they close. The event log records the merged commit and each
+run's outcome with the last 30 output lines, capped at 4 KiB. Each covered issue receives a
+result note naming the commit that ran, its outcome and that tail; failures also produce a
+problem line sent to configured notify channels.
+
+The runner sends the command, commit and worktree path to the named machine. Its dedicated
+worktree's Git metadata holds the command output and a completed result used to avoid
+executing the same commit again after a daemon restart. Output remains on that machine
+until another run replaces it or the worktree is removed. Commands use that machine's
+existing credentials and may send data wherever the project's command specifies.

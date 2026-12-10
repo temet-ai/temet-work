@@ -2703,6 +2703,7 @@ mod closed_issues {
             let swept = IssueId::new("ankh", "4");
             w.issues.get_mut(&swept).expect("held").stage = Stage::Merging;
             w.apply(&Event::Merged {
+                commit: None,
                 issue: swept,
                 repo: None,
             });

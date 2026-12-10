@@ -76,6 +76,19 @@ pub struct Stage {
     pub arbiter: Option<String>,
     /// Where its sessions work: `worktree` for the issue's own worktree.
     pub checkout: Option<String>,
+    /// The command and machine of a run stage.
+    pub run: Option<Run>,
+}
+
+/// A command run after a merge.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Run {
+    /// The shell command.
+    pub command: String,
+    /// The machine on which it runs.
+    pub on: crate::ids::MachineId,
+    /// Its time limit in minutes.
+    pub timeout_minutes: u64,
 }
 
 /// A project's facts, from its stage file's `[project]` table; each is none
@@ -251,9 +264,33 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         } else {
             Kind::Session
         };
+        let run = if kind == Kind::Run {
+            let command = word(s, "run")?.ok_or_else(|| format!("{name}: run needs a command"))?;
+            let on = word(s, "on")?.ok_or_else(|| format!("{name}: run requires on"))?;
+            if command.trim().is_empty() || on.trim().is_empty() {
+                return Err(format!("{name}: run and on must not be empty"));
+            }
+            let timeout_minutes = match s.get("timeout_minutes") {
+                None => 60,
+                Some(toml::Value::Integer(n)) if *n > 0 => *n as u64,
+                _ => {
+                    return Err(format!(
+                        "{name}: timeout_minutes must be a positive integer"
+                    ));
+                }
+            };
+            Some(Run {
+                command,
+                on: crate::ids::MachineId::new(on),
+                timeout_minutes,
+            })
+        } else {
+            None
+        };
         stages.push(Stage {
             name: name.clone(),
             kind,
+            run,
             brief: word(s, "brief")?,
             reviewers,
             arbiter: word(s, "arbiter")?,
@@ -275,6 +312,16 @@ pub fn body(file: &str) -> &str {
 }
 
 impl Flow {
+    /// The command stages following the merge, in file order.
+    pub fn after_merge(&self) -> Vec<Run> {
+        self.stages
+            .iter()
+            .skip_while(|s| s.kind != Kind::Merge)
+            .skip(1)
+            .filter_map(|s| s.run.clone())
+            .collect()
+    }
+
     /// The stage temet-workd runs as `step`: the author's is the first session
     /// stage with `checkout = "worktree"`, the refiner's the first session stage
     /// before it, review the first review stage after it, and the merge the first.

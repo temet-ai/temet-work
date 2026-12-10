@@ -289,6 +289,7 @@ fn an_issue_gets_its_own_worktree_where_the_project_says_and_it_is_removed_once_
             on_main: Vec::new(),
         });
         let merged = w.apply(&Event::Merged {
+            commit: None,
             issue: six(),
             repo: None,
         });
@@ -456,4 +457,52 @@ fn worktree_and_branch_come_from_the_facts_and_an_author_in_no_worktree_keeps_it
     );
     w.apply(&read(&own()));
     assert!(w.project_file_problems().is_empty());
+}
+
+#[test]
+fn after_merge_run_keys_require_a_machine_and_a_positive_timeout() {
+    let file = "[[stage]]\nname = 'merge'\nmerge = true\n[[stage]]\nname = 'deploy'\nrun = 'make deploy'\non = 'morpork'\n";
+    let flow = parse(file).expect("flow");
+    assert_eq!(
+        flow.after_merge(),
+        vec![Run {
+            command: "make deploy".into(),
+            on: MachineId::new("morpork"),
+            timeout_minutes: 60
+        }]
+    );
+    assert_eq!(
+        parse(&format!("{file}timeout_minutes = 7\n"))
+            .expect("flow")
+            .after_merge()[0]
+            .timeout_minutes,
+        7
+    );
+    assert!(
+        parse(&file.replace("on = 'morpork'", ""))
+            .expect_err("requires on")
+            .contains("on")
+    );
+    assert!(parse(&file.replace("on = 'morpork'", "on = ''")).is_err());
+    let deploy = r#"[[stage]]
+name = "merge"
+merge = "squash"
+[[stage]]
+name = "deploy"
+run = 'scripts/deploy-everywhere "$1"'
+machine = "morpork"
+"#;
+    assert!(parse(deploy).expect_err("on is required").contains("on"));
+    let migrated = parse(&deploy.replace("machine =", "on =")).expect("deploy stage");
+    assert_eq!(
+        migrated.after_merge()[0].command,
+        r#"scripts/deploy-everywhere "$1""#
+    );
+    assert_eq!(migrated.after_merge()[0].on, MachineId::new("morpork"));
+    for timeout in ["0", "-1", "'7'"] {
+        assert!(
+            parse(&format!("{file}timeout_minutes = {timeout}\n")).is_err(),
+            "{timeout}"
+        );
+    }
 }

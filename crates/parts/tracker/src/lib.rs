@@ -939,6 +939,7 @@ pub struct Trackers {
     /// The issues whose close is running, or has succeeded and the world does
     /// not yet hold as done.
     closing: BTreeSet<IssueId>,
+    reopening: BTreeSet<IssueId>,
     /// The cases whose issue text is being read, by project and key.
     reading_cases: BTreeSet<(ProjectId, String)>,
 }
@@ -1072,6 +1073,10 @@ enum Called {
         on: IssueId,
         tracker_id: &'static str,
         name: String,
+        result: Result<(), TrackerError>,
+    },
+    Reopened {
+        issue: IssueId,
         result: Result<(), TrackerError>,
     },
     Closed {
@@ -1846,12 +1851,26 @@ impl Part for Trackers {
         self.closing
             .retain(|id| !world.issues.get(id).is_some_and(|i| i.stage == Stage::Done));
         if let Effect::Close { issue } = effect
-            && self.closing.contains(issue)
+            && (self.closing.contains(issue)
+                || world
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| !i.after_merge.is_empty()))
+        {
+            return Outcome::done();
+        }
+        if let Effect::Reopen { issue } = effect
+            && (self.reopening.contains(issue)
+                || world
+                    .issues
+                    .get(issue)
+                    .is_none_or(|i| i.after_merge.is_empty()))
         {
             return Outcome::done();
         }
         let source = match effect {
             Effect::Close { issue }
+            | Effect::Reopen { issue }
             | Effect::ReadIssue { issue }
             | Effect::Retitle { issue, .. }
             | Effect::BlockedBy { issue, .. } => &issue.project,
@@ -1984,6 +2003,21 @@ impl Part for Trackers {
                         on: lost.1,
                         tracker_id,
                         name: lost.2,
+                        result: Err(TrackerError::Other(why)),
+                    },
+                )
+            }
+            Effect::Reopen { issue } => {
+                self.reopening.insert(issue.clone());
+                let lost = issue.clone();
+                work(
+                    blocks,
+                    async move {
+                        let result = tracker.reopen(&name, &issue.key).await;
+                        Called::Reopened { issue, result }
+                    },
+                    move |why| Called::Reopened {
+                        issue: lost,
                         result: Err(TrackerError::Other(why)),
                     },
                 )
@@ -2134,10 +2168,15 @@ impl Trackers {
             self.syncing.remove(&source);
             return Outcome::done();
         };
-        let by_loop = |id: &IssueId| world.issues.get(id).is_some_and(|i| i.closed_by_loop);
+        let by_loop = |id: &IssueId| {
+            world
+                .issues
+                .get(id)
+                .is_some_and(|i| i.closed_by_loop && i.after_merge.is_empty())
+        };
         self.failed_closes
             .retain(|id| id.project != source || by_loop(id));
-        let closes: Vec<Effect> = open
+        let mut closes: Vec<Effect> = open
             .iter()
             .map(|t| IssueId::new(source.0.clone(), t.key.as_str()))
             .filter(|id| by_loop(id))
@@ -2151,6 +2190,17 @@ impl Trackers {
             .into_iter()
             .map(|issue| Effect::Close { issue })
             .collect();
+        closes.extend(
+            world
+                .projects
+                .values()
+                .flat_map(|p| &p.after_merge.failed)
+                .filter(|id| id.project == source && !open.iter().any(|t| t.key == id.key))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|issue| Effect::Reopen { issue }),
+        );
         let dependencies: Vec<(IssueId, String, Route)> =
             unknown_dependencies(world, &source, &open)
                 .into_iter()
@@ -2345,6 +2395,13 @@ impl Trackers {
                 }
                 Err(e) => Outcome::Failed(format!("filing in {name}: {e}")),
             },
+            Called::Reopened { issue, result } => {
+                self.reopening.remove(&issue);
+                match result {
+                    Ok(()) => Outcome::done(),
+                    Err(e) => Outcome::Failed(e.to_string()),
+                }
+            }
             Called::Closed { issue, result } => match result {
                 Ok(()) => {
                     self.failed_closes.remove(&issue);
@@ -3094,6 +3151,41 @@ mod tests {
             .collect();
         assert_eq!(synced, ["1"], "only the reopened one");
         assert_eq!(polled.problem, None, "the sync lists no problem of its own");
+    }
+
+    #[test]
+    fn after_merge_failure_reopens_and_suppresses_reclosing() {
+        let mut w = configured();
+        let fake = Shared(std::sync::Arc::new(std::sync::Mutex::new(fake())));
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake.clone()));
+        let events = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &events);
+        let id = IssueId::new("ankh", "2");
+        let i = w.issues.get_mut(&id).expect("issue");
+        i.stage = Stage::Merging;
+        i.has_merged = true;
+        i.after_merge.insert(ProjectId::new("ankh"));
+        i.closed_by_loop = true;
+        fake.fake()
+            .close("ankh/morpork", "2")
+            .expect("closed by pull request");
+        assert_eq!(
+            carry_out_here(&mut part, &Effect::Reopen { issue: id.clone() }, &w, 0),
+            Outcome::done()
+        );
+        assert!(!fake.fake().closed("ankh/morpork", "2").expect("state"));
+        assert_eq!(
+            carry_out_here(&mut part, &Effect::Close { issue: id.clone() }, &w, 0),
+            Outcome::done()
+        );
+        assert!(!fake.fake().closed("ankh/morpork", "2").expect("still open"));
+        let due = part.due(&w, 1);
+        for work in due.work {
+            if let Outcome::Done { effects, .. } = part.settled(work.wait(), &w, 1) {
+                assert!(!effects.contains(&Effect::Close { issue: id.clone() }));
+            }
+        }
     }
 
     #[test]
@@ -4004,6 +4096,7 @@ mod tests {
             ],
         );
         let effects = w.apply(&Event::Merged {
+            commit: None,
             issue: ankh_1.clone(),
             repo: None,
         });

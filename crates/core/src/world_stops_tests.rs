@@ -269,6 +269,7 @@ fn twelve_merging_by_ruling() -> Logged {
 
 fn merged_12() -> Event {
     Event::Merged {
+        commit: None,
         issue: watch("12"),
         repo: None,
     }

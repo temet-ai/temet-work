@@ -1384,6 +1384,7 @@ fn new_to_done() -> Vec<Event> {
             on_main: Vec::new(),
         },
         Event::Merged {
+            commit: None,
             issue: IssueId::new("ankh", "1"),
             repo: None,
         },

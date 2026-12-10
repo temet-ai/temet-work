@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod activity;
+pub mod after_merge;
 mod assign;
 pub mod brief;
 pub mod cases;

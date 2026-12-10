@@ -133,6 +133,7 @@ fn approved(key: &str) -> [Event; 2] {
 
 fn merged(key: &str) -> Event {
     Event::Merged {
+        commit: None,
         issue: issue(key),
         repo: None,
     }

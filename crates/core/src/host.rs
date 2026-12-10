@@ -1154,6 +1154,9 @@ impl Host {
         self.problems.extend(self.world.outage_problems());
         self.problems.retain(|k, _| !k.starts_with("analyst of "));
         self.problems.extend(self.world.analyst_problems());
+        self.problems
+            .retain(|k, _| !k.starts_with("after merge of "));
+        self.problems.extend(self.world.after_merge_problems());
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),

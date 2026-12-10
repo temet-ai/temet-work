@@ -392,8 +392,8 @@ error. The file refuses some keys by name:
 - a key of the machine file, such as `authors` or `[[agent]]`, naming that file;
 - `runtime`, `model` and `effort`, which come from the machine file's agents ("Agents",
   below);
-- `deploy`, `verify` and `run_in`: temet-work runs no command after a merge, and the
-  project's own CI deploys.
+- `deploy`, `verify` and `run_in`: commands after a merge belong in a `run` stage in
+  `.temet/flow.toml`.
 
 Only a person changes the project file. `temet-work ready` refuses an author's pull request
 that adds, edits or removes any file under `.temet-work/`, naming each file. The merge reads
@@ -1165,10 +1165,51 @@ approval: the issue goes back to review as a new round, whose reviewer starts on
 on the new commit. The setting is a person's to set, in
 the project file or at any level `docs/settings.md` lists; an agent that sets it is refused.
 
-After the merge the issue is done and is closed in its tracker. temet-work runs no command
-after a merge, and neither file has `deploy`, `verify` or `run_in`: the project's own CI
-deploys, when it does. The one step temet-work takes after a merge is switching a main
-folder back to its default branch.
+After the merge the issue closes when its project's after-merge commands pass. With no
+`run` stage, it closes immediately. Its author worktree is released at the merge; a main
+folder is switched back to its default branch once its agents have stopped.
+
+### Commands after a merge
+
+A project's `.temet/flow.toml` can put a `run` stage after its merge stage:
+
+```toml
+[[stage]]
+name = "merge"
+merge = true
+
+[[stage]]
+name = "deploy"
+run = './scripts/deploy "$1"'
+on = "morpork"
+timeout_minutes = 60
+```
+
+`run` is a shell command. `on` is required and names a machine with a configured checkout
+of this project. `timeout_minutes` is a positive integer and defaults to 60. Multiple
+run stages execute in their file order, each on its named machine. A stage written with
+`machine` must change that key to `on`.
+
+The run shell receives the exact merge commit as `$1`. Forward it explicitly when the
+command accepts a commit argument, as in the example. A script that fetches `origin/main`
+without an explicit commit could otherwise deploy a newer merge. The runner does not
+append arguments to the configured command.
+
+The runner fetches the merged commit and checks it out in a dedicated detached worktree,
+`after-merge-N` under the project's worktrees folder, where N starts at zero. Keep those
+paths for the daemon. The command runs under `nice -n 19`, and `ionice -c 3` where available.
+It uses the named machine's existing credentials and environment.
+
+One run proceeds per project. Merges and other issues' stages continue while it runs.
+A later merge waits; another merge replaces that waiting commit with the newest one and
+keeps both issues attached to it. A result note on each covered issue names the commit that
+actually ran. A passing run closes every issue it covers, including
+issues left open by earlier failures. It does not rerun an already completed command at
+the same commit when the daemon starts again.
+
+A failed or timed-out command keeps its issues open and reopens any that the pull request
+closed. Each receives a result note with the last 30 output lines, capped at 4 KiB. A problem
+line also reaches the notify channel. The failure remains until a later run passes.
 
 ## A local code host and tracker
 
@@ -2315,8 +2356,8 @@ decisions recorded on that issue.
 
 - Two files: what is true of the project in its repository, what is true of one machine on
   that machine.
-- temet-work runs no CI and no command after a merge; `deploy`, `verify` and `run_in` are
-  gone (decision 120). Most projects deploy from their own CI.
+- temet-work reads CI results. Commands after a merge use `run` stages in `.temet/flow.toml`;
+  the old `deploy`, `verify` and `run_in` settings remain removed.
 - `ready` refuses an agent's pull request that changes `.temet-work/` (decision 121), so only
   a person changes `ci`, `merged_by` or a brief's text.
 - A checkout on another machine is listed under its project as `[[project.checkout]]`
