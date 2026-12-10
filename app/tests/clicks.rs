@@ -2943,6 +2943,17 @@ fn stage_editor_keeps_workflow_fields_debounces_typing_and_serializes_writes() {
         vcx.read_entity(&page, |p, _| p.toast().cloned()).as_deref(),
         Some("the workflow changed since you read it")
     );
+    change(vcx, "model", "opus", false);
+    let after_refusal = answer(vcx, &held, Ok("kept"));
+    let mut reread = kept.stages.clone().expect("stages");
+    reread[2]["model"] = serde_json::json!("opus");
+    assert!(
+        matches!(after_refusal,
+            Command::SetWorkflow { stages: Some(s), expect: Some(e), .. }
+            if s == reread && e == kept.at_ms
+        ),
+        "a refused write accepts the reread even with an older timestamp"
+    );
     vcx.executor()
         .advance_clock(std::time::Duration::from_secs(5));
     draw(vcx);

@@ -270,6 +270,7 @@ impl Project {
         let state = self.cards.entry(key.clone()).or_default();
         match answer {
             Ok(mut read) => {
+                let refused = state.edits.refreshing;
                 state.edits.refreshing = false;
                 if let (
                     Some(Read::Workflow { workflow: mine, .. }),
@@ -277,7 +278,7 @@ impl Project {
                 ) = (&state.read, &mut read)
                     && (state.switching.is_some()
                         || state.edits.sending.is_some()
-                        || mine.at_ms > workflow.at_ms)
+                        || (!refused && mine.at_ms > workflow.at_ms))
                 {
                     *workflow = mine.clone();
                 }

@@ -91,7 +91,7 @@ which is the one in effect.
 | `investigate` | the project file, `[investigate] focus` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
 | `case_test` | the machine file, `[[project]] case_test` | no | project | none: every eval case is refused for implement with "no case_test setting names the test command" | the runner part, which runs it in the project's case worktree at each case's base and head with `TEMET_WORK_CASE_TESTS` set to the case's test paths, one per line (`docs/commands.md`, "Eval cases"). It runs at old commits, so it names a program that is there at every one, such as an absolute path outside the repository: temet-work's own is `scripts/case-test`, given as the path of a copy, as `case_test = "/home/vimes/bin/case-test"`. A command the shell cannot find or run (exit 127 or 126) counts as not run, and the case is tried again |
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
-| `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
+| `brief` | a person's issue-role setting, or the project file, `[briefs] ROLE`: the text of the file it names | yes | task, project | none | the issue-role text is added to its next launch brief, independently of the project instructions; up to 4,096 UTF-8 bytes |
 | `webhook_channel` | the machine file, `[[project]] webhook_channel` | no | project | none: the project is read every `sync_every` and `ci_every` | the tracker and code-host parts, which read the project when a delivery on the channel says something changed, and not on `sync_every` or `ci_every` while it is connected (`docs/configuration.md`, "A webhook channel") |
 | `notify` | the machine file, `[[project]] notify` | no | project | none: the project sends no notices | the notify part, which posts one text for each of the project's stage changes and decisions, and for each problem line, to the address the variable (`env:NAME`) or file (`file:PATH`) holds, read at each post (`docs/configuration.md`, "Notices to a webhook") |
 | `keep_agent_changes` | the machine file, `[settings] keep_agent_changes` | no | global | 30 days | the daemon, which once a day deletes the state changes of agents whose issue was done and last changed longer ago than this; the agents themselves stay (`docs/privacy.md`) |
@@ -116,9 +116,10 @@ the daemon at start. A log written before this may hold one. It still replays, a
 `temet-work settings` shows the value from a level that reads the setting, and leaves the
 setting out when there is none. `temet-work unset` removes it, such as
 `temet-work unset radar#44 sync_every`. A refiner's `set` or plan that names
-`investigate` is refused because only a person sets it. `webhook_channel`, `setup` and
-`brief` are read for a project alone, since each belongs to one repository, and only a
-person sets them. So is `notify`, which takes `env:NAME` or `file:PATH` and refuses a literal
+`investigate` is refused because only a person sets it. `webhook_channel` and `setup`
+are read for a project alone, since each belongs to one repository, and only a person
+sets them. Only a person sets `brief` too, at a task or project. `notify` is project-only
+and person-only, and takes `env:NAME` or `file:PATH` and refuses a literal
 address without repeating it: `temet-work set watch notify env:WATCH_HOOK`, or
 `temet-work set watch notify file:/home/vimes/.config/temet-work/watch-hook`.
 `analyse_every`, `analyst_budget`, `eval_main_score` and `eval_cost_ratio` decide what
