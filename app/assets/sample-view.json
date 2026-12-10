@@ -15,14 +15,31 @@
    "id": "0.4",
    "done": 24,
    "total": 29,
-   "due": null
+   "due": null,
+   "run": {
+    "state": "running",
+    "since_ms": 1795867320000,
+    "until": null,
+    "pending": {
+     "pause": {
+      "at_ms": 1795888800000,
+      "until": null
+     }
+    }
+   }
   },
   {
    "project": "clacks",
    "id": "0.5",
    "done": 40,
    "total": 45,
-   "due": null
+   "due": null,
+   "run": {
+    "state": "paused",
+    "since_ms": 1795866000000,
+    "until": null,
+    "pending": {}
+   }
   },
   {
    "project": "clacks",

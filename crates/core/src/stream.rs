@@ -174,6 +174,10 @@ impl World {
             | E::ProjectAdded { project: p, .. }
             | E::ProjectCommandsSet { project: p, .. }
             | E::MilestoneSynced { project: p, .. }
+            | E::MilestoneRunSet { project: p, .. }
+            | E::MilestoneActionSet { project: p, .. }
+            | E::MilestoneActionCancelled { project: p, .. }
+            | E::MilestoneActionDue { project: p, .. }
             | E::IssueSynced {
                 issue: IssueId { project: p, .. },
                 ..

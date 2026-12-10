@@ -65,6 +65,8 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
+| `temet-work milestone run\|pause\|resume\|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` | a person only: runs, pauses, resumes or stops one milestone of a project or area (see "Running a milestone"). `--until` goes with `run` and is `refining`, `working`, `in_review` or `merging`. `--at` sets the action for a time instead of doing it now | no issue: while the milestone's run allows it; a refusal says why |
+| `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is one of the view's stage words: `new`, `refining`, `ready`, `working`, `in_review`, `fixing`, `arbitration`, `merging`, `done`; another word is refused with a list of them. Back to new the issue is refined again; back to ready a new author does it again from its plan (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
@@ -843,6 +845,33 @@ lifts it; `status --json` gives `held`, true or false, and `held_since`, the tim
 or `null`. A `hold` while the daemon is held, and a `resume` while it is not, are refused
 with the reason. On `resume` the loop takes issues and places authors at once, and the
 next round starts what each issue's stage needs.
+
+## Running a milestone
+
+A milestone is worked with its group until a person runs it (`docs/configuration.md`, "A
+milestone's run"). `temet-work milestone run PROJECT MILESTONE` runs it: its open issues start
+in the order a person kept them, as many at once as the group allows. With `--until STAGE` an
+issue goes no further than `refining`, `working`, `in_review` (review, fixes and arbitration)
+or `merging`, then waits for a person. `pause` starts nothing new and leaves agents at work to
+finish; `resume` lifts a pause and nothing else; `stop` leaves the open issues waiting for a
+person, and agents at work finish their stage. `run` lifts a pause or a stop. A hold of the
+daemon wins over all of them.
+
+Each takes `--at TIME` to set the action for later: `hh:mm` is the next such time, and
+`yyyy-mm-dd hh:mm` a day and a time, both read in the local time of the machine that types
+them. The daemon does it when its clock passes the time, once; a time already past is done at
+the next pass. A second `--at` for the same action replaces the first, and
+`temet-work milestone PROJECT MILESTONE --cancel ACTION` takes it back. Up to four times
+are kept for a milestone, one for each of run, resume, pause and stop.
+
+The commands are a person's, and an agent's is refused. Refused too: a project or milestone
+that is not there, a `pause` of a milestone already paused or stopped, a `resume` of one that
+is not paused, a `stop` of one already stopped, an `--until` that is not one of the four
+stages, and a `--cancel` with no time set. The MCP server offers `milestone_run`,
+`milestone_pause`, `milestone_resume`, `milestone_stop` and `milestone_cancel` at `--allow act`,
+with an `at` argument in the same two forms. `status --json` and the view give each milestone's
+`run`: its `state` (`with_group`, `running`, `paused` or `stopped`), `since_ms`, `until` and the
+`pending` times.
 
 ## An agent at its usage limit
 

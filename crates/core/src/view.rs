@@ -155,6 +155,10 @@ pub struct Milestone {
     /// Its due date as `YYYY-MM-DD`; none when its tracker gives none or does
     /// not list it as open.
     pub due: Option<String>,
+    /// How a person ran it: its state, since when, the stage a run goes up to and the times set
+    /// for an action. With its group, from a daemon that does not send it.
+    #[serde(default)]
+    pub run: crate::milestone_run::MilestoneRun,
 }
 
 /// A group.
@@ -812,6 +816,11 @@ fn milestones(world: &World) -> Vec<Milestone> {
             id: id.clone(),
             done,
             total,
+            run: world
+                .milestone_runs
+                .get(&(project.clone(), id.clone()))
+                .cloned()
+                .unwrap_or_default(),
         })
         .collect()
 }

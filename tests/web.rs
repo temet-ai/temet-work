@@ -393,11 +393,16 @@ fn index(c: &Command) -> usize {
         Command::Offerings => 67,
         Command::OverturnOffering { .. } => 68,
         Command::Pull { .. } => 69,
-        Command::Hear => 70,
-        Command::Heard { .. } => 71,
-        Command::WatchSummary => 72,
-        Command::Follow { .. } => 73,
-        Command::Unfollow { .. } => 74,
+        Command::RunMilestone { .. } => 70,
+        Command::PauseMilestone { .. } => 71,
+        Command::ResumeMilestone { .. } => 72,
+        Command::StopMilestone { .. } => 73,
+        Command::CancelMilestoneAt { .. } => 74,
+        Command::Hear => 75,
+        Command::Heard { .. } => 76,
+        Command::WatchSummary => 77,
+        Command::Follow { .. } => 78,
+        Command::Unfollow { .. } => 79,
     }
 }
 
@@ -746,6 +751,32 @@ fn commands() -> Vec<Command> {
             repo: "ankh-morpork/watch".into(),
             number: 12,
             sha: "c0ffee1".into(),
+        },
+        Command::RunMilestone {
+            project: watch(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            until: None,
+            at_ms: None,
+        },
+        Command::PauseMilestone {
+            project: watch(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            at_ms: None,
+        },
+        Command::ResumeMilestone {
+            project: watch(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            at_ms: None,
+        },
+        Command::StopMilestone {
+            project: watch(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            at_ms: None,
+        },
+        Command::CancelMilestoneAt {
+            project: watch(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            action: temet_work_core::milestone_run::Action::Pause,
         },
     ]
 }

@@ -105,6 +105,14 @@ temet-work hold                             a person's: hold the daemon, so no i
                                             gets no new agent, fix, review or merge; agents at
                                             work finish their turn
 temet-work resume                           a person's: lift the hold, so work starts again
+temet-work milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--at TIME]
+                                            a person's: run a milestone (--until refining, working,
+                                            in_review or merging runs it up to that stage), pause it
+                                            (nothing new starts, agents at work go on), lift the
+                                            pause, or stop it (its issues wait for a person); --at
+                                            sets it for a time, hh:mm or \"yyyy-mm-dd hh:mm\" local
+temet-work milestone PROJECT MILESTONE --cancel run|pause|resume|stop
+                                            a person's: take back the time set for that action
 temet-work move ISSUE STAGE                 a person's: move an issue back to new, to be refined
                                             again, or to ready, for a new author; STAGE is one of
                                             new, refining, ready, working, in_review, fixing,
@@ -422,6 +430,115 @@ fn take_numbers(
         }
     }
     Ok((rest, numbers))
+}
+
+/// How far this machine's clock is ahead of UTC now, in seconds, as `date +%z` says it.
+pub(crate) fn local_offset_secs() -> Result<i32, String> {
+    let out = std::process::Command::new("date")
+        .arg("+%z")
+        .output()
+        .map_err(|e| format!("could not read this machine's time zone: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let said = said.trim();
+    let (sign, digits) = match said.split_at_checked(1) {
+        Some(("+", d)) => (1, d),
+        Some(("-", d)) => (-1, d),
+        _ => {
+            return Err(format!(
+                "could not read this machine's time zone from {said:?}"
+            ));
+        }
+    };
+    match (digits.get(..2), digits.get(2..4)) {
+        (Some(h), Some(m)) => match (h.parse::<i32>(), m.parse::<i32>()) {
+            (Ok(h), Ok(m)) => Ok(sign * (h * 3600 + m * 60)),
+            _ => Err(format!(
+                "could not read this machine's time zone from {said:?}"
+            )),
+        },
+        _ => Err(format!(
+            "could not read this machine's time zone from {said:?}"
+        )),
+    }
+}
+
+/// Reads `milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` and
+/// `milestone PROJECT MILESTONE --cancel ACTION`; a time is read in the zone `offset` says, at
+/// `now_ms` ([`temet_work_core::milestone_run::parse_at`]), asked only when there is a time.
+fn milestone_command(
+    args: &[String],
+    now_ms: u64,
+    offset: impl FnOnce() -> Result<i32, String>,
+) -> Result<Command, String> {
+    use temet_work_core::ids::MilestoneId;
+    use temet_work_core::milestone_run::{Action, parse_at};
+    let (rest, until) = take(args, "--until")?;
+    let (rest, at) = take(&rest, "--at")?;
+    let (rest, cancel) = take(&rest, "--cancel")?;
+    let mut words = rest.iter().skip(1).map(String::as_str);
+    let first = words
+        .next()
+        .ok_or_else(|| format!("milestone takes run, pause, resume or stop\n\n{USAGE}"))?;
+    let action = if cancel.is_some() {
+        None
+    } else {
+        Some(Action::parse(first)?)
+    };
+    let project = if action.is_some() {
+        words.next()
+    } else {
+        Some(first)
+    };
+    let (Some(project), Some(milestone)) = (project, words.next()) else {
+        return Err(format!("milestone takes PROJECT and MILESTONE\n\n{USAGE}"));
+    };
+    if let Some(extra) = words.next() {
+        return Err(format!(
+            "milestone takes PROJECT and MILESTONE, not also {extra}"
+        ));
+    }
+    let (project, milestone) = (ProjectId::new(project), MilestoneId::new(milestone));
+    if let Some(cancel) = cancel {
+        if at.is_some() || until.is_some() {
+            return Err("--cancel ACTION goes with PROJECT and MILESTONE alone".into());
+        }
+        return Ok(Command::CancelMilestoneAt {
+            project,
+            milestone,
+            action: Action::parse(&cancel)?,
+        });
+    }
+    let at_ms = match at {
+        Some(t) => Some(parse_at(&t, now_ms, offset()?)?),
+        None => None,
+    };
+    let until = until.map(|u| StageWord::parse(&u)).transpose()?;
+    if until.is_some() && action != Some(Action::Run) {
+        return Err("--until goes with run only".into());
+    }
+    Ok(match action {
+        Some(Action::Run) => Command::RunMilestone {
+            project,
+            milestone,
+            until,
+            at_ms,
+        },
+        Some(Action::Pause) => Command::PauseMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+        Some(Action::Resume) => Command::ResumeMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+        _ => Command::StopMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+    })
 }
 
 /// Reads `choose ISSUE --question TEXT --option TEXT ... --took TEXT --why TEXT
@@ -875,6 +992,7 @@ pub fn request_in_session(
         },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
+        "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
         "stop" | "start" if args.len() != 2 => {
             let what = if name == "stop" { "AGENT" } else { "ISSUE" };
             return Err(format!("{name} takes exactly one {what}\n\n{USAGE}"));
@@ -1125,6 +1243,7 @@ pub(crate) mod tests {
             move_reads_an_issue_and_one_of_the_views_stage_words,
             refine_reads_its_title_checks_proofs_and_send_in_one_command,
             hold_and_resume_are_read_with_no_arguments,
+            a_milestone_command_reads_its_project_milestone_stage_and_time,
             stop_and_start_each_take_exactly_one_argument_and_are_in_the_usage,
             assign_and_unassign_read_an_issue_and_an_agent,
             ready_reads_a_bare_number_or_repo_number_pairs,
@@ -1502,6 +1621,93 @@ pub(crate) mod tests {
             );
         }
         assert!(USAGE.contains("temet-work refine ISSUE [--title TEXT]"));
+    }
+
+    fn a_milestone_command_reads_its_project_milestone_stage_and_time() {
+        use temet_work_core::ids::MilestoneId;
+        use temet_work_core::milestone_run::Action;
+        let (project, milestone) = (ProjectId::new("watch"), MilestoneId::new("Hogswatch"));
+        let now = 1_796_000_000_000;
+        let cases = [
+            (
+                "milestone run watch Hogswatch --until in_review",
+                Ok(Command::RunMilestone {
+                    project: project.clone(),
+                    milestone: milestone.clone(),
+                    until: Some(StageWord::InReview),
+                    at_ms: None,
+                }),
+            ),
+            (
+                "milestone pause watch Hogswatch --at 2026-12-12@18:00",
+                Ok(Command::PauseMilestone {
+                    project: project.clone(),
+                    milestone: milestone.clone(),
+                    at_ms: Some(
+                        temet_work_core::milestone_run::parse_at("2026-12-12 18:00", now, 7200)
+                            .expect("a time"),
+                    ),
+                }),
+            ),
+            (
+                "milestone resume watch Hogswatch",
+                Ok(Command::ResumeMilestone {
+                    project: project.clone(),
+                    milestone: milestone.clone(),
+                    at_ms: None,
+                }),
+            ),
+            (
+                "milestone stop watch Hogswatch",
+                Ok(Command::StopMilestone {
+                    project: project.clone(),
+                    milestone: milestone.clone(),
+                    at_ms: None,
+                }),
+            ),
+            (
+                "milestone watch Hogswatch --cancel pause",
+                Ok(Command::CancelMilestoneAt {
+                    project: project.clone(),
+                    milestone: milestone.clone(),
+                    action: Action::Pause,
+                }),
+            ),
+            (
+                "milestone pause watch Hogswatch --until merging",
+                Err("--until goes with run"),
+            ),
+            (
+                "milestone pause watch Hogswatch --at soon",
+                Err("is not a time"),
+            ),
+            ("milestone pause watch", Err("takes PROJECT and MILESTONE")),
+            (
+                "milestone fly watch Hogswatch",
+                Err("is not run, resume, pause or stop"),
+            ),
+            (
+                "milestone watch Hogswatch --cancel pause --at 18:00",
+                Err("alone"),
+            ),
+        ];
+        for (line, want) in cases {
+            let words: Vec<String> = args(line).iter().map(|a| a.replace('@', " ")).collect();
+            let got = milestone_command(&words, now, || Ok(7200));
+            match want {
+                Ok(command) => assert_eq!(got, Ok(command), "{line}"),
+                Err(says) => {
+                    let why = got.expect_err(line);
+                    assert!(why.contains(says), "{line}: {why}");
+                }
+            }
+        }
+        assert_eq!(
+            request(&args("milestone stop watch Hogswatch"), None, no_files)
+                .map(|r| r.command.name()),
+            Ok("milestone stop")
+        );
+        assert!(USAGE.contains("temet-work milestone run|pause|resume|stop"));
     }
 
     fn hold_and_resume_are_read_with_no_arguments() {

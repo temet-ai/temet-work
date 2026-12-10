@@ -24,6 +24,7 @@ pub(crate) type OnChange = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 pub(crate) struct Field<M: InputModeKind> {
     pub(crate) input: Entity<InputBaseState<M>>,
     on_change: Option<OnChange>,
+    on_enter: Option<OnChange>,
     _change: Subscription,
 }
 
@@ -33,7 +34,7 @@ impl<M: InputModeKind> Field<M> {
     pub(crate) fn keyed(
         id: ElementId,
         value: Option<SharedString>,
-        on_change: Option<OnChange>,
+        on_change: (Option<OnChange>, Option<OnChange>),
         window: &mut Window,
         cx: &mut App,
         make: impl FnOnce(&mut Window, &mut Context<InputBaseState<M>>) -> InputBaseState<M>,
@@ -45,9 +46,12 @@ impl<M: InputModeKind> Field<M> {
                 &input,
                 window,
                 |this: &mut Self, input, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change)
-                        && let Some(handler) = this.on_change.clone()
-                    {
+                    let handler = match event {
+                        InputEvent::Change => this.on_change.clone(),
+                        InputEvent::PressEnter { .. } => this.on_enter.clone(),
+                        _ => None,
+                    };
+                    if let Some(handler) = handler {
                         let text = input.read(cx).value();
                         handler(&text, window, cx);
                     }
@@ -56,10 +60,15 @@ impl<M: InputModeKind> Field<M> {
             Self {
                 input,
                 on_change: None,
+                on_enter: None,
                 _change: change,
             }
         });
-        field.update(cx, |f, _| f.on_change = on_change);
+        let (on_change, on_enter) = on_change;
+        field.update(cx, |f, _| {
+            f.on_change = on_change;
+            f.on_enter = on_enter;
+        });
         let input = field.read(cx).input.clone();
         if let Some(value) = value
             && input.read(cx).value() != value
@@ -173,7 +182,7 @@ impl RenderOnce for TextArea {
         let input: Entity<TextareaState> = Field::keyed(
             self.id.clone(),
             value,
-            self.on_change,
+            (self.on_change, None),
             window,
             cx,
             move |window, cx| {

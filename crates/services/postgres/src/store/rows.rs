@@ -79,6 +79,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::ProjectFile(p) => fact("project_file", p),
         ObjectKey::Milestones(p) => fact("milestones", p),
         ObjectKey::Channel(p) => fact("channel", p),
+        ObjectKey::MilestoneRun(p, m) => fact("milestone_run", format!("{p} {m}")),
         ObjectKey::Issue(i) => row("issues", i),
         ObjectKey::Plan(i) => row("plans", i),
         ObjectKey::Round(i, n) => Place {
@@ -201,6 +202,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::ProjectFile(v) => to(v)?,
         Object::Milestones(v) => to(v)?,
         Object::Channel(v) => to(v)?,
+        Object::MilestoneRun(v) => to(v)?,
         Object::Issue { issue, updated } => json!({"issue": to(issue)?, "updated": updated}),
         Object::Plan(v) => to(v)?,
         Object::Round(v) => to(v)?,
@@ -292,6 +294,13 @@ pub(crate) fn get(
             ObjectKey::Channel(ProjectId::new(key)),
             Object::Channel(from::<Channel>(v)?),
         ),
+        ("facts", "milestone_run") => {
+            let (project, milestone) = key.split_once(' ').ok_or_else(bad)?;
+            (
+                ObjectKey::MilestoneRun(ProjectId::new(project), MilestoneId::new(milestone)),
+                Object::MilestoneRun(from(v)?),
+            )
+        }
         ("facts", "stopped_issue") => (
             ObjectKey::StoppedIssue(issue_id(key)?),
             Object::StoppedIssue(from::<AgentId>(v)?),
@@ -554,6 +563,22 @@ mod tests {
             (
                 ObjectKey::Channel(ankh.clone()),
                 Object::Channel(Channel::Lost),
+            ),
+            (
+                ObjectKey::MilestoneRun(ankh.clone(), MilestoneId::new("Hogswatch")),
+                Object::MilestoneRun(::store::core::milestone_run::MilestoneRun {
+                    state: ::store::core::milestone_run::RunState::Paused,
+                    since_ms: Some(1_700_000_000_000),
+                    until: None,
+                    pending: [(
+                        ::store::core::milestone_run::Action::Stop,
+                        ::store::core::milestone_run::Pending {
+                            at_ms: 1_700_000_600_000,
+                            until: None,
+                        },
+                    )]
+                    .into(),
+                }),
             ),
             (
                 ObjectKey::ProjectFile(ankh.clone()),

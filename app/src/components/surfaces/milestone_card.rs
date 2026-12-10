@@ -1,11 +1,13 @@
 //! MilestoneCard: a milestone as a CutPanel with a 36 px head, its work lines and its rows. A click
-//! on the head folds or opens it; with no issue it is a 38 px card on one line.
+//! on the head opens the milestone's page, the plus or minus in its box folds or opens the card and
+//! a right click asks for its menu; with no issue it is a 38 px card on one line.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, point, px,
 };
 
 use crate::components::feedback::progress_bar::ProgressBar;
@@ -16,6 +18,7 @@ use crate::components::surfaces::cut_panel::CutPanel;
 use crate::theme::{Hue, Intent, colour, text};
 
 type OnFold = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnMenu = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct MilestoneCard {
@@ -27,7 +30,11 @@ pub struct MilestoneCard {
     progress: f32,
     folded: bool,
     empty: Option<SharedString>,
+    run: Option<AnyElement>,
+    preview: Option<(AnyElement, AnyElement)>,
+    on_open: Option<OnFold>,
     on_fold: Option<OnFold>,
+    on_menu: Option<OnMenu>,
     drag: Option<Hook>,
     drops: Vec<DropHook>,
     lines: Vec<AnyElement>,
@@ -46,7 +53,11 @@ impl MilestoneCard {
             progress: 0.,
             folded: false,
             empty: None,
+            run: None,
+            preview: None,
+            on_open: None,
             on_fold: None,
+            on_menu: None,
             drag: None,
             drops: Vec::new(),
             lines: Vec::new(),
@@ -85,7 +96,36 @@ impl MilestoneCard {
         self
     }
 
-    /// Called when a click on the head folds or opens the card.
+    /// The run button, in the 16 px place before the name.
+    pub fn run(mut self, run: Option<AnyElement>) -> Self {
+        self.run = run;
+        self
+    }
+
+    /// Where a run would stop, drawn on the head: the stage squares after the figures that say
+    /// what its agents are at, and the issue dots at the head's right.
+    pub fn preview(mut self, preview: Option<(AnyElement, AnyElement)>) -> Self {
+        self.preview = preview;
+        self
+    }
+
+    /// Called when a click on the head opens the milestone's page.
+    pub fn on_open(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called with where the menu opens (the pointer's x at the head's lower edge) when the head
+    /// is right-clicked.
+    pub fn on_menu(
+        mut self,
+        handler: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_menu = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called when a click on the plus or minus folds or opens the card.
     pub fn on_fold(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_fold = Some(Rc::new(handler));
         self
@@ -123,8 +163,15 @@ impl RenderOnce for MilestoneCard {
         let accent = colour::hue(cx, Hue::Accent);
         let small = text::small(cx);
         let empty = self.empty.is_some();
+        let fold = self.on_fold.clone();
         let box_of = |icon: IconName, shown: bool| {
             let el = div()
+                .id(ElementId::Name(format!("fold-{}", self.name).into()))
+                .debug_selector({
+                    let name = self.name.clone();
+                    move || format!("fold-{name}")
+                })
+                .cursor_pointer()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -132,6 +179,13 @@ impl RenderOnce for MilestoneCard {
                 .size(px(18.))
                 .text_color(muted)
                 .child(Icon::new(icon));
+            let el = match fold.clone() {
+                Some(fold) => el.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    fold(window, cx)
+                }),
+                None => el,
+            };
             if shown {
                 el
             } else {
@@ -161,6 +215,7 @@ impl RenderOnce for MilestoneCard {
                 let name = self.name.clone();
                 move || format!("milestone-{name}")
             })
+            .relative()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -169,7 +224,10 @@ impl RenderOnce for MilestoneCard {
             .h(px(if empty { 38. } else { 36. }))
             .w_full()
             .cursor_pointer()
-            .child(div().flex_none().size(px(16.)))
+            .child(
+                self.run
+                    .unwrap_or_else(|| div().flex_none().size(px(16.)).into_any_element()),
+            )
             .child(title);
         if let Some(empty) = &self.empty {
             head = head.child(
@@ -188,7 +246,8 @@ impl RenderOnce for MilestoneCard {
                     .child(self.words.clone()),
             );
         }
-        head = head.child(div().flex_1());
+        let (squares, dots) = self.preview.unzip();
+        head = head.children(squares).child(div().flex_1()).children(dots);
         if let Some(due) = &self.due {
             head = head.child(
                 code(div(), cx)
@@ -209,8 +268,18 @@ impl RenderOnce for MilestoneCard {
         if !self.folded {
             head = head.child(box_of(IconName::Minus, false));
         }
-        if let Some(fold) = self.on_fold {
-            head = head.on_click(move |_, window, cx| fold(window, cx));
+        if let Some(open) = self.on_open {
+            head = head.on_click(move |_, window, cx| open(window, cx));
+        }
+        let head_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        head = head.child(bounds_probe(head_bounds.clone()));
+        if let Some(menu) = self.on_menu {
+            head = head.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let below = head_bounds
+                    .get()
+                    .map_or(event.position.y, |bounds| bounds.bottom());
+                menu(point(event.position.x, below), window, cx);
+            });
         }
         if let Some(drag) = self.drag {
             head = drag(head);

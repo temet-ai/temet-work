@@ -443,6 +443,63 @@ fn work_runs_in_place_or_deferred_to_the_earliest_time_asked_and_endless_work_is
     a_part_that_keeps_asking_for_more_is_stopped();
     a_host_that_does_not_defer_runs_work_in_place_depth_first();
     flush_names_the_earliest_time_a_part_asked_for();
+    the_host_fires_each_milestone_action_once_when_its_time_passes();
+}
+
+fn the_host_fires_each_milestone_action_once_when_its_time_passes() {
+    use crate::milestone_run::{Action, RunState};
+    let set = Event::MilestoneActionSet {
+        project: ProjectId::new("ankh-morpork/watch"),
+        milestone: MilestoneId::new("Hogswatch"),
+        action: Action::Pause,
+        until: None,
+        at_ms: 5_000,
+    };
+    let fired = |events: &[Event]| {
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::MilestoneActionDue { .. }))
+            .count()
+    };
+    let state = |h: &Host| {
+        h.world
+            .milestone_runs
+            .values()
+            .next()
+            .map(|r| r.state)
+            .expect("a run")
+    };
+    let mut h = Host::new(World::default(), Vec::new());
+    h.handle(0, set.clone()).expect("set");
+    let events = |f: Flushed| {
+        f.batch
+            .events
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect::<Vec<_>>()
+    };
+    let first = h.flush(1_000).expect("flush");
+    assert_eq!(first.next_ms, Some(5_000));
+    h.advance(4_999).expect("advance");
+    assert_eq!(fired(&logged(&h)), 0, "before its time");
+    assert_eq!(state(&h), RunState::WithGroup);
+    let at = h.flush(5_000).expect("flush");
+    assert_eq!(at.next_ms, None, "none pending");
+    assert_eq!(fired(&events(at)), 1, "at its time");
+    assert_eq!(state(&h), RunState::Paused);
+    let after = h.flush(9_000).expect("flush");
+    assert_eq!(fired(&events(after)), 0, "never again");
+
+    let mut other = Host::new(World::default(), Vec::new());
+    other.handle(0, set).expect("set");
+    other.world.claims = Some(crate::claims::Claims::default());
+    let late = other.flush(9_000).expect("flush");
+    assert_eq!(late.next_ms, None);
+    assert_eq!(
+        fired(&events(late)),
+        0,
+        "a daemon that does not write the project"
+    );
 }
 
 fn a_part_that_keeps_asking_for_more_is_stopped() {

@@ -695,6 +695,16 @@ impl Host {
         self.run(now_ms, lapsed.into_iter().rev().map(Step::Event).collect())
     }
 
+    /// Does each action set for a time on a milestone that has come by `now_ms`
+    /// ([`World::milestone_actions_due`]), once: its event takes the time away.
+    pub(crate) fn fire_milestone_actions(&mut self, now_ms: u64) -> Result<(), String> {
+        let due = self.world.milestone_actions_due(now_ms);
+        if due.is_empty() {
+            return Ok(());
+        }
+        self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())
+    }
+
     /// Ends as lost each step whose lease passed by `now_ms`
     /// ([`World::lapsed_steps`]), after giving a whole lease to each open
     /// step this daemon has just loaded or come to decide for.
@@ -1468,6 +1478,7 @@ impl Host {
         }
         self.lapse_steps(now_ms)?;
         self.lapse_leases(now_ms)?;
+        self.fire_milestone_actions(now_ms)?;
         self.recover(now_ms)?;
         self.report_blocked();
         self.report_parts();
@@ -1490,6 +1501,7 @@ impl Host {
             .chain(self.world.outage_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
+            .chain(self.world.milestone_due_ms(now_ms))
             .min();
         Ok(Flushed {
             batch,

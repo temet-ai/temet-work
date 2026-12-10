@@ -34,7 +34,8 @@ UNION ALL SELECT 'folders', kind, key, NULL, body::text FROM temet_work.folders
 UNION ALL SELECT 'workflows', '', key, NULL, body::text FROM temet_work.workflows
 UNION ALL SELECT 'steps', '', issue, step, body::text FROM temet_work.steps
 UNION ALL SELECT 'records', kind, project || ' ' || key, NULL, json_build_object('project',
-    project, 'kind', kind, 'key', key, 'version', version, 'at_ms', at_ms, 'body', NULL)::text
+    project, 'kind', kind, 'key', key, 'version', version, 'at_ms', at_ms,
+    'body', CASE WHEN kind = 'order' AND key LIKE 'issues/%' THEN body END)::text
     FROM temet_work.records
 UNION ALL SELECT 'record_versions', '', project, NULL, version::text
     FROM temet_work.record_versions

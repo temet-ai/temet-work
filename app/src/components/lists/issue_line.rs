@@ -77,6 +77,7 @@ pub struct IssueLine {
     status: IssueStatus,
     selected: bool,
     done: bool,
+    dimmed: bool,
     moving: Option<Moving>,
     on_open: Option<OnOpen>,
     drag: Option<Hook>,
@@ -100,6 +101,7 @@ impl IssueLine {
             status,
             selected: false,
             done: false,
+            dimmed: false,
             moving: None,
             on_open: None,
             drag: None,
@@ -116,6 +118,12 @@ impl IssueLine {
     /// Draws the row as an issue done this week: muted, its number in the done colour.
     pub fn done(mut self, done: bool) -> Self {
         self.done = done;
+        self
+    }
+
+    /// Draws the stage squares at 45% opacity, as the rows of a paused milestone are drawn.
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
         self
     }
 
@@ -197,6 +205,7 @@ impl RenderOnce for IssueLine {
         });
         let squares =
             div()
+                .opacity(if self.dimmed { 0.45 } else { 1. })
                 .flex()
                 .flex_none()
                 .items_center()

@@ -14,21 +14,26 @@ use gpui::{
 use temet_work_core::Command;
 use temet_work_core::follow::Followed;
 use temet_work_core::ids::{AgentId, IssueId, ProjectId};
+use temet_work_core::milestone_run::MilestoneRun;
+use temet_work_core::milestone_run::RunState;
 use temet_work_core::model::Check;
 use temet_work_core::view::StageWord;
 
 use crate::components::Intent;
+use crate::components::controls::run_button::{RunButton, RunLook, RunSize};
 use crate::components::controls::segmented_control::{SegmentedControl, SegmentedControlOption};
 use crate::components::feedback::callout::Callout;
 use crate::components::feedback::{OverlayToaster, Toast};
 use crate::components::labels::icon::IconName;
+use crate::components::labels::run_dots::RunDots;
+use crate::components::labels::run_squares::RunSquares;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::{Status, StatusTag};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::issue_line::{IssueLine, Moving, ROW_HEIGHT};
 use crate::components::lists::property_list::{PropertyItem, PropertyLink};
 use crate::components::lists::work_line::{WorkFacts, WorkLine};
-use crate::components::motion::{self, Change, Places};
+use crate::components::motion::{self, Change, Places, clock};
 use crate::components::nav::bracket::Piece;
 use crate::components::nav::drag::{Half, drag_hook, drop_hook};
 use crate::components::nav::project_colour::ProjectColour;
@@ -49,6 +54,7 @@ use crate::composites::issues::issue_table::{
 use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::issues::review_rounds::ReviewRound;
 use crate::composites::milestones::filter_bar::{FilterBar, FilterFacts};
+use crate::composites::milestones::milestone_page::MilestoneFacts;
 use crate::composites::milestones::milestone_panel::MilestonePanel;
 use crate::composites::milestones::milestone_panel::progress;
 use crate::composites::navigation::group_list::{GroupList, GroupListGroup};
@@ -61,10 +67,14 @@ use crate::composites::projects::add_project_dialog::{
 };
 use crate::list_state::{self, rows_in_reach};
 use crate::pages::part::{Build, Counts, Part, Slot};
+use crate::runs;
 
 mod list;
+mod run;
 pub use list::ListCard;
 use list::{ListState, Reach};
+use run::RunUi;
+pub use run::{PreviewFacts, RunFacts};
 
 /// An issue row dragged in the milestone list.
 #[derive(Clone)]
@@ -102,6 +112,8 @@ pub struct ProjectView {
     pub details: HashMap<SharedString, IssueDetail>,
     /// What the status row says of the daemon.
     pub daemon: DaemonView,
+    /// Where the project's issues are on its tracker, such as `https://github.com/o/r/issues`.
+    pub issues_url: Option<SharedString>,
 }
 
 /// What the status row says of the daemon: whether it answers, whether a person holds it, since
@@ -162,6 +174,8 @@ pub struct Milestone {
     pub issues: Vec<IssueSummary>,
     /// The issues an agent works on, the most urgent first.
     pub work: Vec<WorkFacts>,
+    /// How a person ran it: its state, since when and the times set.
+    pub run: MilestoneRun,
 }
 
 /// A fact's value in the issue's pane.
@@ -412,6 +426,7 @@ pub struct HoldState {
 /// A toast: its message, and its intent, danger for a command the daemon did not do.
 #[derive(Clone, Debug, PartialEq)]
 struct Toasted {
+    title: Option<SharedString>,
     message: SharedString,
     intent: Intent,
 }
@@ -504,6 +519,9 @@ pub struct Project {
     told: Following,
     /// What the milestone list keeps, reads and has asked for.
     list: ListState,
+    /// What the page holds of how milestones are run: the state it shows before the daemon's
+    /// view does, the menu, the milestone in the right column and the times being typed.
+    run: RunUi,
 }
 
 /// Tells the daemon to follow a project or an issue (true), or to stop (false).
@@ -560,6 +578,7 @@ impl Project {
             following: Following::default(),
             told: Following::default(),
             list: ListState::default(),
+            run: RunUi::default(),
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -583,6 +602,7 @@ impl Project {
         self.dirty = true;
         self.blank = view.is_none();
         self.view = view.unwrap_or_default();
+        self.settle_runs();
         if !self.blank && !self.opened {
             self.opened = true;
             let first = self
@@ -904,6 +924,7 @@ impl Project {
             return false;
         }
         self.selected = Some(key.clone());
+        self.run.page = None;
         self.tab = tab;
         self.following.issue = self.view.details.get(key).and_then(|d| d.id.clone());
         self.dirty = true;
@@ -913,6 +934,7 @@ impl Project {
     /// Closes the pane.
     pub fn close(&mut self) {
         self.selected = None;
+        self.run.page = None;
         self.previous = None;
         self.previous_tab = None;
         self.left_at = None;
@@ -1159,10 +1181,12 @@ impl Project {
     pub fn sent(&mut self, answer: Result<String, String>) {
         self.toast = Some(match answer {
             Ok(text) => Toasted {
+                title: None,
                 message: text.into(),
                 intent: Intent::None,
             },
             Err(why) => Toasted {
+                title: None,
                 message: why.into(),
                 intent: Intent::Danger,
             },
@@ -1694,6 +1718,8 @@ struct RowFacts {
     /// Drawn as a row of a milestone's card, with what became of its move.
     card: bool,
     done: bool,
+    /// Drawn with its squares dimmed, as a row of a paused milestone.
+    paused: bool,
     moving: Option<Moving>,
 }
 
@@ -1735,6 +1761,7 @@ struct Parts {
     header: Option<Entity<Part<HeaderFacts>>>,
     status: Option<Entity<Part<StatusFacts>>>,
     pane: Option<Entity<Part<PaneFacts>>>,
+    milestone: Option<Entity<Part<MilestoneFacts>>>,
     board: Option<Entity<Part<BoardFacts>>>,
     cards: Keyed<CardFacts>,
     /// The board's layout and where a drag takes hold, which its cards draw in.
@@ -1863,7 +1890,7 @@ impl Project {
     }
 
     /// How often each part of the page has been drawn and its facts changed, by its id: `nav`,
-    /// `header`, `status`, `pane`, `board`, `groups`, `agent:PROJECT/AGENT`, `card:KEY`,
+    /// `header`, `status`, `pane`, `milestone`, `board`, `groups`, `agent:PROJECT/AGENT`, `card:KEY`,
     /// `panel:NAME` and `row:KEY`.
     pub fn part_counts(&self, cx: &App) -> BTreeMap<String, Counts> {
         fn one<F: Clone + PartialEq + 'static>(
@@ -1887,6 +1914,9 @@ impl Project {
         }
         if let Some(part) = &p.pane {
             one(&mut all, "pane".into(), part, cx);
+        }
+        if let Some(part) = &p.milestone {
+            one(&mut all, "milestone".into(), part, cx);
         }
         if let Some(part) = &p.board {
             one(&mut all, "board".into(), part, cx);
@@ -1977,6 +2007,20 @@ impl Project {
                 || pane_build(built, focus),
                 cx,
             );
+        }
+        match self.milestone_facts(clock::epoch_ms(cx)) {
+            Some(facts) => {
+                let built = page.clone();
+                keep(
+                    &mut self.parts.milestone,
+                    facts,
+                    drawing,
+                    Slot::Every,
+                    || run::milestone_build(built),
+                    cx,
+                );
+            }
+            None => self.parts.milestone = None,
         }
         let mode = (!self.blank).then_some(self.mode);
         if mode == Some(ViewMode::Board) {
@@ -2143,7 +2187,9 @@ impl Project {
 
     /// The list's panels and their issues' rows.
     fn sync_list(&mut self, page: &WeakEntity<Project>, drawing: bool, cx: &mut Context<Self>) {
-        let plan = self.grouping.table().is_none().then(|| self.plan());
+        let paused = self.paused_milestones();
+        let now_ms = clock::epoch_ms(cx);
+        let plan = self.grouping.table().is_none().then(|| self.plan(now_ms));
         let view = &self.view;
         let issues = view.milestones.iter().flat_map(|m| &m.issues);
         let key_width = key_column(issues.clone(), cx);
@@ -2155,6 +2201,7 @@ impl Project {
             table: RowTable::default(),
             card,
             done: issue.status == list_state::IssueStatus::Done,
+            paused: card && issue.milestone.as_ref().is_some_and(|m| paused.contains(m)),
             moving,
         };
         let (rows, panels): Listed = match (&plan, self.grouping.table()) {
@@ -2262,6 +2309,7 @@ impl Project {
                 f.selected = new.selected;
                 f.card = new.card;
                 f.done = new.done;
+                f.paused = new.paused;
                 f.moving = new.moving;
             },
             cx,
@@ -2736,6 +2784,56 @@ fn card_view(
     el = el.on_fold(move |_, cx| {
         fold.update(cx, |p, cx| p.toggle_fold(&folds, cx)).ok();
     });
+    let open = page.clone();
+    let opens = name.clone();
+    el = el.on_open(move |_, cx| {
+        open.update(cx, |p, cx| {
+            p.open_milestone(&opens);
+            p.changed(cx);
+        })
+        .ok();
+    });
+    let menu = page.clone();
+    let menus = name.clone();
+    el = el.on_menu(move |at, window, cx| {
+        menu.update(cx, |p, cx| {
+            p.open_run_menu(&menus, at, window, cx);
+            p.changed(cx);
+        })
+        .ok();
+    });
+    if let Some(run) = &card.run {
+        let look = match run.state {
+            RunState::WithGroup | RunState::Running => RunLook::Running,
+            RunState::Paused => RunLook::Paused,
+            RunState::Stopped => RunLook::Stopped,
+        };
+        let click = page.clone();
+        let clicks = name.clone();
+        el = el.run(Some(
+            RunButton::new(name.clone(), look, RunSize::Card)
+                .tooltip(run.tip.clone())
+                .on_click(move |_, cx| {
+                    click
+                        .update(cx, |p, cx| {
+                            p.click_run(&clicks, cx);
+                            p.changed(cx);
+                        })
+                        .ok();
+                })
+                .into_any_element(),
+        ));
+    }
+    if let Some(preview) = &card.preview {
+        el = el.preview(Some((
+            RunSquares::new(runs::squares(preview.until)).into_any_element(),
+            RunDots::new(
+                preview.until.and_then(runs::stage_of),
+                runs::dots(&preview.stages, preview.until),
+            )
+            .into_any_element(),
+        )));
+    }
     let moving = page.clone();
     let target = name.clone();
     el = el.drop(drop_hook::<DraggedMilestone>(
@@ -2823,6 +2921,7 @@ fn card_row(page: &WeakEntity<Project>, f: &RowFacts) -> AnyElement {
     )
     .selected(f.selected)
     .done(f.done)
+    .dimmed(f.paused)
     .moving(f.moving.clone());
     let open = opener(page);
     let key = issue.key.clone();
@@ -3126,6 +3225,8 @@ impl Render for Project {
 
         if let (Some(_), Some(pane)) = (self.shown(), &parts.pane) {
             shell = shell.side_fit(Part::view(pane, cx));
+        } else if let Some(milestone) = &parts.milestone {
+            shell = shell.side_fit(Part::view(milestone, cx));
         }
 
         let mut toaster = OverlayToaster::new();
@@ -3137,6 +3238,7 @@ impl Render for Project {
             let page = page.clone();
             toaster = toaster.child(
                 Toast::new(toast.message.clone())
+                    .title(toast.title.clone())
                     .icon(icon)
                     .intent(toast.intent)
                     .on_dismiss(move |_: &mut Window, cx: &mut App| {
@@ -3186,6 +3288,7 @@ impl Render for Project {
         shell
             .children(refine)
             .children(add)
+            .children(self.run_menu_view(&page))
             .child(toaster)
             .into_any_element()
     }

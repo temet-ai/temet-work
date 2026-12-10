@@ -538,16 +538,21 @@ fn variant(command: &Command) -> usize {
         Command::Offerings => 67,
         Command::OverturnOffering { .. } => 68,
         Command::Pull { .. } => 69,
-        Command::Hear => 70,
-        Command::Heard { .. } => 71,
-        Command::WatchSummary => 72,
-        Command::Follow { .. } => 73,
-        Command::Unfollow { .. } => 74,
+        Command::RunMilestone { .. } => 70,
+        Command::PauseMilestone { .. } => 71,
+        Command::ResumeMilestone { .. } => 72,
+        Command::StopMilestone { .. } => 73,
+        Command::CancelMilestoneAt { .. } => 74,
+        Command::Hear => 75,
+        Command::Heard { .. } => 76,
+        Command::WatchSummary => 77,
+        Command::Follow { .. } => 78,
+        Command::Unfollow { .. } => 79,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 70;
+const VARIANTS: usize = 75;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -906,6 +911,32 @@ fn one_of_each() -> Vec<Command> {
             repo: "ankh-morpork/watch".into(),
             number: 12,
             sha: "c0ffee1".into(),
+        },
+        Command::RunMilestone {
+            project: ankh.clone(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            until: None,
+            at_ms: None,
+        },
+        Command::PauseMilestone {
+            project: ankh.clone(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            at_ms: None,
+        },
+        Command::ResumeMilestone {
+            project: ankh.clone(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            at_ms: None,
+        },
+        Command::StopMilestone {
+            project: ankh.clone(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            at_ms: None,
+        },
+        Command::CancelMilestoneAt {
+            project: ankh.clone(),
+            milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
+            action: temet_work_core::milestone_run::Action::Pause,
         },
     ];
     assert_eq!(

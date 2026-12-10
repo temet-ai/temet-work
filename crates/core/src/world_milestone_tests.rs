@@ -1,0 +1,380 @@
+//! A person's run of a milestone: a paused or stopped one starts nothing new, a run to a stage
+//! stops there, a hold wins, the kept order is followed, and a time set for an action takes
+//! effect once.
+
+use super::*;
+use crate::milestone_run::{Action, RunState};
+use crate::records::Record;
+use crate::view::StageWord;
+
+const WATCH: &str = "ankh-morpork/watch";
+
+fn pid() -> ProjectId {
+    ProjectId::new(WATCH)
+}
+
+fn hog() -> MilestoneId {
+    MilestoneId::new("Hogswatch")
+}
+
+fn wi(key: &str) -> IssueId {
+    IssueId::new(WATCH, key)
+}
+
+fn wsync(key: &str, milestone: &str, order: u64) -> Event {
+    Event::IssueSynced {
+        issue: wi(key),
+        title: format!("issue {key}"),
+        milestone: Some(MilestoneId::new(milestone)),
+        depends_on: vec![],
+        order,
+        closed: false,
+    }
+}
+
+fn wrefiner(key: &str) -> Effect {
+    Effect::StartAgent {
+        group: GroupId::new("watch"),
+        role: Role::Refiner,
+        issue: wi(key),
+        folder: None,
+    }
+}
+
+fn wstarted(agent: &str, role: Role, key: &str) -> Event {
+    Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: AgentId::new(agent),
+        group: GroupId::new("watch"),
+        role,
+        issue: Some(wi(key)),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    }
+}
+
+fn wchecks(key: &str) -> Event {
+    Event::ChecksFinished {
+        issue: wi(key),
+        passed: true,
+        failing: vec![],
+        on_main: Vec::new(),
+    }
+}
+
+/// The night watch taking Hogswatch and Soul Cake of `ankh-morpork/watch`, refining `at_once`
+/// issues at a time, with two folders.
+fn city(at_once: usize) -> World {
+    let (w, _) = World::replay(&[
+        Event::ProjectAdded {
+            project: pid(),
+            tracker: "fake".into(),
+            name: "watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![pid()],
+            areas: Vec::new(),
+            milestones: vec![hog(), MilestoneId::new("Soul Cake")],
+            refining_at_once: at_once,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        Event::FolderAdded {
+            folder: FolderId::new("w1"),
+            project: pid(),
+            machine: MachineId::new("morpork"),
+            path: "/srv/watch/w1".into(),
+            kind: Default::default(),
+        },
+    ]);
+    w
+}
+
+fn ran(action: Action, until: Option<StageWord>) -> Event {
+    Event::MilestoneRunSet {
+        project: pid(),
+        milestone: hog(),
+        action,
+        until,
+    }
+}
+
+fn run_of(w: &World) -> crate::milestone_run::MilestoneRun {
+    crate::view::View::new(w, &BTreeMap::new())
+        .milestones
+        .into_iter()
+        .find(|m| m.id == hog())
+        .map(|m| m.run)
+        .expect("Hogswatch is listed")
+}
+
+fn person(w: &World, command: &Command) -> Result<Vec<Event>, String> {
+    w.events(None, command)
+}
+
+fn command_of(action: Action, at_ms: Option<u64>) -> Command {
+    let (project, milestone) = (pid(), hog());
+    match action {
+        Action::Run => Command::RunMilestone {
+            project,
+            milestone,
+            until: None,
+            at_ms,
+        },
+        Action::Resume => Command::ResumeMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+        Action::Pause => Command::PauseMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+        Action::Stop => Command::StopMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+    }
+}
+
+#[test]
+fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_and_a_stopped_one_waits()
+ {
+    let mut w = city(3);
+    assert_eq!(w.apply(&wsync("1", "Hogswatch", 1)), vec![wrefiner("1")]);
+    w.apply(&Event::PlanWritten {
+        issue: wi("1"),
+        plan: crate::model::Plan::default(),
+    });
+    w.apply(&wstarted("author-1", Role::Author, "1"));
+    w.apply(&Event::MilestoneActionSet {
+        project: pid(),
+        milestone: hog(),
+        action: Action::Stop,
+        until: None,
+        at_ms: 9_000,
+    });
+    assert!(w.apply(&ran(Action::Pause, None)).is_empty());
+    assert!(waited_on(&w, "author-1"), "the agent at work goes on");
+    assert_eq!(w.missing(), Missing::default());
+    let run = run_of(&w);
+    assert_eq!(run.state, RunState::Paused);
+    assert_eq!(run.pending[&Action::Stop].at_ms, 9_000);
+    assert_eq!(w.apply(&wsync("2", "Hogswatch", 2)), vec![], "no refiner");
+    assert_eq!(
+        crate::text::issue_stage(&w, &w.issues[&wi("2")]),
+        "new, Hogswatch is paused"
+    );
+    assert_eq!(
+        w.apply(&wsync("3", "Soul Cake", 3)),
+        vec![wrefiner("3")],
+        "another milestone's issue starts"
+    );
+    assert_eq!(w.apply(&ran(Action::Resume, None)), vec![wrefiner("2")]);
+    assert_eq!(run_of(&w).state, RunState::Running);
+
+    let mut w = city(1);
+    w.apply(&wsync("1", "Hogswatch", 1));
+    w.apply(&Event::PlanWritten {
+        issue: wi("1"),
+        plan: crate::model::Plan::default(),
+    });
+    w.apply(&wstarted("author-1", Role::Author, "1"));
+    w.apply(&ran(Action::Run, Some(StageWord::InReview)));
+    w.apply(&Event::PullRequestReady {
+        issue: wi("1"),
+        pull: Some("57".into()),
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    });
+    w.apply(&wchecks("1"));
+    assert_eq!(
+        w.missing().start,
+        vec![Effect::StartReview {
+            issue: wi("1"),
+            round: 1
+        }],
+        "up to review is run"
+    );
+    w.apply(&wstarted("reviewer-1", Role::Reviewer, "1"));
+    let approved = w.apply(&Event::ReviewFinished {
+        issue: wi("1"),
+        round: 1,
+        verdict: Verdict::Approve,
+        failed: None,
+        open: None,
+    });
+    assert!(
+        !approved.contains(&Effect::Merge { issue: wi("1") }),
+        "{approved:?}"
+    );
+    assert_eq!(w.issues[&wi("1")].stage, Stage::Merging);
+    assert_eq!(w.missing(), Missing::default(), "it waits after review");
+    assert_eq!(run_of(&w).until, Some(StageWord::InReview));
+    w.apply(&ran(Action::Run, Some(StageWord::Merging)));
+    assert_eq!(w.missing().start, vec![Effect::Merge { issue: wi("1") }]);
+
+    let mut w = city(1);
+    w.apply(&ran(Action::Run, None));
+    w.apply(&Event::Held);
+    assert_eq!(
+        w.apply(&wsync("1", "Hogswatch", 1)),
+        vec![],
+        "a held daemon starts nothing in a running milestone"
+    );
+    assert_eq!(w.apply(&Event::Resumed), vec![wrefiner("1")]);
+
+    let mut w = city(1);
+    w.apply(&ran(Action::Stop, None));
+    assert_eq!(w.apply(&wsync("1", "Hogswatch", 1)), vec![], "it waits");
+    assert_eq!(run_of(&w).state, RunState::Stopped);
+    assert_eq!(w.apply(&ran(Action::Run, None)), vec![wrefiner("1")]);
+}
+
+#[test]
+fn issues_start_in_the_kept_order_and_a_time_set_for_an_action_takes_effect_once_until_cancelled() {
+    let mut w = city(3);
+    w.apply(&ran(Action::Pause, None));
+    for (key, order) in [("1", 1), ("2", 2), ("3", 3)] {
+        w.apply(&wsync(key, "Hogswatch", order));
+    }
+    let record = |version: u64, body: serde_json::Value| Event::RecordSet {
+        record: Record {
+            project: pid(),
+            kind: "order".into(),
+            key: "issues/Hogswatch".into(),
+            version,
+            at_ms: 0,
+            body: Some(body),
+        },
+    };
+    w.apply(&record(1, serde_json::json!([3, 1, 2])));
+    assert_eq!(
+        w.apply(&ran(Action::Resume, None)),
+        vec![wrefiner("3"), wrefiner("1"), wrefiner("2")],
+        "the kept order, not the tracker's"
+    );
+
+    let mut w = city(1);
+    w.apply(&wsync("1", "Hogswatch", 1));
+    assert_eq!(w.milestone_due_ms(0), None, "nothing is pending");
+    let set = |action: Action, at_ms: u64| Event::MilestoneActionSet {
+        project: pid(),
+        milestone: hog(),
+        action,
+        until: None,
+        at_ms,
+    };
+    w.apply(&set(Action::Pause, 5_000));
+    w.apply(&set(Action::Stop, 7_000));
+    assert_eq!(w.milestone_due_ms(1_000), Some(5_000));
+    assert!(w.milestone_actions_due(4_999).is_empty());
+    let due = w.milestone_actions_due(5_000);
+    assert_eq!(due.len(), 1);
+    w.apply_at(5_000, &due[0]);
+    assert_eq!(run_of(&w).state, RunState::Paused);
+    assert_eq!(run_of(&w).since_ms, Some(5_000));
+    assert!(w.milestone_actions_due(6_999).is_empty(), "once");
+    assert_eq!(w.milestone_due_ms(5_000), Some(7_000));
+    let cancel = Command::CancelMilestoneAt {
+        project: pid(),
+        milestone: hog(),
+        action: Action::Stop,
+    };
+    let events = person(&w, &cancel).expect("a time is set");
+    for event in &events {
+        w.apply(event);
+    }
+    assert!(w.milestone_actions_due(u64::MAX).is_empty());
+    assert_eq!(w.milestone_due_ms(0), None);
+    assert_eq!(run_of(&w).state, RunState::Paused);
+}
+
+#[test]
+fn a_milestone_command_is_a_persons_and_refused_where_it_changes_nothing() {
+    let mut w = city(1);
+    w.apply(&wsync("1", "Hogswatch", 1));
+    w.apply(&ran(Action::Pause, None));
+    let agent = AgentId::new("author-1");
+    let at = |action| command_of(action, Some(1));
+    let mut unknown_project = command_of(Action::Pause, None);
+    if let Command::PauseMilestone { project, .. } = &mut unknown_project {
+        *project = ProjectId::new("sto-lat/watch");
+    }
+    let mut unknown_milestone = command_of(Action::Pause, None);
+    if let Command::PauseMilestone { milestone, .. } = &mut unknown_milestone {
+        *milestone = MilestoneId::new("Soul Cake Tuesday");
+    }
+    let until_done = Command::RunMilestone {
+        project: pid(),
+        milestone: hog(),
+        until: Some(StageWord::Done),
+        at_ms: None,
+    };
+    let none_set = Command::CancelMilestoneAt {
+        project: pid(),
+        milestone: hog(),
+        action: Action::Stop,
+    };
+    let cases: [(Option<&AgentId>, Command, Option<&str>); 8] = [
+        (
+            Some(&agent),
+            command_of(Action::Run, None),
+            Some("is a person's"),
+        ),
+        (None, unknown_project, Some("there is no project")),
+        (None, unknown_milestone, Some("has no milestone")),
+        (
+            None,
+            command_of(Action::Pause, None),
+            Some("already paused"),
+        ),
+        (None, until_done, Some("a run goes up to")),
+        (None, none_set, Some("has no time set")),
+        (None, command_of(Action::Stop, None), None),
+        (None, command_of(Action::Resume, None), None),
+    ];
+    for (by, command, says) in cases {
+        let got = w.events(by, &command);
+        match says {
+            None => assert!(got.is_ok(), "{command:?}: {got:?}"),
+            Some(says) => {
+                let why = got.expect_err(&format!("{command:?}"));
+                assert!(why.contains(says), "{command:?}: {why}");
+            }
+        }
+    }
+    assert!(
+        person(&w, &at(Action::Pause)).is_ok(),
+        "a time may be set on a paused one"
+    );
+    w.apply(&ran(Action::Run, None));
+    assert!(
+        person(&w, &command_of(Action::Resume, None))
+            .expect_err("not paused")
+            .contains("is not paused")
+    );
+    w.apply(&ran(Action::Stop, None));
+    assert!(
+        person(&w, &command_of(Action::Stop, None))
+            .expect_err("stopped")
+            .contains("already stopped")
+    );
+}

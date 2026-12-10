@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div,
+    App, ElementId, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, SharedString, Styled, Window, div,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::{Sizable, Size as LibrarySize};
@@ -15,6 +15,8 @@ use crate::components::controls::text_area::{Field, OnChange, field_box};
 use crate::components::labels::icon::{Icon, IconName};
 use crate::theme::look::{self, State};
 use crate::theme::{Intent, colour, size, text};
+
+type OnEscape = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The field's size: medium, or small, as a filter in a panel's header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub struct InputGroup {
     fill: bool,
     disabled: bool,
     on_change: Option<OnChange>,
+    on_enter: Option<OnChange>,
+    on_escape: Option<OnEscape>,
 }
 
 impl InputGroup {
@@ -53,6 +57,8 @@ impl InputGroup {
             fill: false,
             disabled: false,
             on_change: None,
+            on_enter: None,
+            on_escape: None,
         }
     }
 
@@ -102,6 +108,21 @@ impl InputGroup {
         self
     }
 
+    /// Called with the text when the person presses Enter in the field.
+    pub fn on_enter(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_enter = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called when the person presses Escape in the field.
+    pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_escape = Some(Rc::new(handler));
+        self
+    }
+
     /// Called with the text each time the person changes it.
     pub fn on_change(
         mut self,
@@ -121,7 +142,7 @@ impl RenderOnce for InputGroup {
         let input: Entity<InputState> = Field::keyed(
             self.id.clone(),
             value,
-            self.on_change,
+            (self.on_change, self.on_enter),
             window,
             cx,
             move |window, cx| {
@@ -187,6 +208,13 @@ impl RenderOnce for InputGroup {
             .child(field);
         if self.fill {
             el = el.w_full();
+        }
+        if let Some(handler) = self.on_escape {
+            el = el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    handler(window, cx);
+                }
+            });
         }
         el
     }

@@ -10,7 +10,7 @@ use gpui::{
 use crate::components::labels::spans::CHECK_LINES;
 use crate::components::look::{code, type_of, under};
 use crate::theme::look::{self, State};
-use crate::theme::{Intent, colour, text};
+use crate::theme::{Hue, Intent, colour, text};
 
 /// What the text is, which sets how it draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,8 @@ pub enum TextRole {
     Count,
     /// Text in the danger colour, such as a hold that failed.
     Danger,
+    /// Text in the accent, such as a time set for a milestone.
+    Accent,
     /// An issue's title: up to two lines, then an ellipsis.
     Title,
     /// A check's done-when while it is shut: its first [`CHECK_LINES`] lines, the last ending
@@ -95,6 +97,7 @@ pub(crate) fn in_role<E: Styled>(el: E, role: TextRole, cx: &App) -> E {
             .font_weight(text::normal_weight(cx))
             .text_color(colour::muted(cx)),
         TextRole::Danger => el.text_color(colour::intent_text(cx, Intent::Danger)),
+        TextRole::Accent => el.text_color(colour::hue_text(cx, Hue::Accent)),
         TextRole::Title => type_of(
             el,
             &look::get(cx, "IssueTable", "tm-issue-title tm-issues", rest),

@@ -3799,6 +3799,9 @@ mod scope;
 #[path = "world_hold_tests.rs"]
 mod hold;
 
+#[path = "world_milestone_tests.rs"]
+mod milestone;
+
 #[path = "world_disk_tests.rs"]
 mod disk;
 

@@ -19,6 +19,12 @@ pub const RECORD_BYTES: usize = 64 * 1024;
 /// holds in memory to keep it.
 pub const TEXT_BYTES: usize = 16_000_000;
 
+/// The kind of the records that keep the order of a milestone's issues.
+pub const ORDER_KIND: &str = "order";
+
+/// What the key of such a record starts with; the milestone follows.
+pub const ORDER_ISSUES: &str = "issues/";
+
 /// The most characters a kind or a key holds.
 pub const NAME_CHARS: usize = 100;
 
@@ -322,6 +328,7 @@ impl World {
             .get(&at)
             .is_none_or(|kept| kept.version < record.version)
         {
+            self.keep_order_list(record);
             self.records.insert(
                 at,
                 Record {
@@ -340,7 +347,36 @@ impl World {
         let at = (project.clone(), kind.to_string(), key.to_string());
         if self.records.get(&at).is_some_and(|r| r.version <= version) {
             self.records.remove(&at);
+            self.order_lists.remove(&(project.clone(), key.to_string()));
         }
+    }
+
+    /// Reads the issue numbers of an `order` record of `issues/…` into [`World::order_lists`]: a
+    /// body that is no list of numbers or words keeps none.
+    pub(crate) fn keep_order_list(&mut self, record: &Record) {
+        if record.kind != ORDER_KIND || !record.key.starts_with(ORDER_ISSUES) {
+            return;
+        }
+        let Some(body) = &record.body else {
+            return;
+        };
+        let list: Vec<String> = body
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| match v {
+                        serde_json::Value::Number(n) => Some(n.to_string()),
+                        serde_json::Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.order_lists.insert(
+            (record.project.clone(), record.key.clone()),
+            (record.version, list),
+        );
     }
 
     /// Keeps a text's version and time, unless a newer one is kept.
