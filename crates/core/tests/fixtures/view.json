@@ -27,21 +27,39 @@
       "id": "The Clacks",
       "done": 0,
       "total": 1,
-      "due": null
+      "due": null,
+      "run": {
+        "state": "with_group",
+        "since_ms": null,
+        "until": null,
+        "pending": {}
+      }
     },
     {
       "project": "watch",
       "id": "Snuff",
       "done": 0,
       "total": 0,
-      "due": null
+      "due": null,
+      "run": {
+        "state": "with_group",
+        "since_ms": null,
+        "until": null,
+        "pending": {}
+      }
     },
     {
       "project": "watch",
       "id": "The Clacks",
       "done": 2,
       "total": 6,
-      "due": "2026-12-12"
+      "due": "2026-12-12",
+      "run": {
+        "state": "with_group",
+        "since_ms": null,
+        "until": null,
+        "pending": {}
+      }
     }
   ],
   "groups": [

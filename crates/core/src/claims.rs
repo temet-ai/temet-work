@@ -237,6 +237,7 @@ impl World {
             | ObjectKey::ProjectFile(p)
             | ObjectKey::Milestones(p)
             | ObjectKey::Channel(p)
+            | ObjectKey::MilestoneRun(p, _)
             | ObjectKey::Lease(p, _, _)
             | ObjectKey::CaseProject(p)
             | ObjectKey::Case(p, _)

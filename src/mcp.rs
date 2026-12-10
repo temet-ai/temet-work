@@ -38,6 +38,66 @@ fn agent_field() -> Value {
     json!({"type": "string", "description": "The agent's id, such as author-3."})
 }
 
+fn milestone_project_field() -> Value {
+    json!({"type": "string", "description": "The project or area id."})
+}
+
+fn milestone_field() -> Value {
+    json!({"type": "string", "description": "The milestone's name."})
+}
+
+fn milestone_time_field() -> Value {
+    json!({"type": "string", "description": "hh:mm (the next such time) or yyyy-mm-dd hh:mm, in this machine's local time; left out, it happens now."})
+}
+
+/// The milestone commands: `name` is the tool's name after `milestone_`.
+fn milestone(name: &str, args: &Value) -> Result<Command, String> {
+    use temet_work_core::ids::MilestoneId;
+    use temet_work_core::milestone_run::{Action, parse_at};
+    let project = ProjectId::new(text(args, "project")?);
+    let milestone = MilestoneId::new(text(args, "milestone")?);
+    let at_ms = match args.get("at").and_then(Value::as_str) {
+        Some(t) => Some(parse_at(
+            t,
+            crate::now_ms(),
+            crate::cli::local_offset_secs()?,
+        )?),
+        None => None,
+    };
+    Ok(match name {
+        "run" => Command::RunMilestone {
+            project,
+            milestone,
+            until: args
+                .get("until")
+                .and_then(Value::as_str)
+                .map(StageWord::parse)
+                .transpose()?,
+            at_ms,
+        },
+        "pause" => Command::PauseMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+        "resume" => Command::ResumeMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+        "stop" => Command::StopMilestone {
+            project,
+            milestone,
+            at_ms,
+        },
+        _ => Command::CancelMilestoneAt {
+            project,
+            milestone,
+            action: Action::parse(&text(args, "action")?)?,
+        },
+    })
+}
+
 fn target_field() -> Value {
     json!({"type": "string", "description": "global, an area or project id, a milestone as project:Milestone name, or an issue as project#key."})
 }
@@ -349,6 +409,36 @@ fn tools() -> Vec<Tool> {
             description: "A person's: take a running agent off the issue it works on and stop its session at once. Its commands for the issue are refused from then on; once it has ended the issue gets a fresh agent of that role if its stage still needs one (an author in the issue's own folders). Works on a paused issue too. Refused from an agent.",
             acts: true,
             schema: json!({"type": "object", "properties": {"issue": issue_field(), "agent": agent_field()}, "required": ["issue", "agent"]}),
+        },
+        Tool {
+            name: "milestone_run",
+            description: "A person's: run a milestone. The loop takes its open issues in the order a person kept them, as many at once as the group allows; until names the last stage it runs (refining, working, in_review or merging), after which an issue waits for a person. Lifts a pause or a stop. at sets it for a time, hh:mm or yyyy-mm-dd hh:mm in this machine's local time. A hold wins over a run. Refused from an agent.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "until": {"type": "string", "enum": ["refining", "working", "in_review", "merging"]}, "at": milestone_time_field()}, "required": ["project", "milestone"]}),
+        },
+        Tool {
+            name: "milestone_pause",
+            description: "A person's: pause a milestone. Nothing new starts on its issues; agents at work go on. at sets it for a time. Refused from an agent, and for a milestone already paused or stopped.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "at": milestone_time_field()}, "required": ["project", "milestone"]}),
+        },
+        Tool {
+            name: "milestone_resume",
+            description: "A person's: lift a milestone's pause, so it goes on where it was. at sets it for a time. Refused from an agent, and for a milestone that is not paused.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "at": milestone_time_field()}, "required": ["project", "milestone"]}),
+        },
+        Tool {
+            name: "milestone_stop",
+            description: "A person's: stop a milestone. Its open issues wait for a person; agents at work finish their stage and start no next one. at sets it for a time. Refused from an agent, and for a milestone already stopped.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "at": milestone_time_field()}, "required": ["project", "milestone"]}),
+        },
+        Tool {
+            name: "milestone_cancel",
+            description: "A person's: take back the time set for an action on a milestone. Refused from an agent, and when none is set.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "action": {"type": "string", "enum": ["run", "resume", "pause", "stop"]}}, "required": ["project", "milestone", "action"]}),
         },
         Tool {
             name: "file",
@@ -852,6 +942,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
+        name if name.starts_with("milestone_") => milestone(&name["milestone_".len()..], args)?,
         "stop" => Command::Stop {
             agent: AgentId::new(text(args, "agent")?),
         },
@@ -1044,6 +1135,7 @@ mod tests {
             move_is_offered_at_act_only_and_becomes_the_command_lines,
             refine_is_offered_at_act_only_and_becomes_the_command_lines,
             hold_and_resume_are_offered_at_act_only_and_become_the_command_lines,
+            the_milestone_tools_are_offered_at_act_only_and_become_the_command_lines,
             stop_and_start_are_offered_at_act_only_and_become_the_command_lines,
             assign_and_unassign_are_offered_at_act_only_and_become_the_command_lines,
             file_and_investigated_become_the_same_requests_the_command_line_sends,
@@ -1080,7 +1172,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 43);
+        assert_eq!(names(Level::Act).len(), 48);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1488,6 +1580,68 @@ mod tests {
             assert!(names(Level::Act).contains(&name.to_string()));
             assert!(!names(Level::Read).contains(&name.to_string()));
         }
+    }
+
+    fn the_milestone_tools_are_offered_at_act_only_and_become_the_command_lines() {
+        use temet_work_core::ids::MilestoneId;
+        use temet_work_core::milestone_run::Action;
+        let (project, milestone) = (ProjectId::new("watch"), MilestoneId::new("Hogswatch"));
+        let both = json!({"project": "watch", "milestone": "Hogswatch"});
+        let with = |key: &str, value: &str| {
+            let mut args = both.clone();
+            args[key] = json!(value);
+            args
+        };
+        let calls = [
+            ("milestone_run", with("until", "in_review")),
+            ("milestone_pause", both.clone()),
+            ("milestone_resume", both.clone()),
+            ("milestone_stop", both.clone()),
+            ("milestone_cancel", with("action", "pause")),
+        ];
+        let mut sent = Vec::new();
+        for (name, args) in &calls {
+            call(Level::Act, name, args.clone(), &mut sent);
+            assert!(names(Level::Act).contains(&name.to_string()));
+            assert!(!names(Level::Read).contains(&name.to_string()));
+        }
+        let commands: Vec<_> = sent.iter().map(|r| r.command.clone()).collect();
+        let (p, m) = (project, milestone);
+        assert_eq!(
+            commands,
+            [
+                Command::RunMilestone {
+                    project: p.clone(),
+                    milestone: m.clone(),
+                    until: Some(StageWord::InReview),
+                    at_ms: None
+                },
+                Command::PauseMilestone {
+                    project: p.clone(),
+                    milestone: m.clone(),
+                    at_ms: None
+                },
+                Command::ResumeMilestone {
+                    project: p.clone(),
+                    milestone: m.clone(),
+                    at_ms: None
+                },
+                Command::StopMilestone {
+                    project: p.clone(),
+                    milestone: m.clone(),
+                    at_ms: None
+                },
+                Command::CancelMilestoneAt {
+                    project: p,
+                    milestone: m,
+                    action: Action::Pause
+                },
+            ]
+        );
+        let mut none = Vec::new();
+        let bad = call(Level::Act, "milestone_pause", with("at", "soon"), &mut none);
+        assert_eq!(bad["result"]["isError"], true);
+        assert!(none.is_empty(), "a time that is none is not sent");
     }
 
     fn stop_and_start_are_offered_at_act_only_and_become_the_command_lines() {

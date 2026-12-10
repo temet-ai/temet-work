@@ -338,7 +338,13 @@ impl Shared {
                 ));
             }
         }
-        if let Command::BuildCases { project } = command {
+        if let Command::BuildCases { project }
+        | Command::RunMilestone { project, .. }
+        | Command::PauseMilestone { project, .. }
+        | Command::ResumeMilestone { project, .. }
+        | Command::StopMilestone { project, .. }
+        | Command::CancelMilestoneAt { project, .. } = command
+        {
             let on = Stream::Project(project.clone());
             if !world.writes(&on) {
                 let holder = self.claims.others.get(&on).map_or("another daemon", |d| d);

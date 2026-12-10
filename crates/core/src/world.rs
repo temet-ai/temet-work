@@ -20,6 +20,7 @@ use crate::model::{
 };
 use crate::placement::Unlisted;
 use crate::settings::{self, FILE, Scope, Value};
+use crate::stream::Stream;
 use crate::tests_changed::TestReport;
 use crate::view::StateWord;
 
@@ -227,6 +228,12 @@ pub struct World {
     /// applied at ([`World::apply_at`]). None while the daemon is not held, and
     /// in a world replayed without times.
     pub held_since: Option<u64>,
+    /// How a person ran each milestone ([`crate::milestone_run`]), by project or area and name. A
+    /// milestone not listed is worked with its group. A hold wins over any of them.
+    pub milestone_runs: BTreeMap<(ProjectId, MilestoneId), crate::milestone_run::MilestoneRun>,
+    /// The issue numbers each `order` record of `issues/…` keeps, by project and key, with the
+    /// record's version: the order a person gave the issues of a milestone ([`World::kept_place`]).
+    pub order_lists: BTreeMap<(ProjectId, String), (u64, Vec<String>)>,
     /// The agents a person stopped (`temet-work stop AGENT`), each with when, in milliseconds since
     /// 1970 ([`World::apply_at`]; none in a world replayed without times). Nothing waits on or is
     /// told to such an agent, its stop is asked for until it ends, and it stays stopped after a restart of its issue.
@@ -521,6 +528,18 @@ impl World {
         self.note_activity(event, Some(at_ms));
         if *event == Event::Held && self.held_since.is_none() {
             self.held_since = Some(at_ms);
+        }
+        if let Event::MilestoneRunSet {
+            project, milestone, ..
+        }
+        | Event::MilestoneActionDue {
+            project, milestone, ..
+        } = event
+            && let Some(run) = self
+                .milestone_runs
+                .get_mut(&(project.clone(), milestone.clone()))
+        {
+            run.since_ms.get_or_insert(at_ms);
         }
         match event {
             Event::WriteAsked { id, .. } => {
@@ -2249,6 +2268,58 @@ impl World {
                 self.held = false;
                 self.held_since = None;
             }
+            Event::MilestoneRunSet {
+                project,
+                milestone,
+                action,
+                until,
+            }
+            | Event::MilestoneActionDue {
+                project,
+                milestone,
+                action,
+                until,
+            } => {
+                let run = self
+                    .milestone_runs
+                    .entry((project.clone(), milestone.clone()))
+                    .or_default();
+                if matches!(event, Event::MilestoneActionDue { .. }) {
+                    run.pending.remove(action);
+                }
+                run.act(*action, *until, None);
+            }
+            Event::MilestoneActionSet {
+                project,
+                milestone,
+                action,
+                until,
+                at_ms,
+            } => {
+                self.milestone_runs
+                    .entry((project.clone(), milestone.clone()))
+                    .or_default()
+                    .pending
+                    .insert(
+                        *action,
+                        crate::milestone_run::Pending {
+                            at_ms: *at_ms,
+                            until: *until,
+                        },
+                    );
+            }
+            Event::MilestoneActionCancelled {
+                project,
+                milestone,
+                action,
+            } => {
+                if let Some(run) = self
+                    .milestone_runs
+                    .get_mut(&(project.clone(), milestone.clone()))
+                {
+                    run.pending.remove(action);
+                }
+            }
             Event::ChannelChanged { project, channel } => {
                 if self.projects.contains_key(project) {
                     match channel {
@@ -2477,6 +2548,8 @@ impl World {
             .collect();
         for p in gone {
             if let Some(left) = self.projects.remove(&p) {
+                self.milestone_runs.retain(|(project, _), _| *project != p);
+                self.order_lists.retain(|(project, _), _| *project != p);
                 self.gone.insert(p.clone(), left);
             }
             self.settings.retain(|(scope, _, _), e| {
@@ -3449,14 +3522,34 @@ impl World {
     }
 
     /// The order a group takes issues in: its milestones first to last, then the
-    /// tracker's order, then the key.
-    pub(crate) fn rank(group: &Group, issue: &Issue) -> (usize, u64, String) {
+    /// order a person kept ([`World::kept_place`]), then the tracker's order, then the key.
+    pub(crate) fn rank(&self, group: &Group, issue: &Issue) -> (usize, usize, u64, String) {
         let milestone = issue
             .milestone
             .as_ref()
             .and_then(|m| group.milestones.iter().position(|g| g == m))
             .unwrap_or(usize::MAX);
-        (milestone, issue.order, issue.id.key.clone())
+        (
+            milestone,
+            self.kept_place(issue),
+            issue.order,
+            issue.id.key.clone(),
+        )
+    }
+
+    /// The issue's place in the order a person kept: its position in the newest `order` list of
+    /// `issues/…` that names its number; none named leaves it after every one that is.
+    pub(crate) fn kept_place(&self, issue: &Issue) -> usize {
+        self.order_lists
+            .iter()
+            .filter(|((project, _), _)| *project == issue.id.project)
+            .filter_map(|(_, (version, list))| {
+                list.iter()
+                    .position(|n| *n == issue.id.key)
+                    .map(|at| (*version, at))
+            })
+            .max_by_key(|(version, _)| *version)
+            .map_or(usize::MAX, |(_, at)| at)
     }
 
     /// Whether `issue` has left the scope of the group that took it: the group no
@@ -3476,9 +3569,50 @@ impl World {
     /// or the daemon is held ([`World::held`]), before any of its pull requests
     /// merged.
     pub fn paused(&self, issue: &Issue) -> bool {
-        (self.held || self.out_of_scope(issue))
+        (self.held || self.out_of_scope(issue) || self.milestone_blocks(issue))
             && issue.merged.is_empty()
             && issue.stage != Stage::Done
+    }
+
+    /// Whether the run of the issue's milestone keeps it from going on: the milestone is paused or
+    /// stopped, or runs to a stage the issue is past ([`crate::milestone_run::MilestoneRun`]).
+    pub fn milestone_blocks(&self, issue: &Issue) -> bool {
+        issue.milestone.as_ref().is_some_and(|m| {
+            self.milestone_runs
+                .get(&(issue.id.project.clone(), m.clone()))
+                .is_some_and(|run| run.blocks(issue.stage))
+        })
+    }
+
+    /// The actions set for a time that this daemon fires at `now_ms`: those whose time has come,
+    /// on a project whose stream it writes, as the events that do them.
+    pub fn milestone_actions_due(&self, now_ms: u64) -> Vec<Event> {
+        let mut due = Vec::new();
+        for ((project, milestone), run) in &self.milestone_runs {
+            if !self.writes(&Stream::Project(project.clone())) {
+                continue;
+            }
+            for (action, p) in run.pending.iter().filter(|(_, p)| p.at_ms <= now_ms) {
+                due.push(Event::MilestoneActionDue {
+                    project: project.clone(),
+                    milestone: milestone.clone(),
+                    action: *action,
+                    until: p.until,
+                });
+            }
+        }
+        due
+    }
+
+    /// The earliest time after `now_ms` an action set for a time is due on a project this daemon
+    /// writes; none while nothing is pending.
+    pub fn milestone_due_ms(&self, now_ms: u64) -> Option<u64> {
+        self.milestone_runs
+            .iter()
+            .filter(|((project, _), _)| self.writes(&Stream::Project(project.clone())))
+            .flat_map(|(_, run)| run.pending.values().map(|p| p.at_ms))
+            .filter(|at| *at > now_ms)
+            .min()
     }
 
     /// Whether `effect` starts or tells an agent, or asks for a merge, on a paused
@@ -3610,7 +3744,7 @@ impl World {
                     && (i.group.as_ref() == Some(&group.id) || self.in_scope(group, i))
             })
             .collect();
-        open.sort_by_key(|i| Self::rank(group, i));
+        open.sort_by_key(|i| self.rank(group, i));
         self.dependencies_first(open)
             .into_iter()
             .enumerate()
@@ -3778,6 +3912,7 @@ impl World {
                 .values()
                 .filter(|i| i.stage == Stage::New && i.group.is_none() && self.takes(group, i))
                 .filter(|i| !self.stopped_issues.contains_key(&i.id))
+                .filter(|i| !self.milestone_blocks(i))
                 .collect();
             let order = self.order(group);
             new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
@@ -3815,6 +3950,7 @@ impl World {
                     i.stage == Stage::Ready
                         && self.stage_group(i, Step::Author).as_ref() == Some(&group.id)
                         && !self.stopped_issues.contains_key(&i.id)
+                        && !self.milestone_blocks(i)
                         && self.start_waits(group, i).is_empty()
                 })
                 .collect();

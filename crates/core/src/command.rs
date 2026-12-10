@@ -768,6 +768,60 @@ pub enum Command {
     Hold,
     /// A person lifts the hold, so work starts again.
     Resume,
+    /// A person runs a milestone: its open issues are taken in the order kept, up to the stage
+    /// `until` when it names one ([`crate::milestone_run`]). With `at_ms`, at that time.
+    RunMilestone {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// The last stage it runs; none runs them all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<StageWord>,
+        /// When to do it, in milliseconds since 1970; none does it now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+    },
+    /// A person pauses a milestone: nothing new starts on it, and agents at work go on.
+    PauseMilestone {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// When to do it, in milliseconds since 1970; none does it now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+    },
+    /// A person lifts a milestone's pause.
+    ResumeMilestone {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// When to do it, in milliseconds since 1970; none does it now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+    },
+    /// A person stops a milestone: its open issues wait for a person, and agents at work finish
+    /// their stage.
+    StopMilestone {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// When to do it, in milliseconds since 1970; none does it now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+    },
+    /// A person takes back the time set for an action on a milestone.
+    CancelMilestoneAt {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// The action whose time is taken back.
+        action: crate::milestone_run::Action,
+    },
     /// A person moves an issue to another stage: back to new, to be refined
     /// again, or back to ready, for a new author ([`World::may_move`]).
     Move {
@@ -952,6 +1006,11 @@ impl Command {
             | Self::Offerings
             | Self::OverturnOffering { .. }
             | Self::Hold
+            | Self::RunMilestone { .. }
+            | Self::PauseMilestone { .. }
+            | Self::ResumeMilestone { .. }
+            | Self::StopMilestone { .. }
+            | Self::CancelMilestoneAt { .. }
             | Self::Hear
             | Self::Heard { .. }
             | Self::Resume
@@ -2519,6 +2578,11 @@ impl World {
                 }
                 Event::Resumed
             }
+            Command::RunMilestone { .. }
+            | Command::PauseMilestone { .. }
+            | Command::ResumeMilestone { .. }
+            | Command::StopMilestone { .. }
+            | Command::CancelMilestoneAt { .. } => self.check_milestone_run(by, command)?,
             Command::Stop { agent } => {
                 if let Some(by) = by {
                     return Err(format!(

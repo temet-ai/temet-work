@@ -1809,6 +1809,34 @@ fn answer_here(
                         text: "resumed: work starts again".into(),
                     });
                 }
+                temet_work_core::Command::RunMilestone {
+                    project, milestone, ..
+                }
+                | temet_work_core::Command::PauseMilestone {
+                    project, milestone, ..
+                }
+                | temet_work_core::Command::ResumeMilestone {
+                    project, milestone, ..
+                }
+                | temet_work_core::Command::StopMilestone {
+                    project, milestone, ..
+                }
+                | temet_work_core::Command::CancelMilestoneAt {
+                    project, milestone, ..
+                } => {
+                    let run = host
+                        .world()
+                        .milestone_runs
+                        .get(&(project.clone(), milestone.clone()));
+                    let state = run.map_or("with its group", |r| r.state.name());
+                    let times = run.map_or(0, |r| r.pending.len());
+                    return Ok(Reply::Done {
+                        text: format!(
+                            "{project} milestone {milestone} is {state}, with {times} \
+                             time(s) set"
+                        ),
+                    });
+                }
                 temet_work_core::Command::BuildCases { project } => {
                     let w = host.world();
                     return Ok(Reply::Done {

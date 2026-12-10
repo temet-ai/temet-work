@@ -749,6 +749,52 @@ pub enum Event {
     Held,
     /// A person lifted the hold with `temet-work resume`.
     Resumed,
+    /// A person ran, resumed, paused or stopped a milestone now
+    /// ([`crate::milestone_run::MilestoneRun`]).
+    MilestoneRunSet {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// What was done.
+        action: crate::milestone_run::Action,
+        /// The stage a run goes up to.
+        until: Option<crate::view::StageWord>,
+    },
+    /// A person set an action on a milestone for a time, in place of one set before for it.
+    MilestoneActionSet {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// What is done then.
+        action: crate::milestone_run::Action,
+        /// The stage a run goes up to.
+        until: Option<crate::view::StageWord>,
+        /// When, in milliseconds since 1970.
+        at_ms: u64,
+    },
+    /// A person took back the time set for an action on a milestone.
+    MilestoneActionCancelled {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// The action.
+        action: crate::milestone_run::Action,
+    },
+    /// The clock passed the time set for an action on a milestone: the action is done and its
+    /// time is gone.
+    MilestoneActionDue {
+        /// The project or area.
+        project: ProjectId,
+        /// The milestone.
+        milestone: MilestoneId,
+        /// What is done.
+        action: crate::milestone_run::Action,
+        /// The stage a run goes up to.
+        until: Option<crate::view::StageWord>,
+    },
     /// A project's channel, where its tracker or code host pushes word that
     /// something changed, connected, was lost, or is no longer followed. A
     /// part reports it when its service's state differs from the world's.
@@ -1350,6 +1396,10 @@ kinds!(
     Retried,
     Held,
     Resumed,
+    MilestoneRunSet,
+    MilestoneActionSet,
+    MilestoneActionCancelled,
+    MilestoneActionDue,
     ChannelChanged,
     Moved,
     AgentStoppedByPerson,

@@ -50,6 +50,8 @@ pub enum ObjectKey {
     Milestones(ProjectId),
     /// A project's channel.
     Channel(ProjectId),
+    /// How a person ran a milestone ([`World::milestone_runs`]).
+    MilestoneRun(ProjectId, MilestoneId),
     /// An issue without its plan and review rounds, with when it last changed.
     Issue(IssueId),
     /// An issue's plan.
@@ -155,6 +157,8 @@ pub enum Object {
     Milestones(BTreeMap<MilestoneId, Option<String>>),
     /// [`ObjectKey::Channel`].
     Channel(Channel),
+    /// [`ObjectKey::MilestoneRun`].
+    MilestoneRun(crate::milestone_run::MilestoneRun),
     /// [`ObjectKey::Issue`]: the issue with no plan and no rounds, and when it
     /// last changed ([`Updated::at`]).
     Issue {
@@ -505,6 +509,8 @@ impl World {
             updated: _,
             held: _,
             held_since: _,
+            milestone_runs: _,
+            order_lists: _,
             person_stops: _,
             stopped_issues: _,
             slots: _,
@@ -589,6 +595,12 @@ impl World {
         });
         each(&self.channels, &mut o, |k, v| {
             (ObjectKey::Channel(k.clone()), Object::Channel(*v))
+        });
+        each(&self.milestone_runs, &mut o, |(p, m), v| {
+            (
+                ObjectKey::MilestoneRun(p.clone(), m.clone()),
+                Object::MilestoneRun(v.clone()),
+            )
         });
         for (id, issue) in &self.issues {
             issue_objects(id, issue, self.updated.at(id), &mut o);
@@ -761,6 +773,9 @@ impl World {
                 (ObjectKey::Channel(k), Object::Channel(v)) => {
                     w.channels.insert(k, v);
                 }
+                (ObjectKey::MilestoneRun(p, m), Object::MilestoneRun(v)) => {
+                    w.milestone_runs.insert((p, m), v);
+                }
                 (ObjectKey::Issue(k), Object::Issue { issue, updated }) => {
                     if let Some(at) = updated {
                         times.insert(k.clone(), at);
@@ -834,6 +849,7 @@ impl World {
                     w.steps.insert((i, n), v);
                 }
                 (ObjectKey::Record(p, k, key), Object::Record(v)) => {
+                    w.keep_order_list(&v);
                     w.records
                         .insert((p, k, key), crate::records::Record { body: None, ..v });
                 }
@@ -1045,6 +1061,13 @@ impl Snapshot {
             &now.channels,
             |k| ObjectKey::Channel(k.clone()),
             |v| Object::Channel(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.milestone_runs,
+            &now.milestone_runs,
+            |(p, m)| ObjectKey::MilestoneRun(p.clone(), m.clone()),
+            |v| Object::MilestoneRun(v.clone()),
         );
         issues(&mut c, old, now);
         held_out(&mut c, old, now);
