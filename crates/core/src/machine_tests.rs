@@ -56,7 +56,10 @@ fn machine() -> World {
         queue_low: None,
         investigate_every: None,
         does: Some(vec![Step::Refine, Step::Author]),
-        agents: BTreeMap::from([(Role::Refiner, spec("clerk")), (Role::Author, spec("clerk"))]),
+        agents: BTreeMap::from([
+            (Role::Refiner, spec("clerk")),
+            (Role::Author, spec("clerk")),
+        ]),
     });
     world.listed_agents = vec![
         listed("clerk", None),
@@ -77,7 +80,12 @@ fn the_words_of_each_command_become_its_change() {
             MachineChange::ProjectRemove { id: "ankh".into() },
         ),
         (
-            ok("project", "set", "ankh", &["authors=main", "path=/srv/ankh"]),
+            ok(
+                "project",
+                "set",
+                "ankh",
+                &["authors=main", "path=/srv/ankh"],
+            ),
             MachineChange::ProjectSet {
                 id: "ankh".into(),
                 authors: Some("main".into()),
@@ -142,10 +150,22 @@ fn the_words_of_each_command_become_its_change() {
     let refused = [
         (("group", "set", "watch", &[][..]), "needs one of"),
         (("group", "set", "watch", &["colour=red"][..]), "takes name"),
-        (("project", "set", "ankh", &["authors"][..]), "not key=value"),
-        (("project", "set", "ankh", &["path=a", "path=b"][..]), "twice"),
-        (("agent", "add", "deep", &["runtime=fake"][..]), "needs model"),
-        (("group", "add", "night", &["does=refine"][..]), "needs projects"),
+        (
+            ("project", "set", "ankh", &["authors"][..]),
+            "not key=value",
+        ),
+        (
+            ("project", "set", "ankh", &["path=a", "path=b"][..]),
+            "twice",
+        ),
+        (
+            ("agent", "add", "deep", &["runtime=fake"][..]),
+            "needs model",
+        ),
+        (
+            ("group", "add", "night", &["does=refine"][..]),
+            "needs projects",
+        ),
         (("project", "remove", "ankh", &["path=a"][..]), "takes no"),
         (("project", "set", "", &["path=a"][..]), "needs an id"),
         (("area", "add", "x", &[][..]), "no area add"),
@@ -173,16 +193,15 @@ fn only_a_person_sends_them_and_the_world_refuses_what_it_cannot_do() {
         why.contains("project remove is a person's") && why.contains("is an agent"),
         "{why}"
     );
-    let set_group = |projects: &[&str], agent: Option<&str>, does: &[&str]| {
-        MachineChange::GroupSet {
+    let set_group =
+        |projects: &[&str], agent: Option<&str>, does: &[&str]| MachineChange::GroupSet {
             id: "watch".into(),
             name: None,
             projects: Some(projects.iter().map(|p| (*p).to_string()).collect()),
             milestones: None,
             does: (!does.is_empty()).then(|| does.iter().map(|d| (*d).to_string()).collect()),
             agent: agent.map(str::to_string),
-        }
-    };
+        };
     let add_group = |id: &str, projects: &[&str]| MachineChange::GroupAdd {
         id: id.into(),
         name: None,
@@ -209,16 +228,27 @@ fn only_a_person_sends_them_and_the_world_refuses_what_it_cannot_do() {
             },
             "there is no project nobody",
         ),
-        (add_group("watch", &["ankh"]), "there is already a group watch"),
+        (
+            add_group("watch", &["ankh"]),
+            "there is already a group watch",
+        ),
         (add_group("night shift", &["ankh"]), "not a plain name"),
         (add_group("night", &["ghost"]), "there is no project ghost"),
         (
-            MachineChange::GroupRemove { id: "nobody".into() },
+            MachineChange::GroupRemove {
+                id: "nobody".into(),
+            },
             "there is no group nobody",
         ),
-        (set_group(&["ankh"], Some("ghost"), &[]), "there is no agent ghost"),
+        (
+            set_group(&["ankh"], Some("ghost"), &[]),
+            "there is no agent ghost",
+        ),
         (set_group(&["ankh"], None, &["dance"]), "does:"),
-        (set_group(&["ghost"], None, &[]), "there is no project ghost"),
+        (
+            set_group(&["ghost"], None, &[]),
+            "there is no project ghost",
+        ),
         (
             MachineChange::AgentAdd {
                 id: "clerk".into(),

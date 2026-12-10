@@ -75,17 +75,34 @@ fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
         "third",
         &["runtime=claude", "model=opus", "effort=high"],
     ));
-    assert!(added.text.ends_with("effort = \"high\"  # how hard it thinks, as the runtime names it\n")
-        || added.text.contains("id = \"third\""), "{}", added.text);
-    let path = ok(change("project", "set", "rota", &["authors=main", "path=/srv/rota"]));
+    assert!(
+        added
+            .text
+            .ends_with("effort = \"high\"  # how hard it thinks, as the runtime names it\n")
+            || added.text.contains("id = \"third\""),
+        "{}",
+        added.text
+    );
+    let path = ok(change(
+        "project",
+        "set",
+        "rota",
+        &["authors=main", "path=/srv/rota"],
+    ));
     assert!(path.text.contains("authors = \"main\"") && path.text.contains("/srv/rota"));
     for (c, why) in [
-        (change("project", "remove", "nobody", &[]), "no [[project]] nobody"),
+        (
+            change("project", "remove", "nobody", &[]),
+            "no [[project]] nobody",
+        ),
         (
             change("agent", "remove", "deep", &[]),
             "still named by group watch, agent spare",
         ),
-        (change("group", "remove", "nobody", &[]), "no [[group]] nobody"),
+        (
+            change("group", "remove", "nobody", &[]),
+            "no [[group]] nobody",
+        ),
     ] {
         let got = edit(FILE, &c).unwrap_err();
         assert!(got.contains(why), "{got}");
@@ -177,8 +194,16 @@ fn the_file_written_from_the_world_reads_back_to_its_projects_groups_and_agents(
         "{written}"
     );
     let (ids, back_ids): (Vec<_>, Vec<_>) = (
-        config.projects.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
-        again.projects.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
+        config
+            .projects
+            .iter()
+            .map(|p| p.id.clone())
+            .collect::<Vec<_>>(),
+        again
+            .projects
+            .iter()
+            .map(|p| p.id.clone())
+            .collect::<Vec<_>>(),
     );
     assert_eq!(ids, back_ids);
     assert_eq!(again.agents.len(), 2);

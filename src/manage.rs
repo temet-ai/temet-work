@@ -2,11 +2,11 @@
 //! machine file's text that keeps its comments and order, and the file written from what the
 //! daemon holds when it has none to edit.
 
+use temet_work_core::World;
 use temet_work_core::files::{self, Authors, File};
 use temet_work_core::machine::MachineChange;
 use temet_work_core::model::{FolderKind, Step};
 use temet_work_core::world::LOCAL;
-use temet_work_core::World;
 
 /// The machine file after one change, and what the change did.
 #[derive(Debug, PartialEq, Eq)]
@@ -253,7 +253,9 @@ fn remove_project(doc: &mut Doc, table: &toml::Table, id: &str) -> String {
         done.push_str(&format!("; took it out of {}", also.join(", ")));
     }
     if milestones > 0 {
-        done.push_str(&format!("; removed its {milestones} [[milestone]] table(s)"));
+        done.push_str(&format!(
+            "; removed its {milestones} [[milestone]] table(s)"
+        ));
     }
     done
 }
@@ -410,19 +412,21 @@ impl Doc {
         match self.key_line(&span, key) {
             Some(at) => {
                 let old = self.value(at);
-                let indent = &self.lines[at][..self.lines[at].len() - self.lines[at].trim_start().len()];
+                let indent =
+                    &self.lines[at][..self.lines[at].len() - self.lines[at].trim_start().len()];
                 let line = format!("{indent}{key} = {value}{}", old.comment);
                 self.lines.splice(at..=old.end, [line]);
             }
             None => {
                 let mut after = span.start;
                 for i in span.start + 1..span.own_end {
-                    if !self.lines[i].trim().is_empty() && !self.lines[i].trim_start().starts_with('#') {
+                    if !self.lines[i].trim().is_empty()
+                        && !self.lines[i].trim_start().starts_with('#')
+                    {
                         after = self.value(i).end;
                     }
                 }
-                self.lines
-                    .insert(after + 1, entry_line(kind, key, value));
+                self.lines.insert(after + 1, entry_line(kind, key, value));
             }
         }
     }

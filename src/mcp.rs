@@ -1677,7 +1677,12 @@ mod tests {
             json!({"verb": "set", "id": "deep", "effort": ""}),
             &mut sent,
         );
-        call(Level::Act, "project", json!({"verb": "remove", "id": "clacks"}), &mut sent);
+        call(
+            Level::Act,
+            "project",
+            json!({"verb": "remove", "id": "clacks"}),
+            &mut sent,
+        );
         call(
             Level::Act,
             "project",

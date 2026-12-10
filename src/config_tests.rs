@@ -1587,8 +1587,8 @@ agent = "deep"
         ),
     ];
     for (change, typed) in cases {
-        let edited = crate::manage::edit(BASE, &change)
-            .unwrap_or_else(|e| panic!("{}: {e}", change.name()));
+        let edited =
+            crate::manage::edit(BASE, &change).unwrap_or_else(|e| panic!("{}: {e}", change.name()));
         let by_command = prepare(host.world(), path, &edited.text)
             .unwrap_or_else(|e| panic!("{}: {e}", change.name()));
         let by_hand = prepare(host.world(), path, &typed)

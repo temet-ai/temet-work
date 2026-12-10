@@ -275,7 +275,11 @@ fn a_daemon_with_no_machine_file_starts_from_the_database_it_is_given() {
         let mut daemon = command.spawn().expect("temet-workd runs");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !socket.exists() && daemon.try_wait().expect("polled").is_none() {
-            assert!(Instant::now() < deadline, "no socket at {}", socket.display());
+            assert!(
+                Instant::now() < deadline,
+                "no socket at {}",
+                socket.display()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         let status = Command::new(env!("CARGO_BIN_EXE_temet-work"))
@@ -288,7 +292,11 @@ fn a_daemon_with_no_machine_file_starts_from_the_database_it_is_given() {
             .expect("runs");
         let _ = daemon.kill();
         let said = daemon.wait_with_output().expect("ended");
-        (status, String::from_utf8_lossy(&said.stderr).into_owned(), file)
+        (
+            status,
+            String::from_utf8_lossy(&said.stderr).into_owned(),
+            file,
+        )
     };
     for (name, args, env) in [
         (
@@ -303,18 +311,20 @@ fn a_daemon_with_no_machine_file_starts_from_the_database_it_is_given() {
         ),
     ] {
         let env = env.map(|(n, v)| (n, v.to_string()));
-        let (status, said, file) = started(
-            name,
-            &args,
-            env.as_ref().map(|(n, v)| (*n, v.as_str())),
-        );
+        let (status, said, file) =
+            started(name, &args, env.as_ref().map(|(n, v)| (*n, v.as_str())));
         let stdout = String::from_utf8_lossy(&status.stdout);
         assert!(status.status.success(), "{name}: {status:?}\n{said}");
         let view: temet_work_core::View =
             serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{name}: {e}: {stdout}"));
         let ids = |v: Vec<&str>| v.join(",");
         assert_eq!(
-            ids(view.machine.projects.iter().map(|p| p.id.as_str()).collect()),
+            ids(view
+                .machine
+                .projects
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect()),
             "ankh",
             "{name}: {said}"
         );

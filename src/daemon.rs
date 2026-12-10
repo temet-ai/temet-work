@@ -704,7 +704,11 @@ impl Daemon {
             Ok(request) => request,
             Err(why) => return Ok(Reply::Refused { why }),
         };
-        if let Err(why) = self.host.world().events(request.by.as_ref(), &request.command) {
+        if let Err(why) = self
+            .host
+            .world()
+            .events(request.by.as_ref(), &request.command)
+        {
             return Ok(Reply::Refused { why });
         }
         Ok(match self.manage(now_ms, change)? {

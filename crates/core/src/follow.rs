@@ -533,7 +533,12 @@ impl Following {
     /// followed, an issue's detail while it is.
     pub fn hears(&self, key: &Key) -> bool {
         match key {
-            Key::Daemon | Key::Problems | Key::Machine | Key::Project(_) | Key::Group(_) | Key::Agent(_) => true,
+            Key::Daemon
+            | Key::Problems
+            | Key::Machine
+            | Key::Project(_)
+            | Key::Group(_)
+            | Key::Agent(_) => true,
             Key::Issue(id) => self.projects.iter().any(|p| p.0 == project_of(id)),
             Key::Detail(id) => self.issues.contains(id),
         }

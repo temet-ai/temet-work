@@ -127,10 +127,7 @@ impl MachineChange {
                 return Err(if allowed.is_empty() {
                     format!("{kind} {verb} takes no key=value words, not {key}")
                 } else {
-                    format!(
-                        "{kind} {verb} takes {}, not {key}",
-                        allowed.join(", ")
-                    )
+                    format!("{kind} {verb} takes {}, not {key}", allowed.join(", "))
                 });
             }
             if given.iter().any(|(k, _)| *k == key) {

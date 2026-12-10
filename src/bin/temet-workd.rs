@@ -108,9 +108,7 @@ fn run() -> Result<(), String> {
         }
     };
     let mut parsed = match &text {
-        Some(text) => {
-            Config::parse(text).map_err(|e| format!("{}: {e}", config_path.display()))?
-        }
+        Some(text) => Config::parse(text).map_err(|e| format!("{}: {e}", config_path.display()))?,
         None => Config::default(),
     };
     if reference.is_some() {

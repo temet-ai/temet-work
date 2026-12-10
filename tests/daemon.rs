@@ -5493,7 +5493,10 @@ agent = "clerk"
         std::fs::remove_file(&file).expect("deleted");
         let host = daemon.host();
         let status = temet_work_core::text::text(host.world(), host.problems());
-        assert!(status.contains("ankh#1") && status.contains("clacks#1"), "{status}");
+        assert!(
+            status.contains("ankh#1") && status.contains("clacks#1"),
+            "{status}"
+        );
         let said = daemon
             .manage(1, &set(&["name=Night shift"]))
             .expect("taken")
@@ -5545,7 +5548,11 @@ agent = "clerk"
             text: "added watch".into(),
         });
         let out = client.join().expect("client");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "added watch\n", "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "added watch\n",
+            "{out:?}"
+        );
         assert!(!home.exists(), "no machine file was written here");
     }
 
