@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, TestAppContext};
-use temet_work_app::daemon::{Daemon, Problem};
+use temet_work_app::daemon::{Daemon, DaemonEvent, Problem};
 use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
@@ -200,7 +200,11 @@ impl Socket {
 
     /// Sends `view` to every follower, as a daemon does when its state changes.
     fn to_followers(&self, view: &View) {
-        let text = changed(view);
+        self.say(&changed(view));
+    }
+
+    /// Sends the line `text` to every follower, as a daemon sends its news.
+    fn say(&self, text: &str) {
         for stream in self.followers.lock().expect("followers").iter_mut() {
             let _ = writeln!(stream, "{text}");
         }
@@ -477,6 +481,31 @@ fn takes_each_view_on_one_connection_and_asks_nothing_while_nothing_changes(
     socket.to_followers(&second);
     until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
     assert_eq!(socket.asks(), 1, "the change came on the same connection");
+
+    let heard: Rc<std::cell::RefCell<Vec<Vec<IssueId>>>> = Rc::default();
+    let into = heard.clone();
+    cx.update(|cx| {
+        cx.subscribe(&daemon, move |_, event: &DaemonEvent, _| {
+            if let DaemonEvent::News(issues) = event {
+                into.borrow_mut().push(issues.clone());
+            }
+        })
+        .detach()
+    });
+    let news = |json: &str| {
+        let reply: Reply = serde_json::from_str(json).expect("a reply");
+        serde_json::to_string(&reply).expect("json")
+    };
+    socket.say(&news(
+        r#"{"reply":"workflow","workflows":[{"issue":{"project":"watch","key":"14"},"stages":[{"key":"plan"}],"runs":true,"at_ms":5}]}"#,
+    ));
+    socket.say(&news(r#"{"reply":"notes","notes":[]}"#));
+    until(cx, |_| !heard.borrow().is_empty());
+    assert_eq!(
+        heard.borrow().as_slice(),
+        [vec![IssueId::new("watch", "14")]],
+        "a workflow set is news of its issue, a note is none"
+    );
 }
 
 #[gpui::test]
