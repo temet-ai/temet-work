@@ -548,6 +548,7 @@ fn variant(command: &Command) -> usize {
         Command::WatchSummary => 77,
         Command::Follow { .. } => 78,
         Command::Unfollow { .. } => 79,
+        Command::Machine { .. } => 80,
     }
 }
 

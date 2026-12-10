@@ -766,6 +766,11 @@ impl Host {
         self.world.daemon_host = host.filter(|h| !h.is_empty());
     }
 
+    /// Sets the `[[agent]]`s the machine file lists ([`World::listed_agents`]).
+    pub fn set_listed_agents(&mut self, agents: Vec<crate::machine::ListedAgent>) {
+        self.world.listed_agents = agents;
+    }
+
     /// Sets the claims this daemon holds in a store it shares
     /// ([`World::claims`]); `None` for a lone daemon. The rows of each stream
     /// it now writes and did not before go whole in the next batch.

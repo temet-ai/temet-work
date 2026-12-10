@@ -1349,7 +1349,7 @@ pub fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
 /// `request` once its sender is admitted ([`temet_work_core::World::admit`]), with its
 /// command narrowed for that sender ([`temet_work_core::World::narrowed`]), or why the
 /// sender is refused.
-fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Request, String> {
+pub(crate) fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Request, String> {
     let sender = sender_of(request, peer);
     let world = host.world();
     world.admit(&sender, &request.command)?;

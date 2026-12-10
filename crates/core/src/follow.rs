@@ -31,6 +31,8 @@ pub enum Key {
     Daemon,
     /// What is wrong now.
     Problems,
+    /// What the machine file lists.
+    Machine,
     /// One project's summary.
     Project(ProjectId),
     /// One group.
@@ -140,6 +142,8 @@ pub enum Item {
     Daemon(DaemonLine),
     /// At [`Key::Problems`], by where each came from.
     Problems(BTreeMap<String, String>),
+    /// At [`Key::Machine`].
+    Machine(Box<crate::machine::MachineView>),
     /// At [`Key::Project`].
     Project(Box<ProjectSummary>),
     /// At [`Key::Group`].
@@ -158,6 +162,7 @@ impl Item {
         match self {
             Self::Daemon(_) => Key::Daemon,
             Self::Problems(_) => Key::Problems,
+            Self::Machine(_) => Key::Machine,
             Self::Project(p) => Key::Project(p.project.id.clone()),
             Self::Group(g) => Key::Group(g.id.clone()),
             Self::Agent(a) => Key::Agent(a.id.clone()),
@@ -220,6 +225,7 @@ impl Snapshot {
             outcomes: view.judged.outcomes.clone(),
         }));
         put(Item::Problems(view.problems.clone()));
+        put(Item::Machine(view.machine.clone()));
         for project in &view.projects {
             put(Item::Project(Box::new(summary(view, project))));
         }
@@ -337,6 +343,7 @@ impl Snapshot {
             held_since: None,
             as_of_ms: None,
             judged: Box::default(),
+            machine: Box::default(),
         };
         let mut decisions: BTreeMap<u64, Decision> = BTreeMap::new();
         let loaded: BTreeSet<&str> = self
@@ -357,6 +364,7 @@ impl Snapshot {
                     view.judged.outcomes = d.outcomes.clone();
                 }
                 Item::Problems(problems) => view.problems = problems.clone(),
+                Item::Machine(machine) => view.machine = machine.clone(),
                 Item::Project(p) => {
                     view.projects.push(p.project.clone());
                     view.milestones.extend(p.milestones.iter().cloned());
@@ -525,7 +533,7 @@ impl Following {
     /// followed, an issue's detail while it is.
     pub fn hears(&self, key: &Key) -> bool {
         match key {
-            Key::Daemon | Key::Problems | Key::Project(_) | Key::Group(_) | Key::Agent(_) => true,
+            Key::Daemon | Key::Problems | Key::Machine | Key::Project(_) | Key::Group(_) | Key::Agent(_) => true,
             Key::Issue(id) => self.projects.iter().any(|p| p.0 == project_of(id)),
             Key::Detail(id) => self.issues.contains(id),
         }

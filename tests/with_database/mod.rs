@@ -141,7 +141,7 @@ impl Database {
         let store = runtime.block_on(temet_work::database::open(&options, "test"))?;
         let keep = temet_work::Keep::store(std::sync::Arc::new(store));
         let parts = temet_work::parts_with(Some(&log));
-        let starting = temet_work::starting(&keep, &log, parts, &file, &text)?;
+        let starting = temet_work::starting(&keep, &log, parts, &file, Some(&text))?;
         let now = temet_work::daemon::now_ms();
         let (mut host, _) = starting.begin(true, hold, &file, now)?;
         temet_work::round(&mut host, &keep, now)

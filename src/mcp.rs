@@ -50,6 +50,45 @@ fn milestone_time_field() -> Value {
     json!({"type": "string", "description": "hh:mm (the next such time) or yyyy-mm-dd hh:mm, in this machine's local time; left out, it happens now."})
 }
 
+/// The `project`, `group` and `agent` tools: the command line's words, built from the
+/// arguments, read as the command line reads them.
+fn machine(kind: &str, args: &Value) -> Result<Command, String> {
+    let verb = text(args, "verb")?;
+    let id = text(args, "id")?;
+    let keys: &[&str] = match kind {
+        "project" => &["authors", "path"],
+        "group" => &["name", "projects", "milestones", "does", "agent"],
+        _ => &["runtime", "model", "effort"],
+    };
+    let mut words = Vec::new();
+    for key in keys {
+        match args.get(*key) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => words.push(format!("{key}={s}")),
+            Some(Value::Array(items)) => {
+                let items: Option<Vec<&str>> = items.iter().map(Value::as_str).collect();
+                let items = items.ok_or_else(|| format!("{key} is a list of text"))?;
+                words.push(format!("{key}={}", items.join(",")));
+            }
+            Some(_) => return Err(format!("{key} is text")),
+        }
+    }
+    let mut line = vec![kind.to_string(), verb.clone()];
+    if kind == "project" && verb == "add" {
+        line.push(id);
+        for key in ["path", "authors", "group", "agent"] {
+            if let Some(v) = args.get(key).and_then(Value::as_str) {
+                line.push(format!("--{key}"));
+                line.push(v.to_string());
+            }
+        }
+    } else {
+        line.push(id);
+        line.extend(words);
+    }
+    crate::cli::request(&line, None, |_| Err("no files".into())).map(|r| r.command)
+}
+
 /// The milestone commands: `name` is the tool's name after `milestone_`.
 fn milestone(name: &str, args: &Value) -> Result<Command, String> {
     use temet_work_core::ids::MilestoneId;
@@ -439,6 +478,45 @@ fn tools() -> Vec<Tool> {
             description: "A person's: take back the time set for an action on a milestone. Refused from an agent, and when none is set.",
             acts: true,
             schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "action": {"type": "string", "enum": ["run", "resume", "pause", "stop"]}}, "required": ["project", "milestone", "action"]}),
+        },
+        Tool {
+            name: "project",
+            description: "A person's: add a project to this machine (add, as temet-work add), take one out (remove: it also leaves every group and area, and its milestone settings go), or change how it is worked (set). The daemon checks the change as it checks a save of the machine file, applies it and writes the file again. Refused from an agent.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "verb": {"type": "string", "enum": ["add", "remove", "set"]},
+                "id": {"type": "string", "description": "The project's id; for add, the folder or repository to add."},
+                "authors": {"type": "string", "description": "How many authors at once, or main; for set and add."},
+                "path": {"type": "string", "description": "Its checkout on this machine; for set and add."},
+                "group": {"type": "string", "description": "For add: the group to put it in."},
+                "agent": {"type": "string", "description": "For add: the agent of a group made for it."}
+            }, "required": ["verb", "id"]}),
+        },
+        Tool {
+            name: "group",
+            description: "A person's: add a group, remove one, or change one (set): the projects it takes, the milestones it works through, the stages it does and the agent its roles run as. The daemon checks the change as it checks a save of the machine file, applies it and writes the file again. Refused from an agent.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "verb": {"type": "string", "enum": ["add", "remove", "set"]},
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "projects": {"type": "array", "items": {"type": "string"}},
+                "milestones": {"type": "array", "items": {"type": "string"}, "description": "Empty for every issue."},
+                "does": {"type": "array", "items": {"type": "string"}, "description": "refine, author, review, arbitrate, investigate or analyse."},
+                "agent": {"type": "string"}
+            }, "required": ["verb", "id"]}),
+        },
+        Tool {
+            name: "agent",
+            description: "A person's: add an agent (a runtime, a model and an effort), remove one no group names, or change one (set; an empty effort takes it away). The daemon checks the change as it checks a save of the machine file, applies it and writes the file again. Refused from an agent.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "verb": {"type": "string", "enum": ["add", "remove", "set"]},
+                "id": {"type": "string"},
+                "runtime": {"type": "string"},
+                "model": {"type": "string"},
+                "effort": {"type": "string"}
+            }, "required": ["verb", "id"]}),
         },
         Tool {
             name: "file",
@@ -942,6 +1020,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
+        "project" | "group" | "agent" => machine(name, args)?,
         name if name.starts_with("milestone_") => milestone(&name["milestone_".len()..], args)?,
         "stop" => Command::Stop {
             agent: AgentId::new(text(args, "agent")?),
@@ -1135,6 +1214,7 @@ mod tests {
             move_is_offered_at_act_only_and_becomes_the_command_lines,
             refine_is_offered_at_act_only_and_becomes_the_command_lines,
             hold_and_resume_are_offered_at_act_only_and_become_the_command_lines,
+            the_machine_tools_are_offered_at_act_only_and_become_the_command_lines,
             the_milestone_tools_are_offered_at_act_only_and_become_the_command_lines,
             stop_and_start_are_offered_at_act_only_and_become_the_command_lines,
             assign_and_unassign_are_offered_at_act_only_and_become_the_command_lines,
@@ -1172,7 +1252,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 48);
+        assert_eq!(names(Level::Act).len(), 51);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1577,6 +1657,74 @@ mod tests {
         let commands: Vec<_> = sent.iter().map(|r| r.command.clone()).collect();
         assert_eq!(commands, [Command::Hold, Command::Resume]);
         for name in ["hold", "resume"] {
+            assert!(names(Level::Act).contains(&name.to_string()));
+            assert!(!names(Level::Read).contains(&name.to_string()));
+        }
+    }
+
+    fn the_machine_tools_are_offered_at_act_only_and_become_the_command_lines() {
+        use temet_work_core::machine::MachineChange;
+        let mut sent = Vec::new();
+        call(
+            Level::Act,
+            "group",
+            json!({"verb": "set", "id": "group-1", "projects": ["watch"], "milestones": []}),
+            &mut sent,
+        );
+        call(
+            Level::Act,
+            "agent",
+            json!({"verb": "set", "id": "deep", "effort": ""}),
+            &mut sent,
+        );
+        call(Level::Act, "project", json!({"verb": "remove", "id": "clacks"}), &mut sent);
+        call(
+            Level::Act,
+            "project",
+            json!({"verb": "add", "id": "github:ankh-morpork/watch", "authors": "2"}),
+            &mut sent,
+        );
+        let commands: Vec<_> = sent.iter().map(|r| r.command.clone()).collect();
+        assert_eq!(commands.len(), 4);
+        assert_eq!(
+            commands[..3],
+            [
+                Command::Machine {
+                    change: MachineChange::GroupSet {
+                        id: "group-1".into(),
+                        name: None,
+                        projects: Some(vec!["watch".into()]),
+                        milestones: Some(Vec::new()),
+                        does: None,
+                        agent: None,
+                    }
+                },
+                Command::Machine {
+                    change: MachineChange::AgentSet {
+                        id: "deep".into(),
+                        runtime: None,
+                        model: None,
+                        effort: Some(String::new()),
+                    }
+                },
+                Command::Machine {
+                    change: MachineChange::ProjectRemove {
+                        id: "clacks".into()
+                    }
+                },
+            ]
+        );
+        assert!(matches!(&commands[3], Command::AddProject { answers, .. }
+            if answers.source == "github:ankh-morpork/watch" && answers.authors.as_deref() == Some("2")));
+        let bad = call(
+            Level::Act,
+            "group",
+            json!({"verb": "set", "id": "group-1"}),
+            &mut sent,
+        );
+        assert_eq!(bad["result"]["isError"], true);
+        assert_eq!(sent.len(), 4, "a change that changes nothing is not sent");
+        for name in ["project", "group", "agent"] {
             assert!(names(Level::Act).contains(&name.to_string()));
             assert!(!names(Level::Read).contains(&name.to_string()));
         }

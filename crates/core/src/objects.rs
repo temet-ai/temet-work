@@ -540,6 +540,7 @@ impl World {
             readers: _,
             worktrees: _,
             daemon_host: _,
+            listed_agents: _,
             readings: _,
             usage_programs: _,
             disk_limits: _,

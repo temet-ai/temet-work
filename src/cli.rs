@@ -4,6 +4,7 @@ use std::path::Path;
 
 use temet_work_core::command::body_filed_by;
 use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
+use temet_work_core::machine::MachineChange;
 use temet_work_core::model::{Plan, Role};
 use temet_work_core::settings::Target;
 use temet_work_core::view::StageWord;
@@ -105,6 +106,21 @@ temet-work hold                             a person's: hold the daemon, so no i
                                             gets no new agent, fix, review or merge; agents at
                                             work finish their turn
 temet-work resume                           a person's: lift the hold, so work starts again
+temet-work project add SOURCE [--flag value]...
+temet-work project remove ID
+temet-work project set ID authors=N|main path=PATH
+temet-work group add ID projects=A,B does=refine,author agent=ID [milestones=M,N] [name=TEXT]
+temet-work group remove ID
+temet-work group set ID [projects=A,B] [milestones=M,N] [does=...] [agent=ID] [name=TEXT]
+temet-work agent add ID runtime=R model=M [effort=E]
+temet-work agent remove ID
+temet-work agent set ID [runtime=R] [model=M] [effort=E]
+                                            a person's: change what the machine file lists, as an edit
+                                            of it: the daemon checks the change as it checks a save,
+                                            applies it and writes the file again, keeping its comments.
+                                            A list is comma-separated and an empty one (milestones=)
+                                            is none; an agent a group still names is refused for
+                                            removal; project add is temet-work add
 temet-work milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--at TIME]
                                             a person's: run a milestone (--until refining, working,
                                             in_review or merging runs it up to that stage), pause it
@@ -460,6 +476,25 @@ pub(crate) fn local_offset_secs() -> Result<i32, String> {
             "could not read this machine's time zone from {said:?}"
         )),
     }
+}
+
+/// Reads `project|group|agent add|remove|set ID [key=value...]`: a person's change to what
+/// the machine file lists. `project add` is `temet-work add`'s, with its flags.
+fn machine_command(kind: &str, args: &[String]) -> Result<Command, String> {
+    let verb = args
+        .get(1)
+        .map(String::as_str)
+        .filter(|v| matches!(*v, "add" | "remove" | "set"))
+        .ok_or_else(|| format!("{kind} takes add, remove or set\n\n{USAGE}"))?;
+    if kind == "project" && verb == "add" {
+        let (answers, print) = crate::onboard::answers(args.get(2..).unwrap_or_default())?;
+        return Ok(Command::AddProject { answers, print });
+    }
+    let id = args
+        .get(2)
+        .ok_or_else(|| format!("missing the {kind}'s ID\n\n{USAGE}"))?;
+    let change = MachineChange::parse(kind, verb, id, args.get(3..).unwrap_or_default())?;
+    Ok(Command::Machine { change })
 }
 
 /// Reads `milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` and
@@ -992,6 +1027,7 @@ pub fn request_in_session(
         },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
+        "project" | "group" | "agent" => machine_command(name, args)?,
         "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
         "stop" | "start" if args.len() != 2 => {
             let what = if name == "stop" { "AGENT" } else { "ISSUE" };
@@ -1243,6 +1279,7 @@ pub(crate) mod tests {
             move_reads_an_issue_and_one_of_the_views_stage_words,
             refine_reads_its_title_checks_proofs_and_send_in_one_command,
             hold_and_resume_are_read_with_no_arguments,
+            the_machine_commands_are_read_into_a_change_and_bad_words_are_refused,
             a_milestone_command_reads_its_project_milestone_stage_and_time,
             stop_and_start_each_take_exactly_one_argument_and_are_in_the_usage,
             assign_and_unassign_read_an_issue_and_an_agent,
@@ -1708,6 +1745,58 @@ pub(crate) mod tests {
             Ok("milestone stop")
         );
         assert!(USAGE.contains("temet-work milestone run|pause|resume|stop"));
+    }
+
+    fn the_machine_commands_are_read_into_a_change_and_bad_words_are_refused() {
+        let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
+        assert_eq!(
+            read("group set group-1 projects=watch milestones="),
+            Ok(Command::Machine {
+                change: MachineChange::GroupSet {
+                    id: "group-1".into(),
+                    name: None,
+                    projects: Some(vec!["watch".into()]),
+                    milestones: Some(Vec::new()),
+                    does: None,
+                    agent: None,
+                }
+            })
+        );
+        assert_eq!(
+            read("project remove clacks"),
+            Ok(Command::Machine {
+                change: MachineChange::ProjectRemove {
+                    id: "clacks".into()
+                }
+            })
+        );
+        assert_eq!(
+            read("agent add deep runtime=claude model=opus effort=high"),
+            Ok(Command::Machine {
+                change: MachineChange::AgentAdd {
+                    id: "deep".into(),
+                    runtime: "claude".into(),
+                    model: "opus".into(),
+                    effort: Some("high".into()),
+                }
+            })
+        );
+        assert!(matches!(
+            read("project add github:ankh-morpork/watch --authors 2"),
+            Ok(Command::AddProject { print: false, .. })
+        ));
+        for (line, says) in [
+            ("group set group-1", "needs one of"),
+            ("group set group-1 colour=red", "takes name, projects"),
+            ("group set group-1 projects", "not key=value"),
+            ("agent remove", "missing the agent's ID"),
+            ("project move a", "takes add, remove or set"),
+            ("agent add deep runtime=claude", "needs model"),
+        ] {
+            let why = read(line).expect_err(line);
+            assert!(why.contains(says), "{line}: {why}");
+        }
+        assert!(USAGE.contains("temet-work group set ID"));
     }
 
     fn hold_and_resume_are_read_with_no_arguments() {

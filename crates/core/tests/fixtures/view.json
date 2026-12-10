@@ -657,5 +657,47 @@
   },
   "held": false,
   "held_since": null,
-  "as_of_ms": 1795002040000
+  "as_of_ms": 1795002040000,
+  "machine": {
+    "projects": [
+      {
+        "id": "unseen",
+        "authors": "",
+        "path": "",
+        "groups": [
+          "night-watch"
+        ]
+      },
+      {
+        "id": "watch",
+        "authors": "",
+        "path": "",
+        "groups": [
+          "night-watch"
+        ]
+      }
+    ],
+    "groups": [
+      {
+        "id": "night-watch",
+        "name": "Night Watch",
+        "projects": [
+          "watch",
+          "unseen"
+        ],
+        "milestones": [
+          "The Clacks"
+        ],
+        "does": [
+          "refine",
+          "author",
+          "review",
+          "arbitrate",
+          "investigate"
+        ],
+        "agent": ""
+      }
+    ],
+    "agents": []
+  }
 }

@@ -1481,3 +1481,129 @@ fn a_setting_naming_an_undeclared_variant_is_refused() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn config_commands_make_the_events_of_the_matching_file_save() {
+    use temet_work_core::machine::MachineChange as C;
+    const BASE: &str = r#"
+[[project]]
+id = "rota"
+repo = "github:ankh-morpork/rota"
+path = "/home/vimes/src/rota"
+authors = 2
+
+[[project]]
+id = "clacks"
+repo = "github:ankh-morpork/clacks"
+path = "/home/vimes/src/clacks"
+
+[[agent]]
+id = "deep"
+runtime = "claude"
+model = "opus"
+effort = "high"
+
+[[agent]]
+id = "spare"
+runtime = "claude"
+model = "sonnet"
+effort = "low"
+
+[[group]]
+id = "watch"
+projects = ["rota", "clacks"]
+milestones = ["Clocks"]
+does = ["refine", "author"]
+agent = "deep"
+"#;
+    let path = Path::new("config.toml");
+    let mut host = Host::new(runtimes(), Vec::new());
+    apply(&mut host, path, BASE, 0).expect("the base file applies");
+    let words = |w: &[&str]| w.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let mine = |kind: &str, verb: &str, id: &str, w: &[&str]| {
+        C::parse(kind, verb, id, &words(w)).expect("parses")
+    };
+    let without_clacks = BASE
+        .replace(
+            "[[project]]\nid = \"clacks\"\nrepo = \"github:ankh-morpork/clacks\"\npath = \"/home/vimes/src/clacks\"\n\n",
+            "",
+        )
+        .replace("[\"rota\", \"clacks\"]", "[\"rota\"]");
+    let cases: Vec<(C, String)> = vec![
+        (mine("project", "remove", "clacks", &[]), without_clacks),
+        (
+            mine("project", "set", "rota", &["authors=main", "path=/srv/rota"]),
+            BASE.replace("authors = 2", "authors = \"main\"")
+                .replace("/home/vimes/src/rota", "/srv/rota"),
+        ),
+        (
+            mine(
+                "group",
+                "add",
+                "night",
+                &["projects=clacks", "milestones=Bells", "does=refine", "agent=spare"],
+            ),
+            format!(
+                "{BASE}\n[[group]]\nid = \"night\"\nprojects = [\"clacks\"]\nmilestones = [\"Bells\"]\ndoes = [\"refine\"]\nagent = \"spare\"\n"
+            ),
+        ),
+        (
+            mine("group", "remove", "watch", &[]),
+            BASE.split("[[group]]").next().expect("a head").to_string(),
+        ),
+        (
+            mine(
+                "group",
+                "set",
+                "watch",
+                &["projects=rota", "milestones=", "agent=spare", "name=Night"],
+            ),
+            BASE.replace("[\"rota\", \"clacks\"]", "[\"rota\"]")
+                .replace("milestones = [\"Clocks\"]\n", "milestones = []\n")
+                .replace("agent = \"deep\"\n", "agent = \"spare\"\nname = \"Night\"\n"),
+        ),
+        (
+            mine(
+                "agent",
+                "add",
+                "third",
+                &["runtime=claude", "model=opus", "effort=high"],
+            ),
+            format!(
+                "{BASE}\n[[agent]]\nid = \"third\"\nruntime = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n"
+            ),
+        ),
+        (
+            mine("agent", "remove", "spare", &[]),
+            BASE.replace(
+                "[[agent]]\nid = \"spare\"\nruntime = \"claude\"\nmodel = \"sonnet\"\neffort = \"low\"\n\n",
+                "",
+            ),
+        ),
+        (
+            mine("agent", "set", "spare", &["model=opus", "effort=high"]),
+            BASE.replace("model = \"sonnet\"", "model = \"opus\"")
+                .replace("effort = \"low\"", "effort = \"high\""),
+        ),
+    ];
+    for (change, typed) in cases {
+        let edited = crate::manage::edit(BASE, &change)
+            .unwrap_or_else(|e| panic!("{}: {e}", change.name()));
+        let by_command = prepare(host.world(), path, &edited.text)
+            .unwrap_or_else(|e| panic!("{}: {e}", change.name()));
+        let by_hand = prepare(host.world(), path, &typed)
+            .unwrap_or_else(|e| panic!("{} typed: {e}", change.name()));
+        assert_eq!(
+            by_command.events(),
+            by_hand.events(),
+            "{}: the file edited\n{}",
+            change.name(),
+            edited.text
+        );
+        assert!(
+            !by_hand.events().is_empty() || change.name().starts_with("agent"),
+            "{} changes the world",
+            change.name()
+        );
+    }
+}

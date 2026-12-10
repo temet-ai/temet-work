@@ -27,6 +27,7 @@ pub mod investigation;
 pub mod launch;
 pub mod leases;
 pub mod limit;
+pub mod machine;
 pub mod links;
 mod main_red;
 pub mod milestone_run;

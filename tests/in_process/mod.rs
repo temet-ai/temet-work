@@ -31,7 +31,7 @@ pub fn round_here(dir: &Path, config: &str, hold: bool) -> Result<(String, Vec<S
     let parts = temet_work::parts_with(Some(&log));
     let keep = temet_work::keep(&log, temet_work_core::host::catalog(&parts))?;
     let now = temet_work::daemon::now_ms();
-    let starting = temet_work::starting(&keep, &log, parts, &file, config)?;
+    let starting = temet_work::starting(&keep, &log, parts, &file, Some(config))?;
     let (mut host, replaced) = starting.begin(true, hold, &file, now)?;
     let text = temet_work::round(&mut host, &keep, now)?;
     Ok((text, replaced))

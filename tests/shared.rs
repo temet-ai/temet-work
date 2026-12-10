@@ -474,7 +474,7 @@ fn a_start_refused_for_its_machine_file_leaves_no_claim() {
     let _in = runtime.enter();
     let log = dir.join("events.jsonl");
     let parts = temet_work::parts_with(Some(&log));
-    let refused = temet_work::starting(&keep, &log, parts, &file, text)
+    let refused = temet_work::starting(&keep, &log, parts, &file, Some(text))
         .err()
         .expect("refused");
     assert!(refused.contains("nonesuch"), "{refused}");
