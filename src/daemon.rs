@@ -1273,6 +1273,7 @@ impl Daemon {
             | Command::Timeline { .. }
             | Command::Decisions { .. }
             | Command::Cases { .. } => self.history_answer(command, text, hidden),
+            Command::Runs { issue } => self.runs_answer(issue.clone(), command, text, hidden),
             Command::Scores { by, since } => {
                 self.scores_answer(*by, since.as_deref(), text, hidden.issues)
             }
@@ -1357,6 +1358,32 @@ impl Daemon {
         Answered::Future(Box::pin(async move {
             match read.await {
                 Ok(Some(text)) => Reply::Done { text },
+                Ok(None) => Reply::Done { text },
+                Err(why) => Reply::Refused {
+                    why: format!("the store could not be read: {why}"),
+                },
+            }
+        }))
+    }
+
+    /// The answer to `runs`: the stages the store's rows give, kept in the history
+    /// cache as the JSON the app reads, or `text` when there is no store.
+    fn runs_answer(
+        &self,
+        issue: temet_work_core::ids::IssueId,
+        command: &temet_work_core::Command,
+        text: String,
+        hidden: crate::writer::Hidden,
+    ) -> Answered {
+        let read = self.keep.history(command.clone(), hidden);
+        Answered::Future(Box::pin(async move {
+            match read.await {
+                Ok(Some(json)) => match serde_json::from_str(&json) {
+                    Ok(stages) => Reply::Runs { issue, stages },
+                    Err(e) => Reply::Refused {
+                        why: format!("the runs read from the store could not be read back: {e}"),
+                    },
+                },
                 Ok(None) => Reply::Done { text },
                 Err(why) => Reply::Refused {
                     why: format!("the store could not be read: {why}"),

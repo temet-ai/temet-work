@@ -41,6 +41,8 @@ pub const NOTES: &str = include_str!("../../sql/notes.sql");
 pub const SEARCH_NOTES: &str = include_str!("../../sql/search_notes.sql");
 /// One issue's events, a page at a time.
 pub const TIMELINE: &str = include_str!("../../sql/timeline.sql");
+/// The rows one issue's runs are built from.
+pub const RUNS: &str = include_str!("../../sql/runs.sql");
 /// One issue's decisions, a page at a time.
 pub const DECISIONS: &str = include_str!("../../sql/decisions.sql");
 /// One kind of a project's client records, newest write first, a page at a
@@ -59,6 +61,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("notes", NOTES),
     ("search_notes", SEARCH_NOTES),
     ("timeline", TIMELINE),
+    ("runs", RUNS),
     ("decisions", DECISIONS),
     ("records", RECORDS),
     ("text", TEXT),

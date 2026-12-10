@@ -551,6 +551,7 @@ fn variant(command: &Command) -> usize {
         Command::Machine { .. } => 81,
         Command::Arbitrate { .. } => 82,
         Command::BriefParts { .. } => 75,
+        Command::Runs { .. } => 83,
     }
 }
 
@@ -726,6 +727,9 @@ fn one_of_each() -> Vec<Command> {
         Command::Timeline {
             issue: IssueId::new("ankh", "1"),
             after: None,
+        },
+        Command::Runs {
+            issue: IssueId::new("ankh", "1"),
         },
         Command::Decisions {
             issue: IssueId::new("ankh", "1"),

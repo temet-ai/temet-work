@@ -836,6 +836,12 @@ async fn read_history(
                 page.rows.iter().map(|h| (h.at_ms, &h.event)).collect();
             text::timeline_page(issue, &rows, page.next)
         }
+        Command::Runs { issue } => {
+            let rows = store.runs(issue.clone()).await.map_err(err)?;
+            let rows: Vec<(u64, temet_work_core::Event)> =
+                rows.into_iter().map(|h| (h.at_ms, h.event)).collect();
+            as_json(&temet_work_core::runs::runs(&rows))?
+        }
         Command::Decisions { issue, after } => {
             let page = store
                 .decisions(issue.clone(), after_of(after.as_ref())?)

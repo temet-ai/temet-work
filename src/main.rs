@@ -140,6 +140,7 @@ fn main() -> ExitCode {
             | Reply::Write { .. }
             | Reply::Workflow { .. }
             | Reply::Steps { .. }
+            | Reply::Runs { .. }
             | Reply::Notes { .. }
             | Reply::Records { .. }
             | Reply::Text { .. }

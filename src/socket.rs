@@ -1623,6 +1623,7 @@ fn answer_here(
             }
             temet_work_core::Command::Notes { .. }
             | temet_work_core::Command::Timeline { .. }
+            | temet_work_core::Command::Runs { .. }
             | temet_work_core::Command::Scores { .. } => Reply::Done {
                 text: "this daemon keeps no store, so it has no history to read\n".into(),
             },
@@ -2158,6 +2159,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Pull { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
+        | Reply::Runs { .. }
         | Reply::Notes { .. }
         | Reply::Records { .. }
         | Reply::Text { .. }

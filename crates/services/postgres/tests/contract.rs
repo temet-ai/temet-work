@@ -10,7 +10,7 @@ use common::Db;
 use postgres::store::PgStore;
 use store::Store;
 use store::core::Stream;
-use store::tests::{Harness, cases, experiments, history, kept, notes, records, shared};
+use store::tests::{Harness, cases, experiments, history, kept, notes, records, runs, shared};
 
 struct Server<'a> {
     db: &'a Db,
@@ -100,5 +100,14 @@ fn postgres_keeps_the_store_contract() {
             cases,
         ),
     ];
+    Db::new().cases(list, |db, case| case(&mut Server { db, last: None }));
+}
+
+#[test]
+fn postgres_reads_an_issues_runs() {
+    let list: &[(&str, Case)] = &[(
+        "reads the rows of an issue's runs and none of its other state changes",
+        runs,
+    )];
     Db::new().cases(list, |db, case| case(&mut Server { db, last: None }));
 }

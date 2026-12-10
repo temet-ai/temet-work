@@ -406,6 +406,7 @@ fn index(c: &Command) -> usize {
         Command::Machine { .. } => 81,
         Command::Arbitrate { .. } => 82,
         Command::BriefParts { .. } => 75,
+        Command::Runs { .. } => 83,
     }
 }
 
@@ -571,6 +572,7 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             after: None,
         },
+        Command::Runs { issue: issue() },
         Command::Decisions {
             issue: issue(),
             after: None,

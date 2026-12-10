@@ -427,6 +427,76 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
     Ok(())
 }
 
+/// An issue's runs: the rows they are built from leave out an agent's state changes
+/// that are not an end or an error, and give the stages the issue went through.
+pub fn runs(harness: &mut dyn Harness) -> Result<(), String> {
+    use temet_work_core::runs::{self, RunEnd};
+    let store = harness.empty();
+    let working = |doing: &str| Event::AgentChanged {
+        agent: AgentId::new("author-1"),
+        state: AgentState::Working {
+            doing: doing.into(),
+        },
+        lost: false,
+    };
+    let mut events = batches();
+    events.push(vec![
+        working("Reading the bell"),
+        working("Ringing the bell"),
+        Event::AgentChanged {
+            agent: AgentId::new("reviewer-1"),
+            state: AgentState::Errored {
+                line: "The tower is down".into(),
+                limit: false,
+            },
+            lost: false,
+        },
+        Event::AgentChanged {
+            agent: AgentId::new("reviewer-1"),
+            state: AgentState::Ended,
+            lost: false,
+        },
+    ]);
+    let (batches, _) = made(events);
+    block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
+    let rows = block_on(store.runs(twelve())).map_err(|e| format!("runs: {e}"))?;
+    ensure(
+        rows.iter().all(|h| runs::is_read(&h.event)),
+        "the rows of runs hold an agent state change that is not an end or an error",
+    )?;
+    let changes = rows
+        .iter()
+        .filter(|h| matches!(h.event, Event::AgentChanged { .. }))
+        .count();
+    ensure(
+        changes == 3,
+        &format!("runs gave {changes} agent changes, not the 3 that end or err"),
+    )?;
+    let other = block_on(store.runs(IssueId::new("ankh", "99"))).map_err(|e| format!("{e}"))?;
+    ensure(other.is_empty(), "runs of an unknown issue gave rows")?;
+    let read: Vec<(u64, Event)> = rows.into_iter().map(|h| (h.at_ms, h.event)).collect();
+    let stages: Vec<Stage> = runs::runs(&read).iter().map(|s| s.stage).collect();
+    ensure(
+        stages
+            == [
+                Stage::Refining,
+                Stage::Working,
+                Stage::Fixing { round: 1 },
+                Stage::InReview { round: 1 },
+            ],
+        &format!("the stages read were {stages:?}"),
+    )?;
+    let reviewer = runs::runs(&read)
+        .into_iter()
+        .flat_map(|s| s.runs)
+        .find(|r| r.role == Some(Role::Reviewer))
+        .map(|r| r.end);
+    ensure(
+        reviewer == Some(RunEnd::Finished),
+        "the reviewer's run did not end with its verdict",
+    )
+}
+
 /// The events of [`done_history`], then two experiments on the project: the
 /// first running, with watch#12 in its variant arm and watch#13 in its control
 /// arm; the second ended kept, with outcome decision 40 on done watch#12.

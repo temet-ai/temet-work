@@ -1187,6 +1187,36 @@ impl Store for PgStore {
         })
     }
 
+    fn runs(&self, issue: IssueId) -> Call<'_, Result<Vec<Happened>, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading an issue's runs";
+            let kinds: Vec<String> = ::store::core::runs::KINDS
+                .iter()
+                .map(|k| (*k).to_string())
+                .collect();
+            let rows = sqlx::query(sql::RUNS)
+                .bind(stream_text(&Stream::Issue(issue)))
+                .bind(kinds)
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in rows {
+                let at_ms: i64 = r.try_get("at_ms").map_err(db(what))?;
+                let body: String = r.try_get("body").map_err(db(what))?;
+                let event: Event = serde_json::from_str(&body)
+                    .map_err(|e| StoreError(format!("the database: {what}: {e}")))?;
+                out.push(Happened {
+                    at_ms: u64::try_from(at_ms).unwrap_or(0),
+                    event,
+                });
+            }
+            Ok(out)
+        })
+    }
+
     fn decisions(
         &self,
         issue: IssueId,

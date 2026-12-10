@@ -649,6 +649,11 @@ mod tests {
     }
 
     #[test]
+    fn the_fake_reads_an_issues_runs() {
+        assert_eq!(crate::tests::runs(&mut Harness(Fake::default())), Ok(()));
+    }
+
+    #[test]
     fn the_fake_keeps_records_and_texts() {
         assert_eq!(crate::tests::records(&mut Harness(Fake::default())), Ok(()));
     }

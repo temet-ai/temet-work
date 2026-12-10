@@ -359,6 +359,24 @@ pub trait Store: Send + Sync {
         })
     }
 
+    /// The events of `issue`'s stream that [`temet_work_core::runs`] reads,
+    /// oldest first: its agents' ends and errors but none of their other
+    /// state changes.
+    fn runs(&self, issue: IssueId) -> Call<'_, Result<Vec<Happened>, StoreError>> {
+        Box::pin(async move {
+            let all = every_event(self).await?;
+            let on = Stream::Issue(issue);
+            Ok(all
+                .into_iter()
+                .filter(|f| f.stream == on && temet_work_core::runs::is_read(&f.event))
+                .map(|f| Happened {
+                    at_ms: f.at_ms,
+                    event: f.event,
+                })
+                .collect())
+        })
+    }
+
     /// What happened to `issue`, oldest first, after the position `after`: a
     /// page of its stream's events.
     fn timeline(
