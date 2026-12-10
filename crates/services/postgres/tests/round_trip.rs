@@ -1167,6 +1167,28 @@ fn experiments_round_trip(db: &Db) {
         kept.experiments[&ExperimentId(2)].decision == Some(DecisionId(40)),
         "the ended experiment names its decision"
     );
+    let mut ruled = world.decisions[&DecisionId(40)].clone();
+    ruled.id = DecisionId(41);
+    ruled.kind = store::core::model::DecisionKind::Question { n: 1 };
+    let mut question = store::Batch::default();
+    question.changes.put.insert(
+        ObjectKey::Decision(ruled.id),
+        store::core::Object::Decision(ruled.clone()),
+    );
+    block_on(store.commit(vec![question])).expect("a commit of a question's ruling");
+    assert_eq!(
+        one(
+            db,
+            "SELECT kind || ' ' || issue AS n FROM temet_work.decisions WHERE key = '41'"
+        ),
+        "question ankh#12"
+    );
+    let read = block_on(store.decisions(twelve.clone(), Some(40))).expect("a read");
+    assert_eq!(
+        read.rows,
+        [ruled],
+        "a question's ruling reads back as written"
+    );
 }
 
 fn an_issues_first_start_keeps_its_wall_clock_time(db: &Db) {
