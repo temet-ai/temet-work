@@ -394,13 +394,14 @@ entry still says where that is (`docs/configuration.md`).
   higher-ranked of the two takes it.
 - A refiner, reviewer, arbiter or investigator holds no folder and never waits for one,
   so an author that holds every folder of the project keeps none of them from starting. It
-  runs on its machine in the daemon's folder for its project, `readers/PROJECT` beside the
-  event log. An investigator's project is its group's first repository. On a machine with a
-  checkout of the project, the folder is a worktree of that checkout at the head of the
-  default branch, made and refreshed before each such agent starts. Elsewhere it is an empty
-  folder, which the daemon never empties. No author is given it. On another machine the
-  daemon makes it there, at the same path, before the agent starts, so that machine's user
-  must be able to make that path. The agents of one project on one machine share the folder. A machine the terminal service cannot reach fails the start, which is listed under
+  runs on its machine in a folder for its project. An investigator's project is its group's
+  first repository. On a machine with a checkout of the project, the folder is the worktree
+  `readers` in the checkout's worktrees folder (`.claude/worktrees/readers` unless the
+  project's stage file sets `worktrees`), at the head of the default branch, made and
+  refreshed before each such agent starts. Elsewhere it is an empty folder, `readers/PROJECT`
+  beside the event log, which the daemon never empties. No author is given it. On another
+  machine the daemon makes it there, at that machine's path, before the agent starts, so that
+  machine's user must be able to make that path. The agents of one project on one machine share the folder. A machine the terminal service cannot reach fails the start, which is listed under
   Problems; a fresh agent is started a minute later.
 - A refiner, reviewer or arbiter is told in its brief, and a reviewer again on each later
   round, not to switch the folder's branch or change any file in it. It makes no checkout

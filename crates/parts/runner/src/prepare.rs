@@ -72,6 +72,18 @@ remove_folder() {
 	esac
 	run "rm -rf $1" rm -rf -- "$parent/$base"
 }
+exclude_worktrees() {
+	case $2 in
+	*..*) ;;
+	"$1"/?*)
+		common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
+			fail "git rev-parse --git-common-dir in $1 found no git folder"
+		line=/${2#"$1"/}/
+		mkdir -p "$common/info" && touch "$common/info/exclude" || fail "cannot write $common/info/exclude"
+		grep -qxF -- "$line" "$common/info/exclude" || printf '%s\n' "$line" >>"$common/info/exclude"
+		;;
+	esac
+}
 "#;
 
 /// `copy_instructions CHECKOUT PATH`: mirrors into `PATH` the checkout's
@@ -146,8 +158,8 @@ EOF
 "#;
 
 /// Makes `$2` a worktree of the checkout `$1` (removing anything else there
-/// within `$3`), detached at the fetched default branch's head with nothing
-/// uncommitted but ignored files, then copies in the instruction files.
+/// within `$3`, kept out of `git status`), detached at the fetched default
+/// head, clean but for ignored files, then copies in the instruction files.
 const WORKTREE: &str = r#"checkout=$1
 path=$2
 worktrees=$3
@@ -164,6 +176,7 @@ default_branch "$path"
 run "git checkout --detach origin/$default in $path" git -C "$path" checkout --quiet --detach --force "origin/$default"
 run "git reset --hard origin/$default in $path" git -C "$path" reset --quiet --hard "origin/$default"
 run "git clean -fd in $path" git -C "$path" clean -fdq
+exclude_worktrees "$checkout" "$worktrees"
 copy_instructions "$checkout" "$path"
 echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
@@ -200,16 +213,7 @@ if ! worktree_of "$path" "$checkout"; then
 	fi
 	run "git -C $checkout worktree add -B $branch $path $start" git -C "$checkout" worktree add -B "$branch" "$path" "$start"
 fi
-case $worktrees in
-*..*) ;;
-"$checkout"/?*)
-	common=$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
-		fail "git rev-parse --git-common-dir in $checkout found no git folder"
-	line=/${worktrees#"$checkout"/}/
-	mkdir -p "$common/info" && touch "$common/info/exclude" || fail "cannot write $common/info/exclude"
-	grep -qxF -- "$line" "$common/info/exclude" || printf '%s\n' "$line" >>"$common/info/exclude"
-	;;
-esac
+exclude_worktrees "$checkout" "$worktrees"
 copy_instructions "$checkout" "$path"
 echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
@@ -363,13 +367,14 @@ pub fn issue_worktree(w: IssueWorktree) -> Program {
 
 /// The program that makes the readers' folder `path` a fresh worktree of
 /// `checkout`, as [`worktree`] does an author's, removing anything else there
-/// only within the readers' folder `readers`.
-pub fn readers_folder(checkout: &str, path: &str, readers: &str) -> Program {
-    worktree(checkout, path, readers)
+/// only within the worktrees folder `worktrees`.
+pub fn readers_folder(checkout: &str, path: &str, worktrees: &str) -> Program {
+    worktree(checkout, path, worktrees)
 }
 
-/// Leaves anything at `$2` that is not a worktree of the checkout `$1` as it is.
-const ONLY_A_WORKTREE: &str = r#"if ! worktree_of "$2" "$1"; then
+/// Leaves a folder at `$2` that is not a worktree of the checkout `$1` as it is;
+/// nothing at `$2` lets the worktree be made.
+const ONLY_A_WORKTREE: &str = r#"if { [ -e "$2" ] || [ -L "$2" ]; } && ! worktree_of "$2" "$1"; then
 	echo "leaving $2 as it stands: it is no worktree of $1" >&2
 	echo done
 	exit 0
@@ -377,14 +382,37 @@ fi
 "#;
 
 /// The program that moves the readers' folder `path`, while readers run in it,
-/// to the fetched head as [`worktree`] does; it removes nothing, and leaves a
-/// folder that is no worktree of `checkout` as it stands.
-pub fn refresh_readers_folder(checkout: &str, path: &str) -> Program {
+/// to the fetched head as [`worktree`] does, making it when nothing is there;
+/// it removes nothing and leaves a folder that is no worktree as it stands.
+pub fn refresh_readers_folder(checkout: &str, path: &str, worktrees: &str) -> Program {
     script(
         &format!("{COPY_INSTRUCTIONS}{ONLY_A_WORKTREE}{WORKTREE}"),
-        &[checkout, path, ""],
+        &[checkout, path, worktrees],
         true,
     )
+}
+
+/// Removes the readers' folder `$2` the daemon once kept in its own folder:
+/// as a worktree of the checkout `$1` when it is one, then as a folder under
+/// `$3` for what is left, then prunes the checkout's worktree list.
+const REMOVE_OLD_READERS: &str = r#"checkout=$1
+path=$2
+root=$3
+if [ -e "$path" ] || [ -L "$path" ]; then
+	echo "removing the old readers' folder $path" >&2
+	if worktree_of "$path" "$checkout"; then
+		run "git -C $checkout worktree remove --force $path" git -C "$checkout" worktree remove --force "$path"
+	fi
+	remove_folder "$path" "$root"
+	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
+fi
+echo done
+"#;
+
+/// The program that removes the readers' folder `path` the daemon kept in its
+/// own folder `root`, once no reader runs in it ([`REMOVE_OLD_READERS`]).
+pub fn remove_old_readers_folder(checkout: &str, path: &str, root: &str) -> Program {
+    script(REMOVE_OLD_READERS, &[checkout, path, root], true)
 }
 
 /// The program that checks the main folder at `path`.

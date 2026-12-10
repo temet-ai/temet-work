@@ -140,11 +140,21 @@ impl World {
             .map_or_else(|| issue.id.project.clone(), |p| p.id.clone())
     }
 
-    /// The folder the readers of `project` on one machine share, in the daemon's
-    /// readers' folder ([`World::readers`]); no author is given it. None when
-    /// the world has no readers' folder.
-    pub fn readers_folder(&self, project: &ProjectId) -> Option<PathBuf> {
-        self.readers.as_ref().map(|r| r.join(&project.0))
+    /// The folder the readers of `project` on `machine` share: [`World::readers_folder_in`]
+    /// the machine's checkout, else the project's empty folder in [`World::readers`].
+    /// None when the world has no readers' folder.
+    pub fn readers_folder(&self, project: &ProjectId, machine: &MachineId) -> Option<PathBuf> {
+        let readers = self.readers.as_ref()?;
+        Some(match self.checkout_on(project, machine) {
+            Some(c) => self.readers_folder_in(project, &c.path),
+            None => readers.join(&project.0),
+        })
+    }
+
+    /// The readers' worktree of the checkout at `checkout`: `readers` in the
+    /// worktrees folder the project's stage file sets ([`World::worktrees_root`]).
+    pub fn readers_folder_in(&self, project: &ProjectId, checkout: &str) -> PathBuf {
+        std::path::Path::new(&self.worktrees_root(project, checkout)).join("readers")
     }
 
     /// The checkout of `project` on `machine` that a listed worktree folder is
@@ -167,6 +177,40 @@ impl World {
                 }),
                 FolderKind::Clone => None,
             })
+    }
+
+    /// Whether a folder that is not leaving or being removed still has the
+    /// checkout at `path` of `project` on `machine`.
+    pub(crate) fn checkout_path_listed(
+        &self,
+        project: &ProjectId,
+        machine: &MachineId,
+        path: &str,
+    ) -> bool {
+        self.folders.values().any(|f| {
+            f.project == *project
+                && f.machine == *machine
+                && !f.leaving
+                && f.removing.is_none()
+                && match &f.kind {
+                    FolderKind::Worktree { checkout } => checkout == path,
+                    FolderKind::Main => f.path == path,
+                    FolderKind::Clone => false,
+                }
+        })
+    }
+
+    /// Whether the checkout the leaving folder `f` is of, or is, is still held
+    /// by another folder; a clone listed by path has none, and any checkout of
+    /// the project on its machine counts.
+    pub(crate) fn checkout_listed(&self, f: &crate::model::Folder) -> bool {
+        match &f.kind {
+            FolderKind::Worktree { checkout } => {
+                self.checkout_path_listed(&f.project, &f.machine, checkout)
+            }
+            FolderKind::Main => self.checkout_path_listed(&f.project, &f.machine, &f.path),
+            FolderKind::Clone => self.checkout_on(&f.project, &f.machine).is_some(),
+        }
     }
 
     /// What the readers' folder of `project` on `machine` is: a checkout
@@ -243,7 +287,7 @@ impl World {
             launch.brief.issue.as_ref(),
             &launch.group,
         )?;
-        if self.readers_folder(&project).as_ref() != Some(folder) {
+        if self.readers_folder(&project, &launch.machine).as_ref() != Some(folder) {
             return None;
         }
         let checkout = self.checkout_on(&project, &launch.machine)?;
@@ -262,7 +306,8 @@ impl World {
         let machine = self
             .machine_for(&issue.id, role)
             .unwrap_or_else(|| MachineId::new(LOCAL));
-        (machine, self.readers_folder(&self.folders_of(issue)))
+        let folder = self.readers_folder(&self.folders_of(issue), &machine);
+        (machine, folder)
     }
 
     /// The free work folders the author of `issue` is given, one in each

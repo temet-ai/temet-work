@@ -573,6 +573,9 @@ enum Called {
         resumed: Option<Result<(), String>>,
         /// The machine and checkout whose readers' folder was made ready first.
         readers_ready: Option<(MachineId, String)>,
+        /// How removing the old readers' folder went, when that step ran
+        /// ([`ReadersPrep::cleanup`]).
+        old_readers: Option<Result<(), String>>,
     },
     /// A reader's folder on a machine could not be made a worktree of the
     /// checkout there, so its agent did not start.
@@ -906,6 +909,10 @@ pub struct Runners {
     /// The last failed preparation of the readers' folder of each checkout on
     /// each machine; that folder's readers start no sooner than its retry delay.
     readers_unprepared: BTreeMap<(MachineId, String), Failure>,
+    /// Why the last removal of the old readers' folder of each checkout on each
+    /// machine failed; the next reader to start there with no other running
+    /// tries again, and a success clears it.
+    old_readers_kept: BTreeMap<(MachineId, String), String>,
     /// A lock for each person's checkout on each machine, held while a program
     /// adds, fetches into or removes one of its worktrees.
     checkouts: BTreeMap<(MachineId, String), Arc<Mutex<()>>>,
@@ -1522,6 +1529,12 @@ impl Runners {
         }))
         .chain(self.unremoved.iter().map(move |(folder, f)| {
             describe(format!("remove {folder}"), f, PREPARE_AGAIN_MS)
+        }))
+        .chain(self.old_readers_kept.iter().map(|((machine, checkout), why)| {
+            format!(
+                "remove the old readers' folder of {checkout} on {machine}: {why}; \
+                 tried again when the next reader starts there with no other running"
+            )
         }))
         .chain(self.usage_failed.iter().map(move |(agent, f)| describe(format!("read usage of {agent}"), f, READ_USAGE_EVERY_MS)))
         .chain(self.disk_failed.iter().map(move |(machine, f)| describe(format!("read disk on {machine}"), f, READ_DISK_EVERY_MS)))
@@ -2171,9 +2184,9 @@ impl Runners {
         };
         let readers = match world.readers_checkout(launch) {
             Some(temet_work_core::placement::ReadersCheckout {
+                project,
                 checkout,
                 in_use: true,
-                ..
             }) => {
                 let Some(path) = brief.folder.clone() else {
                     return Outcome::Failed(format!("{} has no folder to prepare", launch.agent));
@@ -2182,11 +2195,13 @@ impl Runners {
                 let steps = vec![prepare::refresh_readers_folder(
                     &checkout.path,
                     &path.to_string_lossy(),
+                    &world.worktrees_root(&project, &checkout.path),
                 )];
                 let lock = Arc::clone(self.checkouts.entry(key.clone()).or_default());
                 Some(ReadersPrep {
                     path,
                     steps,
+                    cleanup: None,
                     lock,
                     key,
                     in_use: true,
@@ -2221,20 +2236,26 @@ impl Runners {
                         Err(why) => return Outcome::Failed(why),
                     }
                 }
-                let root = world
-                    .readers
-                    .as_ref()
-                    .map(|r| r.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 steps.push(prepare::readers_folder(
                     &checkout.path,
                     &path.to_string_lossy(),
-                    &root,
+                    &world.worktrees_root(&project, &checkout.path),
                 ));
+                let cleanup = world.readers.as_ref().and_then(|root| {
+                    let old = root.join(&project.0);
+                    (old != path).then(|| {
+                        prepare::remove_old_readers_folder(
+                            &checkout.path,
+                            &old.to_string_lossy(),
+                            &root.to_string_lossy(),
+                        )
+                    })
+                });
                 let lock = Arc::clone(self.checkouts.entry(key.clone()).or_default());
                 Some(ReadersPrep {
                     path,
                     steps,
+                    cleanup,
                     lock,
                     key,
                     in_use: false,
@@ -2347,10 +2368,11 @@ impl Runners {
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
+                let mut old_readers = None;
                 if let Some(r) = &readers {
                     let place = start.machine.as_deref().unwrap_or("this machine");
                     match r.run(&held, start.machine.as_deref(), place) {
-                        Ok(()) => {}
+                        Ok(cleaned) => old_readers = cleaned,
                         Err(why) if r.in_use => {
                             eprintln!("starting {agent} in the folder as it stands: {why}");
                         }
@@ -2379,6 +2401,7 @@ impl Runners {
                     result,
                     resumed,
                     readers_ready: readers.filter(|r| !r.in_use).map(|r| r.key),
+                    old_readers,
                 }
             },
             move |why| {
@@ -2390,6 +2413,7 @@ impl Runners {
                     result: Err(NotUp { why, sent: true }),
                     resumed: None,
                     readers_ready: None,
+                    old_readers: None,
                 }
             },
         );
@@ -3543,11 +3567,7 @@ impl Runners {
             Ok(i) => i,
             Err(e) => return Outcome::Failed(e),
         };
-        let root = world
-            .readers
-            .as_ref()
-            .map(|r| r.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let root = world.worktrees_root(project, checkout);
         let program = prepare::remove_worktree(checkout, path, &root);
         let (m, p) = (machine.clone(), path.to_string());
         let (lost_m, lost_p) = (machine.clone(), path.to_string());
@@ -3834,6 +3854,10 @@ struct ReadersPrep {
     path: PathBuf,
     /// The programs, in order.
     steps: Vec<Program>,
+    /// The program that removes the old readers' folder in the daemon's own
+    /// folder, run after the steps when no other reader runs; a failure does not
+    /// stop the reader.
+    cleanup: Option<Program>,
     /// The lock of the checkout, which an author's preparation holds too.
     lock: Arc<Mutex<()>>,
     /// The machine and checkout, which a failure holds back.
@@ -3845,8 +3869,14 @@ struct ReadersPrep {
 
 impl ReadersPrep {
     /// Runs the steps on `machine` (this one when `None`), `place` naming it,
-    /// and says why when one did not finish its job.
-    fn run(&self, held: &Held, machine: Option<&str>, place: &str) -> Result<(), String> {
+    /// and says why when one did not finish its job. After them it runs the
+    /// cleanup, whose result is returned apart: `None` when there is none.
+    fn run(
+        &self,
+        held: &Held,
+        machine: Option<&str>,
+        place: &str,
+    ) -> Result<Option<Result<(), String>>, String> {
         let _one_at_a_time = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         for step in &self.steps {
             let why = match held
@@ -3865,7 +3895,21 @@ impl ReadersPrep {
                 self.path.display()
             ));
         }
-        Ok(())
+        let Some(cleanup) = &self.cleanup else {
+            return Ok(None);
+        };
+        let cleaned = match held
+            .exec_within(machine, cleanup, prepare::WITHIN)
+            .map(|out| prepare::said(&out))
+        {
+            Ok(Some(prepare::Said::Done { .. })) => Ok(()),
+            Ok(Some(prepare::Said::Failed { what, last })) => {
+                Err(prepare::failed_why(&what, "", &last))
+            }
+            Ok(Some(prepare::Said::Waits { .. }) | None) => Err("it printed no verdict".into()),
+            Err(e) => Err(e.to_string()),
+        };
+        Ok(Some(cleaned))
     }
 }
 
@@ -4300,9 +4344,20 @@ impl Part for Runners {
                 result,
                 resumed,
                 readers_ready,
+                old_readers,
             } => {
                 if let Some(key) = readers_ready {
                     self.readers_unprepared.remove(&key);
+                    match old_readers {
+                        Some(Err(why)) => {
+                            eprintln!("old readers' folder not removed: {why}");
+                            self.old_readers_kept.insert(key, why);
+                        }
+                        Some(Ok(())) => {
+                            self.old_readers_kept.remove(&key);
+                        }
+                        None => {}
+                    }
                 }
                 let resuming = self.resuming.remove(&agent);
                 let up = result.is_ok() || self.terminals.contains_key(&agent);
@@ -7403,8 +7458,16 @@ mod tests {
         );
     }
 
-    /// The readers' folder of ankh in [`reader_on`]'s world.
-    const ANKHS_READERS: &str = "/srv/readers/ankh";
+    /// The readers' folder of ankh on `far` in [`reader_on`]'s world: a worktree
+    /// in its checkout.
+    const ANKHS_READERS: &str = "/home/vimes/ankh/.claude/worktrees/readers";
+
+    /// The worktrees folder of that checkout.
+    const ANKHS_WORKTREES: &str = "/home/vimes/ankh/.claude/worktrees";
+
+    /// The readers' folder of ankh on a machine with no checkout of it, and the
+    /// folder the daemon kept readers' folders in before they went in checkouts.
+    const EMPTY_READERS: &str = "/srv/readers/ankh";
 
     /// Asks `part` to start a reviewer of ankh#1 on `machine`, its folder trusted
     /// first, with readers in `/srv/readers` and a checkout of ankh,
@@ -7461,11 +7524,16 @@ mod tests {
                 None,
             )
             .expect("launch");
-        assert_eq!(launch.brief.folder, Some(PathBuf::from(ANKHS_READERS)));
+        let folder = if machine == "far" {
+            ANKHS_READERS
+        } else {
+            EMPTY_READERS
+        };
+        assert_eq!(launch.brief.folder, Some(PathBuf::from(folder)));
         let run = Effect::Run {
             launch: Box::new(launch),
             before: Some(Program {
-                argv: ["temet-work", "trust-folder", "fake", ANKHS_READERS]
+                argv: ["temet-work", "trust-folder", "fake", folder]
                     .map(String::from)
                     .to_vec(),
                 env: vec![],
@@ -7517,11 +7585,22 @@ mod tests {
             "{outcome:?}"
         );
         let scripts = scripts_of(&calls);
-        let [(machine, script, args)] = scripts.as_slice() else {
+        let [(machine, script, args), (cleaner, cleanup, cleaned)] = scripts.as_slice() else {
             panic!("{scripts:?}");
         };
         assert_eq!(machine.as_deref(), Some("far"));
-        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, "/srv/readers"]);
+        assert_eq!(
+            args,
+            &["/home/vimes/ankh", ANKHS_READERS, ANKHS_WORKTREES],
+            "the readers' worktree, in the checkout's worktrees folder"
+        );
+        assert_eq!(cleaner.as_deref(), Some("far"));
+        assert_eq!(
+            cleaned,
+            &["/home/vimes/ankh", EMPTY_READERS, "/srv/readers"],
+            "with no other reader running, the old folder is removed"
+        );
+        assert!(cleanup.contains("worktree remove --force"), "{cleanup}");
         for step in [
             r#"git -C "$checkout" worktree add --detach "$path""#,
             r#"git -C "$path" fetch --quiet origin"#,
@@ -7532,15 +7611,17 @@ mod tests {
             assert!(script.contains(step), "{step} in {script}");
         }
         let said = calls_of(&calls);
-        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(said.len(), 4, "{said:?}");
         assert!(said[0].starts_with("exec on far: sh -c"), "{said:?}");
+        assert!(said[1].starts_with("exec on far: sh -c"), "{said:?}");
         assert_eq!(
-            said[1..],
+            said[2..],
             [
                 format!("exec on far: temet-work trust-folder fake {ANKHS_READERS}"),
                 "start on far".to_string()
             ]
         );
+        assert!(part.old_readers_kept.is_empty());
 
         let fake = FakeRunner::default();
         let calls = fake.calls();
@@ -7554,7 +7635,7 @@ mod tests {
         assert_eq!(
             calls_of(&calls),
             [
-                format!("exec on uberwald: temet-work trust-folder fake {ANKHS_READERS}"),
+                format!("exec on uberwald: temet-work trust-folder fake {EMPTY_READERS}"),
                 "start on uberwald".to_string()
             ]
         );
@@ -7570,8 +7651,11 @@ mod tests {
         let mut part = Runners::default();
         part.add(Box::new(fake));
         let outcome = reader_on(&mut part, "far");
-        let why = "cannot prepare the readers' folder /srv/readers/ankh on far: git fetch origin \
-                   in /srv/readers/ankh exited 128; its last lines: fatal: no route to Uberwald";
+        let why = format!(
+            "cannot prepare the readers' folder {ANKHS_READERS} on far: git fetch origin \
+             in /srv/readers/ankh exited 128; its last lines: fatal: no route to Uberwald"
+        );
+        let why = why.as_str();
         assert!(
             matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [
                 Event::AgentStarted { .. },
@@ -7615,7 +7699,7 @@ mod tests {
             panic!("{scripts:?}");
         };
         assert_eq!(machine.as_deref(), Some("far"));
-        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, "/srv/readers"]);
+        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, ANKHS_WORKTREES]);
         assert!(
             script.contains(r#"git -C "$checkout" worktree remove --force "$path""#),
             "{script}"
@@ -7639,9 +7723,9 @@ mod tests {
             panic!("{scripts:?}");
         };
         assert_eq!(machine.as_deref(), Some("far"));
-        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, ""]);
+        assert_eq!(args, &["/home/vimes/ankh", ANKHS_READERS, ANKHS_WORKTREES]);
         assert!(
-            script.contains(r#"if ! worktree_of "$2" "$1"; then"#),
+            script.contains(r#"&& ! worktree_of "$2" "$1"; then"#),
             "{script}"
         );
         let said = calls_of(&calls);
