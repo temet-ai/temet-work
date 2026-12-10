@@ -78,9 +78,9 @@ fn a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round() {
         (agent("reviewer-1"), SESSION)
     );
     assert!(
-        resume
-            .message
-            .starts_with("The author pushed fixes for watch#12; this is review round 2."),
+        resume.message.starts_with(
+            "temet-work: The author pushed fixes for watch#12; this is review round 2."
+        ),
         "its first prompt is the next round's text: {}",
         resume.message
     );
@@ -98,7 +98,7 @@ fn an_author_whose_context_was_renewed_starts_fresh_and_one_that_ended_otherwise
     assert!(
         resume
             .message
-            .starts_with("Review round 1 blocked watch#12. Fix each of its points:")
+            .starts_with("temet-work: Review round 1 blocked watch#12. Fix each of its points:")
             && resume.message.contains("Sam Vimes is missing"),
         "its first prompt is the fixes: {}",
         resume.message

@@ -1233,7 +1233,7 @@ fn a_pull_request_a_person_closed_is_dropped_and_the_next_author_is_asked_for_an
     let told = crate::brief::fixes(i, &w.repos_of(i), points);
     assert_eq!(
         told,
-        "Fix these, from the review or the checks:\n\
+        "temet-work: Fix these, from the review or the checks:\n\
          - pull request 57 was closed without merging: reopen it if its branch still exists, or \
          open a new one\n\
          Then push and run: temet-work ready watch#12 <pull request number>"

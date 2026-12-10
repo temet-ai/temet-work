@@ -70,7 +70,7 @@ impl Harness for Claude {
             argv.push(id.clone());
         }
         argv.push("--settings".into());
-        argv.push(settings_arg(brief));
+        argv.push(settings_arg(brief, brief.session_id.as_deref()));
         argv.push(brief.task.clone());
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
@@ -112,7 +112,7 @@ impl Harness for Claude {
             argv.push(effort.clone());
         }
         argv.push("--settings".into());
-        argv.push(settings_arg(brief));
+        argv.push(settings_arg(brief, Some(&resume.session_id)));
         argv.push(resume.message.clone());
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
@@ -507,10 +507,53 @@ pub const READER_DENY: [&str; 6] = [
 /// for the answer.
 pub const AGENT_DENY: [&str; 1] = ["AskUserQuestion"];
 
+/// The environment variable of Claude Code that adds headers to each request.
+const ORIGIN_ENV: &str = "ANTHROPIC_CUSTOM_HEADERS";
+
+/// The header that says temet-work started a session, and for what.
+pub const ORIGIN_HEADER: &str = "x-session-origin";
+
+/// The fields of [`ORIGIN_HEADER`] for `brief`'s session `session`: launcher, issue (none
+/// for an investigator or analyst), stage, role and the session's own id. None when a value
+/// holds a character that could end its field or add a header.
+fn origin(brief: &Brief, session: &str) -> Option<String> {
+    use ::harness::Role;
+    let step = match brief.role {
+        Role::Refiner => "refine",
+        Role::Author => "author",
+        Role::Reviewer => "review",
+        Role::Arbiter => "arbitrate",
+        Role::Investigator => "investigate",
+        Role::Analyst => "analyse",
+    };
+    let mut fields = vec![("launcher", "temet_work".to_string())];
+    if let Some(issue) = &brief.issue {
+        fields.push(("issue", issue.to_string()));
+    }
+    fields.push(("stage", step.to_string()));
+    fields.push(("role", brief.role.name().to_string()));
+    fields.push(("session", session.to_string()));
+    let plain = |v: &str| {
+        v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._#/-".contains(c))
+    };
+    fields.iter().all(|(_, v)| plain(v)).then(|| {
+        fields
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
 /// The value of `--settings` for `brief`: the status line ([`statusline::settings`]), for
-/// an issue's team the hook ([`hook::settings`]), and its denied tools and commands.
-fn settings_arg(brief: &Brief) -> String {
+/// an issue's team the hook ([`hook::settings`]), its denied tools and commands, and
+/// [`ORIGIN_HEADER`] for session `session` when there is one.
+fn settings_arg(brief: &Brief, session: Option<&str>) -> String {
     let mut settings = statusline::settings();
+    if let Some(origin) = session.and_then(|id| origin(brief, id)) {
+        settings["env"] = serde_json::json!({ ORIGIN_ENV: format!("{ORIGIN_HEADER}: {origin}") });
+    }
     if HEARERS.contains(&brief.role) {
         settings["hooks"] = hook::settings()["hooks"].clone();
     }
@@ -837,6 +880,13 @@ mod tests {
     /// The `--settings` an author starts with: temet-work's hook, its denied tool and status line.
     const STATUS_LINE: &str = r#"{"hooks":{"PostToolBatch":[{"hooks":[{"command":"\"${TEMET_WORK_BIN:-temet-work}\" hook claude","timeout":5,"type":"command"}]}]},"permissions":{"deny":["AskUserQuestion"]},"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
 
+    /// [`STATUS_LINE`] with `header` as the one request header Claude Code is told to send.
+    fn with_header(header: &str) -> String {
+        let mut settings: serde_json::Value = serde_json::from_str(STATUS_LINE).expect("JSON");
+        settings["env"] = serde_json::json!({ "ANTHROPIC_CUSTOM_HEADERS": header });
+        settings.to_string()
+    }
+
     /// The `--settings` value of `argv`, parsed.
     fn settings_of(argv: &[String]) -> serde_json::Value {
         let at = argv
@@ -952,9 +1002,33 @@ mod tests {
                 "--session-id",
                 "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
                 "--settings",
-                STATUS_LINE,
+                &with_header(&format!(
+                    "x-session-origin: launcher=temet_work; issue=a#1; stage=author; \
+                     role=author; session={SESSION}"
+                )),
                 "do it"
             ]
+        );
+        let investigator = Brief {
+            role: ::harness::Role::Investigator,
+            issue: None,
+            ..brief
+        };
+        assert_eq!(
+            settings_of(&Claude.program(&investigator).argv)["env"]["ANTHROPIC_CUSTOM_HEADERS"],
+            format!(
+                "x-session-origin: launcher=temet_work; stage=investigate; role=investigator; \
+                 session={SESSION}"
+            )
+        );
+        let odd = Brief {
+            session_id: Some("x; y".into()),
+            ..investigator
+        };
+        assert_eq!(
+            settings_of(&Claude.program(&odd).argv).get("env"),
+            None,
+            "a value that could add a field or a header gives none"
         );
         assert!(Claude.takes_session_id());
     }
@@ -1031,10 +1105,13 @@ mod tests {
                 "--effort",
                 "high",
                 "--settings",
-                STATUS_LINE,
+                &with_header(&format!(
+                    "x-session-origin: launcher=temet_work; issue=a#1; stage=author; \
+                     role=author; session={SESSION}"
+                )),
                 "carry on"
             ],
-            "a resumed agent keeps its account's windows read too"
+            "a resumed agent keeps its account's windows read too, and says its resumed id"
         );
         let check = Claude
             .has_session_program(Path::new("/srv/watch/w1"), SESSION)

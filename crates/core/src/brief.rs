@@ -54,6 +54,26 @@ pub struct Workplace {
     pub handover: Option<String>,
 }
 
+/// The words every text temet-work types or passes as a task starts with, so a person
+/// reading a session's turns tells them from what a person typed.
+pub const MARKER: &str = "temet-work:";
+
+/// `text` with [`MARKER`] as its first words.
+fn marked(text: impl std::fmt::Display) -> String {
+    format!("{MARKER} {text}")
+}
+
+/// [`fit::laid_out_spans`] with [`MARKER`] first, counted in the limit.
+fn laid_out_spans(mut parts: Vec<Part>) -> (String, Vec<crate::variants::Span>) {
+    parts.insert(0, Part::Whole(format!("{MARKER} ")));
+    fit::laid_out_spans(parts)
+}
+
+/// The text of [`laid_out_spans`].
+fn laid_out(parts: Vec<Part>) -> String {
+    laid_out_spans(parts).0
+}
+
 /// `parts` of passage `which` as a variant leaves them, between the marks of
 /// where the passage starts and ends: none when withheld, the replacement
 /// alone when replaced, and the added text after them when added to.
@@ -734,7 +754,7 @@ pub fn moved(
 /// `from`, whose program was lost: its first prompt in that session, which
 /// already holds its brief and its work so far.
 pub fn resume_message(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -> String {
-    format!(
+    marked(format_args!(
         "Your program was lost (as to a reboot, a signal or the terminal server stopping) and \
          has been started again in this same session. You are still the {role} of {issue}, \
          now in place of {from}. Carry on from where you were: check what you had done (the \
@@ -744,14 +764,14 @@ pub fn resume_message(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -
          or `temet-work notes {issue}` when you have no N, for activity and handoffs recorded \
          since your last turn.",
         role = role.name(),
-    )
+    ))
 }
 
 /// What an agent of `role` on `issue` is told when it carries on the session of
 /// `from`, which ended for another reason than a lost program: its first prompt
 /// in that session.
 pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -> String {
-    format!(
+    marked(format_args!(
         "Your session ended and has been started again. You are still the {role} of {issue}, now \
          in place of {from}. Carry on from where you were: check what you had done (the files, \
          the branch, the pull request) before you go on. `temet-work issue {issue}` prints the \
@@ -760,7 +780,7 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
          or `temet-work notes {issue}` when you have no N, for activity and handoffs recorded \
          since your last turn.",
         role = role.name(),
-    )
+    ))
 }
 
 /// What a message from another agent of its issue (`temet-work tell`) looks
@@ -809,9 +829,9 @@ pub fn asks_answer(text: &str) -> bool {
 pub fn told_on(issue: &Issue, message: &crate::model::Message) -> String {
     let text = told(message);
     if message.to == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
-        format!("{text}\n{}", in_review_author(&issue.id))
+        marked(format_args!("{text}\n{}", in_review_author(&issue.id)))
     } else {
-        text
+        marked(text)
     }
 }
 
@@ -853,7 +873,7 @@ pub fn called(role: Role, issue: &Issue, messages: &[&crate::model::Message]) ->
         text.push_str("\n\n");
         text.push_str(&told(m));
     }
-    text
+    marked(text)
 }
 
 /// The parts of the brief for an agent of `role` on `issue`, before the
@@ -1235,7 +1255,7 @@ fn with_rules(
         }));
         parts.extend(passage(passages, &Passage::Rules, kept, issue));
     }
-    fit::laid_out_spans(parts)
+    laid_out_spans(parts)
 }
 
 /// [`project_notes`] as a variant leaves them: each project's text is its own
@@ -1733,11 +1753,11 @@ fn closed_list(group: &crate::ids::GroupId, closed: &[&Issue]) -> [Part; 2] {
 
 /// What an investigator hears when it has been idle a while.
 pub fn investigation_nudge(group: &crate::ids::GroupId) -> String {
-    format!(
+    marked(format_args!(
         "The investigation for {group} is still running. If you have filed every issue you found, \
          run: temet-work investigated {group}. If a choice stops you, take the default you would \
          defend, say so, and finish."
-    )
+    ))
 }
 
 /// The settings no agent may set.
@@ -1800,7 +1820,7 @@ pub fn fixes_hearing(
     let laid_out = |mut parts: Vec<Part>| {
         let at = parts.len() - 1;
         parts.splice(at..at, since_last(id, heard));
-        fit::laid_out(parts)
+        laid_out(parts)
     };
     let pointer = cut_pointer(id);
     let lacking = repos.iter().filter(|r| !issue.pulls.contains_key(*r));
@@ -2105,7 +2125,7 @@ pub fn next_round_hearing(
         "<what is still wrong>",
         several(pulls),
     )));
-    fit::laid_out(parts)
+    laid_out(parts)
 }
 
 /// What a running reviewer of round `round` of `issue`, in a folder `reads`
@@ -2179,7 +2199,7 @@ pub fn revision_hearing(
         "<what is still wrong>",
         several(pulls),
     )));
-    Some(fit::laid_out(parts))
+    Some(laid_out(parts))
 }
 
 /// The notes `heard` on `issue` that others wrote since an agent's last
@@ -2220,7 +2240,7 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
              or temet-work rule {issue} --question N - with the ruling on standard input for each open question"
         ),
         Role::Investigator | Role::Analyst => {
-            return format!("{issue} is still waiting on your answer.");
+            return marked(format_args!("{issue} is still waiting on your answer."));
         }
     };
     let arbitrate = if role == Role::Arbiter {
@@ -2232,11 +2252,11 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
              standard input; its ruling comes back as a message. "
         )
     };
-    format!(
+    marked(format_args!(
         "{issue} is still waiting on you. First answer any message another agent of this issue \
          sent you. If your step is done, run: {command}. {arbitrate}\
          Another agent of this issue is reached with temet-work tell {issue} ROLE -."
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -3056,7 +3076,7 @@ pub(crate) mod tests {
         let told = fixes(&issue, &watch, &points);
         assert!(
             told.starts_with(
-                "Review round 1 blocked watch#31. Fix each of its points:\n\
+                "temet-work: Review round 1 blocked watch#31. Fix each of its points:\n\
                  1. light it at dusk\n\
                  2. trim the wick\n\
                  Then push and run this, with one reply for each point, in this order, saying \
@@ -3098,7 +3118,7 @@ pub(crate) mod tests {
         let told = fixes(&issue, &watch, &["CI check lint failed".into()]);
         assert_eq!(
             told,
-            "Fix these, from the review or the checks:\n- CI check lint failed\n\
+            "temet-work: Fix these, from the review or the checks:\n- CI check lint failed\n\
              Then push and run: temet-work ready watch#31"
         );
     }
@@ -3224,7 +3244,7 @@ pub(crate) mod tests {
                 author_task(&TWO_HELD[..1], &[]),
                 Role::Author
             )),
-            "Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
+            "temet-work: Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
              31 of ankh-morpork/watch in its tracker.\n\
              Read the issue's own text: run temet-work issue watch#31, which prints the issue's text \
              from its tracker.\n\
@@ -3249,7 +3269,7 @@ pub(crate) mod tests {
                 author_task(&TWO_HELD, &[]),
                 Role::Author
             )),
-            "Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
+            "temet-work: Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
              31 of ankh-morpork/watch in its tracker.\n\
              Read the issue's own text: run temet-work issue watch#31, which prints the issue's text \
              from its tracker.\n\
@@ -3589,7 +3609,7 @@ pub(crate) mod tests {
         assert!(!resumed.contains("needs nothing more of you"), "{resumed}");
         let typed = told_on(&issue, &point);
         assert!(
-            typed.starts_with(&told(&point)) && typed.contains(PUSH_NOW),
+            typed.starts_with(&marked(told(&point))) && typed.contains(PUSH_NOW),
             "{typed}"
         );
         let mut fixing = issue.clone();
@@ -3601,7 +3621,7 @@ pub(crate) mod tests {
             from_role: Role::Author,
             ..point
         };
-        assert_eq!(told_on(&issue, &to_reviewer), told(&to_reviewer));
+        assert_eq!(told_on(&issue, &to_reviewer), marked(told(&to_reviewer)));
     }
 
     fn an_author_fixing_ci_on_a_commit_pushed_in_review_pushes_again_and_runs_no_ready() {
@@ -3653,7 +3673,7 @@ pub(crate) mod tests {
         let text = review_hearing(&issue, 1, &[], &[], &[], &ReadersFolder::Empty);
         assert!(
             text.starts_with(
-                "The author pushed feedface0123 during this review, and its checks passed: judge \
+                "temet-work: The author pushed feedface0123 during this review, and its checks passed: judge \
                  what changed since c0ffee012345, then give your verdict. watch#31 is still in \
                  review round 1.\n"
             ),
@@ -3676,7 +3696,7 @@ pub(crate) mod tests {
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
             let text = nudge(role, &id);
             assert!(
-                text.starts_with("watch#31 is still waiting on you"),
+                text.starts_with("temet-work: watch#31 is still waiting on you"),
                 "{text}"
             );
             assert!(
@@ -4080,6 +4100,93 @@ pub(crate) mod tests {
         a_block_of_80_long_points_keeps_all_80_numbers_in_four_texts_under_the_limit();
         ten_rounds_forty_checks_and_forty_rules_keep_three_briefs_under_128_kib();
         a_projects_rules_near_the_limit_are_cut_and_the_plans_checks_stay_whole();
+        every_text_temet_work_types_or_passes_as_a_task_starts_with_the_marker();
+    }
+
+    fn every_text_temet_work_types_or_passes_as_a_task_starts_with_the_marker() {
+        let issue = lamp_issue();
+        let id = issue.id.clone();
+        let from = crate::ids::AgentId::new("reviewer-1");
+        let message = |to, text: &str| crate::model::Message {
+            n: 1,
+            issue: id.clone(),
+            from: from.clone(),
+            from_role: Role::Reviewer,
+            to,
+            text: text.into(),
+            at: 0,
+            heard_by: None,
+            not_heard: None,
+        };
+        let mut in_review = issue.clone();
+        in_review.stage = Stage::InReview { round: 1 };
+        let point = message(Role::Author, "The rota skips Sam Vimes");
+        let mut texts = vec![
+            moved(
+                "A person moved you.",
+                Role::Reviewer,
+                &issue,
+                None,
+                &[],
+                &ReadersFolder::Empty,
+                &[],
+                &Rules {
+                    own: &[],
+                    kept: &[],
+                    heard: &[],
+                },
+            ),
+            investigation_nudge(&GroupId::new("watch")),
+            called(Role::Author, &in_review, &[&point]),
+            called(Role::Reviewer, &issue, &[&point]),
+            told_on(&in_review, &point),
+            told_on(&issue, &message(Role::Reviewer, "done")),
+            task(&investigating()),
+            fixes(&issue, &[ProjectId::new("watch")], &["light it".into()]),
+            next_round(&in_review, 2, &[], &[]),
+            review_hearing(&in_review, 2, &[], &[], &[], &ReadersFolder::Empty),
+        ];
+        let mut revised = lamp_in_review("feedface0123456789abcdef");
+        revised
+            .revised_from
+            .insert(ProjectId::new("watch"), "c0ffee0123456789abcdef".into());
+        texts.push(review_hearing(
+            &revised,
+            1,
+            &[],
+            &[],
+            &[],
+            &ReadersFolder::Empty,
+        ));
+        let mut fixing = issue.clone();
+        fixing.stage = Stage::Fixing { round: 1 };
+        fixing.reviews = vec![block_of(1, vec!["light it".into()])];
+        texts.push(fixes(
+            &fixing,
+            &[ProjectId::new("watch")],
+            &["light it".into()],
+        ));
+        let from_agent = crate::ids::AgentId::new("author-1");
+        for role in [
+            Role::Refiner,
+            Role::Author,
+            Role::Reviewer,
+            Role::Arbiter,
+            Role::Investigator,
+            Role::Analyst,
+        ] {
+            texts.push(write(role, &issue, None, &[], Workplace::default(), &[], &[]).task);
+            texts.push(nudge(role, &id));
+            texts.push(nudge_before_stop(role, &id, true));
+            texts.push(nudge_before_stop(role, &id, false));
+            texts.push(resume_message(role, &id, &from_agent));
+            texts.push(resume_after_end(role, &id, &from_agent));
+        }
+        for text in texts {
+            assert!(text.starts_with("temet-work: "), "{text}");
+            assert_eq!(text.matches(MARKER).count(), 1, "{text}");
+            assert!(text.len() <= fit::LIMIT, "{} bytes", text.len());
+        }
     }
 
     fn no_brief_is_over_the_limit_whatever_the_size_of_its_parts() {

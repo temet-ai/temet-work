@@ -360,7 +360,10 @@ fn a_persons_assign_of_a_reviewer_moves_it_with_a_fresh_brief_only_past_ci_and_i
     let line = "A person moved you from ankh#1 to ankh#2: you work on ankh#2 now, and your \
                 commands for ankh#1 are refused from here on. Leave ankh#1 as it is. Your brief \
                 for ankh#2 follows.\n\n";
-    assert_eq!(text, format!("{line}{fresh}"));
+    let fresh = fresh
+        .strip_prefix("temet-work: ")
+        .expect("a brief starts with the marker");
+    assert_eq!(text, format!("temet-work: {line}{fresh}"));
     assert!(text.contains("pull request 52"), "{text}");
     assert_eq!(w.moved_brief(&by("reviewer-2")), None, "no person moved it");
 }

@@ -145,7 +145,7 @@ fn once_checks_pass_on_the_pushed_head_the_running_reviewer_is_told_what_changed
     let text = heard_by_reviewer(&w, &tell);
     assert!(
         text.starts_with(
-            "The author pushed feedface0123 during this review, and its checks passed: judge \
+            "temet-work: The author pushed feedface0123 during this review, and its checks passed: judge \
              what changed since c0ffee012345, then give your verdict."
         ),
         "{text}"
@@ -190,7 +190,7 @@ fn ci_failing_on_the_pushed_head_goes_to_the_author_and_the_issue_stays_in_revie
     let effects = w.apply(&checks(true));
     let text = heard_by_reviewer(&w, &effects[0]);
     assert!(
-        text.starts_with("The author pushed deadbeef0123 during this review")
+        text.starts_with("temet-work: The author pushed deadbeef0123 during this review")
             && text.contains("judge what changed since c0ffee012345"),
         "{text}"
     );
@@ -240,7 +240,9 @@ fn the_head_a_ready_brings_starts_the_round_and_is_not_a_change_inside_it() {
     let effects = w.apply(&checks(true));
     let text = heard_by_reviewer(&w, &effects[0]);
     assert!(
-        text.starts_with("The author pushed fixes for watch#12; this is review round 2."),
+        text.starts_with(
+            "temet-work: The author pushed fixes for watch#12; this is review round 2."
+        ),
         "{text}"
     );
 }
@@ -285,7 +287,7 @@ fn an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it() {
     let effects = w.apply(&checks(true));
     let text = heard_by_reviewer(&w, &effects[0]);
     assert!(
-        text.starts_with("The author pushed feedface0123 during this review")
+        text.starts_with("temet-work: The author pushed feedface0123 during this review")
             && text.contains("judge what changed since c0ffee012345"),
         "{text}"
     );
@@ -344,7 +346,9 @@ fn a_reviewer_that_starts_while_ci_runs_on_a_pushed_head_hears_the_round_once_ci
     );
     let text = heard_by_reviewer(&w, &effects[0]);
     assert!(
-        text.starts_with("The author pushed fixes for watch#12; this is review round 1."),
+        text.starts_with(
+            "temet-work: The author pushed fixes for watch#12; this is review round 1."
+        ),
         "{text}"
     );
 }
