@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Font, FontWeight, HeadlessAppContext, IntoElement,
-    ParentElement, Render, SharedString, Styled, Window, div, font, px, size,
+    ParentElement, Render, SharedString, Styled, Window, div, font, point, px, size,
 };
 use gpui_component::Root;
 use temet_work_app::assets::{self, Assets};
@@ -524,6 +524,40 @@ fn main() -> gpui::Result<()> {
         })?;
         capture(&mut cx, window.into(), dir, name, &faces)?;
     }
+    for (name, theme_name, menu) in [
+        ("live-dark-1440-milestone-page", "dark", false),
+        ("live-dark-1440-milestone-menu", "dark", true),
+        ("live-light-1440-milestone-page", "light", false),
+        ("live-light-1440-milestone-menu", "light", true),
+    ] {
+        if !wanted(name) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        cx.update(|cx| {
+            cx.set_global(temet_work_app::components::motion::clock::Clock::Fixed(
+                RUN_NOW_MS,
+            ));
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let page = cx.new(|_| milestones_page());
+            page.update(cx, |page, cx| {
+                page.close();
+                let hogswatch = "Hogswatch".into();
+                if menu {
+                    page.open_run_menu(&hogswatch, point(px(MENU_X), px(MENU_Y)), window, cx);
+                    page.run_menu_cursor(Some(2));
+                } else {
+                    page.open_milestone(&hogswatch);
+                }
+                page.apply(cx);
+            });
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        cx.advance_clock(std::time::Duration::from_millis(500));
+        capture(&mut cx, window.into(), dir, name, &faces)?;
+    }
     for s in SHOTS {
         if !wanted(s.name) {
             continue;
@@ -597,13 +631,28 @@ fn main() -> gpui::Result<()> {
     Ok(())
 }
 
+/// Where the run menu's top left is in those shots: the lower edge of Hogswatch's head.
+const MENU_X: f32 = 470.;
+const MENU_Y: f32 = 311.;
+
+/// The clock of the milestone run shots: 28 Nov 2026 15:30 UTC, the day the sample's clock is on.
+const RUN_NOW_MS: u64 = 1_795_879_800_000;
+/// When Hogswatch was run and Soul Cake paused in those shots: 14:02 UTC.
+const RUN_SINCE_MS: u64 = 1_795_874_520_000;
+/// The pause set for Hogswatch in those shots: 18:00 UTC.
+const RUN_PAUSE_MS: u64 = 1_795_888_800_000;
+
 /// The milestone list: a folded card with its work list, an open card with a selected row, a
 /// milestone that is all done and one with no issue yet.
 fn milestones_page() -> Project {
+    use std::collections::BTreeMap;
     use temet_work_app::components::labels::status_tag::Status;
     use temet_work_app::components::lists::work_line::WorkFacts;
     use temet_work_app::list_state::IssueStatus;
-    use temet_work_app::pages::project::{Milestone, ProjectView};
+    use temet_work_app::pages::project::{
+        FactValue, IssueDetail, IssueFact, Milestone, ProjectView,
+    };
+    use temet_work_core::milestone_run::{Action, MilestoneRun, Pending, RunState};
     let repo = "ankh-morpork/watch";
     let issue = |n: u64, title: &str, milestone: &str, stage, status| IssueSummary {
         key: format!("{repo}#{n}").into(),
@@ -640,6 +689,7 @@ fn milestones_page() -> Project {
         taken: true,
         issues,
         work,
+        run: Default::default(),
     };
     let soul = vec![
         issue(
@@ -750,7 +800,7 @@ fn milestones_page() -> Project {
         1,
         "3m",
     )];
-    let view = ProjectView {
+    let mut view = ProjectView {
         project: repo.into(),
         title: repo.into(),
         milestones: vec![
@@ -759,8 +809,38 @@ fn milestones_page() -> Project {
             milestone("Cable Street", 4, 4, Vec::new(), Vec::new()),
             milestone("Small Gods", 0, 0, Vec::new(), Vec::new()),
         ],
+        issues_url: Some("https://github.example.com/ankh-morpork/watch/issues".into()),
         ..Default::default()
     };
+    let (soul_cake, hogswatch) = (0, 1);
+    view.milestones[soul_cake].run = MilestoneRun {
+        state: RunState::Paused,
+        since_ms: Some(RUN_SINCE_MS),
+        until: None,
+        pending: BTreeMap::new(),
+    };
+    view.milestones[hogswatch].run = MilestoneRun {
+        state: RunState::Running,
+        since_ms: Some(RUN_SINCE_MS),
+        until: None,
+        pending: BTreeMap::from([(
+            Action::Pause,
+            Pending {
+                at_ms: RUN_PAUSE_MS,
+                until: None,
+            },
+        )]),
+    };
+    view.details.insert(
+        format!("{repo}#24").into(),
+        IssueDetail {
+            facts: vec![IssueFact {
+                label: "Waits for".into(),
+                value: FactValue::Keys(vec![format!("{repo}#22").into()]),
+            }],
+            ..Default::default()
+        },
+    );
     Project::new(view, Some(format!("{repo}#22").into()))
 }
 

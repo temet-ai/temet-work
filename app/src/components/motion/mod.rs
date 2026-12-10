@@ -54,8 +54,10 @@ pub mod steps {
     pub const CHANGE_OLD: (&str, bool, usize) = ("change", false, 0);
     /// change: the new content opening from its top edge, once the old has closed.
     pub const CHANGE_NEW: (&str, bool, usize) = ("change", false, 1);
+    /// unfold: a menu opening downward from where it is asked for.
+    pub const UNFOLD: (&str, bool, usize) = ("unfold", false, 0);
     /// Every step above.
-    pub const ALL: [(&str, bool, usize); 11] = [
+    pub const ALL: [(&str, bool, usize); 12] = [
         TRAVEL_LEAD,
         TRAVEL_OTHER,
         TRAVEL_ARRIVE,
@@ -67,6 +69,7 @@ pub mod steps {
         TICK_NEW,
         CHANGE_OLD,
         CHANGE_NEW,
+        UNFOLD,
     ];
 }
 
@@ -1039,6 +1042,7 @@ mod tests {
             (steps::JOIN_OUT, "none", "right"),
             (steps::CHANGE_OLD, "none", "bottom"),
             (steps::CHANGE_NEW, "bottom", "none"),
+            (steps::UNFOLD, "bottom", "none"),
         ] {
             let s = step(id);
             assert_eq!(has(s.from, "clip"), word(from), "{id:?}");

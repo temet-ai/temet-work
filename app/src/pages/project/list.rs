@@ -14,7 +14,7 @@ use temet_work_core::records::Record;
 use temet_work_core::write::{Progress, Write};
 use temet_work_core::{Command, Reply};
 
-use super::{Milestone, Project};
+use super::{Milestone, PreviewFacts, Project, RunFacts};
 use crate::components::lists::issue_line::Moving;
 use crate::components::lists::work_line::WorkFacts;
 use crate::composites::issues::issue_table::IssueSummary;
@@ -70,6 +70,10 @@ pub struct ListCard {
     pub empty: Option<SharedString>,
     pub lines: Vec<SharedString>,
     pub rows: Vec<SharedString>,
+    /// The run button's state and tooltip; none for the issues that name no milestone.
+    pub run: Option<RunFacts>,
+    /// The stop the run menu points at, drawn on the head while the menu is open.
+    pub preview: Option<PreviewFacts>,
 }
 
 /// Which cards and rows the list draws.
@@ -103,7 +107,7 @@ impl Project {
         (!self.blank && self.sender.is_some() && id.contains('/')).then(|| ProjectId::new(id))
     }
 
-    fn milestone_id(&self, name: &str) -> String {
+    pub(super) fn milestone_id(&self, name: &str) -> String {
         if name == "No milestone" {
             return "none".into();
         }
@@ -557,11 +561,10 @@ impl Project {
     }
 
     /// Which cards and rows the list draws, from the view, the stored records and the filter.
-    pub(super) fn plan(&self) -> Plan {
+    pub(super) fn plan(&self, now_ms: u64) -> Plan {
         let hidden = self.list.kept.hidden();
         let query = self.list.query.as_str();
         let filtering = !query.trim().is_empty() || !hidden.is_empty();
-        let project = self.view.project.as_ref();
         let mut counts: Vec<(IssueStatus, usize)> =
             IssueStatus::ALL.iter().map(|s| (*s, 0)).collect();
         let mut total = 0;
@@ -581,24 +584,7 @@ impl Project {
                 |i| number_of(&i.key).map(|n| n.to_string()).unwrap_or_default(),
                 &self.list.kept.issue_order(&id),
             );
-            let done_rows: Vec<IssueSummary> = self
-                .list
-                .repo
-                .done
-                .iter()
-                .filter(|d| number.is_some() && d.milestone == number)
-                .map(|d| IssueSummary {
-                    key: format!("{project}#{}", d.number).into(),
-                    title: d.title.clone().into(),
-                    stage: crate::components::labels::stage_tag::Stage::Done,
-                    group: None,
-                    milestone: Some(m.name.clone()),
-                    agents: Vec::new(),
-                    updated: SharedString::default(),
-                    decisions: 0,
-                    status: IssueStatus::Done,
-                })
-                .collect();
+            let done_rows: Vec<IssueSummary> = self.closed_issues(&m, number);
             let total_here = ordered.len() + done_rows.len();
             total += total_here;
             let matching = |i: &&IssueSummary| matches(query, &i.key, &i.title);
@@ -639,9 +625,13 @@ impl Project {
                     "no issues yet".to_string()
                 })
             });
+            let (run, preview) =
+                self.run_card(&m, ordered.iter().map(|i| i.stage).collect(), now_ms);
             let card = ListCard {
                 name: m.name.clone(),
                 id,
+                run,
+                preview,
                 words: words(m.work.len(), waiting, m.issues.len()).into(),
                 folded,
                 empty,

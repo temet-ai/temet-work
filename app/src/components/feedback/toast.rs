@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{
+    App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+};
 
 use crate::components::controls::button::{Button, Variant};
 use crate::components::labels::icon::{Icon, IconName};
@@ -16,6 +18,7 @@ type OnDismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 /// One toast: its message, icon and close button.
 #[derive(IntoElement)]
 pub struct Toast {
+    title: Option<SharedString>,
     message: SharedString,
     icon: Option<IconName>,
     intent: Intent,
@@ -25,11 +28,18 @@ pub struct Toast {
 impl Toast {
     pub fn new(message: impl Into<SharedString>) -> Self {
         Self {
+            title: None,
             message: message.into(),
             icon: None,
             intent: Intent::None,
             on_dismiss: None,
         }
+    }
+
+    /// A line in the heading weight above the message, such as what was not done.
+    pub fn title(mut self, title: Option<SharedString>) -> Self {
+        self.title = title;
+        self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
@@ -95,6 +105,10 @@ impl RenderOnce for Toast {
                     .flex_1()
                     .min_w_0()
                     .p(size::toast_message_pad(cx))
+                    .children(
+                        self.title
+                            .map(|title| div().font_weight(FontWeight::SEMIBOLD).child(title)),
+                    )
                     .child(self.message),
             )
             .child(

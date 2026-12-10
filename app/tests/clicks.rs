@@ -1809,10 +1809,14 @@ fn each_pane_opened_or_closed_and_each_project_chosen_tells_the_daemon_once() {
 mod milestone_list {
     use super::*;
     use serde_json::{Value, json};
+    use std::collections::BTreeMap;
     use temet_work_app::components::lists::issue_line::Moving;
     use temet_work_app::composites::issues::issue_table::IssueSummary;
     use temet_work_app::list_state::IssueStatus;
+    use temet_work_app::pages::part::Counts;
     use temet_work_app::pages::project::{Milestone, ProjectView};
+    use temet_work_core::ids::MilestoneId;
+    use temet_work_core::milestone_run::{Action, MilestoneRun, RunState};
 
     const REPO: &str = "ankh-morpork/watch";
 
@@ -1840,6 +1844,7 @@ mod milestone_list {
             taken: true,
             issues,
             work: Vec::new(),
+            run: Default::default(),
         }
     }
 
@@ -1876,6 +1881,7 @@ mod milestone_list {
     struct Daemon {
         records: Vec<Value>,
         refuse_sets: Option<&'static str>,
+        refuse_runs: Option<&'static str>,
         write: Option<Value>,
     }
 
@@ -1904,6 +1910,14 @@ mod milestone_list {
             Command::SetRecord { .. } | Command::RemoveRecord { .. } => match daemon.refuse_sets {
                 Some(why) => Err(why.to_string()),
                 None => text(json!({"reply": "records", "records": [], "next": null})),
+            },
+            Command::RunMilestone { .. }
+            | Command::PauseMilestone { .. }
+            | Command::ResumeMilestone { .. }
+            | Command::StopMilestone { .. }
+            | Command::CancelMilestoneAt { .. } => match daemon.refuse_runs {
+                Some(why) => Err(why.to_string()),
+                None => Ok("done".into()),
             },
             Command::Write { id, .. } => text(
                 daemon
@@ -2299,5 +2313,194 @@ mod milestone_list {
             later.len()
         );
         assert!(later[0] > 20, "the rows moved with the scroll: {later:?}");
+    }
+
+    /// `view` with Hogswatch run by a person since 14:02.
+    fn running(mut view: ProjectView) -> ProjectView {
+        view.issues_url = Some("https://github.example.com/ankh-morpork/watch/issues".into());
+        view.milestones[1].run = MilestoneRun {
+            state: RunState::Running,
+            since_ms: Some(1_795_874_520_000),
+            until: None,
+            pending: Default::default(),
+        };
+        view
+    }
+
+    fn hogswatch() -> (ProjectId, MilestoneId) {
+        (ProjectId::new(REPO), MilestoneId::new("Hogswatch"))
+    }
+
+    fn pause(at_ms: Option<u64>) -> Command {
+        let (project, milestone) = hogswatch();
+        Command::PauseMilestone {
+            project,
+            milestone,
+            at_ms,
+        }
+    }
+
+    fn run_until(until: Option<StageWord>) -> Command {
+        let (project, milestone) = hogswatch();
+        Command::RunMilestone {
+            project,
+            milestone,
+            until,
+            at_ms: None,
+        }
+    }
+
+    fn run_shown(page: &Entity<Project>, vcx: &mut VisualTestContext) -> RunState {
+        vcx.read_entity(page, |p, _| p.run_shown("Hogswatch"))
+    }
+
+    #[test]
+    fn the_run_button_pauses_a_running_milestone_at_once() {
+        let (page, vcx, sent, _) = list(running(view(false)), Daemon::default());
+        commands(&sent);
+        assert!(
+            !drag_in(vcx, "run-Hogswatch", "milestone-Soul Cake", 5),
+            "a press on the button starts no drag"
+        );
+        assert_eq!(commands(&sent), [], "letting go elsewhere sends nothing");
+        assert_eq!(run_shown(&page, vcx), RunState::Running);
+        let counts =
+            |vcx: &mut VisualTestContext| vcx.read_entity(&page, |p, cx| p.part_counts(cx));
+        let before = counts(vcx);
+        last_click(vcx, "run-Hogswatch");
+        assert_eq!(commands(&sent), [pause(None)]);
+        assert_eq!(
+            run_shown(&page, vcx),
+            RunState::Paused,
+            "the button shows the new state before any new view"
+        );
+        let shown = vcx.read_entity(&page, |p, _| p.milestone_shown().cloned());
+        assert_eq!(shown, None, "the click does not open the card under it");
+        draw(vcx);
+        let (after, row) = (counts(vcx), |n: u64| format!("row:{REPO}#{n}"));
+        let changes = |all: &BTreeMap<String, Counts>, n: u64| all[&row(n)].changes;
+        assert_eq!(
+            changes(&after, 21),
+            changes(&before, 21) + 1,
+            "a paused milestone's rows draw their squares dimmed"
+        );
+        assert_eq!(
+            changes(&after, 11),
+            changes(&before, 11),
+            "another milestone's rows stay"
+        );
+    }
+
+    #[test]
+    fn a_refused_pause_toasts_and_puts_the_state_back() {
+        let why = "Hogswatch is held: the daemon takes no pause while a person holds it";
+        let daemon = Daemon {
+            refuse_runs: Some(why),
+            ..Default::default()
+        };
+        let (page, vcx, sent, _) = list(running(view(false)), daemon);
+        commands(&sent);
+        last_click(vcx, "run-Hogswatch");
+        assert_eq!(commands(&sent).len(), 1);
+        let (title, message, intent) = vcx.read_entity(&page, |p, _| {
+            (
+                p.toast_title().cloned(),
+                p.toast().cloned(),
+                p.toast_intent(),
+            )
+        });
+        assert_eq!(title.as_deref(), Some("Hogswatch did not pause"));
+        assert_eq!(message.as_deref(), Some(why));
+        assert_eq!(intent, Some(Intent::Danger));
+        assert_eq!(run_shown(&page, vcx), RunState::Running);
+    }
+
+    #[test]
+    fn a_stage_in_the_menus_strip_runs_the_milestone_to_it() {
+        let (page, vcx, sent, _) = list(running(view(false)), Daemon::default());
+        commands(&sent);
+        vcx.update(|_, cx| cx.set_reduce_motion(true));
+        let head = vcx.debug_bounds("milestone-Hogswatch").expect("the head");
+        vcx.simulate_mouse_down(head.center(), gpui::MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(head.center(), gpui::MouseButton::Right, Modifiers::none());
+        draw(vcx);
+        assert!(drawn(vcx, "run-menu"), "a right click opens the menu");
+        assert!(!drawn(vcx, "run-squares"), "nothing is pointed at yet");
+        let strip = vcx.debug_bounds("run-to-in-review").expect("the strip");
+        vcx.simulate_mouse_move(strip.center(), None, Modifiers::none());
+        draw(vcx);
+        draw(vcx);
+        assert!(drawn(vcx, "run-squares") && drawn(vcx, "run-dots"));
+        assert!(drawn(vcx, "tooltip-Runs to in review"));
+        last_click(vcx, "run-to-in-review");
+        assert_eq!(commands(&sent), [run_until(Some(StageWord::InReview))]);
+        assert!(vcx.read_entity(&page, |p, _| p.run_menu_open().is_none()));
+        draw(vcx);
+        vcx.simulate_mouse_down(head.center(), gpui::MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(head.center(), gpui::MouseButton::Right, Modifiers::none());
+        draw(vcx);
+        vcx.simulate_keystrokes("down down down down down enter");
+        vcx.run_until_parked();
+        assert_eq!(commands(&sent), [run_until(None)], "the end, by keys");
+        draw(vcx);
+        vcx.simulate_mouse_down(head.center(), gpui::MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(head.center(), gpui::MouseButton::Right, Modifiers::none());
+        draw(vcx);
+        vcx.simulate_keystrokes("escape");
+        assert!(vcx.read_entity(&page, |p, _| p.run_menu_open().is_none()));
+        assert_eq!(
+            commands(&sent),
+            [],
+            "Escape closes the menu and sends nothing"
+        );
+    }
+
+    #[test]
+    fn enter_in_pause_at_sends_the_time() {
+        let now = 1_795_879_800_000;
+        let (page, vcx, sent, _) = list(running(view(false)), Daemon::default());
+        vcx.update(|_, cx| {
+            cx.set_global(temet_work_app::components::motion::clock::Clock::Fixed(now))
+        });
+        commands(&sent);
+        click(vcx, "milestone-Hogswatch");
+        assert!(
+            drawn(vcx, "milestone-page"),
+            "a click on the head shows its page"
+        );
+        assert!(
+            drawn(vcx, "milestone-tracker"),
+            "the milestone on its tracker"
+        );
+        let close = vcx
+            .debug_bounds("milestone-close")
+            .expect("its close button");
+        let window = vcx.update(|w, _| w.viewport_size());
+        assert!(
+            close.right() <= window.width,
+            "the links leave room for the close button"
+        );
+        type_in(vcx, "at-pause", "6pm");
+        vcx.simulate_keystrokes("enter");
+        draw(vcx);
+        assert_eq!(commands(&sent), [], "what is no time sends nothing");
+        let (typed, why) = vcx.read_entity(&page, |p, _| p.time_field("Hogswatch", Action::Pause));
+        assert_eq!(typed.as_ref(), "6pm");
+        assert!(why.is_some_and(|w| w.contains("hh:mm")), "the reason shows");
+        type_in(vcx, "at-pause", "18:00");
+        vcx.simulate_keystrokes("enter");
+        draw(vcx);
+        let at = temet_work_app::runs::parse_at("18:00", now).expect("a time");
+        assert_eq!(commands(&sent), [pause(Some(1_795_888_800_000))]);
+        assert_eq!(
+            at, 1_795_888_800_000,
+            "18:00 UTC, as the tests' zone has it"
+        );
+        type_in(vcx, "at-stop", "19");
+        vcx.simulate_keystrokes("escape");
+        draw(vcx);
+        let (typed, _) = vcx.read_entity(&page, |p, _| p.time_field("Hogswatch", Action::Stop));
+        assert_eq!(typed.as_ref(), "", "Escape clears the field");
+        assert_eq!(commands(&sent), []);
     }
 }

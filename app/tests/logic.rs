@@ -23,12 +23,15 @@ use temet_work_app::composites::milestones::milestone_panel::{progress, subtitle
 use temet_work_app::pages::project::{
     Grouping, Project, ViewMode, all_issues_summary, first_tab, refine_command,
 };
+use temet_work_app::runs::{self, QueueIssue};
 use temet_work_app::sample;
 use temet_work_app::theme;
 use temet_work_app::theme::size::{AgentColumns, IssueColumns};
 use temet_work_core::Command;
 use temet_work_core::ids::IssueId;
+use temet_work_core::milestone_run::{Action, RunState};
 use temet_work_core::model::Check;
+use temet_work_core::view::StageWord;
 
 fn columns() -> IssueColumns {
     IssueColumns {
@@ -157,9 +160,15 @@ fn with_the_daemon_running_seven_agents_work_and_two_new_issues_are_refining() {
 
 #[test]
 fn each_milestone_lists_only_its_open_issues() {
-    for m in sample::project_view().milestones {
+    let milestones = sample::project_view().milestones;
+    for m in &milestones {
         assert!(m.issues.len() <= m.total - m.done, "{}", m.name);
     }
+    let run = |name: &str| milestones.iter().find(|m| m.name == name).map(|m| &m.run);
+    assert_eq!(run("0.4").map(|r| r.state), Some(RunState::Running));
+    assert!(run("0.4").is_some_and(|r| r.pending.contains_key(&Action::Pause)));
+    assert_eq!(run("0.5").map(|r| r.state), Some(RunState::Paused));
+    assert_eq!(run("Backlog").map(|r| r.state), Some(RunState::WithGroup));
 }
 
 #[test]
@@ -278,6 +287,105 @@ fn a_milestone_says_what_is_done_when_it_is_due_and_its_note() {
     assert_eq!(subtitle(Some(0), Some(0), None, None, None), None);
     assert_eq!(progress(0, 0), 0.);
     assert_eq!(progress(7, 14), 0.5);
+}
+
+#[test]
+fn a_milestones_run_is_told_in_times_and_words() {
+    let now = 1_795_879_800_000;
+    for (text, want) in [
+        ("18:00", Ok(1_795_888_800_000)),
+        (" 15:00 ", Ok(1_795_964_400_000)),
+        ("2026-11-29 09:30", Ok(1_795_944_600_000)),
+        ("2026-11-01 08:00", Ok(1_793_520_000_000)),
+    ] {
+        assert_eq!(runs::parse_at(text, now), want, "{text:?}");
+    }
+    for text in ["half past six", "25:00", "2026-11-29", ""] {
+        let why = runs::parse_at(text, now).expect_err(text);
+        assert!(why.contains("hh:mm") && why.contains("yyyy-mm-dd"), "{why}");
+    }
+    assert_eq!(runs::at_words(1_795_888_800_000, now), "18:00");
+    assert_eq!(runs::at_words(1_795_944_600_000, now), "29 Nov 09:30");
+
+    let tip = |state| runs::run_tip("Hogswatch", state, &[(Action::Pause, "18:00".to_string())]);
+    assert_eq!(
+        tip(RunState::Running),
+        "Pauses Hogswatch; agents at work finish their stage. Pauses by itself at 18:00."
+    );
+    assert_eq!(
+        tip(RunState::Paused),
+        "Resumes Hogswatch. Pauses by itself at 18:00."
+    );
+    assert_eq!(
+        tip(RunState::Stopped),
+        "Runs Hogswatch. Pauses by itself at 18:00."
+    );
+    let since = Some(1_795_874_520_000);
+    for (state, until, want) in [
+        (RunState::Running, None, "Running since 14:02."),
+        (
+            RunState::Running,
+            Some(StageWord::InReview),
+            "Running since 14:02, up to in review.",
+        ),
+        (
+            RunState::Paused,
+            None,
+            "Paused since 14:02; agents at work go on.",
+        ),
+        (RunState::Stopped, None, "Not running."),
+    ] {
+        assert_eq!(runs::state_words(state, since, until, now), want);
+    }
+
+    let issue = |number: &str, stage, at_work, waits: &[&str]| QueueIssue {
+        number: number.to_string(),
+        stage,
+        at_work,
+        waits_for: waits.iter().map(|w| w.to_string()).collect(),
+    };
+    let queue = [
+        issue("12", Stage::InReview, true, &[]),
+        issue("14", Stage::Working, true, &[]),
+        issue("15", Stage::Ready, false, &[]),
+        issue("16", Stage::New, false, &["12"]),
+    ];
+    assert_eq!(
+        runs::queue_words(&queue),
+        "At work: #12 in review, #14 working. Next: #15, then #16 (waits for #12)."
+    );
+    assert_eq!(
+        runs::queue_words(&queue[2..3]),
+        "Nothing at work. Next: #15."
+    );
+    let many: Vec<QueueIssue> = (20..27)
+        .map(|n| issue(&n.to_string(), Stage::New, false, &[]))
+        .collect();
+    assert_eq!(
+        runs::queue_words(&many),
+        "Nothing at work. Next: #20, then #21, then #22, then #23, then 3 more."
+    );
+
+    let stops: Vec<bool> = runs::squares(Some(StageWord::InReview))
+        .iter()
+        .map(|(_, on)| *on)
+        .collect();
+    assert_eq!(stops, [true, true, true, false]);
+    assert!(runs::squares(None).iter().all(|(_, on)| *on));
+    use temet_work_app::components::labels::run_dots::Dot;
+    assert_eq!(
+        runs::dots(
+            &[
+                Stage::Refining,
+                Stage::InReview,
+                Stage::Fixing,
+                Stage::Merging
+            ],
+            Some(StageWord::InReview)
+        ),
+        [Dot::OnItsWay, Dot::AtStop, Dot::AtStop, Dot::Past]
+    );
+    assert_eq!(runs::dots(&[Stage::Merging], None), [Dot::OnItsWay]);
 }
 
 #[test]

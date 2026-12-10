@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, anchored, div,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, div, px,
 };
 
 use crate::components::labels::icon::{Icon, IconName};
@@ -22,6 +22,8 @@ pub struct MenuItem {
     icon: Option<IconName>,
     label: Option<SharedString>,
     nowrap: bool,
+    row: Option<(f32, f32)>,
+    active: bool,
     items: Vec<MenuItem>,
     on_click: Option<OnClick>,
 }
@@ -35,6 +37,8 @@ impl MenuItem {
             icon: None,
             label: None,
             nowrap: false,
+            row: None,
+            active: false,
             items: Vec::new(),
             on_click: None,
         }
@@ -54,6 +58,18 @@ impl MenuItem {
     /// Keeps the item's text, such as an agent's name, on one line; the menu widens to it.
     pub fn nowrap(mut self, nowrap: bool) -> Self {
         self.nowrap = nowrap;
+        self
+    }
+
+    /// A row of a set height with an icon of a set side, both in pixels, its content centred.
+    pub fn row(mut self, height: f32, icon: f32) -> Self {
+        self.row = Some((height, icon));
+        self
+    }
+
+    /// Draws the hover ground, as the keyboard's choice has it.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
         self
     }
 
@@ -90,13 +106,18 @@ impl RenderOnce for MenuItem {
             |_, _| false,
         );
         let is_open = submenu && *open.read(cx);
+        let row_size = self.row;
         let icon = self.icon.map(|icon| {
+            let mark = match row_size {
+                Some((_, side)) => Icon::new(icon).standard_at(px(side)),
+                None => Icon::new(icon),
+            };
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .h(line)
-                .child(Icon::new(icon).color(muted))
+                .child(mark.color(muted))
         });
         let label = self
             .label
@@ -134,7 +155,10 @@ impl RenderOnce for MenuItem {
             })
             .children(label)
             .children(caret);
-        if is_open {
+        if let Some((height, _)) = row_size {
+            row = row.h(px(height)).items_center().py(gpui::Pixels::ZERO);
+        }
+        if is_open || self.active {
             row = row.bg(hover);
         }
         if submenu {

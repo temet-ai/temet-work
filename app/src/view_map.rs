@@ -8,6 +8,7 @@ use std::path::Path;
 use gpui::SharedString;
 use temet_work_core::View;
 use temet_work_core::ids::ProjectId;
+use temet_work_core::milestone_run::MilestoneRun;
 use temet_work_core::model::{CheckState, Cost, Point};
 use temet_work_core::view::{
     Agent, Decision, Group, Issue, Milestone as ViewMilestone, StageWord, StateWord, VerdictWord,
@@ -914,6 +915,7 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64, counts: &Counts) ->
             total: m.total,
             note: scope_note(&groups, &m.id.0, &issues),
             taken: groups.iter().any(|g| takes(g, &m.id.0)),
+            run: m.run.clone(),
             issues: issues
                 .iter()
                 .filter(|i| i.milestone.as_ref() == Some(&m.id))
@@ -948,6 +950,7 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64, counts: &Counts) ->
             total: loose.len(),
             note: None,
             taken: true,
+            run: MilestoneRun::default(),
             work: work_lines(
                 view,
                 &issues
@@ -1076,6 +1079,7 @@ pub fn project_view_with(
         stages: stage_counts(view, &own),
         title: s(id.0.clone()),
         facts,
+        issues_url: issues_url.cloned().map(s),
         problems: view
             .problems
             .iter()
