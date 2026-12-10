@@ -165,6 +165,14 @@ fn stage_texts() -> Vec<(Role, &'static str)> {
             Role::Reviewer,
             "Judge the pull request against the issue's done-when and the plan.",
         ),
+        (
+            Role::Reviewer,
+            "Read every changed file outside tests and generated files, or say which you skipped \
+             and why. Say whether the change's size fits what the issue asks. Treat a removed or \
+             skipped test or assertion, or a plan step not built, as a block on the done-when \
+             line it weakens unless the pull request gives the reason. Send a dispute to the \
+             arbiter as you would any other point.",
+        ),
     ]
 }
 
