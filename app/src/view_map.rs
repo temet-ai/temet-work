@@ -803,6 +803,8 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         })
         .collect();
     IssueDetail {
+        choices: issue.choices.clone(),
+        offers: issue.offers.clone(),
         id: temet_work_core::ids::IssueId::parse(&issue.id),
         moves: issue
             .moves

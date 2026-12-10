@@ -538,6 +538,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
     };
     assert_eq!(author(&w).as_deref(), Some("opus"));
     let set = |role: Option<Role>, value: &str| Command::Set {
+        expect: None,
         target: Target::Issue(issue.clone()),
         role,
         key: "runtime".into(),
@@ -1483,6 +1484,7 @@ fn unread(key: &str, level: &str) -> String {
 
 fn set_command(target: &str, key: &str, value: &str) -> Command {
     Command::Set {
+        expect: None,
         target: Target::parse(target),
         role: None,
         key: key.into(),
@@ -1594,7 +1596,9 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
             &["project", "area", "global"]
         } else if ["runtime", "model", "effort"].contains(&spec.key) {
             &["task"]
-        } else if ["webhook_channel", "setup", "brief", "notify", "case_test"].contains(&spec.key) {
+        } else if spec.key == "brief" {
+            &["task", "project"]
+        } else if ["webhook_channel", "setup", "notify", "case_test"].contains(&spec.key) {
             &["project"]
         } else if ["keep_agent_changes", "keep_writes"].contains(&spec.key) {
             &["global"]

@@ -43,6 +43,7 @@ pub struct AppShell {
     on_nav_collapsed_change: Option<OnCollapsed>,
     side: Option<Side>,
     side_over: bool,
+    side_editor: bool,
     status: Option<AnyElement>,
     children: Vec<Child>,
 }
@@ -58,6 +59,7 @@ impl AppShell {
             on_nav_collapsed_change: None,
             side: None,
             side_over: false,
+            side_editor: false,
             status: None,
             children: Vec::new(),
         }
@@ -113,6 +115,12 @@ impl AppShell {
     /// ends where the part ends, capped at the window's height, with an edge under it.
     pub fn side_fit(mut self, side: impl IntoElement) -> Self {
         self.side = Some(Side::Fit(side.into_any_element()));
+        self
+    }
+
+    /// Gives a stage editor room for settings beside its brief.
+    pub fn side_editor(mut self, editor: bool) -> Self {
+        self.side_editor = editor;
         self
     }
 
@@ -226,7 +234,11 @@ impl RenderOnce for AppShell {
         } else {
             self.nav_width.unwrap_or_else(|| size::col_left(cx, width))
         };
-        let right = size::col_right(cx, width);
+        let right = if self.side_editor {
+            size::stage_editor_width(cx).min(width)
+        } else {
+            size::col_right(cx, width)
+        };
         let over = self.side_over && self.side.is_some();
         let content = width - left - main.padding.left - main.padding.right;
         let beside: Option<Pixels> =

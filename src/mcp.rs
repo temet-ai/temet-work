@@ -984,6 +984,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             role: role(args)?,
         },
         "set" => Command::Set {
+            expect: None,
             target: target(args)?,
             role: role(args)?,
             key: text(args, "key")?,
@@ -2118,6 +2119,7 @@ mod tests {
                     person: None,
                     relayed: false,
                     command: Command::Set {
+                        expect: None,
                         target: Target::Milestone {
                             of: "radar".into(),
                             name: "Slack sign-in rework".into()

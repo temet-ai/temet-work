@@ -616,7 +616,28 @@ fn main() -> gpui::Result<()> {
         cx.advance_clock(std::time::Duration::from_millis(500));
         capture(&mut cx, window.into(), dir, name, &faces)?;
     }
-    let stages: [(&str, &str, &str, f32, Option<&str>); 5] = [
+    let stages: [(&str, &str, &str, f32, Option<&str>); 8] = [
+        (
+            "live-dark-1440-stage-editor",
+            "dark",
+            "watch#14",
+            1440.,
+            Some("review"),
+        ),
+        (
+            "live-light-1440-stage-editor",
+            "light",
+            "watch#14",
+            1440.,
+            Some("review"),
+        ),
+        (
+            "live-dark-1440-stage-editor-narrow",
+            "dark",
+            "watch#14",
+            360.,
+            Some("review"),
+        ),
         (
             "live-dark-1440-stages-workflow",
             "dark",
@@ -654,7 +675,11 @@ fn main() -> gpui::Result<()> {
         ),
     ];
     for (name, theme_name, key, width, open) in stages {
-        if !(wanted(name) || only.iter().any(|o| o == "live-dark-1440-stages")) {
+        if !(wanted(name)
+            || only.iter().any(|o| o == "live-dark-1440-stages")
+            || (name.contains("stage-editor")
+                && only.iter().any(|o| o == "live-dark-1440-stage-editor")))
+        {
             continue;
         }
         let (mut cx, faces) = headless(theme_name)?;

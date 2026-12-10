@@ -949,6 +949,7 @@ fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
     let why = l.refused(Some("refiner-1"), &chose);
     assert!(why.contains("a person moved watch#12 to new"), "{why}");
     let set = Command::Set {
+        expect: None,
         target: crate::settings::Target::Issue(twelve()),
         role: None,
         key: "model".into(),

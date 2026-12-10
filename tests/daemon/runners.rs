@@ -145,6 +145,7 @@ fn one_each() -> Two {
     person(
         &mut t,
         Command::Set {
+            expect: None,
             target: Target::parse("ankh#2"),
             role: None,
             key: "runner".into(),

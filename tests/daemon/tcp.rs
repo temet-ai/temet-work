@@ -623,6 +623,7 @@ fn one_of_each() -> Vec<Command> {
             open: vec![],
         },
         Command::Set {
+            expect: None,
             target: Target::Global,
             role: None,
             key: "sync_every".into(),

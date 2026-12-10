@@ -116,6 +116,12 @@ pub struct IssueLine {
 /// What a followed issue adds to its line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueDetail {
+    /// The effective settings for its stage roles.
+    #[serde(default)]
+    pub choices: Vec<crate::role_choice::RoleChoice>,
+    /// The runtimes this build offers.
+    #[serde(default)]
+    pub offers: Vec<crate::role_choice::Offer>,
     /// `project#key`.
     pub id: String,
     /// Its notes, oldest first.
@@ -243,6 +249,8 @@ impl Snapshot {
                 .collect();
             put(Item::Detail(Box::new(IssueDetail {
                 id: issue.id.clone(),
+                choices: issue.choices.clone(),
+                offers: issue.offers.clone(),
                 notes: issue.notes.clone(),
                 messages: issue.messages.clone(),
                 reviews: issue.reviews.clone(),
@@ -255,6 +263,8 @@ impl Snapshot {
                 decisions: own.iter().filter(|d| d.overturned_to.is_none()).count(),
                 open: own.iter().filter(|d| open(d)).count(),
                 issue: Issue {
+                    choices: Vec::new(),
+                    offers: Vec::new(),
                     notes: Vec::new(),
                     messages: Vec::new(),
                     reviews: Vec::new(),
@@ -386,6 +396,8 @@ impl Snapshot {
                         issue.checks = d.checks.clone();
                         issue.person_checks = d.person_checks.clone();
                         issue.used = d.used.clone();
+                        issue.choices = d.choices.clone();
+                        issue.offers = d.offers.clone();
                     }
                     view.issues.push(issue);
                 }
@@ -421,6 +433,8 @@ fn open(d: &Decision) -> bool {
 /// An issue as the summary names it at work: only what it holds.
 fn thin(at: &AtWork) -> Issue {
     Issue {
+        choices: Vec::new(),
+        offers: Vec::new(),
         id: at.id.clone(),
         title: at.title.clone(),
         stage: at.stage,

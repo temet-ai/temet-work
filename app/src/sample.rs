@@ -202,7 +202,44 @@ const STAGES_VIEW: &str = include_str!("../assets/stages-view.json");
 /// The Stages card's sample: two issues of ankh-morpork/watch, one the loop worked from refining
 /// to its merge, the other with a kept workflow in its review stage's second round.
 pub fn stages_view() -> View {
-    serde_json::from_str(STAGES_VIEW).expect("the stages sample parses")
+    let mut view: View = serde_json::from_str(STAGES_VIEW).expect("the stages sample parses");
+    for issue in &mut view.issues {
+        issue.offers = vec![
+            temet_work_core::role_choice::Offer {
+                runtime: "claude".into(),
+                models: vec!["sonnet".into(), "opus".into()],
+                efforts: vec!["low".into(), "medium".into(), "high".into(), "max".into()],
+            },
+            temet_work_core::role_choice::Offer {
+                runtime: "codex".into(),
+                models: vec!["gpt-5".into()],
+                efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+            },
+        ];
+        issue.choices = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter]
+            .into_iter()
+            .map(|role| temet_work_core::role_choice::RoleChoice {
+                role,
+                runtime: Some("claude".into()),
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                brief: None,
+                set: ["runtime", "model", "effort", "brief"]
+                    .into_iter()
+                    .map(|k| {
+                        (
+                            k.into(),
+                            temet_work_core::role_choice::SetBy {
+                                source: "agent vimes of group watch".into(),
+                                expect: String::new(),
+                            },
+                        )
+                    })
+                    .collect(),
+            })
+            .collect();
+    }
+    view
 }
 
 /// The page's view of the Stages card's sample.
@@ -233,6 +270,13 @@ pub fn stages_answer(command: &Command) -> Result<Reply, String> {
             issue: issue.clone(),
             stages: stages_runs(),
         }),
+        Command::Text { project, key } => Ok(Reply::Text {
+            project: project.clone(),
+            key: key.clone(),
+            version: 1,
+            at_ms: NOW_MS,
+            text: Some("Check the night watch rota against each shift.".into()),
+        }),
         Command::Notes { stage, .. } => Ok(Reply::Done {
             text: format!("the notes of {}", stage.as_deref().unwrap_or("the issue")),
         }),
@@ -243,7 +287,16 @@ pub fn stages_answer(command: &Command) -> Result<Reply, String> {
 /// The sample's kept workflow: plan, plan-review, implement, review and merge, running by itself.
 pub fn stages_workflow() -> IssueWorkflow {
     let stages = ["plan", "plan-review", "implement", "review", "merge"]
-        .map(|key| serde_json::json!({ "key": key }))
+        .map(|key| {
+            let mut stage = serde_json::json!({ "key": key, "program": "claude", "runtimes": ["claude", "codex"], "model": "sonnet", "effort": "high", "brief": "Check the night watch rota against each shift. Keep Nobby and Colon on different patrols.", "kept": { "extension": true } });
+            if key.contains("review") {
+                stage["reviewers"] = serde_json::json!(["angua", "vimes"]);
+                stage["rounds"] = serde_json::json!(3);
+                stage["on_revise"] = serde_json::json!("implement");
+                stage["waits_for"] = serde_json::json!("implement");
+            } else { stage["agent"] = serde_json::json!("carrot"); }
+            stage
+        })
         .to_vec();
     IssueWorkflow {
         issue: IssueId::new("watch", "14"),
@@ -278,6 +331,7 @@ pub fn stages_steps() -> Vec<IssueStep> {
             "model": run.1,
             "effort": "high",
             "agent": agent,
+            "brief": temet_work_core::records::text_key("Check the night watch rota against each shift."),
         }))
         .expect("a step")
     };

@@ -19,9 +19,10 @@ use crate::stages::{self, Next, Read, Reads};
 pub type Reader = Rc<dyn Fn(Command, &mut App) -> Task<Result<Reply, String>>>;
 
 /// What one issue's card holds across its pane's openings.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub(super) struct CardState {
-    read: Option<Read>,
+    pub(super) read: Option<Read>,
+    pub(super) edits: super::editor::Edits,
     problem: Option<String>,
     /// The stage the person opened or shut last; none until they chose, when the one at work
     /// is open.
@@ -31,7 +32,7 @@ pub(super) struct CardState {
     /// The issue's `updated_ms` when the card last looked.
     seen: Option<Option<u64>>,
     /// The workflow as it was before the switch's change, until the daemon answers it.
-    switching: Option<IssueWorkflow>,
+    pub(super) switching: Option<IssueWorkflow>,
 }
 
 /// What the pane's card draws: its facts, its view and the stage open.
@@ -40,6 +41,7 @@ pub(super) struct PaneCard {
     pub facts: StagesCardFacts,
     pub view: StagesView,
     pub open: Option<SharedString>,
+    pub editor: Option<crate::stage_edit::EditorFacts>,
 }
 
 impl Project {
@@ -68,7 +70,13 @@ impl Project {
             Some(open) => open.clone(),
             None => facts.at_work.clone(),
         };
+        let editor = state
+            .chosen
+            .as_ref()
+            .and_then(|s| s.as_ref())
+            .and_then(|stage| self.editor_facts(key, stage));
         Some(PaneCard {
+            editor,
             facts,
             view: state.view,
             open,
@@ -95,7 +103,8 @@ impl Project {
         };
         let open = self.stage_open();
         let state = self.cards.entry(key).or_default();
-        state.chosen = Some((open.as_ref() != Some(stage)).then(|| stage.clone()));
+        state.chosen =
+            Some((state.chosen.is_none() || open.as_ref() != Some(stage)).then(|| stage.clone()));
         self.dirty = true;
     }
 
@@ -196,7 +205,7 @@ impl Project {
 
     /// Reads the card of the issue `key`: its kept workflow, then its steps when it has one,
     /// else its runs.
-    fn read_card(&mut self, key: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn read_card(&mut self, key: SharedString, cx: &mut Context<Self>) {
         let (Some(reader), Some(issue)) = (
             self.reader.clone(),
             self.view.details.get(&key).and_then(|d| d.id.clone()),
@@ -245,6 +254,7 @@ impl Project {
             };
             page.update(cx, |page, cx| {
                 page.card_read(&key, answer);
+                page.flush_edits(key.clone(), cx);
                 page.apply(cx);
             })
             .ok();
@@ -260,11 +270,14 @@ impl Project {
         let state = self.cards.entry(key.clone()).or_default();
         match answer {
             Ok(mut read) => {
-                if state.switching.is_some()
-                    && let (
-                        Some(Read::Workflow { workflow: mine, .. }),
-                        Read::Workflow { workflow, .. },
-                    ) = (&state.read, &mut read)
+                state.edits.refreshing = false;
+                if let (
+                    Some(Read::Workflow { workflow: mine, .. }),
+                    Read::Workflow { workflow, .. },
+                ) = (&state.read, &mut read)
+                    && (state.switching.is_some()
+                        || state.edits.sending.is_some()
+                        || mine.at_ms > workflow.at_ms)
                 {
                     *workflow = mine.clone();
                 }
@@ -286,7 +299,7 @@ impl Project {
         let Some(state) = self.cards.get_mut(&key) else {
             return;
         };
-        if state.switching.is_some() {
+        if state.switching.is_some() || state.edits.sending.is_some() {
             return;
         }
         let Some(Read::Workflow { workflow, steps }) = &mut state.read else {
@@ -305,6 +318,7 @@ impl Project {
             let answer = task.await;
             page.update(cx, |page, cx| {
                 page.workflow_answered(&key, answer);
+                page.flush_edits(key, cx);
                 page.changed(cx);
             })
             .ok();

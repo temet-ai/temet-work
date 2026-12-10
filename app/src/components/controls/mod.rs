@@ -26,3 +26,5 @@ pub use tabs::Tabs;
 pub use text_area::TextArea;
 pub use toggle_group::ToggleGroup;
 pub use workflow_switch::WorkflowSwitch;
+
+pub mod select_field;

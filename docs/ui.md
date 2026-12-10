@@ -348,6 +348,23 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 | Settings | the settings chain, global down to one task (`docs/settings.md`) | not defined yet |
 | Rules | rules with where they came from, their state and what measures them (`docs/objects.md`) | not defined yet |
 
+## Stage editor
+
+Clicking a stage row opens StageEditor beneath it. A stage opened automatically shows
+its runs without an editor. The settings occupy a 340 px left column and the brief a
+right column; below 680 px they stack. Program buttons select a runtime. The model
+field accepts text and offers the runtime's known models, and effort uses a
+SegmentedControl. A kept workflow also exposes its agent or reviewers, and its
+waits-for, on-revise and rounds fields when present. The brief's `since run N` action
+reads that run's stored brief and shows it beside the current text.
+
+Loop stages edit runtime, model, effort and added brief for their role. They show the
+source of inherited settings and only the build's runtime offers. Working and fixing
+share the author role. A selection saves immediately; typing waits for a 700 ms pause.
+One write runs at a time per issue. Unsent fields survive refreshed data. A refusal
+shows the daemon's reason in a danger Toast; a kept workflow is read again before
+another queued write. The workflow switch shares this write limit.
+
 ## Checks
 
 The CI job `app` builds `app/` and runs its `cargo fmt --check`, clippy and tests on every pull

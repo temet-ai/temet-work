@@ -333,3 +333,5 @@ pub struct Fact {
     /// The answer as JSON text, with its ETag; none when the part dropped it.
     pub body: Option<String>,
 }
+
+pub mod role_choice;

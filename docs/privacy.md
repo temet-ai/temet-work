@@ -438,6 +438,17 @@ file is first written. Claude's usage reading, and with it an ended agent's last
 `start_step` keeps the `agent` and `base` a client sends (`docs/commands.md`, "An issue's
 steps"), with `base_given` when the client gave the base.
 
+### Issue stage settings
+
+The daemon keeps a person's issue-level brief text, capped at 4,096 UTF-8 bytes, in
+`SettingSet` events and the issue's settings. It adds the text to that issue role's next
+launch brief sent to its runtime. Setting reads and the followed issue detail include
+the text with runtime, model, effort and their sources; project issue lines omit it.
+It is absent from notices and the public status page. The stage editor sends one write
+per immediate selection or 700 ms typing pause, with one write in flight per issue.
+A kept workflow editor sends the whole workflow, preserving fields it did not edit.
+Opening a previous-brief comparison reads the stored text by its content key once.
+
 ## Where it writes files
 
 | Where | What | Moved by |

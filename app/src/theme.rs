@@ -876,6 +876,18 @@ pub mod size {
             t.tm_col_right_wide
         })
     }
+    /// The issue pane while a stage editor is open.
+    pub fn stage_editor_width(cx: &App) -> Pixels {
+        size_of(active(cx).tm_stage_editor_width)
+    }
+    /// A stage's program button.
+    pub fn stage_program_button(cx: &App) -> (Pixels, Pixels) {
+        (
+            size_of(active(cx).tm_stage_program_width),
+            size_of(active(cx).tm_stage_program_height),
+        )
+    }
+
     /// A row in a side column.
     pub fn row_side(cx: &App) -> Pixels {
         size_of(active(cx).tm_row_side)

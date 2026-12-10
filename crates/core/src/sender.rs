@@ -399,6 +399,7 @@ mod tests {
                 reason: "Vimes says no".into(),
             },
             Command::Set {
+                expect: None,
                 target: crate::settings::Target::Global,
                 role: None,
                 key: "model".into(),

@@ -2652,6 +2652,7 @@ mod tests {
             },
         };
         let set = Command::Set {
+            expect: None,
             target: Target::Global,
             role: None,
             key: "model".into(),

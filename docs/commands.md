@@ -303,16 +303,31 @@ for every role. `settings` lists every setting in effect there, each with the le
 set it (`task, set by refiner-3`, `built in`); `temet-work issue` shows the same for the
 role at work on the issue. `KEY` is a setting's name, or `model.<runtime>`
 (`model.codex`) for the model of one runtime's agents; a plain `model` is recorded as the
-global runtime's `model.<runtime>` when it is set, and the reply names that key. A value of
+global runtime's `model.<runtime>` outside a task, or the issue role's runtime at a task,
+when it is set; the reply names that key. A value of
 the wrong kind, an unknown key, a runtime or runner the build lacks, a `model.<runtime>`
-for such a runtime, a plain `model` where that scope and role run a runtime other than
+for such a runtime, a plain `model` outside a task where that scope and role run a runtime other than
 the global one, or `set` of a setting at a level that never reads it (`sync_every` and
 `investigate` on an issue or a milestone) is refused with the reason, and the command
 exits 1. `unset` does not check the level, so a person can take away such a value that an
 older log holds.
 
-A refiner may add task-level settings to its plan, other than the five only a person
-sets: `runtime`, `runner`, `permission`, `ci` and `investigate` (`docs/settings.md`, "Setting them"), and other than
+A person can override one issue's stage role with `set ISSUE --role ROLE runtime|model|effort VALUE`.
+The issue's values take precedence over its group's agent; working and fixing share the
+author role. A plain `model` binds to that role's current runtime. `unset` restores the
+inherited value. `set ISSUE --role ROLE brief TEXT` keeps up to 4,096 UTF-8 bytes of added
+instructions for that issue's next start of the role. It changes no running session.
+Agents may set neither runtime nor brief.
+
+A socket `set` can carry `expect`, the string value read at that exact scope, role and
+bound key, or `""` when no value was set there. A mismatch refuses the write and names
+what is kept. The CLI and MCP keep their existing forms without this optional guard.
+The followed issue detail carries `choices`, the four stage roles' effective values
+with each field's `source` and `expect`, and `offers`, the build's runtimes with model
+patterns and efforts. Issue lines omit both fields.
+
+A refiner may add task-level settings to its plan, other than those only a person
+sets: `runtime`, `runner`, `permission`, `ci`, `investigate` and `brief` (`docs/settings.md`, "Setting them"), and other than
 `sync_every`, which no task reads. What it sets is recorded as set by it. Its `model` or
 `model.<runtime>`, from the plan or from its `set`, is for the author only: the models of
 reviewers, arbiters and refiners are a person's to set, and a person's `set` on the issue

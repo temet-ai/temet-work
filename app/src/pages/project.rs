@@ -73,6 +73,7 @@ use crate::runs;
 use crate::stages::CardIssue;
 
 mod card;
+mod editor;
 mod list;
 mod run;
 pub use card::Reader;
@@ -215,6 +216,8 @@ pub struct IssueFact {
 /// data for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IssueDetail {
+    pub choices: Vec<temet_work_core::role_choice::RoleChoice>,
+    pub offers: Vec<temet_work_core::role_choice::Offer>,
     /// The issue as the daemon's commands name it; none when there is no daemon to send to.
     pub id: Option<IssueId>,
     /// The stages a person may move it to, as the daemon lists them; Move to offers these.
@@ -3323,9 +3326,32 @@ fn stages_card(
     card: &PaneCard,
     live: bool,
 ) -> StagesCard {
-    let stages = StagesCard::new(key.clone(), card.facts.clone())
+    let mut stages = StagesCard::new(key.clone(), card.facts.clone())
         .view(card.view)
         .open(card.open.clone());
+    if let Some(facts) = &card.editor {
+        let edits = page.clone();
+        let compare = page.clone();
+        let stage = facts.stage.clone();
+        let compared = stage.clone();
+        stages = stages.editor(
+            stage.clone().into(),
+            crate::composites::issues::stage_editor::StageEditor::new(
+                key.clone(),
+                facts.clone(),
+                move |field, value, typed, _, cx| {
+                    edits
+                        .update(cx, |p, cx| p.edit_stage(&stage, field, value, typed, cx))
+                        .ok();
+                },
+            )
+            .on_compare(move |_, cx| {
+                compare
+                    .update(cx, |p, cx| p.read_stage_brief(&compared, cx))
+                    .ok();
+            }),
+        );
+    }
     if !live {
         return stages;
     }
@@ -3439,10 +3465,16 @@ impl Render for Project {
 
         let view = &self.view;
         let board = self.mode == ViewMode::Board;
+        let editing = self
+            .selected
+            .as_ref()
+            .and_then(|key| self.pane_card(key, clock::epoch_ms(cx)))
+            .is_some_and(|card| card.editor.is_some());
         let mut shell = self
             .shell(nav, &page)
             .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
-            .side_over(board)
+            .side_over(board || editing)
+            .side_editor(editing)
             .children(notice)
             .children(parts.header.as_ref().map(|p| Part::view(p, cx)))
             .children((!view.problems.is_empty()).then(|| ProblemList::new(view.problems.clone())));

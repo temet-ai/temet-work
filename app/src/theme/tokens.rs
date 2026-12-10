@@ -411,6 +411,12 @@ pub struct Tokens {
     pub tm_col_right_narrow: Px,
     /// `--tm-col-right-wide`
     pub tm_col_right_wide: Px,
+    /// `--tm-stage-editor-width`
+    pub tm_stage_editor_width: Px,
+    /// `--tm-stage-program-width`
+    pub tm_stage_program_width: Px,
+    /// `--tm-stage-program-height`
+    pub tm_stage_program_height: Px,
     /// `--tm-cut`
     pub tm_cut: Px,
     /// `--tm-d-drift`
@@ -915,6 +921,9 @@ pub const DARK: Tokens = Tokens {
     tm_col_right_medium: Px(440.0),
     tm_col_right_narrow: Px(360.0),
     tm_col_right_wide: Px(520.0),
+    tm_stage_editor_width: Px(760.0),
+    tm_stage_program_width: Px(26.0),
+    tm_stage_program_height: Px(22.0),
     tm_cut: Px(8.0),
     tm_d_drift: Duration::from_millis(16000),
     tm_d_loop: Duration::from_millis(1200),
@@ -1330,6 +1339,9 @@ pub const LIGHT: Tokens = Tokens {
     tm_col_right_medium: Px(440.0),
     tm_col_right_narrow: Px(360.0),
     tm_col_right_wide: Px(520.0),
+    tm_stage_editor_width: Px(760.0),
+    tm_stage_program_width: Px(26.0),
+    tm_stage_program_height: Px(22.0),
     tm_cut: Px(8.0),
     tm_d_drift: Duration::from_millis(16000),
     tm_d_loop: Duration::from_millis(1200),

@@ -303,6 +303,16 @@ impl World {
                 None => notes.push((e.project.clone(), text.clone())),
             }
         }
+        if matches!(
+            role,
+            Role::Refiner | Role::Author | Role::Reviewer | Role::Arbiter
+        ) && let Some((text, true)) = self.task_setting(issue, role, "brief")
+        {
+            notes.push((
+                issue.project.clone(),
+                format!("Person's instructions for {issue}:\n{text}"),
+            ));
+        }
         notes
     }
 }

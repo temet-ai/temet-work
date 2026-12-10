@@ -971,6 +971,19 @@ An issue whose next stage no group does waits, and `temet-work status` and `teme
 issue` say so, such as `no group authors rota's Next issues`, or `no group refines rota's
 issues with no milestone` for an issue with no milestone.
 
+### Settings for one issue
+
+An issue's role settings override the agent its group names. Set `runtime`, `model` or
+`effort` with `temet-work set watch#12 --role author model opus`, or open the working
+stage in the app. Working and fixing use the author's settings; the refiner, reviewer
+and arbiter each have their own. The runtime must be in the build, and its model and
+effort must be among the values it takes. Unsetting a value restores the group's choice.
+
+A person's task-level `brief` adds up to 4,096 UTF-8 bytes to that role's instructions
+for that issue, from its next start. It is kept in the daemon's settings, independently
+of a client's workflow stages and of the project's instruction files. A running
+session keeps the brief it started with.
+
 ### Taking issues and starting authors
 
 A group that refines takes its projects' new issues in milestone order, then in the

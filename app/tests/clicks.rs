@@ -2856,3 +2856,146 @@ fn stages_reads_again_only_on_a_change_once_a_second_and_a_failed_read_keeps_the
     );
     assert!(drawn(vcx, "stages-problem") && drawn(vcx, "stage-row-refining"));
 }
+
+#[test]
+fn stage_editor_keeps_workflow_fields_debounces_typing_and_serializes_writes() {
+    let (page, reads, vcx) = stages_page();
+    let held = holding(&page, vcx);
+    click(vcx, "issue-watch#14");
+    assert!(
+        !drawn(vcx, "editor-watch#14-review-model"),
+        "automatic opening has no editor"
+    );
+    click(vcx, "stage-row-implement");
+    let change = |vcx: &mut VisualTestContext, field: &str, text: &str, typed: bool| {
+        vcx.update(|_, cx| {
+            page.update(cx, |p, cx| {
+                p.edit_stage("implement", field, text, typed, cx)
+            })
+        });
+        draw(vcx);
+    };
+    click(vcx, "editor-watch#14-implement-model-pick");
+    click(vcx, "editor-watch#14-implement-model-choice-1");
+    assert_eq!(held.borrow().len(), 1);
+    for n in 0..3 {
+        type_in(
+            vcx,
+            "editor-watch#14-implement-brief",
+            &format!("Count the patrols {n}"),
+        );
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+    }
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(700));
+    draw(vcx);
+    assert_eq!(
+        held.borrow().len(),
+        1,
+        "typing cannot start a second write in flight"
+    );
+    let first = answer(vcx, &held, Ok("kept"));
+    let kept = sample::stages_workflow();
+    let mut wanted = kept.stages.clone().expect("stages");
+    wanted[2]["model"] = serde_json::json!("opus");
+    let at = match first {
+        Command::SetWorkflow {
+            stages,
+            planned,
+            runs,
+            until,
+            expect,
+            at_ms,
+            ..
+        } => {
+            assert_eq!(stages, Some(wanted.clone()));
+            assert_eq!(
+                (planned, runs, until, expect),
+                (
+                    kept.planned,
+                    kept.runs,
+                    kept.until.clone(),
+                    Some(kept.at_ms)
+                )
+            );
+            at_ms
+        }
+        other => panic!("{other:?}"),
+    };
+    draw(vcx);
+    assert_eq!(held.borrow().len(), 1, "one write for the typing pause");
+    let second = answer(vcx, &held, Ok("kept"));
+    wanted[2]["brief"] = serde_json::json!("Count the patrols 2");
+    assert!(
+        matches!(second, Command::SetWorkflow { stages: Some(ref s), expect: Some(e), .. } if *s == wanted && e == at)
+    );
+    change(vcx, "model", "sonnet", false);
+    let before = reads.names().len();
+    answer(vcx, &held, Err("the workflow changed since you read it"));
+    draw(vcx);
+    assert_eq!(&reads.names()[before..], ["workflow", "steps"]);
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| p.toast_intent()),
+        Some(Intent::Danger)
+    );
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| p.toast().cloned()).as_deref(),
+        Some("the workflow changed since you read it")
+    );
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    draw(vcx);
+    assert!(held.borrow().is_empty(), "idle sends nothing");
+    click(vcx, "stage-row-review");
+    let before = reads.names().len();
+    for _ in 0..3 {
+        click(vcx, "editor-watch#14-review-since");
+    }
+    assert_eq!(&reads.names()[before..], ["text"], "comparison reads once");
+    assert!(drawn(vcx, "editor-watch#14-review-before"));
+}
+
+#[test]
+fn stage_editor_loop_sends_a_guarded_role_setting_and_preserves_unsent_text_on_refresh() {
+    let (page, _, vcx) = stages_page();
+    let held = holding(&page, vcx);
+    click(vcx, "issue-watch#12");
+    click(vcx, "stage-row-working");
+    click(vcx, "editor-watch#12-working-model-pick");
+    click(vcx, "editor-watch#12-working-model-choice-1");
+    let command = answer(vcx, &held, Err("a newer setting is kept"));
+    assert!(
+        matches!(command, Command::Set { role: Some(temet_work_core::model::Role::Author), key, value, expect: Some(e), .. } if key == "model" && value == "opus" && e.is_empty())
+    );
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| p.toast_intent()),
+        Some(Intent::Danger)
+    );
+    vcx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.edit_stage("working", "brief", "Keep the lamps lit", true, cx);
+            let mut view = p.view().clone();
+            let detail = view.details.get_mut("watch#12").expect("issue");
+            detail
+                .choices
+                .iter_mut()
+                .find(|c| c.role == temet_work_core::model::Role::Author)
+                .expect("author")
+                .brief = Some("another window".into());
+            p.set_view(Some(view));
+            p.apply(cx);
+        })
+    });
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(699));
+    draw(vcx);
+    assert!(held.borrow().is_empty());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(1));
+    draw(vcx);
+    let command = answer(vcx, &held, Ok("kept"));
+    assert!(
+        matches!(command, Command::Set { key, value, expect: Some(e), .. } if key == "brief" && value == "Keep the lamps lit" && e.is_empty())
+    );
+}

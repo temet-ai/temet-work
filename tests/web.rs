@@ -468,6 +468,7 @@ fn commands() -> Vec<Command> {
             open: Vec::new(),
         },
         Command::Set {
+            expect: None,
             target: Target::Global,
             role: None,
             key: "merge".into(),
