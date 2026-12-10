@@ -295,7 +295,11 @@ are read when `temet-work issue`, `notes`, `decisions` or `timeline` asks for th
 daemon keeps up to 4 MiB of the answers to `notes`, `decisions` and `timeline` in memory,
 the least recently read going first, so a repeat does not read the database again; an
 issue's answers go once the daemon commits an event on it, a search's once it commits a
-note, and all of them when a prune lets something go. They are not written anywhere. When a
+note, and all of them when a prune lets something go. They are not written anywhere. The
+`runs` read, which the window's Stages card sends, reads one issue's events of the kinds a run
+is built from (agent starts, ends and errors, pull request, review and check results,
+rulings, moves and merges) and the answer, who ran each stage on which machine and model and
+from when to when, goes into the same cache and nowhere else; it keeps nothing. When a
 done issue is reopened, its rows are read back into memory before it is worked again.
 
 ### Eval cases

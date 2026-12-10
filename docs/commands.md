@@ -1312,6 +1312,7 @@ temet-work notes --search WORDS [--project PROJECT] [--kind KIND] [--after N]
 temet-work thread ISSUE [--after N]
 temet-work timeline ISSUE [--after N]
 temet-work decisions ISSUE [--after N]
+temet-work runs ISSUE
 ```
 
 `KIND` is `result` (what a stage's work came to, recorded before its last command),
@@ -1362,6 +1363,44 @@ anew: an `--after` past the daemon's count of events prints every note on the is
 line that says the position is past its count, as after a reload. A reader with no position
 of its own, as a session started again, reads without `--after`. `temet-work issue` lists an issue's notes, each cut
 to its first line.
+
+## An issue's runs
+
+`temet-work runs ISSUE` (the `runs` command on the socket and in `temet-work mcp`, a read any
+sender may make) answers with JSON: the stages an issue went through, from refining to
+merging, each with its runs, oldest first. The window's Stages card reads it for an issue the
+loop works, which records no steps.
+
+```
+{"reply":"runs","issue":{"project":"watch","key":"12"},"stages":[{"stage":"Refining","runs":[{"agent":"vimes","role":"Refiner","machine":"ankh","runtime":"claude","model":"opus","effort":"high","started_ms":1000,"ended_ms":2100,"round":0,"end":"finished","verdict":null}]}]}
+```
+
+A run holds its agent, role, machine, runtime, model and effort, its start and end in
+milliseconds since 1970, its review round (0 for a stage with none), how it ended and, for a
+review or an arbiter, its verdict. `end` is `running`, `finished`, `stopped` (a person
+stopped the agent), `{"failed":{"why":"..."}}` (its turn ended in an error, or its program was
+lost) or `{"not_started":{"why":"..."}}`. `verdict` is `approve`, `revise` (a review blocked)
+or `fix` (the arbiter sent the change back). A run of an issue done longer than
+`keep_agent_changes` days has no end, since the state changes that say when an agent ended are
+pruned: its `ended_ms` is null and its `end` stays `running` unless the daemon still holds the
+change.
+
+The daemon builds the answer from the issue's events in one read that returns only the rows a
+run is built from (agent starts and ends, errors, review verdicts, rulings and the events that
+move the issue's stage), not the lines an agent printed, and keeps the answer in the history
+cache with the answers to `notes`, `decisions` and `timeline`. The stage a run belongs to is the
+issue's stage when its agent started, by role:
+
+| Role | Stage of its run |
+|---|---|
+| refiner | refining |
+| author | working in round 1, then fixing from each blocking review, ruling to fix, or failed check, to the author's next ready |
+| reviewer | in review, with the round it reviewed |
+| arbiter | with arbiter |
+| the loop's own merge | merging, a run with no agent, from the stage's start to the merge |
+
+A review that blocks and goes to an arbiter reads as arbitration from the arbiter's start.
+Investigators and the analyst have no run. The map is written once, in `crates/core/src/runs.rs`.
 
 ## Scores
 

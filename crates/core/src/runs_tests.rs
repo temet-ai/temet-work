@@ -264,4 +264,18 @@ fn the_events_runs_reads_are_the_kinds_it_names_and_an_agent_change_only_where_i
     };
     assert!(is_read(&ended("carrot")) && !is_read(&working));
     assert!(KINDS.iter().all(|k| Event::KINDS.contains(k)));
+    let reply = crate::Reply::Runs {
+        issue: watch_12(),
+        stages: runs(&rows()[..3]),
+    };
+    let line = serde_json::to_string(&reply).expect("json");
+    let documented = include_str!("../../../docs/commands.md")
+        .lines()
+        .find(|l| l.starts_with(r#"{"reply":"runs""#))
+        .expect("the documented line");
+    assert_eq!(line, documented);
+    assert_eq!(
+        serde_json::from_str::<crate::Reply>(&line).expect("a reply"),
+        reply
+    );
 }
