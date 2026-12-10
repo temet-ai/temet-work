@@ -5704,7 +5704,7 @@ mod tests {
         let screen = screen_of(&handle.fake);
         let text = w.moved_brief(&moved).expect("a brief");
         assert!(screen.ends_with(&text), "{screen}");
-        assert!(text.starts_with("A person moved you from ankh#1 to ankh#2"));
+        assert!(text.starts_with("temet-work: A person moved you from ankh#1 to ankh#2"));
         let taken = w.events(Some(&moved), &approve);
         assert!(taken.is_ok(), "taken after it: {taken:?}");
         assert!(!w.missing().start.contains(&brief));
