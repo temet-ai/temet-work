@@ -445,6 +445,7 @@ fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
         project: ProjectId::new("ankh"),
         holdout: false,
         stage: ReplayStage::Implement,
+        chain: false,
         variant: Variant::Agents {
             runtime: None,
             agent: None,
@@ -794,6 +795,114 @@ fn a_plan_replays_scorer_runs_under_todays_config() {
             assert!(l.pieces.is_empty(), "{l:?}");
         }
     }
+}
+
+/// A finished `stage` step of ankh#1 that started under `brief`, for the setups a chain
+/// replay takes from the record.
+fn recorded_step(stage: &str, step: u32, started_ms: u64, brief: &str) -> IssueStep {
+    serde_json::from_value(serde_json::json!({
+        "issue": IssueId::new("ankh", "1"),
+        "step": step,
+        "stage": stage,
+        "kind": "session",
+        "machine": "omit",
+        "started_ms": started_ms,
+        "ended_ms": started_ms + 10,
+        "until_ms": null,
+        "result": {"note": format!("n-{step}")},
+        "version": 2,
+        "was": null,
+        "body": {},
+        "brief": brief,
+        "runtime": "fake",
+        "model": "hex",
+    }))
+    .expect("a step")
+}
+
+#[test]
+fn a_chain_replay_runs_the_four_stages_in_order_and_reports_each_for_both_arms() {
+    let dir = folder("chain");
+    let (base, head) = plain_commits();
+    let mut source = Fixture::new(&["1"], &base, &head, "");
+    source.steps = vec![
+        recorded_step("implement", 1, 10, "k-implement"),
+        recorded_step("review", 2, 30, "k-review"),
+    ];
+    source.texts = BTreeMap::from([
+        ("k-implement".to_string(), "Implement the plan.".to_string()),
+        ("k-review".to_string(), "Review the change.".to_string()),
+    ]);
+    let session = |brief: &str| Setup {
+        runtime: "fake".into(),
+        model: "hex".into(),
+        effort: None,
+        agent: None,
+        brief: brief.into(),
+        spans: Vec::new(),
+    };
+    let mut o = plain_opts(&dir);
+    o.stage = ReplayStage::Plan;
+    o.chain = true;
+    o.control = ControlSpec {
+        stage: Some(SetupList {
+            sessions: vec![session("Plan the night watch.")],
+        }),
+        scorer: Some(SetupList {
+            sessions: vec![session("Review the plan.")],
+        }),
+        agent: None,
+    };
+    let mut sessions = scripted(Box::new(|launch: &Launch| {
+        let said = match (launch.stage, launch.arm) {
+            (ReplayStage::Plan, _) => "Put the night watch on the rota.",
+            (ReplayStage::Review, Arm::Variant) => "1. rota.txt:1 is wrong.\nVerdict: REVISE",
+            (ReplayStage::Implement, _) => "Done: the night watch is on the rota.",
+            _ => "Verdict: PASS",
+        };
+        std::fs::write(&launch.result, said).expect("result");
+        Script {
+            states: vec![State::Working, State::Idle],
+            costs: vec![10],
+        }
+    }));
+    let started = sessions.started.clone();
+    let report = run(&o, &mut source, &mut sessions, &mut InProcess::new());
+    assert_eq!(report.refused, None, "{}", report.text());
+    let launches = started.lock().expect("started").clone();
+    assert_eq!(launches.len(), 8);
+    for arm in [Arm::Variant, Arm::Control] {
+        let of: Vec<&Launch> = launches.iter().filter(|l| l.arm == arm).collect();
+        let stages: Vec<ReplayStage> = of.iter().map(|l| l.stage).collect();
+        assert_eq!(stages, ReplayStage::Plan.chain(), "{arm:?}");
+        let (review, implement) = (&of[1].task, &of[2].task);
+        assert!(
+            review.contains("Put the night watch on the rota."),
+            "{review}"
+        );
+        assert!(
+            implement.contains("# The plan\n\nPut the night watch"),
+            "{implement}"
+        );
+        assert!(of[3].task.contains("# The plan\n\nPut the night watch"));
+        assert!(of[3].task.contains("The change from"), "{}", of[3].task);
+    }
+    let stages: Vec<ReplayStage> = report.stages.iter().map(|s| s.stage).collect();
+    assert_eq!(stages, ReplayStage::Plan.chain());
+    for stage in &report.stages {
+        assert!(
+            stage
+                .measures
+                .iter()
+                .any(|m| m.variant.is_some() && m.control.is_some()),
+            "{stage:?}"
+        );
+        assert_eq!((stage.cost_cents, stage.stopped), (20, false), "{stage:?}");
+    }
+    let blocks = &report.stages[3].measures[1];
+    assert_eq!((blocks.variant, blocks.control), (Some(1.0), Some(0.0)));
+    assert_eq!(report.measures, report.stages[0].measures);
+    assert_eq!(report.variant.sessions, 4);
 }
 
 fn run_root_has_source(work: &Path) -> bool {

@@ -998,6 +998,30 @@ pub enum Event {
         /// Which try, from 1.
         tries: u32,
     },
+    /// The daemon asked for the check of an offering's change against the workflow's
+    /// stages.
+    OfferingCheckStarted {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The run of the daemon that asked.
+        run_ms: u64,
+        /// Which try, from 1.
+        tries: u32,
+    },
+    /// The check of an offering's stages reported: the conflicts its change adds, each
+    /// in a sentence with the path and line of both sides, and the stages it could not read.
+    OfferingChecked {
+        /// The offering.
+        id: crate::ids::OfferingId,
+        /// The conflicts the change adds.
+        #[serde(default)]
+        findings: Vec<String>,
+        /// The stages that could not be read, each with why.
+        #[serde(default)]
+        unread: Vec<String>,
+        /// When, in milliseconds since 1970.
+        at_ms: u64,
+    },
     /// An offering's working-set replay reported.
     OfferingReplayed {
         /// The offering.
@@ -1445,6 +1469,8 @@ kinds!(
     TrendsRead,
     Offered,
     OfferingReplayStarted,
+    OfferingCheckStarted,
+    OfferingChecked,
     OfferingReplayed,
     OfferingHoldoutReplayed,
     OfferingReplayLost,

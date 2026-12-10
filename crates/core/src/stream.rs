@@ -216,6 +216,8 @@ impl World {
             | E::TrendsRead { .. }
             | E::Offered { .. }
             | E::OfferingReplayStarted { .. }
+            | E::OfferingCheckStarted { .. }
+            | E::OfferingChecked { .. }
             | E::OfferingReplayed { .. }
             | E::OfferingHoldoutReplayed { .. }
             | E::OfferingReplayLost { .. }

@@ -1637,6 +1637,14 @@ fn answer_here(
             temet_work_core::Command::Offerings => Reply::Done {
                 text: host.world().offerings_text(),
             },
+            temet_work_core::Command::BriefParts {
+                project,
+                issue,
+                files,
+            } => match host.world().brief_parts(project, issue.as_ref(), files) {
+                Ok(text) => Reply::Done { text },
+                Err(why) => Reply::Refused { why },
+            },
             temet_work_core::Command::Cases {
                 project,
                 holdout,

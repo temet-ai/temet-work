@@ -121,14 +121,29 @@ fn mike_answers(path: &str) -> (&'static str, Vec<u8>) {
                           "kind": "correction", "injection_count": 2, "origins": []}],
             "injected_count": 1, "recorded": [], "recorded_count": 0, "arm": "mod",
         })),
+        t if t == SESSION => json(serde_json::json!({
+            "session_id": SESSION, "total_tokens": null,
+            "token_usage": {"input_tokens": 100, "output_tokens": 200,
+                            "cache_read_tokens": 3000, "cache_write_tokens": 40,
+                            "response_count": 9, "by_model": []},
+        })),
+        t if t.starts_with("file-writes?") => json(serde_json::json!({
+            "total_count": 2, "offset": 0, "limit": 500,
+            "files": [{"file_path": "crates/clock/src/lib.rs", "write_count": 5},
+                      {"file_path": "crates/clock/src/bell.rs", "write_count": 2}],
+        })),
+        t if t.starts_with("time_spent?") => json(serde_json::json!({
+            "totals": {"wait_seconds": 3.383, "model_seconds": 79.88, "answers": 15},
+            "by_kind": [], "slow_commands": [],
+        })),
         _ => return ("404 Not Found", Vec::new()),
     };
     ("200 OK", body)
 }
 
 #[test]
-fn the_three_reads_give_the_sessions_corrections_verdicts_and_lessons() {
-    let (api, got) = server(3, mike_answers);
+fn the_reads_give_the_sessions_corrections_verdicts_lessons_tokens_rewrites_and_wait() {
+    let (api, got) = server(6, mike_answers);
     let found = block_on(api.feedback(SESSION)).expect("read");
     let requests = got.join().expect("server");
     let lines: Vec<&str> = requests.iter().filter_map(|r| r.lines().next()).collect();
@@ -138,7 +153,14 @@ fn the_three_reads_give_the_sessions_corrections_verdicts_and_lessons() {
             format!("GET /api/sessions/{SESSION}/operator-turns HTTP/1.1"),
             format!("GET /api/sessions/{SESSION}/verdicts?limit=500 HTTP/1.1"),
             format!("GET /api/sessions/{SESSION}/lessons HTTP/1.1"),
+            format!("GET /api/sessions/{SESSION} HTTP/1.1"),
+            format!("GET /api/file-writes?session_id={SESSION}&limit=500 HTTP/1.1"),
+            format!("GET /api/time_spent?session_id={SESSION} HTTP/1.1"),
         ]
+    );
+    assert_eq!(
+        (found.tokens, found.rewrites, found.waited_ms),
+        (Some(3_340), Some(5), Some(3_383))
     );
     assert_eq!(found.read, Read::Found);
     assert!(found.judged);
@@ -184,6 +206,9 @@ fn each_list_keeps_twenty() {
         &Value::Array(turns),
         &serde_json::json!({ "verdicts": verdicts }),
         &serde_json::json!({ "injected": lessons }),
+        &Value::Null,
+        &Value::Null,
+        &Value::Null,
     );
     assert_eq!(
         (
@@ -194,6 +219,10 @@ fn each_list_keeps_twenty() {
         (20, 20, 20)
     );
     assert_eq!(found.arm, None);
+    assert_eq!(
+        (found.tokens, found.rewrites, found.waited_ms),
+        (None, None, None)
+    );
 }
 
 #[test]

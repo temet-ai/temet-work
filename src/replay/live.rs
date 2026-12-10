@@ -863,7 +863,7 @@ pub fn on_signals(stop: Arc<AtomicBool>) -> Result<(), String> {
         .map_err(|_| "the signal thread ended".to_string())?
 }
 
-const USAGE: &str = "temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement --variant FILE [--control FILE] [--control-agent JSON] [--runs N] [--set V] --budget DOLLARS [--limit MINUTES] [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] [--runner herdr|tmux] [--asked-by person|gate:ID] [--json]";
+const USAGE: &str = "temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement --variant FILE [--control FILE] [--control-agent JSON] [--runs N] [--set V] --budget DOLLARS [--limit MINUTES] [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] [--runner herdr|tmux] [--asked-by person|gate:ID] [--chain] [--json]";
 
 /// Dollars as cents: `2.50` is 250.
 pub fn cents(dollars: &str) -> Result<u64, String> {
@@ -898,10 +898,15 @@ pub fn main(args: &[String]) -> ExitCode {
 fn main_inner(args: &[String]) -> Result<(String, bool), String> {
     let mut flags: BTreeMap<&str, String> = BTreeMap::new();
     let mut json = false;
+    let mut chain = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--json" {
             json = true;
+            continue;
+        }
+        if a == "--chain" {
+            chain = true;
             continue;
         }
         let known = [
@@ -1006,6 +1011,7 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
         project: project.clone(),
         holdout,
         stage,
+        chain,
         variant,
         variant_brief,
         control,

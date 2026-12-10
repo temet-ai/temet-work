@@ -229,6 +229,7 @@ impl Command {
             Self::Offer { .. } => "offer",
             Self::Analysed { .. } => "analysed",
             Self::Offerings => "offerings",
+            Self::BriefParts { .. } => "brief",
             Self::OverturnOffering { .. } => "offering overturn",
             Self::Refine { .. } => "refine",
             Self::Hold => "hold",
@@ -281,6 +282,7 @@ impl Command {
                 | Self::Decisions { .. }
                 | Self::Cases { .. }
                 | Self::Offerings
+                | Self::BriefParts { .. }
         )
     }
 

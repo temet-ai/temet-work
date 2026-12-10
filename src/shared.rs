@@ -318,6 +318,7 @@ impl Shared {
                 | Command::Decisions { .. }
                 | Command::Cases { .. }
                 | Command::Offerings
+                | Command::BriefParts { .. }
                 | Command::Workflow { .. }
                 | Command::Steps { .. }
         );

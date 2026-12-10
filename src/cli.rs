@@ -26,7 +26,12 @@ temet-work tell ISSUE ROLE -                an agent's: sends a message to the a
                                             ends, and an ended one is resumed to read it
 temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
 temet-work thread ISSUE [--after N]         the issue's recorded activity (also: timeline)
-temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus] [--since YYYY-MM-DD]
+temet-work brief print ISSUE [--stage S] [--json]  what each stage of the issue's workflow tells a session, each
+                                            part with its source, read from this checkout's instruction files
+temet-work brief check PROJECT [--at COMMIT]  the conflicts between the stages of the project's workflow, each
+                                            with the path and line of both sides; --at reads the checkout's
+                                            files at COMMIT
+temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus|piece] [--since YYYY-MM-DD]
                                             issues and steps scored from what happened to them
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
 temet-work cases build PROJECT              a person's: turns PROJECT's merged issues into eval cases
@@ -38,7 +43,8 @@ temet-work replay --cases PROJECT[:holdout] --stage STAGE --variant FILE --budge
                                             daemon of its own, and reports the difference; other flags:
                                             --control FILE, --runs N, --set V, --limit MINUTES, --check CMD,
                                             --check-limit MINUTES, --database REF, --checkout PATH,
-                                            --runner herdr|tmux, --asked-by person|gate:ID
+                                            --runner herdr|tmux, --asked-by person|gate:ID,
+                                            --chain (also every stage after STAGE)
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work screen AGENT                     what an agent's terminal shows now
 temet-work change ISSUE [PROJECT] [--by-commit]

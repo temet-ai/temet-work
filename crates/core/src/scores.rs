@@ -8,8 +8,8 @@ use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, IssueId, ProjectId};
 use crate::model::{
-    DecisionKind, IssueStep, LandedCommit, Outcome, Review, Role, SessionRead, Stage, StepKind,
-    StepResult,
+    DecisionKind, IssueStep, LandedCommit, Note, Outcome, PointState, Review, Role, SessionRead,
+    Stage, StepKind, StepResult,
 };
 use crate::stream::Stream;
 use crate::world::World;
@@ -19,6 +19,14 @@ pub const REVERT_WINDOW_MS: u64 = 14 * 86_400_000;
 
 /// The z of a 95% interval.
 const Z: f64 = 1.96;
+
+/// Phrases, in lower case, that mark a review point as judging the plan or the
+/// issue text rather than the change.
+const SETTLED_BY_PLAN: [&str; 3] = [
+    "the plan sanctions it",
+    "the plan departs from the issue",
+    "plan does not match the issue",
+];
 
 /// What a step is, as its scores read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,13 +118,26 @@ pub struct IssueScore {
     pub corrections: Option<u32>,
     /// From its first event to the event that made it done; none while open.
     pub wall_ms: Option<u64>,
-    /// The tokens its loop agents used, where their ends recorded them.
+    /// The tokens its loop agents used, where their ends recorded them, and
+    /// its steps' sessions used, where their reads gave them.
     pub tokens: Option<u64>,
     /// What its loop agents cost, in cents, where recorded.
     pub cost_cents: Option<u64>,
     /// The corpus size in tokens at each step's start, in start order, for
     /// each step whose manifest was read.
     pub corpus_tokens: Vec<u64>,
+    /// The review points its steps repeated from an earlier round.
+    pub repeated_points: u32,
+    /// The review points its steps made on what the approved plan settled.
+    pub settled_points: u32,
+    /// The rulings its steps gave on work unchanged since the ruling before.
+    pub unchanged_rulings: u32,
+    /// The most times one step's session wrote to one file; none when no step's
+    /// read gave it.
+    pub rewrites: Option<u32>,
+    /// The time its steps' sessions waited, in milliseconds; none when no
+    /// step's read gave it.
+    pub waited_ms: Option<u64>,
 }
 
 /// One step's scores.
@@ -161,6 +182,23 @@ pub struct StepScore {
     /// The corrections a person made in its session; none when its session
     /// was not found, and for a loop agent.
     pub corrections: Option<u32>,
+    /// The instruction files of its manifest, each `path@sha` (first 12 hex
+    /// digits); empty until its manifest is read.
+    pub pieces: Vec<String>,
+    /// Review: the points it repeated from an earlier round, or kept open.
+    pub repeated_points: Option<u32>,
+    /// Review: the points it made on what the approved plan settled
+    /// ([`SETTLED_BY_PLAN`]).
+    pub settled_points: Option<u32>,
+    /// Arbiter: the rulings it gave on work with the same head as the ruling
+    /// before; none counted when no head was recorded.
+    pub unchanged_rulings: Option<u32>,
+    /// The tokens its session used, where recorded.
+    pub tokens: Option<u64>,
+    /// The most times its session wrote to one file, where recorded.
+    pub rewrites: Option<u32>,
+    /// The milliseconds its session waited, where recorded.
+    pub waited_ms: Option<u64>,
 }
 
 /// A loop agent's start, as logged.
@@ -390,9 +428,9 @@ impl Scorer {
         (issues, steps)
     }
 
-    /// Each step's result text, by issue and step: its note, or the newest
+    /// Each step's result note, by issue and step: its note, or the newest
     /// note that replaces it.
-    fn texts(&self) -> BTreeMap<(IssueId, u32), &str> {
+    fn texts(&self) -> BTreeMap<(IssueId, u32), &Note> {
         let mut newest: BTreeMap<&str, &crate::model::Note> = BTreeMap::new();
         for n in self.world.notes.values() {
             if let Some(old) = n.replaces.as_deref() {
@@ -411,7 +449,7 @@ impl Scorer {
                 id = n.id.as_str();
                 hops += 1;
             }
-            self.world.notes.get(id).map(|n| n.text.as_str())
+            self.world.notes.get(id)
         };
         self.world
             .steps
@@ -426,12 +464,12 @@ impl Scorer {
     /// The stages, by project, any of whose steps' notes open with a verdict.
     fn verdict_stages(
         &self,
-        texts: &BTreeMap<(IssueId, u32), &str>,
+        texts: &BTreeMap<(IssueId, u32), &Note>,
     ) -> BTreeSet<(ProjectId, String)> {
         self.world
             .steps
             .iter()
-            .filter(|(k, _)| texts.get(k).is_some_and(|t| verdict_of(t).is_some()))
+            .filter(|(k, _)| texts.get(k).is_some_and(|n| verdict_of(&n.text).is_some()))
             .map(|((i, _), s)| (i.project.clone(), s.stage.clone()))
             .collect()
     }
@@ -483,7 +521,7 @@ impl Scorer {
         id: &IssueId,
         t: &Track,
         first_ms: u64,
-        texts: &BTreeMap<(IssueId, u32), &str>,
+        texts: &BTreeMap<(IssueId, u32), &Note>,
         verdict_stages: &BTreeSet<(ProjectId, String)>,
     ) -> (IssueScore, Vec<StepScore>) {
         let (merged, reverted) = self.merged_and_reverted(id, t);
@@ -534,11 +572,30 @@ impl Scorer {
             tokens: None,
             cost_cents: None,
             corpus_tokens: Vec::new(),
+            repeated_points: 0,
+            settled_points: 0,
+            unchanged_rulings: 0,
+            rewrites: None,
+            waited_ms: None,
         };
         let mut out = self.score_steps(&mut score, &issue_steps, texts, verdict_stages, &workflow);
         out.extend(self.score_agents(&mut score, id, t, &workflow));
         out.sort_by_key(|s| (s.started_ms, s.step.clone()));
         score.corpus_tokens = out.iter().filter_map(|s| s.corpus_tokens).collect();
+        score.repeated_points = out.iter().filter_map(|s| s.repeated_points).sum();
+        score.settled_points = out.iter().filter_map(|s| s.settled_points).sum();
+        score.unchanged_rulings = out.iter().filter_map(|s| s.unchanged_rulings).sum();
+        score.rewrites = out.iter().filter_map(|s| s.rewrites).max();
+        let waited: Vec<u64> = out.iter().filter_map(|s| s.waited_ms).collect();
+        score.waited_ms = (!waited.is_empty()).then(|| waited.iter().sum());
+        let used: Vec<u64> = out
+            .iter()
+            .filter(|s| matches!(s.step, StepKey::Step(_)))
+            .filter_map(|s| s.tokens)
+            .collect();
+        if !used.is_empty() {
+            *score.tokens.get_or_insert(0) += used.iter().sum::<u64>();
+        }
         let corrections: Vec<u32> = out.iter().filter_map(|s| s.corrections).collect();
         score.corrections = (!corrections.is_empty()).then(|| corrections.iter().sum());
         let decisions = self
@@ -564,7 +621,7 @@ impl Scorer {
         &self,
         issue: &mut IssueScore,
         steps: &[&IssueStep],
-        texts: &BTreeMap<(IssueId, u32), &str>,
+        texts: &BTreeMap<(IssueId, u32), &Note>,
         verdict_stages: &BTreeSet<(ProjectId, String)>,
         workflow: &str,
     ) -> Vec<StepScore> {
@@ -577,7 +634,9 @@ impl Scorer {
         let read: Vec<Read> = steps
             .iter()
             .map(|s| {
-                let text = texts.get(&(s.issue.clone(), s.step)).copied();
+                let text = texts
+                    .get(&(s.issue.clone(), s.step))
+                    .map(|n| n.text.as_str());
                 let verdict = text.and_then(verdict_of);
                 let ruling = text.and_then(ruling_of);
                 let kind = if s.kind == StepKind::Command {
@@ -701,8 +760,11 @@ impl Scorer {
             })
         };
         let mut out = Vec::new();
+        let note_of = |s: &IssueStep| texts.get(&(s.issue.clone(), s.step)).copied();
+        let points_at = |s: &IssueStep| note_of(s).map(|n| points_of(&n.text)).unwrap_or_default();
         for r in &read {
             let s = r.s;
+            let found = s.feedback.as_ref().filter(|f| f.read == SessionRead::Found);
             let mut score = StepScore {
                 issue: s.issue.clone(),
                 project: s.issue.project.clone(),
@@ -730,6 +792,13 @@ impl Scorer {
                     .as_ref()
                     .filter(|f| f.read == SessionRead::Found)
                     .map(|f| u32::try_from(f.corrections.len()).unwrap_or(u32::MAX)),
+                pieces: s.corpus.as_ref().map(pieces_of).unwrap_or_default(),
+                repeated_points: None,
+                settled_points: None,
+                unchanged_rulings: None,
+                tokens: found.and_then(|f| f.tokens),
+                rewrites: found.and_then(|f| f.rewrites),
+                waited_ms: found.and_then(|f| f.waited_ms),
             };
             match r.kind {
                 Kind::Work => {
@@ -751,6 +820,22 @@ impl Scorer {
                     score.ci_failures = Some(ci.get(&s.step).copied().unwrap_or(0));
                 }
                 Kind::Review => {
+                    let points = points_at(s);
+                    let earlier: BTreeSet<String> = read
+                        .iter()
+                        .filter(|w| {
+                            w.kind == Kind::Review
+                                && w.s.stage == s.stage
+                                && (w.s.started_ms, w.s.step) < (s.started_ms, s.step)
+                        })
+                        .flat_map(|w| points_at(w.s))
+                        .collect();
+                    let unique: BTreeSet<&String> = points.iter().collect();
+                    score.repeated_points = Some(count(
+                        unique.iter().filter(|p| earlier.contains(**p)).count(),
+                    ));
+                    score.settled_points =
+                        Some(count(unique.iter().filter(|p| settled_by_plan(p)).count()));
                     if let (Some(pass), Some(w)) = (r.verdict, judged(r)) {
                         let outcome = if pass {
                             if rerun_after(w, s.started_ms) {
@@ -787,6 +872,16 @@ impl Scorer {
                     }
                 }
                 Kind::Arbiter => {
+                    let before = read
+                        .iter()
+                        .filter(|x| {
+                            x.ruling.is_some()
+                                && (x.s.started_ms, x.s.step) < (s.started_ms, s.step)
+                        })
+                        .max_by_key(|x| (x.s.started_ms, x.s.step));
+                    let head = note_of(s).map(|n| &n.heads).filter(|h| !h.is_empty());
+                    let same = before.and_then(|x| note_of(x.s)).map(|n| &n.heads) == head;
+                    score.unchanged_rulings = Some(u32::from(head.is_some() && same));
                     if let Some(approve) = r.ruling {
                         let next = read
                             .iter()
@@ -844,6 +939,17 @@ impl Scorer {
             u32::try_from(after.len()).unwrap_or(u32::MAX)
         };
         let reviews: Vec<&Review> = t.runs.iter().flatten().collect();
+        let mut points: BTreeMap<&AgentId, (u32, u32)> = BTreeMap::new();
+        for run in &t.runs {
+            for (r, (repeated, settled)) in run.iter().zip(round_counts(run)) {
+                if let Some(who) = &r.reviewer {
+                    let e = points.entry(who).or_default();
+                    e.0 += repeated;
+                    e.1 += settled;
+                }
+            }
+        }
+        let mut previous_heads: Option<&BTreeMap<ProjectId, String>> = None;
         let mut tokens: Option<u64> = None;
         let mut cents: Option<u64> = None;
         let mut out = Vec::new();
@@ -884,6 +990,13 @@ impl Scorer {
                 verdicts: Vec::new(),
                 rulings: Vec::new(),
                 corrections: None,
+                pieces: corpus.map(pieces_of).unwrap_or_default(),
+                repeated_points: None,
+                settled_points: None,
+                unchanged_rulings: None,
+                tokens: agent.and_then(|a| a.used).map(|u| u.added_tokens),
+                rewrites: None,
+                waited_ms: None,
             };
             match s.role {
                 Role::Refiner => {
@@ -912,6 +1025,9 @@ impl Scorer {
                     );
                 }
                 Role::Reviewer => {
+                    let (repeated, settled) = points.get(&s.agent).copied().unwrap_or_default();
+                    score.repeated_points = Some(repeated);
+                    score.settled_points = Some(settled);
                     score.verdicts = reviews
                         .iter()
                         .filter(|r| r.reviewer.as_ref() == Some(&s.agent))
@@ -927,6 +1043,10 @@ impl Scorer {
                         .collect();
                 }
                 Role::Arbiter => {
+                    let heads = agent.map(|a| &a.heads).filter(|h| !h.is_empty());
+                    score.unchanged_rulings =
+                        Some(u32::from(heads.is_some() && heads == previous_heads));
+                    previous_heads = heads;
                     score.rulings = self
                         .world
                         .decisions
@@ -956,6 +1076,79 @@ impl Scorer {
         issue.cost_cents = cents;
         out
     }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// `text` in lower case with its whitespace folded to single spaces.
+fn normal(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Whether a review point judges the plan or the issue text rather than the
+/// change, by [`SETTLED_BY_PLAN`].
+fn settled_by_plan(point: &str) -> bool {
+    SETTLED_BY_PLAN.iter().any(|p| point.contains(p))
+}
+
+/// The points of a review's note, one per numbered or bulleted line, in
+/// [`normal`] form.
+fn points_of(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let digits = l.trim_start_matches(|c: char| c.is_ascii_digit());
+            let rest = if digits.len() < l.len() {
+                digits.strip_prefix(['.', ')'])
+            } else {
+                l.strip_prefix(['-', '*'])
+            }?;
+            Some(normal(rest)).filter(|p| !p.is_empty())
+        })
+        .collect()
+}
+
+/// Each round of a review run: its points repeated from an earlier round or
+/// kept open by the next, and its points the plan settled.
+fn round_counts(run: &[Review]) -> Vec<(u32, u32)> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (n, r) in run.iter().enumerate() {
+        let points: BTreeSet<String> = r.points.iter().map(|p| normal(p)).collect();
+        let mut repeated: BTreeSet<String> = points.intersection(&seen).cloned().collect();
+        if n > 0 {
+            let before = &run[n - 1];
+            repeated.extend(
+                before
+                    .points
+                    .iter()
+                    .zip(&before.states)
+                    .filter(|(_, s)| **s == PointState::Open)
+                    .map(|(p, _)| normal(p)),
+            );
+        }
+        let settled = points.iter().filter(|p| settled_by_plan(p)).count();
+        out.push((count(repeated.len()), count(settled)));
+        seen.extend(points);
+    }
+    out
+}
+
+/// The files of a manifest as `path@sha`, the sha cut to 12 hex digits.
+fn pieces_of(corpus: &crate::corpus::Corpus) -> Vec<String> {
+    let mut out: Vec<String> = [&corpus.config, &corpus.work]
+        .into_iter()
+        .flat_map(|h| h.iter().flat_map(|h| &h.files))
+        .map(|f| format!("{}@{}", f.path, &f.sha256[..f.sha256.len().min(12)]))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Whether a step ended lost, stopped or failed.
@@ -1054,11 +1247,14 @@ pub enum By {
     Lessons,
     /// The corpus manifest's hash.
     Corpus,
+    /// Each file of the corpus manifest, as `path@sha`: a step is in the group
+    /// of every file it loaded.
+    Piece,
 }
 
 impl By {
     /// Every grouping, in the order `--by` lists them.
-    pub const ALL: [By; 7] = [
+    pub const ALL: [By; 8] = [
         Self::Brief,
         Self::Agent,
         Self::Stage,
@@ -1066,6 +1262,7 @@ impl By {
         Self::Project,
         Self::Lessons,
         Self::Corpus,
+        Self::Piece,
     ];
 
     /// Its word.
@@ -1078,6 +1275,7 @@ impl By {
             Self::Project => "project",
             Self::Lessons => "lessons",
             Self::Corpus => "corpus",
+            Self::Piece => "piece",
         }
     }
 
@@ -1094,16 +1292,18 @@ impl By {
             })
     }
 
-    fn of_step(self, s: &StepScore) -> String {
-        let or_none = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());
+    fn of_step(self, s: &StepScore) -> Vec<String> {
+        let or_none = |v: &Option<String>| vec![v.clone().unwrap_or_else(|| "none".into())];
         match self {
             Self::Brief => or_none(&s.brief),
-            Self::Agent => s.agent.clone(),
-            Self::Stage => s.stage.clone(),
-            Self::Workflow => s.workflow.clone(),
-            Self::Project => s.project.to_string(),
+            Self::Agent => vec![s.agent.clone()],
+            Self::Stage => vec![s.stage.clone()],
+            Self::Workflow => vec![s.workflow.clone()],
+            Self::Project => vec![s.project.to_string()],
             Self::Lessons => or_none(&s.lessons),
             Self::Corpus => or_none(&s.corpus),
+            Self::Piece if s.pieces.is_empty() => vec!["none".into()],
+            Self::Piece => s.pieces.clone(),
         }
     }
 
@@ -1273,6 +1473,20 @@ fn issue_measures(list: &[&IssueScore]) -> Vec<Measure> {
         ),
         mean("tokens", &of(&|i| i.tokens.map(|t| t as f64))),
         mean("cost_cents", &of(&|i| i.cost_cents.map(|c| c as f64))),
+        mean(
+            "repeated_points",
+            &of(&|i| Some(f64::from(i.repeated_points))),
+        ),
+        mean(
+            "settled_points",
+            &of(&|i| Some(f64::from(i.settled_points))),
+        ),
+        mean(
+            "unchanged_rulings",
+            &of(&|i| Some(f64::from(i.unchanged_rulings))),
+        ),
+        mean("rewrites", &of(&|i| i.rewrites.map(f64::from))),
+        mean("waited_ms", &of(&|i| i.waited_ms.map(|w| w as f64))),
     ]
     .into_iter()
     .flatten()
@@ -1342,6 +1556,18 @@ fn step_measures(list: &[&StepScore]) -> Vec<Measure> {
         ),
         mean("corrections", &of(&|s| s.corrections.map(f64::from))),
         mean("corpus_tokens", &of(&|s| s.corpus_tokens.map(|t| t as f64))),
+        mean(
+            "repeated_points",
+            &of(&|s| s.repeated_points.map(f64::from)),
+        ),
+        mean("settled_points", &of(&|s| s.settled_points.map(f64::from))),
+        mean(
+            "unchanged_rulings",
+            &of(&|s| s.unchanged_rulings.map(f64::from)),
+        ),
+        mean("tokens", &of(&|s| s.tokens.map(|t| t as f64))),
+        mean("rewrites", &of(&|s| s.rewrites.map(f64::from))),
+        mean("waited_ms", &of(&|s| s.waited_ms.map(|w| w as f64))),
     ]
     .into_iter()
     .flatten()
@@ -1358,7 +1584,9 @@ pub fn group(issues: &[IssueScore], steps: &[StepScore], by: By, since_ms: Optio
     }
     let mut step_groups: BTreeMap<String, Vec<&StepScore>> = BTreeMap::new();
     for s in steps.iter().filter(|s| s.started_ms >= since) {
-        step_groups.entry(by.of_step(s)).or_default().push(s);
+        for key in by.of_step(s) {
+            step_groups.entry(key).or_default().push(s);
+        }
     }
     Scores {
         by,

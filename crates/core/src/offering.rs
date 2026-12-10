@@ -282,7 +282,7 @@ impl Change {
 pub enum Gate {
     /// The offer itself.
     Offer,
-    /// The conflict and repetition checks (empty in this build).
+    /// The check of the change against the workflow's stages.
     Checks,
     /// The replay on the working set.
     Working,
@@ -431,6 +431,21 @@ pub struct ReplayRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost: Option<String>,
 }
+
+/// The check of an offering's change against the stages of its project's workflow.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckRun {
+    /// The run of the daemon that started it.
+    pub run_ms: u64,
+    /// Which try it is, from 1.
+    pub tries: u32,
+    /// Whether it reported.
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// How many times a check is started: once, and once more when a restart lost it.
+pub const CHECK_TRIES: u32 = 2;
 
 /// A person's overturn of an offering's step.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1809,12 +1824,6 @@ impl World {
         })
     }
 
-    /// The conflict and repetition checks an offering meets before any replay:
-    /// A failed one is a loss at [`Gate::Checks`].
-    pub fn pre_checks(&self, _offering: &Offering) -> Vec<Result<(), String>> {
-        Vec::new()
-    }
-
     fn gate_step(o: &Offering, gate: Gate, went_on: bool, why: String, at_ms: u64) -> Event {
         Event::OfferingJudged {
             id: o.id,
@@ -1891,9 +1900,39 @@ impl World {
             let ratio = self.cost_ratio_milli(&self.agent_scope(&o.group, None));
             match &o.state {
                 OfferingState::Checking if o.change.replayed() => {
-                    if let Some(why) = self.pre_checks(o).into_iter().find_map(Result::err) {
-                        out.push(Self::gate_step(o, Gate::Checks, false, why, now_ms));
-                    } else if !self.takes_replays {
+                    if self.takes_stage_checks && matches!(o.change, Change::Pieces { .. }) {
+                        match self.offering_checks.get(&o.id) {
+                            None => {
+                                out.push(Event::OfferingCheckStarted {
+                                    id: o.id,
+                                    run_ms,
+                                    tries: 1,
+                                });
+                                continue;
+                            }
+                            Some(run) if !run.done => {
+                                if run.run_ms != run_ms {
+                                    out.push(if run.tries < CHECK_TRIES {
+                                        Event::OfferingCheckStarted {
+                                            id: o.id,
+                                            run_ms,
+                                            tries: run.tries + 1,
+                                        }
+                                    } else {
+                                        Event::OfferingChecked {
+                                            id: o.id,
+                                            findings: Vec::new(),
+                                            unread: vec!["the check was lost to a restart".into()],
+                                            at_ms: now_ms,
+                                        }
+                                    });
+                                }
+                                continue;
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    if !self.takes_replays {
                         out.push(Self::gate_step(
                             o,
                             Gate::Working,
@@ -2299,6 +2338,61 @@ impl World {
                         budget_cents: self.offering_replay_budget(&o),
                         run_ms: *run_ms,
                     });
+                }
+            }
+            Event::OfferingCheckStarted { id, run_ms, tries } => {
+                let Some(o) = self.offerings.get(id) else {
+                    return;
+                };
+                let (project, stage, change) =
+                    (o.project.clone(), o.stage.clone(), o.change.clone());
+                self.offering_checks.insert(
+                    *id,
+                    CheckRun {
+                        run_ms: *run_ms,
+                        tries: *tries,
+                        done: false,
+                    },
+                );
+                if let Change::Pieces { pieces } = change {
+                    out.push(Effect::CheckStages {
+                        offering: *id,
+                        project,
+                        stage,
+                        pieces,
+                    });
+                }
+            }
+            Event::OfferingChecked {
+                id,
+                findings,
+                unread,
+                at_ms,
+            } => {
+                let Some(o) = self.offerings.get_mut(id) else {
+                    return;
+                };
+                let Some(run) = self.offering_checks.get_mut(id).filter(|r| !r.done) else {
+                    return;
+                };
+                run.done = true;
+                let mut why: Vec<String> = findings.clone();
+                if !unread.is_empty() {
+                    why.push(format!("not read: {}", unread.join("; ")));
+                }
+                if why.is_empty() {
+                    why.push("no conflict between the stages".into());
+                }
+                let lost = !findings.is_empty();
+                o.steps.push(OfferingStep {
+                    gate: Gate::Checks,
+                    went_on: !lost,
+                    why: why.join("; "),
+                    at_ms: *at_ms,
+                    overturned: None,
+                });
+                if lost && o.state == OfferingState::Checking {
+                    o.state = OfferingState::Lost { at: Gate::Checks };
                 }
             }
             Event::OfferingReplayed { id, report, cases } => {

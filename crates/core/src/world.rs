@@ -381,6 +381,10 @@ pub struct World {
     pub takes_lessons: bool,
     /// Whether a part runs replays; not stored.
     pub takes_replays: bool,
+    /// Whether a part checks an offering's stages; not stored.
+    pub takes_stage_checks: bool,
+    /// The check of each offering's stages, by offering.
+    pub offering_checks: BTreeMap<crate::ids::OfferingId, crate::offering::CheckRun>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -2411,6 +2415,8 @@ impl World {
             | Event::TrendsRead { .. }
             | Event::Offered { .. }
             | Event::OfferingReplayStarted { .. }
+            | Event::OfferingCheckStarted { .. }
+            | Event::OfferingChecked { .. }
             | Event::OfferingReplayed { .. }
             | Event::OfferingHoldoutReplayed { .. }
             | Event::OfferingReplayLost { .. }

@@ -55,6 +55,18 @@ pub enum Effect {
         /// The run of the daemon that asked.
         run_ms: u64,
     },
+    /// Check an offering's change against the stages of its project's workflow, reported as
+    /// [`crate::Event::OfferingChecked`].
+    CheckStages {
+        /// The offering.
+        offering: crate::ids::OfferingId,
+        /// Its project, whose stages are read.
+        project: ProjectId,
+        /// The stage the change applies to.
+        stage: String,
+        /// The pieces the change makes.
+        pieces: Vec<crate::variants::Piece>,
+    },
     /// Send an offering's lesson to the session store. The part reports
     /// [`crate::Event::OfferingLessonSent`] or
     /// [`crate::Event::OfferingLessonFailed`].
@@ -392,6 +404,12 @@ impl Effect {
             Self::Analyse { group } => format!("start an analyst for {group}"),
             Self::Replay { offering, set, .. } => {
                 format!("replay offering {} on the {}", offering.0, set.word())
+            }
+            Self::CheckStages { offering, .. } => {
+                format!(
+                    "check offering {} against the workflow's stages",
+                    offering.0
+                )
             }
             Self::Lesson { offering, .. } => {
                 format!("send offering {}'s lesson to the session store", offering.0)

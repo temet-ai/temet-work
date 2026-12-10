@@ -336,38 +336,54 @@ impl Flow {
     /// What a session of `role` is told, from the stage it runs and the role
     /// files in `agents` (by name): see docs/architecture.md.
     pub fn instruction(&self, role: Role, agents: &BTreeMap<String, String>) -> String {
+        self.instruction_parts(role, agents)
+            .into_iter()
+            .map(|(_, text)| text)
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// [`Self::instruction`] as its parts, each with its source: the role file's path or the
+    /// stage file and the stage's name.
+    pub fn instruction_parts(
+        &self,
+        role: Role,
+        agents: &BTreeMap<String, String>,
+    ) -> Vec<(String, String)> {
         let step = match role {
             Role::Refiner => Step::Refine,
             Role::Author => Step::Author,
             Role::Reviewer => Step::Review,
             Role::Arbiter => Step::Arbitrate,
-            Role::Investigator | Role::Analyst => return String::new(),
+            Role::Investigator | Role::Analyst => return Vec::new(),
         };
         let Some(stage) = self.stage_of(step) else {
-            return String::new();
+            return Vec::new();
         };
-        let file = |name: &String| agents.get(name).map(|t| body(t).to_string());
-        let parts: Vec<String> = match role {
+        let file = |name: &String| {
+            agents
+                .get(name)
+                .map(|t| (self.facts.agent_path(name), body(t).to_string()))
+        };
+        let brief = || {
+            stage
+                .brief
+                .as_ref()
+                .map(|b| (format!("{FILE} stage {}", stage.name), b.trim().to_string()))
+        };
+        let parts: Vec<(String, String)> = match role {
             Role::Arbiter => stage.arbiter.as_ref().and_then(file).into_iter().collect(),
             Role::Reviewer => stage
                 .reviewers
                 .first()
                 .and_then(file)
                 .into_iter()
-                .chain(stage.brief.as_ref().map(|b| b.trim().to_string()))
+                .chain(brief())
                 .collect(),
-            _ => stage
-                .brief
-                .as_ref()
-                .map(|b| b.trim().to_string())
-                .into_iter()
-                .collect(),
+            _ => brief().into_iter().collect(),
         };
-        parts
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        parts.into_iter().filter(|(_, p)| !p.is_empty()).collect()
     }
 }
 

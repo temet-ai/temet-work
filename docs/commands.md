@@ -1206,6 +1206,30 @@ In `status --json` each agent carries `assigned` and
 `unassigned`, and each issue carries `assignable`: the agents a person may assign to it
 now, by the same rule `assign` checks.
 
+## Reading a workflow's stages
+
+`temet-work brief print ISSUE [--stage STAGE] [--json]` prints, for each stage of the issue's
+workflow, every part of the text a session of that stage is told, in the order it receives
+them, each under its source: the config folder's files, the work folder's files (`AGENTS.md`,
+the rules, the stage's agent file and the stage's text in `.temet/flow.toml`), the project's
+brief for the role (`.temet-work/briefs/ROLE.md`), the kept rules (`rule N`), mike's lessons
+(`lesson:N`), then the engine's text: `temet_work_core::brief::write` for a stage the daemon
+runs, and the parts `temet prompt --json` gives for a stage TemeT builds. The files are read
+from the checkout the command runs in and from `CLAUDE_CONFIG_DIR` or `~/.claude`; the world's
+part comes from the daemon. The loop's arbiter is the stage `review (arbiter)`. `--stage` prints
+one stage, and `--json` prints the stages as a list of `{stage, parts: [{source, text}]}`.
+
+`temet-work brief check PROJECT [--at COMMIT]` runs the stage check on the project's newest
+issue's stages and prints each conflict with the path and line of each side, or that there is
+none. With `--at` the checkout's files are read at COMMIT (the engine's own text is today's, and
+TemeT's is not read). The check, `temet_work_core::stagecheck::check`, is a function of the
+stage texts alone. It finds four kinds, each from a table of phrases, so a new kind of conflict
+is a new row: `reopens` (a stage judges by something other than the stage before produced,
+reopens what it settled, or is told to supply the fix the plan stage produced), `contradicts`
+(one rule says to file an issue, another never to), `no exit` (work is sent back with neither
+a cap nor a rule for work that has not changed) and `unanswered` (a situation the text raises
+and nowhere answers: the author's session has closed, a session's work runs in the background).
+
 ## What a brief holds
 
 Every brief, next-round message and fix message is held to 100 KiB (102,400 bytes). A
@@ -1342,7 +1366,7 @@ to its first line.
 ## Scores
 
 ```
-temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus] [--since YYYY-MM-DD]
+temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus|piece] [--since YYYY-MM-DD]
 ```
 
 `scores` scores each issue, and each step and loop agent that worked on one, from what
@@ -1374,8 +1398,11 @@ Per issue:
 - a person's overturns (decisions overturned, and step rulings a re-run overturned), moves,
   steps run again with `again`, and the corrections in its steps' sessions;
 - wall time from its first event to the event that made it done; the tokens and cost its
-  loop agents used, from each one's last reading at its end; and the corpus size in tokens at
-  each step's start.
+  loop agents used, from each one's last reading at its end, and the tokens its steps'
+  sessions used, from their reads; and the corpus size in tokens at each step's start;
+- `repeated_points`, `settled_points` and `unchanged_rulings`, the sums of its steps' (below);
+  `rewrites`, the most times one step's session wrote to one file; and `waited_ms`, the time
+  its steps' sessions waited, summed.
 
 Per step, by what the step is. A client's step is read from the first non-empty line of its
 result note, and from no other line: `Verdict: PASS` or `Verdict: REVISE` makes it a review,
@@ -1400,8 +1427,21 @@ before it, since the step record holds no CI result.
   outcome the loop gave them. A merged PASS is also marked reverted when the merge was.
 - Arbiter: each ruling, `overturned` when a step started with `again` after it and before the
   next ruling, `kept` when the issue merged with none; a loop ruling takes the loop's outcome.
+- Review: `repeated_points`, the points it made that an earlier round of its stage already
+  made, same text after lower-casing and folding whitespace (a client's points are the numbered
+  and bulleted lines of its note), and, for a loop reviewer, the points the round before kept
+  open with `--open`; `settled_points`, the points that judge the plan or the issue text rather
+  than the change, found by a short table of phrases in `scores.rs` (`the plan
+  sanctions it`, `the plan departs from the issue`, `plan does not match the issue`), so a
+  point quoting a done-when is not counted.
+- Arbiter: `unchanged_rulings`, 1 when the ruling's work has the same pull request heads as the
+  ruling before (the heads on a client's result note, or those its loop arbiter started with),
+  else 0, and 0 when no head was recorded.
 - Every step: the corrections a person made in its session, from the step's session read; a
-  loop agent has none.
+  loop agent has none. From the same read, `tokens` (the sum of the four token counts mike
+  gives for the session; a loop agent's are its own usage), `rewrites` (the most writes to one
+  file) and `waited_ms` (the time it waited on tools and answers); each is left out when the
+  read gives none.
 
 An outcome stays unsettled while its issue settles nothing, as on an issue closed with no
 merge.
@@ -1409,9 +1449,11 @@ merge.
 `--by` groups the steps by the key of their brief (`brief`), `runtime/model/effort` (`agent`,
 `-` for a part not recorded and `none` when none is), their `stage` (the default), their
 issue's `workflow` (the stages its steps ran in first-run order, joined with ` -> `, or `loop`),
-`project`, lesson arm (`lessons`) or the first 12 hex digits of their corpus manifest's hash
-(`corpus`). Issues are grouped by `project` or `workflow`, and are one group, `all`, for the
-other keys. `--since` keeps the issues whose first event, and the steps that started, on or
+`project`, lesson arm (`lessons`), the first 12 hex digits of their corpus manifest's hash
+(`corpus`) or each instruction file of their manifest as `path@sha` (`piece`: a step is in
+the group of every file it loaded, so a group's counts overlap, and a step with no manifest is
+in `none`), which traces repeated points, rewrites and waiting to the text behind them.
+Issues are grouped by `project` or `workflow`, and are one group, `all`, for the other keys. `--since` keeps the issues whose first event, and the steps that started, on or
 after the start of that day in the daemon's time zone; a date not written `YYYY-MM-DD` is
 refused.
 
@@ -1710,12 +1752,19 @@ A change to a workflow's stages or to a setting is not offered: neither runs in 
 A change of pieces or of an agent goes through these gates, one after the other, by one
 function whatever its pieces:
 
-1. `checks`: the conflict and repetition checks. This build has none, so every offering
-   passes them.
+1. `checks`: a change of pieces is read against the stages of its project's workflow
+   ("Reading a workflow's stages"). The daemon that decides the global stream asks the stage
+   check part for it once per offering, a second time only when a restart lost the first. The
+   part reads the project's instruction files and, for each stage, TemeT's text through
+   `temet prompt`, applies the pieces and runs the check on the stages before and after. An
+   offering is lost here with a sentence for each conflict the change adds, which names the
+   path and line of each side; a conflict the unchanged instructions already hold is not
+   counted. A stage the part cannot read is named in the step's why and does not lose the
+   offering. A change of an agent, and a build with no such part, pass.
 2. `working`: a replay of the offering's stage on the project's working set, the offering
    against the control ("Replaying a stage"). The daemon that decides the global stream runs
    `temet-work replay --cases PROJECT --stage STAGE --variant FILE --budget DOLLARS
-   --asked-by gate:offering-N --json` as a child process on its own machine, with the
+   --asked-by gate:offering-N --chain --json` as a child process on its own machine, with the
    offering's change as the variant file and the project's `replay_budget` as the budget.
    With `replay_budget` at 0 the offering loses here before any replay starts, and so does
    it in a build with no part that runs replays. A replay that started no agent, stopped
@@ -2234,13 +2283,24 @@ reports the difference.
 temet-work replay --cases PROJECT[:holdout] --stage plan|plan-review|review|implement \
   --variant FILE --budget DOLLARS [--control FILE] [--runs N] [--set V] [--limit MINUTES] \
   [--check CMD] [--check-limit MINUTES] [--database env:NAME|file:PATH] [--checkout PATH] \
-  [--runner herdr|tmux] [--asked-by person|gate:ID] [--json]
+  [--runner herdr|tmux] [--asked-by person|gate:ID] [--chain] [--json]
 ```
 
 It is a person's: it reads the cases through the person-only read, with the person token.
 `--cases PROJECT` runs the working set and `PROJECT:holdout` the holdout. `--set V` takes the
 cases at or below set version V, so a replay can be run again on the same set; the default is
 the highest held, and the report names the version used.
+
+**A chain** (`--chain`) runs `--stage` and every stage after it, in the order plan, plan-review,
+implement, review. In each arm a stage's input is the result of the stage before it: the plan
+becomes plan review's input and the plan of implement and review, and implement's commits
+become review's input. The variant applies to `--stage` alone; the stages after it run the
+control's setup, taken from the newest recorded step of each (plan review from the plan
+replay's scorer). A case's run then has up to four sessions per reviewer and arm. The report
+keeps the first stage's measures at the top and adds `stages`: for each stage its measures in
+both arms, its cost and whether it was stopped. The budget and the lock are the same; a chain
+that reaches its budget marks the stages it did not finish stopped. A canary runs the
+implement stage only.
 
 **The variant** (`--variant FILE`, TOML) makes one kind of change, so the difference has one
 cause:

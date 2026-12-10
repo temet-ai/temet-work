@@ -41,6 +41,11 @@ pub trait Workshop: Send + Sync {
         whole: &CaseWhole,
         renew: &mut dyn FnMut(),
     ) -> Scored;
+    /// The change `folder`'s session committed on top of `base`, as the text a review
+    /// of it is given.
+    fn change(&self, _folder: &Folder, base: &str) -> Result<String, String> {
+        Ok(format!("The change from {base}."))
+    }
 }
 
 /// The [`Workshop`] of `temet-work replay`: a git clone of the checkout at the commit,
@@ -60,6 +65,14 @@ impl Workshop for Git {
         renew: &mut dyn FnMut(),
     ) -> Scored {
         folder.score_implement(opts, whole, renew)
+    }
+
+    fn change(&self, folder: &Folder, base: &str) -> Result<String, String> {
+        let diff = folder.git(&folder.work, &["diff", base, "HEAD"])?;
+        if diff.is_empty() {
+            return Err("the session committed no change".into());
+        }
+        Ok(format!("The change from {base}:\n\n{diff}"))
     }
 }
 

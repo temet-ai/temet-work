@@ -543,18 +543,19 @@ fn variant(command: &Command) -> usize {
         Command::ResumeMilestone { .. } => 72,
         Command::StopMilestone { .. } => 73,
         Command::CancelMilestoneAt { .. } => 74,
-        Command::Hear => 75,
-        Command::Heard { .. } => 76,
-        Command::WatchSummary => 77,
-        Command::Follow { .. } => 78,
-        Command::Unfollow { .. } => 79,
-        Command::Machine { .. } => 80,
-        Command::Arbitrate { .. } => 81,
+        Command::Hear => 76,
+        Command::Heard { .. } => 77,
+        Command::WatchSummary => 78,
+        Command::Follow { .. } => 79,
+        Command::Unfollow { .. } => 80,
+        Command::Machine { .. } => 81,
+        Command::Arbitrate { .. } => 82,
+        Command::BriefParts { .. } => 75,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 75;
+const VARIANTS: usize = 76;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -940,6 +941,11 @@ fn one_of_each() -> Vec<Command> {
             project: ankh.clone(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             action: temet_work_core::milestone_run::Action::Pause,
+        },
+        Command::BriefParts {
+            project: temet_work_core::ids::ProjectId::new("ankh"),
+            issue: None,
+            files: Default::default(),
         },
     ];
     assert_eq!(

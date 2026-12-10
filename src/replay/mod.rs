@@ -22,8 +22,8 @@ use temet_work_core::ids::{IssueId, MachineId, ProjectId};
 use temet_work_core::model::{IssueStep, StepKind, StepRef, StepResult};
 use temet_work_core::replay::{
     Arm, AskedBy, Budget, CaseRef, ControlSpec, Launch as Task, Measure, Outcome, Planned, Point,
-    ReplayStage, Report, Run, Session as SetupSession, SessionEnd, Setup, Variant, newest_setup,
-    points_found, rounds, schedule, verdict,
+    ReplayStage, Report, Run, Session as SetupSession, SessionEnd, Setup, StageReport, Variant,
+    newest_setup, points_found, rounds, schedule, verdict,
 };
 use temet_work_core::variants::Piece;
 use temet_work_core::{Command, Reply};
@@ -137,6 +137,9 @@ pub struct Opts {
     pub holdout: bool,
     /// The stage.
     pub stage: ReplayStage,
+    /// Whether it runs every stage after `stage` as well, each on the result of the one
+    /// before it in the same arm.
+    pub chain: bool,
     /// The variant.
     pub variant: Variant,
     /// The text of a brief variant's file.
@@ -239,6 +242,7 @@ struct Replay<'a> {
     variant: Setup,
     pieces: Vec<Piece>,
     scorer: Option<Setup>,
+    later: std::collections::BTreeMap<ReplayStage, Setup>,
     started: std::collections::BTreeSet<(String, String)>,
     corpora: std::collections::BTreeMap<String, Corpus>,
     notes: Vec<String>,
@@ -307,6 +311,22 @@ impl<'a> Replay<'a> {
             })?),
             _ => None,
         };
+        let mut later = std::collections::BTreeMap::new();
+        if opts.chain {
+            for next in stage.chain().iter().skip(1) {
+                let setup = match (next, &scorer) {
+                    (ReplayStage::PlanReview, Some(scorer)) => scorer.clone(),
+                    _ => recorded(*next).map_err(|why| {
+                        format!(
+                            "a chain replay from {} runs {} too, and {why}",
+                            stage.name(),
+                            next.name()
+                        )
+                    })?,
+                };
+                later.insert(*next, setup);
+            }
+        }
         let (variant, pieces) = opts
             .variant
             .apply(&control, opts.variant_brief.as_deref())
@@ -357,6 +377,7 @@ impl<'a> Replay<'a> {
             variant,
             pieces,
             scorer,
+            later,
             started: Default::default(),
             corpora,
             notes,
@@ -379,6 +400,7 @@ impl<'a> Replay<'a> {
         let planned = schedule(opts.stage, &refs, opts.runs);
         let mut budget = Budget::new(self.limit_cents);
         let mut runs: Vec<Run> = Vec::new();
+        let mut later: std::collections::BTreeMap<ReplayStage, Vec<Run>> = Default::default();
         let mut stopped = None;
         for p in &planned {
             if opts.stop.load(Ordering::SeqCst) {
@@ -394,10 +416,13 @@ impl<'a> Replay<'a> {
                 ));
                 break;
             }
-            let run = self.one(p, &budget, sessions, daemon);
-            budget.add(run.cost_cents());
-            let cut = run.stopped();
-            runs.push(run);
+            let done = self.one(p, &budget, sessions, daemon);
+            budget.add(done.cost_cents());
+            let cut = done.stopped();
+            for (stage, run) in done.later {
+                later.entry(stage).or_default().push(run);
+            }
+            runs.push(done.first);
             if cut {
                 stopped = Some(if opts.stop.load(Ordering::SeqCst) {
                     format!("a signal stopped it during run {}", runs.len())
@@ -415,6 +440,24 @@ impl<'a> Replay<'a> {
             self.limit_cents,
             &runs,
         );
+        if opts.chain {
+            let cut = stopped.is_some();
+            let mut first = StageReport::new(opts.stage, &runs, cut);
+            if report.dropped.is_some() {
+                first.measures.clear();
+            }
+            report.stages.push(first);
+            for stage in opts.stage.chain().iter().skip(1) {
+                let runs = later.get(stage).map_or(&[][..], Vec::as_slice);
+                for run in runs {
+                    match run.arm {
+                        Arm::Variant => report.variant.add_sessions(run),
+                        Arm::Control => report.control.add_sessions(run),
+                    }
+                }
+                report.stages.push(StageReport::new(*stage, runs, cut));
+            }
+        }
         report.stopped = stopped;
         report.cleanup.append(&mut self.failures);
         report.notes.append(&mut self.notes);
@@ -434,8 +477,9 @@ impl<'a> Replay<'a> {
         budget: &Budget,
         sessions: &mut dyn Sessions,
         daemon: &mut dyn ReplayDaemon,
-    ) -> Run {
-        let mut run = Run {
+    ) -> Done {
+        let stage = self.opts.stage;
+        let blank = || Run {
             case: p.case.clone(),
             canary: p.canary,
             arm: p.arm,
@@ -444,17 +488,164 @@ impl<'a> Replay<'a> {
             left_out: Vec::new(),
             sessions: Vec::new(),
         };
-        let Some(whole) = self.cases.iter().find(|w| w.case.key == p.case).cloned() else {
-            return run;
+        let mut done = Done {
+            first: blank(),
+            later: Vec::new(),
         };
-        match self.opts.stage {
-            ReplayStage::Implement => self.implement(&whole, p, budget, sessions, daemon, &mut run),
-            ReplayStage::Plan => self.plan(&whole, p, budget, sessions, daemon, &mut run),
+        let Some(whole) = self.cases.iter().find(|w| w.case.key == p.case).cloned() else {
+            return done;
+        };
+        let mut hand = Handoff::default();
+        let mut reviews = None;
+        match stage {
+            ReplayStage::Implement => {
+                hand.change =
+                    self.implement(&whole, p, budget, sessions, daemon, &mut done.first, None);
+            }
+            ReplayStage::Plan => {
+                let (plan, texts) = self.plan(&whole, p, budget, sessions, daemon, &mut done.first);
+                hand.plan = plan;
+                if self.opts.chain {
+                    let mut run = blank();
+                    run.sessions = done
+                        .first
+                        .sessions
+                        .split_off(done.first.sessions.len().min(1));
+                    if !run.stopped() && !texts.is_empty() {
+                        let recorded = self.recorded_points(&whole, ReplayStage::PlanReview);
+                        score_reviews(&mut run, ReplayStage::PlanReview, &recorded, &texts);
+                    }
+                    reviews = Some(run);
+                }
+            }
             ReplayStage::PlanReview | ReplayStage::Review => {
-                self.review(&whole, p, budget, sessions, daemon, &mut run);
+                self.review(&whole, p, budget, sessions, daemon, &mut done.first);
             }
         }
-        run
+        if !self.opts.chain || p.canary {
+            return done;
+        }
+        for next in stage.chain().iter().skip(1) {
+            let stopped = done.stopped();
+            let spent = budget.spent_cents + done.cost_cents();
+            let then = Budget {
+                spent_cents: spent,
+                ..*budget
+            };
+            let mut run = blank();
+            match next {
+                _ if stopped || (stage == ReplayStage::Plan && hand.plan.is_none()) => break,
+                ReplayStage::PlanReview => run = reviews.take().unwrap_or(run),
+                ReplayStage::Implement => {
+                    let Some(setup) = self.later.get(next).cloned() else {
+                        break;
+                    };
+                    let plan = hand.plan.clone().or_else(|| plan_text(&whole));
+                    hand.change = self.implement(
+                        &whole,
+                        p,
+                        &then,
+                        sessions,
+                        daemon,
+                        &mut run,
+                        Some((plan, setup)),
+                    );
+                }
+                ReplayStage::Review => {
+                    let plan = hand.plan.clone().or_else(|| plan_text(&whole));
+                    match hand.change.take() {
+                        Some(change) => {
+                            self.chained_review(
+                                &whole,
+                                p,
+                                &then,
+                                sessions,
+                                daemon,
+                                &mut run,
+                                plan.as_deref(),
+                                &change,
+                            );
+                        }
+                        None => run.left_out.extend(next.measures().iter().map(|m| {
+                            (*m, "its implement run left no change to review".to_string())
+                        })),
+                    }
+                }
+                ReplayStage::Plan => break,
+            }
+            done.later.push((*next, run));
+        }
+        done
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn chained_review(
+        &mut self,
+        whole: &CaseWhole,
+        p: &Planned,
+        budget: &Budget,
+        sessions: &mut dyn Sessions,
+        daemon: &mut dyn ReplayDaemon,
+        run: &mut Run,
+        plan: Option<&str>,
+        change: &str,
+    ) {
+        let (Some(base), Some(setup)) = (
+            whole.case.base.clone(),
+            self.later.get(&ReplayStage::Review).cloned(),
+        ) else {
+            return;
+        };
+        let mut texts = Vec::new();
+        for (item, reviewer) in setup.sessions.iter().enumerate() {
+            let spent = budget.spent_cents + run.cost_cents();
+            let (end, folder) = self.session(
+                whole,
+                p,
+                item,
+                reviewer,
+                Vec::new(),
+                ReplayStage::Review,
+                &base,
+                plan,
+                Some(change),
+                spent,
+                sessions,
+                daemon,
+            );
+            if let Some(f) = folder {
+                f.remove();
+            }
+            texts.push(match &end.outcome {
+                Outcome::Noted(t) => Some(t.clone()),
+                _ => None,
+            });
+            run.sessions.push(end);
+            if run.stopped() {
+                return;
+            }
+        }
+        let recorded = self.recorded_points(whole, ReplayStage::Review);
+        score_reviews(run, ReplayStage::Review, &recorded, &texts);
+    }
+
+    fn recorded_points(&self, whole: &CaseWhole, stage: ReplayStage) -> Vec<Point> {
+        let steps: Vec<IssueStep> = self
+            .steps
+            .iter()
+            .filter(|s| s.issue.key == whole.case.key)
+            .cloned()
+            .collect();
+        rounds(&steps, stage)
+            .first()
+            .map(|r| {
+                r.reviews
+                    .iter()
+                    .filter_map(|s| note_text(whole, s))
+                    .flat_map(|t| Point::parse_all(&t))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -569,7 +760,7 @@ impl<'a> Replay<'a> {
         let began = Instant::now();
         let limit = opts
             .limit
-            .unwrap_or_else(|| Duration::from_millis(opts.stage.default_limit_ms()));
+            .unwrap_or_else(|| Duration::from_millis(launch.stage.default_limit_ms()));
         let budget = Budget {
             limit_cents: self.limit_cents,
             spent_cents: spent,
@@ -668,6 +859,7 @@ impl<'a> Replay<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn implement(
         &mut self,
         whole: &CaseWhole,
@@ -676,15 +868,17 @@ impl<'a> Replay<'a> {
         sessions: &mut dyn Sessions,
         daemon: &mut dyn ReplayDaemon,
         run: &mut Run,
-    ) {
-        let Some(base) = whole.case.base.clone() else {
-            return;
+        chained: Option<(Option<String>, Setup)>,
+    ) -> Option<String> {
+        let base = whole.case.base.clone()?;
+        let (plan, setup, pieces) = match chained {
+            Some((plan, setup)) => (plan, setup, Vec::new()),
+            None => {
+                let (setup, pieces) = self.setup(p.arm);
+                (plan_text(whole), setup.clone(), pieces)
+            }
         };
-        let (setup, pieces) = self.setup(p.arm);
-        let Some(session) = setup.sessions.first().cloned() else {
-            return;
-        };
-        let plan = plan_text(whole);
+        let session = setup.sessions.first().cloned()?;
         self.defer_end = true;
         let (end, folder) = self.session(
             whole,
@@ -706,6 +900,7 @@ impl<'a> Replay<'a> {
         let stopped = end.outcome == Outcome::Stopped;
         run.sessions.push(end);
         let mut cut = false;
+        let mut change = None;
         match folder {
             None => run.at_worst(ReplayStage::Implement),
             Some(folder) => {
@@ -730,6 +925,9 @@ impl<'a> Replay<'a> {
                             });
                         }
                     };
+                    if self.opts.chain {
+                        change = self.opts.workshop.change(&folder, &base).ok();
+                    }
                     match self
                         .opts
                         .workshop
@@ -741,6 +939,7 @@ impl<'a> Replay<'a> {
                         }
                         work::Scored::Stopped => {
                             cut = true;
+                            change = None;
                             if let Some(s) = run.sessions.last_mut() {
                                 s.outcome = Outcome::Stopped;
                             }
@@ -754,6 +953,7 @@ impl<'a> Replay<'a> {
             let result = if cut { StepResult::Stopped(()) } else { result };
             self.end_step(daemon, issue, step, result);
         }
+        change
     }
 
     fn plan(
@@ -764,13 +964,14 @@ impl<'a> Replay<'a> {
         sessions: &mut dyn Sessions,
         daemon: &mut dyn ReplayDaemon,
         run: &mut Run,
-    ) {
+    ) -> (Option<String>, Vec<Option<String>>) {
+        let mut texts = Vec::new();
         let Some(base) = whole.case.base.clone() else {
-            return;
+            return (None, texts);
         };
         let (setup, pieces) = self.setup(p.arm);
         let Some(session) = setup.sessions.first().cloned() else {
-            return;
+            return (None, texts);
         };
         let (end, folder) = self.session(
             whole,
@@ -796,11 +997,11 @@ impl<'a> Replay<'a> {
         let stopped = end.outcome == Outcome::Stopped;
         run.sessions.push(end);
         if stopped {
-            return;
+            return (None, texts);
         }
         let Some(plan) = plan else {
             run.at_worst(ReplayStage::Plan);
-            return;
+            return (None, texts);
         };
         let scorer = self.scorer.clone().unwrap_or_default();
         let mut passes = true;
@@ -827,22 +1028,27 @@ impl<'a> Replay<'a> {
                 Outcome::Noted(text) => verdict(text),
                 _ => None,
             };
+            texts.push(match &end.outcome {
+                Outcome::Noted(text) => Some(text.clone()),
+                _ => None,
+            });
             let unscored = !matches!(end.outcome, Outcome::Noted(_)) || said.is_none();
             run.sessions.push(end);
             if run.stopped() {
-                return;
+                return (Some(plan), texts);
             }
             if unscored {
                 run.left_out.push((
                     Measure::PlanReviewPass,
                     "a plan review session gave no verdict, which is the scorer's fault".into(),
                 ));
-                return;
+                return (Some(plan), texts);
             }
             passes &= said == Some(true);
         }
         run.scores
             .insert(Measure::PlanReviewPass, if passes { 1.0 } else { 0.0 });
+        (Some(plan), texts)
     }
 
     fn review(
@@ -866,23 +1072,8 @@ impl<'a> Replay<'a> {
             .collect();
         let found = rounds(&issue_steps, stage);
         let first = found.first();
-        let note_text = |s: &IssueStep| match &s.result {
-            Some(StepResult::Note(id)) => whole
-                .notes
-                .iter()
-                .find(|n| &n.id == id)
-                .map(|n| n.text.clone()),
-            _ => None,
-        };
-        let recorded: Vec<Point> = first
-            .map(|r| {
-                r.reviews
-                    .iter()
-                    .filter_map(|s| note_text(s))
-                    .flat_map(|t| Point::parse_all(&t))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let note_text = |s: &IssueStep| note_text(whole, s);
+        let recorded = self.recorded_points(whole, stage);
         let (first_start, first_input) = match stage {
             ReplayStage::PlanReview => (
                 Some(base.clone()),
@@ -1018,6 +1209,69 @@ pub fn machine_file(project: &str, local: &Path, database: &str) -> String {
         "[store]\ndatabase = {database:?}\n\n[[project]]\nid = {project:?}\nrepo = \"local:{project}\"\npath = {:?}\n",
         local.join(project).join("work").to_string_lossy()
     )
+}
+
+/// What a stage hands the next one in a chain run, in one arm.
+#[derive(Default)]
+struct Handoff {
+    plan: Option<String>,
+    change: Option<String>,
+}
+
+/// One planned run's results: the first stage's run and each later stage's.
+struct Done {
+    first: Run,
+    later: Vec<(ReplayStage, Run)>,
+}
+
+impl Done {
+    fn cost_cents(&self) -> u64 {
+        self.first.cost_cents() + self.later.iter().map(|(_, r)| r.cost_cents()).sum::<u64>()
+    }
+
+    fn stopped(&self) -> bool {
+        self.first.stopped() || self.later.iter().any(|(_, r)| r.stopped())
+    }
+}
+
+fn note_text(whole: &CaseWhole, step: &IssueStep) -> Option<String> {
+    match &step.result {
+        Some(StepResult::Note(id)) => whole
+            .notes
+            .iter()
+            .find(|n| &n.id == id)
+            .map(|n| n.text.clone()),
+        _ => None,
+    }
+}
+
+/// Scores a review stage's `run` from its sessions' result `texts`: the share of the
+/// `recorded` points found, and whether any session asks for a revision.
+fn score_reviews(run: &mut Run, stage: ReplayStage, recorded: &[Point], texts: &[Option<String>]) {
+    let found: Vec<Point> = texts
+        .iter()
+        .flatten()
+        .flat_map(|t| Point::parse_all(t))
+        .collect();
+    match points_found(&found, recorded) {
+        Some(share) => {
+            run.scores.insert(Measure::PointsFound, share);
+        }
+        None => run.left_out.push((
+            Measure::PointsFound,
+            "its first round recorded no points".into(),
+        )),
+    }
+    let revise = texts.iter().flatten().any(|t| verdict(t) == Some(false));
+    run.scores
+        .insert(Measure::BlocksMerged, if revise { 1.0 } else { 0.0 });
+    if run
+        .sessions
+        .iter()
+        .any(|s| matches!(s.outcome, Outcome::Failed(_) | Outcome::TimedOut))
+    {
+        run.at_worst(stage);
+    }
 }
 
 fn plan_text(whole: &CaseWhole) -> Option<String> {
