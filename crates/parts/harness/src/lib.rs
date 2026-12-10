@@ -166,6 +166,14 @@ pub trait Harness: Send {
         None
     }
 
+    /// Whether this runtime carries on a session by its id: it gives the check
+    /// a resume runs first ([`Harness::has_session_program`]), which builds a
+    /// program and runs nothing. The core refuses a message to an ended agent
+    /// of a runtime that does not ([`temet_work_core::World::call_of`]).
+    fn resumes(&self) -> bool {
+        self.has_session_program(Path::new("."), "").is_some()
+    }
+
     /// The environment variable that names the folder this runtime keeps its
     /// sign-in and user files in, such as `CLAUDE_CONFIG_DIR`, for a runtime
     /// whose agents can start under an account the machine file declares
@@ -830,6 +838,12 @@ impl Part for Harnesses {
                 .adapters
                 .iter()
                 .filter(|a| a.account_var().is_some())
+                .map(|a| a.id().to_string())
+                .collect(),
+            resumes: self
+                .adapters
+                .iter()
+                .filter(|a| a.resumes())
                 .map(|a| a.id().to_string())
                 .collect(),
         }]

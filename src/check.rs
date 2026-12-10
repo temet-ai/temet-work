@@ -657,6 +657,7 @@ agents = { reviewer = "wide" }
                 ]
                 .into(),
                 accounts: Vec::new(),
+                resumes: Vec::new(),
             },
         );
         let file = FILE

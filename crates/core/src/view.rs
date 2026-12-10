@@ -294,6 +294,50 @@ pub struct Issue {
     /// has no notes.
     #[serde(default)]
     pub notes: Vec<NoteLine>,
+    /// The messages its agents sent each other (`temet-work tell`), oldest
+    /// first, each text cut at 1,000 characters (`temet-work issue ISSUE`
+    /// prints them whole); none from a daemon that has no messages.
+    #[serde(default)]
+    pub messages: Vec<MessageLine>,
+}
+
+/// A message between two agents of an issue, as the view carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageLine {
+    /// Its number on the issue, from 1.
+    pub n: u32,
+    /// The agent that sent it.
+    pub from: AgentId,
+    /// The sender's role.
+    pub from_role: String,
+    /// The role it is for.
+    pub to: String,
+    /// The agent it reached; null until it has.
+    pub heard_by: Option<AgentId>,
+    /// Why it cannot reach its role; null while it can, or once it has.
+    pub not_heard: Option<String>,
+    /// Its first 1,000 characters.
+    pub text: String,
+    /// Whether its text is longer than `text`.
+    pub cut: bool,
+}
+
+impl MessageLine {
+    /// The message as the view carries it.
+    pub fn of(m: &crate::model::Message) -> Self {
+        let mut chars = m.text.chars();
+        let text: String = chars.by_ref().take(1000).collect();
+        Self {
+            n: m.n,
+            from: m.from.clone(),
+            from_role: m.from_role.name().to_string(),
+            to: m.to.name().to_string(),
+            heard_by: m.heard_by.clone(),
+            not_heard: m.not_heard.clone(),
+            text,
+            cut: chars.next().is_some(),
+        }
+    }
 }
 
 /// A note on an issue, as the view carries it.
@@ -996,6 +1040,7 @@ fn issue(world: &World, i: &model::Issue) -> Issue {
             .into_iter()
             .map(NoteLine::of)
             .collect(),
+        messages: i.messages.iter().map(MessageLine::of).collect(),
     }
 }
 

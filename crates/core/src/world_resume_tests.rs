@@ -182,18 +182,25 @@ fn an_author_whose_model_changed_since_starts_fresh() {
 }
 
 #[test]
-fn an_author_whose_fixes_have_not_reached_it_starts_fresh() {
+fn an_author_whose_fixes_have_not_reached_it_hears_them_as_its_first_prompt() {
     let mut w = lost_an_hour_in();
     let i = w.issues.get_mut(&rota12()).expect("rota#12");
     i.stage = Stage::Fixing { round: 1 };
     i.told = false;
-    assert_eq!(
-        next_author(&w).resume,
-        None,
-        "its session has not heard the fixes; a fresh brief holds them"
+    i.fix = vec!["The clock strikes thirteen".into()];
+    let resume = next_author(&w).resume.expect("a resume");
+    assert!(
+        resume.message.contains("Fix these") && resume.message.contains("strikes thirteen"),
+        "its session has not heard the fixes, so its first prompt is them: {}",
+        resume.message
     );
     w.issues.get_mut(&rota12()).expect("rota#12").told = true;
-    assert!(next_author(&w).resume.is_some(), "it had heard them");
+    let resume = next_author(&w).resume.expect("a resume");
+    assert!(
+        resume.message.contains("program was lost"),
+        "it had heard them: {}",
+        resume.message
+    );
 }
 
 #[test]

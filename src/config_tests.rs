@@ -73,6 +73,7 @@ fn runtimes() -> World {
             .map(|(r, t)| (r.to_string(), t))
             .collect(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         },
     );
     w
@@ -754,6 +755,7 @@ impl temet_work_core::Part for Runners {
             default: None,
             takes: Default::default(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         }]
     }
 }

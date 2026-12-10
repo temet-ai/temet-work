@@ -173,6 +173,11 @@ pub struct Choice {
     /// declares, kept in a config folder of their own (`[[account]]`): for a
     /// runtime, the ones that keep their sign-in in a folder a variable names.
     pub accounts: Vec<String>,
+    /// The services that carry on an agent's session by its id, for a
+    /// runtime: the ones whose harness gives the program that resumes it. A
+    /// message to an ended agent of another runtime is refused
+    /// ([`crate::World::call_of`]).
+    pub resumes: Vec<String>,
 }
 
 /// What one runtime takes: the models, efforts and permissions an agent of it
@@ -2181,6 +2186,7 @@ mod replay {
                     default: Some("alpha".into()),
                     takes: Default::default(),
                     accounts: Vec::new(),
+                    resumes: Vec::new(),
                 },
             )]
             .into(),
@@ -2290,6 +2296,7 @@ mod replay {
                     default: Some("alpha".into()),
                     takes: Default::default(),
                     accounts: Vec::new(),
+                    resumes: Vec::new(),
                 },
             )]
             .into(),
@@ -2610,6 +2617,7 @@ mod unknown_adapter {
                 default: Some("alpha".into()),
                 takes: Default::default(),
                 accounts: Vec::new(),
+                resumes: Vec::new(),
             },
         );
         w

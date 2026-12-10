@@ -284,6 +284,7 @@ fn two_runtimes() -> World {
             default: Some("alpha".into()),
             takes: Default::default(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         },
     );
     name_agents(
@@ -397,6 +398,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             default: Some("alpha".into()),
             takes: Default::default(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         },
     );
     let text = |t: &str| Value::Text(t.into());
@@ -1753,6 +1755,7 @@ fn on_runtimes(runtime: &str, model: &str) -> World {
             ]
             .into(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         },
     );
     w.apply(&Event::GroupCreated {

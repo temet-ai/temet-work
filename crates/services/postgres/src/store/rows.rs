@@ -454,6 +454,7 @@ mod tests {
             renewed_at: None,
             started_by: None,
             measured: None,
+            messages: Vec::new(),
         };
         issue.plan = None;
         let _ = world;

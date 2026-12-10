@@ -434,6 +434,54 @@ fn recording_notes(issue: &IssueId, role: Role) -> Vec<Part> {
     ))]
 }
 
+/// How an agent of `role` on `issue` works with the issue's other agents: the
+/// `tell` command that reaches them, and when to use it. An investigator works
+/// on no issue, so it hears none of this.
+fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
+    let others: Vec<&str> = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter]
+        .into_iter()
+        .filter(|r| *r != role)
+        .map(Role::name)
+        .collect();
+    if role == Role::Investigator {
+        return Vec::new();
+    }
+    let before_block = if role == Role::Reviewer {
+        "Before you block on something you are unsure of, ask the author or the refiner, so a \
+         block holds what is wrong and no misunderstanding.\n"
+    } else {
+        ""
+    };
+    vec![Part::Whole(format!(
+        "You are the {me} of {issue}. Its {others} are the other agents of this issue, one of \
+         each at most, and you work on it together with them as one team. Agents of other issues \
+         and the project's other sessions are not part of it. To reach another agent of this \
+         issue, run, with the message on standard input:\n\
+         temet-work tell {issue} {roles} - <<'TELL'\n\
+         <the message>\n\
+         TELL\n\
+         It reaches that agent once its turn ends; an agent of the role that has ended is resumed, \
+         in its own session, with the message. A message moves no stage.\n\
+         Ask the one who knows instead of guessing: the refiner what the plan meant, the author \
+         why the code is as it is, the reviewer what a point asks for.\n\
+         Answer a question from another agent of this issue before you go on with your own work.\n\
+         Offer what helps, such as the fix a reviewer has in mind or where an author wants the \
+         reviewer to look.\n\
+         When your work changes something another agent of this issue relies on or will judge, \
+         tell it before it asks: what you changed, by file and function; where that may meet its \
+         work, and what you did so the two fit; and what you will tell it next and when, such as \
+         when a fix is pushed. Then send that next message.\n\
+         {before_block}\
+         Where the issue leaves a choice open and another agent of this issue knows the answer, \
+         ask it before you take a default.\n\
+         Your step command still moves the stage, and a finding that changes the work still goes \
+         in a note.\n",
+        me = role.name(),
+        others = others.join(", "),
+        roles = others.join("|"),
+    ))]
+}
+
 /// `parts` of a brief for `role` on `issue` with, before the command they end
 /// with, how to record notes and the notes `heard` the role needs.
 fn with_notes(mut parts: Vec<Part>, issue: &IssueId, role: Role, heard: &[Note]) -> Vec<Part> {
@@ -441,7 +489,8 @@ fn with_notes(mut parts: Vec<Part>, issue: &IssueId, role: Role, heard: &[Note])
         Some(Part::Command(_)) => parts.len() - 1,
         _ => parts.len(),
     };
-    let mut added = recording_notes(issue, role);
+    let mut added = working_together(issue, role);
+    added.extend(recording_notes(issue, role));
     added.extend(issue_notes_part(
         issue,
         heard,
@@ -590,6 +639,52 @@ pub fn resume_message(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -
          prints the issue and its state again.",
         role = role.name(),
     )
+}
+
+/// What an agent of `role` on `issue` is told when it carries on the session of
+/// `from`, which ended for another reason than a lost program: its first prompt
+/// in that session.
+pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -> String {
+    format!(
+        "Your session ended and has been started again. You are still the {role} of {issue}, now \
+         in place of {from}. Carry on from where you were: check what you had done (the files, \
+         the branch, the pull request) before you go on. `temet-work issue {issue}` prints the \
+         issue and its state again.",
+        role = role.name(),
+    )
+}
+
+/// What a message from another agent of its issue (`temet-work tell`) looks
+/// like when it reaches an agent: headed with the sender's role and id, and
+/// followed by the command that answers it.
+pub fn told(message: &crate::model::Message) -> String {
+    let issue = &message.issue;
+    format!(
+        "Message {n} on {issue} from {from}, its {role}:\n{text}\n\
+         Answer it before you go on with your own work, with the answer on standard input:\n\
+         temet-work tell {issue} {role} - <<'TELL'\n<your answer>\nTELL",
+        n = message.n,
+        from = message.from,
+        role = message.from_role.name(),
+        text = message.text,
+    )
+}
+
+/// The first prompt of the session of `role`'s last agent on `issue`, resumed
+/// to hear `messages` from the issue's other agents while its stage needs no
+/// agent of that role ([`crate::World::call_resume`]).
+pub fn called(role: Role, issue: &IssueId, messages: &[&crate::model::Message]) -> String {
+    let mut text = format!(
+        "Your session has been started again so you can answer another agent of {issue}. You \
+         are its {role}, and its stage needs nothing more of you: answer what follows, then stop \
+         and wait. Your session ends once your turn is over and no other message waits for you.",
+        role = role.name(),
+    );
+    for m in messages {
+        text.push_str("\n\n");
+        text.push_str(&told(m));
+    }
+    text
 }
 
 /// The parts of the brief for an agent of `role` on `issue`, before the
@@ -1534,10 +1629,12 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
         Role::Investigator => return format!("{issue} is still waiting on your answer."),
     };
     format!(
-        "{issue} is still waiting on you. If your step is done, run: {command}. \
-         If a choice stops you, take the default you would defend (where the issue leaves it open, \
-         one of the options it names; never in place of a point the issue states), say so, and \
-         finish."
+        "{issue} is still waiting on you. First answer any message another agent of this issue \
+         sent you. If your step is done, run: {command}. \
+         If a choice stops you and another agent of this issue knows the answer, ask it with \
+         temet-work tell {issue} ROLE -. Where none does, take the default you would defend \
+         (where the issue leaves it open, one of the options it names; never in place of a point \
+         the issue states), say so, and finish."
     )
 }
 
@@ -2533,15 +2630,20 @@ pub(crate) mod tests {
         .task
     }
 
-    /// `task`, a brief on watch#31 for `role`, without the part saying how to
-    /// record notes, which it must hold.
+    /// `task`, a brief on watch#31 for `role`, without the parts saying how to
+    /// work with the issue's other agents and how to record notes, which it
+    /// must hold.
     fn without_how_to_note(task: String, role: Role) -> String {
-        let Some(Part::Whole(how)) = recording_notes(&IssueId::new("watch", "31"), role).pop()
-        else {
-            panic!("{role:?} records notes");
-        };
-        assert!(task.contains(&how), "{task}");
-        task.replacen(&how, "", 1)
+        let id = IssueId::new("watch", "31");
+        let mut task = task;
+        for part in [working_together(&id, role), recording_notes(&id, role)] {
+            let Some(Part::Whole(how)) = part.into_iter().next() else {
+                panic!("{role:?} works with the others and records notes");
+            };
+            assert!(task.contains(&how), "{task}");
+            task = task.replacen(&how, "", 1);
+        }
+        task
     }
 
     const TWO_HELD: [(&str, &str); 2] = [
@@ -2867,6 +2969,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_role_of_an_issue_is_told_how_to_reach_the_others_of_that_issue_only() {
+        for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
+            let task = write(role, &lamp_issue(), None, &[], Workplace::default(), &[], &[]).task;
+            for said in [
+                format!("You are the {} of watch#31.", role.name()),
+                "Agents of other issues and the project's other sessions are not part of it."
+                    .to_string(),
+                "temet-work tell watch#31 ".to_string(),
+                "Ask the one who knows instead of guessing".to_string(),
+                "Answer a question from another agent of this issue before you go on".to_string(),
+                "tell it before it asks: what you changed, by file and function".to_string(),
+                "Then send that next message.".to_string(),
+                "ask it before you take a default.".to_string(),
+            ] {
+                assert!(task.contains(&said), "{role:?} is told {said:?}:\n{task}");
+            }
+            assert!(
+                !task.contains(&format!("{}|", role.name()))
+                    && !task.contains(&format!("|{} ", role.name())),
+                "{role:?} is not offered itself"
+            );
+            assert_eq!(
+                task.contains("Before you block on something you are unsure of, ask the author"),
+                role == Role::Reviewer,
+                "{task}"
+            );
+        }
+    }
+
+    #[test]
     fn a_reminder_limits_the_default_a_stuck_agent_may_take() {
         let id = lamp_issue().id;
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
@@ -2876,10 +3008,19 @@ pub(crate) mod tests {
                 "{text}"
             );
             assert!(
+                text.contains(
+                    "First answer any message another agent of this issue sent you. "
+                ) && text.contains(
+                    "If a choice stops you and another agent of this issue knows the answer, ask \
+                     it with temet-work tell watch#31 ROLE -."
+                ),
+                "{text}"
+            );
+            assert!(
                 text.ends_with(
-                    "If a choice stops you, take the default you would defend (where the issue \
-                     leaves it open, one of the options it names; never in place of a point the \
-                     issue states), say so, and finish."
+                    "Where none does, take the default you would defend (where the issue leaves it \
+                     open, one of the options it names; never in place of a point the issue \
+                     states), say so, and finish."
                 ),
                 "{text}"
             );
