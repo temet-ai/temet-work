@@ -968,7 +968,7 @@ fn one_of_each() -> Vec<Command> {
             options: Vec::new(),
         },
         Command::Runs {
-            issue: ankh_1.clone(),
+            issue: IssueId::new("ankh", "1"),
         },
     ];
     assert_eq!(
