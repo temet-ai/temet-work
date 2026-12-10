@@ -218,6 +218,7 @@ impl Item {
 /// The text of `parts` in their order, at most [`LIMIT`] bytes while the
 /// commands and the least the other parts print fit in it. The room goes to
 /// the parts rank by rank, keeping back what each later part is owed.
+#[cfg(test)]
 pub(crate) fn laid_out(parts: Vec<Part>) -> String {
     laid_out_spans(parts).0
 }

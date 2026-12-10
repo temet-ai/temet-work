@@ -734,6 +734,7 @@ fn the_analyst_runs_in_an_empty_folder_of_its_own_that_never_becomes_a_checkout(
     assert!(w.checkout_on(&ankh(), &MachineId::new(LOCAL)).is_some());
     analysing(&mut w);
     let launch = w.launch_analyst(&watch()).expect("a launch");
+    assert!(launch.brief.task.starts_with("temet-work: "));
     assert_eq!(
         launch.brief.folder.as_deref(),
         Some(std::path::Path::new("/srv/readers/analyst-watch"))
