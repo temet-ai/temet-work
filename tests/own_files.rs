@@ -155,6 +155,10 @@ fn stage_texts() -> Vec<(Role, &'static str)> {
     vec![
         (
             Role::Refiner,
+            "Split a plan whose change would pass about 800 lines or span more than three crates",
+        ),
+        (
+            Role::Refiner,
             "For each loop, timer or event handler the plan adds or changes",
         ),
         (

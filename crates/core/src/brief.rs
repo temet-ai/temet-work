@@ -999,7 +999,12 @@ fn role_parts(
             ));
             parts.push(Part::Command(format!(
                 "When the plan finds {id} must wait for another issue, link it before you send the \
-                 plan: temet-work depend {id} ISSUE [ISSUE...], each ISSUE as project#key.\n"
+                 plan: temet-work depend {id} ISSUE [ISSUE...], each ISSUE as project#key.\n\
+                 To file a piece of {id}: temet-work file {project} TITLE BODY --part-of {id} \
+                 [--depends-on ISSUE]..., with BODY - taking standard input. Submit the parent \
+                 plan after all pieces are filed. It waits without an author and closes when its \
+                 pieces are done.\n",
+                project = id.project
             )));
             parts.push(Part::Command(format!(
                 "Then send the plan, one entry per check, as YAML on standard input:\n\
@@ -3787,7 +3792,7 @@ pub(crate) mod tests {
         );
         assert!(
             brief.contains(&format!(
-                "{WATCH_RULES}For each loop, timer or event handler"
+                "{WATCH_RULES}Split a plan whose change would pass about 800 lines"
             )),
             "{brief}"
         );

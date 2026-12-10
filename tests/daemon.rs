@@ -3714,6 +3714,7 @@ mod investigations {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Event;
     use temet_work_core::ids::GroupId;
+    use temet_work_core::model::{Plan, Role};
     use tracker::TrackedMilestone;
 
     const SHORT: &str = r#"
@@ -3769,6 +3770,7 @@ agent = "clerk"
 
     fn file(title: &str) -> Command {
         Command::File {
+            part_of: None,
             project: temet_work_core::ids::ProjectId::new("ankh"),
             title: title.into(),
             body: "Wind it nightly.".into(),
@@ -3782,6 +3784,146 @@ agent = "clerk"
             .iter()
             .filter(|e| matches!(e, Event::AgentStarted { issue: Some(i), .. } if i == issue))
             .count()
+    }
+
+    pub(super) fn a_refiner_files_pieces_in_its_project_and_records_them_on_the_parent() {
+        let (mut host, starts) = short();
+        host.advance(0).expect("advance");
+        let parent = IssueId::new("ankh", "1");
+        let refiner = host
+            .world()
+            .running(&parent, Role::Refiner)
+            .unwrap()
+            .id
+            .0
+            .clone();
+        let piece =
+            |title: &str, parent: Option<IssueId>, project: &str, deps: Vec<IssueId>| {
+                Command::File {
+            project: temet_work_core::ids::ProjectId::new(project),
+            title: title.into(),
+            body: "## What it is for\nThe watch needs a clock.\n\n## What changes\nWind it.\n\n\
+                   ## Done when\nIt strikes on time.\n\n## Out of scope\nBells.".into(),
+            milestone: None,
+            depends_on: deps,
+            part_of: parent,
+        }
+            };
+        for (project, part_of, why) in [
+            ("ankh", None, "--part-of"),
+            ("klatch", Some(parent.clone()), "must be filed in ankh"),
+            ("ankh", Some(IssueId::new("ankh", "9")), "refiner"),
+        ] {
+            let reply = ask(
+                &mut host,
+                from(
+                    &starts,
+                    Some(&refiner),
+                    piece("Wind the clock", part_of, project, vec![]),
+                ),
+            );
+            assert!(
+                matches!(reply, Reply::Refused { why: ref reason } if reason.contains(why)),
+                "{reply:?}"
+            );
+        }
+        let reply = ask(
+            &mut host,
+            from(
+                &starts,
+                Some(&refiner),
+                piece("Wind the clock", Some(parent.clone()), "ankh", vec![]),
+            ),
+        );
+        assert!(
+            matches!(&reply, Reply::Done { text } if text.starts_with("filed ankh#2 in milestone First, part of ankh#1;")),
+            "{reply:?}"
+        );
+        let two = IssueId::new("ankh", "2");
+        let reply = ask(
+            &mut host,
+            from(
+                &starts,
+                Some(&refiner),
+                piece(
+                    "Set the clock",
+                    Some(parent.clone()),
+                    "ankh",
+                    vec![two.clone()],
+                ),
+            ),
+        );
+        assert!(
+            matches!(&reply, Reply::Done { text } if text.contains("part of ankh#1, blocked by ankh#2")),
+            "{reply:?}"
+        );
+        assert_eq!(
+            host.world().issues[&parent].pieces,
+            [two.clone(), IssueId::new("ankh", "3")]
+        );
+        assert_eq!(host.world().issues[&two].group, Some(GroupId::new("watch")));
+        assert_eq!(
+            host.world().issues[&IssueId::new("ankh", "3")]
+                .depends_on
+                .as_slice(),
+            std::slice::from_ref(&two)
+        );
+        host.advance(60_000).expect("sync the filed pieces");
+        let read = ask(
+            &mut host,
+            Request::new(None, Command::Issue { issue: two.clone() }),
+        );
+        assert!(
+            matches!(&read, Reply::Done { text } if text.contains("The watch needs a clock.")),
+            "{read:?}"
+        );
+        assert!(issue_view(&mut host).contains("Pieces: ankh#2, ankh#3"));
+        assert_eq!(
+            replayed(&host).issues[&parent].pieces,
+            host.world().issues[&parent].pieces
+        );
+        assert_eq!(
+            restarted(&host).issues[&parent].pieces,
+            host.world().issues[&parent].pieces
+        );
+        let refiner_two = host
+            .world()
+            .running(&two, Role::Refiner)
+            .unwrap()
+            .id
+            .0
+            .clone();
+        let plan = Command::Plan {
+            issue: two.clone(),
+            plan: Plan {
+                checks: vec![temet_work_core::model::Check::new(
+                    "It strikes",
+                    "clock test",
+                )],
+                ..Plan::default()
+            },
+        };
+        assert!(matches!(
+            ask(&mut host, from(&starts, Some(&refiner_two), plan)),
+            Reply::Done { .. }
+        ));
+        let author = host
+            .world()
+            .running(&two, Role::Author)
+            .unwrap()
+            .id
+            .0
+            .clone();
+        let reply = ask(
+            &mut host,
+            from(
+                &starts,
+                Some(&author),
+                piece("Oil the clock", Some(parent.clone()), "ankh", vec![]),
+            ),
+        );
+        assert!(matches!(reply, Reply::Refused { .. }), "{reply:?}");
+        assert_eq!(host.world().issues[&parent].pieces.len(), 2);
     }
 
     pub(super) fn a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once() {
@@ -3916,6 +4058,7 @@ agent = "clerk"
             "it counts toward the queue at once"
         );
         assert!(kept(&host).contains(&Event::IssueFiled {
+            part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             issue: filed.clone(),
@@ -5499,6 +5642,7 @@ fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
         settings_commands::a_refiners_plan_model_leaves_the_persons_reviewer_model,
         settings_commands::a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why,
         settings_commands::a_refused_setting_exits_1_and_a_done_one_exits_0,
+        investigations::a_refiner_files_pieces_in_its_project_and_records_them_on_the_parent,
         investigations::a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once,
         investigations::an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing,
     ];

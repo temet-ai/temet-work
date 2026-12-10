@@ -90,6 +90,10 @@ impl World {
                 .map_or(Stream::Global, issue)
         };
         match event {
+            E::IssueFiled {
+                part_of: Some(parent),
+                ..
+            } => issue(parent),
             E::FolderPrepared { issue: i, .. }
             | E::PlanWritten { issue: i, .. }
             | E::Refined { issue: i, .. }

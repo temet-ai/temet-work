@@ -1329,6 +1329,7 @@ fn an_ended_investigator_ends_the_investigation() {
     let mut w = short(None);
     tick(&mut w, 0);
     w.apply(&Event::IssueFiled {
+        part_of: None,
         group: watch(),
         agent: AgentId::new("investigator-1"),
         issue: IssueId::new("ankh", "7"),
@@ -1518,6 +1519,7 @@ fn investigating() -> World {
 
 fn file(project: &str, title: &str, milestone: Option<&str>) -> Command {
     Command::File {
+        part_of: None,
         project: ProjectId::new(project),
         title: title.into(),
         body: "Wind it".into(),
@@ -1539,6 +1541,7 @@ fn file_takes_the_groups_last_milestone_by_default() {
     assert_eq!(
         w.filing(Some(&me), &file("ankh", "Wind the clock", None)),
         Ok(Effect::File {
+            part_of: None,
             group: watch(),
             agent: me.clone(),
             source: ankh(),
@@ -1581,6 +1584,7 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
             closed: false,
         },
         Event::IssueFiled {
+            part_of: None,
             group: watch(),
             agent: me.clone(),
             issue: filed.clone(),
@@ -1634,6 +1638,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
     let w = investigating();
     let me = AgentId::new("investigator-1");
     let twice = Command::File {
+        part_of: None,
         project: ankh(),
         title: "Wind the clock".into(),
         body: String::new(),
@@ -1645,6 +1650,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         Ok(Effect::File { depends_on, .. }) if depends_on == [IssueId::new("ankh", "1")]
     ));
     let elsewhere = Command::File {
+        part_of: None,
         project: ankh(),
         title: "Wind the clock".into(),
         body: String::new(),
@@ -1675,7 +1681,7 @@ fn file_is_refused_for_a_person_and_for_another_agent() {
         .filing(Some(&AgentId::new("refiner-9")), &command)
         .expect_err("a refiner");
     assert!(
-        refiner.contains("refiner-9 is the refiner of ankh#1"),
+        refiner.contains("a refiner files pieces with --part-of"),
         "{refiner}"
     );
     let stranger = w
@@ -2125,6 +2131,7 @@ fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
     );
     assert_eq!(w.queue(&g), 2, "it counts at once");
     w.apply(&Event::IssueFiled {
+        part_of: None,
         group: watch(),
         agent: AgentId::new("investigator-1"),
         issue: IssueId::new("ankh", "2"),

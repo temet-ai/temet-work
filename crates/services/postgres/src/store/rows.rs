@@ -492,6 +492,7 @@ mod tests {
         let twelve = IssueId::new("ankh", "nowhere#12");
         let world = ::store::core::World::default();
         let mut issue = ::store::core::model::Issue {
+            pieces: Vec::new(),
             id: twelve.clone(),
             title: "Find who rang the bell".into(),
             milestone: Some(MilestoneId::new("Hogswatch")),

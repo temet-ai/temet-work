@@ -1128,6 +1128,12 @@ impl Host {
     /// Starts an investigation for each group short of work, then the agents
     /// issues and investigations need and do not have (`World::missing`).
     pub fn recover(&mut self, now_ms: u64) -> Result<(), String> {
+        let mut finished = Vec::new();
+        self.world.finish_pieces(&mut finished);
+        self.run(
+            now_ms,
+            finished.into_iter().rev().map(Step::Effect).collect(),
+        )?;
         self.investigations(now_ms, true)?;
         let missing = self.world.missing();
         self.problems.retain(|k, _| !k.starts_with(GAVE_UP));

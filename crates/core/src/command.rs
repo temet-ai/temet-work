@@ -736,8 +736,8 @@ pub enum Command {
     /// The running and finished experiments, with their results, and the
     /// rule trials among them. Anyone may ask; it changes nothing.
     Experiments,
-    /// An investigator files an issue in the tracker of a project or area its
-    /// group takes issues from. The reply names the new issue.
+    /// An investigator files an issue, or a refiner files a piece of its issue.
+    /// The reply names the new issue.
     File {
         /// The project or area.
         project: ProjectId,
@@ -753,6 +753,9 @@ pub enum Command {
         /// is filed.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         depends_on: Vec<IssueId>,
+        /// The issue this piece implements.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_of: Option<IssueId>,
     },
     /// Links an issue in its tracker as blocked by each of `on`, so it waits for
     /// them: a person's, or the refiner's or author's working on the issue. The
@@ -1064,7 +1067,6 @@ impl Command {
             | Self::Trial { .. }
             | Self::ExperimentStart { .. }
             | Self::Experiments
-            | Self::File { .. }
             | Self::Investigated { .. }
             | Self::Offer { .. }
             | Self::Analysed { .. }
@@ -1095,6 +1097,7 @@ impl Command {
             | Self::Cases { .. }
             | Self::ResumeAgent { .. }
             | Self::Stop { .. } => None,
+            Self::File { part_of, .. } => part_of.as_ref(),
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
             | Self::Steps { issue, .. } => issue.as_ref(),
@@ -1845,9 +1848,8 @@ impl World {
         }
     }
 
-    /// The effect a `file` command becomes, for the investigator `by`, in the group's last milestone
-    /// when none is named. Refused for anyone but a group's running investigator, a project, area or
-    /// milestone its group does not take, and a title an issue of that project already has.
+    /// The filing requested by an investigator or by the refiner of its parent issue.
+    /// A piece stays in its parent's project and group.
     pub fn filing(&self, by: Option<&AgentId>, command: &Command) -> Result<Effect, String> {
         let Command::File {
             project,
@@ -1855,11 +1857,45 @@ impl World {
             body,
             milestone,
             depends_on,
+            part_of,
         } = command
         else {
             return Err(format!("{} is not file", command.name()));
         };
-        let group = self.investigator(by, "file")?;
+        let parent = if let Some(id) = part_of {
+            if by.is_none() {
+                return Err("file --part-of is the issue's refiner's".into());
+            }
+            self.may_step(by, "file --part-of", Role::Refiner, id)?;
+            let parent = self
+                .issues
+                .get(id)
+                .ok_or_else(|| format!("there is no issue {id}"))?;
+            if parent.stage != Stage::Refining {
+                return Err(format!("{id} is not refining; its pieces cannot be filed"));
+            }
+            if &id.project != project {
+                return Err(format!("a piece of {id} must be filed in {}", id.project));
+            }
+            Some(parent)
+        } else {
+            None
+        };
+        let group = if let Some(parent) = parent {
+            parent
+                .group
+                .as_ref()
+                .and_then(|id| self.groups.get(id))
+                .ok_or_else(|| format!("{} has no group", parent.id))?
+        } else {
+            if by
+                .and_then(|id| self.agents.get(id))
+                .is_some_and(|a| a.role == Role::Refiner)
+            {
+                return Err("a refiner files pieces with --part-of ISSUE".into());
+            }
+            self.investigator(by, "file")?
+        };
         let title = title.trim();
         if title.is_empty() {
             return Err("an issue needs a title".into());
@@ -1893,7 +1929,7 @@ impl World {
                     list.join(", ")
                 ));
             }
-            None => self.filing_milestone(group),
+            None => parent.map_or_else(|| self.filing_milestone(group), |i| i.milestone.clone()),
         };
         let same = |t: &str| t.trim().eq_ignore_ascii_case(title);
         let titled = || {
@@ -1931,6 +1967,7 @@ impl World {
             body: body.clone(),
             milestone,
             depends_on: depends,
+            part_of: part_of.clone(),
         })
     }
 
