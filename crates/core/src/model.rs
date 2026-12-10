@@ -373,6 +373,15 @@ pub struct ClosedPull {
 /// One finished review round of an issue.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Review {
+    /// Each repository's change size; none when unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec<crate::tests_changed::ChangeSize>>,
+    /// Files opened by the reviewer; none when unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Vec<String>>,
+    /// Milliseconds from the reviewer's round start to its verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<u64>,
     /// The round, from 1.
     pub round: u8,
     /// The reviewer working on the issue when the round finished; none when no

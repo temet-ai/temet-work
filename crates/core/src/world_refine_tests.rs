@@ -416,6 +416,9 @@ fn reviewed_to(to: Stage) -> World {
     };
     let block = |w: &mut World, round: u8| {
         w.apply(&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue("1"),
             round,
             verdict: Verdict::Block {
@@ -555,6 +558,9 @@ fn a_send_during_work_stops_its_agents_and_drops_its_pull_request_until_a_merge_
 
     let mut w = reviewed_to(Stage::InReview { round: 1 });
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("1"),
         round: 1,
         verdict: Verdict::Approve,

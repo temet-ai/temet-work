@@ -225,6 +225,9 @@ impl Run {
             on_main: Vec::new(),
         });
         self.apply(Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: rota(key),
             round: 1,
             verdict: Verdict::Block {
@@ -487,6 +490,9 @@ fn a_held_path_is_never_given_to_a_second_issue() {
     });
     let before = run.started.len();
     let mut effects = run.apply(Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: rota("12"),
         round: 1,
         verdict: Verdict::Approve,

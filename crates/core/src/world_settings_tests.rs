@@ -89,6 +89,9 @@ fn blocked(w: &mut World, issue: &IssueId, round: u8) -> Vec<Effect> {
         tests: None,
     });
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue.clone(),
         round,
         verdict: Verdict::Block {
@@ -1254,6 +1257,9 @@ fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_the
     assert_eq!(place_of(&w, Role::Reviewer, "1"), readers_on("mac2"));
     assert_eq!(w.machine_waits(), vec![]);
     let ruled = w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue.clone(),
         round: 1,
         verdict: Verdict::Block {

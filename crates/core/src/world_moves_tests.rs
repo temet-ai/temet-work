@@ -194,6 +194,9 @@ fn pull_ready(pulls: &[(&str, &str)], replies: &[&str]) -> Event {
 
 fn verdict(round: u8, verdict: Verdict, failed: Vec<usize>) -> Event {
     Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: twelve(),
         round,
         verdict,
@@ -637,6 +640,9 @@ fn guild_half_merged() -> Logged {
         on_main: Vec::new(),
     });
     l.apply(Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: gld(),
         round: 1,
         verdict: Verdict::Approve,

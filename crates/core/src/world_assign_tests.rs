@@ -212,6 +212,9 @@ fn two_with_the_arbiter() -> World {
     for key in ["1", "2"] {
         for n in 1..=3 {
             w.apply(&Event::ReviewFinished {
+                size: None,
+                opened: None,
+                took_ms: None,
                 issue: issue(key),
                 round: n,
                 verdict: Verdict::Block {
@@ -270,6 +273,9 @@ fn a_persons_assign_of_a_reviewer_moves_it_with_a_fresh_brief_only_past_ci_and_i
 
     let mut w = two_in_review();
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("2"),
         round: 1,
         verdict: Verdict::Block {
@@ -486,6 +492,9 @@ fn an_assign_is_refused_with_its_reason_for_the_wrong_agent_role_issue_or_sender
         )
     );
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("2"),
         round: 1,
         verdict: Verdict::Approve,

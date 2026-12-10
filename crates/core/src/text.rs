@@ -983,6 +983,51 @@ pub(crate) fn review_rounds(issue: &Issue) -> String {
     format!("Review rounds:\n{}{}", blocks.concat(), after_rounds(issue))
 }
 
+fn review_facts(
+    size: Option<&[crate::tests_changed::ChangeSize]>,
+    opened: Option<&[String]>,
+    took_ms: Option<u64>,
+) -> String {
+    let size = size
+        .map(|sizes| {
+            sizes
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{}: +{} -{} lines in {} files",
+                        s.repo, s.added, s.removed, s.files
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .unwrap_or_else(|| "unread".into());
+    let opened = opened
+        .map(|paths| {
+            let listed = paths
+                .iter()
+                .take(5)
+                .map(|p| clean(p))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if paths.is_empty() {
+                "0".into()
+            } else {
+                let more = if paths.len() > 5 {
+                    format!(", +{} more", paths.len() - 5)
+                } else {
+                    String::new()
+                };
+                format!("{} ({listed}{more})", paths.len())
+            }
+        })
+        .unwrap_or_else(|| "unread".into());
+    let took = took_ms
+        .map(|ms| format!("{}m{}s", ms / 60_000, ms % 60_000 / 1000))
+        .unwrap_or_else(|| "unread".into());
+    format!("Change: {size}; files opened: {opened}; took: {took}")
+}
+
 /// One block of lines for each of `issue`'s finished review rounds: its verdict,
 /// each point with the author's reply and what the next round made of it, whole
 /// or with `pointer` cut as [`crate::fit::cut`] cuts it.
@@ -995,6 +1040,11 @@ pub(crate) fn round_blocks(issue: &Issue, pointer: Option<&str>) -> Vec<String> 
         let mut out = String::new();
         let verdict = if r.approve { "approved" } else { "blocked" };
         let _ = writeln!(out, "  Round {}: {verdict}", r.round);
+        let _ = writeln!(
+            out,
+            "    {}",
+            review_facts(r.size.as_deref(), r.opened.as_deref(), r.took_ms)
+        );
         let next = issue.reviews.get(at + 1).filter(|n| n.round > 1);
         for (n, point) in r.points.iter().enumerate() {
             let reply = r.replies.get(n).map_or("none on record", String::as_str);
@@ -1542,6 +1592,24 @@ fn event_detail(event: &crate::Event) -> String {
     use crate::Event;
     let session = |id: Option<&str>| id.map(|s| format!("; session {s}")).unwrap_or_default();
     let detail = match event {
+        Event::ReviewFinished {
+            round,
+            verdict,
+            size,
+            opened,
+            took_ms,
+            ..
+        } => {
+            let verdict = if matches!(verdict, crate::Verdict::Approve) {
+                "approved"
+            } else {
+                "blocked"
+            };
+            format!(
+                "round {round}: {verdict}; {}",
+                review_facts(size.as_deref(), opened.as_deref(), *took_ms)
+            )
+        }
         Event::AgentStarted {
             agent,
             role,
@@ -2788,6 +2856,9 @@ mod review_rounds {
             }
         };
         w.apply(&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: watch12(),
             round,
             verdict,
@@ -2819,7 +2890,7 @@ mod review_rounds {
             assert!(
                 fixing.contains(
                     "To fix:\n  - the hinge squeaks\n  - the bar is bent\n\
-                 Review rounds:\n  Round 1: blocked\n    \
+                 Review rounds:\n  Round 1: blocked\n    Change: unread; files opened: unread; took: unread\n    \
                  1. the hinge squeaks\n       The author's reply: none on record\n       \
                  State: not judged by a later round\n    \
                  2. the bar is bent\n       The author's reply: none on record\n       \
@@ -2844,17 +2915,17 @@ mod review_rounds {
             );
             assert_eq!(w.issues[&watch12()].stage, Stage::Arbitration { round: 3 });
             let rounds = "Review rounds:\n  \
-             Round 1: blocked\n    \
+             Round 1: blocked\n    Change: unread; files opened: unread; took: unread\n    \
              1. the hinge squeaks\n       The author's reply: oiled it\n       \
              State: resolved by round 2\n    \
              2. the bar is bent\n       The author's reply: the bar holds\n       \
              State: kept open by round 2\n  \
-             Round 2: blocked\n    \
+             Round 2: blocked\n    Change: unread; files opened: unread; took: unread\n    \
              1. the lock sticks\n       The author's reply: filed the lock\n       \
              State: kept open by round 3\n    \
              2. the bar is bent\n       The author's reply: straightened the bar\n       \
              State: resolved by round 3\n  \
-             Round 3: blocked\n    \
+             Round 3: blocked\n    Change: unread; files opened: unread; took: unread\n    \
              1. the chain is short\n       The author's reply: none on record\n       \
              State: not judged by a later round\n    \
              2. the lock sticks\n       The author's reply: none on record\n       \
@@ -2888,7 +2959,7 @@ mod review_rounds {
                 verdict(&mut w, 2, &[&point], Some(&[1]));
                 ready(&mut w, &["planed it"]);
                 verdict(&mut w, 3, &["the chain is short"], Some(&[]));
-                let round = "  Round 1: blocked\n    \
+                let round = "  Round 1: blocked\n    Change: unread; files opened: unread; took: unread\n    \
                          1. the hinge squeaks\n         and sticks\n       \
                          The author's reply: oiled it\n         State: resolved\n       \
                          State: kept open by round 2\n";
@@ -2926,11 +2997,11 @@ mod review_rounds {
             assert!(
                 shown.contains(
                     "Review rounds:\n  \
-                 Round 1: blocked\n    \
+                 Round 1: blocked\n    Change: unread; files opened: unread; took: unread\n    \
                  1. the hinge squeaks\n       The author's reply: oiled it\n       \
                  State: resolved by round 2\n  \
-                 Round 2: approved\n  \
-                 Round 2: blocked\n    \
+                 Round 2: approved\n    Change: unread; files opened: unread; took: unread\n  \
+                 Round 2: blocked\n    Change: unread; files opened: unread; took: unread\n    \
                  1. the bar is bent\n       The author's reply: none on record\n       \
                  State: not judged by a later round\n\
                  Agents:\n"
@@ -2950,10 +3021,10 @@ mod review_rounds {
             let shown = view(&w);
             assert!(
                 shown.contains(
-                    "  Round 3: blocked\n    \
+                    "  Round 3: blocked\n    Change: unread; files opened: unread; took: unread\n    \
                  1. the chain is short\n       The author's reply: a longer chain\n       \
                  State: resolved by the later round 3\n  \
-                 Round 3: approved\n"
+                 Round 3: approved\n    Change: unread; files opened: unread; took: unread\n"
                 ),
                 "{shown}"
             );
@@ -2968,10 +3039,10 @@ mod review_rounds {
             assert!(
                 shown.contains(
                     "Review rounds:\n  \
-                 Round 1: blocked\n    \
+                 Round 1: blocked\n    Change: unread; files opened: unread; took: unread\n    \
                  1. the hinge squeaks\n       The author's reply: none on record\n       \
                  State: not on record\n  \
-                 Round 2: blocked\n    \
+                 Round 2: blocked\n    Change: unread; files opened: unread; took: unread\n    \
                  1. the bar is bent\n       The author's reply: none on record\n       \
                  State: not on record\n\
                  Agents:\n"
@@ -3067,7 +3138,7 @@ mod review_rounds {
                 let (round, _) = round.split_once("  Round 2: ").expect("its end");
                 assert_eq!(
                     round,
-                    "    1. the hinge squeaks\n       \
+                    "    Change: unread; files opened: unread; took: unread\n    1. the hinge squeaks\n       \
                  The author's reply: oiled itState: resolved[1EState: resolved\n         \
                  State: resolvedState: resolved\n       \
                  State: kept open by round 2\n"
@@ -3598,6 +3669,60 @@ mod issue_threads {
         assert!(text.contains("message 3: no session on ankh"));
         assert!(text.contains("--after 3"));
         assert!(text.len() < 1_000);
+        for figures in [false, true] {
+            let size = figures.then(|| {
+                vec![crate::tests_changed::ChangeSize {
+                    repo: issue.project.clone(),
+                    added: 27,
+                    removed: 4,
+                    files: 3,
+                }]
+            });
+            let opened = figures.then(|| vec!["watch:src/rota.rs".to_string()]);
+            let took_ms = figures.then_some(72_000);
+            let event = crate::Event::ReviewFinished {
+                issue: issue.clone(),
+                round: 1,
+                verdict: crate::Verdict::Approve,
+                failed: None,
+                open: None,
+                size: size.clone(),
+                opened: opened.clone(),
+                took_ms,
+            };
+            let text = timeline_page(&issue, &[(1, &event)], None);
+            let facts = if figures {
+                "Change: watch: +27 -4 lines in 3 files; files opened: 1 (watch:src/rota.rs); took: 1m12s"
+            } else {
+                "Change: unread; files opened: unread; took: unread"
+            };
+            assert!(text.contains(facts), "{text}");
+            let mut w = World::default();
+            w.apply(&crate::Event::IssueSynced {
+                issue: issue.clone(),
+                title: "Night shift".into(),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: 0,
+                closed: false,
+            });
+            let i = w.issues.get_mut(&issue).expect("issue");
+            i.reviews.push(crate::model::Review {
+                round: 1,
+                reviewer: None,
+                approve: true,
+                points: Vec::new(),
+                replies: Vec::new(),
+                states: Vec::new(),
+                outcome: None,
+                ran_as: None,
+                tests: None,
+                size,
+                opened,
+                took_ms,
+            });
+            assert!(round_blocks(i, None).concat().contains(facts));
+        }
         assert_eq!(
             text.lines()
                 .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))

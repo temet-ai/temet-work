@@ -168,6 +168,20 @@ until `BugTestRan` for that round arrives. The round starts whatever it found, o
 passed too: `BugTestRan` starts it when CI already has, and otherwise CI's pass does. While
 it is due, the issue wants its build slot on its first work folder's machine, where the
 test builds and runs.
+The ready check also reads each repository's added and removed lines and changed files
+with `git diff --numstat -z -M`, counting binary files without line counts. The reviewer's
+brief and `ReviewFinished` carry those sizes. At the verdict, the socket requests
+`Effect::ReadOpened`; the runner executes the reviewer's session-reading program once with
+`--opened --since MS`, with a ten-second limit, away from the loop. `Harness::opened` is
+an in-process method whose default returns unread, including for bridge runtimes. Claude's
+reader lists Read tool paths and `temet-work show` paths. The event and round keep at most
+100 paths and the duration until the verdict. A missing or failed read records unread
+and the verdict proceeds. With no reviewer session no reader runs. A round's first reviewer
+start or delivered brief supplies its persisted start time; a replacement session uses
+its later start when reading and measuring that verdict. A pushed head clears the ready
+size to unread. The completed read checks the review and head again before applying its
+verdict, so an intervening push or verdict cannot apply a stale result.
+
 Review runs for at most three rounds before an arbiter
 rules. From an issue's second send-back to its author on (a review's block, a failed CI run, a
 ruling or a person's overturn; never a conflict or a refused merge), its author steps up a

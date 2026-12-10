@@ -113,6 +113,9 @@ fn ready(key: &str) -> Event {
 fn approved(key: &str) -> [Event; 2] {
     [
         Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue(key),
             round: 1,
             verdict: Verdict::Approve,

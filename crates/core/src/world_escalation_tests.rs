@@ -149,6 +149,9 @@ impl Run {
         });
         let round = self.w.issues[&watch44()].round;
         self.apply(Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: watch44(),
             round,
             verdict: Verdict::Block {
@@ -823,6 +826,9 @@ fn an_author_past_fresh_at_is_renewed_on_a_fix_ruling_and_not_on_the_block() {
     let (mut run, author1) = in_review(Some(250_000));
     run.apply(Event::LoopRulesChanged);
     run.apply(Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch44(),
         round: 1,
         verdict: Verdict::Block {

@@ -542,3 +542,15 @@ event detail is at most 600 characters, with control characters replaced by spac
 Authentication digests and launch bodies are omitted. Reads use the existing history cache,
 bounded to 4 MiB; local and followed commits invalidate affected issues and note searches,
 including reads still in flight. Failed reads are returned as errors and are not cached.
+
+A review round and its `ReviewFinished` event keep each repository's added and removed
+line counts and changed-file count, the reviewer's elapsed milliseconds, and up to 100
+opened paths of at most 200 characters each. Missing readings are stored as absent fields.
+The round's test report keeps when the reviewer first received the round. The ready check
+reads size from the code host's bare copy. At a verdict, the runner asks the runtime on the
+reviewer's machine for files opened since the later of that round's delivery and the
+session's start, with a ten-second execution limit. Claude reads `Read.file_path` and
+`temet-work show PROJECT PATH` calls from the session transcript; show paths keep their
+project prefix. File contents are not kept by this read. With no reviewer session the
+opened paths and elapsed time are unread. These facts appear in the reviewer brief,
+issue status and thread, and follow the existing retention of review events and rounds.

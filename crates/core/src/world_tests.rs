@@ -284,6 +284,9 @@ fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict
         tests: None,
     };
     let block = |round| Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("1"),
         round,
         verdict: Verdict::Block {
@@ -331,6 +334,9 @@ fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict
         tests: None,
     });
     let stale = Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("1"),
         round: 2,
         verdict: Verdict::Approve,
@@ -354,6 +360,9 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
             tests: None,
         });
         let approve = Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue("1"),
             round: 1,
             verdict: Verdict::Approve,
@@ -414,6 +423,9 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
             tests: None,
         },
         Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue("1"),
             round: 1,
             verdict: Verdict::Approve,
@@ -456,6 +468,9 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
         });
         for round in 1..=3 {
             w.apply(&Event::ReviewFinished {
+                size: None,
+                opened: None,
+                took_ms: None,
                 issue: issue("1"),
                 round,
                 verdict: Verdict::Block { points: vec![] },
@@ -524,6 +539,9 @@ fn arbitrating() -> World {
     });
     for round in 1..=3 {
         w.apply(&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue("1"),
             round,
             verdict: Verdict::Block { points: vec![] },
@@ -665,6 +683,9 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
                 tests: None,
             });
             w.apply(&Event::ReviewFinished {
+                size: None,
+                opened: None,
+                took_ms: None,
                 issue: issue("1"),
                 round: 4,
                 verdict: Verdict::Approve,
@@ -1059,6 +1080,9 @@ fn apply_all(w: &mut World, events: &[Event]) -> Vec<Effect> {
 fn approve_12(w: &mut World, round: u8) -> Vec<Effect> {
     let mut effects = w.apply(&passed_12());
     effects.extend(w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round,
         verdict: Verdict::Approve,
@@ -1609,6 +1633,9 @@ fn each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_reque
         .expect("ready");
     apply_all(&mut w, &events);
     let effects = w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: gld(),
         round: 1,
         verdict: Verdict::Approve,
@@ -1689,6 +1716,9 @@ fn fix_12(points: &[&str]) -> Effect {
 /// The review's verdict on watch#12: a block with no points.
 fn block_12(round: u8) -> Event {
     Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round,
         verdict: Verdict::Block { points: vec![] },
@@ -2231,6 +2261,9 @@ mod lost_to_a_shell {
         assert!(w.agents.values().all(|a| !a.lost_waited_on));
         w.apply(&started("reviewer-1", Role::Reviewer, "1"));
         w.apply(&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: issue("1"),
             round: 1,
             verdict: Verdict::Block {
@@ -2322,6 +2355,9 @@ fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_
     w.apply(&started("reviewer-1", Role::Reviewer, "1"));
     let points = vec!["no test for a stopped clock".to_string()];
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("1"),
         round: 1,
         verdict: Verdict::Block {
@@ -2354,6 +2390,9 @@ fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_
         tests: None,
     });
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("1"),
         round: 1,
         verdict: Verdict::Block {
@@ -2460,6 +2499,9 @@ fn a_ci_failure_refused_merge_or_conflict_keeps_the_review_round_and_a_conflict_
         on_main: Vec::new(),
     });
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("1"),
         round: 1,
         verdict: Verdict::Approve,
@@ -2570,6 +2612,9 @@ fn a_ci_failure_refused_merge_or_conflict_keeps_the_review_round_and_a_conflict_
 /// The review's verdict on issue 1.
 fn verdict(round: u8, verdict: Verdict) -> Event {
     Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: issue("1"),
         round,
         verdict,
@@ -3302,6 +3347,9 @@ fn merging_two() -> World {
     plan_two(&mut w);
     ready_both(&mut w);
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: gld(),
         round: 1,
         verdict: Verdict::Approve,
@@ -3521,6 +3569,9 @@ fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_
         tests: None,
     });
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: gld(),
         round: 1,
         verdict: Verdict::Approve,
@@ -3558,6 +3609,9 @@ fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_
             tests: None,
         },
         Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: gld(),
             round: 1,
             verdict: Verdict::Approve,
@@ -3599,6 +3653,9 @@ fn old_single_pull_events_read_as_the_first_repositorys_and_the_text_lists_each_
         Some("12")
     );
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: gld(),
         round: 1,
         verdict: Verdict::Approve,

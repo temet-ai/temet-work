@@ -111,6 +111,12 @@ pub trait Harness: Send {
         false
     }
 
+    /// Files opened since `since_ms` in a session, or none when unread.
+    /// The default has no reader.
+    fn opened(&self, _session: &Session, _since_ms: u64) -> Option<Vec<String>> {
+        None
+    }
+
     /// The latest reading of `session` from this runtime's own files on this
     /// machine: how full its context is and what it has used, or `None` when
     /// they say nothing about it. The default has no reader.
@@ -305,6 +311,9 @@ impl Harness for Shared {
     }
     fn corpus(&self, ask: &temet_work_core::corpus::Ask) -> temet_work_core::corpus::Spec {
         self.0.corpus(ask)
+    }
+    fn opened(&self, session: &Session, since_ms: u64) -> Option<Vec<String>> {
+        self.0.opened(session, since_ms)
     }
     fn usage(&self, session: &Session) -> Option<Reading> {
         self.0.usage(session)
@@ -772,6 +781,16 @@ impl Harnesses {
     /// signed-in` runs this on the account's machine.
     pub fn signed_in(&self, id: &str) -> Result<SignIn, String> {
         self.runtime(id)?.signed_in()
+    }
+
+    /// Files opened since `since_ms` for a session on this machine, or unread.
+    pub fn opened(
+        &self,
+        id: &str,
+        session: &Session,
+        since_ms: u64,
+    ) -> Result<Option<Vec<String>>, String> {
+        Ok(self.runtime(id)?.opened(session, since_ms))
     }
 
     /// The latest reading of `session` for the harness `id`, from its own

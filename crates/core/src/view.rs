@@ -1476,6 +1476,9 @@ mod tests {
         reviewed.checks_ok = Some(false);
         reviewed.reviews = vec![
             model::Review {
+                size: None,
+                opened: None,
+                took_ms: None,
                 round: 1,
                 reviewer: Some(AgentId::new("reviewer-3")),
                 approve: false,
@@ -1490,6 +1493,9 @@ mod tests {
                 tests: None,
             },
             model::Review {
+                size: None,
+                opened: None,
+                took_ms: None,
                 round: 2,
                 reviewer: Some(AgentId::new("reviewer-3")),
                 approve: false,

@@ -2629,3 +2629,13 @@ there, and for Codex the rollout's first line, and writes nothing. The daemon ru
 agent's machine before it resumes a lost agent's session there.
 `docs/configuration.md`, "A checkout on another machine", says how to set up a checkout on
 another machine.
+
+Review rounds in an issue's status and `temet-work thread` show the change's added and
+removed lines and changed files per repository, the count and first five paths opened
+by the reviewer, and the elapsed time. Unavailable facts say `unread`; a read with no
+opened paths says `0`. These figures do not change whether a verdict is accepted.
+
+The hidden `agent-usage RUNTIME` command accepts `--opened --since MS` to print a JSON
+object with an `opened` list from the runtime's session file. `MS` is a Unix timestamp in
+milliseconds; the existing folder and session arguments locate the session. It prints
+nothing when the runtime has no reader or the transcript cannot be read.

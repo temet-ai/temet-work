@@ -1562,6 +1562,7 @@ struct Touched {
     /// The tests its change removes or skips and the assertions it removes;
     /// read at the ready check only, empty at the merge.
     tests: Vec<TestChange>,
+    size: Option<temet_work_core::tests_changed::ChangeSize>,
 }
 
 /// What reading the change of each pull request an author named ready found,
@@ -1631,6 +1632,13 @@ fn read_touched(
             let repo = repo_of(&route, &touched.project)?;
             let diff = read::test_diff(Arc::clone(copies), &repo, &touched.base, &touched.head)?;
             touched.tests = tests_diff::test_changes(&touched.project, &diff);
+            touched.size = Some(read::size(
+                Arc::clone(copies),
+                &repo,
+                &touched.project,
+                &touched.base,
+                &touched.head,
+            )?);
             Ok(touched)
         })
         .collect()
@@ -1662,6 +1670,7 @@ fn touched_by(
         base,
         files,
         tests: Vec::new(),
+        size: None,
     })
 }
 
@@ -3651,6 +3660,7 @@ fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
         .first()
         .filter(|t| repos.first() == Some(&t.project));
     let tests = ReadyTests {
+        size: ordered.iter().filter_map(|t| t.size.clone()).collect(),
         changes: ordered
             .iter()
             .flat_map(|t| t.tests.iter().cloned())
@@ -4761,6 +4771,9 @@ mod tests {
         );
         let mut effects = Vec::new();
         for e in read.events.iter().chain([&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: watch_12(),
             round: 1,
             verdict: temet_work_core::Verdict::Approve,

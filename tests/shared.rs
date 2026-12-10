@@ -645,6 +645,9 @@ fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
         },
         started("reviewer-lone-3", Role::Reviewer),
         Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
             issue: three.clone(),
             round: 1,
             verdict: Verdict::Approve,

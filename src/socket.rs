@@ -1406,6 +1406,7 @@ pub fn answer_or_defer(
             | temet_work_core::Command::Depend { .. }
             | temet_work_core::Command::Refine { .. }
             | temet_work_core::Command::Ready { .. }
+            | temet_work_core::Command::Review { .. }
     );
     if waits {
         let request = &match admitted(host, request, peer) {
@@ -1416,6 +1417,7 @@ pub fn answer_or_defer(
             temet_work_core::Command::File { .. } => file(host, now_ms, request),
             temet_work_core::Command::Depend { .. } => depend(host, now_ms, request),
             temet_work_core::Command::Ready { .. } => ready(host, now_ms, request, peer),
+            temet_work_core::Command::Review { .. } => review(host, now_ms, request, peer),
             _ => refine(host, now_ms, request),
         };
     }
@@ -1986,6 +1988,83 @@ fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result
             };
             for event in rest {
                 host.handle(now_ms, event)?;
+            }
+            Ok(Answered::now(Reply::Done {
+                text: stage_reply(host.world(), &command),
+            }))
+        }),
+    )
+}
+
+/// Records a verdict with the files its reviewer opened, or unread on failure.
+fn review(
+    host: &mut Host,
+    now_ms: u64,
+    request: &Request,
+    peer: &Peer,
+) -> Result<Answered, String> {
+    use temet_work_core::{Effect, Event};
+    let mut events = match host.world().events(request.by.as_ref(), &request.command) {
+        Ok(events) => events,
+        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
+    };
+    let Some(at) = events
+        .iter()
+        .position(|e| matches!(e, Event::ReviewFinished { .. }))
+    else {
+        return answer_here(host, now_ms, request, peer).map(Answered::now);
+    };
+    let world = host.world();
+    let reviewer = request
+        .by
+        .as_ref()
+        .and_then(|id| world.agents.get(id))
+        .filter(|a| a.role == temet_work_core::model::Role::Reviewer);
+    let since_ms = reviewer.and_then(|a| {
+        let started = world.activity.started_ms(&a.id)?;
+        let round = a
+            .issue
+            .as_ref()
+            .and_then(|id| world.issues.get(id))
+            .and_then(|i| i.tests.as_ref())
+            .and_then(|t| t.started_ms);
+        Some(started.max(round.unwrap_or(started)))
+    });
+    if let Event::ReviewFinished { took_ms, .. } = &mut events[at] {
+        *took_ms = since_ms.map(|since| now_ms.saturating_sub(since));
+    }
+    let Event::ReviewFinished { issue, .. } = &events[at] else {
+        unreachable!();
+    };
+    let check = Effect::ReadOpened {
+        issue: issue.clone(),
+        events: events.clone(),
+        reviewer: reviewer.map(|a| a.id.clone()),
+        since_ms,
+    };
+    let performed = host.perform(now_ms, &check)?;
+    let command = request.command.clone();
+    after(
+        host,
+        now_ms,
+        performed,
+        Box::new(move |host, now_ms, result| {
+            match result {
+                Ok(recorded)
+                    if !recorded
+                        .iter()
+                        .any(|e| matches!(e, Event::ReviewFinished { .. })) =>
+                {
+                    return Ok(Answered::now(Reply::Refused {
+                        why: "the review changed while its files were read; review the current round and head".into(),
+                    }));
+                }
+                Err(_) => {
+                    for event in events {
+                        host.handle(now_ms, event)?;
+                    }
+                }
+                Ok(_) => {}
             }
             Ok(Answered::now(Reply::Done {
                 text: stage_reply(host.world(), &command),

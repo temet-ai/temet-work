@@ -82,6 +82,8 @@ fn world(f: &Fix, kind: FolderKind, command: &str, base: Option<&str>, head: &st
         ..Plan::default()
     });
     i.tests = Some(TestReport {
+        size: None,
+        started_ms: None,
         round: 1,
         changes: Some(vec![]),
         base: base.map(Into::into),

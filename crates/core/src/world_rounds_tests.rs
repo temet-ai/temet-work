@@ -11,6 +11,9 @@ use crate::tell::tests::{SESSION, agent, ended, in_review, state, watch_12, work
 
 fn block_round_1(w: &mut World) -> Vec<Effect> {
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 1,
         verdict: Verdict::Block {

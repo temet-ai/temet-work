@@ -114,10 +114,26 @@ impl BugRun {
     }
 }
 
+/// The lines and files changed in one repository.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChangeSize {
+    /// The repository.
+    pub repo: ProjectId,
+    /// Lines added, excluding binary contents.
+    pub added: u64,
+    /// Lines removed, excluding binary contents.
+    pub removed: u64,
+    /// Files changed, including binary files.
+    pub files: u64,
+}
+
 /// What the ready check read of a change's tests, carried on the
 /// [`crate::Event::PullRequestReady`] it gives.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReadyTests {
+    /// Each repository's change size, when read.
+    #[serde(default)]
+    pub size: Vec<ChangeSize>,
     /// The tests every open pull request of the issue removes or skips, and
     /// the assertions they remove.
     pub changes: Vec<TestChange>,
@@ -132,6 +148,12 @@ pub struct ReadyTests {
 /// ([`crate::model::Review::tests`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestReport {
+    /// Each repository's change size; none when unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec<ChangeSize>>,
+    /// When the reviewer first received this round, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
     /// The review round it is for.
     pub round: u8,
     /// The tests removed or skipped and the assertions removed; none when the

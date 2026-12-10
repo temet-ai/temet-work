@@ -634,12 +634,12 @@ fn blocked_three_times() -> (World, Vec<Effect>) {
 
 /// Rounds 1 and 2 of [`blocked_three_times`] as an arbiter's brief lists them.
 const FIRST_TWO_ROUNDS: &str = "Review rounds:\n  \
-    Round 1: blocked\n    \
+    Round 1: blocked\n    Change: unread; files opened: unread; took: unread\n    \
     1. the bell is cracked\n       The author's reply: recast the bell\n       \
     State: resolved by round 2\n    \
     2. the rope is frayed\n       The author's reply: the rope stays: it was checked\n       \
     State: kept open by round 2\n  \
-    Round 2: blocked\n    \
+    Round 2: blocked\n    Change: unread; files opened: unread; took: unread\n    \
     1. the clapper is loose\n       The author's reply: tightened it\n       \
     State: kept open by round 3\n    \
     2. the rope is frayed\n       The author's reply: a new rope is on order\n       \
@@ -648,7 +648,7 @@ const FIRST_TWO_ROUNDS: &str = "Review rounds:\n  \
 fn an_arbiter_is_given_every_review_round_with_each_reply_and_state() {
     let (mut w, effects) = blocked_three_times();
     let brief = arbiter_brief(&mut w, &effects, "arbiter-1");
-    let third = "  Round 3: blocked\n    \
+    let third = "  Round 3: blocked\n    Change: unread; files opened: unread; took: unread\n    \
         1. the tower leans\n       The author's reply: none on record\n       \
         State: not judged by a later round\n    \
         2. the clapper is loose\n       The author's reply: none on record\n       \
@@ -706,12 +706,12 @@ fn a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_on
         &block(&["the prop is rotten"], &[], &[2]),
     );
     let brief = arbiter_brief(&mut w, &effects, "arbiter-2");
-    let later = "  Round 3: blocked\n    \
+    let later = "  Round 3: blocked\n    Change: unread; files opened: unread; took: unread\n    \
         1. the tower leans\n       The author's reply: propped the tower\n       \
         State: resolved by round 4\n    \
         2. the clapper is loose\n       The author's reply: pinned the clapper\n       \
         State: kept open by round 4\n  \
-        Round 4: blocked\n    \
+        Round 4: blocked\n    Change: unread; files opened: unread; took: unread\n    \
         1. the prop is rotten\n       The author's reply: none on record\n       \
         State: not judged by a later round\n    \
         2. the clapper is loose\n       The author's reply: none on record\n       \

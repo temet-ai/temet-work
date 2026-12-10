@@ -554,6 +554,12 @@ enum Sending {
 
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
+    Opened {
+        events: Vec<Event>,
+        reviewer: temet_work_core::ids::AgentId,
+        heads: BTreeMap<temet_work_core::ids::ProjectId, String>,
+        result: Result<String, RunnerError>,
+    },
     /// What the program that checks an account's sign-in printed, or why it
     /// could not run.
     SignIn {
@@ -4303,6 +4309,74 @@ impl Part for Runners {
             return Outcome::done();
         };
         match *called {
+            Called::Opened {
+                mut events,
+                reviewer,
+                heads,
+                result,
+            } => {
+                let Some(Event::ReviewFinished {
+                    issue,
+                    verdict,
+                    failed,
+                    open,
+                    took_ms,
+                    ..
+                }) = events
+                    .iter()
+                    .find(|e| matches!(e, Event::ReviewFinished { .. }))
+                else {
+                    return Outcome::done();
+                };
+                let command = temet_work_core::Command::Review {
+                    issue: issue.clone(),
+                    verdict: verdict.clone(),
+                    failed: failed.clone().unwrap_or_default(),
+                    open: open.clone().unwrap_or_default(),
+                };
+                let Ok(mut current) = world.events(Some(&reviewer), &command) else {
+                    return Outcome::done();
+                };
+                for e in &mut current {
+                    if let Event::ReviewFinished {
+                        took_ms: elapsed, ..
+                    } = e
+                    {
+                        *elapsed = *took_ms;
+                    }
+                }
+                if current != events || world.issues.get(issue).is_none_or(|i| i.heads != heads) {
+                    return Outcome::done();
+                }
+                for event in &mut events {
+                    if let Event::ReviewFinished { opened, .. } = event {
+                        *opened = result
+                            .as_ref()
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                            .and_then(|v| {
+                                serde_json::from_value::<Vec<String>>(v.get("opened")?.clone()).ok()
+                            })
+                            .map(|paths| {
+                                let mut seen = BTreeSet::new();
+                                paths
+                                    .into_iter()
+                                    .map(|p| {
+                                        p.chars()
+                                            .take(temet_work_core::tests_changed::TEXT_CHARS)
+                                            .collect::<String>()
+                                    })
+                                    .filter(|p| !p.is_empty() && seen.insert(p.clone()))
+                                    .take(100)
+                                    .collect()
+                            });
+                    }
+                }
+                Outcome::Done {
+                    events,
+                    effects: Vec::new(),
+                }
+            }
             Called::Followed { runner } => {
                 if let Some(a) = self.adapters.get_mut(runner) {
                     a.following = false;
@@ -4611,6 +4685,76 @@ impl Part for Runners {
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
         match effect {
+            Effect::ReadOpened {
+                issue,
+                events,
+                reviewer,
+                since_ms,
+            } => {
+                let unread = || Outcome::Done {
+                    events: events.clone(),
+                    effects: Vec::new(),
+                };
+                let Some(agent) = reviewer.as_ref().and_then(|id| world.agents.get(id)) else {
+                    return unread();
+                };
+                let Some(mut program) = world.usage_programs.get(&agent.id).cloned() else {
+                    return unread();
+                };
+                let Some(since) = since_ms else {
+                    return unread();
+                };
+                let Ok(index) = self.pick(
+                    world,
+                    &world.agent_scope(&agent.group, agent.issue.as_ref()),
+                    Role::Reviewer,
+                ) else {
+                    return unread();
+                };
+                program
+                    .argv
+                    .extend(["--opened".into(), "--since".into(), since.to_string()]);
+                let machine = (agent.machine.0 != LOCAL).then(|| agent.machine.0.clone());
+                if machine.is_none()
+                    && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+                {
+                    program
+                        .env
+                        .extend(env.into_iter().filter(|(k, _)| k == "PATH"));
+                }
+                let held = Arc::clone(&self.adapters[index].runner);
+                let events = events.clone();
+                let lost = events.clone();
+                let reviewer = agent.id.clone();
+                let prior = reviewer.clone();
+                let heads = world
+                    .issues
+                    .get(issue)
+                    .map(|i| i.heads.clone())
+                    .unwrap_or_default();
+                let prior_heads = heads.clone();
+                Outcome::Later {
+                    events: Vec::new(),
+                    work: Work::blocking_or(
+                        move || Called::Opened {
+                            events,
+                            reviewer,
+                            heads,
+                            result: held.exec_within(
+                                machine.as_deref(),
+                                &program,
+                                Duration::from_secs(10),
+                            ),
+                        },
+                        move |why| Called::Opened {
+                            events: lost,
+                            reviewer: prior,
+                            heads: prior_heads,
+                            result: Err(panicked(why)),
+                        },
+                    ),
+                }
+            }
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
             Effect::RunBugTest { issue, round } => self.run_bug_test(world, issue, *round),
             Effect::RunCase { project, key } => self.run_case(world, project, key),
@@ -7783,7 +7927,9 @@ mod tests {
         assert_eq!(problem, None);
         let env = env_of(&starts[0]);
         assert_eq!(starts[0].machine.as_deref(), Some("mac"));
-        assert_eq!(env.get("TEMET_WORK_DAEMON"), Some(&"ssh://omit"));
+        let socket = std::env::var("TEMET_WORK_SOCKET").unwrap_or_default();
+        let address = format!("ssh://omit{socket}");
+        assert_eq!(env.get("TEMET_WORK_DAEMON"), Some(&address.as_str()));
         assert!(!env.contains_key("TEMET_WORK_SOCKET"), "{env:?}");
         assert!(!env.contains_key("PATH"), "{env:?}");
         assert!(env.contains_key("TEMET_WORK_AGENT"));

@@ -1,7 +1,8 @@
 //! What the loop asks the daemon to do. The daemon does the I/O and reports
 //! back with events.
 
-use crate::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
+use crate::Event;
+use crate::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, ProjectId};
 use crate::launch::{Launch, Program};
 use crate::model::Role;
 
@@ -247,6 +248,17 @@ pub enum Effect {
         /// Where it is.
         path: String,
     },
+    /// Reads the reviewer's opened files and reports its verdict.
+    ReadOpened {
+        /// The issue being reviewed.
+        issue: IssueId,
+        /// The verdict and the events that accompany it.
+        events: Vec<Event>,
+        /// The reviewer submitting the verdict; none for a person.
+        reviewer: Option<AgentId>,
+        /// The beginning of this reviewer's round in Unix milliseconds.
+        since_ms: Option<u64>,
+    },
     /// Check what an author named ready before it counts: a pull request whose
     /// change touches a file under `.temet-work/` is refused. The part reports
     /// `event`, a [`crate::Event::PullRequestReady`], when none does.
@@ -467,6 +479,9 @@ impl Effect {
             }
             Self::RunCase { project, key } => format!("run the tests of case {key} of {project}"),
             Self::KeepCaseBody { project, key, .. } => format!("keep case {key} of {project}"),
+            Self::ReadOpened { issue, .. } => {
+                format!("read the files {issue}'s reviewer opened")
+            }
             Self::CheckReady { event } => match event.as_ref() {
                 crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
                 _ => "check a pull request is ready".to_string(),

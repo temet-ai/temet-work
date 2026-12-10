@@ -689,15 +689,33 @@ fn has_session(args: &[String]) -> ExitCode {
 /// line of JSON, or nothing. Exits 2 on bad arguments, 1 for a runtime this build lacks.
 fn agent_usage(args: &[String]) -> ExitCode {
     const USAGE: &str = "temet-work agent-usage RUNTIME [--folder PATH] [--started MS] \
-                         [--task-sha256 HEX] [--session-id ID]";
+                         [--task-sha256 HEX] [--session-id ID] [--opened] [--since MS]";
     let Some((runtime, mut rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
     let mut session = temet_work::AgentSession::default();
-    while let [flag, value, more @ ..] = rest {
+    let mut opened = false;
+    let mut since = 0;
+    while !rest.is_empty() {
+        if rest[0] == "--opened" {
+            opened = true;
+            rest = &rest[1..];
+            continue;
+        }
+        let [flag, value, more @ ..] = rest else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
         match flag.as_str() {
             "--folder" => session.folder = Some(value.into()),
+            "--since" => match value.parse() {
+                Ok(ms) => since = ms,
+                Err(_) => {
+                    eprintln!("--since takes milliseconds since 1970");
+                    return ExitCode::from(2);
+                }
+            },
             "--started" => match value.parse() {
                 Ok(ms) => session.started_ms = Some(ms),
                 Err(_) => {
@@ -718,7 +736,7 @@ fn agent_usage(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    match temet_work::agent_usage(runtime, &session) {
+    match temet_work::agent_usage(runtime, &session, opened.then_some(since)) {
         Ok(Some(line)) => output(&line),
         Ok(None) => ExitCode::SUCCESS,
         Err(e) => {

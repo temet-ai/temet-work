@@ -441,10 +441,14 @@ pub struct AgentSession {
 }
 
 /// The latest reading of an agent's session for the runtime `runtime`, from the
-/// runtime's own files, as one line of JSON with the `session_id`; `None` when they say
-/// nothing. Reads only the token counts and the id, and writes nothing.
+/// runtime's own files as JSON, or the files opened since `opened_since`.
+/// None when unread; writes nothing.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
-pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<String>, String> {
+pub fn agent_usage(
+    runtime: &str,
+    session: &AgentSession,
+    opened_since: Option<u64>,
+) -> Result<Option<String>, String> {
     #[cfg(feature = "harness")]
     {
         let session = harness::Session {
@@ -454,6 +458,11 @@ pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<Strin
             session_id: session.session_id.clone(),
         };
         let part = harnesses();
+        if let Some(since) = opened_since {
+            return Ok(part
+                .opened(runtime, &session, since)?
+                .map(|opened| serde_json::json!({"opened": opened}).to_string()));
+        }
         let reading = part.usage(runtime, &session)?;
         let found = part.found_session_id(runtime, &session)?;
         let mut line = match reading {

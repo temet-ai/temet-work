@@ -215,6 +215,9 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
     );
     w.apply(&wstarted("reviewer-1", Role::Reviewer, "1"));
     let approved = w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: wi("1"),
         round: 1,
         verdict: Verdict::Approve,

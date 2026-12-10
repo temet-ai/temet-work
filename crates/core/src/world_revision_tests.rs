@@ -214,6 +214,9 @@ fn the_head_a_ready_brings_starts_the_round_and_is_not_a_change_inside_it() {
     let (mut w, _) = in_review();
     w.apply(&head(HEAD_1));
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 1,
         verdict: Verdict::Block {
@@ -264,6 +267,9 @@ fn an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it() {
     let (mut w, _) = in_review();
     w.apply(&head(HEAD_1));
     let effects = w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 1,
         verdict: Verdict::Approve,

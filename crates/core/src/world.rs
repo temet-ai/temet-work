@@ -599,6 +599,30 @@ impl World {
             }
             _ => (),
         }
+        let reviewing = match event {
+            Event::AgentStarted {
+                issue: Some(issue),
+                role: Role::Reviewer,
+                ..
+            }
+            | Event::Told { issue, .. } => Some(issue),
+            Event::Briefed { agent, issue }
+                if self
+                    .agents
+                    .get(agent)
+                    .is_some_and(|a| a.role == Role::Reviewer) =>
+            {
+                Some(issue)
+            }
+            _ => None,
+        };
+        if let Some(i) = reviewing.and_then(|id| self.issues.get_mut(id))
+            && matches!(i.stage, Stage::InReview { .. })
+            && i.told
+            && let Some(report) = i.tests.as_mut().filter(|t| t.round == i.round)
+        {
+            report.started_ms.get_or_insert(at_ms);
+        }
         if let Some(n) = new_note.and_then(|id| self.notes.get(&id))
             && n.session.is_some()
         {
@@ -1518,6 +1542,11 @@ impl World {
                         if !i.review_waived {
                             i.tests = Some(TestReport {
                                 round,
+                                size: tests
+                                    .as_ref()
+                                    .map(|t| t.size.clone())
+                                    .filter(|s| !s.is_empty()),
+                                started_ms: None,
                                 changes: tests.as_ref().map(|t| t.changes.clone()),
                                 base: tests
                                     .as_ref()
@@ -1573,6 +1602,9 @@ impl World {
                 verdict,
                 failed,
                 open,
+                size,
+                opened,
+                took_ms,
             } => {
                 let person = self.person_merges(issue);
                 let one_round = self.one_round();
@@ -1604,6 +1636,9 @@ impl World {
                     };
                     let tests = i.tests.clone().filter(|t| t.round == *round);
                     i.reviews.push(Review {
+                        size: size.clone(),
+                        opened: opened.clone(),
+                        took_ms: *took_ms,
                         round: *round,
                         reviewer,
                         approve: !blocks,
@@ -2099,6 +2134,8 @@ impl World {
                         i.set_checks(CheckState::Running);
                         i.tests = Some(TestReport {
                             round,
+                            size: None,
+                            started_ms: None,
                             changes: None,
                             base: None,
                             head: first.and_then(|r| i.heads.get(&r).cloned()),
@@ -3632,6 +3669,9 @@ impl World {
                 .or_insert_with(|| before.to_string());
         }
         i.forget_checks();
+        if let Some(report) = &mut i.tests {
+            report.size = None;
+        }
         i.told = false;
         i.tells_from = at;
         i.fix.clear();

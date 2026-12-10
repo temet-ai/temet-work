@@ -6,8 +6,8 @@ use super::*;
 use crate::brief::{self, Workplace};
 use crate::model::Check;
 use crate::tests_changed::{
-    BugRun, ReadyTests, RunOutcome, TestChange, TestChangeKind, TestReport, TestRun, is_test_path,
-    tail,
+    BugRun, ChangeSize, ReadyTests, RunOutcome, TestChange, TestChangeKind, TestReport, TestRun,
+    is_test_path, tail,
 };
 
 const BUG_TEST: &str = "grep -q fixed src/watch.txt";
@@ -39,10 +39,20 @@ fn ready(changes: Vec<TestChange>) -> Event {
         pulls: [(pid("watch"), "57".to_string())].into(),
         replies: Vec::new(),
         tests: Some(ReadyTests {
+            size: vec![change_size("watch")],
             changes,
             base: BASE.into(),
             head: HEAD.into(),
         }),
+    }
+}
+
+fn change_size(repo: &str) -> ChangeSize {
+    ChangeSize {
+        repo: pid(repo),
+        added: 23,
+        removed: 7,
+        files: 3,
     }
 }
 
@@ -269,6 +279,9 @@ fn the_round_keeps_and_the_reviewer_is_told_the_changed_tests_and_bug_test_runs_
     w.apply(&ready(vec![removed_test()]));
     w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
     w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round: 1,
         verdict: Verdict::Approve,
@@ -276,9 +289,15 @@ fn the_round_keeps_and_the_reviewer_is_told_the_changed_tests_and_bug_test_runs_
         open: None,
     });
     let review = w.issues[&watch_12()].reviews.last().expect("a review");
+    assert_eq!(review.reviewer, None);
+    assert_eq!(review.opened, None);
+    assert_eq!(review.took_ms, None);
+    assert!(w.issues[&watch_12()].review_ok);
     assert_eq!(
         review.tests,
         Some(TestReport {
+            size: Some(vec![change_size("watch")]),
+            started_ms: None,
             round: 1,
             changes: Some(vec![removed_test()]),
             base: Some(BASE.into()),
@@ -311,6 +330,28 @@ fn the_round_keeps_and_the_reviewer_is_told_the_changed_tests_and_bug_test_runs_
         "{task}"
     );
     assert!(!task.contains("bug test"), "no plan names one: {task}");
+    assert!(
+        task.contains("The change: +23 -7 lines in 3 files.\n"),
+        "{task}"
+    );
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.plan.as_mut().expect("plan").repos = vec![pid("watch"), pid("guild")];
+    i.tests
+        .as_mut()
+        .expect("report")
+        .size
+        .as_mut()
+        .expect("size")
+        .push(change_size("guild"));
+    let task = reviewer_brief(&w);
+    assert!(
+        task.contains("The change: watch: +23 -7 lines in 3 files.\n"),
+        "{task}"
+    );
+    assert!(
+        task.contains("The change: guild: +23 -7 lines in 3 files.\n"),
+        "{task}"
+    );
     let mut w = working(None);
     w.apply(&ready(vec![]));
     assert!(
@@ -375,6 +416,75 @@ fn the_round_keeps_and_the_reviewer_is_told_the_changed_tests_and_bug_test_runs_
         reviewer_brief(&w)
             .contains("The change's removed and skipped tests were not read for this round.\n")
     );
+    assert!(reviewer_brief(&w).contains("The change's size was not read for this round.\n"));
+    let mut w = working(None);
+    w.apply_at(100, &ready(vec![]));
+    w.apply_at(200, &ci_passed());
+    w.apply_at(
+        300,
+        &on_watch_12(started("reviewer-1", Role::Reviewer, "12")),
+    );
+    let began = |w: &World| {
+        w.issues[&watch_12()]
+            .tests
+            .as_ref()
+            .expect("report")
+            .started_ms
+    };
+    assert_eq!(began(&w), Some(300));
+    w.apply_at(
+        400,
+        &Event::ReviewFinished {
+            issue: watch_12(),
+            round: 1,
+            verdict: Verdict::Block {
+                points: vec!["the bell rings twice".into()],
+            },
+            failed: None,
+            open: None,
+            size: None,
+            opened: None,
+            took_ms: None,
+        },
+    );
+    w.apply_at(500, &ready(vec![]));
+    assert_eq!(began(&w), None);
+    w.apply_at(600, &ci_passed());
+    w.apply_at(
+        700,
+        &Event::Told {
+            issue: watch_12(),
+            upto: 0,
+        },
+    );
+    assert_eq!(began(&w), Some(700));
+    w.apply_at(
+        800,
+        &Event::Told {
+            issue: watch_12(),
+            upto: 0,
+        },
+    );
+    assert_eq!(began(&w), Some(700));
+    let restored = World::from_loaded(w.objects(), w.catalog.clone());
+    assert_eq!(began(&restored), Some(700));
+    let mut w = working(None);
+    w.apply(&ready(vec![]));
+    w.apply(&ci_passed());
+    assert!(w.issues[&watch_12()].tests.as_ref().unwrap().size.is_some());
+    w.issues
+        .get_mut(&watch_12())
+        .unwrap()
+        .heads
+        .insert(pid("watch"), HEAD.into());
+    w.apply(&Event::PullHead {
+        issue: watch_12(),
+        repo: pid("watch"),
+        number: "57".into(),
+        head: "d".repeat(40),
+    });
+    assert_eq!(w.issues[&watch_12()].tests.as_ref().unwrap().size, None);
+    assert!(reviewer_brief(&w).contains("The change's size was not read for this round."));
 }
 
 #[test]

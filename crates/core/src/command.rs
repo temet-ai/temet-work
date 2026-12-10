@@ -2512,6 +2512,14 @@ impl World {
                     verdict,
                     failed: Some(failed),
                     open: Some(open),
+                    size: self
+                        .issues
+                        .get(issue)
+                        .and_then(|i| i.tests.as_ref())
+                        .filter(|t| t.round == round)
+                        .and_then(|t| t.size.clone()),
+                    opened: None,
+                    took_ms: None,
                 }
             }
             Command::Settings { target, .. } => {
@@ -5782,6 +5790,9 @@ mod ready_in_several_repositories {
                 tests: None,
             });
             w.apply(&Event::ReviewFinished {
+                size: None,
+                opened: None,
+                took_ms: None,
                 issue: gld(),
                 round: 1,
                 verdict: Verdict::Block {
