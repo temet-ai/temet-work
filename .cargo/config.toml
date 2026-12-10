@@ -13,6 +13,12 @@ TZ = { value = "UTC", force = true }
 # Each test makes a database of its own on it and drops it after.
 TEMET_WORK_TEST_DATABASE = "postgres://postgres@127.0.0.1:5433/postgres"
 
+# Compile through sccache when it is installed (scripts/rustc-wrapper), so a new
+# worktree reuses the dependencies other checkouts on the machine compiled. A path
+# here is relative to this repository's top. RUSTC_WRAPPER in the environment wins.
+[build]
+rustc-wrapper = "scripts/rustc-wrapper"
+
 # Link with mold on Linux (needs `pacman -S mold` / `apt install mold`, and
 # rui314/setup-mold in CI). The Mac keeps its linker.
 [target.x86_64-unknown-linux-gnu]
