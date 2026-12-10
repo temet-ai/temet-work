@@ -371,6 +371,7 @@ fn merging() -> Logged {
 fn done() -> Logged {
     let mut l = merging();
     l.apply(Event::Merged {
+        commit: None,
         issue: twelve(),
         repo: Some(pid("watch")),
     });
@@ -650,6 +651,7 @@ fn guild_half_merged() -> Logged {
         open: Some(vec![]),
     });
     l.apply(Event::Merged {
+        commit: None,
         issue: gld(),
         repo: Some(pid("ui")),
     });

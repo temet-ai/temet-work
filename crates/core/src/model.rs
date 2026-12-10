@@ -198,6 +198,9 @@ pub struct Issue {
     /// tracker closed and later reopened is worked again; one the loop closed
     /// stays closed.
     pub closed_by_loop: bool,
+    /// Repositories whose commands must pass before this issue closes.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub after_merge: std::collections::BTreeSet<ProjectId>,
     /// Whether the loop has known it open. One it first heard of closed was
     /// never open here, and the status page does not list it as done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1421,6 +1424,9 @@ pub struct Project {
     /// names one.
     #[serde(default)]
     pub listed: (String, String),
+    /// The running, waiting and failed commands after merges.
+    #[serde(default, skip_serializing_if = "crate::after_merge::Queue::is_empty")]
+    pub after_merge: crate::after_merge::Queue,
 }
 
 /// The state of a project's channel: where its tracker or code host pushes

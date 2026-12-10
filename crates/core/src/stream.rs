@@ -170,7 +170,8 @@ impl World {
             | E::AgentStoppedByPerson { agent: a }
             | E::AgentAccount { agent: a, .. }
             | E::AgentVariant { agent: a, .. } => agent(a),
-            E::ProjectFileRead { project: p, .. }
+            E::AfterMergeRan { project: p, .. }
+            | E::ProjectFileRead { project: p, .. }
             | E::Landed { project: p, .. }
             | E::ProjectRemoved { project: p }
             | E::ProjectAdded { project: p, .. }

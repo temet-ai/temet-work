@@ -277,6 +277,7 @@ fn a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan() {
     let mut l = merging();
     let mut snapshot = Snapshot::of(&l.w);
     l.apply(Event::Merged {
+        commit: None,
         issue: twelve(),
         repo: Some(pid("watch")),
     });

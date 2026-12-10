@@ -241,6 +241,7 @@ impl Run {
     fn merge(&mut self) {
         assert_eq!(self.w.issues[&watch44()].stage, Stage::Merging);
         self.apply(Event::Merged {
+            commit: None,
             issue: watch44(),
             repo: None,
         });

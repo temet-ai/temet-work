@@ -1,0 +1,301 @@
+//! Execution of project commands in dedicated worktrees at merged commits.
+
+use crate::{Called, Program, RunnerError, Runners};
+use std::time::Duration;
+use temet_work_core::ids::ProjectId;
+use temet_work_core::model::Role;
+use temet_work_core::settings::Scope;
+use temet_work_core::{Event, Outcome, World};
+
+const SCRIPT: &str = r#"checkout=$1
+path=$2
+commit=$3
+command=$4
+limit=$5
+[ -n "$commit" ] || fail 'the merge commit is unknown'
+exclude_worktrees "$checkout" "$(dirname "$path")"
+run 'fetch the merged commit' git -C "$checkout" fetch --quiet origin
+if ! worktree_of "$checkout" "$path"; then
+    [ ! -e "$path" ] || fail 'the after-merge path is not a worktree of this checkout'
+    run 'make the after-merge worktree' git -C "$checkout" worktree add --quiet --detach "$path" "$commit"
+fi
+cd "$path" || fail 'cannot enter the after-merge worktree'
+gitdir=$(git rev-parse --absolute-git-dir) || fail 'cannot find the worktree metadata'
+result=$gitdir/after-merge-result
+if [ -f "$result" ] && [ "$(head -n 1 "$result")" = "$commit" ]; then
+    tail -n +2 "$result"
+    exit 0
+fi
+lock=$gitdir/after-merge-running
+if ! mkdir "$lock" 2>/dev/null; then
+    holder=$(cat "$lock/pid" 2>/dev/null || true)
+    [ -n "$holder" ] || fail 'an earlier after-merge command may still be running'
+    kill -0 "$holder" 2>/dev/null && fail 'an earlier after-merge command is still running'
+    previous=$(cat "$lock/commit" 2>/dev/null || true)
+    printf '%s\ncommand interrupted before its result was recorded\n@@after-merge-exit 1\n' "$previous" >"$result"
+    rm -rf "$lock"
+    if [ "$previous" = "$commit" ]; then tail -n +2 "$result"; exit 0; fi
+    mkdir "$lock" 2>/dev/null || fail 'another after-merge command took the worktree'
+fi
+echo $$ >"$lock/pid"
+printf '%s\n' "$commit" >"$lock/commit"
+trap 'rm -rf "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+run 'checkout the merged commit' git checkout --quiet --force --detach "$commit"
+run 'clean the after-merge worktree' git clean -fdq
+log=$gitdir/after-merge-output
+late=$gitdir/after-merge-timeout
+rm -f "$late"
+if command -v ionice >/dev/null 2>&1; then
+    nice -n 19 ionice -c 3 sh -c "$command" sh "$commit" >"$log" 2>&1 </dev/null &
+else
+    nice -n 19 sh -c "$command" sh "$commit" >"$log" 2>&1 </dev/null &
+fi
+pid=$!
+(
+    sleep "$limit" &
+    echo $! >"$lock/sleep"
+    wait $!
+    if [ -d "$lock" ] && [ ! -f "$lock/done" ]; then
+        : >"$late"
+        pkill -KILL -P "$pid" 2>/dev/null || true
+        kill -KILL "$pid" 2>/dev/null || true
+    fi
+) >/dev/null 2>&1 &
+watch=$!
+wait "$pid"
+code=$?
+: >"$lock/done"
+sleeper=$(cat "$lock/sleep" 2>/dev/null || true)
+[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null || true
+kill "$watch" 2>/dev/null || true
+if [ -f "$late" ]; then
+    printf '\ncommand timed out after %s seconds\n' "$limit" >>"$log"
+    code=124
+fi
+{
+    printf '%s\n' "$commit"
+    tail -n 30 "$log" | tail -c 4096
+    printf '\n@@after-merge-exit %s\n' "$code"
+} >"$result.tmp"
+mv "$result.tmp" "$result"
+tail -n +2 "$result"
+"#;
+
+fn program(checkout: &str, path: &str, commit: &str, command: &str, minutes: u64) -> Program {
+    crate::prepare::script(
+        SCRIPT,
+        &[
+            checkout,
+            path,
+            commit,
+            command,
+            &minutes.saturating_mul(60).to_string(),
+        ],
+        true,
+    )
+}
+
+pub(crate) fn result(result: Result<String, RunnerError>) -> (bool, String) {
+    match result {
+        Ok(text) => match text.rsplit_once("\n@@after-merge-exit ") {
+            Some((tail, code)) => (
+                code.trim() == "0",
+                temet_work_core::tests_changed::tail(tail),
+            ),
+            None => (false, temet_work_core::tests_changed::tail(&text)),
+        },
+        Err(error) => (
+            false,
+            temet_work_core::tests_changed::tail(&error.to_string()),
+        ),
+    }
+}
+
+impl Runners {
+    pub(crate) fn run_after_merge(&mut self, world: &World, project: &ProjectId) -> Outcome {
+        let Some(run) = world
+            .projects
+            .get(project)
+            .and_then(|p| p.after_merge.running.clone())
+        else {
+            return Outcome::done();
+        };
+        let key = (project.clone(), run.commit.clone());
+        if self.after_merges.contains(&key) {
+            return Outcome::done();
+        }
+        let failed = |why: String| Outcome::Done {
+            events: vec![Event::AfterMergeRan {
+                project: project.clone(),
+                commit: run.commit.clone(),
+                passed: false,
+                tail: why,
+            }],
+            effects: Vec::new(),
+        };
+        let runner = match self.pick(world, &Scope::Project(project.clone()), Role::Author) {
+            Ok(runner) => runner,
+            Err(why) => return failed(why),
+        };
+        let mut commands = Vec::new();
+        for (n, command) in run.commands.iter().enumerate() {
+            let Some(checkout) = world.checkout_on(project, &command.on) else {
+                return failed(format!("no checkout for {project} on {}", command.on));
+            };
+            let path = format!(
+                "{}/after-merge-{n}",
+                world.worktrees_root(project, &checkout.path)
+            );
+            commands.push((
+                command.on.clone(),
+                program(
+                    &checkout.path,
+                    &path,
+                    &run.commit,
+                    &command.command,
+                    command.timeout_minutes,
+                ),
+                Duration::from_secs(
+                    command
+                        .timeout_minutes
+                        .saturating_mul(60)
+                        .saturating_add(600),
+                ),
+            ));
+        }
+        self.after_merges.insert(key);
+        let held = std::sync::Arc::clone(&self.adapters[runner].runner);
+        let project = project.clone();
+        let lost = (project.clone(), run.commit.clone());
+        Outcome::later(temet_work_core::Work::blocking_or(
+            move || {
+                let mut output = Ok(String::new());
+                for (machine, program, limit) in commands {
+                    output = held.exec_within(
+                        (machine.0 != temet_work_core::world::LOCAL).then_some(machine.0.as_str()),
+                        &program,
+                        limit,
+                    );
+                    if !result(output.clone()).0 {
+                        break;
+                    }
+                }
+                Called::AfterMerge {
+                    project,
+                    commit: run.commit,
+                    result: output,
+                }
+            },
+            move |why| Called::AfterMerge {
+                project: lost.0,
+                commit: lost.1,
+                result: Err(crate::panicked(why)),
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{Call, FakeRunner};
+    use std::collections::BTreeSet;
+    use temet_work_core::ids::{FolderId, MachineId};
+    use temet_work_core::model::FolderKind;
+    use temet_work_core::{Effect, Part, Work};
+
+    fn world() -> (World, ProjectId) {
+        let mut w = World::default();
+        let p = ProjectId::new("watch");
+        w.apply(&Event::ProjectAdded {
+            project: p.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new("watch"),
+            project: p.clone(),
+            machine: MachineId::new("morpork"),
+            path: "/srv/watch".into(),
+            kind: FolderKind::Main,
+        });
+        w.projects.get_mut(&p).expect("project").after_merge.running =
+            Some(temet_work_core::after_merge::Run {
+                commit: "c0ffee".into(),
+                issues: BTreeSet::new(),
+                commands: vec![temet_work_core::flow::Run {
+                    command: "make deploy".into(),
+                    on: MachineId::new("morpork"),
+                    timeout_minutes: 1,
+                }],
+            });
+        (w, p)
+    }
+
+    fn work(out: Outcome) -> Work {
+        match out {
+            Outcome::Later { work, .. } => work,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn after_merge_exec_is_deduplicated_until_the_result_and_failures_are_reported() {
+        let (mut w, p) = world();
+        let fake = FakeRunner::default().prints("-c", "deployed\n@@after-merge-exit 0\n");
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake.clone()));
+        let effect = Effect::RunAfterMerge { project: p.clone() };
+        let first = work(part.carry_out(&effect, &w, 0));
+        for _ in 0..5 {
+            assert_eq!(part.carry_out(&effect, &w, 0), Outcome::done());
+        }
+        let result = first.wait();
+        for _ in 0..5 {
+            assert_eq!(part.carry_out(&effect, &w, 0), Outcome::done());
+        }
+        {
+            let calls = calls.lock().expect("calls");
+            assert_eq!(calls.len(), 1);
+            let Call::Exec { machine, program } = &calls[0] else {
+                panic!("exec")
+            };
+            assert_eq!(machine.as_deref(), Some("morpork"));
+            assert!(program.argv.iter().any(|a| a == "c0ffee"));
+            assert!(
+                program
+                    .argv
+                    .iter()
+                    .any(|a| a == "/srv/watch/.claude/worktrees/after-merge-0")
+            );
+            assert!(program.argv[2].contains("nice -n 19"));
+            assert!(program.argv[2].contains("ionice -c 3"));
+            assert!(program.argv[2].contains("sh -c \"$command\" sh \"$commit\""));
+        }
+        assert!(
+            matches!(part.settled(result, &w, 0), Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: true, .. }]))
+        );
+        w.projects
+            .get_mut(&p)
+            .expect("project")
+            .after_merge
+            .running
+            .as_mut()
+            .expect("run")
+            .commit = "decaf".into();
+        let next = work(part.carry_out(&effect, &w, 0)).wait();
+        assert_eq!(calls.lock().expect("calls").len(), 2);
+        part.settled(next, &w, 0);
+        for why in ["command timed out", "machine was lost"] {
+            let _ = fake.clone().exec_fails(RunnerError::Other(why.into()));
+            let result = work(part.carry_out(&effect, &w, 0)).wait();
+            assert!(
+                matches!(part.settled(result, &w, 0), Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: false, tail, .. }] if tail.contains(why)))
+            );
+        }
+    }
+}

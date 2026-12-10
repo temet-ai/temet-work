@@ -459,7 +459,14 @@ fn mark(i: &Issue) -> u64 {
         .hash(&mut h);
     (i.review_ok, i.checks_ok, &i.pulls, &i.merged, i.fix.len()).hash(&mut h);
     (&i.branches, &i.closed, i.main_red.len()).hash(&mut h);
-    (i.told, i.fix_keeps_round, i.round, i.closed_by_loop).hash(&mut h);
+    (
+        i.told,
+        i.fix_keeps_round,
+        i.round,
+        i.closed_by_loop,
+        &i.after_merge,
+    )
+        .hash(&mut h);
     let replies: usize = i.reviews.iter().map(|r| r.replies.len()).sum();
     (i.has_merged, i.review_waived, i.reviews.len(), replies).hash(&mut h);
     for c in i.plan.iter().flat_map(|p| &p.checks) {
@@ -536,6 +543,11 @@ impl World {
         self.note_limit(before, Some(at_ms));
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
+        if matches!(event, Event::AfterMergeRan { .. }) {
+            for note in self.notes.values_mut().filter(|n| n.at == self.applied) {
+                note.at_ms = at_ms;
+            }
+        }
         if *event == Event::Held && self.held_since.is_none() {
             self.held_since = Some(at_ms);
         }
@@ -805,6 +817,7 @@ impl World {
                         repo: String::new(),
                         leaving: false,
                         listed: Default::default(),
+                        after_merge: Default::default(),
                     });
                 p.tracker = tracker.clone();
                 p.name = name.clone();
@@ -976,6 +989,7 @@ impl World {
                     fix_keeps_round: false,
                     round: 0,
                     closed_by_loop: false,
+                    after_merge: Default::default(),
                     was_open: false,
                     has_merged: false,
                     review_waived: false,
@@ -1980,10 +1994,37 @@ impl World {
                     e.result = Some((**result).clone());
                 }
             }
-            Event::Merged { issue, repo } => {
+            Event::AfterMergeRan {
+                project,
+                commit,
+                passed,
+                tail,
+            } => {
+                out.extend(self.after_merge_ran(project, commit, *passed, tail));
+            }
+            Event::Merged {
+                issue,
+                repo,
+                commit,
+            } => {
                 let person = self.person_merges(issue);
                 let overturned = self.overturned_on(issue);
                 let at = self.applied;
+                if self
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.stage == Stage::Merging)
+                {
+                    let project = repo.as_ref().unwrap_or(&issue.project);
+                    if !self.issues[issue].merged.contains(project) {
+                        self.queue_after_merge(
+                            issue,
+                            project,
+                            commit.as_deref().unwrap_or(""),
+                            &mut out,
+                        );
+                    }
+                }
                 let repos = self
                     .issues
                     .get(issue)
@@ -2003,8 +2044,11 @@ impl World {
                         .iter()
                         .all(|r| i.merged.contains(r) || !i.pulls.contains_key(r))
                     {
-                        i.stage = Stage::Done;
-                        i.closed_by_loop = true;
+                        let close = i.after_merge.is_empty();
+                        if close {
+                            i.stage = Stage::Done;
+                        }
+                        i.closed_by_loop = close;
                         i.settle_approvals(Outcome::Merged);
                         i.settle_blocks(Outcome::Overruled);
                         i.measured = Some(crate::model::Measured {
@@ -2013,9 +2057,11 @@ impl World {
                             at,
                         });
                         let folders = i.take_folders();
-                        out.push(Effect::Close {
-                            issue: issue.clone(),
-                        });
+                        if close {
+                            out.push(Effect::Close {
+                                issue: issue.clone(),
+                            });
+                        }
                         self.owe_switch_backs(issue, &folders);
                         out.extend(
                             self.stop(issue, &[Role::Author, Role::Reviewer, Role::Arbiter]),
@@ -2983,6 +3029,7 @@ impl World {
         out.start.extend(self.missing_investigators());
         out.start.extend(self.missing_analysts());
         out.start.extend(self.missing_closes());
+        out.start.extend(self.after_merge_again());
         out.start.extend(self.missing_cases());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
             if let Some(round) = self.bug_test_due(i)
@@ -2995,6 +3042,15 @@ impl World {
             }
             let id = i.id.clone();
             let finishing = match i.stage {
+                Stage::Merging
+                    if !i.after_merge.is_empty()
+                        && self
+                            .repos_of(i)
+                            .iter()
+                            .all(|r| i.merged.contains(r) || !i.pulls.contains_key(r)) =>
+                {
+                    continue;
+                }
                 Stage::Merging if self.person_merges(&id) => {
                     continue;
                 }
@@ -3209,6 +3265,9 @@ impl World {
         let Some(i) = agent.issue.as_ref().and_then(|id| self.issues.get(id)) else {
             return false;
         };
+        if !i.after_merge.is_empty() && i.pulls.keys().all(|p| i.merged.contains(p)) {
+            return true;
+        }
         if self.before_move(agent) {
             return true;
         }

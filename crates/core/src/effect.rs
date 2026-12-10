@@ -162,6 +162,16 @@ pub enum Effect {
         /// The issue.
         issue: IssueId,
     },
+    /// Run the project's pending commands at its merged commit.
+    RunAfterMerge {
+        /// The project.
+        project: ProjectId,
+    },
+    /// Reopen the issue after a command failed.
+    Reopen {
+        /// The issue.
+        issue: IssueId,
+    },
     /// Close the issue in its tracker.
     Close {
         /// The issue.
@@ -444,6 +454,8 @@ impl Effect {
                 format!("read what {from} left on the pull requests of {issue}")
             }
             Self::Merge { issue } => format!("merge {issue}"),
+            Self::RunAfterMerge { project } => format!("run after merge of {project}"),
+            Self::Reopen { issue } => format!("reopen {issue} in its tracker"),
             Self::Close { issue } => format!("close {issue} in its tracker"),
             Self::ReadIssue { issue } => format!("read {issue} from its tracker"),
             Self::ReleaseFolder { folder } => format!("release folder {folder}"),

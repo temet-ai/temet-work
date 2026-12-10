@@ -144,6 +144,7 @@ impl Finish {
     fn event(self) -> Event {
         match self {
             Self::Merged => Event::Merged {
+                commit: None,
                 issue: issue("3"),
                 repo: None,
             },

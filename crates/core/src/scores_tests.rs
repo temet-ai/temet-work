@@ -517,6 +517,7 @@ fn issue_a(log: &mut Log) {
     log.verdict(&a, true);
     log.checks(&a, true);
     log.log(Event::Merged {
+        commit: None,
         issue: a.clone(),
         repo: None,
     });
@@ -1118,6 +1119,7 @@ fn a_merge_reverted_within_14_days_reads_reverted_and_both_are_unknown_before_th
     log.verdict(&a(), true);
     log.checks(&a(), true);
     log.log(Event::Merged {
+        commit: None,
         issue: a(),
         repo: None,
     });

@@ -515,6 +515,7 @@ mod tests {
             fix_keeps_round: false,
             round: 2,
             closed_by_loop: false,
+            after_merge: Default::default(),
             was_open: true,
             has_merged: false,
             review_waived: false,

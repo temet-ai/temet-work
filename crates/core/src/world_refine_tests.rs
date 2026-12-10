@@ -574,6 +574,7 @@ fn a_send_during_work_stops_its_agents_and_drops_its_pull_request_until_a_merge_
         on_main: Vec::new(),
     });
     let next = [Event::Merged {
+        commit: None,
         issue: issue("1"),
         repo: None,
     }];

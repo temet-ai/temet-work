@@ -59,6 +59,9 @@ fn checks() -> Event {
 
 fn reviewed(round: u8, verdict: Verdict) -> Event {
     Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
         issue: watch_12(),
         round,
         verdict,
@@ -144,6 +147,7 @@ fn rows() -> Vec<(u64, Event)> {
         (
             8_000,
             Event::Merged {
+                commit: None,
                 issue: watch_12(),
                 repo: None,
             },

@@ -266,6 +266,7 @@ impl Run {
         });
         assert_eq!(self.w.issues[&rota(key)].stage, Stage::Merging);
         let merged = self.apply(Event::Merged {
+            commit: None,
             issue: rota(key),
             repo: None,
         });
@@ -500,6 +501,7 @@ fn a_held_path_is_never_given_to_a_second_issue() {
         open: None,
     });
     effects.extend(run.apply(Event::Merged {
+        commit: None,
         issue: rota("12"),
         repo: None,
     }));

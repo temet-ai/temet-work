@@ -1445,6 +1445,7 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
         merge(&mut part, &mut w, 60_000),
         Outcome::Done {
             events: vec![Event::Merged {
+                commit: None,
                 issue: watch_12(),
                 repo: Some(watch_project()),
             }],
@@ -1496,6 +1497,7 @@ fn a_merge_merges_only_the_head_review_judged_and_reports_a_newer_one() {
         carry_out_here(&mut part, &merge, &w, 0),
         Outcome::Done {
             events: vec![Event::Merged {
+                commit: None,
                 issue: watch_12(),
                 repo: Some(watch_project()),
             }],
@@ -1561,6 +1563,7 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
         carry_out_here(&mut part, &Effect::Merge { issue: watch_12() }, &w, 0),
         Outcome::Done {
             events: vec![Event::Merged {
+                commit: None,
                 issue: watch_12(),
                 repo: Some(watch_project()),
             }],

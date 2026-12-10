@@ -127,6 +127,7 @@ fn the_pull_request_a_person_merged_finishes_the_issue_but_a_tracker_close_befor
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
     let effects = w.apply(&Event::Merged {
+        commit: None,
         issue: watch_12(),
         repo: Some(pid("watch")),
     });
@@ -149,6 +150,7 @@ fn the_pull_request_a_person_merged_finishes_the_issue_but_a_tracker_close_befor
     assert_eq!(i.stage, Stage::Merging);
     assert!(!i.closed_by_a_person());
     let effects = w.apply(&Event::Merged {
+        commit: None,
         issue: watch_12(),
         repo: Some(pid("watch")),
     });

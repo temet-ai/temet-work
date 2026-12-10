@@ -217,6 +217,7 @@ fn a_person_stop_ends_the_agent_starts_no_fresh_one_and_leaves_other_agents_the_
             .contains(&Effect::Merge { issue: issue("1") })
     );
     let merged = w.apply(&Event::Merged {
+        commit: None,
         issue: issue("1"),
         repo: None,
     });
