@@ -1,5 +1,5 @@
 //! The time a program run to its end is given, against a stand-in core on a
-//! Unix socket in a temporary folder that answers every `machine.exec` at once.
+//! Unix socket in a temporary folder that answers every request at once.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -12,8 +12,9 @@ use herdr::runner::Herdr;
 use runner::{Program, Runner};
 use serde_json::{Value, json};
 
-/// The `timeout` and `on` of each `machine.exec` the stand-in was sent.
-type Asked = Arc<Mutex<Vec<(Value, Value)>>>;
+/// The method, `timeout` and `on` of each request the stand-in was sent, with
+/// the labels of a `terminal.run`.
+type Asked = Arc<Mutex<Vec<(String, Value, Value, Value)>>>;
 
 /// `done` and a line break, in base64.
 const DONE: &str = "ZG9uZQo=";
@@ -24,17 +25,25 @@ fn answer(stream: UnixStream, asked: &Asked) {
     };
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let request: Value = serde_json::from_str(&line).unwrap_or_default();
-        let result = match request["method"].as_str().unwrap_or_default() {
+        let method = request["method"].as_str().unwrap_or_default();
+        let params = &request["params"];
+        if !matches!(method, "events.subscribe" | "hello") {
+            asked.lock().expect("lock").push((
+                method.to_string(),
+                params["timeout"].clone(),
+                params["on"].clone(),
+                params["labels"].clone(),
+            ));
+        }
+        let result = match method {
             "events.subscribe" => json!({"seq": 0, "terminals": []}),
             "machine.exec" => {
-                let params = &request["params"];
-                asked
-                    .lock()
-                    .expect("lock")
-                    .push((params["timeout"].clone(), params["on"].clone()));
                 json!({"code": 0, "signal": null, "stderr": "", "stdout": DONE,
                        "timed_out": false, "truncated": false, "ms": 9})
             }
+            "terminal.run" => json!({"address": "t7", "state": "live"}),
+            "terminal.wait" => json!({"terminal": "t7", "ended": true, "reason": "exit",
+                                      "exit_code": 0, "signal": null, "turn": 0, "children": []}),
             _ => json!({}),
         };
         let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
@@ -68,11 +77,11 @@ fn stand_in(case: &str) -> (PathBuf, Asked, Herdr) {
 }
 
 #[test]
-fn a_program_given_longer_is_sent_that_time_within_the_cores_600_seconds() {
+fn a_program_given_up_to_600_seconds_is_sent_that_time_and_one_given_longer_runs_in_a_terminal() {
     let (folder, asked, herdr) = stand_in("within");
     let program = Program {
         argv: ["sh", "-c", "echo done"].map(String::from).to_vec(),
-        env: vec![],
+        env: vec![("TEMET_WORK_COMMIT".into(), "c0ffee".into())],
     };
     let answers = [
         herdr.exec_within(Some("mac"), &program, Duration::from_secs(600)),
@@ -84,13 +93,26 @@ fn a_program_given_longer_is_sent_that_time_within_the_cores_600_seconds() {
     for a in &answers {
         assert_eq!(a, &Ok("done\n".to_string()));
     }
+    let exec =
+        |timeout: u64, on: Value| ("machine.exec".to_string(), json!(timeout), on, Value::Null);
+    let terminal = |method: &str, timeout: Value, labels: Value| {
+        (method.to_string(), timeout, Value::Null, labels)
+    };
     assert_eq!(
         *asked.lock().expect("lock"),
         [
-            (json!(600), json!("mac")),
-            (json!(600), Value::Null),
-            (json!(8), Value::Null),
-            (json!(8), Value::Null),
+            exec(600, json!("mac")),
+            terminal(
+                "terminal.run",
+                Value::Null,
+                json!({"exec": "sh", "commit": "c0ffee"})
+            ),
+            terminal("terminal.wait", json!(60.0), Value::Null),
+            terminal("terminal.kill", Value::Null, Value::Null),
+            terminal("terminal.rm", Value::Null, Value::Null),
+            exec(8, Value::Null),
+            exec(8, Value::Null),
+            exec(8, Value::Null),
         ]
     );
 }

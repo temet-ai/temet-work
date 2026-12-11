@@ -735,7 +735,160 @@ const EXEC_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 /// it counts as dead.
 const EVENTS_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// The longest single `terminal.wait` while a program runs in a terminal of its own.
+const WAIT_SLICE: Duration = Duration::from_secs(60);
+
+/// Runs the program after `$1` with closed input, its output and errors in
+/// `$1.out` and `$1.err`, made new and readable by its owner only.
+const IN_FILES: &str =
+    r#"umask 077; set -C; f=$1; shift; exec "$@" </dev/null >"$f.out" 2>"$f.err""#;
+
+/// Prints `$1.out`, sends `$1.err` to standard error, and removes both.
+const READ_FILES: &str = r#"cat -- "$1.err" >&2 2>/dev/null; cat -- "$1.out" 2>/dev/null; rm -f -- "$1.out" "$1.err"; exit 0"#;
+
+/// A path under `/tmp` no other run of this daemon uses, for a program's output files.
+fn output_files() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "/tmp/temet-work-exec-{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// The `terminal.run` parameters for running `program` with its output in
+/// `files`: an `exec` label with its first word and one per `TEMET_WORK_*`
+/// variable, and no `owner` label, so the feed leaves it out.
+fn in_terminal_params(machine: Option<&str>, program: &Program, files: &str) -> Value {
+    let mut argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        IN_FILES.to_string(),
+        "sh".to_string(),
+        files.to_string(),
+    ];
+    argv.extend(program.argv.iter().cloned());
+    let mut labels = serde_json::Map::new();
+    if let Some(first) = program.argv.first() {
+        labels.insert("exec".into(), Value::String(first.clone()));
+    }
+    for (key, value) in &program.env {
+        if let Some(name) = key.strip_prefix("TEMET_WORK_") {
+            labels.insert(name.to_lowercase(), Value::String(value.clone()));
+        }
+    }
+    let mut params = exec_params(
+        machine,
+        &Program {
+            argv,
+            env: program.env.clone(),
+        },
+        Duration::ZERO,
+    );
+    if let Some(p) = params.as_object_mut() {
+        p.remove("timeout");
+        p.insert("labels".into(), Value::Object(labels));
+        p.insert("no_notify".into(), Value::Bool(true));
+        p.insert("no_parent".into(), Value::Bool(true));
+    }
+    params
+}
+
 impl Herdr {
+    /// Runs `program` in a terminal of its own for up to `limit`, as
+    /// `machine.exec` refuses more than `EXEC_TIMEOUT_MAX`. It kills the program at
+    /// `limit`, then removes the terminal and the output files on every outcome.
+    fn exec_in_terminal(
+        &self,
+        machine: Option<&str>,
+        program: &Program,
+        limit: Duration,
+    ) -> Result<String, RunnerError> {
+        let files = output_files();
+        let started = self
+            .request("terminal.run", in_terminal_params(machine, program, &files))
+            .map_err(rpc)
+            .and_then(|r| {
+                r.get("address")
+                    .and_then(Value::as_str)
+                    .map(|a| TerminalId(a.to_string()))
+                    .ok_or_else(|| {
+                        RunnerError::Other(
+                            "herdr-core gave no address for the program's terminal".into(),
+                        )
+                    })
+            });
+        let ended = match &started {
+            Ok(terminal) => {
+                let ended = self.wait_for_exit(terminal, limit);
+                let removed = self.stop(terminal);
+                ended.and_then(|exit| removed.map(|()| exit))
+            }
+            Err(_) => Ok(None),
+        };
+        let read = exec_params(
+            machine,
+            &Program {
+                argv: ["sh", "-c", READ_FILES, "sh", &files]
+                    .map(String::from)
+                    .to_vec(),
+                env: Vec::new(),
+            },
+            EXEC_TIMEOUT,
+        );
+        let read = self.request("machine.exec", read);
+        started?;
+        let exit = ended?;
+        let read = read.map_err(rpc)?;
+        let answer = json!({
+            "code": exit.as_ref().and_then(|e| e.get("exit_code")).cloned().unwrap_or(Value::Null),
+            "signal": exit.as_ref().and_then(|e| e.get("signal")).cloned().unwrap_or(Value::Null),
+            "stdout": read.get("stdout").cloned().unwrap_or_default(),
+            "stderr": read.get("stderr").cloned().unwrap_or_default(),
+            "timed_out": exit.is_none(),
+        });
+        exec_outcome(
+            self.build.as_deref(),
+            machine,
+            &program.argv,
+            limit,
+            Ok(answer),
+        )
+    }
+
+    /// Waits up to `limit` for the program in `terminal` to exit, in check-ins of
+    /// at most [`WAIT_SLICE`]: the core's answer, or `None` once `limit` passed.
+    fn wait_for_exit(
+        &self,
+        terminal: &TerminalId,
+        limit: Duration,
+    ) -> Result<Option<Value>, RunnerError> {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            let slice = left.min(WAIT_SLICE);
+            let answer = self
+                .request_within(
+                    "terminal.wait",
+                    json!({"terminal": terminal.0, "timeout": slice.as_secs_f64()}),
+                    slice + REQUEST_TIMEOUT,
+                )
+                .map_err(rpc)?;
+            if answer.get("reason").and_then(Value::as_str) == Some("exit") {
+                return Ok(Some(answer));
+            }
+            if answer.get("ended").and_then(Value::as_bool) == Some(true) {
+                std::thread::sleep(Duration::from_secs(1).min(left));
+            }
+        }
+    }
+
     /// Blocks until the subscription has reported `terminal` ended, removed or
     /// not known, until it ends itself, or until `limit` has passed.
     fn wait_for_end(&self, terminal: &str, limit: Duration) {
@@ -946,16 +1099,19 @@ impl Runner for Herdr {
         )
     }
 
-    /// Gives the program up to `limit`, from `EXEC_TIMEOUT` to
-    /// `EXEC_TIMEOUT_MAX`, and waits for the core's answer as much longer
-    /// than that as `exec` does.
+    /// Gives the program up to `limit`, at least `EXEC_TIMEOUT`, through
+    /// `machine.exec`; a limit over the core's `EXEC_TIMEOUT_MAX` runs it in a
+    /// terminal of its own ([`Herdr::exec_in_terminal`]).
     fn exec_within(
         &self,
         machine: Option<&str>,
         program: &Program,
         limit: Duration,
     ) -> Result<String, RunnerError> {
-        let limit = limit.clamp(EXEC_TIMEOUT, EXEC_TIMEOUT_MAX);
+        if limit > EXEC_TIMEOUT_MAX {
+            return self.exec_in_terminal(machine, program, limit);
+        }
+        let limit = limit.max(EXEC_TIMEOUT);
         let wait = limit + (REQUEST_TIMEOUT - EXEC_TIMEOUT);
         let result =
             self.request_within("machine.exec", exec_params(machine, program, limit), wait);

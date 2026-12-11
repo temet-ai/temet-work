@@ -82,8 +82,15 @@ mv "$result.tmp" "$result"
 tail -n +2 "$result"
 "#;
 
-fn program(checkout: &str, path: &str, commit: &str, command: &str, minutes: u64) -> Program {
-    crate::prepare::script(
+fn program(
+    project: &str,
+    checkout: &str,
+    path: &str,
+    commit: &str,
+    command: &str,
+    minutes: u64,
+) -> Program {
+    let mut program = crate::prepare::script(
         SCRIPT,
         &[
             checkout,
@@ -93,7 +100,12 @@ fn program(checkout: &str, path: &str, commit: &str, command: &str, minutes: u64
             &minutes.saturating_mul(60).to_string(),
         ],
         true,
-    )
+    );
+    program.env.extend([
+        ("TEMET_WORK_PROJECT".to_string(), project.to_string()),
+        ("TEMET_WORK_COMMIT".to_string(), commit.to_string()),
+    ]);
+    program
 }
 
 pub(crate) fn result(result: Result<String, RunnerError>) -> (bool, String) {
@@ -150,6 +162,7 @@ impl Runners {
             commands.push((
                 command.on.clone(),
                 program(
+                    &project.to_string(),
                     &checkout.path,
                     &path,
                     &run.commit,
