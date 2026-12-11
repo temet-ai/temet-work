@@ -1353,6 +1353,28 @@ pub(crate) mod tests {
 
     #[test]
     fn the_reads_and_a_bad_command_line_are_parsed_as_they_are_sent() {
+        for name in ["issue", "ci", "change", "timeline", "thread"] {
+            let request = request(
+                &args(&format!("{name} ankh-morpork/watch#12 --json")),
+                None,
+                no_files,
+            )
+            .unwrap();
+            let value = serde_json::to_value(request.command).unwrap();
+            assert_eq!(value["json"], true, "{name}");
+            assert_eq!(value["issue"]["project"], "ankh-morpork/watch", "{name}");
+        }
+        let command = request(
+            &args("timeline ankh-morpork/watch#12 --json --before 49"),
+            None,
+            no_files,
+        )
+        .unwrap()
+        .command;
+        assert!(
+            matches!(command, Command::Timeline { before: Some(ref cursor), json: true, .. } if cursor == "49")
+        );
+
         cases![
             a_session_filing_names_itself_and_needs_the_issue_format,
             thread_reuses_the_paginated_timeline_command_and_cache_key,
@@ -1360,7 +1382,7 @@ pub(crate) mod tests {
             scores_reads_its_grouping_and_start_day,
             change_show_search_and_ci_read_their_issue_project_and_point,
             the_analysts_commands_and_the_step_and_text_reads_become_their_commands,
-            json_asks_status_for_the_view_and_is_refused_on_any_other_command,
+            json_asks_for_data_and_is_refused_on_commands_without_a_data_form,
             refuses_a_bad_issue_or_command_with_how_to_call_it,
             a_notes_id_is_a_version_7_uuid_that_sorts_by_when_it_was_made,
         ];
@@ -2340,12 +2362,11 @@ pub(crate) mod tests {
         assert!(USAGE.contains("\ntemet-work closed GROUP "));
     }
 
-    fn json_asks_status_for_the_view_and_is_refused_on_any_other_command() {
+    fn json_asks_for_data_and_is_refused_on_commands_without_a_data_form() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("status"), Ok(Command::Status));
         assert_eq!(read("status --json"), Ok(Command::View));
         for line in [
-            "issue ankh#1 --json",
             "closed watch --json",
             "screen author-1 --json",
             "ready ankh#1 --json",
