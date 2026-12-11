@@ -722,6 +722,23 @@ impl Store for PgStore {
         })
     }
 
+    fn agent_issue(
+        &self,
+        agent: store::core::ids::AgentId,
+    ) -> Call<'_, Result<Option<IssueId>, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let issue: Option<String> = sqlx::query_scalar(sql::AGENT_ISSUE)
+                .bind(agent.0)
+                .fetch_optional(&me.0.pools.read)
+                .await
+                .map_err(db("finding an agent's issue"))?
+                .flatten();
+            Ok(issue.and_then(|i| IssueId::parse(&i)))
+        })
+    }
+
     fn issue(&self, id: IssueId) -> Call<'_, Result<Loaded, StoreError>> {
         let me = self.clone();
         self.spawn(async move {

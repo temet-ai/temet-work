@@ -616,6 +616,36 @@ fn main() -> gpui::Result<()> {
         cx.advance_clock(std::time::Duration::from_millis(500));
         capture(&mut cx, window.into(), dir, name, &faces)?;
     }
+    for (name, theme_name, pane) in [
+        ("live-dark-1440-agents-card", "dark", false),
+        ("live-light-1440-agents-card", "light", false),
+        ("live-dark-1440-agent-pane", "dark", true),
+        ("live-light-1440-agent-pane", "light", true),
+    ] {
+        if !wanted(name) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        cx.update(|cx| {
+            cx.set_global(temet_work_app::components::motion::clock::Clock::Fixed(
+                sample::NOW_MS,
+            ));
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let page = cx.new(|_| {
+                let view = sample::agents_project_view();
+                let agent = view.details["watch#14"].agents[0].clone();
+                let mut page = Project::new(view, Some("watch#14".into()));
+                if pane {
+                    page.show_agent_screen(agent, sample::AGENT_SCREEN.into());
+                }
+                page
+            });
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        capture(&mut cx, window.into(), dir, name, &faces)?;
+    }
     let stages: [(&str, &str, &str, f32, Option<&str>); 8] = [
         (
             "live-dark-1440-stage-editor",

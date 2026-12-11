@@ -16,21 +16,21 @@ const HOUR: u64 = 60 * 60 * 1000;
 const MINUTE: u64 = 60 * 1000;
 
 fn rota12() -> IssueId {
-    IssueId::new("rota", "12")
+    IssueId::new("ankh-morpork/watch", "12")
 }
 
 fn agent(id: &str) -> AgentId {
     AgentId::new(id)
 }
 
-/// A world where rota#12 has a plan and a work folder, `w1` on the machine
+/// A world where ankh-morpork/watch#12 has a plan and a work folder, `w1` on the machine
 /// `pseudopolis`, so its author starts there.
 fn planned() -> World {
     let (w, _) = World::replay(&[
         Event::GroupCreated {
             group: GroupId::new("watch"),
             name: "Night watch".into(),
-            projects: vec![ProjectId::new("rota")],
+            projects: vec![ProjectId::new("ankh-morpork/watch")],
             areas: Vec::new(),
             milestones: vec![MilestoneId::new("Hogswatch")],
             refining_at_once: 1,
@@ -42,7 +42,7 @@ fn planned() -> World {
         },
         Event::FolderAdded {
             folder: FolderId::new("w1"),
-            project: ProjectId::new("rota"),
+            project: ProjectId::new("ankh-morpork/watch"),
             machine: MachineId::new("pseudopolis"),
             path: "/srv/rota/w1".into(),
             kind: Default::default(),
@@ -63,7 +63,7 @@ fn planned() -> World {
     w
 }
 
-/// The start of `id`, an author of rota#12 in `w1`, with `model` and the
+/// The start of `id`, an author of ankh-morpork/watch#12 in `w1`, with `model` and the
 /// session `session`.
 fn author(id: &str, model: Option<&str>, session: Option<&str>) -> Event {
     Event::AgentStarted {
@@ -108,7 +108,7 @@ fn resumed(id: &str, from: &str) -> Event {
     }
 }
 
-/// The launch of the next author of rota#12, in `w1`.
+/// The launch of the next author of ankh-morpork/watch#12, in `w1`.
 fn next_author(w: &World) -> crate::launch::Launch {
     assert_eq!(
         w.missing().start,
@@ -129,7 +129,7 @@ fn next_author(w: &World) -> crate::launch::Launch {
 }
 
 /// A world where author-1, with the session [`SESSION`], was lost an hour into
-/// its work on rota#12.
+/// its work on ankh-morpork/watch#12.
 fn lost_an_hour_in() -> World {
     let mut w = planned();
     w.apply_at(0, &author("author-1", None, Some(SESSION)));
@@ -173,7 +173,7 @@ fn an_author_starts_fresh_when_its_lost_session_cannot_be_carried_on() {
         ("an agent moved by a person and never briefed", || {
             let mut w = lost_an_hour_in();
             let a = w.agents.get_mut(&agent("author-1")).expect("author-1");
-            a.moved_from = Some(IssueId::new("rota", "9"));
+            a.moved_from = Some(IssueId::new("ankh-morpork/watch", "9"));
             a.briefed = false;
             w
         }),
@@ -230,7 +230,8 @@ fn a_lost_author_with_a_session_id_is_resumed() {
     assert_eq!(resume.from, agent("author-1"));
     assert_eq!(resume.session_id, SESSION);
     assert!(
-        resume.message.contains("author of rota#12") && resume.message.contains("author-1"),
+        resume.message.contains("author of ankh-morpork/watch#12")
+            && resume.message.contains("author-1"),
         "{}",
         resume.message
     );
@@ -242,7 +243,7 @@ fn a_lost_author_with_a_session_id_is_resumed() {
 
 fn an_author_whose_fixes_have_not_reached_it_hears_them_as_its_first_prompt() {
     let mut w = lost_an_hour_in();
-    let i = w.issues.get_mut(&rota12()).expect("rota#12");
+    let i = w.issues.get_mut(&rota12()).expect("ankh-morpork/watch#12");
     i.stage = Stage::Fixing { round: 1 };
     i.told = false;
     i.fix = vec!["The clock strikes thirteen".into()];
@@ -252,7 +253,10 @@ fn an_author_whose_fixes_have_not_reached_it_hears_them_as_its_first_prompt() {
         "its session has not heard the fixes, so its first prompt is them: {}",
         resume.message
     );
-    w.issues.get_mut(&rota12()).expect("rota#12").told = true;
+    w.issues
+        .get_mut(&rota12())
+        .expect("ankh-morpork/watch#12")
+        .told = true;
     let resume = next_author(&w).resume.expect("a resume");
     assert!(
         resume.message.contains("program was lost"),
@@ -306,7 +310,9 @@ fn resumed_authors_count_toward_the_lost_limit() {
     assert_eq!(missing.start, vec![]);
     assert_eq!(
         missing.given_up,
-        ["rota#12: the programs of 3 authors were lost before it moved on; no more are started"]
+        [
+            "ankh-morpork/watch#12: the programs of 3 authors were lost before it moved on; no more are started"
+        ]
     );
 }
 
@@ -344,7 +350,7 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
     assert_eq!(a2.session_id.as_deref(), Some(SESSION));
     assert_eq!(
         crate::text::placed(a2),
-        " on rota#12, resumed from author-1"
+        " on ankh-morpork/watch#12, resumed from author-1"
     );
     assert_eq!(
         again.agents[&agent("author-3")].session_id.as_deref(),
@@ -473,4 +479,151 @@ fn with_two_accounts() -> World {
         },
     );
     w
+}
+
+#[test]
+fn a_person_resumes_carrots_session_with_the_loops_launch() {
+    let mut w = planned();
+    w.apply(&Event::SettingSet {
+        scope: Scope::Task(rota12()),
+        role: Some(Role::Author),
+        key: "runtime".into(),
+        value: Value::Text("alpha".into()),
+        by: "person".into(),
+    });
+    w.apply_at(0, &author("carrot", None, Some(SESSION)));
+    w.apply_at(HOUR, &lost("carrot"));
+    let mut expected = next_author(&w);
+    expected.resume.as_mut().unwrap().by_person = true;
+    expected.resume.as_mut().unwrap().message =
+        crate::brief::resumed_by_person(Role::Author, &rota12(), &agent("carrot"));
+    let launch = w.launch_resume(&agent("carrot")).expect("resume carrot");
+    assert_eq!(launch, expected);
+    let events = w
+        .events(
+            None,
+            &crate::Command::ResumeAgent {
+                agent: agent("carrot"),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        events,
+        vec![Event::AgentResumeAsked {
+            agent: agent("carrot")
+        }]
+    );
+    assert_eq!(
+        w.apply(&events[0]),
+        vec![Effect::ResumeAgent {
+            agent: agent("carrot")
+        }]
+    );
+    w.apply(&author(&launch.agent.0, None, Some(SESSION)));
+    w.apply(&Event::AgentByPerson {
+        agent: launch.agent.clone(),
+    });
+    w.apply(&resumed(&launch.agent.0, "carrot"));
+    let a = &w.agents[&launch.agent];
+    assert_eq!(a.resumed_from, Some(agent("carrot")));
+    assert!(a.by_person);
+    assert!(!w.over_for_good(a));
+    assert!(!w.waiting_on(a));
+    let closed = Event::IssueSynced {
+        issue: rota12(),
+        title: "Mend the clock in the Watch House".into(),
+        milestone: Some(MilestoneId::new("Hogswatch")),
+        depends_on: Vec::new(),
+        order: 1,
+        closed: true,
+    };
+    let effects = w.apply(&closed);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::StopAgent { agent } if agent == &launch.agent))
+    );
+    let effects = w.apply(&Event::AgentStoppedByPerson {
+        agent: launch.agent.clone(),
+    });
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StopAgent { agent } if agent == &launch.agent))
+    );
+}
+
+#[test]
+fn manual_resume_refuses_each_unavailable_session_with_a_reason() {
+    for (case, expected) in [
+        ("live", "still live"),
+        ("runtime", "resumes no session"),
+        ("stopped", "a person stopped"),
+        ("machine", "cannot place"),
+        ("session", "session id is unknown"),
+        ("agent", "person's command"),
+        ("held", "daemon is held"),
+        ("later", "ran later"),
+        ("unassigned", "took carrot off"),
+        ("moved", "moved"),
+    ] {
+        let mut w = planned();
+        w.apply(&author("carrot", None, Some(SESSION)));
+        if case != "live" {
+            w.apply(&ended("carrot"));
+        }
+        match case {
+            "runtime" => {
+                w.catalog.insert(
+                    "runtime".into(),
+                    crate::settings::Choice {
+                        key: "runtime".into(),
+                        allowed: vec!["alpha".into()],
+                        default: Some("alpha".into()),
+                        takes: Default::default(),
+                        accounts: vec![],
+                        resumes: vec![],
+                    },
+                );
+            }
+            "stopped" => {
+                w.apply(&Event::AgentStoppedByPerson {
+                    agent: agent("carrot"),
+                });
+            }
+            "machine" => {
+                w.folders.clear();
+            }
+            "held" => {
+                w.held = true;
+            }
+            "later" => {
+                w.apply(&author("vimes", None, Some(SESSION)));
+                w.apply(&ended("vimes"));
+            }
+            "unassigned" => {
+                w.agents.get_mut(&agent("carrot")).unwrap().unassigned = true;
+            }
+            "moved" => {
+                w.apply(&Event::Moved {
+                    issue: rota12(),
+                    stage: Stage::New,
+                });
+            }
+            "session" => {
+                w.agents.get_mut(&agent("carrot")).unwrap().session_id = None;
+            }
+            _ => {}
+        }
+        let by = (case == "agent").then(|| agent("carrot"));
+        let why = w
+            .events(
+                by.as_ref(),
+                &crate::Command::ResumeAgent {
+                    agent: agent("carrot"),
+                },
+            )
+            .expect_err(case);
+        assert!(why.contains(expected), "{case}: {why}");
+    }
 }

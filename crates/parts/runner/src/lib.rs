@@ -2335,7 +2335,15 @@ impl Runners {
                 effects: Vec::new(),
             };
         }
-        let fresh = hears.is_empty();
+        let by_person = launch.resume.as_ref().is_some_and(|r| r.by_person);
+        if by_person {
+            match resume {
+                Some(ResumeRun::Try { .. }) => {}
+                Some(ResumeRun::Skipped { why, .. }) => return Outcome::Failed(why.clone()),
+                None => return Outcome::Failed("the runtime supplied no resume program".into()),
+            }
+        }
+        let fresh = hears.is_empty() && !by_person;
         let resume = match resume {
             Some(ResumeRun::Try {
                 from,
@@ -2456,6 +2464,9 @@ impl Runners {
         });
         Outcome::Later {
             events: std::iter::once(started)
+                .chain(by_person.then(|| Event::AgentByPerson {
+                    agent: launch.agent.clone(),
+                }))
                 .chain(under)
                 .chain(variant)
                 .chain(not_resumed)
@@ -6947,6 +6958,7 @@ mod tests {
             )
             .expect("launch");
         launch.resume = Some(temet_work_core::launch::Resume {
+            by_person: false,
             from: AgentId::new("author-1"),
             session_id: LOST_SESSION.into(),
             message: "Why does the clock skip Hogswatch night?".into(),
@@ -7037,6 +7049,27 @@ mod tests {
 
     #[test]
     fn a_resume_whose_check_fails_starts_fresh_in_the_same_work_and_says_why() {
+        let manual_fake =
+            FakeRunner::default().exec_fails(RunnerError::Other("missing transcript".into()));
+        let manual_starts = manual_fake.starts();
+        let mut manual_part = Runners::default();
+        manual_part.add(Box::new(manual_fake));
+        let mut manual_world = world();
+        let mut run = message_run(&mut manual_world);
+        if let Effect::Run { launch, .. } = &mut run {
+            let resume = launch.resume.as_mut().unwrap();
+            resume.by_person = true;
+            resume.messages.clear();
+        }
+        let Outcome::Done { events, .. } = carry(&mut manual_part, &run, &manual_world) else {
+            panic!("manual failure reported");
+        };
+        assert!(
+            manual_starts.lock().unwrap().is_empty(),
+            "manual resume starts no fresh terminal"
+        );
+        assert!(events.iter().any(|e| matches!(e, Event::AgentNotStarted { why, .. } if why.contains("missing transcript"))), "{events:?}");
+
         let fake =
             FakeRunner::default().exec_fails(RunnerError::Other("no transcript at /x".into()));
         let starts = fake.starts();

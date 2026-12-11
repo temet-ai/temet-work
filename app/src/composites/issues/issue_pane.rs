@@ -114,6 +114,7 @@ pub struct IssuePane {
     plan: Option<IssuePlan>,
     pull: Option<IssuePullRequest>,
     stages: Option<StagesCard>,
+    agents: Option<super::agents_card::AgentsCard>,
     decisions: Option<Vec<IssueDecision>>,
     tab: Option<IssueTab>,
     on_tab_change: Option<OnTabChange>,
@@ -127,6 +128,10 @@ pub struct IssuePane {
 }
 
 impl IssuePane {
+    pub fn agents(mut self, agents: Option<super::agents_card::AgentsCard>) -> Self {
+        self.agents = agents;
+        self
+    }
     pub fn new(
         issue_key: impl Into<SharedString>,
         title: impl Into<SharedString>,
@@ -141,6 +146,7 @@ impl IssuePane {
             plan: None,
             pull: None,
             stages: None,
+            agents: None,
             decisions: None,
             tab: None,
             on_tab_change: None,
@@ -512,6 +518,7 @@ impl RenderOnce for IssuePane {
             .gap(space::s5(cx))
             .overflow_y_scroll()
             .children(self.stages)
+            .children(self.agents)
             .children(facts)
             .children(content);
         div()

@@ -284,6 +284,7 @@ fn without_an_account_the_base_is_dot_codex_under_home() {
 /// `dest` under the account whose folder is `account`.
 fn launch(account: &str, dest: &Path, resume: bool) -> Launch {
     let resume = resume.then(|| Resume {
+        by_person: false,
         from: ::harness::AgentId::new("author-1"),
         session_id: "1b4e28ba-2fa1-41d2-883f-0016d3cca427".into(),
         message: "carry on".into(),

@@ -35,6 +35,7 @@ fn piece(place: Place, path: &str, action: Do, text: Option<&str>) -> Piece {
 /// `dest` with `pieces`, under `account` when one is given.
 fn launch(account: Option<&str>, dest: &Path, pieces: &[Piece], resume: bool) -> Launch {
     let resume = resume.then(|| Resume {
+        by_person: false,
         from: ::harness::AgentId::new("author-1"),
         session_id: "1b4e28ba-2fa1-41d2-883f-0016d3cca427".into(),
         message: "carry on".into(),

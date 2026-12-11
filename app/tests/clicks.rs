@@ -3010,3 +3010,104 @@ fn stage_editor_loop_sends_a_guarded_role_setting_and_preserves_unsent_text_on_r
         matches!(command, Command::Set { key, value, expect: Some(e), .. } if key == "brief" && value == "Keep the lamps lit" && e.is_empty())
     );
 }
+
+#[test]
+fn issue_agents_read_only_the_open_active_screen_and_resume_with_a_toast() {
+    let app = part_cx();
+    app.update(|cx| cx.set_reduce_motion(true));
+    let page = app.new(|_| Project::new(sample::agents_project_view(), Some("watch#14".into())));
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let read_calls = reads.clone();
+    let send_calls = sent.clone();
+    page.update(app, |p, cx| {
+        p.set_reader(move |command, _| {
+            if let Command::Screen { agent } = &command {
+                read_calls.borrow_mut().push(agent.clone());
+                return gpui::Task::ready(if read_calls.borrow().len() == 2 {
+                    Err("pseudopolis is unavailable".into())
+                } else {
+                    Ok(temet_work_core::Reply::Done {
+                        text: sample::AGENT_SCREEN.into(),
+                    })
+                });
+            }
+            gpui::Task::ready(sample::stages_answer(&command))
+        });
+        p.set_sender(move |command, _| {
+            send_calls.borrow_mut().push(command);
+            gpui::Task::ready(Err("carrot's session is unavailable".into()))
+        });
+        p.changed(cx);
+    });
+    let root = page.clone();
+    let (_, cx) = app.add_window_view(move |window, cx| Root::new(root, window, cx));
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    assert!(reads.borrow().is_empty());
+    let bounds = cx.debug_bounds("agent-go-vimes").unwrap();
+    let viewport = cx.update(|w, _| w.viewport_size());
+    assert!(
+        bounds.bottom() <= viewport.height,
+        "agent button is offscreen: {bounds:?}"
+    );
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    draw(cx);
+    click(cx, "agent-go-vimes");
+    assert!(
+        page.read_with(cx, |p, _| p.agent_pane().is_some()),
+        "the click opens the agent pane"
+    );
+    assert_eq!(*reads.borrow(), [AgentId::new("vimes")]);
+    assert!(cx.debug_bounds("agent-pane").is_some());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    page.read_with(cx, |p, _| {
+        let pane = p.agent_pane().unwrap();
+        assert_eq!(pane.screen.as_ref(), sample::AGENT_SCREEN);
+        assert_eq!(pane.problem.as_deref(), Some("pseudopolis is unavailable"));
+    });
+    assert_eq!(reads.borrow().len(), 2);
+    cx.deactivate_window();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    assert_eq!(reads.borrow().len(), 2);
+    cx.update(|window, _| window.activate_window());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    assert_eq!(reads.borrow().len(), 3);
+    click(cx, "agent-back");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    assert_eq!(reads.borrow().len(), 3);
+    click(cx, "agent-go-vimes");
+    assert_eq!(reads.borrow().len(), 4);
+    click(cx, "agent-close");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    assert_eq!(reads.borrow().len(), 4);
+    page.update(cx, |p, cx| {
+        p.select(&"watch#14".into());
+        p.changed(cx);
+    });
+    draw(cx);
+    let carrot = cx.debug_bounds("agent-go-carrot").unwrap();
+    cx.simulate_mouse_move(carrot.center(), None, Modifiers::none());
+    draw(cx);
+    click(cx, "agent-go-carrot");
+    assert_eq!(
+        *sent.borrow(),
+        [Command::ResumeAgent {
+            agent: AgentId::new("carrot")
+        }]
+    );
+    page.read_with(cx, |p, _| {
+        assert!(p.toast().unwrap().contains("carrot"));
+        assert_eq!(p.toast_intent(), Some(Intent::Danger));
+    });
+}

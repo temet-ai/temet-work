@@ -19,3 +19,5 @@ pub use head_row::{HeadRow, HeadRowKind};
 pub use pane_body::PaneBody;
 pub use section::Section;
 pub use status_bar::StatusBar;
+
+pub mod terminal_view;

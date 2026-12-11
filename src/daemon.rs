@@ -21,6 +21,11 @@ use crate::writer::{Keep, Sent, Starter, Writer};
 pub enum Input {
     /// A request from the socket, with where its reply goes.
     Request(Box<Pending>),
+    /// The stored issue needed to resume an archived agent, read away from the loop.
+    ResumeLoaded {
+        pending: Box<Pending>,
+        rows: Result<Option<(temet_work_core::ids::IssueId, temet_work_core::Loaded)>, String>,
+    },
     /// A part's work came back.
     Finished(Finished),
     /// A part's service has news: the parts are asked what is due.
@@ -1088,6 +1093,22 @@ impl Daemon {
                 if pending.peer == temet_work_core::Peer::Person {
                     self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
                 }
+                if let temet_work_core::Command::ResumeAgent { agent } = &pending.request.command
+                    && !self.host.world().agents.contains_key(agent)
+                    && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok()
+                {
+                    let read = self.keep.agent_rows(agent.clone());
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(Input::ResumeLoaded {
+                                pending: Box::new(pending),
+                                rows: read.await,
+                            })
+                            .await;
+                    });
+                    return Ok(());
+                }
                 #[cfg(feature = "store")]
                 if let Some(why) = self.shared.as_ref().and_then(|s| {
                     let sender = socket::sender_of(&pending.request, &pending.peer);
@@ -1126,6 +1147,37 @@ impl Daemon {
                     .or_default()
                     .count(started);
                 self.answered(pending, answered, replies);
+            }
+            Input::ResumeLoaded { pending, rows } => {
+                if let temet_work_core::Command::ResumeAgent { agent } = &pending.request.command
+                    && self.host.world().agents.contains_key(agent)
+                {
+                    return self.take(now_ms, Input::Request(pending), replies);
+                }
+                match rows {
+                    Ok(Some((issue, rows))) => {
+                        self.host.rows_read(now_ms, &issue, Some(rows))?;
+                        if let temet_work_core::Command::ResumeAgent { agent } =
+                            &pending.request.command
+                            && self.host.world().agents.contains_key(agent)
+                        {
+                            return self.take(now_ms, Input::Request(pending), replies);
+                        }
+                        self.answered(
+                            *pending,
+                            Answered::now(Reply::Refused {
+                                why: "the stored issue no longer contains that agent".into(),
+                            }),
+                            replies,
+                        );
+                    }
+                    result => {
+                        let why = result
+                            .err()
+                            .unwrap_or_else(|| "there is no such stored agent".into());
+                        self.answered(*pending, Answered::now(Reply::Refused { why }), replies);
+                    }
+                }
             }
             Input::Finished(finished) => {
                 for (ticket, result) in self.host.settle(now_ms, finished)? {

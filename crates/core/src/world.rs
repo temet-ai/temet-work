@@ -1133,6 +1133,7 @@ impl World {
                         variant: None,
                         used: None,
                         called,
+                        by_person: false,
                         worked_since_heard: false,
                         stopped_idle: false,
                         heads: issue
@@ -1393,6 +1394,14 @@ impl World {
                 if let Some(a) = self.agents.get_mut(agent) {
                     a.resumed_from = Some(from.clone());
                     a.session_id = Some(session_id.clone());
+                }
+            }
+            Event::AgentResumeAsked { agent } => out.push(Effect::ResumeAgent {
+                agent: agent.clone(),
+            }),
+            Event::AgentByPerson { agent } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.by_person = true;
                 }
             }
             Event::SessionNotResumed { .. } => {}
@@ -2946,6 +2955,9 @@ impl World {
     /// while worked on, a reviewer that heard its round, an arbiter with the arbiter, an investigator
     /// until done; never once approved, over for good ([`Self::over_for_good`]), paused, stopped or taken off by a person, or for an investigator while the daemon is held.
     pub fn waiting_on(&self, agent: &Agent) -> bool {
+        if agent.by_person && !agent.unassigned {
+            return false;
+        }
         if self.person_stops.contains_key(&agent.id) {
             return false;
         }
@@ -3240,6 +3252,12 @@ impl World {
             None => self.stopped_issues.contains_key(issue),
         };
         match effect {
+            Effect::StopAgent { agent } => {
+                self.agents
+                    .get(agent)
+                    .is_some_and(|a| a.by_person && !a.unassigned)
+                    && !self.person_stops.contains_key(agent)
+            }
             Effect::StartAgent { issue, .. } => self.stopped_issues.contains_key(issue),
             Effect::StartReview { issue, .. } => stopped(issue, Role::Reviewer),
             Effect::Tell { agent, .. } => self.person_stops.contains_key(agent),
@@ -3254,6 +3272,9 @@ impl World {
     /// before a person last moved the issue, it is not the refiner of an issue being refined, it is a
     /// refiner whose plan is in, an author whose issue holds other folders, or an investigator whose investigation ended.
     pub fn over_for_good(&self, agent: &Agent) -> bool {
+        if agent.by_person && !agent.unassigned {
+            return false;
+        }
         if agent.unassigned {
             return true;
         }
@@ -3527,6 +3548,7 @@ impl World {
             None => message,
         };
         Some(crate::launch::Resume {
+            by_person: false,
             from: last.id.clone(),
             session_id,
             message,
@@ -3550,6 +3572,7 @@ impl World {
             .filter(|a| {
                 a.issue.as_ref() == Some(issue)
                     && roles.contains(&a.role)
+                    && !a.by_person
                     && a.state != AgentState::Ended
             })
             .map(|a| Effect::StopAgent {

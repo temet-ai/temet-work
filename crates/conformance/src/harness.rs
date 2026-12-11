@@ -27,6 +27,7 @@ fn brief(model: Option<&str>) -> Brief {
 /// that names the folder and the id.
 fn resumes(runtime: &dyn Harness, folder: &std::path::Path) -> Result<(), String> {
     let resume = Resume {
+        by_person: false,
         from: temet_work_core::ids::AgentId::new("author-1"),
         session_id: "contract-session".into(),
         message: "Carry on with the contract-check test.".into(),

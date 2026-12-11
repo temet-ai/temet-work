@@ -163,6 +163,8 @@ impl World {
             | E::AgentUsed { agent: a, .. }
             | E::AgentNotStarted { agent: a, .. }
             | E::StoppedAfterReminders { agent: a }
+            | E::AgentResumeAsked { agent: a }
+            | E::AgentByPerson { agent: a }
             | E::SessionResumed { agent: a, .. }
             | E::SessionNotResumed { agent: a, .. }
             | E::SessionFound { agent: a, .. }

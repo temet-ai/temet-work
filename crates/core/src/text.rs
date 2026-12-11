@@ -1627,9 +1627,9 @@ fn event_detail(event: &crate::Event) -> String {
             if *lost { "; program lost" } else { "" }
         ),
         Event::AgentNotStarted { agent, why } => format!("{agent}: {why}"),
-        Event::StoppedAfterReminders { agent } | Event::AgentStoppedByPerson { agent } => {
-            agent.to_string()
-        }
+        Event::StoppedAfterReminders { agent }
+        | Event::AgentStoppedByPerson { agent }
+        | Event::AgentResumeAsked { agent } => agent.to_string(),
         Event::SessionResumed {
             agent,
             from,

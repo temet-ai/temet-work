@@ -208,7 +208,12 @@ pub enum Effect {
         /// The message's number on the issue.
         message: u32,
     },
-    /// Stop an agent's session: its issue was closed while it worked.
+    /// Resume an ended agent through its harness and runner.
+    ResumeAgent {
+        /// The ended agent.
+        agent: AgentId,
+    },
+    /// Stop an agent's session.
     StopAgent {
         /// The agent.
         agent: crate::ids::AgentId,
@@ -460,6 +465,7 @@ impl Effect {
             Self::ReadIssue { issue } => format!("read {issue} from its tracker"),
             Self::ReleaseFolder { folder } => format!("release folder {folder}"),
             Self::Run { launch, .. } => format!("run {}", launch.agent),
+            Self::ResumeAgent { agent } => format!("resume {agent}"),
             Self::StopAgent { agent } => format!("stop {agent}"),
             Self::Brief { agent, issue } => format!("send {agent} its brief for {issue}"),
             Self::Tell {

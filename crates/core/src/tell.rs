@@ -209,7 +209,19 @@ impl World {
     /// resumes when no agent of it runs and its stage needs none, or why it cannot be resumed
     /// where it ran: its machine, work folder, runtime and model, or the readers' folder.
     pub fn call_of(&self, issue: &IssueId, role: Role) -> Result<&Agent, String> {
+        self.resume_source(issue, role, false)
+    }
+
+    pub(crate) fn resume_source(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        by_person: bool,
+    ) -> Result<&Agent, String> {
         let refused = |why: String| {
+            if by_person {
+                return Err(why);
+            }
             Err(format!(
                 "no {} runs on {issue}, and {why}; write a note instead: temet-work note {issue} \
                  --kind finding -",
@@ -235,7 +247,7 @@ impl World {
         if last.unassigned {
             return refused(format!("a person took {} off it", last.id));
         }
-        if self.person_stops.contains_key(&last.id) {
+        if !by_person && self.person_stops.contains_key(&last.id) {
             return refused(format!("a person stopped {}", last.id));
         }
         if self.before_move(last) {
@@ -275,7 +287,7 @@ impl World {
         }
         let chosen = self.chosen(&last.group, role, Some(issue));
         let same_runtime = chosen.runtime.is_none() || chosen.runtime == last.runtime;
-        if !same_runtime || chosen.model != last.model {
+        if !by_person && (!same_runtime || chosen.model != last.model) {
             return refused(format!(
                 "its runtime or model setting changed since {} ran",
                 last.id
@@ -323,6 +335,7 @@ impl World {
             return None;
         }
         Some(crate::launch::Resume {
+            by_person: false,
             from: last.id.clone(),
             session_id: last.session_id.clone()?,
             message: crate::brief::called(role, i, &unheard),

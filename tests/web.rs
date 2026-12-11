@@ -407,6 +407,7 @@ fn index(c: &Command) -> usize {
         Command::Arbitrate { .. } => 82,
         Command::BriefParts { .. } => 75,
         Command::Runs { .. } => 83,
+        Command::ResumeAgent { .. } => 84,
     }
 }
 
@@ -574,6 +575,9 @@ fn commands() -> Vec<Command> {
             after: None,
         },
         Command::Runs { issue: issue() },
+        Command::ResumeAgent {
+            agent: AgentId::new("carrot"),
+        },
         Command::Decisions {
             issue: issue(),
             after: None,

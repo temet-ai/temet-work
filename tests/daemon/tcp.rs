@@ -552,11 +552,12 @@ fn variant(command: &Command) -> usize {
         Command::Arbitrate { .. } => 82,
         Command::BriefParts { .. } => 75,
         Command::Runs { .. } => 83,
+        Command::ResumeAgent { .. } => 84,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 84;
+const VARIANTS: usize = 85;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -970,6 +971,9 @@ fn one_of_each() -> Vec<Command> {
         },
         Command::Runs {
             issue: IssueId::new("ankh", "1"),
+        },
+        Command::ResumeAgent {
+            agent: AgentId::new("carrot"),
         },
     ];
     assert_eq!(

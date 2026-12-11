@@ -91,6 +91,7 @@ struct Inner {
     /// How many pings have been called.
     pings: usize,
     runs_reads: usize,
+    agent_reads: usize,
 }
 
 impl Fake {
@@ -176,6 +177,11 @@ impl Fake {
     /// commit counts once it is called.
     pub fn commits(&self) -> Vec<usize> {
         self.inner().commits.clone()
+    }
+
+    /// How many lookups of an agent's issue were made across this fake's handles.
+    pub fn agent_reads(&self) -> usize {
+        self.inner().agent_reads
     }
 
     /// How many loads the handles of this one's daemon called: a daemon
@@ -308,6 +314,19 @@ impl Store for Fake {
         drop(inner);
         loaded_at(&mut self.seen(), &objects.after.seqs);
         Box::pin(async move { Ok(objects) })
+    }
+
+    fn agent_issue(
+        &self,
+        agent: temet_work_core::ids::AgentId,
+    ) -> Call<'_, Result<Option<IssueId>, StoreError>> {
+        let mut inner = self.inner();
+        inner.agent_reads += 1;
+        let issue = inner.objects.objects.iter().find_map(|(_, o)| match o {
+            Object::Agent(a) if a.id == agent => a.issue.clone(),
+            _ => None,
+        });
+        Box::pin(async move { Ok(issue) })
     }
 
     fn issue(&self, id: IssueId) -> Call<'_, Result<Loaded, StoreError>> {

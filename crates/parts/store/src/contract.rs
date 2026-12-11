@@ -287,6 +287,20 @@ pub trait Store: Send + Sync {
     /// and name in [`Loaded::held_out`]: [`Store::issue`] gives them.
     fn load(&self) -> Call<'_, Result<Loaded, StoreError>>;
 
+    /// The issue an agent belongs to, including an ended agent of a done issue.
+    fn agent_issue(
+        &self,
+        agent: temet_work_core::ids::AgentId,
+    ) -> Call<'_, Result<Option<IssueId>, StoreError>> {
+        Box::pin(async move {
+            let all = whole(self).await?;
+            Ok(all.objects.iter().find_map(|(_, object)| match object {
+                Object::Agent(a) if a.id == agent => a.issue.clone(),
+                _ => None,
+            }))
+        })
+    }
+
     /// Every object of the issue `id`: the issue, its plan and its rounds;
     /// none when the store holds no such issue. `temet-work issue` reads a
     /// done issue's through it.
@@ -743,7 +757,7 @@ pub fn of_issue(key: &ObjectKey, object: &Object, id: &IssueId) -> bool {
 /// Everything `store` keeps: what it loads, with what it holds back of each
 /// done issue (its plan, rounds, notes, decisions and agents) read through
 /// [`Store::issue`].
-pub async fn whole(store: &dyn Store) -> Result<Loaded, StoreError> {
+pub async fn whole(store: &(impl Store + ?Sized)) -> Result<Loaded, StoreError> {
     let mut all = store.load().await?;
     let mut held: std::collections::BTreeSet<IssueId> =
         std::mem::take(&mut all.held_out).into_keys().collect();

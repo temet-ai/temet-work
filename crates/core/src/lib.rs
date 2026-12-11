@@ -47,6 +47,7 @@ pub mod records;
 pub mod refine;
 pub mod replay;
 pub mod reply;
+mod resume;
 pub mod runs;
 pub mod scores;
 pub mod sender;

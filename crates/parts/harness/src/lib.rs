@@ -1168,7 +1168,23 @@ impl Part for Harnesses {
         if let Effect::ReadCorpus { ask } = effect {
             return self.read_corpus(ask);
         }
+        let manual = match effect {
+            Effect::ResumeAgent { agent } => match world.launch_resume(agent) {
+                Ok(launch) => Some(launch),
+                Err(why) => return Outcome::Failed(why),
+            },
+            _ => None,
+        };
         let (group, role, issue, folder) = match effect {
+            Effect::ResumeAgent { .. } => {
+                let launch = manual.as_ref().expect("resume launch");
+                (
+                    launch.group.clone(),
+                    launch.brief.role,
+                    launch.brief.issue.as_ref(),
+                    launch.folder.as_ref(),
+                )
+            }
             Effect::StartAgent {
                 group,
                 role,
@@ -1189,11 +1205,11 @@ impl Part for Harnesses {
             Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
             _ => return Outcome::NotMine,
         };
-        let launch = match issue {
+        let launch = manual.clone().or_else(|| match issue {
             Some(issue) => world.launch(&group, role, issue, folder),
             None if role == Role::Analyst => world.launch_analyst(&group),
             None => world.launch_investigator(&group),
-        };
+        });
         let Some(launch) = launch else {
             return Outcome::Failed(match issue {
                 Some(issue) => {
@@ -1913,7 +1929,12 @@ mod tests {
 
     #[test]
     fn a_lost_authors_session_is_resumed_after_a_check_in_its_folder() {
-        let world = lost_author();
+        let mut world = lost_author();
+        world
+            .agents
+            .get_mut(&AgentId::new("author-1"))
+            .unwrap()
+            .runtime = Some("resumes".into());
         let mut part = Harnesses::default();
         part.add(Box::new(Resumes { drops_id: false }));
         let (fresh, resume) = author_run(&mut part, &world);
@@ -1936,6 +1957,30 @@ mod tests {
         assert_eq!(session_id, SESSION);
         assert_eq!(check.argv, ["resumes-check", "/srv/ankh/w1", SESSION]);
         assert_eq!(&program.argv[..3], ["resumes-agent", "--resume", SESSION]);
+        let Outcome::Done { effects, .. } = part.carry_out(
+            &Effect::ResumeAgent {
+                agent: AgentId::new("author-1"),
+            },
+            &world,
+            0,
+        ) else {
+            panic!("manual resume");
+        };
+        let [
+            Effect::Run {
+                launch,
+                resume: Some(manual),
+                ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        assert!(launch.resume.as_ref().unwrap().by_person);
+        assert!(
+            matches!(manual.as_ref(), ResumeRun::Try { from, session_id, .. } if from == &AgentId::new("author-1") && session_id == SESSION)
+        );
+
         assert!(
             program
                 .argv

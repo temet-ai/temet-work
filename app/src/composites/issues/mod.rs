@@ -18,3 +18,6 @@ pub use refine_dialog::RefineDialog;
 pub use stages_card::StagesCard;
 
 pub mod stage_editor;
+
+pub mod agent_pane;
+pub mod agents_card;

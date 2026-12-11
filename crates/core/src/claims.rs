@@ -119,7 +119,9 @@ impl World {
             | Effect::Tell { issue: i, .. }
             | Effect::Prepare { issue: i, .. } => issue(i),
             Effect::CheckReady { event } => self.decides(&self.stream(event)),
-            Effect::StopAgent { agent } => self.decides(&self.agent_stream(agent)),
+            Effect::ResumeAgent { agent } | Effect::StopAgent { agent } => {
+                self.decides(&self.agent_stream(agent))
+            }
             Effect::Investigate { .. }
             | Effect::File { .. }
             | Effect::Analyse { .. }

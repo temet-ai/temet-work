@@ -327,7 +327,9 @@ impl Shared {
             return None;
         }
         let stopped = match command {
-            Command::Stop { agent } => world.agents.get(agent).and_then(|a| a.issue.as_ref()),
+            Command::ResumeAgent { agent } | Command::Stop { agent } => {
+                world.agents.get(agent).and_then(|a| a.issue.as_ref())
+            }
             _ => None,
         };
         if let Some(issue) = command.issue().or(stopped) {

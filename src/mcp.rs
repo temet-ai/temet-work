@@ -441,6 +441,12 @@ fn tools() -> Vec<Tool> {
             }, "required": ["issue", "stage"]}),
         },
         Tool {
+            name: "resume_agent",
+            description: "A person's: resume an ended agent on its original machine. A session that cannot be resumed starts nothing.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"agent": {"type": "string"}}, "required": ["agent"]}),
+        },
+        Tool {
             name: "stop",
             description: "A person's: stop one agent. Its terminal is stopped, and the daemon tries again a minute after a stop that fails, listing it under Problems until it works. No agent starts on its issue, whatever the role, until a person runs start on the issue; the issue's other agents carry on, and its merge still runs. Stopping an investigator ends its investigation, and the group's next one waits investigate_every. The stop is in the event log, so it outlasts a restart. Refused from an agent, and for an agent that has ended or is already stopped.",
             acts: true,
@@ -1072,6 +1078,9 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         "resume" => Command::Resume,
         "project" | "group" | "agent" => machine(name, args)?,
         name if name.starts_with("milestone_") => milestone(&name["milestone_".len()..], args)?,
+        "resume_agent" => Command::ResumeAgent {
+            agent: AgentId::new(text(args, "agent")?),
+        },
         "stop" => Command::Stop {
             agent: AgentId::new(text(args, "agent")?),
         },
@@ -1304,7 +1313,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 53);
+        assert_eq!(names(Level::Act).len(), 54);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1857,6 +1866,31 @@ mod tests {
     }
 
     fn stop_and_start_are_offered_at_act_only_and_become_the_command_lines() {
+        assert!(command("resume_agent", &json!({})).is_err());
+        let mut resumed = Vec::new();
+        call(
+            Level::Act,
+            "resume_agent",
+            json!({"agent": "carrot"}),
+            &mut resumed,
+        );
+        assert_eq!(
+            resumed[0].command,
+            Command::ResumeAgent {
+                agent: AgentId::new("carrot")
+            }
+        );
+        resumed.clear();
+        call(
+            Level::Read,
+            "resume_agent",
+            json!({"agent": "carrot"}),
+            &mut resumed,
+        );
+        assert!(resumed.is_empty());
+        assert!(names(Level::Act).contains(&"resume_agent".to_string()));
+        assert!(!names(Level::Read).contains(&"resume_agent".to_string()));
+
         let mut sent = Vec::new();
         call(Level::Act, "stop", json!({"agent": "author-3"}), &mut sent);
         call(Level::Act, "start", json!({"issue": "ankh#1"}), &mut sent);

@@ -47,6 +47,8 @@ pub enum RunLine {
 /// What a run's line says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunRowFacts {
+    /// The live agent whose screen this run can open.
+    pub agent: Option<SharedString>,
     /// Unique on its card.
     pub id: SharedString,
     /// The stage name its colour is taken by.
@@ -82,6 +84,7 @@ impl RunRowFacts {
 }
 
 type OnNote = Rc<dyn Fn(Option<&SharedString>, &mut Window, &mut App)>;
+type OnSession = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct RunRow {
@@ -89,15 +92,24 @@ pub struct RunRow {
     wide: bool,
     named: bool,
     on_note: Option<OnNote>,
+    on_session: Option<OnSession>,
 }
 
 impl RunRow {
+    pub fn on_session(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_session = Some(Rc::new(handler));
+        self
+    }
     pub fn new(facts: RunRowFacts) -> Self {
         Self {
             facts,
             wide: false,
             named: false,
             on_note: None,
+            on_session: None,
         }
     }
 
@@ -150,6 +162,19 @@ impl RenderOnce for RunRow {
             (Some(took), true) => format!("{} \u{b7} {took}", f.time),
             _ => f.time.to_string(),
         };
+        let session = self
+            .on_session
+            .zip(f.agent.clone())
+            .map(|(handler, agent)| {
+                crate::components::controls::button::Button::new(SharedString::from(format!(
+                    "run-session-{}",
+                    f.id
+                )))
+                .text("Go to session")
+                .variant(crate::components::controls::button::Variant::Minimal)
+                .size(crate::components::controls::button::Size::Small)
+                .on_click(move |_, window, cx| handler(&agent, window, cx))
+            });
         let line = div()
             .id(ElementId::Name(selector.clone().into()))
             .debug_selector(|| selector)
@@ -161,6 +186,7 @@ impl RenderOnce for RunRow {
             .pr(px(10.))
             .gap(px(10.))
             .hover(move |s| s.bg(hover))
+            .group("session-run")
             .child(lead)
             .children(self.named.then(|| words(f.stage_name.clone())))
             .children(
@@ -185,6 +211,12 @@ impl RenderOnce for RunRow {
                     .text_color(muted)
                     .child(when),
             );
+        let line = line.children(session.map(|button| {
+            div()
+                .opacity(0.)
+                .group_hover("session-run", |s| s.opacity(1.))
+                .child(button)
+        }));
         let under = f.lines.iter().enumerate().map(|(i, l)| {
             let base = div()
                 .flex()

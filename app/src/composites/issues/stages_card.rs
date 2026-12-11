@@ -100,10 +100,18 @@ pub struct StagesCard {
     on_stop: Option<OnKey>,
     on_pull: Option<OnPull>,
     on_note: Option<OnNote>,
+    on_session: Option<OnKey>,
     editor: Option<(SharedString, AnyElement)>,
 }
 
 impl StagesCard {
+    pub fn on_session(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_session = Some(Rc::new(handler));
+        self
+    }
     /// The card of the issue `id`.
     pub fn new(id: impl Into<SharedString>, facts: StagesCardFacts) -> Self {
         Self {
@@ -117,6 +125,7 @@ impl StagesCard {
             on_stop: None,
             on_pull: None,
             on_note: None,
+            on_session: None,
             editor: None,
         }
     }
@@ -335,6 +344,9 @@ impl RenderOnce for StagesCard {
         };
         let run_row = |r: RunRowFacts, named: bool| {
             let mut row = RunRow::new(r).wide(wide).named(named);
+            if let Some(handler) = self.on_session.clone() {
+                row = row.on_session(move |id, window, cx| handler(id, window, cx));
+            }
             if let Some(handler) = self.on_note.clone() {
                 row = row.on_note(move |stage, window, cx| handler(stage, window, cx));
             }

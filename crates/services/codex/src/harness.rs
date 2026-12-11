@@ -629,6 +629,7 @@ mod tests {
             ..brief()
         };
         let resume = ::harness::Resume {
+            by_person: false,
             from: ::harness::AgentId::new("reviewer-1"),
             session_id: SESSION.into(),
             message: "carry on".into(),

@@ -1864,6 +1864,18 @@ fn answer_here(
                         text: temet_work_core::text::moved(host.world(), issue, &dropped),
                     });
                 }
+                temet_work_core::Command::ResumeAgent { agent } => {
+                    let key = temet_work_core::Effect::ResumeAgent {
+                        agent: agent.clone(),
+                    }
+                    .describe();
+                    return Ok(match host.problems().get(&key) {
+                        Some(why) => Reply::Refused { why: why.clone() },
+                        None => Reply::Done {
+                            text: format!("resuming {agent}; a failed start is shown in status"),
+                        },
+                    });
+                }
                 temet_work_core::Command::Stop { agent } => {
                     return Ok(Reply::Done {
                         text: stopped_reply(host, agent),
