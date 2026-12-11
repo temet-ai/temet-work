@@ -300,6 +300,7 @@ impl RenderOnce for IssuePane {
                                 div()
                                     .flex_none()
                                     .max_w_full()
+                                    .debug_selector(|| "pane-title".to_string())
                                     .child(Heading::new(self.title).size(HeadingSize::Pane)),
                             )
                             .child(super::pane_parts::labels(

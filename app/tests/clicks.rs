@@ -110,11 +110,89 @@ fn last_click(vcx: &mut VisualTestContext, selector: &'static str) {
 
 #[test]
 fn the_pane_has_cards_and_no_tabs() {
-    let (_, vcx) = page();
+    use temet_work_app::composites::issues::pane_parts::Action;
+    let (page, vcx) = page();
+    let sent = Rc::new(RefCell::new(Vec::<Command>::new()));
+    let into = sent.clone();
+    vcx.update(|_, cx| cx.set_reduce_motion(true));
+    page.update(vcx, |p, cx| {
+        p.set_view(Some(sample::pane_project_view()));
+        p.select(&"ankh-morpork/watch#12".into());
+        p.set_sender(move |command, _| {
+            into.borrow_mut().push(command.clone());
+            gpui::Task::ready(sample::pane_answer(&command))
+        });
+        p.changed(cx);
+    });
+    for width in [1440., 360.] {
+        vcx.simulate_resize(gpui::size(px(width), px(2200.)));
+        draw(vcx);
+        assert!(vcx.debug_bounds("pane-card-Plan").is_some());
+        assert!(vcx.debug_bounds("pane-card-Decisions").is_some());
+        assert!(vcx.debug_bounds("tab-plan").is_none());
+        let mut bounds = |selector| vcx.debug_bounds(selector).expect(selector);
+        let key = bounds("pane-tracker");
+        assert_eq!(key.left(), bounds("pane-title").left(), "width {width}");
+        if width == 1440. {
+            assert_eq!(key.top(), bounds("pane-meta-0").top());
+        }
+        let passed = bounds("check-ankh-morpork/watch-57-0-slot");
+        let failed = bounds("check-ankh-morpork/watch-57-1-slot");
+        assert_eq!(passed.size, gpui::size(px(11.), px(11.)));
+        assert_eq!(passed.size, failed.size);
+        assert_eq!(passed.left(), failed.left());
+        assert_eq!(
+            bounds("check-ankh-morpork/watch-57-0").left(),
+            bounds("check-ankh-morpork/watch-57-1").left()
+        );
+        let note = bounds("note-0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b");
+        assert_eq!(
+            note.left(),
+            bounds("note-meta-0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b").left()
+        );
+        let activity = bounds("activity-entry-0");
+        for selector in ["activity-0", "pane-earlier"] {
+            let link = bounds(selector);
+            assert_eq!(link.left(), activity.left(), "{selector}, width {width}");
+            assert!(
+                link.size.width < activity.size.width,
+                "{selector} is not stretched"
+            );
+        }
+    }
+    vcx.simulate_resize(gpui::size(px(1440.), px(2200.)));
     draw(vcx);
-    assert!(vcx.debug_bounds("pane-card-Plan").is_some());
-    assert!(vcx.debug_bounds("pane-card-Decisions").is_some());
-    assert!(vcx.debug_bounds("tab-plan").is_none());
+    for selector in ["note-0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b", "activity-0"] {
+        click(vcx, selector);
+        assert!(vcx.read_entity(&page, |p, _| {
+            p.pane_reads
+                .expanded
+                .as_ref()
+                .is_some_and(|(_, text)| text.contains("Carrot checked each post."))
+        }));
+        page.update(vcx, |p, cx| p.pane_action(Action::CloseText, cx));
+        draw(vcx);
+    }
+    click(vcx, "check-ankh-morpork/watch-57-1");
+    assert!(vcx.read_entity(&page, |p, _| {
+        p.pane_reads
+            .expanded
+            .as_ref()
+            .is_some_and(|(_, text)| text.contains("one lamp has no oil"))
+    }));
+    page.update(vcx, |p, cx| p.pane_action(Action::CloseText, cx));
+    draw(vcx);
+    click(vcx, "pane-earlier");
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|command| matches!(command,
+                Command::Timeline { before: Some(cursor), .. } if cursor == "48"
+            ))
+            .count(),
+        1
+    );
+    assert!(vcx.debug_bounds("pane-earlier").is_none());
 }
 
 #[test]

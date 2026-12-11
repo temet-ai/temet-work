@@ -12,13 +12,14 @@ use temet_work_core::view::NoteLine;
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::heading::Heading;
+use crate::components::labels::stage_square::SquareSize;
 use crate::components::labels::state_mark::{AgentState, StateMark};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::overlays::tooltip::Tooltip;
 use crate::components::surfaces::cut_panel::CutPanel;
 use crate::pages::project::IssueDetail;
 use crate::pane_reads::{PaneReads, ReadKind};
-use crate::theme::{colour, space};
+use crate::theme::{Intent, colour, space, text};
 
 #[derive(Clone)]
 pub enum Action {
@@ -48,6 +49,41 @@ fn button(
         .size(Size::Small)
         .text(text)
         .on_click(move |_, w, cx| on(action.clone(), w, cx))
+}
+
+fn clickable_text(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    disabled: bool,
+    on: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.to_string();
+    let el = div()
+        .id(id)
+        .debug_selector(move || selector)
+        .flex_none()
+        .self_start()
+        .max_w_full()
+        .child(text.into());
+    if disabled {
+        el
+    } else {
+        el.cursor_pointer()
+            .hover(|style| style.underline())
+            .on_click(move |_, w, cx| on(w, cx))
+    }
+}
+
+fn action_text(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    action: Action,
+    on: &Handler,
+    disabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let on = on.clone();
+    clickable_text(id, text, disabled, move |w, cx| on(action.clone(), w, cx))
 }
 
 pub fn markdown(id: impl Into<SharedString>, text: String) -> impl IntoElement {
@@ -121,27 +157,26 @@ pub fn meta_line(
     }
     let key = key.to_string();
     let url = detail.tracker_url.clone();
-    let link = Button::new("pane-tracker")
-        .variant(Variant::Minimal)
-        .size(Size::Small)
-        .text(key)
-        .on_click(move |_, _, cx| {
-            if let Some(url) = &url {
-                cx.open_url(url);
-            }
-        });
+    let link = clickable_text("pane-tracker", key, false, move |_, cx| {
+        if let Some(url) = &url {
+            cx.open_url(url);
+        }
+    })
+    .text_color(colour::intent_text(cx, Intent::Primary));
     div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(space::s2(cx))
+        .gap_x(space::s1(cx))
+        .text_size(text::small(cx))
+        .text_color(colour::muted(cx))
         .child(link)
-        .child(
-            Text::new(TextRole::Note)
+        .children(parts.into_iter().enumerate().map(|(n, part)| {
+            div()
+                .debug_selector(move || format!("pane-meta-{n}"))
                 .max_w_full()
-                .whitespace_normal()
-                .child(parts.join(" · ")),
-        )
+                .child(format!("· {part}"))
+        }))
 }
 
 pub fn dependencies(detail: &IssueDetail, on: &Handler, cx: &App) -> Option<AnyElement> {
@@ -358,20 +393,29 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
                         _ => AgentState::Waiting,
                     };
                     let id = format!("check-{}-{}-{n}", pull.project, pull.number);
-                    let mut row = div()
-                        .flex()
-                        .items_center()
-                        .gap(space::s2(cx))
-                        .child(StateMark::new(id.clone(), state));
+                    let mut row = div().flex().items_center().gap(space::s2(cx)).child(
+                        div()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("{id}-slot")
+                            })
+                            .size(px(SquareSize::Row.pixels()))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(StateMark::new(format!("{id}-state"), state)),
+                    );
                     if let Some(output) = check.output.filter(|_| check.state == "failed") {
-                        row = row.child(button(
+                        row = row.child(action_text(
                             id,
                             check.name.clone(),
                             Action::Expand(check.name, output),
                             on,
+                            false,
                         ));
                     } else {
-                        row = row.child(div().child(check.name));
+                        row = row.child(div().debug_selector(move || id).child(check.name));
                     }
                     body = body.child(row);
                 }
@@ -430,6 +474,7 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
                 .collect::<Vec<_>>()
                 .join(" · ");
                 let row = div()
+                    .debug_selector(move || format!("activity-entry-{n}"))
                     .flex()
                     .flex_col()
                     .child(Text::new(TextRole::Note).child(date(entry.at_ms)))
@@ -437,28 +482,33 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
                     .children((!who.is_empty()).then(|| Text::new(TextRole::Note).child(who)));
                 body = body.child(row);
                 if let Some(about) = entry.about {
-                    body = body.child(button(
-                        format!("activity-{n}"),
-                        match about.split_once(':').map(|(kind, _)| kind) {
-                            Some("note") => "Open note",
-                            Some("agent") => "Open run",
-                            Some("step") => "Open stage",
-                            _ => "Open message",
-                        },
-                        Action::About(about, entry.words),
-                        on,
-                    ));
+                    body = body.child(
+                        action_text(
+                            format!("activity-{n}"),
+                            match about.split_once(':').map(|(kind, _)| kind) {
+                                Some("note") => "Open note",
+                                Some("agent") => "Open run",
+                                Some("step") => "Open stage",
+                                _ => "Open message",
+                            },
+                            Action::About(about, entry.words),
+                            on,
+                            false,
+                        )
+                        .text_color(colour::intent_text(cx, Intent::Primary)),
+                    );
                 }
             }
             if read.earlier > 0 {
                 body = body.child(
-                    button(
+                    action_text(
                         "pane-earlier",
                         format!("{} earlier changes", read.earlier),
                         Action::Earlier(kind),
                         on,
+                        state.pending,
                     )
-                    .disabled(state.pending),
+                    .text_color(colour::intent_text(cx, Intent::Primary)),
                 );
             }
         }
@@ -491,12 +541,20 @@ pub fn notes_card(
             date(note.at_ms)
         );
         body = body
-            .child(Text::new(TextRole::Note).child(meta))
-            .child(button(
+            .child(
+                div()
+                    .debug_selector({
+                        let id = note.id.clone();
+                        move || format!("note-meta-{id}")
+                    })
+                    .child(Text::new(TextRole::Note).child(meta)),
+            )
+            .child(action_text(
                 format!("note-{}", note.id),
                 note.text.lines().next().unwrap_or_default().to_string(),
                 Action::Note(note.clone()),
                 on,
+                false,
             ));
     }
     let activity = reads
