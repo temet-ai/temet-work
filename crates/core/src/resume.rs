@@ -22,6 +22,11 @@ impl World {
             .issue
             .as_ref()
             .ok_or_else(|| format!("{id} has no issue"))?;
+        if !self.acts_on(&crate::Effect::ResumeAgent { agent: id.clone() }) {
+            return Err(format!(
+                "this daemon holds no active claim for resuming {id} on {issue}"
+            ));
+        }
         if let Some(stopped) = self.stopped_by(issue) {
             return Err(format!(
                 "a person stopped {stopped} on {issue}; run temet-work start {issue} first"

@@ -543,6 +543,48 @@ fn a_person_resumes_carrots_session_with_the_loops_launch() {
             .iter()
             .any(|e| matches!(e, Effect::StopAgent { agent } if agent == &launch.agent))
     );
+    let project = rota12().project;
+    let resume = Effect::ResumeAgent {
+        agent: agent("carrot"),
+    };
+    let stop = Effect::StopAgent {
+        agent: launch.agent.clone(),
+    };
+    for (case, claims, allowed) in [
+        (
+            "project holder",
+            crate::Claims {
+                projects: [project.clone()].into(),
+                ..Default::default()
+            },
+            true,
+        ),
+        ("other holder", crate::Claims::default(), false),
+        (
+            "paused",
+            crate::Claims {
+                projects: [project.clone()].into(),
+                paused: Some("renewal lost".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            "competing issue claim",
+            crate::Claims {
+                projects: [project].into(),
+                others: [(crate::Stream::Issue(rota12()), "lancre".into())].into(),
+                ..Default::default()
+            },
+            false,
+        ),
+    ] {
+        w.claims = Some(claims);
+        assert_eq!(w.acts_on(&resume), allowed, "{case}: resume");
+        assert_eq!(w.acts_on(&stop), allowed, "{case}: stop");
+        assert_eq!(w.looks_after(&launch.agent), allowed, "{case}: supervision");
+    }
+    w.claims = None;
     let effects = w.apply(&Event::AgentStoppedByPerson {
         agent: launch.agent.clone(),
     });
