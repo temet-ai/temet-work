@@ -45,6 +45,7 @@ pub struct Button {
     disclosure: bool,
     holds_place: bool,
     quiet_edge: bool,
+    program: bool,
     disabled: bool,
     loading: bool,
     focus: Option<FocusHandle>,
@@ -66,12 +67,19 @@ impl Button {
             disclosure: false,
             holds_place: false,
             quiet_edge: false,
+            program: false,
             disabled: false,
             loading: false,
             focus: None,
             tooltip: None,
             on_click: None,
         }
+    }
+
+    /// The compact icon button for a stage's program.
+    pub fn program(mut self) -> Self {
+        self.program = true;
+        self
     }
 
     /// A Tooltip on the button, such as an icon button's name: SideNav's "Collapse".
@@ -369,6 +377,10 @@ impl RenderOnce for Button {
         }
         if icon_only {
             button = button.px(gpui::Pixels::ZERO);
+        }
+        if self.program {
+            let (width, height) = size::stage_program_button(cx);
+            button = button.w(width).min_w(width).h(height);
         }
         if self.disclosure {
             let head = look::get(

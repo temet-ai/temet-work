@@ -1147,6 +1147,7 @@ pub fn request_in_session(
             }
         }
         "set" => Command::Set {
+            expect: None,
             target: Target::parse(arg(1, "TARGET")?),
             role,
             key: arg(2, "KEY")?.to_string(),
@@ -2417,6 +2418,7 @@ pub(crate) mod tests {
         assert_eq!(
             set.command,
             Command::Set {
+                expect: None,
                 target: Target::Id("radar".into()),
                 role: Some(Role::Reviewer),
                 key: "runtime".into(),

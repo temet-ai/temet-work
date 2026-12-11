@@ -551,6 +551,7 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
         person: None,
         relayed: false,
         command: Command::Set {
+            expect: None,
             target: Target::Global,
             role: None,
             key: "starts".into(),

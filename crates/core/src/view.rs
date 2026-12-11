@@ -192,6 +192,12 @@ pub struct Group {
 /// An issue that is not done.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
+    /// The effective settings for its stage roles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<crate::role_choice::RoleChoice>,
+    /// The runtimes this build offers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<crate::role_choice::Offer>,
     /// `project#key`, as commands take it.
     pub id: String,
     /// Its title.
@@ -926,6 +932,8 @@ fn group(g: &model::Group) -> Group {
 
 fn issue(world: &World, i: &model::Issue) -> Issue {
     Issue {
+        choices: world.role_choices(&i.id),
+        offers: world.runtime_offers(),
         id: i.id.to_string(),
         title: i.title.clone(),
         stage: i.stage.into(),

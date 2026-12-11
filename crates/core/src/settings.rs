@@ -373,6 +373,9 @@ const PERMISSIONS: &[&str] = &[
     "bypassPermissions",
 ];
 
+/// The most bytes a person may add to an issue role's brief.
+pub const BRIEF_TEXT_BYTES: usize = 4096;
+
 /// Every setting, in the order they are listed.
 pub const SPECS: [Spec; 34] = [
     Spec {
@@ -665,11 +668,10 @@ pub const SPECS: [Spec; 34] = [
     Spec {
         key: "brief",
         kind: Kind::Text,
-        about: "the project's own text for one role's brief, read from the file its \
-                [briefs] names, added under the project's name",
+        about: "a person's added instructions for one issue's role, or project instructions from [briefs]",
         agents: Agents::MayNot("it is text written into every later brief of that role"),
         per_role: true,
-        levels: ONLY_PROJECT,
+        levels: &[Level::Task, Level::Project],
     },
     Spec {
         key: "webhook_channel",
@@ -865,6 +867,15 @@ pub fn builtin(key: &str) -> Option<Value> {
 /// Checks that `value` is the kind `key` takes.
 pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
     let spec = spec(key)?;
+    if key == "brief"
+        && let Value::Text(text) = value
+        && text.len() > BRIEF_TEXT_BYTES
+    {
+        return Err(format!(
+            "brief takes at most {BRIEF_TEXT_BYTES} bytes; this has {}",
+            text.len()
+        ));
+    }
     let wrong = |wanted: &str| Err(format!("{key} takes {wanted}, not {value}"));
     match (spec.kind, value) {
         (Kind::Flag, Value::Flag(_)) => Ok(()),
@@ -1455,7 +1466,12 @@ impl World {
 
     /// The runtime, model or effort an agent of `role` on the issue `scope`
     /// names runs ([`World::chosen`]). None for a scope wider than one issue.
-    fn agents_value(&self, scope: &Scope, role: Option<Role>, key: &str) -> Option<Resolved> {
+    pub(crate) fn agents_value(
+        &self,
+        scope: &Scope,
+        role: Option<Role>,
+        key: &str,
+    ) -> Option<Resolved> {
         let Scope::Task(issue) = scope else {
             return None;
         };
@@ -1944,6 +1960,7 @@ mod level {
                 );
             }
             let set = crate::command::Command::Set {
+                expect: None,
                 target: Target::parse("global"),
                 role: None,
                 key: "permission".into(),
@@ -2674,6 +2691,7 @@ mod unknown_adapter {
         {
             let w = with_catalog();
             let set = |value: &str| Command::Set {
+                expect: None,
                 target: Target::parse("radar#44"),
                 role: None,
                 key: "runtime".into(),
@@ -2690,6 +2708,7 @@ mod unknown_adapter {
             use crate::event::Event;
             let mut w = with_catalog();
             let set = |key: &str| Command::Set {
+                expect: None,
                 target: Target::parse("radar#44"),
                 role: None,
                 key: key.into(),

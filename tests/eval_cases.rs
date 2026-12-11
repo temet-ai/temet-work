@@ -478,14 +478,13 @@ const COUNT: Change = Change {
     files: &[("src/lib.sh", COUNTED), ("tests/check.sh", VIMES_TEST)],
 };
 
-/// One repository of [`COUNT`] then [`MIXED`] and one daemon over it check both the
-/// change kept as a case and the three refused for implement.
+/// One repository checks the change kept as a case and every refusal for implement.
 #[test]
-fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case_a_watch_client_sees_no_case_and_one_whose_test_passes_at_the_base_is_refused()
- {
+fn merged_changes_keep_only_cases_whose_tests_fail_before_and_pass_after_and_watch_sees_none() {
     let dir = test_folder("kept");
     let changes = [COUNT, MIXED[0], MIXED[1], MIXED[2]];
     let repo = repo(&dir, &changes);
+    without_test_command(&repo);
     let daemon = start(&dir, &repo, &format!("case_test = \"{CASE_TEST}\"\n"));
     let mut follower = Follower::of(&daemon);
     daemon.build();
@@ -588,13 +587,16 @@ const MIXED: [Change; 3] = [
     },
 ];
 
-#[test]
-fn a_project_with_no_case_test_refuses_each_case_for_implement_and_lists_it() {
+fn without_test_command(repo: &Repo) {
     let dir = test_folder("no-command");
-    let repo = repo(&dir, &MIXED[..1]);
+    let repo = Repo {
+        origin: repo.origin.clone(),
+        checkout: repo.checkout.clone(),
+        changes: [("2".into(), repo.changes["2"].clone())].into(),
+    };
     let daemon = start(&dir, &repo, "");
     daemon.build();
-    let list = daemon.built(1, None);
+    let list = daemon.built(repo.changes.len(), None);
     let line = line_of(&list, "2");
     assert!(
         line.contains("refused for implement: no case_test setting names the test command"),

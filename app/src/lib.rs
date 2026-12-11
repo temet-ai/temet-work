@@ -16,3 +16,5 @@ pub mod sample;
 pub mod stages;
 pub mod theme;
 pub mod view_map;
+
+pub mod stage_edit;

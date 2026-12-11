@@ -100,6 +100,7 @@ pub struct StagesCard {
     on_stop: Option<OnKey>,
     on_pull: Option<OnPull>,
     on_note: Option<OnNote>,
+    editor: Option<(SharedString, AnyElement)>,
 }
 
 impl StagesCard {
@@ -116,7 +117,13 @@ impl StagesCard {
             on_stop: None,
             on_pull: None,
             on_note: None,
+            editor: None,
         }
+    }
+
+    pub fn editor(mut self, stage: SharedString, editor: impl IntoElement) -> Self {
+        self.editor = Some((stage, editor.into_any_element()));
+        self
     }
 
     pub fn view(mut self, view: StagesView) -> Self {
@@ -333,6 +340,7 @@ impl RenderOnce for StagesCard {
             }
             row
         };
+        let mut editor = self.editor;
         let mut body: Vec<AnyElement> = Vec::new();
         match view {
             StagesView::StartOrder => {
@@ -359,6 +367,9 @@ impl RenderOnce for StagesCard {
                     }
                     let share = built(i, window, cx);
                     body.push(at_height(row, STAGE_ROW_HEIGHT, share));
+                    if editor.as_ref().is_some_and(|(stage, _)| stage == &key) {
+                        body.push(editor.take().expect("editor of this stage").1);
+                    }
                     let reveal = if shown.open.as_ref() == Some(&key) {
                         Some(open_share)
                     } else {

@@ -85,6 +85,108 @@
   ],
   "issues": [
     {
+      "choices": [
+        {
+          "role": "Refiner",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Author",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Reviewer",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Arbiter",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        }
+      ],
       "id": "unseen#1",
       "title": "Catalogue the library",
       "stage": "ready",
@@ -115,6 +217,108 @@
       "messages": []
     },
     {
+      "choices": [
+        {
+          "role": "Refiner",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Author",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Reviewer",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Arbiter",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        }
+      ],
       "id": "watch#1",
       "title": "Count the spoons",
       "stage": "new",
@@ -141,6 +345,108 @@
       "messages": []
     },
     {
+      "choices": [
+        {
+          "role": "Refiner",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Author",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Reviewer",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Arbiter",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        }
+      ],
       "id": "watch#2",
       "title": "Light the lamps",
       "stage": "refining",
@@ -171,6 +477,108 @@
       "messages": []
     },
     {
+      "choices": [
+        {
+          "role": "Refiner",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Author",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Reviewer",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Arbiter",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        }
+      ],
       "id": "watch#3",
       "title": "Wind the clock",
       "stage": "working",
@@ -211,6 +619,108 @@
       "messages": []
     },
     {
+      "choices": [
+        {
+          "role": "Refiner",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Author",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Reviewer",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Arbiter",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        }
+      ],
       "id": "watch#4",
       "title": "Ring the bells",
       "stage": "in_review",
@@ -284,6 +794,108 @@
       "messages": []
     },
     {
+      "choices": [
+        {
+          "role": "Refiner",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Author",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Reviewer",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Arbiter",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        }
+      ],
       "id": "watch#5",
       "title": "Sweep the yard",
       "stage": "fixing",

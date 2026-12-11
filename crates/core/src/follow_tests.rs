@@ -248,3 +248,225 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
         "nothing about the issue's notes stays after it stops being followed"
     );
 }
+
+#[test]
+fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_detail() {
+    use crate::Command;
+    use crate::settings::{BRIEF_TEXT_BYTES, Choice, Scope, Takes, Target};
+    let (mut w, _) = World::replay(&events());
+    w.catalog.insert(
+        "runtime".into(),
+        Choice {
+            key: "runtime".into(),
+            allowed: vec!["alpha".into()],
+            default: Some("alpha".into()),
+            takes: [(
+                "alpha".into(),
+                Takes {
+                    models: vec!["sonnet".into(), "opus".into()],
+                    efforts: vec!["low".into(), "high".into()],
+                    permissions: vec![],
+                },
+            )]
+            .into(),
+            accounts: vec![],
+            resumes: vec![],
+        },
+    );
+    for role in [Role::Author, Role::Reviewer] {
+        w.groups
+            .get_mut(&GroupId::new("night"))
+            .expect("group")
+            .agents
+            .insert(
+                role,
+                model::AgentSpec {
+                    id: "vimes".into(),
+                    runtime: "alpha".into(),
+                    model: "sonnet".into(),
+                    effort: Some("low".into()),
+                    escalate_to: None,
+                },
+            );
+    }
+    let workflow = model::IssueWorkflow {
+        issue: watch_12(),
+        stages: Some(vec![
+            serde_json::json!({"key":"implement", "unknown":{"keep":true}}),
+        ]),
+        planned: true,
+        runs: true,
+        until: Some("implement".into()),
+        at_ms: 10,
+    };
+    w.apply(&Event::WorkflowSet {
+        workflow: workflow.clone(),
+    });
+    let set = |key: &str, value: &str, expect: &str| Command::Set {
+        target: Target::Issue(watch_12()),
+        role: Some(Role::Author),
+        key: key.into(),
+        value: value.into(),
+        expect: Some(expect.into()),
+    };
+    let before = Snapshot::of(&View::new(&w, &BTreeMap::new()), 1);
+    for command in [
+        set("model", "opus", ""),
+        set("effort", "high", ""),
+        set("brief", NOTE, ""),
+    ] {
+        for event in w.events(None, &command).expect("person's setting") {
+            w.apply(&event);
+        }
+    }
+    let after_view = View::new(&w, &BTreeMap::new());
+    let after = Snapshot::of(&after_view, 2);
+    let changed = before.diff(&after);
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(matches!(&changed[0], Change::Put(Item::Detail(d)) if d.id == "watch#12"));
+    let own = after_view
+        .issues
+        .iter()
+        .find(|i| i.id == "watch#12")
+        .expect("issue");
+    let author = own
+        .choices
+        .iter()
+        .find(|c| c.role == Role::Author)
+        .expect("author");
+    assert_eq!(author.model.as_deref(), Some("opus"));
+    assert_eq!(author.set["model"].expect, "opus");
+    assert!(author.set["model"].source.contains("person"));
+    assert_eq!(own.offers[0].efforts, ["low", "high"]);
+    for choice in &own.choices {
+        let effective = w.in_effect(&Scope::Task(watch_12()), Some(choice.role));
+        for (key, value) in [
+            ("runtime", &choice.runtime),
+            ("model", &choice.model),
+            ("effort", &choice.effort),
+        ] {
+            let resolved = effective.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+            assert_eq!(*value, resolved.map(|v| v.value.to_string()), "{key}");
+            assert_eq!(
+                choice.set[key].source,
+                resolved
+                    .map(|v| v.source())
+                    .unwrap_or_else(|| "default".into()),
+                "{key}"
+            );
+        }
+    }
+    if let Item::Issue(line) = &after.items[&Key::Issue("watch#12".into())] {
+        let json = serde_json::to_value(line).expect("json");
+        assert!(json["issue"].get("choices").is_none());
+        assert!(json["issue"].get("offers").is_none());
+    } else {
+        panic!("issue line");
+    }
+    for (id, role, model, effort, brief) in [
+        (watch_12(), Role::Author, "opus", "high", true),
+        (watch_12(), Role::Reviewer, "sonnet", "low", false),
+        (
+            IssueId::new("watch", "13"),
+            Role::Author,
+            "sonnet",
+            "low",
+            false,
+        ),
+    ] {
+        let launch = w
+            .launch(&GroupId::new("night"), role, &id, None)
+            .expect("launch");
+        assert_eq!(launch.brief.model.as_deref(), Some(model));
+        assert_eq!(launch.brief.effort.as_deref(), Some(effort));
+        assert_eq!(
+            launch
+                .brief
+                .task
+                .contains("Person's instructions for watch#12"),
+            brief
+        );
+        if brief {
+            assert!(launch.brief.task.contains(NOTE));
+        }
+    }
+    assert_eq!(
+        w.workflows_of(Some(&watch_12()), None),
+        std::slice::from_ref(&workflow)
+    );
+    let too_long = "ü".repeat(BRIEF_TEXT_BYTES / 2 + 1);
+    let workflow_set = |expect| Command::SetWorkflow {
+        issue: watch_12(),
+        stages: workflow.stages.clone(),
+        planned: true,
+        runs: true,
+        until: workflow.until.clone(),
+        at_ms: 20,
+        expect: Some(expect),
+    };
+    let agent = AgentId::new("vimes");
+    for (name, by, command, reason) in [
+        (
+            "effort",
+            None,
+            set("effort", "max", "high"),
+            "not an effort alpha takes",
+        ),
+        (
+            "model",
+            None,
+            set("model", "nonesuch", "opus"),
+            "not a model alpha takes",
+        ),
+        (
+            "runtime",
+            None,
+            set("runtime", "nonesuch", ""),
+            "not in this build",
+        ),
+        (
+            "brief cap",
+            None,
+            set("brief", &too_long, NOTE),
+            "at most 4096 bytes",
+        ),
+        (
+            "agent brief",
+            Some(&agent),
+            set("brief", "change", NOTE),
+            "only a person sets brief",
+        ),
+        (
+            "agent runtime",
+            Some(&agent),
+            set("runtime", "alpha", ""),
+            "only a person sets runtime",
+        ),
+        (
+            "stale set",
+            None,
+            set("model", "sonnet", ""),
+            "not the value read",
+        ),
+        ("stale workflow", None, workflow_set(9), "not at 9"),
+        (
+            "agent workflow",
+            Some(&agent),
+            workflow_set(10),
+            "is an agent",
+        ),
+    ] {
+        let why = w.events(by, &command).expect_err(name);
+        assert!(why.contains(reason), "{name}: {why}");
+    }
+    assert_eq!(
+        w.setting_text(&watch_12(), Some(Role::Author), "brief")
+            .as_deref(),
+        Some(NOTE)
+    );
+    assert!(w.settings.contains_key(&(
+        Scope::Task(watch_12()),
+        Some(Role::Author),
+        "model.alpha".into()
+    )));
+}

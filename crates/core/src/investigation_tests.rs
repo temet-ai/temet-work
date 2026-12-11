@@ -2141,6 +2141,7 @@ fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
 fn an_agent_may_not_set_investigate() {
     let w = investigating();
     let set = Command::Set {
+        expect: None,
         target: crate::settings::Target::parse("ankh#1"),
         role: None,
         key: "investigate".into(),
@@ -2155,6 +2156,7 @@ fn an_agent_may_not_set_investigate() {
          investigator's brief"
     );
     let person = Command::Set {
+        expect: None,
         target: crate::settings::Target::parse("ankh"),
         role: None,
         key: "investigate".into(),

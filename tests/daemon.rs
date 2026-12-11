@@ -741,6 +741,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
         &mut host,
         None,
         Command::Set {
+            expect: None,
             target: Target::parse("ankh"),
             role: None,
             key: "permission".into(),
@@ -1456,6 +1457,7 @@ mod settings_commands {
         value: &str,
     ) -> Command {
         Command::Set {
+            expect: None,
             target: Target::parse(target),
             role,
             key: key.into(),

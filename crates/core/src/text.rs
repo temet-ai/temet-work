@@ -2025,6 +2025,7 @@ radar#44, author
                 ("radar#44", Some(Role::Author), "mac"),
             ] {
                 let set = Command::Set {
+                    expect: None,
                     target: Target::parse(at),
                     role,
                     key: "machine".into(),
@@ -2138,6 +2139,7 @@ Problems
             assert_eq!(text(&w, &BTreeMap::new()), want);
             for (key, role) in [("2", None), ("1", Some(Role::Reviewer))] {
                 let set = crate::command::Command::Set {
+                    expect: None,
                     target: Target::Issue(issue(key)),
                     role,
                     key: "machine".into(),

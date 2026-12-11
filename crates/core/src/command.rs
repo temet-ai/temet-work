@@ -209,6 +209,9 @@ pub enum Command {
     },
     /// Gives a setting a value at one level, for a role or for every role.
     Set {
+        /// The value read at this scope, role and key; an empty string means none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
         /// Where: `global`, an area, a project, a milestone or an issue.
         target: Target,
         /// The role it is for; every role when none.
@@ -2527,6 +2530,7 @@ impl World {
                 return Ok(None);
             }
             Command::Set {
+                expect,
                 target,
                 role,
                 key,
@@ -2544,6 +2548,18 @@ impl World {
                 let by = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
                 let role = settings::recorded_role(*role, key, &by);
                 let key = self.model_key(&scope, role, key)?;
+                if let Some(expect) = expect {
+                    let kept = self
+                        .settings
+                        .get(&(scope.clone(), role, key.clone()))
+                        .map(|e| e.value.to_string())
+                        .unwrap_or_default();
+                    if &kept != expect {
+                        return Err(format!(
+                            "{key} at {scope} is {kept:?}, not the value read {expect:?}"
+                        ));
+                    }
+                }
                 if let Scope::Task(issue) = &scope {
                     self.check_task_value(issue, role, &key, &value)?;
                 }
@@ -4612,6 +4628,7 @@ mod plan_settings {
 
     fn set(target: &str, role: Option<Role>, key: &str, value: &str) -> Command {
         Command::Set {
+            expect: None,
             target: Target::parse(target),
             role,
             key: key.into(),
@@ -5044,6 +5061,7 @@ mod plan_settings {
             let w = refining();
             let refiner = AgentId::new("refiner-1");
             let set = |target: Target| Command::Set {
+                expect: None,
                 target,
                 role: None,
                 key: "model".into(),
@@ -5121,6 +5139,7 @@ mod plan_settings {
         let mut w = refining();
         let refiner = AgentId::new("refiner-1");
         let set = |role| Command::Set {
+            expect: None,
             target: Target::Issue(issue()),
             role,
             key: key.into(),
@@ -5215,6 +5234,7 @@ mod plan_settings {
             only_a_person_may_set("permission", "bypassPermissions", bypass);
             let mut w = refining();
             let set = Command::Set {
+                expect: None,
                 target: Target::Issue(issue()),
                 role: None,
                 key: "permission".into(),
@@ -5275,6 +5295,7 @@ mod plan_settings {
             let mut w = refining();
             let refiner = AgentId::new("refiner-1");
             let set = Command::Set {
+                expect: None,
                 target: Target::Issue(issue()),
                 role: None,
                 key: "model".into(),

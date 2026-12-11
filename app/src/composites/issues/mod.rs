@@ -16,3 +16,5 @@ pub use issue_pane::IssuePane;
 pub use issue_table::IssueTable;
 pub use refine_dialog::RefineDialog;
 pub use stages_card::StagesCard;
+
+pub mod stage_editor;
