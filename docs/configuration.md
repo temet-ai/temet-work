@@ -953,7 +953,7 @@ out. It does only the stages in `does`:
 | `refine` | Takes new issues, `refining_at_once` at a time, and starts a refiner on each to write its plan |
 | `author` | Starts an author on a ready issue once a folder is free, and from then on holds the issue |
 | `review` | Starts the reviewer of each round |
-| `arbitrate` | Starts the arbiter when the review rounds run out |
+| `arbitrate` | Starts the arbiter when a reviewer's block names a check of the plan that does not hold, and when an agent asks it a question with `temet-work arbitrate` |
 | `investigate` | Starts an investigator when its queue runs short, which reads the projects and files issues |
 | `analyse` | Starts an analyst once every `analyse_every` days and when a score group's main score falls below its interval, while `analyst_budget` is above 0; it reads the scores and offers one change to try (see "Analyses" below) |
 

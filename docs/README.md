@@ -5,12 +5,14 @@ it. These docs follow the source revision you are reading.
 
 ## Use temet-work
 
+- [User guide](user-guide/README.md): installing, setting up and running temet-work, by what you
+  come to do.
 - [Configuring temet-work](configuration.md): the project file and the machine file, example
-  setups to start from, worktrees and main folders, groups and the stages they do, agents
+  setups to start from, worktrees and main folders, groups and the work they do, agents
   and their runtimes, Jira, GitLab, and checkouts on other machines.
-- [Settings](settings.md): the chain from global down to one task, every key, and how to set
+- [Settings](settings.md): the chain from global down to one issue, every key, and how to set
   and read them.
-- [Commands](commands.md): every `temet-work` command, who may run each step, overturning a
+- [Commands](commands.md): every `temet-work` command, who may run each command, overturning a
   decision, and the MCP server.
 - [Areas](areas.md): projects that work together and share one tracker project.
 - [What temet-work holds](objects.md): the objects every command and view is about, and the

@@ -1,0 +1,64 @@
+# Watching the work
+
+Every view reads the same daemon, so they agree. None of the reading commands changes anything.
+
+## The command line
+
+```sh
+temet-work status
+```
+
+`status` lists each issue with its stage, each agent with what it is doing, and the decisions, rules and problems that need you. `temet-work status --json` prints the same state as data.
+
+```text
+Issues
+  watch#12  in review, round 1  Ring the clock at midnight
+  watch#15  ready  Set the clock from the Palace time
+  watch#30  refining  List each watchman's rounds on the board
+```
+
+To look closer:
+
+| Command | What it shows |
+|---|---|
+| `temet-work issue watch#12` | The issue in full: its text from the last sync, its plan, pull requests, review rounds with each point and the author's reply, its agents with their runtime, model and effort, and its steps, each one run of a stage |
+| `temet-work screen AGENT` | What the agent's terminal shows now; `AGENT` is the name `status` gives, such as `author-3` |
+| `temet-work thread watch#12` | The issue's recorded activity |
+| `temet-work notes watch#12` | The notes the agents recorded on the issue |
+| `temet-work change watch#12` | Each open pull request of the issue whole, read from the code host |
+| `temet-work ci watch#12` | Each check of the issue's pull requests, and the output of each failing one |
+| `temet-work settings watch#12 --role reviewer` | Each setting in effect, and the level that set it |
+| `temet-work health` | Whether the daemon answers, its readings against their budgets, and any open health problem |
+
+An issue's line ends with its latest escalation, such as an author stepping up after a send-back, and says when an agent was stopped by a person.
+
+## The desktop app
+
+Run `temet-work` with no arguments at a desktop, or open `temet-work-app` from your launcher ([Install](install.md) says how it is installed). The window draws each project's issues on a board of stages or as milestone lists, the agents of each group, and the selected issue with its stages, notes and decisions. It sends the same commands as the command line, including adding a project and managing agents and groups.
+
+## The status page
+
+For people who filed the issues and have no terminal, the daemon can serve a read-only page. Turn it on in the machine file with an address and port, read when the daemon starts:
+
+```toml
+# ~/.config/temet-work/config.toml
+web = "100.64.0.1:8040"
+```
+
+Without `web` the daemon opens no TCP port. Make the page's token, and open the page once with it:
+
+```sh
+temet-work web-token
+```
+
+The command prints the path of the token file, not the token. Send the token as `Authorization: Bearer TOKEN`, or open `http://ADDRESS:PORT/?token=TOKEN` once; the answer sets a cookie. The page shows, for each project, what waits on a person first: decisions not yet past their issue's merge, approved pull requests that wait for you to merge them, issues with a problem or stopped by a person, and whether the daemon is held. Then it shows each open issue, and the issues done in the last 14 days.
+
+The traffic is not encrypted: serve it on a private network such as a tailnet, or behind a proxy that adds TLS. `/health` is the one path that needs no token. [The status page](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#the-status-page) lists every path and limit.
+
+## The MCP server
+
+`temet-work mcp` serves the same views and commands as MCP tools over standard input and output, for an agent's MCP client. Register it in the client as a command: `temet-work mcp`.
+
+At the default, `--allow read`, it offers `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`, `scores`, `experiments`, `change`, `show`, `search` and `ci`. With `--allow act` it adds the commands that change something: `note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
+
+The daemon checks who sent each command. A client with no agent identity is a person's, and the person commands among the `act` tools work only when the client's environment holds `TEMET_WORK_PERSON_TOKEN`; [Decisions and rules](decisions.md) lists which commands are a person's.
