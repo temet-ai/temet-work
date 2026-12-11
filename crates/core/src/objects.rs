@@ -66,6 +66,10 @@ pub enum ObjectKey {
     SlotHolder(IssueId),
     /// An account's failed turns and recovery attempt.
     Health(crate::model::Account),
+    /// Launch attempts for a work item and role.
+    Launches(crate::admission::Key),
+    /// A quota shared across the runtime account's machines.
+    Quota(crate::quota::Key),
     /// An account the machine file declares, by name
     /// ([`World::account_folders`]).
     Account(String),
@@ -179,6 +183,10 @@ pub enum Object {
     SlotHolder(MachineId),
     /// [`ObjectKey::Health`].
     Health(crate::outage::Health),
+    /// [`ObjectKey::Launches`].
+    Launches(Vec<crate::admission::Attempt>),
+    /// [`ObjectKey::Quota`].
+    Quota(crate::quota::Quota),
     /// [`ObjectKey::Account`].
     Account(crate::model::AccountFolder),
     /// [`ObjectKey::Variant`].
@@ -516,6 +524,8 @@ impl World {
             slots: _,
             slot_holders: _,
             health: _,
+            launches: _,
+            quotas: _,
             account_folders: _,
             variants: _,
             variant_folders: _,
@@ -623,6 +633,12 @@ impl World {
                 ObjectKey::SlotHolder(k.clone()),
                 Object::SlotHolder(v.clone()),
             )
+        });
+        each(&self.launches, &mut o, |k, v| {
+            (ObjectKey::Launches(k.clone()), Object::Launches(v.clone()))
+        });
+        each(&self.quotas, &mut o, |k, v| {
+            (ObjectKey::Quota(k.clone()), Object::Quota(v.clone()))
         });
         each(&self.health, &mut o, |k, v| {
             (ObjectKey::Health(k.clone()), Object::Health(v.clone()))
@@ -800,6 +816,12 @@ impl World {
                 }
                 (ObjectKey::SlotHolder(k), Object::SlotHolder(v)) => {
                     w.slot_holders.insert(k, v);
+                }
+                (ObjectKey::Launches(k), Object::Launches(v)) => {
+                    w.launches.insert(k, v);
+                }
+                (ObjectKey::Quota(k), Object::Quota(v)) => {
+                    w.quotas.insert(k, v);
                 }
                 (ObjectKey::Health(k), Object::Health(v)) => {
                     w.health.insert(k, v);
@@ -1095,6 +1117,20 @@ impl Snapshot {
             &now.slot_holders,
             |k| ObjectKey::SlotHolder(k.clone()),
             |v| Object::SlotHolder(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.launches,
+            &now.launches,
+            |k| ObjectKey::Launches(k.clone()),
+            |v| Object::Launches(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.quotas,
+            &now.quotas,
+            |k| ObjectKey::Quota(k.clone()),
+            |v| Object::Quota(v.clone()),
         );
         walk(
             &mut c,

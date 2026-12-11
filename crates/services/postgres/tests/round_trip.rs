@@ -25,6 +25,7 @@ fn what_one_daemon_commits_loads_back() {
             an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing,
         ),
         ("a variant round trips", variant_round_trips),
+        ("launch reservations and quota recovery survive reload", launch_safety_round_trips),
         (
             "a stage change rewrites neither the issue's plan nor its rounds",
             a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds,
@@ -1212,4 +1213,87 @@ fn an_issues_first_start_keeps_its_wall_clock_time(db: &Db) {
         loaded(&again).expect("a load").issues[&twelve].started_by,
         Some(start)
     );
+}
+
+fn launch_safety_round_trips(db: &Db) {
+    use store::core::admission::{Key, Phase};
+    use store::core::model::AgentState;
+    use store::core::{Host, World};
+    let store = db.store("vimes");
+    let mut h = Host::new(World::default(), Vec::new());
+    let id = AgentId::new("refiner-1");
+    for e in [
+        synced("ankh", "12"),
+        started("refiner-1", Role::Refiner),
+        Event::AgentByPerson { agent: id.clone() },
+        Event::LaunchPending { agent: id.clone() },
+        Event::AgentChanged {
+            agent: id.clone(),
+            state: AgentState::Errored {
+                line: "Usage limit reached".into(),
+                limit: true,
+            },
+            lost: false,
+        },
+    ] {
+        h.handle(1_800_000_000_000, e).unwrap();
+    }
+    block_on(store.commit(vec![h.take_batch()])).expect("persist pending launch and quota");
+    let key = Key::Issue {
+        issue: IssueId::new("ankh", "12"),
+        role: Role::Refiner,
+    };
+    let mut w = loaded(&store).expect("reload");
+    assert_eq!(w.launches[&key][0].phase, Phase::Pending);
+    assert_eq!(w.quotas, h.world().quotas);
+    db.run("DELETE FROM temet_work.facts WHERE kind = 'quota';
+        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_launch_safety_check TO facts_kind_with_milestone_run_check;
+        DELETE FROM public.temet_work_migrations WHERE version = '20261211180000'");
+    db.rt
+        .block_on(postgres::store::migrate::migrate(&db.options()))
+        .expect("upgrade existing limited sessions");
+    w = loaded(&store).expect("load migrated quota");
+    assert_eq!(
+        w.quotas,
+        h.world().quotas,
+        "the upgrade retains the existing quota wait"
+    );
+    let account = store::core::quota::Key::new("hex", None);
+    let due = w.quotas[&account].retry_ms;
+    let mut h = Host::new(w, Vec::new());
+    h.handle(
+        due,
+        Event::QuotaProbe {
+            account: account.clone(),
+            retry_ms: due,
+            probe: Some(store::core::outage::Probe::Agent { agent: id.clone() }),
+        },
+    )
+    .unwrap();
+    h.handle(due, Event::LaunchSettled { agent: id.clone() })
+        .unwrap();
+    block_on(store.commit(vec![h.take_batch()])).expect("persist recovery probe");
+    w = loaded(&store).expect("reload probe");
+    assert_eq!(w.launches[&key][0].phase, Phase::Settled);
+    assert_eq!(w.quotas[&account].agent, Some(id.clone()));
+    let mut h = Host::new(w, Vec::new());
+    h.handle(
+        due,
+        Event::Continued {
+            agent: id.clone(),
+            due_ms: due,
+        },
+    )
+    .unwrap();
+    h.handle(
+        due + 1,
+        Event::AgentChanged {
+            agent: id,
+            state: AgentState::Idle,
+            lost: false,
+        },
+    )
+    .unwrap();
+    block_on(store.commit(vec![h.take_batch()])).expect("persist recovery");
+    assert!(loaded(&store).unwrap().quotas.is_empty());
 }

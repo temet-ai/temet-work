@@ -90,6 +90,7 @@ impl World {
                 .map_or(Stream::Global, issue)
         };
         match event {
+            E::LaunchPending { agent: a } | E::LaunchSettled { agent: a } => agent(a),
             E::FolderPrepared { issue: i, .. }
             | E::PlanWritten { issue: i, .. }
             | E::Refined { issue: i, .. }
@@ -234,6 +235,7 @@ impl World {
             | E::WriteFailed { .. }
             | E::MachineSet { .. }
             | E::LimitReset { .. }
+            | E::QuotaProbe { .. }
             | E::AccountProbe { .. }
             | E::UsageRead { .. }
             | E::AccountSet { .. }

@@ -1,0 +1,243 @@
+//! Account-wide quota waits. One persisted recovery probe may start a turn
+//! after the cooldown; other sessions and new launches stay paused.
+
+use std::collections::BTreeMap;
+
+use crate::admission::Wait;
+use crate::ids::AgentId;
+use crate::launch::Launch;
+use crate::model::{Agent, AgentState};
+use crate::outage::Probe;
+use crate::{Event, World};
+
+/// A named account, or the runtime's default sign-in shared across machines.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Key {
+    pub runtime: String,
+    pub name: Option<String>,
+}
+
+impl Key {
+    /// An account identity independent of the machine running its session.
+    pub fn new(runtime: &str, name: Option<&str>) -> Self {
+        Self {
+            runtime: runtime.into(),
+            name: name.map(String::from),
+        }
+    }
+
+    /// The quota shared by sessions with this runtime and configured account name.
+    pub fn of(agent: &Agent) -> Option<Self> {
+        Some(Self::new(
+            agent.runtime.as_deref()?,
+            agent.account.as_ref().map(|a| a.name.as_str()),
+        ))
+    }
+}
+
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} account {}",
+            self.runtime,
+            self.name.as_deref().unwrap_or("default")
+        )
+    }
+}
+
+/// A quota wait and its single admitted recovery turn.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Quota {
+    pub failures: u32,
+    pub retry_ms: u64,
+    pub line: String,
+    pub probe: Option<Probe>,
+    pub agent: Option<AgentId>,
+    pub sent: bool,
+}
+
+impl World {
+    pub(crate) fn record_quota(&mut self, at_ms: Option<u64>, event: &Event) {
+        let (id, state) = match event {
+            Event::AgentChanged { agent, state, .. } => (agent, Some(state)),
+            Event::AgentNotStarted { agent, .. } => (agent, Some(&AgentState::Ended)),
+            Event::Continued { agent, .. } => (agent, None),
+            _ => return,
+        };
+        let Some(a) = self.agents.get(id).filter(|a| a.state != AgentState::Ended) else {
+            return;
+        };
+        let Some(key) = Key::of(a) else { return };
+        let now = at_ms.unwrap_or(0);
+        if state.is_none() {
+            if let Some(q) = self
+                .quotas
+                .get_mut(&key)
+                .filter(|q| q.agent.as_ref() == Some(id))
+            {
+                q.sent = true;
+            }
+            return;
+        }
+        match state.expect("state") {
+            AgentState::Errored { line, limit: true } if !a.state.on_limit() => {
+                let q = self.quotas.entry(key).or_insert_with(|| Quota {
+                    failures: 0,
+                    retry_ms: now,
+                    line: String::new(),
+                    probe: None,
+                    agent: None,
+                    sent: false,
+                });
+                if q.failures == 0 || q.agent.as_ref() == Some(id) {
+                    q.failures = q.failures.saturating_add(1);
+                    q.retry_ms = now.saturating_add(crate::limit::wait_ms(q.failures));
+                    q.probe = None;
+                    q.agent = None;
+                    q.sent = false;
+                }
+                q.line.clone_from(line);
+            }
+            AgentState::Idle if matches!(a.state, AgentState::Working { .. }) => {
+                if self
+                    .quotas
+                    .get(&key)
+                    .is_some_and(|q| q.agent.as_ref() == Some(id) && q.sent)
+                {
+                    self.quotas.remove(&key);
+                }
+            }
+            AgentState::Ended | AgentState::Errored { limit: false, .. } => {
+                if let Some(q) = self
+                    .quotas
+                    .get_mut(&key)
+                    .filter(|q| q.agent.as_ref() == Some(id))
+                {
+                    q.failures = q.failures.saturating_add(1);
+                    q.retry_ms = now.saturating_add(crate::limit::wait_ms(q.failures));
+                    q.probe = None;
+                    q.agent = None;
+                    q.sent = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn bind_quota_probe(&mut self, event: &Event) {
+        let id = match event {
+            Event::AgentStarted { agent, .. } | Event::AgentAccount { agent, .. } => agent,
+            _ => return,
+        };
+        let Some(a) = self.agents.get(id) else { return };
+        let Some(key) = Key::of(a) else { return };
+        if let Some(q) = self.quotas.get_mut(&key)
+            && q.agent.is_none()
+            && q.probe.as_ref().is_some_and(|p| p.matches(a))
+        {
+            q.agent = Some(id.clone());
+            q.sent = true;
+        }
+    }
+
+    /// New launches wait unless the global stream selected this recovery start.
+    pub fn quota_launch_wait(&self, launch: &Launch, key: &Key) -> Option<Wait> {
+        let q = self.quotas.get(key)?;
+        let admitted =
+            q.agent.is_none() && q.probe.as_ref().is_some_and(|p| p.matches_launch(launch));
+        (!admitted).then(|| Wait {
+            reason: format!(
+                "{key}: quota exhausted; one recovery attempt after {} ms: {}",
+                q.retry_ms, q.line
+            ),
+            until_ms: Some(q.retry_ms),
+        })
+    }
+
+    /// The admitted existing session's recovery time, or its ordinary per-session wait.
+    pub fn quota_continue_ms(&self, agent: &Agent) -> Option<u64> {
+        let Some(key) = Key::of(agent) else {
+            return agent.continue_ms();
+        };
+        match self.quotas.get(&key) {
+            Some(q) if q.agent.as_ref() == Some(&agent.id) && !q.sent => Some(q.retry_ms),
+            Some(_) => None,
+            None => agent.continue_ms(),
+        }
+    }
+
+    /// Whether an ordinary message or reminder may start a turn on this account.
+    pub fn quota_paused(&self, agent: &Agent) -> bool {
+        Key::of(agent).is_some_and(|key| self.quotas.contains_key(&key))
+    }
+
+    /// The global stream chooses an existing limited session, or one eligible new start.
+    pub fn quota_events(&self, now_ms: u64) -> Vec<Event> {
+        if self.held || !self.decides(&crate::Stream::Global) {
+            return Vec::new();
+        }
+        let candidates = self.missing_without_outages().start;
+        self.quotas
+            .iter()
+            .filter_map(|(key, q)| {
+                if q.retry_ms > now_ms || q.sent {
+                    return None;
+                }
+                let existing = self
+                    .agents
+                    .values()
+                    .find(|a| {
+                        Key::of(a).as_ref() == Some(key)
+                            && matches!(a.state, AgentState::Errored { .. })
+                            && self.person_stopped(&a.id).is_none()
+                            && (a.by_person || self.waiting_on(a))
+                    })
+                    .map(|a| Probe::Agent {
+                        agent: a.id.clone(),
+                    });
+                let probe = existing.or_else(|| {
+                    candidates
+                        .iter()
+                        .find(|e| {
+                            self.account_of_start(e)
+                                .is_some_and(|a| Key::new(&a.runtime, a.name.as_deref()) == *key)
+                        })
+                        .and_then(Probe::of)
+                });
+                (probe != q.probe).then(|| Event::QuotaProbe {
+                    account: key.clone(),
+                    retry_ms: q.retry_ms,
+                    probe,
+                })
+            })
+            .collect()
+    }
+
+    /// The next account cooldown; an elapsed one waits for eligible work.
+    pub fn quota_due_ms(&self, now_ms: u64) -> Option<u64> {
+        self.quotas
+            .values()
+            .filter(|q| !q.sent && q.retry_ms > now_ms)
+            .map(|q| q.retry_ms)
+            .min()
+    }
+
+    /// Account quota waits and the only admitted recovery session, if any.
+    pub fn quota_problems(&self) -> BTreeMap<String, String> {
+        self.quotas
+            .iter()
+            .map(|(key, q)| {
+                (
+                    format!("quota {key}"),
+                    format!(
+                        "{}; retry after {} ms; recovery agent: {}",
+                        q.line,
+                        q.retry_ms,
+                        q.agent.as_ref().map_or("none", |a| a.0.as_str())
+                    ),
+                )
+            })
+            .collect()
+    }
+}

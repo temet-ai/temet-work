@@ -18,6 +18,20 @@ recovery time and admitted issue and role or investigator group. The existing ag
 supply the turn results. A successful turn removes the health record. Problems includes the
 failing account and its last error line in `status` and the view sent to clients.
 
+Launch safety keeps `launches` facts by issue or group and role: agent id, timestamp,
+machine, runtime and configured account name, and whether the launch is pending or
+settled. `LaunchPending` and `LaunchSettled` events carry the agent id. A new attempt
+removes settled entries older than 15 minutes from that work's fact; pending entries and
+the events remain. The daemon uses these facts for admission and shows unresolved starts
+under Problems.
+
+Quota waits are `quota` facts keyed by runtime and configured account name across machines.
+They contain the failed recovery count, next recovery time, last error line, selected
+probe, agent id and whether its recovery turn was sent. `QuotaProbe` records the account,
+retry time and admitted session or work. A successful recovery removes the fact. Existing
+limited sessions seed these facts during migration. Problems sends the account, error,
+retry time and recovery agent to clients.
+
 ## Where it sends data
 
 Local agent programs receive `TEMET_WORK_DAEMON` as an empty value, selecting the local

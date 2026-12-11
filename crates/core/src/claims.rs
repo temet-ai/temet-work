@@ -251,11 +251,13 @@ impl World {
             | ObjectKey::Trends
             | ObjectKey::Setting(_)
             | ObjectKey::MachineSlots(_)
+            | ObjectKey::Quota(_)
             | ObjectKey::Health(_)
             | ObjectKey::Account(_)
             | ObjectKey::Variant(_)
             | ObjectKey::Experiment(_)
             | ObjectKey::Write(_) => Stream::Global,
+            ObjectKey::Launches(key) => key.stream(),
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {
                 crate::records::stream_of(p)
             }

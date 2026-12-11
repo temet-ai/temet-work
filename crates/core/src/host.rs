@@ -1100,7 +1100,8 @@ impl Host {
         if !due.is_empty() {
             self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())?;
         }
-        let probes = self.world.outage_events(now_ms);
+        let mut probes = self.world.outage_events(now_ms);
+        probes.extend(self.world.quota_events(now_ms));
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())
     }
 
@@ -1152,6 +1153,10 @@ impl Host {
         self.problems.extend(self.world.disk_problems(now_ms));
         self.problems.retain(|k, _| !crate::outage::of_outage(k));
         self.problems.extend(self.world.outage_problems());
+        self.problems
+            .retain(|key, _| !key.starts_with("quota ") && !key.starts_with("launch "));
+        self.problems.extend(self.world.quota_problems());
+        self.problems.extend(self.world.launch_problems());
         self.problems.retain(|k, _| !k.starts_with("analyst of "));
         self.problems.extend(self.world.analyst_problems());
         self.problems
@@ -1214,6 +1219,20 @@ impl Host {
                     );
                 }
                 Step::Effect(effect) => {
+                    if let Effect::Run {
+                        launch, runtime, ..
+                    } = &effect
+                    {
+                        let why = self.world.launch_refused(launch).or_else(|| {
+                            self.world
+                                .launch_wait(launch, runtime, now_ms)
+                                .map(|w| w.reason)
+                        });
+                        if let Some(why) = why {
+                            self.problems.insert(effect.describe(), why);
+                            continue;
+                        }
+                    }
                     let (part, mut outcome) = self.offer(&effect, now_ms);
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
@@ -1451,6 +1470,8 @@ impl Host {
     pub fn advance(&mut self, now_ms: u64) -> Result<usize, String> {
         self.set_clock(now_ms);
         self.put_addresses();
+        let probes = self.world.quota_events(now_ms);
+        self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())?;
         let before = self.from_due;
         let mut seen = Vec::new();
         let mut jobs = Vec::new();
@@ -1508,6 +1529,8 @@ impl Host {
             .chain(self.world.investigation_due_ms(now_ms))
             .chain(self.world.analysis_due_ms(now_ms))
             .chain(self.world.outage_due_ms(now_ms))
+            .chain(self.world.quota_due_ms(now_ms))
+            .chain(self.world.launch_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
             .chain(self.world.milestone_due_ms(now_ms))

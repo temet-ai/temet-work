@@ -281,6 +281,10 @@ pub struct World {
     pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
     /// Account turn failures and recovery attempts, rebuilt from events and stored.
     pub health: BTreeMap<crate::model::Account, crate::outage::Health>,
+    /// Recent launch attempts and unresolved external starts, by work item and role.
+    pub launches: BTreeMap<crate::admission::Key, Vec<crate::admission::Attempt>>,
+    /// Account quota waits and their single recovery probe.
+    pub quotas: BTreeMap<crate::quota::Key, crate::quota::Quota>,
     /// The accounts the machine file declares, by name ([`Event::AccountSet`],
     /// [`Event::AccountRemoved`]). The `account` setting names those an agent may
     /// start under ([`crate::accounts`]).
@@ -518,9 +522,12 @@ impl World {
     /// Applies one event and returns what the daemon must do. It gives no issue
     /// a time it changed: [`World::apply_at`] does.
     pub fn apply(&mut self, event: &Event) -> Vec<Effect> {
+        self.record_launch(None, event);
+        self.record_quota(None, event);
         self.record_outage(None, event);
         let before = self.on_limit_before(event);
         let out = self.change(event);
+        self.bind_quota_probe(event);
         self.note_limit(before, None);
         self.updated.note(&self.issues, None);
         self.note_activity(event, None);
@@ -537,9 +544,12 @@ impl World {
             }
             _ => None,
         };
+        self.record_launch(Some(at_ms), event);
+        self.record_quota(Some(at_ms), event);
         self.record_outage(Some(at_ms), event);
         let before = self.on_limit_before(event);
         let mut out = self.change(event);
+        self.bind_quota_probe(event);
         self.note_limit(before, Some(at_ms));
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
@@ -1438,6 +1448,23 @@ impl World {
                 {
                     a.state = AgentState::Working {
                         doing: String::new(),
+                    };
+                }
+            }
+            Event::LaunchPending { .. } | Event::LaunchSettled { .. } => {}
+            Event::QuotaProbe {
+                account,
+                retry_ms,
+                probe,
+            } => {
+                if let Some(q) = self.quotas.get_mut(account)
+                    && q.retry_ms == *retry_ms
+                    && !q.sent
+                {
+                    q.probe.clone_from(probe);
+                    q.agent = match probe {
+                        Some(crate::outage::Probe::Agent { agent }) => Some(agent.clone()),
+                        _ => None,
                     };
                 }
             }
@@ -2982,7 +3009,7 @@ impl World {
         if self.over_for_good(agent) {
             return false;
         }
-        if self.slot_short(i).is_some() {
+        if !self.needs(i, agent.role) || self.slot_short(i).is_some() {
             return false;
         }
         if agent.role == Role::Arbiter && i.stage != Stage::Done && i.open_question().is_some() {
@@ -3292,26 +3319,18 @@ impl World {
         if self.before_move(agent) {
             return true;
         }
-        if agent.role == Role::Arbiter && i.stage != Stage::Done && i.open_question().is_some() {
-            return false;
-        }
         if agent.called && i.stage != Stage::Done && !self.needs(i, agent.role) {
             return self.call_over(agent);
         }
-        match i.stage {
-            Stage::Done | Stage::New | Stage::Ready => true,
-            Stage::Refining => agent.role != Role::Refiner,
-            _ => match agent.role {
-                Role::Refiner => i.plan.is_some(),
-                Role::Author => {
-                    let holds =
-                        |f: &FolderId| i.folder.as_ref() == Some(f) || i.other_folders.contains(f);
-                    (i.folder.is_some() && !agent.held.is_empty() && !agent.held.iter().any(holds))
-                        || self.replaced(agent)
-                }
-                _ => false,
-            },
+        if agent.role == Role::Author {
+            let holds = |f: &FolderId| i.folder.as_ref() == Some(f) || i.other_folders.contains(f);
+            if (i.folder.is_some() && !agent.held.is_empty() && !agent.held.iter().any(holds))
+                || self.replaced(agent)
+            {
+                return true;
+            }
         }
+        crate::lifecycle::demand(i, agent.role) == crate::lifecycle::Demand::Finished
     }
 
     /// The folder `agent` runs in: the work folder it was started in, else, for

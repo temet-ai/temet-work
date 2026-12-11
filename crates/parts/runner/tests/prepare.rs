@@ -965,7 +965,14 @@ fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
         panic!("not started");
     };
     assert!(
-        matches!(events.as_slice(), [Event::AgentStarted { .. }]),
+        matches!(
+            events.as_slice(),
+            [
+                Event::AgentStarted { .. },
+                Event::LaunchPending { .. },
+                Event::LaunchSettled { .. }
+            ]
+        ),
         "{events:?}"
     );
     assert_eq!(fake.starts().lock().expect("lock").len(), 1);

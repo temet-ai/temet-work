@@ -291,15 +291,19 @@ a limit, or one its issue no longer waits on, is not stopped, and the rules belo
 count is kept; the problem goes when the stop works or the count is dropped. An agent whose turn
 ends in an error, such as a usage limit, is listed under Problems with the line its turn ended on:
 the terminal's status message, or else the line on its screen that names the error, read once. When
-that line names a usage limit (it says `limit` and not the context), the daemon types `continue`
-15 minutes later, without starting a new agent, and text waiting for the agent goes after that.
-Each turn in a row that ends on a limit again waits longer: 30 minutes, then 60, then 2 hours each
-time (`crates/core/src/limit.rs`). A turn that goes through starts the count again. The reset time
-in the line is not read, since the login may change before it. The agent counts the limit errors
-in a row and keeps the time of the last (`Agent::limits_in_row`, `Agent::limited_ms`), built from
-the logged events, so a replay or a restart sends `continue` at the same time. The daemon keeps
-no usage limit of an account and reads no usage: every start goes ahead under the login current
-on its machine. An error that is not a usage limit is treated as idle: reminded, then stopped.
+that line names a usage limit (it says `limit` and not the context), the runtime and configured
+account name are paused across machines (`crates/core/src/quota.rs`). Default sign-ins share
+one identity per runtime; the same credentials must use the same account name everywhere.
+Other named accounts remain available. Starts, reminders and queued messages on the paused
+account wait. Existing sessions are kept. After 15 minutes the global stream admits one
+recovery turn, preferring an existing session still needed by its work. Only that session is
+sent `continue`; when none remains, one eligible launch is admitted. A successful recovery
+turn clears the pause. A failed recovery waits 30 minutes, then 60, then 2 hours each time.
+The cooldown, selected probe and whether it was sent survive a restart. Other sessions'
+errors do not extend the wait or admit more probes. The reset time printed by the runtime
+is not parsed. The migration seeds account pauses from sessions already at a usage limit.
+An error that is not a usage limit on an available account is treated as idle: reminded,
+then stopped.
 A reminder starts a turn, which may end on the same error, or on another. When the daemon saw that turn working for at least `remind_after` (ten minutes by
 default) before the error came back, the turn counts as recovery and a new count starts at that
 error. A shorter turn counts toward the stop: the next reminder or the stop is still timed from
@@ -343,6 +347,23 @@ agent events. A failed attempt waits another `remind_after`; one that ends befor
 success also waits again. An admitted issue that no longer needs the agent is replaced by
 another eligible issue. Account health, the cooldown and the admitted attempt are kept in
 the store and rebuilt by replay. Outages do not change which account an agent chooses.
+
+Every fresh start and resume passes the same final gate in the host, after its program is
+prepared. It rechecks the daemon's claim, current role demand, existing live sessions,
+quota pause and launch history. `crates/core/src/lifecycle.rs` supplies role demand to
+launch, waiting and cleanup decisions, including an arbiter answering an open question
+while an issue is being refined.
+
+Each issue and role, or group and role for group work, may attempt three launches in a
+rolling 15 minutes. The gate also stops launches once its recorded history contains 30
+starts in a minute on a machine or account. Those aggregate counts include followed
+starts from other daemons; simultaneous starts on different issue claims may exceed that
+aggregate threshold before the events arrive. The per-issue limit is serialized by the
+issue claim. A cancelled, failed, resumed or completed launch spends an attempt regardless
+of whether it consumes the existing work-failure budget. The ledger is persisted before
+terminal I/O. One unresolved start or cancellation holds the work's launch slot through
+restarts. A confirmed start, failed unsent start, successful stop or terminal inventory
+reconciliation releases it. A late terminal for an ended agent is stopped.
 
 Failed terminal starts, folder preparation, switch-back and worktree removal also wait one minute, then double the wait after each consecutive failure, capped at thirty minutes. A successful operation clears its failure count. Problems names the operation, failure count and next attempt time; preparing a folder also names its issue. These counters are in memory and reset when the daemon restarts.
 

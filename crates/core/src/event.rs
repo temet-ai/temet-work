@@ -420,6 +420,19 @@ pub enum Event {
         opens_ms: u64,
     },
     /// Admit one recovery start after an account outage cooldown.
+    QuotaProbe {
+        /// The quota shared by the runtime's account on every machine.
+        account: crate::quota::Key,
+        /// The cooldown this admission belongs to.
+        retry_ms: u64,
+        /// The one existing session or new start admitted.
+        probe: Option<crate::outage::Probe>,
+    },
+    /// A terminal start reserved before its external work begins.
+    LaunchPending { agent: AgentId },
+    /// A terminal start or cancellation has a definite outcome.
+    LaunchSettled { agent: AgentId },
+    /// The one start admitted to test a failing account after its cooldown.
     AccountProbe {
         /// The failing account.
         account: crate::model::Account,
@@ -1438,6 +1451,9 @@ kinds!(
     AgentNotStarted,
     StoppedAfterReminders,
     LimitReset,
+    QuotaProbe,
+    LaunchPending,
+    LaunchSettled,
     AccountProbe,
     UsageRead,
     AgentResumeAsked,

@@ -402,9 +402,12 @@ fn nov27(hh: i8, mm: i8) -> u64 {
 
 /// The part's due at `now_ms`, with its events applied to `w`.
 fn due_applied(part: &mut Runners, w: &mut World, now_ms: u64) -> Option<String> {
+    for e in w.quota_events(now_ms) {
+        w.apply_at(now_ms, &e);
+    }
     let due = due_here(part, w, now_ms);
     for e in &due.events {
-        w.apply(e);
+        w.apply_at(now_ms, e);
     }
     due.problem
 }
@@ -412,6 +415,7 @@ fn due_applied(part: &mut Runners, w: &mut World, now_ms: u64) -> Option<String>
 #[test]
 fn a_held_continue_is_no_problem_once_a_person_sends_the_box_and_the_agent_works() {
     let mut w = world(true);
+    w.issues.get_mut(&issue()).unwrap().stage = temet_work_core::model::Stage::Working;
     let (mut part, mut fake) = started(&mut w);
     let t1 = TerminalId(T1.into());
     fake.end_in_error(&t1, "You've hit your 5-hour limit · resets 5:40pm");

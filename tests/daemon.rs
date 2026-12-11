@@ -5462,7 +5462,7 @@ fn the_daemon_starts_agents_from_what_it_synced_and_keeps_their_setup() {
 #[test]
 fn agents_start_on_their_runner_and_account_and_wait_out_a_usage_limit() {
     checks![
-        limits::a_limit_holds_back_no_other_start_and_status_shows_no_accounts,
+        limits::a_limit_pauses_other_starts_until_the_single_recovery_turn_succeeds,
         limits::a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours,
         limits::a_daemon_started_again_keeps_the_wait,
         #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
