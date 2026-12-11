@@ -51,6 +51,12 @@ Verdict: PASS | REVISE
 ## Done-when
 - <line>: met by <file:line>, tested by <test> | not met: <why> | for <who>: <check>
 
+## Files
+- <path>: read | skipped: <why>     (every changed file outside tests and generated files, one line each)
+
+## Size
++<added> -<removed> in <files> files: fits | does not fit what the issue asks, because <why>
+
 ## Advice
 - <one line each>
 ```
