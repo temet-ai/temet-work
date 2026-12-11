@@ -76,6 +76,10 @@ pub struct Stage {
     pub arbiter: Option<String>,
     /// Where its sessions work: `worktree` for the issue's own worktree.
     pub checkout: Option<String>,
+    /// The model its agents use unless an issue overrides it.
+    pub model: Option<String>,
+    /// The effort its agents use unless an issue overrides it.
+    pub effort: Option<String>,
     /// The command and machine of a run stage.
     pub run: Option<Run>,
 }
@@ -295,6 +299,8 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             reviewers,
             arbiter: word(s, "arbiter")?,
             checkout: word(s, "checkout")?,
+            model: word(s, "model").map_err(|why| format!("{name}: {why}"))?,
+            effort: word(s, "effort").map_err(|why| format!("{name}: {why}"))?,
         });
     }
     Ok(Flow { stages, facts })
@@ -312,6 +318,49 @@ pub fn body(file: &str) -> &str {
 }
 
 impl Flow {
+    /// Stage values refused by the runtimes of the roles `group` runs.
+    pub fn problems(
+        &self,
+        group: &crate::model::Group,
+        runtime: Option<&crate::settings::Choice>,
+    ) -> Vec<String> {
+        let mut problems = Vec::new();
+        for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
+            let step = Step::of(role);
+            let Some(stage) = self.stage_of(step).filter(|_| group.does(step)) else {
+                continue;
+            };
+            let runs = group
+                .agents
+                .get(&role)
+                .map(|a| a.runtime.as_str())
+                .or_else(|| runtime?.default.as_deref());
+            let Some((runs, takes)) = runs.and_then(|r| Some((r, runtime?.takes.get(r)?))) else {
+                continue;
+            };
+            for (key, result) in [
+                (
+                    "model",
+                    stage.model.as_ref().map(|v| takes.check_model(runs, v)),
+                ),
+                (
+                    "effort",
+                    stage.effort.as_ref().map(|v| takes.check_effort(runs, v)),
+                ),
+            ] {
+                if let Some(Err(why)) = result {
+                    problems.push(format!(
+                        "stage {} {key}, {} of {}: {why}; this stage value is ignored",
+                        stage.name,
+                        role.name(),
+                        group.id
+                    ));
+                }
+            }
+        }
+        problems
+    }
+
     /// The command stages following the merge, in file order.
     pub fn after_merge(&self) -> Vec<Run> {
         self.stages

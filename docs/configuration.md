@@ -971,13 +971,32 @@ An issue whose next stage no group does waits, and `temet-work status` and `teme
 issue` say so, such as `no group authors rota's Next issues`, or `no group refines rota's
 issues with no milestone` for an issue with no milestone.
 
+A stage in `.temet/flow.toml` can set `model` and `effort` for its agents:
+
+```toml
+[[stage]]
+name = "review"
+reviewers = ["code-reviewer"]
+arbiter = "arbiter"
+model = "opus"
+effort = "high"
+```
+
+Both the reviewer and arbiter use these values with the runtime their group gives them.
+Stage values override the group's agent defaults. A person's issue settings, a plan's
+settings, experiment values and the escalation ladder retain their precedence over
+stage values. A value the selected runtime does not accept falls back to the group's
+value; the other stage key still applies. Problems names the stage and any value its
+group's runtime refuses. Stage keys do not select a runtime.
+
 ### Settings for one issue
 
 An issue's role settings override the agent its group names. Set `runtime`, `model` or
 `effort` with `temet-work set watch#12 --role author model opus`, or open the working
 stage in the app. Working and fixing use the author's settings; the refiner, reviewer
 and arbiter each have their own. The runtime must be in the build, and its model and
-effort must be among the values it takes. Unsetting a value restores the group's choice.
+effort must be among the values it takes. Unsetting a value restores the stage's choice,
+or the group's when the stage sets none.
 
 A person's task-level `brief` adds up to 4,096 UTF-8 bytes to that role's instructions
 for that issue, from its next start. It is kept in the daemon's settings, independently
