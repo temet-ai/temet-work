@@ -266,10 +266,14 @@ pub fn stages_answer(command: &Command) -> Result<Reply, String> {
         Command::Steps { issue: Some(i), .. } if *i == watch("14") => Ok(Reply::Steps {
             steps: stages_steps(),
         }),
-        Command::Runs { issue } if *issue == watch("12") => Ok(Reply::Runs {
-            issue: issue.clone(),
-            stages: stages_runs(),
-        }),
+        Command::Runs { issue }
+            if *issue == watch("12") || *issue == IssueId::new("ankh-morpork/watch", "12") =>
+        {
+            Ok(Reply::Runs {
+                issue: issue.clone(),
+                stages: stages_runs(),
+            })
+        }
         Command::Text { project, key } => Ok(Reply::Text {
             project: project.clone(),
             key: key.clone(),
@@ -473,3 +477,130 @@ pub fn agents_project_view() -> ProjectView {
 }
 
 pub const AGENT_SCREEN: &str = "Night Watch · pseudopolis\n\n  Checking the rota for Hogswatch\n  ✓ Day watch        8 shifts\n  ✓ Night watch     12 shifts\n\n  cargo nextest run -p watch\n  PASS  watch::rota::covers_each_shift\n\n> ";
+
+/// An issue with each pane card populated.
+pub fn pane_project_view() -> ProjectView {
+    let mut view = stages_view();
+    let id = "ankh-morpork/watch#12";
+    let project = temet_work_core::ids::ProjectId::new("ankh-morpork/watch");
+    view.projects.retain(|p| p.id.0 == "watch");
+    view.projects[0].id = project.clone();
+    view.projects[0].tracker_name = Some("ankh-morpork/watch".into());
+    view.projects[0].issues_url = Some("https://github.com/ankh-morpork/watch/issues".into());
+    view.issues.retain(|i| i.id == "watch#12");
+    let issue = &mut view.issues[0];
+    issue.id = id.into();
+    issue.title = "Light the night watch route".into();
+    issue.updated_ms = Some(NOW_MS);
+    issue.pulls = vec![temet_work_core::view::Pull {
+        repo: project.clone(),
+        number: "57".into(),
+        merged: false,
+        url: Some("https://example.com/watch/pull/57".into()),
+    }];
+    issue.notes = vec![serde_json::from_value(serde_json::json!({
+        "id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b", "kind":"finding", "by":"Vimes", "stage":"working", "round":1,
+        "at_ms": NOW_MS-600_000, "text":"The lamps on Treacle Mine Road need fresh oil.\nCarrot checked each post.", "cut":false
+    })).unwrap()];
+    issue.messages = vec![serde_json::from_value(serde_json::json!({
+        "n":1, "from":"Vimes", "from_role":"author", "to":"reviewer", "heard_by":"Angua", "not_heard":null,
+        "text":"The route is ready for inspection.", "cut":false
+    })).unwrap()];
+    issue.used = vec![temet_work_core::used::RoleUse {
+        role: "author".into(),
+        runtime: None,
+        model: None,
+        agents: 1,
+        tokens: 24_300,
+        cost_cents: Some(84),
+    }];
+    issue.stage = StageWord::InReview;
+    issue.stage_text = "in review".into();
+    issue.checks = [
+        (
+            "Each lamp is lit before dusk",
+            "lantern inspection",
+            Some(temet_work_core::model::CheckState::Passed),
+        ),
+        (
+            "The route has no dark stretches",
+            "route check",
+            Some(temet_work_core::model::CheckState::Failed),
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(done_when, proven_by, state)| temet_work_core::view::Check {
+            done_when: done_when.into(),
+            proven_by: proven_by.into(),
+            state,
+        },
+    )
+    .collect();
+    issue.agents = vec![AgentId::new("Angua")];
+    view.agents = vec![serde_json::from_value(serde_json::json!({
+        "id":"Angua", "group":"watch", "role":"reviewer", "issue":id, "machine":"pseudopolis", "folder":null,
+        "state":"working", "state_text":"checking the route", "started":1, "started_ms":NOW_MS-180_000,
+        "runtime":"claude", "model":"sonnet", "effort":"high", "usage":{"tokens":1200,"cost_cents":4}
+    })).expect("pane agent")];
+    view.decisions = vec![serde_json::from_value(serde_json::json!({
+        "id":1,"issue":id,"by":"Vimes","question":"Which route gets the lamps?", "options":["Treacle Mine Road","Broad Way"],
+        "chosen":1,"reason":"It has the longest unlit stretch.","overturned_to":null,"overturn_reason":"","cost":"low","point":{"at":"merge","passed":false}
+    })).expect("pane decision")];
+    for decision in &mut view.decisions {
+        decision.issue = id.into();
+    }
+    for group in &mut view.groups {
+        for p in &mut group.projects {
+            if p.0 == "watch" {
+                *p = project.clone();
+            }
+        }
+    }
+    for milestone in &mut view.milestones {
+        milestone.project = project.clone();
+    }
+    for agent in &mut view.agents {
+        if agent.issue.as_deref() == Some("watch#12") {
+            agent.issue = Some(id.into());
+        }
+    }
+    view_map::project_view(&view, None, NOW_MS).expect("pane fixture")
+}
+
+/// The data replies for the populated pane fixture.
+pub fn pane_answer(command: &Command) -> Result<String, String> {
+    use serde_json::json;
+    let labels =
+        json!([{"name":"area: Watch","colour":"4c9a66"},{"name":"night shift","colour":"9174b8"}]);
+    let value = match command {
+        Command::Issue { json: true, .. } => {
+            json!({"text":"## Night patrol\n\nKeep the route lit from **Pseudopolis Yard** to Treacle Mine Road.\n\n- Fill each lamp before dusk.\n- Record any broken glass.",
+            "labels":labels, "assignees":["Vimes","Carrot"], "author":"Vetinari", "opened_ms":NOW_MS-86_400_000, "closed_ms":null,"comments":4})
+        }
+        Command::Ci { json: true, .. } => {
+            json!([{"project":"ankh-morpork/watch","number":"57","title":"Light the night watch route","state":"open","base":"main","url":"https://example.com/watch/pull/57",
+            "checks":[{"name":"Lantern inspection","state":"passed","link":null,"output":null},{"name":"Route check","state":"failed","link":"https://example.com/check/2","output":"Treacle Mine Road: one lamp has no oil."}]}])
+        }
+        Command::Change { json: true, .. } => {
+            json!({"pulls":[{"project":"ankh-morpork/watch","number":"57","files":[{"path":"src/patrol.rs","added":24,"removed":8},{"path":"tests/lanterns.rs","added":16,"removed":0}]}]})
+        }
+        Command::Timeline {
+            json: true, before, ..
+        } => {
+            json!({"entries":[{"at_ms":NOW_MS-60_000,"kind":"NoteWritten","words":if before.is_some(){"Route assigned to Carrot"}else{"Vimes recorded the lamp inspection"},"agent":"Vimes","machine":"Ankh","about":"note:0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b"}],"earlier":if before.is_some(){0}else{12},"before":if before.is_some(){None}else{Some("48")}})
+        }
+        Command::Repo { .. } => {
+            json!({"reply":"repo","state":{"labels":[{"name":"area: Watch","color":"4c9a66"},{"name":"night shift","color":"9174b8"},{"name":"inspection","color":"3a86c8"}]}})
+        }
+        Command::Write {
+            id,
+            write: temet_work_core::write::Write::Labels { issue, labels },
+            ..
+        } => {
+            json!({"reply":"write","id":id,"state":"done","kind":"labels","issue":issue,"labels":labels})
+        }
+        _ => return Err("No fixture for this command".into()),
+    };
+    Ok(value.to_string())
+}

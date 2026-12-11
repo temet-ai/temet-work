@@ -105,6 +105,9 @@ pub enum Command {
     Issue {
         /// The issue.
         issue: IssueId,
+        /// Whether to answer with data.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
     },
     /// Every issue a person closed where a group takes issues from, as text.
     Closed {
@@ -122,6 +125,9 @@ pub enum Command {
     Change {
         /// The issue.
         issue: IssueId,
+        /// Whether to answer with data.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
         /// The one repository to print, for an issue that changes several; every
         /// one when none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +172,9 @@ pub enum Command {
     Ci {
         /// The issue.
         issue: IssueId,
+        /// Whether to answer with data.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
     },
     /// A refiner's plan for an issue it is refining.
     Plan {
@@ -635,8 +644,14 @@ pub enum Command {
     /// time.
     #[serde(alias = "thread")]
     Timeline {
+        /// The oldest position of the preceding newest-first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
         /// The issue.
         issue: IssueId,
+        /// Whether to answer with data.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
         /// Where the last page ended, as its last line said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
@@ -1083,9 +1098,9 @@ impl Command {
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
             | Self::Steps { issue, .. } => issue.as_ref(),
-            Self::Issue { issue }
+            Self::Issue { issue, .. }
             | Self::Change { issue, .. }
-            | Self::Ci { issue }
+            | Self::Ci { issue, .. }
             | Self::Note { issue, .. }
             | Self::SetWorkflow { issue, .. }
             | Self::StartStep { issue, .. }
@@ -2155,9 +2170,9 @@ impl World {
                 reason,
                 self.activity.as_of_ms().unwrap_or(0),
             )?,
-            Command::Issue { issue }
+            Command::Issue { issue, .. }
             | Command::Change { issue, .. }
-            | Command::Ci { issue }
+            | Command::Ci { issue, .. }
             | Command::Timeline { issue, .. }
             | Command::Runs { issue }
             | Command::Decisions { issue, .. } => {

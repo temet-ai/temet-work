@@ -317,6 +317,11 @@ fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
         PullState::Open
     };
     Ok(Pull {
+        title: p["title"].as_str().map(String::from),
+        base: p
+            .pointer("/base/ref")
+            .and_then(Value::as_str)
+            .map(String::from),
         number: number.to_string(),
         state,
         checks,

@@ -29,10 +29,9 @@ use crate::components::labels::icon::IconName;
 use crate::components::labels::run_dots::RunDots;
 use crate::components::labels::run_squares::RunSquares;
 use crate::components::labels::stage_tag::Stage;
-use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::status_tag::Status;
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::issue_line::{IssueLine, Moving, ROW_HEIGHT};
-use crate::components::lists::property_list::{PropertyItem, PropertyLink};
 use crate::components::lists::work_line::{WorkFacts, WorkLine};
 use crate::components::motion::{self, Change, Places, clock};
 use crate::components::nav::bracket::Piece;
@@ -47,7 +46,7 @@ use crate::composites::daemon::problem_list::{Problem, ProblemList};
 use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
 use crate::composites::issues::issue_card::Dismiss;
 use crate::composites::issues::issue_pane::{
-    IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
+    IssueDecision, IssuePane, IssuePlan, IssuePullRequest,
 };
 use crate::composites::issues::issue_table::{
     GroupBy, IssueSummary, IssueTable, OnSelect, RowTable, issue_row, key_column,
@@ -213,10 +212,15 @@ pub struct IssueFact {
     pub value: FactValue,
 }
 
-/// What an issue's pane shows beyond its row: its review round, its facts and the tabs it has
-/// data for.
+/// What an issue's pane shows beyond its row: its review round, facts and available cards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IssueDetail {
+    pub updated_ms: Option<u64>,
+    pub notes: Vec<temet_work_core::view::NoteLine>,
+    pub messages: Vec<temet_work_core::view::MessageLine>,
+    pub used: Vec<temet_work_core::used::RoleUse>,
+    pub labels_repo: Option<String>,
+    pub tracker_url: Option<String>,
     pub agents: Vec<temet_work_core::view::Agent>,
     pub choices: Vec<temet_work_core::role_choice::RoleChoice>,
     pub offers: Vec<temet_work_core::role_choice::Offer>,
@@ -339,16 +343,6 @@ pub fn all_issues_summary(milestones: &[Milestone]) -> String {
     let issues: usize = milestones.iter().map(|m| m.issues.len()).sum();
     let names: Vec<&str> = milestones.iter().map(|m| m.name.as_ref()).collect();
     format!("{issues} open in {}", names.join(", "))
-}
-
-/// The tab an issue's pane opens on: Decisions when it has open decisions, else Plan, as the
-/// radar page opens it.
-pub fn first_tab(detail: Option<&IssueDetail>) -> IssueTab {
-    if detail.is_some_and(|d| d.open_decisions() > 0) {
-        IssueTab::Decisions
-    } else {
-        IssueTab::Plan
-    }
 }
 
 /// The checks a refine compares and sends: each check's done-when and proven-by, trimmed, those
@@ -481,8 +475,8 @@ pub struct Project {
     selected: Option<SharedString>,
     mode: ViewMode,
     grouping: Grouping,
-    /// The open tab of the pane.
-    tab: Option<IssueTab>,
+    pub pane_reads: crate::pane_reads::PaneReads,
+    pane_generation: u64,
     /// The toast on show.
     toast: Option<Toasted>,
     /// Whether the selected issue's actions menu is open.
@@ -514,12 +508,10 @@ pub struct Project {
     nav_menu: Option<SharedString>,
     /// The issue the pane held before the one it holds now, which closes while the new one opens.
     previous: Option<SharedString>,
-    /// The tab the previous issue's pane was on, which it closes on.
-    previous_tab: Option<IssueTab>,
     /// When the pane started closing `previous`.
     left_at: Option<Instant>,
-    /// The issue and tab the pane drew last.
-    drawn: Option<(SharedString, Option<IssueTab>)>,
+    /// The issue the pane drew last.
+    drawn: Option<SharedString>,
     /// The project the person chose in SideNav; none until they choose, when the page shows the
     /// first.
     chosen: Option<SharedString>,
@@ -592,7 +584,8 @@ impl Project {
             selected: None,
             mode: ViewMode::List,
             grouping: Grouping::Milestone,
-            tab: None,
+            pane_reads: Default::default(),
+            pane_generation: 0,
             toast: None,
             actions_open: false,
             sender: None,
@@ -611,7 +604,6 @@ impl Project {
             manage: None,
             nav_menu: None,
             previous: None,
-            previous_tab: None,
             left_at: None,
             drawn: None,
             chosen: None,
@@ -646,7 +638,7 @@ impl Project {
     }
 
     /// Replaces what the page shows with `view`, or with nothing for `None`. What the person
-    /// chose stays: the issue open in the pane or the pane closed, View, Group by and the tab.
+    /// chose stays: the issue open in the pane or the pane closed, View and Group by.
     /// The first view the page gets opens its first issue.
     pub fn set_view(&mut self, view: Option<ProjectView>) {
         self.dirty = true;
@@ -984,14 +976,14 @@ impl Project {
     /// Opens the issue `key` in the pane, on Decisions when it has open decisions and on Plan
     /// otherwise. Returns whether anything changed.
     pub fn select(&mut self, key: &SharedString) -> bool {
-        let tab = Some(first_tab(self.view.details.get(key)));
-        if self.selected.as_ref() == Some(key) && self.tab == tab {
+        if self.selected.as_ref() == Some(key) {
             return false;
         }
         self.back_to_issue();
         self.selected = Some(key.clone());
+        self.pane_reads = Default::default();
+        self.pane_generation += 1;
         self.run.page = None;
-        self.tab = tab;
         self.following.issue = self.view.details.get(key).and_then(|d| d.id.clone());
         self.dirty = true;
         true
@@ -1001,9 +993,10 @@ impl Project {
     pub fn close(&mut self) {
         self.back_to_issue();
         self.selected = None;
+        self.pane_reads = Default::default();
+        self.pane_generation += 1;
         self.run.page = None;
         self.previous = None;
-        self.previous_tab = None;
         self.left_at = None;
         self.following.issue = None;
         self.dirty = true;
@@ -1014,7 +1007,7 @@ impl Project {
     /// between, which never showed, does not close at all, as `Change` plays it.
     fn note_pane_change(&mut self, cx: &App) {
         let key = self.shown().map(|i| i.key.clone());
-        let drawn = self.drawn.as_ref().map(|(k, _)| k.clone());
+        let drawn = self.drawn.clone();
         if key != drawn {
             let at = motion::now(cx);
             let closing = self.previous.is_some()
@@ -1023,31 +1016,18 @@ impl Project {
                     .is_some_and(|t| at.saturating_duration_since(t) < Change::closing(cx));
             if key.is_none() {
                 self.previous = None;
-                self.previous_tab = None;
                 self.left_at = None;
             } else if !closing {
-                let (previous, tab) = self.drawn.take().unzip();
-                self.previous = previous;
-                self.previous_tab = tab.flatten();
+                self.previous = self.drawn.take();
                 self.left_at = self.previous.as_ref().map(|_| at);
             }
         }
-        self.drawn = key.map(|k| (k, self.tab));
+        self.drawn = key;
     }
 
     /// The key of the issue open in the pane.
     pub fn selected(&self) -> Option<&SharedString> {
         self.selected.as_ref()
-    }
-
-    /// The open tab of the pane.
-    pub fn tab(&self) -> Option<IssueTab> {
-        self.tab
-    }
-
-    pub fn set_tab(&mut self, tab: IssueTab) {
-        self.tab = Some(tab);
-        self.dirty = true;
     }
 
     pub fn mode(&self) -> ViewMode {
@@ -1841,7 +1821,7 @@ struct RowFacts {
     moving: Option<Moving>,
 }
 
-/// The issue open in the pane: its row and what its pane shows, the open tab, whether its
+/// The issue open in the pane: its row and what its pane shows, whether its
 /// actions menu is open, and the issue the pane held before while it closes.
 #[derive(Clone, PartialEq)]
 struct PaneFacts {
@@ -1849,14 +1829,9 @@ struct PaneFacts {
     issue: IssueSummary,
     detail: IssueDetail,
     card: Option<PaneCard>,
-    tab: Option<IssueTab>,
+    reads: crate::pane_reads::PaneReads,
     actions_open: bool,
-    before: Option<(
-        IssueSummary,
-        IssueDetail,
-        Option<PaneCard>,
-        Option<IssueTab>,
-    )>,
+    before: Option<(IssueSummary, IssueDetail, Option<PaneCard>)>,
 }
 
 /// What the page draws itself around its parts, which a view can change without a person.
@@ -2001,6 +1976,7 @@ impl Project {
         self.clear_moves();
         self.read_list(cx);
         self.card_reads(cx);
+        self.read_pane(cx);
         self.sync_parts(false, cx);
         let page = self.page_facts();
         if self.drawn_page.as_ref() != Some(&page) {
@@ -2193,19 +2169,16 @@ impl Project {
             .as_ref()
             .and_then(|key| self.summary(key))
             .map(|before| {
-                let tab = self
-                    .previous_tab
-                    .or_else(|| Some(first_tab(view.details.get(&before.key))));
                 let detail = view.details.get(&before.key).cloned().unwrap_or_default();
                 let card = self.pane_card(&before.key, now_ms);
-                (before.clone(), detail, card, tab)
+                (before.clone(), detail, card)
             });
         Some(PaneFacts {
             agent: self.agent_pane.clone(),
             issue: issue.clone(),
             detail: view.details.get(&issue.key).cloned().unwrap_or_default(),
             card: self.pane_card(&issue.key, now_ms),
-            tab: self.tab,
+            reads: self.pane_reads.clone(),
             actions_open: self.actions_open,
             before,
         })
@@ -3254,81 +3227,41 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
             &f.issue,
             &f.detail,
             f.card.as_ref(),
-            f.tab,
+            &f.reads,
             Some(f.actions_open),
             &focus,
         );
         let mut change = Change::new("pane-change", f.issue.key.clone(), pane);
-        if let Some((before, detail, card, tab)) = &f.before {
+        if let Some((before, detail, card)) = &f.before {
             change = change.before(
                 before.key.clone(),
-                issue_pane(&page, before, detail, card.as_ref(), *tab, None, &focus),
+                issue_pane(
+                    &page,
+                    before,
+                    detail,
+                    card.as_ref(),
+                    &Default::default(),
+                    None,
+                    &focus,
+                ),
             );
         }
         change.into_any_element()
     })
 }
 
-/// The pane of `issue`, on `tab`. With `live` set, the open pane answers the person, its
+/// The pane of `issue`. With `live` set, the open pane answers the person, its
 /// actions menu open as `live` says; without, it is the one closing as another opens.
 fn issue_pane(
     page: &WeakEntity<Project>,
     issue: &IssueSummary,
     detail: &IssueDetail,
     card: Option<&PaneCard>,
-    tab: Option<IssueTab>,
+    reads: &crate::pane_reads::PaneReads,
     live: Option<bool>,
     actions_focus: &FocusHandle,
 ) -> IssuePane {
-    let open = opener(page);
     let actions = live.and_then(|_| actions_for(page, &issue.key, issue.stage, detail, None));
-    let facts = detail
-        .facts
-        .iter()
-        .map(|fact| match &fact.value {
-            FactValue::Text(text) => PropertyItem::new(fact.label.clone(), text.clone()),
-            FactValue::Keys(keys) => PropertyItem::links(
-                fact.label.clone(),
-                keys.iter()
-                    .map(|key| {
-                        let open = open.clone();
-                        let to = key.clone();
-                        PropertyLink::new(format!("waits-for-{key}"), key.clone())
-                            .mono(true)
-                            .on_click(move |window, cx| open(&to, window, cx))
-                    })
-                    .collect(),
-            ),
-            FactValue::Pull { number, checks } => {
-                let mut set = vec![format!("#{number}").into_any_element()];
-                if let Some(passed) = checks {
-                    let (status, words) = if *passed {
-                        (Status::Passed, "Checks passed")
-                    } else {
-                        (Status::Failed, "Checks failed")
-                    };
-                    set.push(StatusTag::new(status).children(words).into_any_element());
-                }
-                PropertyItem::set(fact.label.clone(), set)
-            }
-            FactValue::Link { text, url: None } => {
-                PropertyItem::new(fact.label.clone(), text.clone())
-            }
-            FactValue::Link {
-                text,
-                url: Some(url),
-            } => {
-                let url = url.clone();
-                PropertyItem::links(
-                    fact.label.clone(),
-                    vec![
-                        PropertyLink::new("tracker", text.clone())
-                            .on_click(move |_, cx| open_url(&url, cx)),
-                    ],
-                )
-            }
-        })
-        .collect();
     let agents = (!detail.agents.is_empty()).then(|| {
         let action = page.clone();
         let stop = page.clone();
@@ -3364,36 +3297,27 @@ fn issue_pane(
             },
         )
     });
-    let mut pane = IssuePane::new(issue.key.clone(), issue.title.clone(), issue.stage)
+    let mut pane = IssuePane::new(issue.key.clone(), issue.title.clone())
+        .content(detail.clone(), reads.clone(), {
+            let page = page.clone();
+            Rc::new(move |action, _, cx| {
+                page.update(cx, |p, cx| p.pane_action(action, cx)).ok();
+            })
+        })
         .agents(agents)
-        .round(Some(detail.round))
-        .here(true)
-        .facts(facts)
         .plan(detail.plan.clone())
         .stages(card.map(|card| stages_card(page, &issue.key, card, live.is_some())))
         .decisions(detail.decisions.clone());
     if live.is_some() {
-        let tabs = page.clone();
         let closes = page.clone();
-        pane = pane
-            .on_tab_change(move |tab: IssueTab, _: &mut Window, cx: &mut App| {
-                tabs.update(cx, |page, cx| {
-                    page.set_tab(tab);
+        pane = pane.on_close(move |_: &mut Window, cx: &mut App| {
+            closes
+                .update(cx, |page, cx| {
+                    page.close();
                     page.changed(cx);
                 })
                 .ok();
-            })
-            .on_close(move |_: &mut Window, cx: &mut App| {
-                closes
-                    .update(cx, |page, cx| {
-                        page.close();
-                        page.changed(cx);
-                    })
-                    .ok();
-            });
-    }
-    if let Some(tab) = tab {
-        pane = pane.tab(tab);
+        });
     }
     if let Some(actions) = actions {
         let page = page.clone();
@@ -3519,6 +3443,7 @@ impl Render for Project {
         }
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.card_reads(cx);
+        self.read_pane(cx);
         if self.dirty || self.parts.nav.is_none() {
             self.sync_parts(true, cx);
         }
@@ -3666,5 +3591,371 @@ impl Render for Project {
             .children(self.run_menu_view(&page))
             .child(toaster)
             .into_any_element()
+    }
+}
+
+impl Project {
+    fn read_pane(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        let Some(detail) = self.view.details.get(&key) else {
+            return;
+        };
+        let Some(id) = detail.id.clone() else {
+            return;
+        };
+        if self.sender.is_none() || self.agent_pane.is_some() {
+            return;
+        }
+        let (version, pull) = (detail.updated_ms, detail.pull.is_some());
+        let now = clock::epoch_ms(cx);
+        self.pane_reads.open(id, now);
+        for kind in crate::pane_reads::ReadKind::ALL {
+            if !pull
+                && matches!(
+                    kind,
+                    crate::pane_reads::ReadKind::Ci | crate::pane_reads::ReadKind::Files
+                )
+            {
+                continue;
+            }
+            if let Some(command) = self.pane_reads.ask(kind, now, version, false, None) {
+                self.send_pane_read(kind, command, false, cx);
+            }
+        }
+    }
+
+    fn send_pane_read(
+        &mut self,
+        kind: crate::pane_reads::ReadKind,
+        command: Command,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sender) = self.sender.clone() else {
+            return;
+        };
+        let id = self.pane_reads.id.clone();
+        let generation = self.pane_generation;
+        let task = sender(command, cx);
+        cx.spawn(async move |page, cx| {
+            let answer = task.await;
+            page.update(cx, |page, cx| {
+                if page.pane_reads.id != id || page.pane_generation != generation {
+                    return;
+                }
+                page.pane_reads.answered(kind, answer, append);
+                page.dirty = true;
+                page.apply(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn read_pane_notes(
+        &mut self,
+        stage: Option<String>,
+        kind: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.pane_reads.id.clone() else {
+            return;
+        };
+        let Some(sender) = self.sender.clone() else {
+            return;
+        };
+        let generation = self.pane_generation;
+        let task = sender(
+            Command::Notes {
+                issue: Some(id.clone()),
+                kind,
+                stage,
+                search: None,
+                project: None,
+                after: None,
+            },
+            cx,
+        );
+        cx.spawn(async move |page, cx| {
+            let answer = task.await;
+            page.update(cx, |p, cx| {
+                if p.pane_reads.id.as_ref() == Some(&id) && p.pane_generation == generation {
+                    p.pane_reads.expanded = Some(("Notes".into(), answer.unwrap_or_else(|e| e)));
+                    p.dirty = true;
+                    p.changed(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn pane_action(
+        &mut self,
+        action: crate::composites::issues::pane_parts::Action,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::composites::issues::pane_parts::Action;
+        use crate::pane_reads::ReadKind;
+        match action {
+            Action::OpenIssue(key) => {
+                self.select(&key);
+            }
+            Action::Retry(kind) | Action::Earlier(kind) => {
+                let earlier = matches!(action, Action::Earlier(_));
+                let before = earlier
+                    .then(|| {
+                        self.pane_reads
+                            .data::<temet_work_core::pane::TimelineRead>(kind)
+                            .and_then(|p| p.before)
+                    })
+                    .flatten();
+                let version = self
+                    .selected
+                    .as_ref()
+                    .and_then(|k| self.view.details.get(k))
+                    .and_then(|d| d.updated_ms);
+                if let Some(command) =
+                    self.pane_reads
+                        .ask(kind, clock::epoch_ms(cx), version, true, before)
+                {
+                    self.send_pane_read(kind, command, earlier, cx);
+                }
+            }
+            Action::Expand(title, text) => self.pane_reads.expanded = Some((title, text)),
+            Action::CloseText => self.pane_reads.expanded = None,
+            Action::About(about, words) => {
+                let detail = self
+                    .selected
+                    .as_ref()
+                    .and_then(|key| self.view.details.get(key));
+                if let Some(id) = about.strip_prefix("note:") {
+                    let note = detail
+                        .and_then(|d| d.notes.iter().find(|n| n.id == id))
+                        .cloned();
+                    if let Some(note) = note {
+                        self.pane_action(Action::Note(note), cx);
+                    } else {
+                        self.read_pane_notes(None, None, cx);
+                    }
+                } else if let Some(id) = about.strip_prefix("agent:") {
+                    self.go_to_session(id, cx);
+                    if self.agent_pane.is_none() {
+                        self.set_stages_view(StagesView::StartOrder);
+                        self.pane_reads.expanded = Some(("Run".into(), words));
+                    }
+                } else if let Some(step) = about.strip_prefix("step:") {
+                    let stage = self
+                        .selected
+                        .as_ref()
+                        .and_then(|key| self.cards.get(key))
+                        .and_then(|c| c.read.as_ref())
+                        .and_then(|r| match r {
+                            crate::stages::Read::Workflow { steps, .. } => steps
+                                .iter()
+                                .find(|s| s.step.to_string() == step)
+                                .map(|s| SharedString::from(s.stage.clone())),
+                            _ => None,
+                        });
+                    if let Some(stage) = stage {
+                        if self.stage_open().as_ref() != Some(&stage) {
+                            self.toggle_stage(&stage);
+                        }
+                    } else {
+                        self.pane_reads.expanded = Some(("Stage".into(), words));
+                    }
+                } else if let Some(number) = about.strip_prefix("message:") {
+                    let text = detail
+                        .and_then(|d| d.messages.iter().find(|m| m.n.to_string() == number))
+                        .map(|m| m.text.clone())
+                        .unwrap_or(words);
+                    self.pane_reads.expanded = Some(("Message".into(), text));
+                }
+            }
+            Action::Note(note) => {
+                self.pane_reads.expanded = Some((note.kind.clone(), note.text.clone()));
+                if note.cut {
+                    self.read_pane_notes(note.stage, Some(note.kind), cx);
+                }
+            }
+
+            Action::Picker | Action::RetryPicker => {
+                self.pane_reads.picker_open =
+                    matches!(action, Action::RetryPicker) || !self.pane_reads.picker_open;
+                if self.pane_reads.picker_open && !self.pane_reads.picker_pending {
+                    let repo = self
+                        .selected
+                        .as_ref()
+                        .and_then(|k| self.view.details.get(k))
+                        .and_then(|d| d.labels_repo.clone());
+                    if let Some(repo) = repo
+                        && let Some(sender) = self.sender.clone()
+                    {
+                        self.pane_reads.picker_pending = true;
+                        self.pane_reads.picker_error = None;
+                        let id = self.pane_reads.id.clone();
+                        let generation = self.pane_generation;
+                        let task = sender(Command::Repo { repo }, cx);
+                        cx.spawn(async move |page, cx| {
+                            let answer = task.await.and_then(|s| {
+                                serde_json::from_str::<temet_work_core::Reply>(&s)
+                                    .map_err(|e| e.to_string())
+                            });
+                            page.update(cx, |p, cx| {
+                                if p.pane_reads.id != id || p.pane_generation != generation {
+                                    return;
+                                }
+                                p.pane_reads.picker_pending = false;
+                                match answer {
+                                    Ok(temet_work_core::Reply::Repo { state }) => {
+                                        p.pane_reads.labels = state["labels"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .filter_map(|l| {
+                                                Some(temet_work_core::pane::Label {
+                                                    name: l["name"].as_str()?.into(),
+                                                    colour: l["color"]
+                                                        .as_str()
+                                                        .unwrap_or_default()
+                                                        .into(),
+                                                })
+                                            })
+                                            .collect();
+                                    }
+                                    Ok(_) => {
+                                        p.pane_reads.picker_error =
+                                            Some("The repository returned no labels".into())
+                                    }
+                                    Err(why) => p.pane_reads.picker_error = Some(why),
+                                }
+                                p.dirty = true;
+                                p.changed(cx);
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    }
+                }
+            }
+            Action::Label(name) => {
+                if self.pane_reads.write_pending {
+                    return;
+                }
+                let Some(mut read) = self
+                    .pane_reads
+                    .data::<temet_work_core::pane::IssueRead>(ReadKind::Issue)
+                else {
+                    return;
+                };
+                if read.meta.labels.iter().any(|l| l.name == name) {
+                    read.meta.labels.retain(|l| l.name != name);
+                } else if let Some(label) = self.pane_reads.labels.iter().find(|l| l.name == name) {
+                    read.meta.labels.push(label.clone());
+                }
+                let repo = self
+                    .selected
+                    .as_ref()
+                    .and_then(|k| self.view.details.get(k))
+                    .and_then(|d| d.labels_repo.clone());
+                let Some(id) = self.pane_reads.id.clone() else {
+                    return;
+                };
+                if let Some(repo) = repo
+                    && let Ok(issue) = id.key.parse()
+                    && let Some(sender) = self.sender.clone()
+                {
+                    self.pane_reads.write_pending = true;
+                    let labels = read.meta.labels.iter().map(|l| l.name.clone()).collect();
+                    static WRITE_ID: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let write_id = format!(
+                        "pane-{}-{}-{}",
+                        std::process::id(),
+                        clock::epoch_ms(cx),
+                        WRITE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    );
+                    let generation = self.pane_generation;
+                    let task = sender(
+                        Command::Write {
+                            repo,
+                            id: write_id,
+                            write: temet_work_core::write::Write::Labels { issue, labels },
+                        },
+                        cx,
+                    );
+                    cx.spawn(async move |page, cx| {
+                        let answer = task.await.and_then(|s| {
+                            serde_json::from_str::<temet_work_core::Reply>(&s)
+                                .map_err(|e| e.to_string())
+                        });
+                        page.update(cx, |p, cx| {
+                            if p.pane_reads.id.as_ref() != Some(&id)
+                                || p.pane_generation != generation
+                            {
+                                return;
+                            }
+                            p.pane_reads.write_pending = false;
+                            match answer {
+                                Ok(temet_work_core::Reply::Write { progress, .. }) => {
+                                    match progress {
+                                        temet_work_core::write::Progress::Failed {
+                                            why, ..
+                                        } => p.pane_reads.picker_error = Some(why),
+                                        progress => {
+                                            if let temet_work_core::write::Progress::Done {
+                                                done:
+                                                    temet_work_core::write::Written::Labels {
+                                                        labels,
+                                                        ..
+                                                    },
+                                            } = progress
+                                            {
+                                                read.meta.labels = labels
+                                                    .into_iter()
+                                                    .map(|name| {
+                                                        p.pane_reads
+                                                            .labels
+                                                            .iter()
+                                                            .find(|l| l.name == name)
+                                                            .cloned()
+                                                            .unwrap_or(
+                                                                temet_work_core::pane::Label {
+                                                                    name,
+                                                                    colour: String::new(),
+                                                                },
+                                                            )
+                                                    })
+                                                    .collect();
+                                            }
+                                            p.pane_reads
+                                                .reads
+                                                .entry(ReadKind::Issue)
+                                                .or_default()
+                                                .value = Some(
+                                                serde_json::to_value(read).expect("issue data"),
+                                            );
+                                        }
+                                    }
+                                }
+                                Ok(_) => {
+                                    p.pane_reads.picker_error =
+                                        Some("The write returned no result".into())
+                                }
+                                Err(why) => p.pane_reads.picker_error = Some(why),
+                            }
+                            p.dirty = true;
+                            p.changed(cx);
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
+            }
+        }
+        self.dirty = true;
+        self.changed(cx);
     }
 }

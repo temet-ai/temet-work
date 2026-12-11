@@ -426,6 +426,25 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
             .any(|h| matches!(h.event, Event::NoteWritten { .. })),
         "the issue's timeline holds no note",
     )?;
+    let newest = block_on(store.timeline_before(twelve(), None, 48)).map_err(|e| e.to_string())?;
+    ensure(
+        newest.entries.len() == 48 && newest.earlier >= 12,
+        "newest activity has 48 entries and counts earlier events",
+    )?;
+    ensure(
+        newest
+            .entries
+            .iter()
+            .find(|e| e.kind == "NoteWritten")
+            .is_some_and(|e| e.words.contains("Lamp 59 checked")),
+        "activity is newest first",
+    )?;
+    let cursor = newest.before.as_deref().and_then(|v| v.parse().ok());
+    let older = block_on(store.timeline_before(twelve(), cursor, 48)).map_err(|e| e.to_string())?;
+    ensure(
+        older.entries.len() == newest.earlier && older.before.is_none(),
+        "the cursor returns the remaining activity",
+    )?;
     block_on(store.decisions(twelve(), None)).map_err(|e| format!("decisions: {e}"))?;
     Ok(())
 }

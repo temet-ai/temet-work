@@ -456,6 +456,7 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
         }
     }
     Some(TrackedIssue {
+        meta: None,
         title: fields
             .get("summary")
             .and_then(Value::as_str)
@@ -611,6 +612,7 @@ impl BlockingTracker for Jira {
             .unwrap_or_default();
         let body = flatten(&doc);
         Ok(TrackedIssue {
+            meta: None,
             key: key.to_string(),
             title: title.to_string(),
             depends_on: depends_on(&body),

@@ -1,5 +1,69 @@
 {
   "$defs": {
+    "IssueMeta": {
+      "properties": {
+        "assignees": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closed_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "comments": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "labels": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Label"
+          },
+          "type": "array"
+        },
+        "opened_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Label": {
+      "properties": {
+        "colour": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "colour"
+      ],
+      "type": "object"
+    },
     "Reply": {
       "description": "A tracker's answer to a [`Request`] of the same method.",
       "oneOf": [
@@ -614,6 +678,17 @@
           "description": "The tracker's key for it (`516`, `ENG-41`).",
           "type": "string"
         },
+        "meta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueMeta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Metadata supplied by the tracker."
+        },
         "milestone": {
           "description": "Its milestone's title, if any.",
           "type": [
@@ -735,5 +810,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.4"
+  "version": "1.5"
 }

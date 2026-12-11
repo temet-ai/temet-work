@@ -2664,3 +2664,29 @@ it. The command records the resume request and acknowledges it as resuming. Vali
 return a refusal; a later harness or runner failure appears in status and starts no fresh session.
 Only the latest agent of its role can be resumed, before a move or unassignment, with the
 daemon running and its original session, runtime and placement still available.
+
+### Data for an open issue
+
+`issue ISSUE --json` returns the last tracker sync's `text`, `labels` (name and colour),
+`assignees`, `author`, `opened_ms`, `closed_ms` and `comments`. Missing metadata is null
+or an empty list. It makes no tracker request; before a successful sync it is refused.
+The cache normally syncs open issues, so a closed time is available only if the tracker
+returned one. Times are milliseconds since 1970.
+
+`ci ISSUE --json` returns an array of pull requests: `project`, `number`, `title`, `state`,
+`base`, `url` and `checks`. Each check has `name`, `state`, `link` and `output` (when
+available). Pull states are open, draft, conflicting, closed or merged.
+
+`change ISSUE [PROJECT] --json` returns `pulls`, each with `project`, `number` and `files`.
+A file has `path`, `added` and `removed`; binary line counts are null. Renames are shown
+as removal and addition. Hidden paths are excluded. `--json` and `--by-commit` cannot
+be combined.
+
+`timeline ISSUE --json [--before POSITION]` returns at most 48 `entries`, newest first,
+`earlier` (the count remaining) and `before` (the next cursor, or null). Each entry has
+`at_ms`, `kind`, `words`, optional `agent`, `machine` and `about`. The text form continues
+to read oldest first with `--after`. `thread` is an alias of `timeline`. The data form
+uses `before`, a stream position, rather than the text form's `after` cursor.
+
+The corresponding command objects carry `json: true`; data is JSON text in `Reply::Done`.
+Failures use `Reply::Refused` with the reason.

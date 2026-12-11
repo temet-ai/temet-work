@@ -421,6 +421,38 @@ pub trait Store: Send + Sync {
         })
     }
 
+    /// The newest events before a stream position, and how many precede the page.
+    fn timeline_before(
+        &self,
+        issue: IssueId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Call<'_, Result<temet_work_core::pane::TimelineRead, StoreError>> {
+        Box::pin(async move {
+            let on = Stream::Issue(issue);
+            let mut rows: Vec<_> = every_event(self)
+                .await?
+                .into_iter()
+                .filter(|f| f.stream == on && before.is_none_or(|b| f.seq < b))
+                .collect();
+            rows.sort_by_key(|f| std::cmp::Reverse(f.seq));
+            let earlier = rows.len().saturating_sub(limit);
+            rows.truncate(limit);
+            Ok(temet_work_core::pane::TimelineRead {
+                before: if earlier > 0 {
+                    rows.last().map(|f| f.seq.to_string())
+                } else {
+                    None
+                },
+                earlier,
+                entries: rows
+                    .iter()
+                    .map(|f| temet_work_core::pane::Entry::of(f.at_ms, &f.event))
+                    .collect(),
+            })
+        })
+    }
+
     /// The decisions made on `issue`, oldest first, each as it stands now
     /// (overturned or not), after the position `after`: a page of them.
     fn decisions(

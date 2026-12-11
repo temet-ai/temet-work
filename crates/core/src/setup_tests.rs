@@ -27,6 +27,7 @@ impl Part for Starter {
 
     fn issue_text(&self, _: &World, _: &IssueId) -> Option<Result<IssueText, String>> {
         Some(Ok(IssueText {
+            meta: None,
             from: "the last sync".into(),
             text: ISSUE_TEXT.into(),
         }))

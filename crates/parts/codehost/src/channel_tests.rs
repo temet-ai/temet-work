@@ -13,6 +13,8 @@ fn pull(number: &str) -> (String, Pull) {
     (
         REPO.into(),
         Pull {
+            title: None,
+            base: None,
             number: number.into(),
             state: PullState::Open,
             checks: Some(Checks::Pending),

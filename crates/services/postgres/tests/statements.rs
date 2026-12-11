@@ -113,6 +113,9 @@ fn each_method_sends_one_statement(db: &Db) {
     sent("a read of an issue's timeline", &mut || {
         block_on(store.timeline(watch.clone(), None)).expect("a read");
     });
+    sent("a read of an issue's newest activity", &mut || {
+        block_on(store.timeline_before(watch.clone(), None, 48)).expect("a read");
+    });
     sent("a read of an issue's runs", &mut || {
         block_on(store.runs(watch.clone())).expect("a read");
     });
@@ -155,6 +158,11 @@ fn each_frequent_read_uses_its_index(db: &Db) {
         ("notes", sql::NOTES, "notes_in_order"),
         ("search_notes", sql::SEARCH_NOTES, "notes_by_words"),
         ("timeline", sql::TIMELINE, "events_stream_seq_key"),
+        (
+            "timeline_before",
+            sql::TIMELINE_BEFORE,
+            "events_stream_seq_key",
+        ),
         ("runs", sql::RUNS, "events_stream_seq_key"),
         ("decisions", sql::DECISIONS, "decisions_by_issue"),
         ("records", sql::RECORDS, "records_newest"),

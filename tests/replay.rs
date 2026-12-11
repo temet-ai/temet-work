@@ -318,6 +318,7 @@ impl ReplayDaemon for InProcess {
                 (
                     "replay".to_string(),
                     TrackedIssue {
+                        meta: None,
                         key: key.clone(),
                         title: title.clone(),
                         body: body.clone(),
@@ -985,6 +986,8 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
         pulls: vec![(
             "replay".into(),
             codehost::Pull {
+                title: None,
+                base: None,
                 number: "1".into(),
                 state: codehost::PullState::Open,
                 checks: None,

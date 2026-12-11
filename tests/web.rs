@@ -427,7 +427,10 @@ fn commands() -> Vec<Command> {
         Command::Status,
         Command::View,
         Command::Watch,
-        Command::Issue { issue: issue() },
+        Command::Issue {
+            json: false,
+            issue: issue(),
+        },
         Command::Closed {
             group: GroupId::new("night-watch"),
         },
@@ -435,6 +438,7 @@ fn commands() -> Vec<Command> {
             agent: AgentId::new("author-1"),
         },
         Command::Change {
+            json: false,
             issue: issue(),
             project: None,
             by_commit: false,
@@ -451,7 +455,10 @@ fn commands() -> Vec<Command> {
             at: None,
             hide: Vec::new(),
         },
-        Command::Ci { issue: issue() },
+        Command::Ci {
+            json: false,
+            issue: issue(),
+        },
         Command::Plan {
             issue: issue(),
             plan: Default::default(),
@@ -571,6 +578,8 @@ fn commands() -> Vec<Command> {
             after: None,
         },
         Command::Timeline {
+            json: false,
+            before: None,
             issue: issue(),
             after: None,
         },

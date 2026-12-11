@@ -103,6 +103,8 @@ fn codehosts(dir: &Path, origins: &[(&str, &Origin)]) -> CodeHosts {
         host.pulls.push((
             (*name).into(),
             Pull {
+                title: None,
+                base: None,
                 number: "57".into(),
                 state: PullState::Open,
                 checks: Some(Checks::Pending),
@@ -528,6 +530,7 @@ fn a_change_leaves_out_the_hidden_paths(s: &mut Shared) {
     let Shared { w, part, .. } = s;
     for by_commit in [false, true] {
         let hidden = Command::Change {
+            json: false,
             issue: watch_12(),
             project: None,
             by_commit,
@@ -537,7 +540,29 @@ fn a_change_leaves_out_the_hidden_paths(s: &mut Shared) {
         assert!(!text.contains("src/lamp.rs"), "{text}");
         assert!(text.contains("+++ b/src/rota.rs"), "{text}");
     }
+    let files = read(
+        part,
+        w,
+        Command::Change {
+            json: true,
+            issue: watch_12(),
+            project: None,
+            by_commit: false,
+            hide: vec!["src/lamp.rs".into()],
+        },
+    )
+    .expect("files");
+    let files: temet_work_core::pane::FilesRead = serde_json::from_str(&files).expect("data");
+    assert!(files.pulls[0].files.iter().all(|f| f.path != "src/lamp.rs"));
+    assert!(
+        files.pulls[0]
+            .files
+            .iter()
+            .any(|f| f.path == "src/rota.rs" && f.added.is_some())
+    );
+
     let folder = Command::Change {
+        json: false,
         issue: watch_12(),
         project: None,
         by_commit: false,
@@ -550,6 +575,7 @@ fn a_change_leaves_out_the_hidden_paths(s: &mut Shared) {
 fn change_prints_the_pull_request_from_where_its_branch_left_the_default_branch(s: &mut Shared) {
     let Shared { repo, w, part, .. } = s;
     let change = |by_commit| Command::Change {
+        json: false,
         issue: watch_12(),
         project: None,
         by_commit,
@@ -614,6 +640,7 @@ fn change_prints_each_repository_under_its_name_and_a_project_picks_one() {
         &mut part,
         &w,
         Command::Change {
+            json: false,
             issue: city_12(),
             project: None,
             by_commit: false,
@@ -632,6 +659,7 @@ fn change_prints_each_repository_under_its_name_and_a_project_picks_one() {
         &mut part,
         &w,
         Command::Change {
+            json: false,
             issue: city_12(),
             project: Some(ProjectId::new("guild")),
             by_commit: false,
@@ -645,6 +673,7 @@ fn change_prints_each_repository_under_its_name_and_a_project_picks_one() {
         &mut part,
         &w,
         Command::Change {
+            json: false,
             issue: city_12(),
             project: Some(ProjectId::new("lancre")),
             by_commit: false,
@@ -670,6 +699,7 @@ fn change_refuses_an_issue_with_no_open_pull_request(s: &mut Shared) {
         part,
         &w,
         Command::Change {
+            json: false,
             issue: watch_12(),
             project: None,
             by_commit: false,
@@ -705,6 +735,8 @@ fn ci_prints_each_check_and_the_output_of_each_failing_one() {
     host.pulls.push((
         "ankh-morpork/watch".into(),
         Pull {
+            title: None,
+            base: None,
             number: "57".into(),
             state: PullState::Open,
             checks: Some(Checks::Failed {
@@ -749,7 +781,15 @@ fn ci_prints_each_check_and_the_output_of_each_failing_one() {
     ));
     let mut part = CodeHosts::default();
     part.add(Box::new(host));
-    let text = read(&mut part, &w, Command::Ci { issue: watch_12() }).expect("ci");
+    let text = read(
+        &mut part,
+        &w,
+        Command::Ci {
+            json: false,
+            issue: watch_12(),
+        },
+    )
+    .expect("ci");
     assert_eq!(
         text,
         "watch (ankh-morpork/watch): pull request 57\n  docs: passed\n  rust: failed\n  \
@@ -758,9 +798,38 @@ fn ci_prints_each_check_and_the_output_of_each_failing_one() {
          the code host gives: The tower at Sto Lat did not answer\n\
          https://clacks.example.com/status/57\n"
     );
+    let json = read(
+        &mut part,
+        &w,
+        Command::Ci {
+            json: true,
+            issue: watch_12(),
+        },
+    )
+    .expect("ci data");
+    let pulls: Vec<temet_work_core::pane::PullChecks> = serde_json::from_str(&json).expect("data");
+    assert_eq!(pulls[0].state, "open");
+    assert_eq!(pulls[0].checks.len(), 4);
+    assert_eq!(pulls[0].checks[1].state, "failed");
+    assert!(
+        pulls[0].checks[1]
+            .output
+            .as_deref()
+            .unwrap()
+            .contains("FAILED")
+    );
+    assert!(pulls[0].checks[1].link.is_some());
     let mut empty = CodeHosts::default();
     empty.add(Box::new(FakeCodeHost::default()));
-    let why = read(&mut empty, &w, Command::Ci { issue: watch_12() }).expect_err("refused");
+    let why = read(
+        &mut empty,
+        &w,
+        Command::Ci {
+            json: false,
+            issue: watch_12(),
+        },
+    )
+    .expect_err("refused");
     assert!(
         why.contains("not found: ankh-morpork/watch pull request 57"),
         "{why}"
@@ -1326,6 +1395,8 @@ fn the_ready_check_lists_a_removed_test_and_assertion_and_the_reviewer_is_told_t
 /// Pull request `number` of watch, open, at `head` as its code host names it.
 fn open_at(number: &str, head: &str) -> Pull {
     Pull {
+        title: None,
+        base: None,
         number: number.into(),
         state: PullState::Open,
         checks: None,
@@ -2092,6 +2163,8 @@ fn a_replaced_authors_pull_request_is_read_once_per_replacement_and_a_failure_sa
         host.pulls.push((
             "ankh-morpork/watch".into(),
             Pull {
+                title: None,
+                base: None,
                 number: "57".into(),
                 state: PullState::Open,
                 checks: None,

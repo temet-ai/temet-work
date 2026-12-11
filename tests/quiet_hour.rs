@@ -618,6 +618,7 @@ fn a_ci_ask_is_answered_from_the_checks_the_review_read_holds() {
     let twelve = IssueId::new("watch", "12");
     let ask = |rig: &mut Rig| {
         let command = Command::Ci {
+            json: false,
             issue: twelve.clone(),
         };
         rig.code_hosts

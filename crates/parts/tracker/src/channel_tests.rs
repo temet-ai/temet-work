@@ -52,6 +52,7 @@ fn set_channel(w: &mut World, url: &str) {
 fn part_on(channel: &Arc<FakeChannel>, listed: bool) -> Trackers {
     let mut part = Trackers::default().every(60_000);
     let issue = TrackedIssue {
+        meta: None,
         key: "12".into(),
         title: "The night watch keeps the rota".into(),
         body: String::new(),

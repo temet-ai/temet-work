@@ -12,3 +12,14 @@ fail-fast = false
 
 [profile.ci.junit]
 path = "junit.xml"
+
+[test-groups]
+ui = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = 'binary(/^(clicks|marks|parts|daemon)$/)'
+test-group = 'ui'
+
+[[profile.ci.overrides]]
+filter = 'binary(/^(clicks|marks|parts|daemon)$/)'
+test-group = 'ui'

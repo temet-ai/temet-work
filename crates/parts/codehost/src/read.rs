@@ -168,6 +168,67 @@ pub fn change(
     Ok(out)
 }
 
+/// Changed paths and line counts, with the same exclusions as the text diff.
+pub fn files(copies: Arc<Copies>, pulls: Vec<Pull>, hide: Vec<String>) -> Result<String, String> {
+    use temet_work_core::pane::{ChangedFile, FilesRead, PullFiles};
+    let excluded = excluded(&hide);
+    let mut out = FilesRead::default();
+    for pull in pulls {
+        let files = pull.repo.with(&copies, |copy| {
+            let what = pull.repo.what();
+            let head = copy.resolve(
+                &Point::Pull {
+                    number: pull.number.clone(),
+                    head: pull.head.clone(),
+                },
+                &what,
+            )?;
+            let main = copy.resolve(&Point::Default, &what)?;
+            let base = text(copy.read(&["merge-base", &main, &head])?)
+                .trim()
+                .to_string();
+            let mut args = vec![
+                "diff",
+                "--numstat",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                &base,
+                &head,
+                "--",
+            ];
+            args.extend(excluded.iter().map(String::as_str));
+            let bytes = copy.read(&args)?;
+            bytes
+                .split(|b| *b == 0)
+                .filter(|row| !row.is_empty())
+                .map(|row| {
+                    let row = String::from_utf8_lossy(row);
+                    let mut fields = row.splitn(3, '\t');
+                    let added = fields.next().and_then(|v| v.parse().ok());
+                    let removed = fields.next().and_then(|v| v.parse().ok());
+                    let path = fields
+                        .next()
+                        .ok_or("git numstat returned a row without a path")?
+                        .to_string();
+                    Ok(ChangedFile {
+                        path,
+                        added,
+                        removed,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })?;
+        out.pulls.push(PullFiles {
+            project: pull.repo.project,
+            number: pull.number,
+            files,
+        });
+    }
+    serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+
 /// What a pull request's branch got since a commit, as [`pushed_since`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pushed {

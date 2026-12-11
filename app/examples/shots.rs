@@ -22,7 +22,6 @@ use temet_work_app::components::labels::stage_tag::{Stage, StageTag};
 use temet_work_app::components::labels::state_mark::{AgentState, StateMark};
 use temet_work_app::components::labels::status_tag::{Status, StatusTag};
 use temet_work_app::components::labels::tag::Tag;
-use temet_work_app::components::lists::property_list::PropertyItem;
 use temet_work_app::components::nav::agent_row::{
     AgentRow, ContextFill, Minute, SharedFolder, Used,
 };
@@ -38,7 +37,7 @@ use temet_work_app::composites::issues::check_list::{CheckList, PlanCheck};
 use temet_work_app::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
 use temet_work_app::composites::issues::issue_card::{IssueCard, IssueCardAgent};
 use temet_work_app::composites::issues::issue_pane::{
-    IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
+    IssueDecision, IssuePane, IssuePlan, IssuePullRequest,
 };
 use temet_work_app::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable};
 use temet_work_app::composites::issues::refine_dialog::{RefineCheck, RefineDialog};
@@ -68,14 +67,13 @@ const AGENTS_NOW_MS: u64 = 1_795_002_100_000;
 const SOCKET: &str = "/run/user/1000/temet-work.sock";
 
 /// One of the radar page's shots, as the Project page draws it: the shot's id, whether the
-/// daemon runs, and the page's View, Group by, the issue open in the pane and its tab.
+/// daemon runs, and the page's View, Group by, the issue open in the pane.
 struct PageStory {
     id: &'static str,
     running: bool,
     mode: ViewMode,
     grouping: Grouping,
     selected: Option<&'static str>,
-    tab: Option<IssueTab>,
     /// Add project, open on the screen this gives.
     adding: Option<fn() -> AddDraft>,
     /// Manage in place of the project, opened for the project this names.
@@ -95,7 +93,6 @@ const fn story(id: &'static str) -> PageStory {
         mode: ViewMode::List,
         grouping: Grouping::Milestone,
         selected: Some("clacks#212"),
-        tab: None,
         adding: None,
         managing: None,
         menu: None,
@@ -113,7 +110,7 @@ const fn adding(id: &'static str, draft: fn() -> AddDraft) -> PageStory {
     }
 }
 
-/// The page shots, each with its View, Group by, issue and tab.
+/// The page shots, each with its View, Group by and issue.
 const PAGES: &[PageStory] = &[
     PageStory {
         mode: ViewMode::Board,
@@ -149,7 +146,6 @@ const PAGES: &[PageStory] = &[
         ..story("pane-closed")
     },
     PageStory {
-        tab: Some(IssueTab::Plan),
         ..story("plan-checks")
     },
     PageStory {
@@ -539,9 +535,6 @@ fn main() -> gpui::Result<()> {
                     let mut page = Project::new(view, page_story.selected.map(Into::into));
                     page.set_mode(page_story.mode);
                     page.set_grouping(page_story.grouping);
-                    if let Some(tab) = page_story.tab {
-                        page.set_tab(tab);
-                    }
                     page.set_adding(page_story.adding.map(|draft| draft()));
                     if let Some(focus) = page_story.managing {
                         page.open_manage(focus.map(Into::into));
@@ -728,6 +721,31 @@ fn main() -> gpui::Result<()> {
                 }
                 page
             });
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        capture(&mut cx, window.into(), dir, name, &faces)?;
+    }
+    for (name, theme_name, width) in [
+        ("live-dark-1440-pane", "dark", 1440.),
+        ("live-light-1440-pane", "light", 1440.),
+        ("live-dark-1440-pane-narrow", "dark", 360.),
+    ] {
+        if !wanted(name) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        still(&mut cx);
+        let window = cx.open_window(size(px(width), px(2200.)), |window, cx| {
+            let page = cx.new(|_| {
+                let mut page = Project::new(
+                    sample::pane_project_view(),
+                    Some("ankh-morpork/watch#12".into()),
+                );
+                page.set_reader(|command, _| gpui::Task::ready(sample::stages_answer(&command)));
+                page.set_sender(|command, _| gpui::Task::ready(sample::pane_answer(&command)));
+                page
+            });
+            page.update(cx, |p, cx| p.apply(cx));
             cx.new(|cx| Root::new(page, window, cx))
         })?;
         capture(&mut cx, window.into(), dir, name, &faces)?;
@@ -1677,30 +1695,16 @@ fn pane(story: Story) -> IssuePane {
     let base = IssuePane::new(
         "radar#44",
         "Signing in from radar stores a user token that outlives a restart",
-        Stage::InReview,
     )
     .on_overturn(|_, _, _, _| {})
     .on_close(|_, _| {});
     match story {
-        Story::IssuePaneFactsOnly => IssuePane::new(
-            "radar#47",
-            "Show unread counts per channel in the side bar",
-            Stage::Refining,
-        )
-        .on_overturn(|_, _, _, _| {})
-        .on_close(|_, _| {})
-        .facts(vec![
-            PropertyItem::new("Milestone", "radar 0.4"),
-            PropertyItem::new("Group", "radar sign-in"),
-            PropertyItem::new("Agent", "refiner \u{b7} Claude"),
-            PropertyItem::new("Updated", "20 min ago"),
-        ]),
+        Story::IssuePaneFactsOnly => {
+            IssuePane::new("radar#47", "Show unread counts per channel in the side bar")
+                .on_overturn(|_, _, _, _| {})
+                .on_close(|_, _| {})
+        }
         _ => {
-            let tab = match story {
-                Story::IssuePanePlan => IssueTab::Plan,
-                Story::IssuePanePullRequest => IssueTab::Pull,
-                _ => IssueTab::Decisions,
-            };
             let decisions = if story == Story::IssuePaneNoDecisions {
                 Vec::new()
             } else {
@@ -1709,7 +1713,6 @@ fn pane(story: Story) -> IssuePane {
             base.plan(Some(plan))
                 .pull(Some(pull))
                 .decisions(Some(decisions))
-                .tab(tab)
         }
     }
 }

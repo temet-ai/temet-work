@@ -40,6 +40,7 @@ pub mod objects;
 pub mod offering;
 pub mod outage;
 mod outcome;
+pub mod pane;
 pub mod placement;
 pub mod public;
 pub mod question;
@@ -91,6 +92,7 @@ pub use world::World;
 /// An issue's own text, as a part last read it from where the issue comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueText {
+    pub meta: Option<pane::IssueMeta>,
     /// Where the text came from and when it was read, in words that follow
     /// "Text of".
     pub from: String,

@@ -43,6 +43,8 @@ const WRITABLE: On = On {
 
 fn pull(number: &str, checks: Checks) -> Pull {
     Pull {
+        title: None,
+        base: None,
         number: number.into(),
         state: PullState::Open,
         checks: Some(checks),

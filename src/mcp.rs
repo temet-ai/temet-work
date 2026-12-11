@@ -194,7 +194,7 @@ fn tools() -> Vec<Tool> {
             name: "issue",
             description: "One issue in full: its stage, its text from its tracker's last sync (or why that was not read), plan, pull request, what it is to fix, its review rounds with each point, the author's reply and the point's state, its dependencies and its agents.",
             acts: false,
-            schema: json!({"type": "object", "properties": {"issue": issue_field()}, "required": ["issue"]}),
+            schema: json!({"type": "object", "properties": {"json": {"type": "boolean"}, "issue": issue_field()}, "required": ["issue"]}),
         },
         Tool {
             name: "notes",
@@ -213,13 +213,13 @@ fn tools() -> Vec<Tool> {
             name: "thread",
             description: "The issue's recorded activity, including agent starts, notes and stage changes. Same paginated history as timeline; read notes for full findings and handoffs. after continues the previous page.",
             acts: false,
-            schema: json!({"type": "object", "properties": {"issue": issue_field(), "after": {"type": "string"}}, "required": ["issue"]}),
+            schema: json!({"type": "object", "properties": {"json": {"type": "boolean"}, "issue": issue_field(), "before": {"type": "string"}, "after": {"type": "string"}}, "required": ["issue"]}),
         },
         Tool {
             name: "timeline",
             description: "What happened to an issue, done or open: one event a line, with its time in milliseconds since 1970 and its kind. A page at a time.",
             acts: false,
-            schema: json!({"type": "object", "properties": {"issue": issue_field(), "after": {"type": "string"}}, "required": ["issue"]}),
+            schema: json!({"type": "object", "properties": {"json": {"type": "boolean"}, "issue": issue_field(), "before": {"type": "string"}, "after": {"type": "string"}}, "required": ["issue"]}),
         },
         Tool {
             name: "runs",
@@ -283,7 +283,7 @@ fn tools() -> Vec<Tool> {
             description: "Each open pull request of an issue, whole: the diff from where its branch left the default branch to its head, under a line naming its project, repository, number and the two commits. With by_commit, each commit in order with its id, message and diff instead. For an issue that changes several repositories, project picks one. Read the change here; no checkout is needed.",
             acts: false,
             schema: json!({"type": "object", "properties": {
-                "issue": issue_field(),
+                "json": {"type": "boolean"}, "issue": issue_field(),
                 "project": {"type": "string", "description": "One repository of the issue's, by project id; every one when left out."},
                 "by_commit": {"type": "boolean", "description": "Each commit with its id, message and diff, instead of the whole diff."}
             }, "required": ["issue"]}),
@@ -312,7 +312,7 @@ fn tools() -> Vec<Tool> {
             name: "ci",
             description: "Each check of an issue's pull requests with its state (passed, failed, running, waiting, skipped, cancelled), then the output of each failing check's failed steps, whole. A failing check the code host keeps no log of, such as one an outside app reports, gives its summary and web address. CI runs the checks on every pull request: read their results here.",
             acts: false,
-            schema: json!({"type": "object", "properties": {"issue": issue_field()}, "required": ["issue"]}),
+            schema: json!({"type": "object", "properties": {"json": {"type": "boolean"}, "issue": issue_field()}, "required": ["issue"]}),
         },
         Tool {
             name: "plan",
@@ -710,6 +710,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
     Ok(match name {
         "status" => Command::Status,
         "issue" => Command::Issue {
+            json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
             issue: issue(args)?,
         },
         "closed" => Command::Closed {
@@ -729,6 +730,8 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             after: maybe(args, "after"),
         },
         "thread" | "timeline" => Command::Timeline {
+            json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
+            before: maybe(args, "before"),
             issue: issue(args)?,
             after: maybe(args, "after"),
         },
@@ -766,6 +769,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             agent: AgentId::new(text(args, "agent")?),
         },
         "change" => Command::Change {
+            json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
             issue: issue(args)?,
             project: args
                 .get("project")
@@ -791,6 +795,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             hide: Vec::new(),
         },
         "ci" => Command::Ci {
+            json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
             issue: issue(args)?,
         },
         "plan" => Command::Plan {
@@ -1443,6 +1448,8 @@ mod tests {
         assert_eq!(
             sent[0].command,
             Command::Timeline {
+                json: false,
+                before: None,
                 issue: IssueId::new("watch", "12"),
                 after: Some("51".into()),
             }
@@ -1462,6 +1469,7 @@ mod tests {
                 "change",
                 json!({"issue": "city#12", "project": "guild", "by_commit": true}),
                 Command::Change {
+                    json: false,
                     issue: IssueId::new("city", "12"),
                     project: Some(ProjectId::new("guild")),
                     by_commit: true,
@@ -1472,6 +1480,7 @@ mod tests {
                 "change",
                 json!({"issue": "watch#12"}),
                 Command::Change {
+                    json: false,
                     issue: IssueId::new("watch", "12"),
                     project: None,
                     by_commit: false,
@@ -1510,6 +1519,7 @@ mod tests {
                 "ci",
                 json!({"issue": "watch#12"}),
                 Command::Ci {
+                    json: false,
                     issue: IssueId::new("watch", "12"),
                 },
             ),

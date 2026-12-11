@@ -1,6 +1,4 @@
-//! IssuePane: the right column: the selected issue's title, key and stage and its actions menu,
-//! then its Stages card, its facts, and its plan, pull request and decisions as tabs, each shown
-//! only when its data is given. The head stays put while the rest scrolls; q or close closes it.
+//! The issue head and one scrolling column of its cards. The head stays put; q closes it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,16 +9,12 @@ use gpui::{
 };
 
 use crate::components::controls::button::{Button, Size, Variant};
-use crate::components::controls::tabs::{Tab, Tabs};
 use crate::components::labels::heading::{Heading, HeadingSize};
 use crate::components::labels::icon::IconName;
-use crate::components::labels::stage_tag::{Stage, StageTag};
 use crate::components::labels::status_tag::{Status, StatusTag};
 use crate::components::labels::text::{Text, TextRole};
-use crate::components::lists::list_row::ListRow;
 use crate::components::lists::property_list::{PropertyItem, PropertyList};
 use crate::components::overlays::popover::{Placement, Popover};
-use crate::components::surfaces::cut_panel::CutPanel;
 use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
 use crate::components::surfaces::pane_body::PaneBody;
 use crate::composites::decisions::decision_row::{
@@ -30,31 +24,6 @@ use crate::composites::issues::check_list::{CheckList, PlanCheck};
 use crate::composites::issues::issue_actions::IssueActions;
 use crate::composites::issues::stages_card::StagesCard;
 use crate::theme::space;
-
-/// The tabs of an issue's pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IssueTab {
-    Plan,
-    Pull,
-    Decisions,
-}
-
-impl IssueTab {
-    pub const ALL: [IssueTab; 3] = [Self::Plan, Self::Pull, Self::Decisions];
-
-    /// The tab's id.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Plan => "plan",
-            Self::Pull => "pull",
-            Self::Decisions => "decisions",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.id() == id)
-    }
-}
 
 /// How an issue is to be done and shown to be done.
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +68,6 @@ pub struct IssueDecision {
     pub error: Option<SharedString>,
 }
 
-type OnTabChange = Rc<dyn Fn(IssueTab, &mut Window, &mut App)>;
 type OnOverturn = Rc<dyn Fn(&SharedString, &OverturnChoice, &mut Window, &mut App)>;
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnActions = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -108,23 +76,20 @@ type OnActions = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct IssuePane {
     issue_key: SharedString,
     title: SharedString,
-    stage: Stage,
-    round: Option<usize>,
-    facts: Option<Vec<PropertyItem>>,
     plan: Option<IssuePlan>,
     pull: Option<IssuePullRequest>,
     stages: Option<StagesCard>,
     agents: Option<super::agents_card::AgentsCard>,
     decisions: Option<Vec<IssueDecision>>,
-    tab: Option<IssueTab>,
-    on_tab_change: Option<OnTabChange>,
+    detail: crate::pages::project::IssueDetail,
+    reads: crate::pane_reads::PaneReads,
+    on_read: super::pane_parts::Handler,
     on_overturn: Option<OnOverturn>,
     on_close: Option<OnClose>,
     actions: Option<IssueActions>,
     actions_open: bool,
     on_actions: Option<OnActions>,
     actions_focus: Option<FocusHandle>,
-    here: bool,
 }
 
 impl IssuePane {
@@ -132,31 +97,24 @@ impl IssuePane {
         self.agents = agents;
         self
     }
-    pub fn new(
-        issue_key: impl Into<SharedString>,
-        title: impl Into<SharedString>,
-        stage: Stage,
-    ) -> Self {
+    pub fn new(issue_key: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
         Self {
             issue_key: issue_key.into(),
             title: title.into(),
-            stage,
-            round: None,
-            facts: None,
             plan: None,
             pull: None,
             stages: None,
             agents: None,
             decisions: None,
-            tab: None,
-            on_tab_change: None,
+            detail: Default::default(),
+            reads: Default::default(),
+            on_read: Rc::new(|_, _, _| {}),
             on_overturn: None,
             on_close: None,
             actions: None,
             actions_open: false,
             on_actions: None,
             actions_focus: None,
-            here: false,
         }
     }
 
@@ -186,19 +144,6 @@ impl IssuePane {
         self
     }
 
-    /// The review round, shown with the stage as the daemon writes it ("fixing, round 1").
-    pub fn round(mut self, round: Option<usize>) -> Self {
-        self.round = round;
-        self
-    }
-
-    /// Facts about the issue, such as its milestone, group and agents, in a panel above the
-    /// tabs.
-    pub fn facts(mut self, facts: Vec<PropertyItem>) -> Self {
-        self.facts = Some(facts);
-        self
-    }
-
     pub fn plan(mut self, plan: Option<IssuePlan>) -> Self {
         self.plan = plan;
         self
@@ -220,17 +165,15 @@ impl IssuePane {
         self
     }
 
-    /// The open tab; the first one shown when it is not shown.
-    pub fn tab(mut self, tab: IssueTab) -> Self {
-        self.tab = Some(tab);
-        self
-    }
-
-    pub fn on_tab_change(
+    pub fn content(
         mut self,
-        handler: impl Fn(IssueTab, &mut Window, &mut App) + 'static,
+        detail: crate::pages::project::IssueDetail,
+        reads: crate::pane_reads::PaneReads,
+        handler: super::pane_parts::Handler,
     ) -> Self {
-        self.on_tab_change = Some(Rc::new(handler));
+        self.detail = detail;
+        self.reads = reads;
+        self.on_read = handler;
         self
     }
 
@@ -250,24 +193,6 @@ impl IssuePane {
         self.on_close = Some(Rc::new(handler));
         self
     }
-
-    /// Marks the facts panel with CutPanel's `here` edge, as the item the person is in.
-    pub fn here(mut self, here: bool) -> Self {
-        self.here = here;
-        self
-    }
-}
-
-/// The tabs an issue shows, in order: one for each part of its data that is given.
-pub fn tabs_shown(plan: bool, pull: bool, decisions: bool) -> Vec<IssueTab> {
-    [
-        (plan, IssueTab::Plan),
-        (pull, IssueTab::Pull),
-        (decisions, IssueTab::Decisions),
-    ]
-    .into_iter()
-    .filter_map(|(shown, tab)| shown.then_some(tab))
-    .collect()
 }
 
 /// The deadline every open decision shares, which the rows then leave out; none when there is
@@ -319,11 +244,6 @@ impl RenderOnce for IssuePane {
             *state.read(cx).on_close.borrow_mut() = Some(on_close);
         }
 
-        let shown = tabs_shown(
-            self.plan.is_some(),
-            self.pull.is_some(),
-            self.decisions.is_some(),
-        );
         let close = self.on_close.clone().map(|on_close| {
             Button::new(SharedString::from(format!("pane-close-{key}")))
                 .variant(Variant::Minimal)
@@ -370,25 +290,45 @@ impl RenderOnce for IssuePane {
             .child(
                 div()
                     .min_w_0()
-                    .child(Heading::new(self.title).size(HeadingSize::Pane))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(space::s4(cx))
-                            .child(Text::new(TextRole::Code).child(key.clone()))
-                            .child(StageTag::new(self.stage).round(self.round)),
-                    ),
+                            .flex_wrap()
+                            .items_start()
+                            .gap(space::s3(cx))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w_full()
+                                    .debug_selector(|| "pane-title".to_string())
+                                    .child(Heading::new(self.title).size(HeadingSize::Pane)),
+                            )
+                            .child(super::pane_parts::labels(
+                                &self.reads,
+                                &self.detail,
+                                &self.on_read,
+                                cx,
+                            )),
+                    )
+                    .child(super::pane_parts::meta_line(
+                        &key,
+                        &self.detail,
+                        self.reads
+                            .data::<temet_work_core::pane::IssueRead>(
+                                crate::pane_reads::ReadKind::Issue,
+                            )
+                            .as_ref(),
+                        cx,
+                    ))
+                    .children(super::pane_parts::dependencies(
+                        &self.detail,
+                        &self.on_read,
+                        cx,
+                    )),
             )
             .children(buttons);
-        let facts = self.facts.map(|facts| {
-            CutPanel::new()
-                .padded(true)
-                .here(self.here)
-                .child(PropertyList::new(facts))
-        });
 
-        let mut panels: Vec<(IssueTab, &'static str, Option<usize>, AnyElement)> = Vec::new();
+        let mut panels: Vec<(&str, &'static str, AnyElement)> = Vec::new();
         if let Some(plan) = self.plan {
             let props = [
                 plan.folder
@@ -398,7 +338,6 @@ impl RenderOnce for IssuePane {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-            let count = plan.checks.len();
             let panel = div()
                 .flex()
                 .flex_col()
@@ -408,12 +347,7 @@ impl RenderOnce for IssuePane {
                     SharedString::from(format!("checks-{key}")),
                     plan.checks,
                 ));
-            panels.push((
-                IssueTab::Plan,
-                "Plan",
-                Some(count),
-                panel.into_any_element(),
-            ));
+            panels.push(("plan", "Plan", panel.into_any_element()));
         }
         if let Some(pull) = self.pull {
             let ci = pull.ci.map(|status| match pull.ci_text {
@@ -441,14 +375,9 @@ impl RenderOnce for IssuePane {
                 .flatten()
                 .collect(),
             );
-            panels.push((
-                IssueTab::Pull,
-                "Pull request",
-                None,
-                props.into_any_element(),
-            ));
+            panels.push(("pull", "Pull request", props.into_any_element()));
         }
-        if let Some(decisions) = self.decisions {
+        if let Some(decisions) = self.decisions.filter(|d| !d.is_empty()) {
             let plain: Vec<Decision> = decisions.iter().map(|d| d.decision.clone()).collect();
             let shared = one_deadline(&plain);
             let deadline = shared.clone().map(|d| {
@@ -457,9 +386,6 @@ impl RenderOnce for IssuePane {
                     .child(format!("Overturn before {d}"))
             });
             let shared = shared.is_some();
-            let empty = decisions
-                .is_empty()
-                .then(|| ListRow::new("No decisions yet"));
             let on_overturn = self.on_overturn;
             let rows = decisions.into_iter().map(|d| {
                 let mut decision = d.decision;
@@ -478,37 +404,70 @@ impl RenderOnce for IssuePane {
                     None => row,
                 }
             });
-            let panel = div().children(deadline).children(empty).children(rows);
-            panels.push((
-                IssueTab::Decisions,
-                "Decisions",
-                None,
-                panel.into_any_element(),
-            ));
+            let panel = div().children(deadline).children(rows);
+            panels.push(("decisions", "Decisions", panel.into_any_element()));
         }
 
-        let content = if panels.len() == 1 {
-            panels.pop().map(|(_, _, _, panel)| panel)
-        } else if panels.is_empty() {
-            None
-        } else {
-            let mut tabs = Tabs::new(SharedString::from(format!("tabs-{key}")));
-            if let Some(open) = self.tab.filter(|t| shown.contains(t)) {
-                tabs = tabs.selected_tab_id(open.id());
-            }
-            if let Some(handler) = self.on_tab_change {
-                tabs = tabs.on_change(move |id, window, cx| {
-                    if let Some(tab) = IssueTab::from_id(id) {
-                        handler(tab, window, cx);
-                    }
-                });
-            }
-            for (tab, title, count, panel) in panels {
-                let count = count.filter(|n| *n > 0).map(|n| n.to_string());
-                tabs = tabs.child(Tab::new(tab.id(), title).tag_content(count).panel(panel));
-            }
-            Some(tabs.into_any_element())
-        };
+        use super::pane_parts;
+        use crate::pane_reads::ReadKind;
+        let mut parts = Vec::new();
+        if let Some(stages) = self.stages {
+            parts.push(stages.into_any_element());
+        }
+        if let Some(agents) = self.agents {
+            parts.push(agents.into_any_element());
+        }
+        if let Some(pull) = pane_parts::read_card(ReadKind::Ci, &self.reads, &self.on_read, cx) {
+            panels.retain(|p| p.0 != "pull");
+            parts.push(pull);
+        } else if let Some(n) = panels.iter().position(|p| p.0 == "pull") {
+            let (_, title, content) = panels.remove(n);
+            parts.push(pane_parts::card(title, content, cx));
+        }
+        if let Some(files) = pane_parts::read_card(ReadKind::Files, &self.reads, &self.on_read, cx)
+        {
+            parts.push(files);
+        }
+        for (_, title, content) in panels {
+            parts.push(pane_parts::card(title, content, cx));
+        }
+        if let Some(notes) = pane_parts::notes_card(&self.detail, &self.reads, &self.on_read, cx) {
+            parts.push(notes);
+        }
+        if let Some(cost) = pane_parts::cost_line(&self.detail, cx) {
+            parts.push(cost);
+        }
+        if let Some(activity) =
+            pane_parts::read_card(ReadKind::Activity, &self.reads, &self.on_read, cx)
+        {
+            parts.push(activity);
+        }
+        if let Some(text) = pane_parts::read_card(ReadKind::Issue, &self.reads, &self.on_read, cx) {
+            parts.push(text);
+        }
+        let expanded = self.reads.expanded.as_ref().map(|(title, text)| {
+            let on = self.on_read.clone();
+            crate::components::overlays::dialog::Dialog::new("pane-expanded")
+                .is_open(true)
+                .wide(true)
+                .title(title.clone())
+                .child(pane_parts::markdown("pane-expanded-text", text.clone()))
+                .on_close(move |w, cx| on(pane_parts::Action::CloseText, w, cx))
+        });
+        let since = self.reads.since_ms;
+        let parts: Vec<_> = parts
+            .into_iter()
+            .enumerate()
+            .map(|(n, part)| {
+                let progress = crate::components::motion::grow::built(since, n, window, cx);
+                div()
+                    .flex_none()
+                    .relative()
+                    .top(gpui::px(10. * (1. - progress)))
+                    .opacity(if progress == 0. { 0. } else { 1. })
+                    .child(part)
+            })
+            .collect();
 
         let scroll = PaneBody::new(SharedString::from(format!("pane-scroll-{key}")))
             .debug_selector(|| "pane-scroll".to_string())
@@ -517,10 +476,7 @@ impl RenderOnce for IssuePane {
             .min_h_0()
             .gap(space::s5(cx))
             .overflow_y_scroll()
-            .children(self.stages)
-            .children(self.agents)
-            .children(facts)
-            .children(content);
+            .children(parts);
         div()
             .flex()
             .flex_col()
@@ -528,5 +484,6 @@ impl RenderOnce for IssuePane {
             .debug_selector(|| "pane".to_string())
             .child(head)
             .child(scroll)
+            .children(expanded)
     }
 }

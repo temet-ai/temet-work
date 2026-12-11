@@ -1330,7 +1330,7 @@ impl Daemon {
                 self.scores_answer(*by, since.as_deref(), text, hidden.issues)
             }
             Command::Experiments => self.experiments_answer(text),
-            Command::Issue { issue }
+            Command::Issue { issue, json: false }
                 if self
                     .host
                     .world()

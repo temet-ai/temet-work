@@ -1565,7 +1565,16 @@ fn answer_here(
             temet_work_core::Command::Unfollow { .. } => Reply::Refused {
                 why: "unfollow belongs to a connection that sent watch_summary".into(),
             },
-            temet_work_core::Command::Issue { issue } => Reply::Done {
+            temet_work_core::Command::Issue { issue, json: true } => match host.issue_text(issue) {
+                Ok(read) => {
+                    match serde_json::to_string(&temet_work_core::pane::IssueRead::from(read)) {
+                        Ok(text) => Reply::Done { text },
+                        Err(e) => Reply::Refused { why: e.to_string() },
+                    }
+                }
+                Err(why) => Reply::Refused { why },
+            },
+            temet_work_core::Command::Issue { issue, json: false } => Reply::Done {
                 text: temet_work_core::text::issue(host.world(), issue, &host.issue_text(issue))
                     .unwrap_or_default(),
             },
@@ -1623,6 +1632,10 @@ fn answer_here(
                     why: NO_RECORD_STORE.into(),
                 }
             }
+            temet_work_core::Command::Timeline { json: true, .. } => Reply::Done {
+                text: serde_json::to_string(&temet_work_core::pane::TimelineRead::default())
+                    .expect("timeline JSON"),
+            },
             temet_work_core::Command::Notes { .. }
             | temet_work_core::Command::Timeline { .. }
             | temet_work_core::Command::Runs { .. }
@@ -2677,7 +2690,10 @@ mod tests {
 
         assert_eq!(line(None, Command::View, &view), None);
         assert_eq!(line(None, Command::Status, &done), None);
-        let read = Command::Issue { issue: issue() };
+        let read = Command::Issue {
+            json: false,
+            issue: issue(),
+        };
         assert_eq!(line(Some("author-1"), read, &done), None);
         let closed = Command::Closed {
             group: temet_work_core::ids::GroupId::new("watch"),
@@ -3600,6 +3616,7 @@ mod tests {
         fake.issues.push((
             "ankh-morpork/watch".into(),
             tracker::TrackedIssue {
+                meta: None,
                 key: "3".into(),
                 title: "Light the lamps".into(),
                 body: String::new(),
@@ -3612,6 +3629,7 @@ mod tests {
         fake.issues.push((
             "ankh-morpork/watch".into(),
             tracker::TrackedIssue {
+                meta: None,
                 key: "5".into(),
                 title: "Wind the clock".into(),
                 body: String::new(),
@@ -3790,6 +3808,7 @@ mod tests {
             Request::new(
                 by.map(AgentId::new),
                 Command::Change {
+                    json: false,
                     issue: issue.clone(),
                     project: None,
                     by_commit: false,

@@ -803,6 +803,26 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         })
         .collect();
     IssueDetail {
+        updated_ms: issue.updated_ms,
+        notes: issue.notes.clone(),
+        messages: issue.messages.clone(),
+        used: issue.used.clone(),
+        labels_repo: view
+            .projects
+            .iter()
+            .find(|p| issue.id.starts_with(&format!("{}#", p.id)))
+            .filter(|p| {
+                p.issues_url
+                    .as_deref()
+                    .is_some_and(|u| u.starts_with("https://github.com/"))
+            })
+            .and_then(|p| p.tracker_name.clone()),
+        tracker_url: view
+            .projects
+            .iter()
+            .find(|p| p.id.0 == project_of(&issue.id))
+            .and_then(|p| p.issues_url.as_ref())
+            .map(|base| format!("{}/{}", base.trim_end_matches('/'), number(&issue.id))),
         agents: view
             .agents
             .iter()

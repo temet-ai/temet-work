@@ -38,6 +38,7 @@ const fn read_only(project: &'static str) -> On {
 
 fn issue(key: &str, milestone: Option<&str>) -> TrackedIssue {
     TrackedIssue {
+        meta: None,
         key: key.into(),
         title: format!("issue {key}"),
         body: String::new(),

@@ -25,3 +25,5 @@ impl temet_work_core::Part for Stores {
         "store"
     }
 }
+
+pub use temet_work_core::pane::{Entry, TimelineRead};
