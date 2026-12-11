@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=960,height=600"><title>TemeT flow</title>
+<link rel="stylesheet" href="../theme.css">
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+<style>html,body{width:1920px!important;height:1200px!important}#root{width:960px!important;height:600px!important;transform:scale(2);transform-origin:0 0}
+html,body{margin:0;width:960px;height:600px;overflow:hidden;background:var(--bp-palette-black)}
+#root{position:absolute;inset:0;width:960px;height:600px;overflow:hidden;background:var(--bp-palette-black);font-family:var(--tm-font-text);font-size:16px;line-height:20px;color:var(--bp-typography-color-default-rest)}
+#root .topline{position:absolute;left:30px;right:30px;top:12px;height:28px;display:flex;justify-content:space-between;align-items:baseline;white-space:nowrap;font-size:18px;font-weight:600;line-height:28px}
+#root .totals{font-weight:400;color:var(--bp-typography-color-muted)}
+#root .totals b{font-family:var(--tm-font-code);font-weight:600;color:var(--bp-typography-color-default-rest);font-variant-numeric:tabular-nums}
+#root .clock{font-family:var(--tm-font-code);font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+#root .clock span{font-size:16px;font-weight:400;color:var(--bp-typography-color-muted);margin-left:8px}
+#root .jump{position:absolute;left:30px;right:30px;top:372px;text-align:center;font-size:20px;line-height:28px;color:var(--bp-typography-color-muted);visibility:hidden}
+#root .hr{position:absolute;left:30px;right:30px;height:1px;background:var(--tm-edge)}
+#root .col-head{position:absolute;top:54px;width:140px;height:22px;display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600;line-height:22px;white-space:nowrap}
+#root .col-head .count{margin-left:auto;font-family:var(--tm-font-code);font-weight:600;font-variant-numeric:tabular-nums;color:var(--bp-typography-color-muted)}
+#root .col-head.done-head .count{color:var(--tm-done)}
+#root .head-mark,#root .card-mark{display:block;width:14px;height:14px;flex:none}
+#root .mark{position:relative;display:block;width:14px;height:14px;flex:none;overflow:hidden}
+#root .mark i{position:absolute;display:block;left:0;top:0;width:0;height:0}
+#root .card{position:absolute;left:0;top:0;width:140px;height:60px;padding:1px;background:var(--tm-edge);overflow:hidden;clip-path:polygon(var(--tm-cut) 0,100% 0,100% calc(100% - var(--tm-cut)),calc(100% - var(--tm-cut)) 100%,0 100%,0 var(--tm-cut));visibility:hidden}
+#root .face{position:relative;width:138px;height:100%;padding:3px 5px 0 7px;background:var(--bp-surface-background-color-default-rest);overflow:hidden;clip-path:polygon(var(--tm-cut) 0,100% 0,100% calc(100% - var(--tm-cut)),calc(100% - var(--tm-cut)) 100%,0 100%,0 var(--tm-cut))}
+#root .card-top{display:flex;align-items:center;justify-content:space-between;height:20px;margin-right:2px}
+#root .card-num{font-family:var(--tm-font-code);font-size:16px;font-weight:600;line-height:20px;white-space:nowrap}
+#root .card-title{margin-top:0;font-size:16px;line-height:18px;color:var(--bp-typography-color-muted);height:36px;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+#root .card.is-done .card-title{visibility:hidden}
+#root .card.is-done .face{padding-top:2px}
+#root .strip-head{position:absolute;left:30px;top:421px;height:22px;display:flex;gap:10px;align-items:baseline;font-size:16px;font-weight:600;line-height:22px}
+#root .strip-head b{font-family:var(--tm-font-code);font-weight:600;font-variant-numeric:tabular-nums;color:var(--bp-typography-color-muted)}
+#root .row{position:absolute;left:0;top:0;width:900px;height:20px;line-height:20px;white-space:nowrap;visibility:hidden}
+#root .row span{position:absolute;top:0;display:block}
+#root .row .r-mark{left:30px;top:3px}
+#root .row .r-stage{left:54px;font-weight:600}
+#root .row .r-role{left:170px}
+#root .row .r-prog{left:300px;color:var(--bp-typography-color-muted)}
+#root .row .r-machine{left:384px;font-family:var(--tm-font-code);color:var(--bp-typography-color-muted)}
+#root .row .r-issue{left:460px;font-family:var(--tm-font-code)}
+#root .row .r-time{left:560px;width:62px;text-align:right;font-family:var(--tm-font-code);font-variant-numeric:tabular-nums}
+</style></head><body>
+<div id="root" data-composition-id="flow" data-start="0" data-duration="30" data-fps="15" data-width="1920" data-height="1200">
+<div class="topline"><span>TemeT flow · mike, temet-work · 8 Dec 2026</span><span class="totals">reached merge <b id="t-merged">0</b> · done <b id="t-done">0</b></span><span class="clock"><span id="clock-time" style="margin:0;font-size:22px;font-weight:600;color:inherit">00:00</span><span>SAST</span></span></div>
+<div class="hr" style="top:46px"></div>
+<div class="col-head" data-head="plan" style="left:30px;color:var(--tm-stage-refining)"><span class="head-mark"></span><span>plan</span><span class="count">0</span></div>
+<div class="col-head" data-head="plan-review" style="left:182px;color:var(--tm-stage-review)"><span class="head-mark"></span><span>plan-review</span><span class="count">0</span></div>
+<div class="col-head" data-head="implement" style="left:334px;color:var(--tm-stage-working)"><span class="head-mark"></span><span>implement</span><span class="count">0</span></div>
+<div class="col-head" data-head="review" style="left:486px;color:var(--tm-stage-review)"><span class="head-mark"></span><span>review</span><span class="count">0</span></div>
+<div class="col-head" data-head="merge" style="left:638px;color:var(--tm-stage-merging)"><span class="head-mark"></span><span>merge</span><span class="count">0</span></div>
+<div class="col-head done-head" data-head="done" style="left:790px;color:var(--tm-done)"><span>done</span><span class="count">0</span></div>
+<div class="hr" style="top:81px"></div>
+<div class="hr" style="top:414px"></div>
+<div class="jump" id="jump"></div>
+<div class="strip-head"><span>running</span><b id="live-count">0</b></div>
+</div>
+<script>
+const FLOW_DATA={"run_s":28,"active_s":26,"jump_s":1,"cuts":[{"from_ms":1796744861565,"to_ms":1796748362519},{"from_ms":1796749125761,"to_ms":1796750506798}],"hold_s":2,"start_ms":1796733533239,"end_ms":1796751997594,"date":"2026-12-08","issues":{"mike#179":{"title":"Codex capture marks finished responses 'aborted' and drops their usage","first_ms":1796733533239,"merge_ms":null,"done_ms":null},"mike#180":{"title":"Roster calls captured Codex sessions 'uncaptured' and keeps exited ones live","first_ms":1796733536342,"merge_ms":null,"done_ms":null},"mike#626":{"title":"Session state: mike keeps one state for each session it sees, and its parts read and write it instead of guessing","first_ms":1796733566101,"merge_ms":null,"done_ms":null},"mike#629":{"title":"Mike state: one state of mike itself (settings in force, workers and who runs them, dependencies, restarts) that its parts and sessions read","first_ms":1796733582371,"merge_ms":1796746363877,"done_ms":1796746363877,"merged_ms":1796746363877},"mike#631":{"title":"tether and mike keep one session state: tether writes what it placed, its late answers and compactions, and reads the session's project and held blocks from it","first_ms":1796733584348,"merge_ms":null,"done_ms":null},"temet-work#492":{"title":"The repository read carries what TemeT's pull request list draws, and a pull request's files, commits, comments and failed checks are read once per head commit","first_ms":1796737188436,"merge_ms":null,"done_ms":null},"mike#689":{"title":"A refused build can no longer apply migrations: serve refuses out-of-order ones, and a deploy checks the candidate before installing it","first_ms":1796748362519,"merge_ms":null,"done_ms":null}},"steps":[{"issue":"mike#179","step":1,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796733533239,"ended_ms":1796733848720},{"issue":"mike#180","step":1,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796733536342,"ended_ms":1796734534060},{"issue":"mike#626","step":16,"stage":"plan-review/arbiter","column":"plan-review","kind":"session","role":"arbiter","program":"claude","machine":"Mac","started_ms":1796733566101,"ended_ms":1796733854620},{"issue":"mike#629","step":16,"stage":"plan-review/arbiter","column":"plan-review","kind":"session","role":"arbiter","program":"claude","machine":"Mac","started_ms":1796733582371,"ended_ms":1796733659074},{"issue":"mike#631","step":16,"stage":"plan-review/arbiter","column":"plan-review","kind":"session","role":"arbiter","program":"claude","machine":"Mac","started_ms":1796733584348,"ended_ms":1796734142621},{"issue":"mike#629","step":17,"stage":"plan-review-codex/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"codex","machine":"Mac","started_ms":1796733678651,"ended_ms":1796734512178},{"issue":"mike#626","step":17,"stage":"plan-review-codex/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"codex","machine":"Mac","started_ms":1796733858884,"ended_ms":1796734477131},{"issue":"mike#179","step":2,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796733863827,"ended_ms":1796733946544},{"issue":"mike#179","step":3,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796733864452,"ended_ms":1796733984927},{"issue":"mike#631","step":17,"stage":"plan-review-codex/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"codex","machine":"Mac","started_ms":1796734149808,"ended_ms":1796734415766},{"issue":"mike#631","step":18,"stage":"plan-review-codex/arbiter","column":"plan-review","kind":"session","role":"arbiter","program":"claude","machine":"Mac","started_ms":1796734424992,"ended_ms":1796735023949},{"issue":"mike#626","step":18,"stage":"plan-review-codex/arbiter","column":"plan-review","kind":"session","role":"arbiter","program":"claude","machine":"Mac","started_ms":1796734488618,"ended_ms":1796734949455},{"issue":"mike#629","step":18,"stage":"plan-review-codex/arbiter","column":"plan-review","kind":"session","role":"arbiter","program":"claude","machine":"Mac","started_ms":1796734546987,"ended_ms":1796734950482},{"issue":"mike#180","step":2,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796734821191,"ended_ms":1796735868855},{"issue":"mike#180","step":3,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796734821741,"ended_ms":1796735551667},{"issue":"mike#626","step":19,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796734957067,"ended_ms":1796735607492},{"issue":"mike#629","step":19,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796734959608,"ended_ms":1796737440179},{"issue":"mike#631","step":19,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796735032055,"ended_ms":1796735817274},{"issue":"mike#626","step":20,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796735632357,"ended_ms":1796736062782},{"issue":"mike#626","step":21,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796735633053,"ended_ms":1796735976185},{"issue":"mike#631","step":20,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796735838077,"ended_ms":1796736227205},{"issue":"mike#631","step":21,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796735838860,"ended_ms":1796736325652},{"issue":"mike#180","step":4,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796735871402,"ended_ms":1796736191447},{"issue":"mike#626","step":22,"stage":"plan-review-codex/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"codex","machine":"Mac","started_ms":1796736067047,"ended_ms":1796736252889},{"issue":"mike#631","step":22,"stage":"plan-review-codex/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"codex","machine":"Mac","started_ms":1796736328488,"ended_ms":1796736443969},{"issue":"mike#180","step":5,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796736413589,"ended_ms":1796736525848},{"issue":"mike#180","step":6,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796736424677,"ended_ms":1796736554564},{"issue":"mike#180","step":7,"stage":"implement","column":"implement","kind":"session","role":"implementer","program":"claude","machine":"Mac","started_ms":1796736559963,"ended_ms":1796740398050},{"issue":"temet-work#492","step":1,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796737188436,"ended_ms":1796737523019},{"issue":"temet-work#492","step":2,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796737812432,"ended_ms":1796738104180},{"issue":"temet-work#492","step":3,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796737813064,"ended_ms":1796738182591},{"issue":"temet-work#492","step":4,"stage":"implement","column":"implement","kind":"session","role":"implementer","program":"claude","machine":"Mac","started_ms":1796738187454,"ended_ms":1796739786635},{"issue":"temet-work#492","step":7,"stage":"implement/check","column":"implement","kind":"command","role":"check","program":"check","machine":"Mac","started_ms":1796740332148,"ended_ms":1796743412771},{"issue":"temet-work#492","step":8,"stage":"implement","column":"implement","kind":"session","role":"implementer","program":"claude","machine":"Mac","started_ms":1796743470486,"ended_ms":1796743843445},{"issue":"mike#629","step":20,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796743725345,"ended_ms":1796744071435},{"issue":"mike#629","step":21,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796743726048,"ended_ms":1796744384983},{"issue":"temet-work#492","step":9,"stage":"implement/check","column":"implement","kind":"command","role":"check","program":"check","machine":"Mac","started_ms":1796743848872,"ended_ms":1796744488072},{"issue":"temet-work#492","step":10,"stage":"implement","column":"implement","kind":"session","role":"implementer","program":"claude","machine":"Mac","started_ms":1796744491789,"ended_ms":1796744722935},{"issue":"temet-work#492","step":11,"stage":"implement/check","column":"implement","kind":"command","role":"check","program":"check","machine":"Mac","started_ms":1796744728386,"ended_ms":1796744861565},{"issue":"mike#689","step":1,"stage":"plan-review/reviewer-1","column":"plan-review","kind":"session","role":"reviewer 1","program":"claude","machine":"Mac","started_ms":1796748362519,"ended_ms":1796748756683},{"issue":"mike#689","step":2,"stage":"plan-review/reviewer-2","column":"plan-review","kind":"session","role":"reviewer 2","program":"claude","machine":"Mac","started_ms":1796748363167,"ended_ms":1796748805786},{"issue":"mike#689","step":3,"stage":"plan","column":"plan","kind":"session","role":"planner","program":"claude","machine":"Mac","started_ms":1796748823727,"ended_ms":1796749125761},{"issue":"temet-work#492","step":12,"stage":"implement","column":"implement","kind":"session","role":"implementer","program":"claude","machine":"Mac","started_ms":1796750506798,"ended_ms":1796751663637},{"issue":"temet-work#492","step":13,"stage":"implement/check","column":"implement","kind":"command","role":"check","program":"check","machine":"Mac","started_ms":1796751671858,"ended_ms":1796751818861},{"issue":"temet-work#492","step":14,"stage":"review/reviewer-1","column":"review","kind":"session","role":"code reviewer","program":"claude","machine":"Mac","started_ms":1796751825356,"ended_ms":1796751997594}]};
+function makeMap(D){
+ const segs=[];let r=D.start_ms;
+ const total=D.end_ms-D.start_ms-D.cuts.reduce((a,c)=>a+c.to_ms-c.from_ms,0);
+ const K=D.active_s/total;let c=0;
+ for(const cut of D.cuts){segs.push({jump:false,r0:r,r1:cut.from_ms,c0:c,c1:c+(cut.from_ms-r)*K});c=segs.at(-1).c1;segs.push({jump:true,r0:cut.from_ms,r1:cut.to_ms,c0:c,c1:c+D.jump_s});c=segs.at(-1).c1;r=cut.to_ms;}
+ segs.push({jump:false,r0:r,r1:D.end_ms,c0:c,c1:c+(D.end_ms-r)*K});
+ const run=segs.at(-1).c1;
+ const tc=ms=>{for(const s of segs){if(ms<=s.r1+1e-9&&ms>=s.r0-1e-9)return s.jump?s.c1:s.c0+(ms-s.r0)*K;}return ms<D.start_ms?0:run;};
+ const jumpAt=t=>segs.find(s=>s.jump&&t>=s.c0-1e-9&&t<s.c1-1e-9)||null;
+ const realAt=t=>{t=Math.min(Math.max(t,0),run);for(const s of segs){if(t<=s.c1+1e-9){if(s.jump)return t-s.c0<0.15?s.r0:s.r1;return s.r0+(t-s.c0)/K;}}return D.end_ms;};
+ return {tc,realAt,jumpAt,run,segs};
+}
+(()=>{
+ const D=FLOW_DATA, root=document.getElementById('root');
+ const RUN=D.run_s, HOLD=D.hold_s, W0=D.start_ms, W1=D.end_ms;
+ const q=s=>root.querySelector(s);
+ const cs=getComputedStyle(root);
+ const css=n=>cs.getPropertyValue(n).trim();
+ const secs=n=>parseFloat(css(n))/1000;
+ const dStage=secs('--tm-d-stage'), dSmall=secs('--tm-d-small'), dStagger=secs('--tm-d-stagger'), dStep=secs('--tm-d-state');
+ const bezier=(a,b,c,d)=>p=>{let lo=0,hi=1,t=p;for(let i=0;i<24;i++){const x=3*(1-t)*(1-t)*t*a+3*(1-t)*t*t*c+t*t*t;if(x<p)lo=t;else hi=t;t=(lo+hi)/2;}return 3*(1-t)*(1-t)*t*b+3*(1-t)*t*t*d+t*t*t;};
+ const easeOf=n=>bezier(...css(n).match(/-?[\d.]+/g).map(Number));
+ const spatial=easeOf('--tm-ease-spatial'), state=easeOf('--tm-ease-state'), easeOut=easeOf('--tm-ease-out');
+ const COLS=['plan','plan-review','implement','review','merge','done'];
+ const COLX=Object.fromEntries(COLS.map((c,i)=>[c,30+i*152]));
+ const COLOR={plan:'var(--tm-stage-refining)','plan-review':'var(--tm-stage-review)',implement:'var(--tm-stage-working)',review:'var(--tm-stage-review)',merge:'var(--tm-stage-merging)',done:'var(--tm-done)'};
+ const MARK={plan:'lines','plan-review':'read',implement:'blocks',review:'read',merge:'join'};
+ const CYCLE={lines:2.4,blocks:2.4,read:3.6,join:2.4};
+ const HELD={lines:0.7,blocks:0.7,read:0.25,join:0.5};
+ const CARD_H=60, DONE_H=26, GAP=4, TOP=88, ROW_H=20, ROW_TOP=446, LEAVE=dSmall;
+ const M=makeMap(D), tc=M.tc, realAt=M.realAt;
+ const num=id=>Number(id.split('#')[1]);
+ const label=id=>id.split('#')[0].replace(/^temet-/,'')+'#'+id.split('#')[1];
+ const issueIds=Object.keys(D.issues).sort((a,b)=>num(a)-num(b));
+ const sessions=D.steps.slice().sort((a,b)=>a.started_ms-b.started_ms||a.issue.localeCompare(b.issue)||a.step-b.step);
+
+ // Column of each issue over time: the latest started step decides; the last install ending means done.
+ const timelines={};
+ for(const id of issueIds){
+   const own=D.steps.filter(s=>s.issue===id).sort((a,b)=>a.started_ms-b.started_ms||a.step-b.step);
+   const list=[];
+   for(const s of own){if(!list.length||list.at(-1).col!==s.column)list.push({t:tc(s.started_ms),col:s.column});}
+   const done=D.issues[id].done_ms;
+   if(done)list.push({t:tc(done),col:'done'});
+   timelines[id]={enter:list[0].t,list};
+ }
+ const colAt=(id,t)=>{let c=null;for(const e of timelines[id].list){if(e.t<=t+1e-9)c=e.col;else break;}return c;};
+
+ // Motion segments for cards (x,y,h) and for session rows (y).
+ const segs={};
+ const valueAt=(id,t)=>{const l=segs[id];if(!l||!l.length)return null;let s=l[0];for(const k of l){if(k.start<=t+1e-9)s=k;else break;}const p=Math.max(0,Math.min(1,(t-s.start)/s.dur));const e=s.ease(p);return {x:s.from.x+(s.to.x-s.from.x)*e,y:s.from.y+(s.to.y-s.from.y)*e,h:s.from.h+(s.to.h-s.from.h)*e};};
+ const addSeg=(id,start,dur,ease,to)=>{const l=segs[id]||(segs[id]=[]);const last=l.at(-1);if(last&&last.to.x===to.x&&last.to.y===to.y&&last.to.h===to.h)return;const from=l.length?valueAt(id,start):to;l.push({start,dur,ease,from,to});};
+
+ const cardEvents=[...new Set(issueIds.flatMap(id=>timelines[id].list.map(e=>e.t)))].sort((a,b)=>a-b);
+ const prevCol={};
+ for(const te of cardEvents){
+   const present=issueIds.filter(id=>timelines[id].enter<=te+1e-9);
+   const buckets=Object.fromEntries(COLS.map(c=>[c,[]]));
+   for(const id of present)buckets[colAt(id,te)].push(id);
+   const changed=present.filter(id=>prevCol[id]!==colAt(id,te));
+   for(const c of COLS){
+     let y=TOP;
+     for(const id of buckets[c]){
+       const h=c==='done'?DONE_H:CARD_H;
+       const moved=changed.includes(id)&&prevCol[id]!==undefined;
+       const entering=prevCol[id]===undefined;
+       if(entering)addSeg(id,te,0.001,state,{x:COLX[c],y,h});
+       else if(moved)addSeg(id,te+changed.filter(k=>prevCol[k]!==undefined).indexOf(id)*dStagger,dStage,spatial,{x:COLX[c],y,h});
+       else addSeg(id,te,dSmall,state,{x:COLX[c],y,h});
+       y+=h+GAP;
+     }
+   }
+   for(const id of present)prevCol[id]=colAt(id,te);
+ }
+
+ const rowEvents=[...new Set(sessions.flatMap(s=>[tc(s.started_ms),tc(s.ended_ms)+LEAVE]))].sort((a,b)=>a-b);
+ sessions.forEach((s,i)=>{s.id='s'+i;s.t0=tc(s.started_ms);s.t1=tc(s.ended_ms);});
+ const seen=new Set();
+ for(const te of rowEvents){
+   const occupying=sessions.filter(s=>s.t0<=te+1e-9&&s.t1+LEAVE>te+1e-9);
+   occupying.forEach((s,slot)=>{
+     const to={x:0,y:ROW_TOP+slot*ROW_H,h:ROW_H};
+     if(!seen.has(s.id)){seen.add(s.id);addSeg(s.id,te,0.001,state,to);}
+     else addSeg(s.id,te,dSmall,state,to);
+   });
+ }
+
+ // DOM nodes.
+ const cardNode={},rowNode={},markNodes=[];
+ const mk=(host,kind,color)=>{const m=document.createElement('span');m.className='mark';m.innerHTML='<i></i><i></i><i></i>';host.appendChild(m);const o={el:m,bars:[...m.children],kind,color};markNodes.push(o);return o;};
+ for(const id of issueIds){
+   const el=document.createElement('div');el.className='card';el.dataset.issue=id;
+   el.innerHTML='<div class="face"><div class="card-top"><span class="card-num">'+label(id)+'</span><span class="card-mark"></span></div><div class="card-title"></div></div>';
+   el.querySelector('.card-title').textContent=D.issues[id].title;
+   root.appendChild(el);cardNode[id]={el,mark:null,markHost:el.querySelector('.card-mark')};
+ }
+ for(const s of sessions){
+   const el=document.createElement('div');el.className='row';el.dataset.step=s.issue+'/'+s.step;
+   el.innerHTML='<span class="r-mark"></span><span class="r-stage"></span><span class="r-role"></span><span class="r-prog"></span><span class="r-machine"></span><span class="r-issue"></span><span class="r-time"></span>';
+   el.querySelector('.r-stage').textContent=s.column;el.querySelector('.r-stage').style.color=COLOR[s.column];
+   el.querySelector('.r-role').textContent=s.role;el.querySelector('.r-prog').textContent=s.program;el.querySelector('.r-machine').textContent=s.machine;el.querySelector('.r-issue').textContent=label(s.issue);
+   rowNode[s.id]={el,time:el.querySelector('.r-time'),mark:mk(el.querySelector('.r-mark'),MARK[s.column],COLOR[s.column])};
+   el.style.transform='translate(0px,'+ROW_TOP+'px)';
+   root.appendChild(el);
+ }
+ const headNode={};
+ for(const c of COLS){const h=q('[data-head="'+c+'"]');headNode[c]={count:h.querySelector('.count'),mark:c==='done'?null:mk(h.querySelector('.head-mark'),MARK[c],COLOR[c])};}
+
+ const drawMark=(m,t,moving)=>{
+   const p=moving?((t%CYCLE[m.kind])/CYCLE[m.kind]):HELD[m.kind];
+   const [a,b,c]=m.bars;const set=(el,x,y,w,h)=>{el.style.left=x.toFixed(2)+'px';el.style.top=y.toFixed(2)+'px';el.style.width=Math.max(0,w).toFixed(2)+'px';el.style.height=Math.max(0,h).toFixed(2)+'px';el.style.background=m.color;};
+   const cl=v=>Math.max(0,Math.min(1,v));
+   if(m.kind==='lines'){[a,b,c].forEach((el,i)=>{const grow=cl((p-i*0.12)/0.4);const shrink=p>0.75?cl((p-0.75)/0.25):0;const w=14*grow;set(el,14*shrink*grow,1+i*5,w*(1-shrink),3);});}
+   else if(m.kind==='blocks'){[a,b,c].forEach((el,i)=>{const yEnd=11-i*5;const drop=cl((p-i*0.18)/0.15);const fold=cl((p-0.75)/0.2);const y=(-4+(yEnd+4)*drop)*(1-fold)+11*fold;set(el,1,y,12,p<i*0.18?0:3);});}
+   else if(m.kind==='read'){const tri=p<0.5?p*2:2-p*2;set(a,10*tri,0,4,14);set(b,0,0,0,0);set(c,0,0,0,0);}
+   else if(m.kind==='join'){const s=p<0.4?cl(p/0.35):p<0.6?1:cl(1-(p-0.6)/0.35);set(a,-7+7*s,3,7,8);set(b,14-7*s,3,7,8);set(c,0,0,0,0);}
+ };
+ const clockText=ms=>{const d=new Date(ms+2*3600*1000);return String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0');};
+ const dur=ms=>{const m=Math.floor(ms/60000);if(m<1)return Math.floor(ms/1000)+' s';return m>=60?Math.floor(m/60)+' h '+String(m%60).padStart(2,'0'):m+' min';};
+
+ function renderAt(time){
+   const t=Math.max(0,Math.min(RUN+HOLD,time)), tm=Math.min(t,RUN), real=realAt(t);
+   q('#clock-time').textContent=clockText(real);
+   const jp=M.jumpAt(t);const jn=q('#jump');
+   if(jp){jn.style.visibility='visible';jn.textContent='no work '+clockText(jp.r0)+' to '+clockText(jp.r1);}else jn.style.visibility='hidden';
+   const counts=Object.fromEntries(COLS.map(c=>[c,0]));let merged=0;
+   const live=new Set(sessions.filter(s=>s.t0<=tm+1e-9&&s.t1>tm+1e-9).map(s=>s.issue));
+   for(const id of issueIds){
+     const n=cardNode[id],te=timelines[id].enter;
+     const col=tm+1e-9>=te?colAt(id,tm):null;
+     if(D.issues[id].merge_ms&&tc(D.issues[id].merge_ms)<=tm+1e-9)merged++;
+     if(!col){n.el.style.visibility='hidden';continue;}
+     counts[col]++;
+     const v=valueAt(id,tm);
+     const enterP=Math.max(0,Math.min(1,(tm-te)/dSmall));const w=140*easeOut(enterP);
+     n.el.style.visibility='visible';
+     n.el.style.transform='translate('+v.x.toFixed(2)+'px,'+v.y.toFixed(2)+'px)';
+     n.el.style.height=v.h.toFixed(2)+'px';n.el.style.width=w.toFixed(2)+'px';
+     const textOn=tm-te>=dStagger;
+     n.el.firstChild.style.visibility=textOn?'visible':'hidden';
+     n.el.classList.toggle('is-done',col==='done');
+     n.el.querySelector('.card-num').style.color=COLOR[col];
+     if(col!=='done'){
+       if(!n.mark)n.mark=mk(n.markHost,MARK[col],COLOR[col]);
+       n.mark.kind=MARK[col];n.mark.color=COLOR[col];n.mark.el.style.display='block';drawMark(n.mark,tm,live.has(id)&&t<=RUN);
+     }else if(n.mark)n.mark.el.style.display='none';
+     n.el.style.zIndex=v.h>0&&(tm<te+0.001||true)?'1':'0';
+   }
+   for(const c of COLS)headNode[c].count.textContent=counts[c];
+   q('#t-merged').textContent=merged;q('#t-done').textContent=counts.done;
+   let liveRows=0;
+   for(const s of sessions){
+     const n=rowNode[s.id];
+     const visible=tm>=s.t0-1e-9&&tm<s.t1+LEAVE;
+     if(!visible){n.el.style.visibility='hidden';continue;}
+     if(tm<s.t1+1e-9)liveRows++;
+     const v=valueAt(s.id,tm);
+     const enterP=Math.max(0,Math.min(1,(tm-s.t0)/dSmall));
+     const leaveP=tm>=s.t1?Math.max(0,Math.min(1,(tm-s.t1)/LEAVE)):0;
+     n.el.style.visibility='visible';
+     n.el.style.transform='translate(0px,'+v.y.toFixed(2)+'px)';
+     const right=900*(1-easeOut(enterP));const bottom=100*leaveP;
+     n.el.style.clipPath='inset(0 '+right.toFixed(1)+'px '+bottom.toFixed(1)+'% 0)';
+     n.time.textContent=dur(Math.min(real,s.ended_ms)-s.started_ms);
+     drawMark(n.mark,tm,tm<s.t1&&t<=RUN);
+   }
+   q('#live-count').textContent=liveRows;
+   for(const c of COLS)if(headNode[c].mark)drawMark(headNode[c].mark,tm,t<=RUN&&counts[c]>0);
+ }
+ window.__flowSnapshot=time=>{renderAt(time);return {time,clock:q('#clock-time').textContent,cards:issueIds.map(id=>({id,col:timelines[id].enter<=time?colAt(id,Math.min(time,RUN)):null})),live:[...root.querySelectorAll('.row')].filter(r=>r.style.visibility==='visible').length};};
+ window.__flowRenderAt=renderAt;
+ let current=0;const driver={};Object.defineProperty(driver,'time',{get:()=>current,set:v=>{current=v;renderAt(timeline.time());}});
+ const timeline=gsap.timeline({paused:true});timeline.to(driver,{time:RUN+HOLD,duration:RUN+HOLD,ease:'none'},0);
+ window.__timelines=window.__timelines||{};window.__timelines.flow=timeline;
+ renderAt(0);
+})();
+</script>
+</body></html>

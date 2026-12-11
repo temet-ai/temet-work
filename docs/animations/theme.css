@@ -151,6 +151,13 @@
   --bp-typography-weight-default: 400;
   --tm-attention: #ff9e4a;
   --tm-cut: 8px;
+  --tm-done: #3fae6a;
+  --tm-stage-arbiter: #b79cff;
+  --tm-stage-fixing: #8dd3fb;
+  --tm-stage-merging: #ece6d6;
+  --tm-stage-refining: #f2c14e;
+  --tm-stage-review: #b79cff;
+  --tm-stage-working: #8dd3fb;
   --tm-d-loop: 1200ms;
   --tm-d-panel: 250ms;
   --tm-d-small: 200ms;

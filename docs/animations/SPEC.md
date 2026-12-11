@@ -50,3 +50,49 @@
   presentation width.
 - Before a commit: `npm run check`, every GIF frame looked at, the stills at full size and at
   880 px.
+
+# The flow clip
+
+`../images/board-flow.mp4`, `board-flow.gif` and `board-flow.png` replay TemeT's flow over one
+working day. They are separate from the board clip above and use `compositions/flow.html`, which
+`build-flow.mjs` writes from `flow-evidence.json`.
+
+## Content
+
+- The clip replays the steps the daemon recorded as finished (`StepEnded` events in its
+  PostgreSQL `events` table) from 14:38 to 19:46 SAST on 8 Dec 2026, from `flow-evidence.json`.
+  Only public repositories are read (temet-work and mike), and steps whose result is lost are
+  left out. `flow-evidence.sql` and `flow-evidence.mjs` make the file and can be rerun against the
+  database; it holds each step's stage, kind, program, machine and start and end in epoch
+  milliseconds. Machines show as `Mac` and `Linux` through `flow-labels.mjs`; no host name is
+  written to a committed file.
+- The stretch is the five to seven hours in which most issues reached merge, from the first step
+  to the last. A gap of more than ten minutes with no step running is cut out: the clock jumps and
+  a line reads "no work" with the two times for one second.
+- Columns: plan, plan-review, implement, review, merge, done. A step's stage name up to its first
+  slash decides its column, and `install` counts as merge. A card sits in the column of the
+  latest step it started and moves to done when its last install step ends or its pull request
+  merges. A step that starts in an earlier column slides the card back.
+- Below the columns a strip lists the steps running now: stage, role (planner, reviewer 1,
+  reviewer 2, arbiter, implementer, code reviewer, check), program, machine, issue and time run.
+- The clock is real SAST time. Time runs linearly between cuts: 26 s for the active time plus 1 s
+  for each cut, then the end state holds 2 s. Every card, step and time comes from the evidence
+  file; the card shows the issue's title cut to two lines.
+
+## Look and motion
+
+- The look and motion rules above apply. Stage colours and marks are the ones in `docs/ui.md`
+  (Stage colours and moving marks): plan amber with lines, plan-review and review violet with
+  read, implement light blue with blocks, merge off-white with join, done green with no mark.
+  Marks move on one clock while a session runs for the card and show their held frame otherwise.
+- The cards and rows slide on `--tm-d-stage` and `--tm-d-small`; a new card or row opens from its
+  left edge and its text follows one `--tm-d-stagger` later; a row that ends closes upward before
+  the rows below close up.
+
+## Output
+
+- `board-flow.mp4` and `board-flow.gif`: 960 × 600, 15 fps, 30 s, GIF under 4 MB, no audio.
+- `board-flow.png`: 1920 × 1200, the busiest moment in which nothing is moving (`npm run build:flow`
+  prints it; `render:flow:still` takes it from `compositions/flow-still.html`).
+- `npm run evidence:flow`, `build:flow` and `render:flow` make them. `npm run check` reads
+  `index.html` only, so it does not cover `flow.html`: look at the frames.

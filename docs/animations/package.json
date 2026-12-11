@@ -7,6 +7,12 @@
     "dev": "npx --yes hyperframes@0.9.102 preview",
     "check": "npx --yes hyperframes@0.9.102 check",
     "render": "npx --yes hyperframes@0.9.102 render --format gif --fps 15 --start 0 --end 26 --quality delivery --gif-loop 0 --output ../images/board.gif",
-    "render:stills": "npx --yes hyperframes@0.9.102 snapshot --at 26.5,27.5,28.5 --zoom 0,64,960,536 --zoom-scale 1.8333333333333333 --no-end --output .hyperframes/export-stills && node export-stills.mjs"
+    "render:stills": "npx --yes hyperframes@0.9.102 snapshot --at 26.5,27.5,28.5 --zoom 0,64,960,536 --zoom-scale 1.8333333333333333 --no-end --output .hyperframes/export-stills && node export-stills.mjs",
+    "evidence:flow": "node flow-evidence.mjs",
+    "build:flow": "node build-flow.mjs",
+    "render:flow:mp4": "npx --yes hyperframes@0.9.102 render --composition compositions/flow.html --format mp4 --fps 15 --quality delivery --output ../images/board-flow.mp4",
+    "render:flow:gif": "npx --yes hyperframes@0.9.102 render --composition compositions/flow.html --format gif --fps 15 --quality delivery --gif-loop 0 --output ../images/board-flow.gif",
+    "render:flow:still": "rm -rf .hyperframes/flow-still && npx --yes hyperframes@0.9.102 render --composition compositions/flow-still.html --format png-sequence --fps 15 --start 3.3 --end 3.45 --output .hyperframes/flow-still && cp .hyperframes/flow-still/frame_000001.png ../images/board-flow.png",
+    "render:flow": "npm run render:flow:mp4 && npm run render:flow:gif && npm run render:flow:still"
   }
 }
