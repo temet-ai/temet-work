@@ -136,7 +136,12 @@ pub fn meta_line(
         .items_center()
         .gap(space::s2(cx))
         .child(link)
-        .child(Text::new(TextRole::Note).child(parts.join(" · ")))
+        .child(
+            Text::new(TextRole::Note)
+                .max_w_full()
+                .whitespace_normal()
+                .child(parts.join(" · ")),
+        )
 }
 
 pub fn dependencies(detail: &IssueDetail, on: &Handler, cx: &App) -> Option<AnyElement> {
