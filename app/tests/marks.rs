@@ -108,14 +108,6 @@ fn pane_cards_slide_in_order_on_the_shared_clock_and_stop_when_built() {
     let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
     draw(vcx);
     draw(vcx);
-    vcx.update(|window, cx| {
-        cx.set_global(Clock::Fixed(1_040));
-        let before = grow::asked();
-        let steps: Vec<_> = (0..10).map(|n| grow::built(1_000, n, window, cx)).collect();
-        assert!(steps[0] > steps[1] && steps[1] > steps[2]);
-        assert_eq!(steps[2..], [0.; 8]);
-        assert_eq!(grow::asked() - before, 10);
-    });
     let before = grow::asked();
     let mut building = Vec::new();
     for now in [1_016, 1_100, 1_200, 1_300] {

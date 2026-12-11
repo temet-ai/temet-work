@@ -215,7 +215,7 @@ fn the_panes_head_stays_at_its_top_while_the_pane_scrolls() {
     let head = vcx.debug_bounds("pane-head").expect("the head");
     assert_eq!(head.top(), side.top(), "the head stayed put");
     assert!(
-        moved.top() >= head.bottom() || moved.bottom() <= head.bottom(),
+        vcx.debug_bounds("pane-scroll").unwrap().top() >= head.bottom(),
         "nothing passes over the head: it clips its own area"
     );
 }
@@ -694,6 +694,19 @@ fn acting() -> (Entity<Project>, &'static mut VisualTestContext) {
     (page, vcx)
 }
 
+fn pane_reply(command: &Command) -> Option<String> {
+    Some(
+        match command {
+            Command::Issue { json: true, .. } => r#"{"text":""}"#,
+            Command::Ci { json: true, .. } => "[]",
+            Command::Change { json: true, .. } => r#"{"pulls":[]}"#,
+            Command::Timeline { json: true, .. } => r#"{"entries":[],"earlier":0,"before":null}"#,
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
 /// What the page sent with its sender, and the answer the sender gives each time.
 fn sending(
     page: &Entity<Project>,
@@ -705,6 +718,9 @@ fn sending(
     vcx.update(|_, cx| {
         page.update(cx, |p, _| {
             p.set_sender(move |command, _| {
+                if let Some(reply) = pane_reply(&command) {
+                    return gpui::Task::ready(Ok(reply));
+                }
                 into.borrow_mut().push(command);
                 gpui::Task::ready(answer.map(String::from).map_err(String::from))
             })
@@ -872,6 +888,9 @@ fn holding(page: &Entity<Project>, vcx: &mut VisualTestContext) -> Rc<RefCell<Ve
     vcx.update(|_, cx| {
         page.update(cx, |p, _| {
             p.set_sender(move |command, cx| {
+                if let Some(reply) = pane_reply(&command) {
+                    return gpui::Task::ready(Ok(reply));
+                }
                 let (answer, answered) = futures_channel::oneshot::channel();
                 into.borrow_mut().push((command, answer));
                 cx.spawn(async move |_| {
@@ -1583,6 +1602,9 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
     vcx.update(|_, cx| {
         page.update(cx, |p, _| {
             p.set_sender(move |command, _| {
+                if let Some(reply) = pane_reply(&command) {
+                    return gpui::Task::ready(Ok(reply));
+                }
                 let answer = match &command {
                     Command::ReadRepo { .. } => {
                         serde_json::to_string(&rota_says()).expect("RepoSays as JSON")
@@ -2054,6 +2076,9 @@ mod milestone_list {
         vcx.update(|_, cx| {
             page.update(cx, |p, cx| {
                 p.set_sender(move |command, _| {
+                    if let Some(reply) = pane_reply(&command) {
+                        return gpui::Task::ready(Ok(reply));
+                    }
                     let reply = answer(&from.borrow(), &command);
                     into.borrow_mut().push(command);
                     gpui::Task::ready(reply)
@@ -3015,6 +3040,9 @@ fn issue_agents_read_only_the_open_active_screen_and_resume_with_a_toast() {
             gpui::Task::ready(sample::stages_answer(&command))
         });
         p.set_sender(move |command, _| {
+            if let Some(reply) = pane_reply(&command) {
+                return gpui::Task::ready(Ok(reply));
+            }
             send_calls.borrow_mut().push(command);
             gpui::Task::ready(Err("carrot's session is unavailable".into()))
         });

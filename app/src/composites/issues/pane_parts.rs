@@ -23,6 +23,7 @@ use crate::theme::{colour, space};
 #[derive(Clone)]
 pub enum Action {
     Retry(ReadKind),
+    OpenIssue(SharedString),
     Earlier(ReadKind),
     Picker,
     RetryPicker,
@@ -136,6 +137,38 @@ pub fn meta_line(
         .gap(space::s2(cx))
         .child(link)
         .child(Text::new(TextRole::Note).child(parts.join(" · ")))
+}
+
+pub fn dependencies(detail: &IssueDetail, on: &Handler, cx: &App) -> Option<AnyElement> {
+    let keys: Vec<_> = detail
+        .facts
+        .iter()
+        .filter_map(|fact| match &fact.value {
+            crate::pages::project::FactValue::Keys(keys) => Some(keys),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if keys.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .child(Text::new(TextRole::Note).child("Waits for"))
+            .children(keys.into_iter().map(|key| {
+                button(
+                    format!("waits-for-{key}"),
+                    key.clone(),
+                    Action::OpenIssue(key.clone()),
+                    on,
+                )
+            }))
+            .gap(space::s1(cx))
+            .into_any_element(),
+    )
 }
 
 pub fn labels(reads: &PaneReads, detail: &IssueDetail, on: &Handler, cx: &App) -> impl IntoElement {

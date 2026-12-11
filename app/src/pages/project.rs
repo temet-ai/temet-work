@@ -3701,6 +3701,9 @@ impl Project {
         use crate::composites::issues::pane_parts::Action;
         use crate::pane_reads::ReadKind;
         match action {
+            Action::OpenIssue(key) => {
+                self.select(&key);
+            }
             Action::Retry(kind) | Action::Earlier(kind) => {
                 let earlier = matches!(action, Action::Earlier(_));
                 let before = earlier

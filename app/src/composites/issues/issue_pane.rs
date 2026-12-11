@@ -318,6 +318,11 @@ impl RenderOnce for IssuePane {
                             )
                             .as_ref(),
                         cx,
+                    ))
+                    .children(super::pane_parts::dependencies(
+                        &self.detail,
+                        &self.on_read,
+                        cx,
                     )),
             )
             .children(buttons);
@@ -456,6 +461,7 @@ impl RenderOnce for IssuePane {
             .map(|(n, part)| {
                 let progress = crate::components::motion::grow::built(since, n, window, cx);
                 div()
+                    .flex_none()
                     .relative()
                     .top(gpui::px(10. * (1. - progress)))
                     .opacity(if progress == 0. { 0. } else { 1. })
