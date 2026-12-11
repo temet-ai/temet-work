@@ -3,8 +3,8 @@
 //! no tool or service, and holds no UI type.
 
 pub mod accounts;
-pub mod admission;
 pub mod activity;
+pub mod admission;
 pub mod after_merge;
 mod assign;
 pub mod brief;

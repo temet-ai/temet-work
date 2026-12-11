@@ -11435,7 +11435,10 @@ mod tests {
         assert!(w.launch_pending(&agent));
         assert_eq!(stops(&handle), 1);
         step(&mut part, &mut w, 3);
-        assert!(w.launch_pending(&agent), "a live report does not release a failed cancellation");
+        assert!(
+            w.launch_pending(&agent),
+            "a live report does not release a failed cancellation"
+        );
         let reloaded = World::from_loaded(w.objects(), BTreeMap::new());
         assert!(matches!(
             part.carry_out(&author_run(&reloaded), &reloaded, 3),
