@@ -45,6 +45,8 @@ impl BlockingCodeHost for Local {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         let p = self.find(repo, number)?;
         Ok(Pull {
+            title: None,
+            base: None,
             number: p.number,
             state: if p.merged {
                 PullState::Merged

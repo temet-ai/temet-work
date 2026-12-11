@@ -382,6 +382,8 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
             .expect("an answer")
     };
     let timeline = Command::Timeline {
+        json: false,
+        before: None,
         issue: temet_work_core::ids::IssueId::new("ankh", "1"),
         after: None,
     };

@@ -711,6 +711,7 @@ fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
         "{status}"
     );
     let read = Ok(crate::IssueText {
+        meta: None,
         from: "the tracker".into(),
         text: String::new(),
     });

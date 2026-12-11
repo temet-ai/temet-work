@@ -81,7 +81,7 @@ fn a_tick_renders_the_marks_at_work_and_reduced_motion_asks_for_none_of_their_fr
 }
 
 #[test]
-fn stages_card_builds_up_on_the_shared_clock_and_asks_for_no_frame_once_built() {
+fn pane_cards_slide_in_order_on_the_shared_clock_and_stop_when_built() {
     use temet_work_app::components::motion::grow;
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Archivo"));
     let cx: &'static mut TestAppContext = Box::leak(Box::new(
@@ -96,14 +96,26 @@ fn stages_card_builds_up_on_the_shared_clock_and_asks_for_no_frame_once_built() 
         cx.set_global(Clock::Fixed(1_000));
     });
     let page = cx.new(|_| {
-        let mut page = Project::new(sample::stages_project_view(), Some("watch#12".into()));
+        let mut page = Project::new(
+            sample::pane_project_view(),
+            Some("ankh-morpork/watch#12".into()),
+        );
         page.set_reader(|command, _| gpui::Task::ready(sample::stages_answer(&command)));
+        page.set_sender(|command, _| gpui::Task::ready(sample::pane_answer(&command)));
         page
     });
     let root = page.clone();
     let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
     draw(vcx);
     draw(vcx);
+    vcx.update(|window, cx| {
+        cx.set_global(Clock::Fixed(1_040));
+        let before = grow::asked();
+        let steps: Vec<_> = (0..10).map(|n| grow::built(1_000, n, window, cx)).collect();
+        assert!(steps[0] > steps[1] && steps[1] > steps[2]);
+        assert_eq!(steps[2..], [0.; 8]);
+        assert_eq!(grow::asked() - before, 10);
+    });
     let before = grow::asked();
     let mut building = Vec::new();
     for now in [1_016, 1_100, 1_200, 1_300] {

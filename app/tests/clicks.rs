@@ -16,7 +16,6 @@ use temet_work_app::components::controls::input_group::InputGroup;
 use temet_work_app::components::labels::stage_tag::Stage;
 use temet_work_app::components::labels::state_mark::{AgentState, StateMark};
 use temet_work_app::components::labels::status_tag::Status;
-use temet_work_app::components::lists::property_list::PropertyItem;
 use temet_work_app::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard};
 use temet_work_app::composites::decisions::decision_row::{
     Decision, DecisionOption, DecisionRow, OverturnChoice, UndoCost,
@@ -24,7 +23,7 @@ use temet_work_app::composites::decisions::decision_row::{
 use temet_work_app::composites::issues::check_list::{CheckList, PlanCheck};
 use temet_work_app::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
 use temet_work_app::composites::issues::issue_card::IssueCard;
-use temet_work_app::composites::issues::issue_pane::{IssuePane, IssueTab};
+use temet_work_app::composites::issues::issue_pane::IssuePane;
 use temet_work_app::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use temet_work_app::composites::navigation::group_list::{
     GroupList, GroupListAgent, GroupListGroup,
@@ -110,20 +109,12 @@ fn last_click(vcx: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[test]
-fn a_tab_opens_on_click() {
-    let (page, vcx) = page();
-    assert_eq!(
-        vcx.read_entity(&page, |p, _| p.tab()),
-        Some(IssueTab::Decisions),
-        "clacks#212 has open decisions"
-    );
-    click(vcx, "tab-plan");
-    assert_eq!(vcx.read_entity(&page, |p, _| p.tab()), Some(IssueTab::Plan));
-    last_click(vcx, "tab-decisions");
-    assert_eq!(
-        vcx.read_entity(&page, |p, _| p.tab()),
-        Some(IssueTab::Decisions)
-    );
+fn the_pane_has_cards_and_no_tabs() {
+    let (_, vcx) = page();
+    draw(vcx);
+    assert!(vcx.debug_bounds("pane-card-Plan").is_some());
+    assert!(vcx.debug_bounds("pane-card-Decisions").is_some());
+    assert!(vcx.debug_bounds("tab-plan").is_none());
 }
 
 #[test]
@@ -167,17 +158,12 @@ fn board_and_list_switch_what_is_drawn_and_group_by_shows_on_the_list_only() {
 }
 
 #[test]
-fn a_click_or_enter_on_a_row_opens_its_issue_on_the_right_tab() {
+fn a_click_or_enter_on_a_row_opens_its_issue_in_the_pane() {
     let (page, vcx) = page();
     reveal(vcx, "issue-clacks#210");
     click(vcx, "issue-clacks#208");
-    let (selected, tab) = vcx.read_entity(&page, |p, _| (p.selected().cloned(), p.tab()));
+    let selected = vcx.read_entity(&page, |p, _| p.selected().cloned());
     assert_eq!(selected.as_deref(), Some("clacks#208"));
-    assert_eq!(
-        tab,
-        Some(IssueTab::Decisions),
-        "clacks#208 has open decisions"
-    );
     vcx.update(|window, cx| window.focus_next(cx));
     draw(vcx);
     vcx.simulate_keystrokes("enter");
@@ -185,9 +171,8 @@ fn a_click_or_enter_on_a_row_opens_its_issue_on_the_right_tab() {
         keystroke: Keystroke::parse("enter").expect("a key"),
     });
     draw(vcx);
-    let (selected, tab) = vcx.read_entity(&page, |p, _| (p.selected().cloned(), p.tab()));
+    let selected = vcx.read_entity(&page, |p, _| p.selected().cloned());
     assert_eq!(selected.as_deref(), Some("clacks#210"));
-    assert_eq!(tab, Some(IssueTab::Plan), "clacks#210 has no open decision");
 }
 
 #[test]
@@ -217,7 +202,7 @@ fn the_panes_head_stays_at_its_top_while_the_pane_scrolls() {
     let head = vcx.debug_bounds("pane-head").expect("the head");
     let side = vcx.debug_bounds("side").expect("the pane");
     assert_eq!(head.top(), side.top());
-    let tabs = vcx.debug_bounds("tab-plan").expect("the tabs");
+    let tabs = vcx.debug_bounds("pane-card-Plan").expect("the plan");
     let scroll = vcx.debug_bounds("pane-scroll").expect("the scroll area");
     vcx.simulate_event(ScrollEvent {
         position: scroll.center(),
@@ -225,7 +210,7 @@ fn the_panes_head_stays_at_its_top_while_the_pane_scrolls() {
         ..Default::default()
     });
     draw(vcx);
-    let moved = vcx.debug_bounds("tab-plan").expect("the tabs");
+    let moved = vcx.debug_bounds("pane-card-Plan").expect("the plan");
     assert!(moved.top() < tabs.top(), "the content scrolled");
     let head = vcx.debug_bounds("pane-head").expect("the head");
     assert_eq!(head.top(), side.top(), "the head stayed put");
@@ -637,13 +622,8 @@ impl gpui::Render for PaneBesideAField {
             .child(div().w(px(300.)).child(InputGroup::new("note").fill(true)))
             .child(
                 div().w(px(440.)).child(
-                    IssuePane::new(
-                        "clacks#219",
-                        "Night lamps switch on by the clock",
-                        Stage::Ready,
-                    )
-                    .facts(vec![PropertyItem::new("Group", "grand-trunk")])
-                    .on_close(move |_, _| *closed.borrow_mut() = true),
+                    IssuePane::new("clacks#219", "Night lamps switch on by the clock")
+                        .on_close(move |_, _| *closed.borrow_mut() = true),
                 ),
             )
     }
@@ -3110,4 +3090,120 @@ fn issue_agents_read_only_the_open_active_screen_and_resume_with_a_toast() {
         assert!(p.toast().unwrap().contains("carrot"));
         assert_eq!(p.toast_intent(), Some(Intent::Danger));
     });
+}
+
+#[test]
+fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
+    use temet_work_app::components::motion::clock::Clock;
+    use temet_work_app::composites::issues::pane_parts::Action;
+    use temet_work_app::pane_reads::ReadKind;
+    let (page, vcx) = page();
+    let sent = Rc::new(RefCell::new(Vec::<Command>::new()));
+    let into = sent.clone();
+    vcx.update(|_, cx| cx.set_global(Clock::Fixed(10_000)));
+    page.update(vcx, |p, cx| {
+        p.set_view(Some(sample::pane_project_view()));
+        p.select(&"ankh-morpork/watch#12".into());
+        p.set_sender(move |command, _| {
+            into.borrow_mut().push(command.clone());
+            gpui::Task::ready(if matches!(command, Command::Ci { .. }) {
+                Err("The forge refused CI".into())
+            } else {
+                sample::pane_answer(&command)
+            })
+        });
+        p.changed(cx);
+    });
+    draw(vcx);
+    let counts = || {
+        ReadKind::ALL.map(|kind| {
+            sent.borrow()
+                .iter()
+                .filter(|c| {
+                    std::mem::discriminant(*c)
+                        == std::mem::discriminant(
+                            &kind.command(IssueId::new("ankh-morpork/watch", "12"), None),
+                        )
+                })
+                .count()
+        })
+    };
+    assert_eq!(counts(), [1, 1, 1, 1]);
+    assert!(vcx.debug_bounds("pane-retry-Ci").is_some());
+    assert!(vcx.debug_bounds("pane-card-Changed files").is_some());
+    assert!(vcx.debug_bounds("pane-card-Notes and messages").is_some());
+    assert!(vcx.debug_bounds("tab-plan").is_none());
+    for (now, version) in [(11_000, 1), (12_000, 2), (19_999, 3)] {
+        vcx.update(|_, cx| cx.set_global(Clock::Fixed(now)));
+        page.update(vcx, |p, cx| {
+            let mut view = p.view().clone();
+            view.details
+                .get_mut("ankh-morpork/watch#12")
+                .unwrap()
+                .updated_ms = Some(version);
+            p.set_view(Some(view));
+            p.changed(cx);
+        });
+        draw(vcx);
+        assert_eq!(counts(), [1, 1, 1, 1]);
+    }
+    vcx.update(|_, cx| cx.set_global(Clock::Fixed(20_000)));
+    page.update(vcx, |p, cx| p.changed(cx));
+    draw(vcx);
+    assert_eq!(counts(), [2, 1, 2, 2], "a failed card waits for Try again");
+    page.update(vcx, |p, cx| p.pane_action(Action::Retry(ReadKind::Ci), cx));
+    draw(vcx);
+    assert_eq!(counts(), [2, 2, 2, 2]);
+    vcx.update(|_, cx| cx.set_global(Clock::Fixed(80_000)));
+    page.update(vcx, |p, cx| p.changed(cx));
+    draw(vcx);
+    assert_eq!(counts(), [2, 2, 2, 2], "idle sends nothing");
+    let repo_before = sent
+        .borrow()
+        .iter()
+        .filter(|c| matches!(c, Command::Repo { .. }))
+        .count();
+    page.update(vcx, |p, cx| p.pane_action(Action::Picker, cx));
+    draw(vcx);
+    page.update(vcx, |p, cx| p.changed(cx));
+    draw(vcx);
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|c| matches!(c, Command::Repo { .. }))
+            .count(),
+        repo_before + 1
+    );
+    page.update(vcx, |p, cx| {
+        p.pane_action(Action::Label("inspection".into()), cx)
+    });
+    draw(vcx);
+    let calls = sent.borrow();
+    let writes: Vec<_> = calls
+        .iter()
+        .filter_map(|c| match c {
+            Command::Write {
+                write: temet_work_core::write::Write::Labels { labels, .. },
+                ..
+            } => Some(labels),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0], &["area: Watch", "night shift", "inspection"]);
+    drop(calls);
+    page.update(vcx, |p, cx| {
+        p.close();
+        let mut view = p.view().clone();
+        view.details.get_mut("ankh-morpork/watch#12").unwrap().pull = None;
+        p.set_view(Some(view));
+        p.select(&"ankh-morpork/watch#12".into());
+        p.changed(cx);
+    });
+    draw(vcx);
+    assert_eq!(
+        counts(),
+        [3, 2, 2, 3],
+        "an issue without a pull reads only its text and activity"
+    );
 }

@@ -446,6 +446,7 @@ mod tests {
             Command::Status,
             Command::View,
             Command::Issue {
+                json: false,
                 issue: IssueId::new("ankh", "1"),
             },
             Command::Closed {

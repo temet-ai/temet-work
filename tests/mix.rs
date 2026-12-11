@@ -54,7 +54,7 @@ fn the_issue_view_says_why_its_text_was_not_read() {
         closed: false,
     };
     host.handle(0, synced).expect("synced");
-    let request = Request::new(None, Command::Issue { issue });
+    let request = Request::new(None, Command::Issue { issue, json: false });
     let reply = temet_work::socket::answer(&mut host, 1, &request, &Peer::Person);
     let Ok(temet_work::socket::Reply::Done { text }) = reply else {
         panic!("{reply:?}");

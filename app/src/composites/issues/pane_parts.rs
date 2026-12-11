@@ -1,0 +1,532 @@
+//! The issue pane's labels, metadata and read cards.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use gpui_component::text::TextView;
+use temet_work_core::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRead};
+use temet_work_core::view::NoteLine;
+
+use crate::components::controls::button::{Button, Size, Variant};
+use crate::components::labels::heading::Heading;
+use crate::components::labels::state_mark::{AgentState, StateMark};
+use crate::components::labels::text::{Text, TextRole};
+use crate::components::overlays::tooltip::Tooltip;
+use crate::components::surfaces::cut_panel::CutPanel;
+use crate::pages::project::IssueDetail;
+use crate::pane_reads::{PaneReads, ReadKind};
+use crate::theme::{colour, space};
+
+#[derive(Clone)]
+pub enum Action {
+    Retry(ReadKind),
+    Earlier(ReadKind),
+    Picker,
+    RetryPicker,
+    Label(String),
+    Note(NoteLine),
+    About(String, String),
+    Expand(String, String),
+    CloseText,
+}
+
+pub type Handler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+
+fn button(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    action: Action,
+    on: &Handler,
+) -> Button {
+    let on = on.clone();
+    Button::new(id.into())
+        .variant(Variant::Minimal)
+        .size(Size::Small)
+        .text(text)
+        .on_click(move |_, w, cx| on(action.clone(), w, cx))
+}
+
+pub fn markdown(id: impl Into<SharedString>, text: String) -> impl IntoElement {
+    div().child(TextView::markdown(id.into(), text))
+}
+
+pub fn label_tag(label: &Label, cx: &App) -> impl IntoElement {
+    use crate::components::look::{box_of, type_of};
+    use crate::theme::look::{self, State};
+    let look = look::get(cx, "Tag", "minimal", State::Rest);
+    let colour = u32::from_str_radix(label.colour.trim_start_matches('#'), 16)
+        .ok()
+        .map(gpui::rgb)
+        .map(Into::into)
+        .unwrap_or_else(|| colour::muted(cx));
+    box_of(type_of(div(), &look), &look)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(2.))
+        .child(div().size(px(8.)).flex_none().bg(colour))
+        .child(
+            label
+                .name
+                .strip_prefix("area: ")
+                .unwrap_or(&label.name)
+                .to_string(),
+        )
+}
+
+fn date(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%d %b %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+pub fn meta_line(
+    key: &str,
+    detail: &IssueDetail,
+    read: Option<&IssueRead>,
+    cx: &App,
+) -> impl IntoElement {
+    let mut parts = Vec::new();
+    if let Some(r) = read {
+        let m = &r.meta;
+        if !m.assignees.is_empty() {
+            parts.push(format!("assigned to {}", m.assignees.join(", ")));
+        }
+        if let Some(n) = m.comments {
+            parts.push(format!("{n} comments"));
+        }
+        if let Some(t) = m.closed_ms {
+            parts.push(format!("closed {}", date(t)));
+        }
+        if let Some(author) = &m.author {
+            parts.push(format!(
+                "opened by {author}{}",
+                m.opened_ms
+                    .map(|t| format!(" {}", date(t)))
+                    .unwrap_or_default()
+            ));
+        } else if let Some(t) = m.opened_ms {
+            parts.push(format!("opened {}", date(t)));
+        }
+    }
+    let key = key.to_string();
+    let url = detail.tracker_url.clone();
+    let link = Button::new("pane-tracker")
+        .variant(Variant::Minimal)
+        .size(Size::Small)
+        .text(key)
+        .on_click(move |_, _, cx| {
+            if let Some(url) = &url {
+                cx.open_url(url);
+            }
+        });
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(space::s2(cx))
+        .child(link)
+        .child(Text::new(TextRole::Note).child(parts.join(" · ")))
+}
+
+pub fn labels(reads: &PaneReads, detail: &IssueDetail, on: &Handler, cx: &App) -> impl IntoElement {
+    let read = reads.data::<IssueRead>(ReadKind::Issue).unwrap_or_default();
+    let selected = read.meta.labels;
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .children(selected.iter().map(|l| label_tag(l, cx)));
+    if detail.labels_repo.is_some() {
+        use crate::components::overlays::popover::{Placement, Popover};
+        let mut all = reads.labels.clone();
+        all.sort_by_key(|l| (!l.name.starts_with("area:"), l.name.to_lowercase()));
+        let mut picker = div()
+            .id("pane-label-picker")
+            .w(px(420.))
+            .max_w_full()
+            .max_h(px(225.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+        let mut was_area = false;
+        for label in all {
+            let area = label.name.starts_with("area:");
+            if was_area && !area {
+                picker = picker.child(div().h(px(1.)).bg(colour::border(cx)));
+            }
+            was_area = area;
+            let checked = selected.iter().any(|l| l.name == label.name);
+            let on = on.clone();
+            let name = label.name.clone();
+            let disabled = reads.write_pending;
+            picker = picker.child(
+                div()
+                    .id(SharedString::from(format!("label-{name}")))
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_click(move |_, w, cx| {
+                        if !disabled {
+                            on(Action::Label(name.clone()), w, cx);
+                        }
+                    })
+                    .child(label_tag(&label, cx))
+                    .children(checked.then(|| Text::new(TextRole::Note).child("✓"))),
+            );
+        }
+        if reads.picker_pending {
+            picker = picker.child(Text::new(TextRole::Note).child("Loading labels…"));
+        }
+        if let Some(why) = &reads.picker_error {
+            picker = picker
+                .child(Text::new(TextRole::Note).child(why.clone()))
+                .child(button(
+                    "pane-labels-retry",
+                    "Try again",
+                    Action::RetryPicker,
+                    on,
+                ));
+        }
+        let on = on.clone();
+        row = row.child(
+            Popover::new("pane-labels")
+                .placement(Placement::BottomEnd)
+                .is_open(reads.picker_open)
+                .on_interaction(move |_, w, cx| on(Action::Picker, w, cx))
+                .content(picker)
+                .child(
+                    Button::new("pane-add-label")
+                        .variant(Variant::Minimal)
+                        .size(Size::Small)
+                        .text("+"),
+                ),
+        );
+    }
+    row
+}
+
+pub fn card(title: &str, content: impl IntoElement, cx: &App) -> AnyElement {
+    div()
+        .debug_selector({
+            let title = title.to_string();
+            move || format!("pane-card-{title}")
+        })
+        .child(
+            CutPanel::new().padded(true).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::s3(cx))
+                    .child(Heading::new(title.to_string()))
+                    .child(content),
+            ),
+        )
+        .into_any_element()
+}
+
+pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> Option<AnyElement> {
+    let state = reads.reads.get(&kind)?;
+    if let Some(why) = &state.error {
+        return Some(card(
+            kind.name(),
+            div()
+                .flex()
+                .flex_col()
+                .child(Text::new(TextRole::Note).child(why.clone()))
+                .child(button(
+                    format!("pane-retry-{kind:?}"),
+                    "Try again",
+                    Action::Retry(kind),
+                    on,
+                )),
+            cx,
+        ));
+    }
+    if state.value.is_none() {
+        return state
+            .pending
+            .then(|| card(kind.name(), Text::new(TextRole::Note).child("Loading…"), cx));
+    }
+    let mut body = div().flex().flex_col().gap(space::s2(cx));
+    match kind {
+        ReadKind::Issue => {
+            let read = state.data::<IssueRead>()?;
+            let text = if read.text.is_empty() {
+                "No description.".into()
+            } else {
+                read.text
+            };
+            return Some(
+                div()
+                    .border_t_1()
+                    .border_color(colour::border(cx))
+                    .pt(space::s5(cx))
+                    .child(markdown("pane-description", text))
+                    .into_any_element(),
+            );
+        }
+        ReadKind::Ci => {
+            let pulls = state.data::<Vec<PullChecks>>()?;
+            if pulls.is_empty() {
+                return None;
+            }
+            for pull in pulls {
+                let title = format!("#{} {}", pull.number, pull.title.unwrap_or_default());
+                let url = pull.url.clone();
+                body = body
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "pull-{}-{}",
+                            pull.project, pull.number
+                        )))
+                        .variant(Variant::Minimal)
+                        .size(Size::Small)
+                        .text(title)
+                        .on_click(move |_, _, cx| {
+                            if let Some(url) = &url {
+                                cx.open_url(url);
+                            }
+                        }),
+                    )
+                    .child(Text::new(TextRole::Note).child(format!(
+                            "{}{}",
+                            pull.state,
+                            pull.base
+                                .map(|b| format!(" · into {b}"))
+                                .unwrap_or_default()
+                        )));
+                for (n, check) in pull.checks.into_iter().enumerate() {
+                    let state = match check.state.as_str() {
+                        "passed" | "skipped" => AgentState::Done,
+                        "failed" => AgentState::Failed,
+                        "running" => AgentState::Working,
+                        "cancelled" => AgentState::Ended,
+                        _ => AgentState::Waiting,
+                    };
+                    let id = format!("check-{}-{}-{n}", pull.project, pull.number);
+                    let mut row = div()
+                        .flex()
+                        .items_center()
+                        .gap(space::s2(cx))
+                        .child(StateMark::new(id.clone(), state));
+                    if let Some(output) = check.output.filter(|_| check.state == "failed") {
+                        row = row.child(button(
+                            id,
+                            check.name.clone(),
+                            Action::Expand(check.name, output),
+                            on,
+                        ));
+                    } else {
+                        row = row.child(div().child(check.name));
+                    }
+                    body = body.child(row);
+                }
+            }
+        }
+        ReadKind::Files => {
+            let files = state.data::<FilesRead>()?;
+            let all: Vec<_> = files
+                .pulls
+                .iter()
+                .flat_map(|p| p.files.iter().map(move |f| (p, f)))
+                .collect();
+            if all.is_empty() {
+                return None;
+            }
+            let tooltip = all
+                .iter()
+                .map(|(p, f)| format!("{}: {}", p.project, f.path))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for (_, f) in all.iter().take(8) {
+                body = body.child(Text::new(TextRole::Code).child(format!(
+                        "{}  +{} −{}",
+                        f.path,
+                        f.added.map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
+                        f.removed
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "—".into())
+                    )));
+            }
+            if all.len() > 8 {
+                body = body.child(Text::new(TextRole::Note).child(format!("+{}", all.len() - 8)));
+            }
+            return Some(card(
+                kind.name(),
+                Tooltip::new("pane-all-files", tooltip).child(body),
+                cx,
+            ));
+        }
+        ReadKind::Activity => {
+            let read = state.data::<TimelineRead>()?;
+            if read.entries.is_empty() {
+                body = body.child(Text::new(TextRole::Note).child("No recorded activity yet"));
+            }
+            for (n, entry) in read.entries.into_iter().enumerate() {
+                let who = [
+                    entry.agent.map(|a| a.to_string()),
+                    entry.machine.map(|m| m.to_string()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+                let row = div()
+                    .flex()
+                    .flex_col()
+                    .child(Text::new(TextRole::Note).child(date(entry.at_ms)))
+                    .child(div().child(entry.words.clone()))
+                    .children((!who.is_empty()).then(|| Text::new(TextRole::Note).child(who)));
+                body = body.child(row);
+                if let Some(about) = entry.about {
+                    body = body.child(button(
+                        format!("activity-{n}"),
+                        match about.split_once(':').map(|(kind, _)| kind) {
+                            Some("note") => "Open note",
+                            Some("agent") => "Open run",
+                            Some("step") => "Open stage",
+                            _ => "Open message",
+                        },
+                        Action::About(about, entry.words),
+                        on,
+                    ));
+                }
+            }
+            if read.earlier > 0 {
+                body = body.child(
+                    button(
+                        "pane-earlier",
+                        format!("{} earlier changes", read.earlier),
+                        Action::Earlier(kind),
+                        on,
+                    )
+                    .disabled(state.pending),
+                );
+            }
+        }
+    }
+    Some(card(kind.name(), body, cx))
+}
+
+pub fn notes_card(
+    detail: &IssueDetail,
+    reads: &PaneReads,
+    on: &Handler,
+    cx: &App,
+) -> Option<AnyElement> {
+    if detail.notes.is_empty() && detail.messages.is_empty() {
+        return None;
+    }
+    let mut body = div().flex().flex_col().gap(space::s3(cx));
+    for note in &detail.notes {
+        let meta = format!(
+            "{} · {} · {}{} · {}",
+            note.kind,
+            note.by
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "person".into()),
+            note.stage.as_deref().unwrap_or_default(),
+            note.round
+                .map(|r| format!(" round {r}"))
+                .unwrap_or_default(),
+            date(note.at_ms)
+        );
+        body = body
+            .child(Text::new(TextRole::Note).child(meta))
+            .child(button(
+                format!("note-{}", note.id),
+                note.text.lines().next().unwrap_or_default().to_string(),
+                Action::Note(note.clone()),
+                on,
+            ));
+    }
+    let activity = reads
+        .data::<TimelineRead>(ReadKind::Activity)
+        .unwrap_or_default();
+    for m in &detail.messages {
+        let at = activity
+            .entries
+            .iter()
+            .find(|e| e.about.as_deref() == Some(&format!("message:{}", m.n)))
+            .map(|e| format!(" · {}", date(e.at_ms)))
+            .unwrap_or_default();
+        body = body
+            .child(Text::new(TextRole::Note).child(format!("{} → {}{at}", m.from, m.to)))
+            .child(div().child(m.text.clone()));
+    }
+    Some(card("Notes and messages", body, cx))
+}
+
+pub fn cost_line(detail: &IssueDetail, cx: &App) -> Option<AnyElement> {
+    let live: Vec<_> = detail
+        .agents
+        .iter()
+        .filter(|a| a.state != temet_work_core::view::StateWord::Ended)
+        .collect();
+    if detail.used.is_empty() && live.is_empty() {
+        return None;
+    }
+    let tokens: u64 = detail.used.iter().map(|u| u.tokens).sum::<u64>()
+        + live
+            .iter()
+            .filter_map(|a| a.usage.as_ref())
+            .map(|u| u.tokens)
+            .sum::<u64>();
+    let cents: u64 = detail.used.iter().filter_map(|u| u.cost_cents).sum::<u64>()
+        + live
+            .iter()
+            .filter_map(|a| a.usage.as_ref().and_then(|u| u.cost_cents))
+            .sum::<u64>();
+    let mut breakdown = detail
+        .used
+        .iter()
+        .map(|u| {
+            format!(
+                "{}: {} tokens · ${:.2}",
+                u.role,
+                u.tokens,
+                u.cost_cents.unwrap_or(0) as f64 / 100.
+            )
+        })
+        .collect::<Vec<_>>();
+    breakdown.extend(live.iter().filter_map(|a| {
+        a.usage.as_ref().map(|u| {
+            format!(
+                "{}: {} tokens · {} · still counting",
+                a.role,
+                u.tokens,
+                u.cost_cents
+                    .map(|c| format!("${:.2}", c as f64 / 100.))
+                    .unwrap_or_else(|| "cost unavailable".into())
+            )
+        })
+    }));
+    let tooltip = breakdown.join("\n");
+    Some(card(
+        "Cost",
+        Tooltip::new("pane-cost", tooltip).child(div().child(format!(
+            "${:.2} · {tokens} tokens{}",
+            cents as f64 / 100.,
+            if live.is_empty() {
+                ""
+            } else {
+                " · still counting"
+            }
+        ))),
+        cx,
+    ))
+}

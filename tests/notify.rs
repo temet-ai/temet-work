@@ -141,6 +141,7 @@ fn parts(vars: &BTreeMap<String, String>) -> Vec<Box<dyn Part>> {
     tracker.issues.push((
         "ankh-morpork/watch".into(),
         TrackedIssue {
+            meta: None,
             key: "12".into(),
             title: TITLE.into(),
             body: "PLANTED-ISSUE-TEXT".into(),
@@ -164,6 +165,8 @@ fn parts(vars: &BTreeMap<String, String>) -> Vec<Box<dyn Part>> {
     host.pulls.push((
         "ankh-morpork/watch".into(),
         Pull {
+            title: None,
+            base: None,
             number: "57".into(),
             state: PullState::Open,
             checks: Some(codehost::Checks::Passed),

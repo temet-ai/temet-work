@@ -510,6 +510,14 @@ fn each_decision_in_the_pane_has_its_question_and_the_other_options_numbered_fro
 
 #[test]
 fn the_panes_facts_are_group_waits_for_pull_request_and_tracker() {
+    let populated = temet_work_app::sample::pane_project_view();
+    let detail = &populated.details["ankh-morpork/watch#12"];
+    assert_eq!(detail.notes.len(), 1);
+    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.used[0].tokens, 24_300);
+    assert_eq!(detail.plan.as_ref().unwrap().checks.len(), 2);
+    assert!(!detail.decisions.as_ref().unwrap().is_empty());
+    assert!(detail.pull.is_some());
     let page = project_view(&parse(CURRENT), None, NOW).expect("a project");
     let facts = |page: &ProjectView, key: &str| -> Vec<(String, FactValue)> {
         page.details[key]
@@ -897,7 +905,6 @@ fn a_view_with_no_projects_says_so() {
 
 #[test]
 fn the_first_view_opens_its_first_issue_and_the_persons_choices_stay_through_refreshes() {
-    use temet_work_app::composites::issues::issue_pane::IssueTab;
     use temet_work_app::pages::project::ViewMode;
     let path = Path::new("/run/user/1000/temet-work.sock");
     let view = parse(CURRENT);
@@ -910,7 +917,6 @@ fn the_first_view_opens_its_first_issue_and_the_persons_choices_stay_through_ref
         Some("unseen#1"),
         "the first issue listed"
     );
-    assert_eq!(page.tab(), Some(IssueTab::Plan), "it has no open decision");
     assert_eq!(page.mode(), ViewMode::List, "the window opens on List");
 
     page.set_mode(ViewMode::Board);

@@ -118,6 +118,16 @@ impl GitHub {
     }
 }
 
+fn timestamp(value: &Value) -> Option<u64> {
+    value
+        .as_str()?
+        .parse::<jiff::Timestamp>()
+        .ok()?
+        .as_millisecond()
+        .try_into()
+        .ok()
+}
+
 /// An issue as GitHub's REST API lists it, with what it is blocked by left for
 /// [`blocked_by`] to fill; `None` for a pull request, which the same list holds.
 fn issue_of(i: &Value) -> Option<TrackedIssue> {
@@ -131,6 +141,32 @@ fn issue_of(i: &Value) -> Option<TrackedIssue> {
         .unwrap_or_default()
         .to_string();
     Some(TrackedIssue {
+        meta: Some(tracker::IssueMeta {
+            labels: i["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| {
+                    Some(tracker::Label {
+                        name: l["name"].as_str()?.into(),
+                        colour: l["color"].as_str().unwrap_or_default().into(),
+                    })
+                })
+                .collect(),
+            assignees: i["assignees"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["login"].as_str().map(String::from))
+                .collect(),
+            author: i
+                .pointer("/user/login")
+                .and_then(Value::as_str)
+                .map(String::from),
+            opened_ms: timestamp(&i["created_at"]),
+            closed_ms: timestamp(&i["closed_at"]),
+            comments: i["comments"].as_u64(),
+        }),
         key: number.to_string(),
         title: i
             .get("title")
@@ -580,6 +616,7 @@ impl Tracker for GitHub {
                 TrackerError::Other("GitHub named no number for the new issue".into())
             })?;
             Ok(TrackedIssue {
+                meta: None,
                 key: number.to_string(),
                 title: title.to_string(),
                 body: body.to_string(),

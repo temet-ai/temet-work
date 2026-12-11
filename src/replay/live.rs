@@ -764,6 +764,7 @@ impl ReplayDaemon for Spawned {
                     &self.socket_path(),
                     self.token.as_deref(),
                     Command::Issue {
+                        json: false,
                         issue: issue.clone(),
                     },
                 );

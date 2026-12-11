@@ -849,7 +849,28 @@ async fn read_history(
             }
             text::notes_page(&page.rows, &again, page.next)
         }
-        Command::Timeline { issue, after } => {
+        Command::Timeline {
+            issue,
+            before,
+            json: true,
+            after,
+        } => {
+            if after.is_some() {
+                return Err("json uses before, not after".into());
+            }
+            let before = before
+                .as_deref()
+                .map(str::parse::<u64>)
+                .transpose()
+                .map_err(|_| "before must be a stream position".to_string())?;
+            as_json(
+                &store
+                    .timeline_before(issue.clone(), before, 48)
+                    .await
+                    .map_err(err)?,
+            )?
+        }
+        Command::Timeline { issue, after, .. } => {
             let page = store
                 .timeline(issue.clone(), after_of(after.as_ref())?)
                 .await

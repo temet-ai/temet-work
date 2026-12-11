@@ -88,3 +88,5 @@ pub const ALL: &[(&str, &str)] = &[
     ("take_over", TAKE_OVER),
     ("claims", CLAIMS),
 ];
+
+pub const TIMELINE_BEFORE: &str = include_str!("../../sql/timeline_before.sql");

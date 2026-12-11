@@ -596,3 +596,17 @@ flag, alongside the existing start and session-resume events and `resumed_from` 
 Resuming an archived agent looks up its issue by agent id and reads that issue's stored rows
 into the daemon before validating the request. PostgreSQL uses the agent's primary key;
 this reads one issue rather than loading the history of every ended agent.
+
+An open issue pane reads the tracker's last synced description, label names and colours,
+assignee and author names, opened and closed times and comment count through `issue --json`.
+These fields are cached by the tracker part; they add no event to the log. The pane also
+reads pull request titles, base branches, states, check names, links and failing output,
+changed paths and line counts, and pages of activity with the event time, kind, bounded
+words, agent, machine and related item. Activity never serializes raw events or launch
+credentials. The files reply applies the same hidden-path exclusions as the text diff.
+Notes, messages and usage already sent with the followed issue are now drawn in its pane.
+
+The pane keeps these reads in memory until it closes. It refreshes when the issue changes,
+at most once per 10 seconds per read, with no idle polling. Opening the label picker
+reads the repository's labels through `repo`; a label change sends the issue number and
+complete set of label names through the existing `write` operation.

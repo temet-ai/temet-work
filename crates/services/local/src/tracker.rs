@@ -39,6 +39,7 @@ impl Default for Local {
 
 fn tracked(n: usize, i: &Issue) -> TrackedIssue {
     TrackedIssue {
+        meta: None,
         key: i.key.clone(),
         title: i.title.clone(),
         body: i.text.clone(),

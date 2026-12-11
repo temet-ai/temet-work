@@ -1204,6 +1204,46 @@ impl Store for PgStore {
         })
     }
 
+    fn timeline_before(
+        &self,
+        issue: IssueId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Call<'_, Result<store::TimelineRead, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading newest activity";
+            let rows = sqlx::query(sql::TIMELINE_BEFORE)
+                .bind(stream_text(&Stream::Issue(issue)))
+                .bind(
+                    before
+                        .and_then(|b| i64::try_from(b).ok())
+                        .unwrap_or(i64::MAX),
+                )
+                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            let mut out = store::TimelineRead::default();
+            for row in &rows {
+                let total: i64 = row.try_get("total").map_err(db(what))?;
+                out.earlier = usize::try_from(total)
+                    .unwrap_or(0)
+                    .saturating_sub(rows.len());
+                let seq: i64 = row.try_get("seq").map_err(db(what))?;
+                let at: i64 = row.try_get("at_ms").map_err(db(what))?;
+                let body: String = row.try_get("body").map_err(db(what))?;
+                let event: Event =
+                    serde_json::from_str(&body).map_err(|e| StoreError(e.to_string()))?;
+                out.entries
+                    .push(store::Entry::of(u64::try_from(at).unwrap_or(0), &event));
+                out.before = (out.earlier > 0).then(|| seq.to_string());
+            }
+            Ok(out)
+        })
+    }
+
     fn runs(&self, issue: IssueId) -> Call<'_, Result<Vec<Happened>, StoreError>> {
         let me = self.clone();
         self.spawn(async move {

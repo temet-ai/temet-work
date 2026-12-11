@@ -16,6 +16,8 @@ use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
 use temet_work_core::settings::Scope;
 use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream, Work, World};
 
+pub use temet_work_core::pane::{IssueMeta, Label};
+
 pub use channel::{Channel, FakeChannel, Heard, Wake};
 pub use temet_work_core::cases::TextFrom;
 
@@ -24,6 +26,9 @@ pub use temet_work_core::cases::TextFrom;
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 pub struct TrackedIssue {
+    /// Metadata supplied by the tracker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<temet_work_core::pane::IssueMeta>,
     /// The tracker's key for it (`516`, `ENG-41`).
     pub key: String,
     /// Its title.
@@ -873,6 +878,7 @@ impl BlockingTracker for FakeTracker {
             .unwrap_or(0)
             + 1;
         let issue = TrackedIssue {
+            meta: None,
             key: number.to_string(),
             title: title.to_string(),
             body: body.to_string(),
@@ -1116,6 +1122,7 @@ struct Written {
 /// An issue's text, as a sync read it.
 #[derive(Clone)]
 struct Kept {
+    meta: Option<temet_work_core::pane::IssueMeta>,
     text: String,
     /// Whether the last sync that worked listed the issue; if not, an earlier one did.
     listed_last: bool,
@@ -1627,6 +1634,7 @@ impl Trackers {
             "listed it"
         };
         Ok(IssueText {
+            meta: kept.meta.clone(),
             from: format!(
                 "issue {key} of {name}, as the {tracker_id} tracker returned it at the last sync \
                  that {at}"
@@ -2324,6 +2332,7 @@ impl Trackers {
             .map(|t| {
                 let kept = Kept {
                     text: t.body,
+                    meta: t.meta,
                     listed_last: true,
                 };
                 (t.key, kept)
@@ -2494,6 +2503,7 @@ mod tests {
 
     fn issue(key: &str, milestone: Option<&str>) -> TrackedIssue {
         TrackedIssue {
+            meta: None,
             key: key.into(),
             title: format!("issue {key}"),
             body: String::new(),
@@ -2930,6 +2940,7 @@ mod tests {
     /// request.
     fn closed_issue(name: &str, key: &str) -> (String, TrackedIssue) {
         let closed = TrackedIssue {
+            meta: None,
             closed: true,
             ..issue(key, None)
         };
@@ -3789,6 +3800,17 @@ mod tests {
     fn reading(body: &str) -> Trackers {
         let mut tracker = fake();
         tracker.issues[0].1.body = body.into();
+        tracker.issues[0].1.meta = Some(IssueMeta {
+            labels: vec![Label {
+                name: "area: Watch".into(),
+                colour: "339955".into(),
+            }],
+            assignees: vec!["Carrot".into()],
+            author: Some("Vimes".into()),
+            opened_ms: Some(1),
+            closed_ms: None,
+            comments: Some(4),
+        });
         let mut part = Trackers::default();
         part.add(Box::new(tracker));
         part
@@ -3810,6 +3832,17 @@ mod tests {
         assert_eq!(
             read,
             Some(Ok(IssueText {
+                meta: Some(IssueMeta {
+                    labels: vec![Label {
+                        name: "area: Watch".into(),
+                        colour: "339955".into()
+                    }],
+                    assignees: vec!["Carrot".into()],
+                    author: Some("Vimes".into()),
+                    opened_ms: Some(1),
+                    closed_ms: None,
+                    comments: Some(4),
+                }),
                 from: "issue 1 of ankh/morpork, as the fake tracker returned it at the last \
                        sync that worked"
                     .into(),
@@ -3951,6 +3984,7 @@ mod tests {
             tracker.issues = NAMES
                 .map(|name| {
                     let titled = TrackedIssue {
+                        meta: None,
                         title: id.into(),
                         ..issue("1", None)
                     };

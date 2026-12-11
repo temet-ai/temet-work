@@ -21,3 +21,5 @@ pub mod stage_editor;
 
 pub mod agent_pane;
 pub mod agents_card;
+
+pub mod pane_parts;

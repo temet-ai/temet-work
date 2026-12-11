@@ -129,6 +129,14 @@
     "Pull": {
       "description": "A pull request as its code host reports it.",
       "properties": {
+        "base": {
+          "default": null,
+          "description": "The branch it merges into.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "branch": {
           "description": "The branch it merges from; empty when the code host gave none.",
           "type": "string"
@@ -173,6 +181,14 @@
         "state": {
           "$ref": "#/$defs/PullState",
           "description": "Whether it is open."
+        },
+        "title": {
+          "default": null,
+          "description": "Its title.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -790,5 +806,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work codehost contract",
-  "version": "1.4"
+  "version": "1.5"
 }

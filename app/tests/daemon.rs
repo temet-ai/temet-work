@@ -949,3 +949,40 @@ fn a_command_waits_the_command_deadline(cx: &mut TestAppContext) {
         }))
     );
 }
+
+#[gpui::test]
+fn repo_and_write_answers_reach_the_window_as_json(cx: &mut TestAppContext) {
+    let replies = [
+        Reply::Repo {
+            state: serde_json::json!({"labels":[{"name":"Watch","color":"339955"}]}),
+        },
+        Reply::Write {
+            id: "labels-12".into(),
+            progress: temet_work_core::write::Progress::Done {
+                done: temet_work_core::write::Written::Labels {
+                    issue: 12,
+                    labels: vec!["Watch".into()],
+                },
+            },
+        },
+    ];
+    let socket = Socket::serve(replies.iter().map(line).collect());
+    let commands = [
+        Command::Repo {
+            repo: "ankh-morpork/watch".into(),
+        },
+        Command::Write {
+            repo: "ankh-morpork/watch".into(),
+            id: "labels-12".into(),
+            write: temet_work_core::write::Write::Labels {
+                issue: 12,
+                labels: vec!["Watch".into()],
+            },
+        },
+    ];
+    for (command, reply) in commands.into_iter().zip(replies) {
+        let text = sent(cx, socket.path.clone(), command).unwrap();
+        assert_eq!(serde_json::from_str::<Reply>(&text).unwrap(), reply);
+        socket.next_seen();
+    }
+}

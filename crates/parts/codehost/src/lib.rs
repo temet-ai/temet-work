@@ -63,6 +63,12 @@ pub enum PullState {
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 pub struct Pull {
+    /// Its title.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The branch it merges into.
+    #[serde(default)]
+    pub base: Option<String>,
     /// Its number.
     pub number: String,
     /// Whether it is open.
@@ -1235,6 +1241,7 @@ pub struct CodeHosts {
     /// The `ci` calls in flight, by code host, repository and pull request, so
     /// asks for the same one at once share a call.
     ci_asks: Arc<CiAsks>,
+    pull_asks: Arc<share::Shared<(&'static str, String, String), Pull>>,
     /// The repositories whose default branch's checks are being read for issues
     /// they hold.
     main_reading: BTreeSet<ProjectId>,
@@ -2372,6 +2379,7 @@ impl CodeHosts {
                 project,
                 by_commit,
                 hide,
+                json,
             } => {
                 let i = world
                     .issues
@@ -2406,7 +2414,10 @@ impl CodeHosts {
                 for (project, number) in picked {
                     wanted.push((self.host_for(world, &project)?, project, number));
                 }
-                let (by_commit, hide) = (*by_commit, hide.clone());
+                let (by_commit, hide, json) = (*by_commit, hide.clone(), *json);
+                if json && by_commit {
+                    return Err("json and by_commit cannot be combined".into());
+                }
                 Ok(Answer::Later(Box::new(move || {
                     let mut pulls = Vec::new();
                     for (route, project, number) in wanted {
@@ -2414,7 +2425,11 @@ impl CodeHosts {
                         let head = route.0.pull_ref(&number);
                         pulls.push(read::Pull { head, repo, number });
                     }
-                    read::change(copies, pulls, by_commit, hide)
+                    if json {
+                        read::files(copies, pulls, hide)
+                    } else {
+                        read::change(copies, pulls, by_commit, hide)
+                    }
                 })))
             }
             Command::Show { project, path, at } => {
@@ -2444,7 +2459,7 @@ impl CodeHosts {
                     read::search(copies, repo, pattern, point, words, hide)
                 })))
             }
-            Command::Ci { issue } => {
+            Command::Ci { issue, json } => {
                 let i = world
                     .issues
                     .get(issue)
@@ -2473,11 +2488,27 @@ impl CodeHosts {
                 }
                 let blocks = asked.iter().any(|((host, ..), ..)| host.blocks());
                 let asks = Arc::clone(&self.ci_asks);
+                let pull_asks = Arc::clone(&self.pull_asks);
+                let json = *json;
                 let answer = async move {
                     let (mut parts, mut failed) = (Vec::new(), Vec::new());
+                    let mut data = Vec::new();
                     for ((host, id, name), project, number, merged, held) in asked {
                         let what = format!("{project} ({name})");
                         let key = (id, name.clone(), number.clone());
+                        let pull = if json {
+                            Some(
+                                pull_asks
+                                    .ask(key.clone(), || async {
+                                        host.pull(&name, &number, false)
+                                            .await
+                                            .map_err(|e| e.to_string())
+                                    })
+                                    .await?,
+                            )
+                        } else {
+                            None
+                        };
                         let runs = match held {
                             Some(runs) => {
                                 asks.ask(key, || async {
@@ -2493,7 +2524,44 @@ impl CodeHosts {
                             }
                         };
                         match runs {
-                            Ok(runs) => parts.push(read::ci(&what, &number, merged, &runs)),
+                            Ok(runs) => {
+                                if let Some(pull) = pull {
+                                    data.push(temet_work_core::pane::PullChecks {
+                                        project,
+                                        number: number.clone(),
+                                        title: pull.title,
+                                        state: if merged || pull.state == PullState::Merged {
+                                            "merged"
+                                        } else if pull.conflicting {
+                                            "conflicting"
+                                        } else if pull.draft {
+                                            "draft"
+                                        } else if pull.state == PullState::Closed {
+                                            "closed"
+                                        } else {
+                                            "open"
+                                        }
+                                        .into(),
+                                        base: pull.base,
+                                        url: host
+                                            .pull_address(&name)
+                                            .map(|url| url.replace("{}", &number)),
+                                        checks: runs
+                                            .iter()
+                                            .map(|run| temet_work_core::pane::Check {
+                                                name: run.name.clone(),
+                                                state: run.state.word().into(),
+                                                link: run.address.clone(),
+                                                output: run.log.clone().or_else(|| {
+                                                    (!run.summary.is_empty())
+                                                        .then(|| run.summary.clone())
+                                                }),
+                                            })
+                                            .collect(),
+                                    });
+                                }
+                                parts.push(read::ci(&what, &number, merged, &runs));
+                            }
                             Err(e) => {
                                 let why = format!("{what}: pull request {number}: {e}");
                                 parts.push(format!("{why}\n"));
@@ -2504,7 +2572,14 @@ impl CodeHosts {
                     if failed.len() == parts.len() {
                         return Err(failed.join("; "));
                     }
-                    Ok(parts.join("\n"))
+                    if json {
+                        if !failed.is_empty() {
+                            return Err(failed.join("; "));
+                        }
+                        serde_json::to_string(&data).map_err(|e| e.to_string())
+                    } else {
+                        Ok(parts.join("\n"))
+                    }
                 };
                 Ok(if blocks {
                     Answer::Later(Box::new(move || temet_work_core::work::block_on(answer)))
@@ -4203,6 +4278,8 @@ mod tests {
 
     fn pull(number: &str, checks: Checks) -> Pull {
         Pull {
+            title: None,
+            base: None,
             number: number.into(),
             state: PullState::Open,
             checks: Some(checks),
@@ -4376,6 +4453,7 @@ mod tests {
         due_here(&mut part, &w, 0);
         part.connected.insert(ProjectId::new("ankh"));
         let ci = Command::Ci {
+            json: false,
             issue: IssueId::new("ankh", "3"),
         };
         let text = part
@@ -4630,6 +4708,7 @@ mod tests {
         let mut part = CodeHosts::default();
         part.add(Box::new(host));
         let ci = Command::Ci {
+            json: false,
             issue: IssueId::new("ankh", "1"),
         };
         let mut ask = || match part.read(&w, &ci) {

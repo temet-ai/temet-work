@@ -221,6 +221,7 @@ fn tracked(name: &str, key: &str, order: u64) -> (String, TrackedIssue) {
     (
         name.into(),
         TrackedIssue {
+            meta: None,
             key: key.into(),
             title: "Mend the clock".into(),
             body: String::new(),
@@ -331,6 +332,8 @@ fn host_on_trackers(
             pulls: vec![(
                 "city/ankh".into(),
                 Pull {
+                    title: None,
+                    base: None,
                     number: "57".into(),
                     state: PullState::Open,
                     checks: Some(Checks::Passed),
@@ -1245,6 +1248,7 @@ fn issue_view(host: &mut Host) -> String {
     use temet_work::socket::{self, Reply};
 
     let command = Command::Issue {
+        json: false,
         issue: IssueId::new("ankh", "1"),
     };
     let request = Request::new(None, command);
@@ -1546,6 +1550,7 @@ mod settings_commands {
             &mut host,
             None,
             Command::Issue {
+                json: false,
                 issue: IssueId::new("ankh", "1"),
             },
         ));
@@ -2002,7 +2007,6 @@ fn json_on_a_command_other_than_status_is_refused_with_the_usage() {
         &["parts", "--json"][..],
         &["help", "--json"],
         &["mcp", "--json"],
-        &["issue", "ankh#1", "--json"],
     ] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .args(args)
@@ -2466,6 +2470,8 @@ agent = "clerk"
 
     fn pull(number: &str, checks: Checks) -> Pull {
         Pull {
+            title: None,
+            base: None,
             number: number.into(),
             state: PullState::Open,
             checks: Some(checks),
@@ -2483,6 +2489,7 @@ agent = "clerk"
             issues: vec![(
                 "GLD".into(),
                 TrackedIssue {
+                    meta: None,
                     key: "GLD-1".into(),
                     title: "Show the guild on both".into(),
                     body: String::new(),
@@ -2984,9 +2991,11 @@ agent = "clerk"
         for command in [
             Command::Status,
             Command::Issue {
+                json: false,
                 issue: ankh.clone(),
             },
             Command::Issue {
+                json: false,
                 issue: IssueId::new("klatch", "1"),
             },
             Command::Screen {
@@ -4041,29 +4050,38 @@ mod reads {
     /// city/ankh from `bare`, with ankh#1 in review on pull request 57, whose
     /// rust check failed.
     fn host(dir: &Path, bare: &Path) -> Host {
+        host_named(dir, bare, "ankh", "city/ankh", "1")
+    }
+
+    fn host_named(dir: &Path, bare: &Path, project: &str, repo: &str, key: &str) -> Host {
         let mut w = World::default();
         w.apply(&Event::ProjectAdded {
-            project: ProjectId::new("ankh"),
+            project: ProjectId::new(project),
             tracker: "fake".into(),
-            name: "city/ankh".into(),
+            name: repo.into(),
             code_host: None,
             repo: None,
         });
         w.apply(&Event::IssueSynced {
-            issue: IssueId::new("ankh", "1"),
+            issue: IssueId::new(project, key),
             title: "Mend the clock".into(),
             milestone: None,
             depends_on: vec![],
             order: 1,
             closed: false,
         });
-        let i = w.issues.get_mut(&IssueId::new("ankh", "1")).expect("issue");
+        let i = w
+            .issues
+            .get_mut(&IssueId::new(project, key))
+            .expect("issue");
         i.stage = Stage::InReview { round: 1 };
-        i.pulls.insert(ProjectId::new("ankh"), "57".into());
+        i.pulls.insert(ProjectId::new(project), "57".into());
         let mut fake = FakeCodeHost {
             pulls: vec![(
-                "city/ankh".into(),
+                repo.into(),
                 Pull {
+                    title: None,
+                    base: None,
                     number: "57".into(),
                     state: PullState::Open,
                     checks: Some(Checks::Failed {
@@ -4079,9 +4097,9 @@ mod reads {
             ..FakeCodeHost::default()
         };
         fake.clones
-            .insert("city/ankh".into(), bare.to_string_lossy().into_owned());
+            .insert(repo.into(), bare.to_string_lossy().into_owned());
         fake.runs.push((
-            "city/ankh".into(),
+            repo.into(),
             "57".into(),
             vec![CheckRun {
                 name: "rust".into(),
@@ -4093,7 +4111,26 @@ mod reads {
         ));
         let mut part = CodeHosts::default().copies(dir.join("copies"));
         part.add(Box::new(fake));
-        Host::new(w, vec![Box::new(part)])
+        let mut tracker = tracker::Trackers::default();
+        let (_, mut tracked) = super::tracked(repo, key, 1);
+        tracked.body = "Inspect the night watch lamps".into();
+        tracked.meta = Some(tracker::IssueMeta {
+            labels: vec![tracker::Label {
+                name: "Watch".into(),
+                colour: "339955".into(),
+            }],
+            assignees: vec!["Carrot".into()],
+            author: Some("Vimes".into()),
+            opened_ms: Some(1),
+            closed_ms: None,
+            comments: Some(4),
+        });
+        tracker.add(Box::new(tracker::FakeTracker {
+            issues: vec![(repo.into(), tracked)],
+            ..Default::default()
+        }));
+        temet_work_core::host::due_here(&mut tracker, &w, 0);
+        Host::new(w, vec![Box::new(part), Box::new(tracker)])
     }
 
     /// A test's own folder, removed when the test ends. Its git repositories
@@ -4169,12 +4206,145 @@ mod reads {
     fn reads_answer_on_the_socket_and_through_the_command_line_from_one_origin() {
         let root = scratch("reads");
         let (bare, first) = origin(&root);
+        pane_reads_answer_json(&root, &bare);
         eprintln!("check: each_read_answers_a_json_request_on_the_socket");
         each_read_answers_a_json_request_on_the_socket(&root, &bare, &first);
         eprintln!("check: a_note_sent_twice_with_one_id_is_recorded_once_and_read_back");
         a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(&root, &bare);
         eprintln!("check: the_command_line_prints_each_read_and_exits_1_on_a_refusal");
         the_command_line_prints_each_read_and_exits_1_on_a_refusal(&root, &bare);
+    }
+
+    fn pane_reads_answer_json(root: &Path, bare: &Path) {
+        use store::Store;
+        use temet_work_core::{Command, Peer, Request};
+        let issue = IssueId::new("ankh-morpork/watch", "12");
+        let mut host = host_named(
+            &own(root, "pane"),
+            bare,
+            &issue.project.0,
+            "ankh-morpork/watch",
+            "12",
+        );
+        let fake = store::Fake::default();
+        for n in 0..60 {
+            let _ = host.handle(
+                n + 1,
+                Event::NoteWritten {
+                    note: temet_work_core::model::Note {
+                        id: format!("0193a1b2-7c3d-4e4f-8a5b-{n:012x}"),
+                        issue: issue.clone(),
+                        kind: temet_work_core::model::NoteKind::Finding,
+                        by: None,
+                        stage: None,
+                        round: None,
+                        step: None,
+                        session: None,
+                        heads: Default::default(),
+                        replaces: None,
+                        at: n + 1,
+                        at_ms: n + 1,
+                        text: format!("Lamp {n} inspected"),
+                    },
+                },
+            );
+        }
+        store::block_on(fake.commit(vec![host.take_batch()])).unwrap();
+        let daemon = temet_work::daemon::Daemon::new(
+            host,
+            temet_work::Keep::store(std::sync::Arc::new(fake)),
+            || 1,
+        );
+        let inbox = daemon.inbox();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let task = tokio::spawn(daemon.run());
+            let commands = [
+                Command::Issue {
+                    issue: issue.clone(),
+                    json: true,
+                },
+                Command::Ci {
+                    issue: issue.clone(),
+                    json: true,
+                },
+                Command::Change {
+                    issue: issue.clone(),
+                    json: true,
+                    project: None,
+                    by_commit: false,
+                    hide: vec![],
+                },
+                Command::Timeline {
+                    issue: issue.clone(),
+                    json: true,
+                    before: None,
+                    after: None,
+                },
+            ];
+            let mut data = Vec::new();
+            for command in commands {
+                let (pending, answer) =
+                    socket::Pending::new(Request::new(None, command), Peer::Person);
+                inbox
+                    .send(temet_work::daemon::Input::Request(Box::new(pending)))
+                    .await
+                    .unwrap();
+                let Reply::Done { text } = answer
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap()
+                else {
+                    panic!("data reply")
+                };
+                data.push(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+            }
+            assert_eq!(data[0]["text"], "Inspect the night watch lamps");
+            assert_eq!(data[0]["assignees"][0], "Carrot");
+            assert_eq!(data[0]["labels"][0]["name"], "Watch");
+            assert_eq!(data[1][0]["checks"][0]["state"], "failed");
+            assert!(
+                data[1][0]["checks"][0]["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains("FAILED")
+            );
+            assert_eq!(data[2]["pulls"][0]["files"][0]["path"], "clock.rs");
+            assert_eq!(data[3]["entries"].as_array().unwrap().len(), 48);
+            assert!(data[3]["earlier"].as_u64().unwrap() >= 12);
+            let (pending, answer) = socket::Pending::new(
+                Request::new(
+                    None,
+                    Command::Timeline {
+                        issue,
+                        json: true,
+                        after: None,
+                        before: Some(data[3]["before"].as_str().unwrap().into()),
+                    },
+                ),
+                Peer::Person,
+            );
+            inbox
+                .send(temet_work::daemon::Input::Request(Box::new(pending)))
+                .await
+                .unwrap();
+            let Reply::Done { text } = answer
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+            else {
+                panic!("next page")
+            };
+            let next: temet_work_core::pane::TimelineRead = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                next.entries.len() as u64,
+                data[3]["earlier"].as_u64().unwrap()
+            );
+            assert_eq!(next.earlier, 0);
+            task.abort();
+        });
     }
 
     fn each_read_answers_a_json_request_on_the_socket(root: &Path, bare: &Path, first: &str) {
@@ -4735,6 +4905,7 @@ fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_vie
         &mut host,
         None,
         Command::Issue {
+            json: false,
             issue: IssueId::new("ankh", "1"),
         },
     ) else {

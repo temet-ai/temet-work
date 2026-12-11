@@ -1588,7 +1588,7 @@ pub fn timeline_page(
 
 /// A bounded single line of useful event fields. Never serialize an event
 /// whole: starts also contain authentication digests and private launch data.
-fn event_detail(event: &crate::Event) -> String {
+pub(crate) fn event_detail(event: &crate::Event) -> String {
     use crate::Event;
     let session = |id: Option<&str>| id.map(|s| format!("; session {s}")).unwrap_or_default();
     let detail = match event {
@@ -2338,6 +2338,7 @@ Problems
             w.issues.get_mut(&id).expect("synced").plan = Some(crate::model::Plan::default());
             let view = |text: &str| {
                 let read = Ok(IssueText {
+                    meta: None,
                     from: "issue 44 of city/radar at the last sync".into(),
                     text: text.into(),
                 });

@@ -1064,6 +1064,7 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
     let by = Some(&agent);
     for command in [
         crate::Command::Issue {
+            json: false,
             issue: holdout.clone(),
         },
         crate::Command::Notes {
@@ -1104,7 +1105,10 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         );
     }
     for command in [
-        crate::Command::Issue { issue: working },
+        crate::Command::Issue {
+            json: false,
+            issue: working,
+        },
         crate::Command::Cases {
             project: ankh(),
             holdout: false,
@@ -1132,6 +1136,7 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         other => panic!("{other:?}"),
     }
     let change = crate::Command::Change {
+        json: false,
         issue: IssueId::new("ankh", "900"),
         project: None,
         by_commit: false,

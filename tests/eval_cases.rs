@@ -289,6 +289,7 @@ fn start(dir: &Path, repo: &Repo, settings: &str) -> Running {
             (
                 CITY_ANKH.to_string(),
                 TrackedIssue {
+                    meta: None,
                     key: key.clone(),
                     title: "Count the coppers".into(),
                     body: body(key),

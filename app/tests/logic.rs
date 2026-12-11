@@ -14,14 +14,14 @@ use temet_work_app::components::nav::agent_row::{
 };
 
 use temet_work_app::composites::decisions::decision_row::{Decision, UndoCost};
-use temet_work_app::composites::issues::issue_pane::{IssueTab, closes, one_deadline, tabs_shown};
+use temet_work_app::composites::issues::issue_pane::{closes, one_deadline};
 use temet_work_app::composites::issues::issue_table::{
     Columns, GroupBy, Room, colgroup, count, grouped, optional_columns, room,
 };
 use temet_work_app::composites::issues::refine_dialog::RefineCheck;
 use temet_work_app::composites::milestones::milestone_panel::{progress, subtitle};
 use temet_work_app::pages::project::{
-    Grouping, Project, ViewMode, all_issues_summary, first_tab, refine_command,
+    Grouping, Project, ViewMode, all_issues_summary, refine_command,
 };
 use temet_work_app::runs::{self, QueueIssue};
 use temet_work_app::sample;
@@ -195,21 +195,10 @@ fn the_issues_code_and_done_facts_are_written_as_the_radar_page_writes_them() {
 }
 
 #[test]
-fn opening_an_issue_picks_decisions_when_it_has_open_ones_and_plan_otherwise() {
+fn opening_an_issue_selects_it_and_closing_clears_it() {
     let view = sample::project_view();
-    assert_eq!(
-        first_tab(view.details.get(&SharedString::from("clacks#212"))),
-        IssueTab::Decisions
-    );
-    assert_eq!(
-        first_tab(view.details.get(&SharedString::from("clacks#210"))),
-        IssueTab::Plan
-    );
     let mut page = Project::new(view, sample::selected());
-    assert_eq!(page.tab(), Some(IssueTab::Decisions));
-    page.set_tab(IssueTab::Plan);
     assert!(page.select(&"clacks#210".into()));
-    assert_eq!(page.tab(), Some(IssueTab::Plan));
     assert!(
         !page.select(&"clacks#210".into()),
         "the same issue changes nothing"
@@ -483,13 +472,7 @@ fn the_view_and_group_by_controls_map_to_what_the_middle_draws() {
 }
 
 #[test]
-fn the_pane_shows_a_tab_for_each_part_an_issue_has() {
-    assert_eq!(
-        tabs_shown(true, true, true),
-        [IssueTab::Plan, IssueTab::Pull, IssueTab::Decisions]
-    );
-    assert_eq!(tabs_shown(false, false, true), [IssueTab::Decisions]);
-    assert!(tabs_shown(false, false, false).is_empty());
+fn the_pane_has_only_the_parts_an_issue_has() {
     let view = sample::project_view();
     let full = &view.details[&SharedString::from("clacks#212")];
     assert_eq!(full.plan.as_ref().map(|p| p.checks.len()), Some(12));
@@ -1242,5 +1225,47 @@ fn the_stages_card_maps_each_stage_and_run_and_reads_again_at_most_once_a_second
         reads.due(ms(3_600)),
         Next::Nothing,
         "a shut pane reads nothing"
+    );
+}
+
+#[test]
+fn pane_read_in_flight_coalesces_changes_and_rejects_invalid_data() {
+    use temet_work_app::pane_reads::{PaneReads, ReadKind};
+    let mut reads = PaneReads::default();
+    reads.open(
+        temet_work_core::ids::IssueId::new("ankh-morpork/watch", "12"),
+        0,
+    );
+    assert!(
+        reads
+            .ask(ReadKind::Issue, 0, Some(1), false, None)
+            .is_some()
+    );
+    assert!(
+        reads
+            .ask(ReadKind::Issue, 20_000, Some(2), false, None)
+            .is_none()
+    );
+    reads.answered(ReadKind::Issue, Ok("wrong data".into()), false);
+    assert!(reads.reads[&ReadKind::Issue].error.is_some());
+    assert!(
+        reads
+            .ask(ReadKind::Issue, 20_000, Some(2), true, None)
+            .is_some()
+    );
+    reads.answered(
+        ReadKind::Issue,
+        sample::pane_answer(&ReadKind::Issue.command(reads.id.clone().unwrap(), None)),
+        false,
+    );
+    assert!(
+        reads
+            .ask(ReadKind::Issue, 21_000, Some(3), false, None)
+            .is_none()
+    );
+    assert!(
+        reads
+            .ask(ReadKind::Issue, 30_000, Some(4), false, None)
+            .is_some()
     );
 }

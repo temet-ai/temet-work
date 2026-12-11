@@ -579,6 +579,7 @@ fn one_of_each() -> Vec<Command> {
         Command::View,
         Command::Watch,
         Command::Issue {
+            json: false,
             issue: ankh_1.clone(),
         },
         Command::Closed {
@@ -588,6 +589,7 @@ fn one_of_each() -> Vec<Command> {
             agent: refiner.clone(),
         },
         Command::Change {
+            json: false,
             issue: ankh_1.clone(),
             project: None,
             by_commit: false,
@@ -605,6 +607,7 @@ fn one_of_each() -> Vec<Command> {
             hide: Vec::new(),
         },
         Command::Ci {
+            json: false,
             issue: ankh_1.clone(),
         },
         Command::Plan {
@@ -727,6 +730,8 @@ fn one_of_each() -> Vec<Command> {
             after: None,
         },
         Command::Timeline {
+            json: false,
+            before: None,
             issue: IssueId::new("ankh", "1"),
             after: None,
         },

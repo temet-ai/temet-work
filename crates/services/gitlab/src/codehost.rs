@@ -204,6 +204,8 @@ impl BlockingCodeHost for GitLab {
             }
         };
         Ok(Pull {
+            title: v["title"].as_str().map(String::from),
+            base: v["target_branch"].as_str().map(String::from),
             number: iid.to_string(),
             state,
             checks,

@@ -1440,7 +1440,7 @@ impl World {
             ))
         };
         match command {
-            C::Issue { issue }
+            C::Issue { issue, .. }
             | C::Notes {
                 issue: Some(issue), ..
             }
@@ -1448,7 +1448,7 @@ impl World {
             | C::Timeline { issue, .. }
             | C::Runs { issue }
             | C::Change { issue, .. }
-            | C::Ci { issue }
+            | C::Ci { issue, .. }
             | C::Steps {
                 issue: Some(issue), ..
             } if self.holdout_issue(issue) => refuse(format!("{issue}, a holdout case's issue")),

@@ -57,6 +57,7 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
         .unwrap_or_default()
         .to_string();
     Some(TrackedIssue {
+        meta: None,
         key: iid.to_string(),
         title: issue
             .get("title")

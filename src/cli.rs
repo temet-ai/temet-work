@@ -16,7 +16,7 @@ pub use temet_work_core::launch::{AGENT_VAR, SECRET_VAR};
 pub const USAGE: &str = "\
 temet-work                                  a person at a desktop: opens the app's window
 temet-work status [--json]                  the state as text, or with --json as data
-temet-work issue ISSUE                      one issue in full, with its text from the last sync
+temet-work issue ISSUE [--json]             one issue in full, with its text from the last sync
 temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
                                             KIND is result, finding, tried or handoff
 temet-work notes ISSUE [--kind K] [--stage S]  the notes on an issue, done or open
@@ -25,7 +25,7 @@ temet-work tell ISSUE ROLE -                an agent's: sends a message to the a
                                             text on standard input; it arrives once that agent's turn
                                             ends, and an ended one is resumed to read it
 temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
-temet-work thread ISSUE [--after N]         the issue's recorded activity (also: timeline)
+temet-work thread ISSUE [--after N|--json [--before N]]         the issue's recorded activity (also: timeline)
 temet-work brief print ISSUE [--stage S] [--json]  what each stage of the issue's workflow tells a session, each
                                             part with its source, read from this checkout's instruction files
 temet-work brief check PROJECT [--at COMMIT]  the conflicts between the stages of the project's workflow, each
@@ -50,7 +50,7 @@ temet-work replay --cases PROJECT[:holdout] --stage STAGE --variant FILE --budge
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work resume-agent AGENT               a person's: resume an ended session on its original machine
 temet-work screen AGENT                     what an agent's terminal shows now
-temet-work change ISSUE [PROJECT] [--by-commit]
+temet-work change ISSUE [PROJECT] [--by-commit|--json]
                                             each open pull request of the issue whole, from
                                             where its branch left the default branch; with
                                             --by-commit each commit with its id, message and diff
@@ -61,7 +61,7 @@ temet-work show PROJECT PATH [--at ISSUE|COMMIT]
 temet-work search PROJECT PATTERN [--at ISSUE|COMMIT]
                                             each line matching PATTERN (a regular expression,
                                             as grep -E) as path:line:text, at the same points
-temet-work ci ISSUE                         each check of the issue's pull requests, and the
+temet-work ci ISSUE [--json]                each check of the issue's pull requests, and the
                                             output of each failing one
 temet-work plan ISSUE FILE                  a refiner's plan, as YAML; FILE - reads it from standard input
 temet-work ready ISSUE PULL|REPO=PULL...     the pull request is open and the checks hold;
@@ -251,9 +251,11 @@ const FAILED: &str = "--failed";
 /// The flag before each point of the round before a reviewer's block keeps open.
 const OPEN: &str = "--open";
 
-/// What `--json` on a command other than `status` is answered with.
+/// The response to a command without a JSON form.
 pub fn json_refused() -> String {
-    format!("{JSON} goes with status and replay only\n\n{USAGE}")
+    format!(
+        "{JSON} goes with status, replay, brief print, issue, ci, change and timeline only\n\n{USAGE}"
+    )
 }
 
 /// Whether `args` give [`JSON`] as a flag. In a command's free text (a value, a
@@ -653,7 +655,8 @@ fn reads_code(args: &[String]) -> Option<Result<Command, String>> {
 }
 
 fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
-    if has_json(args) {
+    let json = has_json(args);
+    if json && !matches!(name, "ci" | "change") {
         return Err(json_refused());
     }
     let issue = |s: Option<&String>| {
@@ -661,10 +664,18 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
         IssueId::parse(s)
             .ok_or_else(|| format!("{s} is not an issue; write project#key, such as radar#44"))
     };
-    let rest = args.get(1..).unwrap_or_default();
+    let filtered: Vec<String> = args
+        .iter()
+        .filter(|a| !json || a.as_str() != "--json")
+        .cloned()
+        .collect();
+    let rest = filtered.get(1..).unwrap_or_default();
     match name {
         "change" => {
             let by_commit = rest.iter().any(|a| a == "--by-commit");
+            if json && by_commit {
+                return Err("--json and --by-commit cannot be combined".into());
+            }
             let words: Vec<&String> = rest.iter().filter(|a| *a != "--by-commit").collect();
             if words.len() > 2 {
                 return Err(format!(
@@ -672,6 +683,7 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
                 ));
             }
             Ok(Command::Change {
+                json,
                 issue: issue(words.first().copied())?,
                 project: words.get(1).map(|p| ProjectId::new(p.as_str())),
                 by_commit,
@@ -683,6 +695,7 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
                 return Err(format!("ci takes one ISSUE\n\n{USAGE}"));
             }
             Ok(Command::Ci {
+                json,
                 issue: issue(rest.first())?,
             })
         }
@@ -839,13 +852,16 @@ pub fn request_in_session(
     };
     let name = arg(0, "a command")?;
     let json = has_json(args);
-    if json && name != "status" {
+    if json && !matches!(name, "status" | "issue" | "timeline" | "thread") {
         return Err(json_refused());
     }
     let command = match name {
         "status" if json => Command::View,
         "status" => Command::Status,
-        "issue" => Command::Issue { issue: issue()? },
+        "issue" => Command::Issue {
+            json,
+            issue: issue()?,
+        },
         "note" => {
             let (rest, kind) = take(args, "--kind")?;
             let (rest, replaces) = take(&rest, "--replaces")?;
@@ -909,12 +925,24 @@ pub fn request_in_session(
         }
         "thread" | "timeline" | "decisions" => {
             let (rest, after) = take(args, "--after")?;
+            let (rest, before) = take(&rest, "--before")?;
+            if before.is_some() && !json {
+                return Err("--before needs --json".into());
+            }
+            if json && after.is_some() {
+                return Err("--json uses --before, not --after".into());
+            }
             let s = rest.get(1).map(String::as_str).ok_or("missing ISSUE")?;
             let issue = IssueId::parse(s).ok_or_else(|| {
                 format!("{s} is not an issue; write project#key, such as radar#44")
             })?;
             if name != "decisions" {
-                Command::Timeline { issue, after }
+                Command::Timeline {
+                    issue,
+                    after,
+                    before,
+                    json,
+                }
             } else {
                 Command::Decisions { issue, after }
             }
@@ -1519,6 +1547,7 @@ pub(crate) mod tests {
         assert_eq!(
             read(&["change", "watch#12"]),
             Ok(Command::Change {
+                json: false,
                 issue: IssueId::new("watch", "12"),
                 project: None,
                 by_commit: false,
@@ -1528,6 +1557,7 @@ pub(crate) mod tests {
         assert_eq!(
             read(&["change", "city#12", "--by-commit", "guild"]),
             Ok(Command::Change {
+                json: false,
                 issue: IssueId::new("city", "12"),
                 project: Some(ProjectId::new("guild")),
                 by_commit: true,
@@ -1537,6 +1567,7 @@ pub(crate) mod tests {
         assert_eq!(
             read(&["ci", "watch#12"]),
             Ok(Command::Ci {
+                json: false,
                 issue: IssueId::new("watch", "12")
             })
         );
@@ -1570,15 +1601,15 @@ pub(crate) mod tests {
             (&["change", "watch"][..], "watch is not an issue"),
             (&["change", "watch#12", "a", "b"][..], "at most one PROJECT"),
             (
-                &["change", "watch#12", "--json"][..],
-                "--json goes with status and replay only",
+                &["change", "watch#12", "--json", "--by-commit"][..],
+                "--json and --by-commit cannot be combined",
             ),
             (&["ci", "watch#12", "watch#13"][..], "ci takes one ISSUE"),
             (&["show"][..], "missing PROJECT"),
             (&["search", "watch"][..], "missing PATTERN"),
             (
                 &["search", "--json", "watch", "x"][..],
-                "--json goes with status and replay only",
+                "--json goes with status, replay, brief print, issue, ci, change and timeline only",
             ),
             (&["show", "watch", "x", "--at"][..], "--at needs a value"),
         ] {
@@ -1615,7 +1646,7 @@ pub(crate) mod tests {
         assert!(read("move radar ready").is_err_and(|e| e.contains("not an issue")));
         assert!(
             read("move radar#1 new --json").is_err(),
-            "--json goes with status and replay only"
+            "--json goes with status, replay, brief print, issue, ci, change and timeline only"
         );
         assert!(USAGE.contains("temet-work move ISSUE STAGE"));
     }
@@ -1707,7 +1738,7 @@ pub(crate) mod tests {
             (&["refine", "ankh"][..], "ankh is not an issue"),
             (
                 &["refine", "--json", "ankh#1", "--send"][..],
-                "--json goes with status and replay only",
+                "--json goes with status, replay, brief print, issue, ci, change and timeline only",
             ),
         ] {
             let why = read(line).expect_err("refused");
@@ -1870,7 +1901,7 @@ pub(crate) mod tests {
         assert_eq!(read("resume"), Ok(Command::Resume));
         assert!(
             read("hold --json").is_err(),
-            "--json goes with status and replay only"
+            "--json goes with status, replay, brief print, issue, ci, change and timeline only"
         );
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
     }
@@ -2082,7 +2113,7 @@ pub(crate) mod tests {
         for (words, refused) in [
             (
                 &["choose", "--json", "ankh#1"][..],
-                "--json goes with status and replay only",
+                "--json goes with status, replay, brief print, issue, ci, change and timeline only",
             ),
             (&["choose"][..], "missing ISSUE"),
             (&["choose", "ankh"][..], "ankh is not an issue"),
