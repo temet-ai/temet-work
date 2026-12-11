@@ -2543,6 +2543,12 @@ impl Runners {
             .agents
             .get(&id)
             .is_some_and(|a| a.state == AgentState::Ended);
+        let result = match result {
+            Err(NotUp { sent: true, .. }) if self.terminals.contains_key(&agent) => {
+                Ok(self.terminals[&agent].1.clone())
+            }
+            result => result,
+        };
         match result {
             Ok(terminal) if ended || cancelled => {
                 self.start_failed.remove(&(runner, machine.clone()));
@@ -2560,13 +2566,6 @@ impl Runners {
                 self.start_failed.remove(&(runner, machine.clone()));
                 self.terminals.insert(agent.clone(), (runner, terminal));
                 self.started_here.insert(agent);
-                Outcome::Done {
-                    events: vec![Event::LaunchSettled { agent: id.clone() }],
-                    effects: Vec::new(),
-                }
-            }
-            Err(NotUp { sent: true, .. }) if !ended && self.terminals.contains_key(&agent) => {
-                self.start_failed.remove(&(runner, machine.clone()));
                 Outcome::Done {
                     events: vec![Event::LaunchSettled { agent: id.clone() }],
                     effects: Vec::new(),
@@ -11628,36 +11627,71 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_went_unanswered_stands_when_its_terminal_has_reported_already() {
-        let runner = Unanswered::default();
-        let mut part = Runners::default();
-        part.add(Box::new(runner));
-        let mut w = world();
-        at_stage(&mut w, temet_work_core::model::Stage::Working);
-        let run = author_run(&w);
-        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
-            panic!("the start is work");
-        };
-        apply(&mut w, &events);
-        let note = work.wait();
-        step(&mut part, &mut w, 0);
-        let Outcome::Done { events, .. } = part.settled(note, &w, 0) else {
-            panic!("start settled");
-        };
-        assert_eq!(
-            events,
-            [Event::LaunchSettled {
-                agent: AgentId::new("author-1")
-            }]
-        );
-        apply(&mut w, &events);
-        assert!(!w.launch_pending(&AgentId::new("author-1")));
-        assert_eq!(
-            part.terminals.get("author-1").map(|(_, t)| t.0.as_str()),
-            Some("t1")
-        );
-        assert!(part.unknown.is_empty());
-        assert_eq!(w.agents[&AgentId::new("author-1")].state, AgentState::Idle);
+    fn a_start_that_went_unanswered_uses_its_reported_terminal_and_honours_cancellation() {
+        for cancel in [false, true] {
+            let runner = Unanswered::default();
+            let calls = runner.0.calls();
+            let mut part = Runners::default();
+            part.add(Box::new(runner));
+            let mut w = world();
+            at_stage(&mut w, temet_work_core::model::Stage::Working);
+            let run = author_run(&w);
+            let agent = AgentId::new("author-1");
+            let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+                panic!("the start is work");
+            };
+            apply(&mut w, &events);
+            let note = work.wait();
+            step(&mut part, &mut w, 0);
+            if cancel {
+                assert_eq!(
+                    part.carry_out(
+                        &Effect::StopAgent {
+                            agent: agent.clone()
+                        },
+                        &w,
+                        0
+                    ),
+                    Outcome::done()
+                );
+                assert!(w.launch_pending(&agent));
+            }
+            let events = match part.settled(note, &w, 0) {
+                Outcome::Done { events, .. } if !cancel => events,
+                Outcome::Later { work, .. } if cancel => settle_all(&mut part, &w, 0, work),
+                other => panic!("cancel {cancel}: {other:?}"),
+            };
+            assert!(events.contains(&Event::LaunchSettled {
+                agent: agent.clone()
+            }));
+            apply(&mut w, &events);
+            assert!(!w.launch_pending(&agent));
+            assert_eq!(part.terminals.contains_key("author-1"), !cancel);
+            assert!(part.unknown.is_empty());
+            assert_eq!(
+                w.agents[&agent].state,
+                if cancel {
+                    AgentState::Ended
+                } else {
+                    AgentState::Idle
+                }
+            );
+            let calls = calls.lock().unwrap();
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| matches!(c, fake::Call::Start(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| matches!(c, fake::Call::Stop(_)))
+                    .count(),
+                usize::from(cancel)
+            );
+        }
     }
 
     /// A fake runner whose next stop and next start panic, as code that fails
