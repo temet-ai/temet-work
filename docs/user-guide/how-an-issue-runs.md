@@ -30,7 +30,7 @@ A ready issue gets an author when two things hold: a work folder is free in each
 
 When the author runs `temet-work ready ISSUE PULL`, the issue goes into review. CI runs on the change first. Red CI sends the issue back to its author in the same round and no reviewer sees that change. Once CI has passed, a reviewer starts and checks each of the plan's checks against the change.
 
-The author and reviewer talk through the review: the author pushes fixes while the issue is in review, and the reviewer judges the new head in the same round once its checks pass. The reviewer then does one of two things:
+The author and reviewer talk through the review ([How an issue's agents work together](working-together.md)): the author pushes fixes while the issue is in review, and the reviewer judges the new head in the same round once its checks pass. The reviewer then does one of two things:
 
 - Approves with `temet-work review ISSUE approve`. Every check is marked passed and the issue goes to merging.
 - Blocks with `temet-work review ISSUE block POINT...`. A block that names at least one check that does not hold, with `--failed N`, goes to the arbiter at once. A block that names none is advice: it is recorded with its points and counts as an approve.
@@ -51,7 +51,7 @@ Two project settings change this. With `[checks] ci = false` the project has no 
 
 ## Messages between agents
 
-The agents on an issue can message each other: `temet-work tell ISSUE ROLE -` sends the text on standard input to the refiner, author, reviewer or arbiter of the issue. The recipient hears it when its turn ends. A message moves no stage.
+The agents on an issue message each other with `temet-work tell`; [How an issue's agents work together](working-together.md) has the commands and how a message is delivered.
 
 ## When an agent sits idle
 

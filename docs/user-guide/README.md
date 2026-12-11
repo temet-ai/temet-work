@@ -29,6 +29,7 @@ Start
 Use it
 
 - [How an issue runs](how-an-issue-runs.md): the stages from new to done, and who works in each.
+- [How an issue's agents work together](working-together.md): messages between agents, notes, questions to the arbiter, and what you see of them.
 - [Watching the work](watching.md): status, issue views, the desktop app, the status page and the MCP server.
 - [Decisions and rules](decisions.md): arbiter rulings, choices agents record, overturning, rules, and who may run which command.
 - [Agents and runtimes](agents-and-runtimes.md): which runtime, model and effort each role runs.
