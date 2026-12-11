@@ -67,9 +67,7 @@ fn synced(total: usize) -> Vec<Event> {
 
 /// A daemon with no database named, then two on one database whose migrations cannot
 /// be applied, once with `--once` and once as a service starts.
-#[test]
-fn a_daemon_without_a_database_named_or_whose_migrations_cannot_be_applied_does_not_start_says_why_and_records_the_start_beside_its_log()
- {
+fn refuses_missing_database_or_migrations(db: &Database) {
     let none = dir("database-none");
     std::fs::write(none.join("config.toml"), "").expect("a config");
     let out = Command::new(env!("CARGO_BIN_EXE_temet-workd"))
@@ -85,7 +83,7 @@ fn a_daemon_without_a_database_named_or_whose_migrations_cannot_be_applied_does_
     assert!(said.contains("has no [store] database"), "{said}");
     assert!(said.contains("docs/configuration.md"), "{said}");
 
-    let db = Database::new();
+    let held = db.events_of("Held");
     db.forget_migrations();
     let unmigrated = dir("database-unmigrated");
     let out = db.workd(&unmigrated, "", &["--once"]);
@@ -95,7 +93,7 @@ fn a_daemon_without_a_database_named_or_whose_migrations_cannot_be_applied_does_
         said.contains("the database's migrations could not be applied"),
         "{said}"
     );
-    assert_eq!(db.events_of("Held"), 0);
+    assert_eq!(db.events_of("Held"), held);
 
     let dir = dir("database-start-records");
     let out = db.workd(&dir, "", &[]);
@@ -112,10 +110,11 @@ fn a_daemon_without_a_database_named_or_whose_migrations_cannot_be_applied_does_
     );
 }
 
-/// An imported log verifies, a second import is refused, and a daemon then starts
-/// from it with no statement that reads events.
+/// A daemon imports once and starts without reading events, then records a start
+/// refused for migrations it cannot apply.
 #[test]
-fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of_its_events() {
+fn a_daemon_checks_its_database_imports_once_starts_without_reading_events_and_records_failed_migrations()
+ {
     let db = Database::new();
     let dir = dir("database-imported");
     let file = dir.join("old.jsonl");
@@ -153,4 +152,5 @@ fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of
         world.issues[&ankh(4)].stage,
         temet_work_core::model::Stage::Done
     );
+    refuses_missing_database_or_migrations(&db);
 }

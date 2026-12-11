@@ -40,7 +40,17 @@ impl World {
             .into_iter()
             .map(|role| {
                 let scope = Scope::Task(issue.clone());
-                let effective = self.in_effect(&scope, Some(role));
+                let effective: Vec<_> = ["runtime", "model", "effort", "brief"]
+                    .into_iter()
+                    .filter_map(|key| {
+                        let resolved = if key == "brief" {
+                            self.resolve(&scope, Some(role), key)
+                        } else {
+                            self.agents_value(&scope, Some(role), key)
+                        };
+                        resolved.map(|value| (key, value))
+                    })
+                    .collect();
                 let value = |key: &str| {
                     effective
                         .iter()

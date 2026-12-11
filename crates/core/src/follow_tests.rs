@@ -338,6 +338,24 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
     assert_eq!(author.set["model"].expect, "opus");
     assert!(author.set["model"].source.contains("person"));
     assert_eq!(own.offers[0].efforts, ["low", "high"]);
+    for choice in &own.choices {
+        let effective = w.in_effect(&Scope::Task(watch_12()), Some(choice.role));
+        for (key, value) in [
+            ("runtime", &choice.runtime),
+            ("model", &choice.model),
+            ("effort", &choice.effort),
+        ] {
+            let resolved = effective.iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+            assert_eq!(*value, resolved.map(|v| v.value.to_string()), "{key}");
+            assert_eq!(
+                choice.set[key].source,
+                resolved
+                    .map(|v| v.source())
+                    .unwrap_or_else(|| "default".into()),
+                "{key}"
+            );
+        }
+    }
     if let Item::Issue(line) = &after.items[&Key::Issue("watch#12".into())] {
         let json = serde_json::to_value(line).expect("json");
         assert!(json["issue"].get("choices").is_none());

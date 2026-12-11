@@ -1466,7 +1466,12 @@ impl World {
 
     /// The runtime, model or effort an agent of `role` on the issue `scope`
     /// names runs ([`World::chosen`]). None for a scope wider than one issue.
-    fn agents_value(&self, scope: &Scope, role: Option<Role>, key: &str) -> Option<Resolved> {
+    pub(crate) fn agents_value(
+        &self,
+        scope: &Scope,
+        role: Option<Role>,
+        key: &str,
+    ) -> Option<Resolved> {
         let Scope::Task(issue) = scope else {
             return None;
         };
