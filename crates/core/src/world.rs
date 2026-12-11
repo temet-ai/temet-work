@@ -3292,6 +3292,9 @@ impl World {
         if self.before_move(agent) {
             return true;
         }
+        if agent.role == Role::Arbiter && i.stage != Stage::Done && i.open_question().is_some() {
+            return false;
+        }
         if agent.called && i.stage != Stage::Done && !self.needs(i, agent.role) {
             return self.call_over(agent);
         }

@@ -520,6 +520,9 @@ the kind question ruling, with the ruling text as its reason, plus one `MessageS
 asker's role. Both follow the event log and issue retention, and go to whoever reads the
 issue's decisions or messages, and to the arbiter's brief.
 
+An arbiter that ends while a refinement question is unanswered records the existing
+`ended_waited_on` or `lost_waited_on` field on its agent row, for the start limit.
+
 The daemon records `LoopRulesChanged` once, at its first start with this rule, and keeps a
 flag saying it was applied with its counters. The review rounds an older log set for a
 scope are kept with the counters too, as a scope and a number, so that log replays as it

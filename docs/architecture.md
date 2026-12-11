@@ -248,6 +248,11 @@ start when it ends, and is stopped after answering with no message left to hear.
 A message changes no stage. Reminders pause while a teammate works on an unanswered
 message, without changing crash retry accounting.
 
+An unanswered question keeps its arbiter needed while the issue is being refined,
+ready for an author, or worked on. The arbiter stays alive through a usage-limit wait;
+an end while the question is open counts toward the usual start limit. A ruling ends
+that need, and an issue closed or moved by a person still stops its earlier agents.
+
 The daemon also asks again for a merge that was lost; the code-host part does not repeat a merge
 already done or running. An agent its
 issue waits on that sits idle is reminded after ten minutes and again after twenty, and its session
