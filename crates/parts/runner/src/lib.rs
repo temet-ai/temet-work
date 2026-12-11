@@ -4248,7 +4248,20 @@ impl Part for Runners {
                     },
                 };
                 if before == Some(&state) {
-                    continue;
+                    if state != AgentState::Idle
+                        || u.turns.is_none_or(|n| n == 0)
+                        || !world.quota_recovering(&id)
+                        || seen.contains_key(&id)
+                    {
+                        continue;
+                    }
+                    events.push(Event::AgentChanged {
+                        agent: id.clone(),
+                        state: AgentState::Working {
+                            doing: String::new(),
+                        },
+                        lost: false,
+                    });
                 }
                 seen.insert(id.clone(), state.clone());
                 events.push(Event::AgentChanged {

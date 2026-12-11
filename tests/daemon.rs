@@ -5465,6 +5465,7 @@ fn agents_start_on_their_runner_and_account_and_wait_out_a_usage_limit() {
         limits::a_limit_pauses_other_starts_until_the_single_recovery_turn_succeeds,
         limits::a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours,
         limits::a_daemon_started_again_keeps_the_wait,
+        limits::a_new_recovery_session_that_finishes_before_the_first_poll_reopens_the_account,
         #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
         accounts::a_claude_agent_starts_under_the_first_listed_account,
         #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]

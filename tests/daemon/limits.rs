@@ -2,7 +2,7 @@
 //! the account pauses, one recovery is sent after an increasing wait, and a
 //! restarted daemon retains the pause and admitted recovery session.
 
-use runner::TerminalId;
+use runner::{Runner, TerminalId};
 use temet_work_core::Event;
 use temet_work_core::ids::AgentId;
 
@@ -127,7 +127,10 @@ pub(super) fn a_limit_pauses_other_starts_until_the_single_recovery_turn_succeed
     assert!(!text.contains("Accounts"), "{text}");
     assert!(text.contains("quota fake account default"), "{text}");
     host.advance(nov27(16, 55, 0)).expect("one recovery turn");
-    assert_eq!(continued(&host, &AgentId::new("refiner-1")), [nov27(16, 55, 0)]);
+    assert_eq!(
+        continued(&host, &AgentId::new("refiner-1")),
+        [nov27(16, 55, 0)]
+    );
     assert_eq!(fake_starts(host.logged()), ["refiner-1", "investigator-1"]);
     fake.clone().unblock(&TerminalId("t1".into()));
     host.advance(nov27(16, 55, 1)).expect("successful turn");
@@ -171,4 +174,35 @@ pub(super) fn a_daemon_started_again_keeps_the_wait() {
     assert!(continued(&again, &refiner).is_empty());
     again.advance(due).expect("advance");
     assert_eq!(continued(&again, &refiner), [due]);
+}
+
+pub(super) fn a_new_recovery_session_that_finishes_before_the_first_poll_reopens_the_account() {
+    for completed in [false, true] {
+        let (mut host, tracker, fake) = limited_at_16_40();
+        tracker
+            .fake
+            .lock()
+            .unwrap()
+            .issues
+            .push(tracked("city/ankh", "2", 2));
+        fake.clone().stop(&TerminalId("t1".into())).unwrap();
+        host.advance(nov27(16, 45, 0)).unwrap();
+        assert_eq!(fake_starts(host.logged()).len(), 2);
+        if !completed {
+            fake.clone().miss_launch_turns();
+        }
+        host.advance(nov27(16, 55, 0)).unwrap();
+        assert_eq!(fake_starts(host.logged()).len(), 3, "one recovery start");
+        assert_eq!(host.world().quotas.len(), 1);
+        host.advance(nov27(16, 55, 1)).unwrap();
+        assert_eq!(
+            host.world().quotas.is_empty(),
+            completed,
+            "completed: {completed}"
+        );
+        assert_eq!(
+            fake_starts(host.logged()).len(),
+            if completed { 4 } else { 3 }
+        );
+    }
 }

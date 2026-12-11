@@ -298,7 +298,8 @@ Other named accounts remain available. Starts, reminders and queued messages on 
 account wait. Existing sessions are kept. After 15 minutes the global stream admits one
 recovery turn, preferring an existing session still needed by its work. Only that session is
 sent `continue`; when none remains, one eligible launch is admitted. A successful recovery
-turn clears the pause. A failed recovery waits 30 minutes, then 60, then 2 hours each time.
+turn clears the pause, including a completed first turn reported before any working status
+was seen. A failed recovery waits 30 minutes, then 60, then 2 hours each time.
 The cooldown, selected probe and whether it was sent survive a restart. Other sessions'
 errors do not extend the wait or admit more probes. The reset time printed by the runtime
 is not parsed. The migration seeds account pauses from sessions already at a usage limit.

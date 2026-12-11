@@ -167,6 +167,13 @@ impl World {
         }
     }
 
+    /// Whether this session has the account's outstanding recovery turn.
+    pub fn quota_recovering(&self, agent: &AgentId) -> bool {
+        self.quotas
+            .values()
+            .any(|q| q.sent && q.agent.as_ref() == Some(agent))
+    }
+
     /// Whether an ordinary message or reminder may start a turn on this account.
     pub fn quota_paused(&self, agent: &Agent) -> bool {
         Key::of(agent).is_some_and(|key| self.quotas.contains_key(&key))
