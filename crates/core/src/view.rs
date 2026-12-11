@@ -593,6 +593,12 @@ pub struct Agent {
     pub state_text: String,
     /// Its start number: a later agent has a larger one.
     pub started: u64,
+    /// When the session started, in milliseconds since 1970.
+    #[serde(default)]
+    pub started_ms: Option<u64>,
+    /// The effort it was started with.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// The runtime it was started with; none for an agent from an older log.
     pub runtime: Option<String>,
     /// The model it was started with; none when its settings named none, or for
@@ -1034,6 +1040,8 @@ fn agent(world: &World, a: &model::Agent) -> Agent {
         state: (&a.state).into(),
         state_text: without_paths(world, &text::agent_state(&a.state)),
         started: a.started,
+        started_ms: world.activity.started_ms(&a.id),
+        effort: a.effort.clone(),
         runtime: a.runtime.clone(),
         model: a.model.clone(),
         resumed_from: a.resumed_from.clone(),

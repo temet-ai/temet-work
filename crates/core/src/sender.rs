@@ -241,6 +241,7 @@ impl Command {
             Self::StopMilestone { .. } => "milestone stop",
             Self::CancelMilestoneAt { .. } => "milestone cancel",
             Self::Move { .. } => "move",
+            Self::ResumeAgent { .. } => "resume_agent",
             Self::Stop { .. } => "stop",
             Self::Start { .. } => "start",
             Self::Assign { .. } => "assign",

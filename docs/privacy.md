@@ -580,3 +580,15 @@ worktree's Git metadata holds the command output and a completed result used to 
 executing the same commit again after a daemon restart. Output remains on that machine
 until another run replaces it or the worktree is removed. Commands use that machine's
 existing credentials and may send data wherever the project's command specifies.
+
+The desktop app requests an agent's terminal screen through `screen` when AgentPane opens
+and each second while that pane is shown and its window is active. It sends the agent id;
+the daemon reads through the runner on the agent's machine and returns the screen text.
+The app keeps the last screen in memory until the pane closes, including across a failed
+read. It writes no terminal screen to disk. The agent view also includes effort and start
+time in milliseconds. A manual resume records `AgentResumeAsked`, `AgentByPerson` and the agent's `by_person`
+flag, alongside the existing start and session-resume events and `resumed_from` lineage.
+
+Resuming an archived agent looks up its issue by agent id and reads that issue's stored rows
+into the daemon before validating the request. PostgreSQL uses the agent's primary key;
+this reads one issue rather than loading the history of every ended agent.

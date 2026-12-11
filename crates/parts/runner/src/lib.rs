@@ -2335,7 +2335,15 @@ impl Runners {
                 effects: Vec::new(),
             };
         }
-        let fresh = hears.is_empty();
+        let by_person = launch.resume.as_ref().is_some_and(|r| r.by_person);
+        if by_person {
+            match resume {
+                Some(ResumeRun::Try { .. }) => {}
+                Some(ResumeRun::Skipped { why, .. }) => return Outcome::Failed(why.clone()),
+                None => return Outcome::Failed("the runtime supplied no resume program".into()),
+            }
+        }
+        let fresh = hears.is_empty() && !by_person;
         let resume = match resume {
             Some(ResumeRun::Try {
                 from,
@@ -2456,6 +2464,9 @@ impl Runners {
         });
         Outcome::Later {
             events: std::iter::once(started)
+                .chain(by_person.then(|| Event::AgentByPerson {
+                    agent: launch.agent.clone(),
+                }))
                 .chain(under)
                 .chain(variant)
                 .chain(not_resumed)
@@ -4078,6 +4089,7 @@ impl Part for Runners {
                         || self.refused.get(&agent).is_some_and(|r| r.reached)
                         || self.stopping.contains(&agent);
                     let at_once = self.resumed.remove(&agent)
+                        && !world.agents.get(&id).is_some_and(|a| a.by_person)
                         && u.status == Status::Gone
                         && !killed
                         && self.begun.get(&agent) != Some(&true);
@@ -6947,6 +6959,7 @@ mod tests {
             )
             .expect("launch");
         launch.resume = Some(temet_work_core::launch::Resume {
+            by_person: false,
             from: AgentId::new("author-1"),
             session_id: LOST_SESSION.into(),
             message: "Why does the clock skip Hogswatch night?".into(),
@@ -7037,6 +7050,27 @@ mod tests {
 
     #[test]
     fn a_resume_whose_check_fails_starts_fresh_in_the_same_work_and_says_why() {
+        let manual_fake =
+            FakeRunner::default().exec_fails(RunnerError::Other("missing transcript".into()));
+        let manual_starts = manual_fake.starts();
+        let mut manual_part = Runners::default();
+        manual_part.add(Box::new(manual_fake));
+        let mut manual_world = world();
+        let mut run = message_run(&mut manual_world);
+        if let Effect::Run { launch, .. } = &mut run {
+            let resume = launch.resume.as_mut().unwrap();
+            resume.by_person = true;
+            resume.messages.clear();
+        }
+        let Outcome::Done { events, .. } = carry(&mut manual_part, &run, &manual_world) else {
+            panic!("manual failure reported");
+        };
+        assert!(
+            manual_starts.lock().unwrap().is_empty(),
+            "manual resume starts no fresh terminal"
+        );
+        assert!(events.iter().any(|e| matches!(e, Event::AgentNotStarted { why, .. } if why.contains("missing transcript"))), "{events:?}");
+
         let fake =
             FakeRunner::default().exec_fails(RunnerError::Other("no transcript at /x".into()));
         let starts = fake.starts();
@@ -7095,34 +7129,55 @@ mod tests {
 
     #[test]
     fn a_resumed_program_that_ends_at_once_is_not_started_and_a_fresh_one_follows() {
-        let t1 = TerminalId("t1".into());
-        let mut fake = FakeRunner::default();
-        fake.miss_launch_turns();
-        let mut handle = fake.clone();
-        let mut part = Runners::default();
-        part.add(Box::new(fake));
-        let mut w = world();
-        let events = start_in_place(&mut part, &mut w, resume_lost());
-        let [
-            Event::AgentStarted { agent, .. },
-            Event::SessionResumed { .. },
-        ] = events.as_slice()
-        else {
-            panic!("{events:?}");
-        };
-        handle.end_program(&t1);
-        let ended = step(&mut part, &mut w, 1_000);
-        assert_eq!(
-            ended,
-            [Event::AgentNotStarted {
-                agent: agent.clone(),
-                why: format!(
-                    "the resume of session {LOST_SESSION} ended at once; a fresh one starts"
-                ),
-            }]
-        );
-        let a = &w.agents[agent];
-        assert!(a.not_started && !a.lost_waited_on && !a.ended_waited_on);
+        for by_person in [false, true] {
+            let t1 = TerminalId("t1".into());
+            let mut fake = FakeRunner::default();
+            fake.miss_launch_turns();
+            let starts = fake.starts();
+            let mut handle = fake.clone();
+            let mut part = Runners::default();
+            part.add(Box::new(fake));
+            let mut w = world();
+            let events = start_in_place(&mut part, &mut w, resume_lost());
+            let [
+                Event::AgentStarted { agent, .. },
+                Event::SessionResumed { .. },
+            ] = events.as_slice()
+            else {
+                panic!("{events:?}");
+            };
+            if by_person {
+                w.apply(&Event::AgentByPerson {
+                    agent: agent.clone(),
+                });
+            }
+            handle.end_program(&t1);
+            let ended = step(&mut part, &mut w, 1_000);
+            if by_person {
+                assert_eq!(
+                    ended,
+                    [Event::AgentChanged {
+                        agent: agent.clone(),
+                        state: AgentState::Ended,
+                        lost: false,
+                    }]
+                );
+                assert!(!w.agents[agent].not_started);
+            } else {
+                assert_eq!(
+                    ended,
+                    [Event::AgentNotStarted {
+                        agent: agent.clone(),
+                        why: format!(
+                            "the resume of session {LOST_SESSION} ended at once; a fresh one starts"
+                        ),
+                    }]
+                );
+                let a = &w.agents[agent];
+                assert!(a.not_started && !a.lost_waited_on && !a.ended_waited_on);
+            }
+            assert_eq!(starts.lock().unwrap().len(), 1, "by_person={by_person}");
+        }
     }
 
     #[test]

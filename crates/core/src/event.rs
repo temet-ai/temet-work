@@ -436,9 +436,14 @@ pub enum Event {
         /// The window as that build wrote it.
         window: serde_json::Value,
     },
-    /// An agent started in place of one whose program was lost carries on that
-    /// agent's session: its program resumed `session_id` rather than starting
-    /// a fresh one, so it has what the lost one had read and done.
+    /// A person asks to start an ended agent's session again.
+    AgentResumeAsked { agent: AgentId },
+    /// An agent is resumed at a person's request and stays under their control.
+    AgentByPerson {
+        /// The agent resumed at a person's request.
+        agent: AgentId,
+    },
+    /// An agent carries on the earlier agent's session.
     SessionResumed {
         /// The agent.
         agent: AgentId,
@@ -1435,6 +1440,8 @@ kinds!(
     LimitReset,
     AccountProbe,
     UsageRead,
+    AgentResumeAsked,
+    AgentByPerson,
     SessionResumed,
     SessionNotResumed,
     SessionFound,

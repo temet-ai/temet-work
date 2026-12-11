@@ -119,7 +119,8 @@ impl World {
             | Effect::Tell { issue: i, .. }
             | Effect::Prepare { issue: i, .. } => issue(i),
             Effect::CheckReady { event } => self.decides(&self.stream(event)),
-            Effect::StopAgent { agent } => self.decides(&self.agent_stream(agent)),
+            Effect::ResumeAgent { agent } => self.decides_manual_agent(agent),
+            Effect::StopAgent { agent } => self.looks_after(agent),
             Effect::Investigate { .. }
             | Effect::File { .. }
             | Effect::Analyse { .. }
@@ -162,7 +163,26 @@ impl World {
     /// Whether this daemon looks after `agent`: nudges it, stops it and
     /// continues it after a usage limit.
     pub fn looks_after(&self, agent: &crate::ids::AgentId) -> bool {
-        self.decides(&self.agent_stream(agent))
+        if self.agents.get(agent).is_some_and(|a| a.by_person) {
+            self.decides_manual_agent(agent)
+        } else {
+            self.decides(&self.agent_stream(agent))
+        }
+    }
+
+    fn decides_manual_agent(&self, agent: &crate::ids::AgentId) -> bool {
+        let stream = self.agent_stream(agent);
+        if self.decides(&stream) {
+            return true;
+        }
+        let Stream::Issue(issue) = &stream else {
+            return false;
+        };
+        self.issues
+            .get(issue)
+            .is_some_and(|i| i.stage == crate::model::Stage::Done)
+            && self.writes(&stream)
+            && self.decides(&Stream::Project(issue.project.clone()))
     }
 
     /// The stops this daemon owes for agents it started on a stream another

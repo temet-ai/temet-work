@@ -307,7 +307,7 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 | NavNote | small muted text after a name, such as what a folded project holds | |
 | LooseProjects | the projects in no area, after the cards | |
 | RailArea, RailCell | the rail: each area's project tiles in a column, a rule between areas, each tile in a cell with its WaitingCount's icon | |
-| TerminalView | not built yet: an agent's terminal screen, read only, in the mono face | |
+| TerminalView | an agent's read-only terminal screen in the code face, preserving lines and columns with scrolling | Text |
 
 ## Composites
 
@@ -337,7 +337,8 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 | StageCounts | no longer on the Project page: the board's column heads say their counts. Every stage in the daemon's order with how many issues are at it | |
 | IssueCard | an issue as a card on a StageBoard: its key, its title up to three lines, on a line of their own the live agents on it, each a tag with its state, or the Stop icon and its name in the attention colour when a person stopped it, so the board shows which issues are being worked on; in its foot its open decisions as one phrase in the quiet text ("11 decisions"), which ticks when the count changes, and how long ago it changed; `selected`, the selected wash with a line above and below; a click, Enter or Space opens it; `menu`, its actions behind a button at the top right, shown on the card under the pointer, on the selected card and while the menu is open, closed by a click on it, a press outside or an item that has done its work; `movable`, dragged to another stage; `onAgentDrop`, an agent dropped on it, "Drop to assign" in its foot while one is over it. An agent's tag joins its line from the left edge and leaves back to it. | Tag, StatusTag, Button, Popover, IssueActions, Card, Text |
 | StageBoard | issues as a board: a column per stage with its StageTag and how many issues it holds across the lanes, which ticks when a card moves, a stage with no issue in any lane a narrow column with its icon and the tooltip "refining: no issues"; a lane per milestone, its plus or minus, name and note ("5 issues · 11 decisions on 3 issues · no group takes it" while closed) kept at the board's left edge while it scrolls sideways; a closed lane shows its count per stage; a cell past `limit` (4) shows "Show N more" and then "Show fewer"; a card dragged to another stage of its own lane calls `onMove`, the cells that take it outlined while it is dragged; an agent dropped on a card calls `onAssign`; every card has the same `menu`. The column heads stay at the top while the main column scrolls, drawn again over the cards. `pane_over`, the window's own: the pane lies over the board's right, so the board keeps its width and gains room after its columns as wide as the pane, and a selected card the pane would cover scrolls beside it, the board stopping only where a column starts, measured against where the pane comes to rest. It moves like this: a moved card travels from where it was let go, or from its old cell, over the others, which make room; a column that gains its first card or loses its last eases to its width; a closing lane's cards and those Show fewer hides close upward, then what is below moves up; an opening lane's cards and those Show N more adds arrive once what is below has moved down. | IssueCard, Button, StageTag, Tooltip, Icon, BoardCell, ColumnHead, LaneHead |
-| AgentPane | not built yet: the side pane for an agent: its role, state, terminal and decisions | Heading, StatusTag, TerminalView, DecisionRow |
+| AgentsCard | an issue's agents, live and urgent first, with runtime, machine, model, effort, age and StateMark; hover actions Go to session, Stop and Resume | CutPanel, Heading, Text, StateMark, Button |
+| AgentPane | the side pane for an agent: its role, StateMark and state word, machine, runtime, model, effort, terminal and decisions; Back to its issue | Heading, StateMark, PropertyList, TerminalView, DecisionRow |
 
 ## Pages
 
@@ -380,3 +381,15 @@ request, beside the main workspace's job. Run the app's tests locally with
 | Add project asks the questions of `files::QUESTIONS` that `add` asks, in their order, each field labelled with its question and helped by its key's comment in `files::KEYS` (the core's own strings), and sends the answers `add` takes | `app/tests/add_project.rs`; drawn, with the commands it sends, in `app/tests/clicks.rs` | built |
 | Each edit in Manage, and Remove project in a project heading's menu, sends one `Command::Machine` with the change, and the daemon's answer or refusal shows in a Toast | `app/tests/clicks.rs` | built |
 | StageSquare (all stages in each look, and each moving mark at 0, 25, 50 and 75% of its cycle) and StateMark (each state), then StageTag, Tag, CheckList, CutPanel, TextArea, InputGroup, RadioGroup, RefineDialog, DecisionRow, IssueCard, StageBoard and AgentRow each on the page ground in each theme at 1440 px, AgentRow also 760 px wide with its series and gauge dropped: the `part-` shots (`part-temet-stagetag--all-stages-dark`; a name such as `part-temet-agentrow` asks for every shot it begins) | the same command | built; compared by eye |
+
+The issue pane's Agents card lists its live agents first, with those needing a person before
+working and idle sessions, followed by ended sessions. Rows show runtime, name, machine,
+model, effort, start age and StateMark. Hover reveals Go to session and Stop for a live
+agent, or Resume for an ended agent. The card is absent when the issue has no agents.
+Go to session on the card or a live run opens AgentPane in the issue pane's place. It reads
+`screen` at open and each second while the window is active, with at most one read pending.
+Closing the pane cancels the timer. A failed read keeps the last screen and displays its
+reason. Resume shows the daemon's answer in a toast, with danger intent for a refusal.
+
+The agent fixtures are `live-dark-1440-agents-card`, `live-dark-1440-agent-pane`,
+`live-light-1440-agents-card` and `live-light-1440-agent-pane`.

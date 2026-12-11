@@ -803,6 +803,12 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         })
         .collect();
     IssueDetail {
+        agents: view
+            .agents
+            .iter()
+            .filter(|a| a.issue.as_deref() == Some(issue.id.as_str()))
+            .cloned()
+            .collect(),
         choices: issue.choices.clone(),
         offers: issue.offers.clone(),
         id: temet_work_core::ids::IssueId::parse(&issue.id),

@@ -876,8 +876,12 @@ pub enum Command {
         /// know reads as [`StageWord::Unknown`] and is refused.
         stage: StageWord,
     },
-    /// A person stops one agent: its terminal is stopped, and no agent starts
-    /// on its issue until a person starts the issue again ([`Command::Start`]).
+    /// A person resumes an ended agent on its original machine.
+    ResumeAgent {
+        /// The ended agent whose session to resume.
+        agent: AgentId,
+    },
+    /// A person stops one agent and prevents new starts on its issue.
     Stop {
         /// The agent.
         agent: AgentId,
@@ -1074,6 +1078,7 @@ impl Command {
             | Self::Scores { .. }
             | Self::BuildCases { .. }
             | Self::Cases { .. }
+            | Self::ResumeAgent { .. }
             | Self::Stop { .. } => None,
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
@@ -2679,6 +2684,15 @@ impl World {
             | Command::ResumeMilestone { .. }
             | Command::StopMilestone { .. }
             | Command::CancelMilestoneAt { .. } => self.check_milestone_run(by, command)?,
+            Command::ResumeAgent { agent } => {
+                if by.is_some() {
+                    return Err("resume_agent is a person's command".into());
+                }
+                self.launch_resume(agent)?;
+                Event::AgentResumeAsked {
+                    agent: agent.clone(),
+                }
+            }
             Command::Stop { agent } => {
                 if let Some(by) = by {
                     return Err(format!(

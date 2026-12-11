@@ -48,6 +48,7 @@ temet-work replay --cases PROJECT[:holdout] --stage STAGE --variant FILE --budge
                                             --runner herdr|tmux, --asked-by person|gate:ID,
                                             --chain (also every stage after STAGE)
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
+temet-work resume-agent AGENT               a person's: resume an ended session on its original machine
 temet-work screen AGENT                     what an agent's terminal shows now
 temet-work change ISSUE [PROJECT] [--by-commit]
                                             each open pull request of the issue whole, from
@@ -1050,10 +1051,13 @@ pub fn request_in_session(
         "resume" => Command::Resume,
         "project" | "group" | "agent" => machine_command(name, args)?,
         "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
-        "stop" | "start" if args.len() != 2 => {
-            let what = if name == "stop" { "AGENT" } else { "ISSUE" };
+        "stop" | "start" | "resume-agent" if args.len() != 2 => {
+            let what = if name != "start" { "AGENT" } else { "ISSUE" };
             return Err(format!("{name} takes exactly one {what}\n\n{USAGE}"));
         }
+        "resume-agent" => Command::ResumeAgent {
+            agent: AgentId::new(arg(1, "AGENT")?),
+        },
         "stop" => Command::Stop {
             agent: AgentId::new(arg(1, "AGENT")?),
         },
@@ -1873,6 +1877,15 @@ pub(crate) mod tests {
 
     fn stop_and_start_each_take_exactly_one_argument_and_are_in_the_usage() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
+        assert_eq!(
+            read("resume-agent carrot"),
+            Ok(Command::ResumeAgent {
+                agent: AgentId::new("carrot")
+            })
+        );
+        assert!(read("resume-agent").is_err());
+        assert!(read("resume-agent carrot angua").is_err());
+
         assert_eq!(
             read("stop author-3"),
             Ok(Command::Stop {

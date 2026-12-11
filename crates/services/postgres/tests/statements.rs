@@ -98,6 +98,11 @@ fn each_method_sends_one_statement(db: &Db) {
     sent("a read of one issue", &mut || {
         block_on(store.issue(store::core::ids::IssueId::new("ankh", "12"))).expect("a read");
     });
+    sent("an agent's issue", &mut || {
+        let issue = block_on(store.agent_issue(store::core::ids::AgentId::new("author-1")))
+            .expect("agent lookup");
+        assert_eq!(issue, Some(store::core::ids::IssueId::new("ankh", "12")));
+    });
     let watch = store::core::ids::IssueId::new("ankh", "12");
     sent("a read of an issue's notes", &mut || {
         block_on(store.notes(watch.clone(), None, None, None)).expect("a read");

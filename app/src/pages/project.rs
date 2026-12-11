@@ -72,6 +72,7 @@ use crate::pages::part::{Build, Counts, Part, Slot};
 use crate::runs;
 use crate::stages::CardIssue;
 
+mod agent;
 mod card;
 mod editor;
 mod list;
@@ -216,6 +217,7 @@ pub struct IssueFact {
 /// data for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IssueDetail {
+    pub agents: Vec<temet_work_core::view::Agent>,
     pub choices: Vec<temet_work_core::role_choice::RoleChoice>,
     pub offers: Vec<temet_work_core::role_choice::Offer>,
     /// The issue as the daemon's commands name it; none when there is no daemon to send to.
@@ -495,6 +497,11 @@ pub struct Project {
     card_for: Option<SharedString>,
     /// The card's read armed for the end of its second.
     card_timer: Option<Task<()>>,
+    agent_pane: Option<crate::composites::issues::agent_pane::AgentPane>,
+    screen_timer: Option<Task<()>>,
+    screen_generation: u64,
+    window_active: bool,
+    activation: Option<gpui::Subscription>,
     /// The focus of the selected issue's actions button.
     actions_focus: Option<FocusHandle>,
     /// The RefineDialog, while it is open.
@@ -593,6 +600,11 @@ impl Project {
             cards: HashMap::new(),
             card_for: None,
             card_timer: None,
+            agent_pane: None,
+            screen_timer: None,
+            screen_generation: 0,
+            window_active: true,
+            activation: None,
             actions_focus: None,
             refining: None,
             adding: None,
@@ -640,6 +652,21 @@ impl Project {
         self.dirty = true;
         self.blank = view.is_none();
         self.view = view.unwrap_or_default();
+        if let Some(pane) = &mut self.agent_pane {
+            let agent = self
+                .selected
+                .as_ref()
+                .and_then(|key| self.view.details.get(key))
+                .and_then(|detail| detail.agents.iter().find(|a| a.id == pane.agent.id));
+            if let Some(agent) = agent {
+                pane.agent = agent.clone();
+                if agent.state == temet_work_core::view::StateWord::Ended {
+                    self.screen_timer = None;
+                }
+            } else {
+                self.back_to_issue();
+            }
+        }
         self.settle_runs();
         if !self.blank && !self.opened {
             self.opened = true;
@@ -961,6 +988,7 @@ impl Project {
         if self.selected.as_ref() == Some(key) && self.tab == tab {
             return false;
         }
+        self.back_to_issue();
         self.selected = Some(key.clone());
         self.run.page = None;
         self.tab = tab;
@@ -971,6 +999,7 @@ impl Project {
 
     /// Closes the pane.
     pub fn close(&mut self) {
+        self.back_to_issue();
         self.selected = None;
         self.run.page = None;
         self.previous = None;
@@ -1816,6 +1845,7 @@ struct RowFacts {
 /// actions menu is open, and the issue the pane held before while it closes.
 #[derive(Clone, PartialEq)]
 struct PaneFacts {
+    agent: Option<crate::composites::issues::agent_pane::AgentPane>,
     issue: IssueSummary,
     detail: IssueDetail,
     card: Option<PaneCard>,
@@ -2171,6 +2201,7 @@ impl Project {
                 (before.clone(), detail, card, tab)
             });
         Some(PaneFacts {
+            agent: self.agent_pane.clone(),
             issue: issue.clone(),
             detail: view.details.get(&issue.key).cloned().unwrap_or_default(),
             card: self.pane_card(&issue.key, now_ms),
@@ -3191,7 +3222,33 @@ fn groups_build(page: WeakEntity<Project>) -> Build<Vec<GroupListGroup>> {
 
 /// The pane of the issue open in it, and the one it held before closing as it opens.
 fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts> {
-    Rc::new(move |f: &PaneFacts, _: &mut Window, _: &mut App| {
+    Rc::new(move |f: &PaneFacts, _: &mut Window, cx: &mut App| {
+        if let Some(agent) = &f.agent {
+            let back = page.clone();
+            let close = page.clone();
+            return agent
+                .draw(
+                    &f.issue.key,
+                    f.detail.decisions.as_deref().unwrap_or_default(),
+                    move |_, cx| {
+                        back.update(cx, |p, cx| {
+                            p.back_to_issue();
+                            p.changed(cx);
+                        })
+                        .ok();
+                    },
+                    move |_, cx| {
+                        close
+                            .update(cx, |p, cx| {
+                                p.close();
+                                p.changed(cx);
+                            })
+                            .ok();
+                    },
+                    cx,
+                )
+                .into_any_element();
+        }
         let pane = issue_pane(
             &page,
             &f.issue,
@@ -3272,7 +3329,43 @@ fn issue_pane(
             }
         })
         .collect();
+    let agents = (!detail.agents.is_empty()).then(|| {
+        let action = page.clone();
+        let stop = page.clone();
+        crate::composites::issues::agents_card::AgentsCard::new(
+            detail.agents.clone(),
+            move |id, ended, _, cx| {
+                if live.is_some() {
+                    action
+                        .update(cx, |p, cx| {
+                            if ended {
+                                p.resume_agent(id, cx);
+                            } else {
+                                p.go_to_session(id, cx);
+                            }
+                        })
+                        .ok();
+                }
+            },
+            move |id, _, cx| {
+                if live.is_some() {
+                    stop.update(cx, |p, cx| {
+                        p.send(
+                            Command::Stop {
+                                agent: AgentId::new(id),
+                            },
+                            None,
+                            cx,
+                        );
+                        p.changed(cx);
+                    })
+                    .ok();
+                }
+            },
+        )
+    });
     let mut pane = IssuePane::new(issue.key.clone(), issue.title.clone(), issue.stage)
+        .agents(agents)
         .round(Some(detail.round))
         .here(true)
         .facts(facts)
@@ -3362,7 +3455,11 @@ fn stages_card(
         page.clone(),
         page.clone(),
     );
+    let sessions = page.clone();
     stages
+        .on_session(move |id, _, cx| {
+            sessions.update(cx, |p, cx| p.go_to_session(id, cx)).ok();
+        })
         .on_row(move |stage, _, cx| {
             rows.update(cx, |p, cx| {
                 p.toggle_stage(stage);
@@ -3413,7 +3510,13 @@ pub fn renders() -> usize {
 }
 
 impl Render for Project {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.activation.is_none() {
+            self.window_active = window.is_window_active();
+            self.activation = Some(cx.observe_window_activation(window, |page, window, _| {
+                page.window_active = window.is_window_active();
+            }));
+        }
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.card_reads(cx);
         if self.dirty || self.parts.nav.is_none() {

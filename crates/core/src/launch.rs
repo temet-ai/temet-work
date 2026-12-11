@@ -200,6 +200,9 @@ pub struct Resume {
     /// to a fresh start. Empty for any other resume.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<u32>,
+    /// Whether a person requested this resume; a failed check starts nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_person: bool,
 }
 
 /// How the part that runs terminals starts an agent whose launch names a

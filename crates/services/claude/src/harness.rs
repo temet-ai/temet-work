@@ -1069,6 +1069,7 @@ mod tests {
 
     fn resume() -> ::harness::Resume {
         ::harness::Resume {
+            by_person: false,
             from: ::harness::AgentId::new("author-1"),
             session_id: SESSION.into(),
             message: "carry on".into(),

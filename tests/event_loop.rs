@@ -964,6 +964,69 @@ fn a_follower_hears_a_lease_that_was_not_renewed_lapse() {
     assert_eq!(now, Reply::Leases { leases: vec![] });
 }
 
+#[cfg(feature = "store")]
+fn an_archived_agents_issue_is_read_once_before_resume_is_validated() {
+    use store::Store;
+    use temet_work_core::ids::{AgentId, IssueId};
+    use temet_work_core::model::AgentState;
+    let mut events = store::tests::batches();
+    events.push(vec![
+        Event::AgentChanged {
+            agent: AgentId::new("author-1"),
+            state: AgentState::Ended,
+            lost: false,
+        },
+        Event::AgentChanged {
+            agent: AgentId::new("reviewer-1"),
+            state: AgentState::Ended,
+            lost: false,
+        },
+        Event::IssueSynced {
+            issue: IssueId::new("ankh", "12"),
+            title: "The Watch clock".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            closed: true,
+        },
+    ]);
+    let fake = store::Fake::default();
+    store::block_on(fake.commit(store::tests::made(events).0)).unwrap();
+    let world = store::tests::loaded(&fake).unwrap();
+    assert!(!world.agents.contains_key(&AgentId::new("author-1")));
+    let at = path("resume-archived");
+    start_kept(
+        &at,
+        world,
+        vec![],
+        temet_work::Keep::store(Arc::new(fake.clone())),
+    );
+    for id in ["author-1", "author-1", "missing"] {
+        let (reply, _) = timed(
+            &at,
+            Command::ResumeAgent {
+                agent: AgentId::new(id),
+            },
+        );
+        let Reply::Refused { why } = reply else {
+            panic!("{reply:?}")
+        };
+        assert!(
+            if id == "missing" {
+                why.contains("no such stored agent")
+            } else {
+                why.contains("runtime is unknown")
+            },
+            "{id}: {why}"
+        );
+    }
+    assert_eq!(
+        fake.agent_reads(),
+        2,
+        "one lookup for the archived agent, none once loaded, one for the unknown agent"
+    );
+}
+
 #[test]
 fn requests_are_answered_while_parts_work() {
     each::cases!(
@@ -972,6 +1035,8 @@ fn requests_are_answered_while_parts_work() {
         requests_that_only_read_are_answered_without_a_flush_and_a_change_flushes,
         news_a_part_is_woken_for_reaches_the_world_at_once_and_without_a_wake_waits,
         a_daemon_with_no_store_refuses_a_record_it_could_not_read_back,
+        #[cfg(feature = "store")]
+        an_archived_agents_issue_is_read_once_before_resume_is_validated,
     );
 }
 

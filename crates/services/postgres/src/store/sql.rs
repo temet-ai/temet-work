@@ -22,6 +22,9 @@ pub const CLAIMS: &str = include_str!("../../sql/claims.sql");
 /// Renews the claims a daemon holds.
 pub const RENEW: &str = include_str!("../../sql/renew.sql");
 
+/// The issue of one agent, including an ended agent.
+pub const AGENT_ISSUE: &str = include_str!("../../sql/agent_issue.sql");
+
 /// One issue's rows, done or not.
 pub const ISSUE: &str = include_str!("../../sql/issue.sql");
 /// Deletes a thousand state changes of agents of issues done long enough ago.
@@ -68,6 +71,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("cases", CASES),
     ("case", CASE),
     ("issue", ISSUE),
+    ("agent_issue", AGENT_ISSUE),
     ("prune_agent_changes", PRUNE_AGENT_CHANGES),
     ("prune_writes", PRUNE_WRITES),
     ("statements", STATEMENTS),

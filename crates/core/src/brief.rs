@@ -783,6 +783,17 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
     ))
 }
 
+/// What an ended agent is told when a person starts its session again.
+pub fn resumed_by_person(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -> String {
+    marked(format_args!(
+        "A person started your session again. You are the {role} of {issue}, now in place of \
+         {from}. Carry on from where you were and answer what the person asks. Read \
+         `temet-work thread {issue}` and `temet-work notes {issue} --after N`, with the N \
+         the last notes you read ended with, or `temet-work notes {issue}` when you have no N.",
+        role = role.name(),
+    ))
+}
+
 /// What a message from another agent of its issue (`temet-work tell`) looks
 /// like when it reaches an agent: headed with the sender's role and id, and
 /// followed by the command that answers it.

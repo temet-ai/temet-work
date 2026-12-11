@@ -445,3 +445,31 @@ pub fn stages_runs() -> Vec<StageRuns> {
         },
     ]
 }
+
+/// The issue pane's working, blocked and ended sessions.
+pub fn agents_project_view() -> ProjectView {
+    let mut view = stages_view();
+    view.agents = [
+        ("vimes", "working", "author"),
+        ("angua", "blocked", "reviewer"),
+        ("carrot", "ended", "refiner"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(n, (id, state, role))| {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "group": "watch", "role": role, "issue": "watch#14",
+            "machine": "pseudopolis", "folder": null, "state": state, "state_text": state,
+            "started": n + 1, "started_ms": NOW_MS - (n as u64 + 1) * 60_000,
+            "runtime": "claude", "model": "sonnet", "effort": "high"
+        }))
+        .expect("sample agent")
+    })
+    .collect();
+    for d in &mut view.decisions {
+        d.by = temet_work_core::ids::AgentId::new("vimes");
+    }
+    view_map::project_view(&view, None, NOW_MS).expect("the sample has a project")
+}
+
+pub const AGENT_SCREEN: &str = "Night Watch · pseudopolis\n\n  Checking the rota for Hogswatch\n  ✓ Day watch        8 shifts\n  ✓ Night watch     12 shifts\n\n  cargo nextest run -p watch\n  PASS  watch::rota::covers_each_shift\n\n> ";

@@ -148,6 +148,28 @@ impl Keep {
         *self.retention.lock().unwrap_or_else(|e| e.into_inner()) = Some((agent_changes, writes));
     }
 
+    /// The stored issue and its objects for an agent absent from the live world.
+    pub fn agent_rows(
+        &self,
+        agent: temet_work_core::ids::AgentId,
+    ) -> Kept<Option<(temet_work_core::ids::IssueId, Loaded)>> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            return Box::pin(async move {
+                let Some(issue) = store.agent_issue(agent).await.map_err(|e| e.to_string())? else {
+                    return Ok(None);
+                };
+                let rows = store
+                    .issue(issue.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Some((issue, rows)))
+            });
+        }
+        let _ = agent;
+        Box::pin(async { Ok(None) })
+    }
+
     /// The issue `id`'s objects, its plan and rounds included, as the store
     /// keeps them; none without a store.
     pub fn issue(&self, id: temet_work_core::ids::IssueId) -> Kept<Option<Loaded>> {

@@ -826,6 +826,10 @@
     "Resume": {
       "description": "The session a new agent is to carry on: that of an agent of the same role\non the same issue, for interrupted work, a later round or a message.",
       "properties": {
+        "by_person": {
+          "description": "Whether a person requested this resume; a failed check starts nothing.",
+          "type": "boolean"
+        },
         "from": {
           "$ref": "#/$defs/AgentId",
           "description": "The earlier agent whose session is resumed."

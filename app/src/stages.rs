@@ -496,6 +496,17 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
                         .collect::<Vec<_>>(),
                 );
                 RunRowFacts {
+                    agent: r
+                        .agent
+                        .as_ref()
+                        .filter(|id| {
+                            running
+                                && issue
+                                    .agents
+                                    .iter()
+                                    .any(|a| a.id == id.0 && a.state != StateWord::Ended)
+                        })
+                        .map(|id| s(id.0.clone())),
                     id: s(format!("{}-{n}", word.name())),
                     stage: s(name),
                     stage_name: s(name),
@@ -828,6 +839,18 @@ fn workflow_card(
                         .collect::<Vec<_>>(),
                 );
                 RunRowFacts {
+                    agent: st
+                        .agent
+                        .as_ref()
+                        .filter(|id| {
+                            going
+                                && issue
+                                    .agents
+                                    .iter()
+                                    .any(|a| &a.id == *id && a.state != StateWord::Ended)
+                        })
+                        .cloned()
+                        .map(s),
                     id: s(format!("{key}-{n}")),
                     stage: s(key.clone()),
                     stage_name: s(name.clone()),
