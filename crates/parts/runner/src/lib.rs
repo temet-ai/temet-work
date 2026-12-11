@@ -3822,7 +3822,7 @@ fn daemon_env(
             format!("ssh://{host}{socket}"),
         )]);
     }
-    let mut env = Vec::new();
+    let mut env = vec![(DAEMON_VAR.to_string(), String::new())];
     if let Some(dir) = programs {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));
@@ -8062,7 +8062,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_elsewhere_reaches_the_daemon_over_ssh_and_a_local_one_keeps_its_environment() {
+    fn an_agent_elsewhere_uses_ssh_and_a_local_one_overrides_the_runners_daemon_address() {
         let (starts, problem) = start_on("mac", Some("omit"));
         assert_eq!(problem, None);
         let env = env_of(&starts[0]);
@@ -8078,7 +8078,7 @@ mod tests {
         assert_eq!(problem, None);
         let env = env_of(&starts[0]);
         assert_eq!(starts[0].machine, None);
-        assert!(!env.contains_key("TEMET_WORK_DAEMON"), "{env:?}");
+        assert_eq!(env.get("TEMET_WORK_DAEMON"), Some(&""), "{env:?}");
         assert!(env["PATH"].contains(':'), "{env:?}");
         assert!(env.contains_key("TEMET_WORK_AGENT"));
 
@@ -8136,6 +8136,16 @@ mod tests {
             )])
         );
         let env = daemon_env(None, None, Some(Path::new("/opt/watch/bin"))).expect("env");
+        assert!(env.contains(&(DAEMON_VAR.to_string(), String::new())));
+        let inherited = BTreeMap::from([(
+            DAEMON_VAR.to_string(),
+            "ssh://ankh/run/watch/daemon.sock".to_string(),
+        )]);
+        for programs in [None, Some(Path::new("/opt/watch/bin"))] {
+            let mut child = inherited.clone();
+            child.extend(daemon_env(None, None, programs).expect("local"));
+            assert_eq!(child[DAEMON_VAR], "", "programs={programs:?}");
+        }
         assert!(
             env.contains(&(
                 "TEMET_WORK_BIN".to_string(),

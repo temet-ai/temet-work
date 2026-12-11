@@ -888,6 +888,10 @@ The daemon tells an agent's command from a person's by what the request carries,
 reading the process that sent it, so the same rule holds on the local socket, through the
 SSH relay and over TCP, on Linux and on macOS.
 
+A local agent receives an empty `TEMET_WORK_DAEMON` and the daemon's socket path, so an
+address inherited from the terminal service cannot send its commands to another daemon.
+An agent on another machine receives the SSH address of the daemon that started it.
+
 The runner part makes each agent a secret when it starts it, puts it in the
 agent's environment, and records only its SHA-256 digest, in `AgentStarted`. The part
 reads 256 random bits from the system once, when it is made, and each secret is the

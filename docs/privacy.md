@@ -20,6 +20,9 @@ failing account and its last error line in `status` and the view sent to clients
 
 ## Where it sends data
 
+Local agent programs receive `TEMET_WORK_DAEMON` as an empty value, selecting the local
+socket even when the terminal service inherited an address for another daemon.
+
 A stage file's `model` and `effort` can supply the values sent to an agent's runtime and
 kept in its `AgentStarted` event. The stage file remains in the project's existing `flow`
 setting. Rejected values appear in Problems with the stage, role, group and runtime.
