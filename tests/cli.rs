@@ -177,7 +177,7 @@ fn version_prints_the_version_and_build_help_lists_it_and_the_reads_and_a_wrong_
         "{text}"
     );
     for form in [
-        "temet-work change ISSUE [PROJECT] [--by-commit]",
+        "temet-work change ISSUE [PROJECT] [--by-commit|--json]",
         "temet-work show PROJECT PATH [--at ISSUE|COMMIT]",
         "temet-work search PROJECT PATTERN [--at ISSUE|COMMIT]",
         "temet-work ci ISSUE",
