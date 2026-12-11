@@ -1885,10 +1885,12 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
     use temet_work_core::Reply;
     use temet_work_core::ids::ProjectId;
 
-    let mut events = Vec::new();
+    let mut loaded = temet_work_core::objects::Loaded::default();
+    let mut applied = 0;
     for district in 0..20 {
+        let mut world = World::default();
         let project = format!("district-{district:02}");
-        events.push(Event::ProjectAdded {
+        world.apply(&Event::ProjectAdded {
             project: ProjectId::new(&project),
             tracker: "fake".into(),
             name: format!("ankh-morpork/{project}"),
@@ -1896,7 +1898,7 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
             repo: None,
         });
         for key in 1..=50 {
-            events.push(Event::IssueSynced {
+            world.apply(&Event::IssueSynced {
                 issue: IssueId::new(&project, key.to_string()),
                 title: format!("Count the lamps of {project} lane {key}"),
                 milestone: None,
@@ -1905,11 +1907,16 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
                 closed: false,
             });
         }
+        applied += world.applied;
+        loaded.objects.extend(world.objects().objects);
     }
-    let mut world = World::default();
-    for event in &events {
-        world.apply(event);
-    }
+    loaded.objects.insert(
+        temet_work_core::objects::ObjectKey::Applied,
+        temet_work_core::objects::Object::Applied(applied),
+    );
+    let world = World::from_loaded(loaded, Default::default());
+    assert_eq!(world.projects.len(), 20);
+    assert_eq!(world.issues.len(), 1_000);
     let mut host = Host::new(world, Vec::new());
     let mut answer = |command| {
         socket::answer(&mut host, 1, &Request::new(None, command), &Peer::Person).expect("answer")
@@ -4008,7 +4015,7 @@ mod reads {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// A bare origin for city/ankh: main with a README, and pull request 57
+    /// A bare origin for ankh-morpork/watch: main with a README, and pull request 57
     /// adding a clock. Gives the origin and the first commit's id.
     fn origin(dir: &Path) -> (PathBuf, String) {
         let bare = dir.join("ankh.git");
@@ -4046,13 +4053,8 @@ mod reads {
         (bare, first)
     }
 
-    /// A host whose code-host part keeps its copies under `dir` and reads
-    /// city/ankh from `bare`, with ankh#1 in review on pull request 57, whose
-    /// rust check failed.
-    fn host(dir: &Path, bare: &Path) -> Host {
-        host_named(dir, bare, "ankh", "city/ankh", "1")
-    }
-
+    /// A host whose tracker and code-host fakes serve one issue on pull request 57,
+    /// with a failed check and code copies under `dir`.
     fn host_named(dir: &Path, bare: &Path, project: &str, repo: &str, key: &str) -> Host {
         let mut w = World::default();
         w.apply(&Event::ProjectAdded {
@@ -4195,37 +4197,33 @@ mod reads {
         }
     }
 
-    /// A folder of one check's own inside `root`, for its copies and socket.
-    fn own(root: &Path, name: &str) -> PathBuf {
-        let dir = root.join(name);
-        std::fs::create_dir_all(&dir).expect("check folder");
-        dir
-    }
-
     #[test]
     fn reads_answer_on_the_socket_and_through_the_command_line_from_one_origin() {
         let root = scratch("reads");
         let (bare, first) = origin(&root);
-        pane_reads_answer_json(&root, &bare);
-        eprintln!("check: each_read_answers_a_json_request_on_the_socket");
-        each_read_answers_a_json_request_on_the_socket(&root, &bare, &first);
-        eprintln!("check: a_note_sent_twice_with_one_id_is_recorded_once_and_read_back");
-        a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(&root, &bare);
-        eprintln!("check: the_command_line_prints_each_read_and_exits_1_on_a_refusal");
-        the_command_line_prints_each_read_and_exits_1_on_a_refusal(&root, &bare);
-    }
-
-    fn pane_reads_answer_json(root: &Path, bare: &Path) {
-        use store::Store;
-        use temet_work_core::{Command, Peer, Request};
-        let issue = IssueId::new("ankh-morpork/watch", "12");
         let mut host = host_named(
-            &own(root, "pane"),
-            bare,
-            &issue.project.0,
+            &root,
+            &bare,
+            "ankh-morpork/watch",
             "ankh-morpork/watch",
             "12",
         );
+        let path = root.join("daemon.sock");
+        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
+        eprintln!("check: each_read_answers_a_json_request_on_the_socket");
+        each_read_answers_a_json_request_on_the_socket(&mut host, &path, &requests, &first);
+        eprintln!("check: the_command_line_prints_each_read_and_exits_1_on_a_refusal");
+        the_command_line_prints_each_read_and_exits_1_on_a_refusal(&mut host, &path, &requests);
+        eprintln!("check: a_note_sent_twice_with_one_id_is_recorded_once_and_read_back");
+        a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(&mut host, &path, &requests);
+        eprintln!("check: pane_reads_answer_json");
+        pane_reads_answer_json(host);
+    }
+
+    fn pane_reads_answer_json(mut host: Host) {
+        use store::Store;
+        use temet_work_core::{Command, Peer, Request};
+        let issue = IssueId::new("ankh-morpork/watch", "12");
         let fake = store::Fake::default();
         for n in 0..60 {
             let _ = host.handle(
@@ -4347,22 +4345,23 @@ mod reads {
         });
     }
 
-    fn each_read_answers_a_json_request_on_the_socket(root: &Path, bare: &Path, first: &str) {
-        let dir = own(root, "json");
-        let mut host = host(&dir, bare);
-        let path = dir.join("daemon.sock");
-        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
+    fn each_read_answers_a_json_request_on_the_socket(
+        host: &mut Host,
+        path: &Path,
+        requests: &std::sync::mpsc::Receiver<socket::Pending>,
+        first: &str,
+    ) {
         let lines = [
-            r#"{"by":null,"command":{"command":"change","issue":{"project":"ankh","key":"1"}}}"#.to_string(),
-            r#"{"by":null,"command":{"command":"show","project":"ankh","path":"clock.rs","at":{"issue":{"project":"ankh","key":"1"}}}}"#.into(),
+            r#"{"by":null,"command":{"command":"change","issue":{"project":"ankh-morpork/watch","key":"12"}}}"#.to_string(),
+            r#"{"by":null,"command":{"command":"show","project":"ankh-morpork/watch","path":"clock.rs","at":{"issue":{"project":"ankh-morpork/watch","key":"12"}}}}"#.into(),
             format!(
-                r#"{{"by":null,"command":{{"command":"search","project":"ankh","pattern":"Ankh","at":{{"commit":"{first}"}}}}}}"#
+                r#"{{"by":null,"command":{{"command":"search","project":"ankh-morpork/watch","pattern":"Ankh","at":{{"commit":"{first}"}}}}}}"#
             ),
-            r#"{"by":null,"command":{"command":"ci","issue":{"project":"ankh","key":"1"}}}"#.into(),
-            r#"{"by":null,"command":{"command":"show","project":"ankh","path":"clock.rs"}}"#.into(),
+            r#"{"by":null,"command":{"command":"ci","issue":{"project":"ankh-morpork/watch","key":"12"}}}"#.into(),
+            r#"{"by":null,"command":{"command":"show","project":"ankh-morpork/watch","path":"clock.rs"}}"#.into(),
         ];
         let client = {
-            let path = path.clone();
+            let path = path.to_path_buf();
             std::thread::spawn(move || {
                 lines
                     .iter()
@@ -4377,7 +4376,7 @@ mod reads {
                     .collect::<Vec<_>>()
             })
         };
-        serve(&mut host, &requests, 5);
+        serve(host, requests, 5);
         let replies = client.join().expect("client");
         let done = |r: &Reply| match r {
             Reply::Done { text } => text.clone(),
@@ -4385,7 +4384,9 @@ mod reads {
         };
         let change = done(&replies[0]);
         assert!(
-            change.starts_with("ankh (city/ankh): pull request 57, 1 commit from"),
+            change.starts_with(
+                "ankh-morpork/watch (ankh-morpork/watch): pull request 57, 1 commit from"
+            ),
             "{change}"
         );
         assert!(change.contains("+pub fn strike() -> u8 { 13 }"), "{change}");
@@ -4399,24 +4400,23 @@ mod reads {
         assert_eq!(
             replies[4],
             Reply::Refused {
-                why: "ankh (city/ankh) has no clock.rs at the default branch's head".into()
+                why: "ankh-morpork/watch (ankh-morpork/watch) has no clock.rs at the default branch's head".into()
             }
         );
         assert_eq!(host.world().applied, 2);
     }
 
-    fn a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(root: &Path, bare: &Path) {
-        let dir = own(root, "note");
-        let mut host = host(&dir, bare);
-        let path = dir.join("daemon.sock");
-        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
-        let note = r#"{"by":null,"person":"PERSON","command":{"command":"note","issue":{"project":"ankh","key":"1"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#
+    fn a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(
+        host: &mut Host,
+        path: &Path,
+        requests: &std::sync::mpsc::Receiver<socket::Pending>,
+    ) {
+        let note = r#"{"by":null,"person":"PERSON","command":{"command":"note","issue":{"project":"ankh-morpork/watch","key":"12"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#
             .replace("PERSON", super::PERSON);
-        let notes =
-            r#"{"by":null,"command":{"command":"notes","issue":{"project":"ankh","key":"1"}}}"#;
+        let notes = r#"{"by":null,"command":{"command":"notes","issue":{"project":"ankh-morpork/watch","key":"12"}}}"#;
         let applied = host.world().applied;
         let client = {
-            let path = path.clone();
+            let path = path.to_path_buf();
             std::thread::spawn(move || {
                 [note.as_str(), note.as_str(), notes]
                     .iter()
@@ -4431,10 +4431,11 @@ mod reads {
                     .collect::<Vec<_>>()
             })
         };
-        serve(&mut host, &requests, 3);
+        serve(host, requests, 3);
         let replies = client.join().expect("client");
         let recorded = Reply::Done {
-            text: "note 0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b is recorded on ankh#1".into(),
+            text: "note 0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b is recorded on ankh-morpork/watch#12"
+                .into(),
         };
         assert_eq!(replies[..2], [recorded.clone(), recorded]);
         assert_eq!(host.world().applied, applied + 1, "one event, not two");
@@ -4442,31 +4443,49 @@ mod reads {
             panic!("{:?}", replies[2]);
         };
         assert!(
-            text.contains("0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b finding on ankh#1")
+            text.contains("0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b finding on ankh-morpork/watch#12")
                 && text.contains("  The clock strikes thirteen"),
             "{text}"
         );
     }
 
-    fn the_command_line_prints_each_read_and_exits_1_on_a_refusal(root: &Path, bare: &Path) {
-        let dir = own(root, "cli");
-        let mut host = host(&dir, bare);
-        let path = dir.join("daemon.sock");
-        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
+    fn the_command_line_prints_each_read_and_exits_1_on_a_refusal(
+        host: &mut Host,
+        path: &Path,
+        requests: &std::sync::mpsc::Receiver<socket::Pending>,
+    ) {
         let cases: Vec<Vec<&str>> = vec![
-            vec!["change", "ankh#1", "--by-commit"],
-            vec!["show", "ankh", "", "--at", "ankh#1"],
-            vec!["search", "ankh", "strike|Ankh", "--at", "ankh#1"],
-            vec!["search", "ankh", "strike"],
-            vec!["ci", "ankh#1"],
-            vec!["show", "ankh", "clock.rs"],
-            vec!["show", "ankh", "README.md", "--at", "deadbeef"],
+            vec!["change", "ankh-morpork/watch#12", "--by-commit"],
+            vec![
+                "show",
+                "ankh-morpork/watch",
+                "",
+                "--at",
+                "ankh-morpork/watch#12",
+            ],
+            vec![
+                "search",
+                "ankh-morpork/watch",
+                "strike|Ankh",
+                "--at",
+                "ankh-morpork/watch#12",
+            ],
+            vec!["search", "ankh-morpork/watch", "strike"],
+            vec!["ci", "ankh-morpork/watch#12"],
+            vec!["show", "ankh-morpork/watch", "clock.rs"],
+            vec![
+                "show",
+                "ankh-morpork/watch",
+                "README.md",
+                "--at",
+                "deadbeef",
+            ],
             vec!["show", "lancre", "README.md"],
-            vec!["change", "ankh#2"],
+            vec!["change", "ankh-morpork/watch#2"],
         ];
         let n = cases.len();
         let client = {
-            let path = path.clone();
+            let path = path.to_path_buf();
             std::thread::spawn(move || {
                 cases
                     .into_iter()
@@ -4483,7 +4502,7 @@ mod reads {
                     .collect::<Vec<_>>()
             })
         };
-        serve(&mut host, &requests, n);
+        serve(host, requests, n);
         let out = client.join().expect("client");
         let printed = |i: usize| {
             assert_eq!(
@@ -4515,15 +4534,17 @@ mod reads {
         );
         assert_eq!(
             printed(3),
-            "no line matches strike in ankh (city/ankh) at the default branch's head\n"
+            "no line matches strike in ankh-morpork/watch (ankh-morpork/watch) at the default branch's head\n"
         );
         assert!(printed(4).contains("The output of rust's failed steps:"));
+        assert!(refused(5).contains(
+            "ankh-morpork/watch (ankh-morpork/watch) has no clock.rs at the default branch's head"
+        ));
         assert!(
-            refused(5).contains("ankh (city/ankh) has no clock.rs at the default branch's head")
+            refused(6).contains("ankh-morpork/watch (ankh-morpork/watch) has no commit deadbeef")
         );
-        assert!(refused(6).contains("ankh (city/ankh) has no commit deadbeef"));
         assert!(refused(7).contains("there is no project lancre"));
-        assert!(refused(8).contains("there is no issue ankh#2"));
+        assert!(refused(8).contains("there is no issue ankh-morpork/watch#2"));
     }
 }
 
