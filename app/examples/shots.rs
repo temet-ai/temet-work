@@ -67,7 +67,7 @@ const AGENTS_NOW_MS: u64 = 1_795_002_100_000;
 const SOCKET: &str = "/run/user/1000/temet-work.sock";
 
 /// One of the radar page's shots, as the Project page draws it: the shot's id, whether the
-/// daemon runs, and the page's View, Group by, the issue open in the pane and its tab.
+/// daemon runs, and the page's View, Group by, the issue open in the pane.
 struct PageStory {
     id: &'static str,
     running: bool,
@@ -110,7 +110,7 @@ const fn adding(id: &'static str, draft: fn() -> AddDraft) -> PageStory {
     }
 }
 
-/// The page shots, each with its View, Group by, issue and tab.
+/// The page shots, each with its View, Group by and issue.
 const PAGES: &[PageStory] = &[
     PageStory {
         mode: ViewMode::Board,
@@ -735,7 +735,7 @@ fn main() -> gpui::Result<()> {
         }
         let (mut cx, faces) = headless(theme_name)?;
         still(&mut cx);
-        let window = cx.open_window(size(px(width), px(1200.)), |window, cx| {
+        let window = cx.open_window(size(px(width), px(2200.)), |window, cx| {
             let page = cx.new(|_| {
                 let mut page = Project::new(
                     sample::pane_project_view(),

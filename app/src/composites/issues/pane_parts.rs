@@ -202,7 +202,8 @@ pub fn labels(reads: &PaneReads, detail: &IssueDetail, on: &Handler, cx: &App) -
             let checked = selected.iter().any(|l| l.name == label.name);
             let on = on.clone();
             let name = label.name.clone();
-            let disabled = reads.write_pending;
+            let disabled =
+                reads.write_pending || reads.data::<IssueRead>(ReadKind::Issue).is_none();
             picker = picker.child(
                 div()
                     .id(SharedString::from(format!("label-{name}")))
@@ -321,18 +322,20 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
                 let url = pull.url.clone();
                 body = body
                     .child(
-                        Button::new(SharedString::from(format!(
-                            "pull-{}-{}",
-                            pull.project, pull.number
-                        )))
-                        .variant(Variant::Minimal)
-                        .size(Size::Small)
-                        .text(title)
-                        .on_click(move |_, _, cx| {
-                            if let Some(url) = &url {
-                                cx.open_url(url);
-                            }
-                        }),
+                        div().flex().child(
+                            Button::new(SharedString::from(format!(
+                                "pull-{}-{}",
+                                pull.project, pull.number
+                            )))
+                            .variant(Variant::Minimal)
+                            .size(Size::Small)
+                            .text(title)
+                            .on_click(move |_, _, cx| {
+                                if let Some(url) = &url {
+                                    cx.open_url(url);
+                                }
+                            }),
+                        ),
                     )
                     .child(Text::new(TextRole::Note).child(format!(
                             "{}{}",
@@ -385,14 +388,18 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
                 .collect::<Vec<_>>()
                 .join("\n");
             for (_, f) in all.iter().take(8) {
-                body = body.child(Text::new(TextRole::Code).child(format!(
-                        "{}  +{} −{}",
-                        f.path,
-                        f.added.map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
-                        f.removed
-                            .map(|n| n.to_string())
-                            .unwrap_or_else(|| "—".into())
-                    )));
+                body = body.child(
+                    Text::new(TextRole::Note)
+                        .font_family(crate::theme::text::code_family(cx))
+                        .child(format!(
+                            "{}  +{} −{}",
+                            f.path,
+                            f.added.map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
+                            f.removed
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "—".into())
+                        )),
+                );
             }
             if all.len() > 8 {
                 body = body.child(Text::new(TextRole::Note).child(format!("+{}", all.len() - 8)));
@@ -519,20 +526,31 @@ pub fn cost_line(detail: &IssueDetail, cx: &App) -> Option<AnyElement> {
             .filter_map(|a| a.usage.as_ref())
             .map(|u| u.tokens)
             .sum::<u64>();
-    let cents: u64 = detail.used.iter().filter_map(|u| u.cost_cents).sum::<u64>()
-        + live
-            .iter()
-            .filter_map(|a| a.usage.as_ref().and_then(|u| u.cost_cents))
-            .sum::<u64>();
+    let costs: Vec<_> = detail
+        .used
+        .iter()
+        .filter_map(|u| u.cost_cents)
+        .chain(
+            live.iter()
+                .filter_map(|a| a.usage.as_ref().and_then(|u| u.cost_cents)),
+        )
+        .collect();
+    let cost = if costs.is_empty() {
+        "Cost unavailable".into()
+    } else {
+        format!("${:.2}", costs.iter().sum::<u64>() as f64 / 100.)
+    };
     let mut breakdown = detail
         .used
         .iter()
         .map(|u| {
             format!(
-                "{}: {} tokens · ${:.2}",
+                "{}: {} tokens · {}",
                 u.role,
                 u.tokens,
-                u.cost_cents.unwrap_or(0) as f64 / 100.
+                u.cost_cents
+                    .map(|c| format!("${:.2}", c as f64 / 100.))
+                    .unwrap_or_else(|| "cost unavailable".into())
             )
         })
         .collect::<Vec<_>>();
@@ -552,8 +570,7 @@ pub fn cost_line(detail: &IssueDetail, cx: &App) -> Option<AnyElement> {
     Some(card(
         "Cost",
         Tooltip::new("pane-cost", tooltip).child(div().child(format!(
-            "${:.2} · {tokens} tokens{}",
-            cents as f64 / 100.,
+            "{cost} · {tokens} tokens{}",
             if live.is_empty() {
                 ""
             } else {

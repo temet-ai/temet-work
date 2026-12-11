@@ -212,8 +212,7 @@ pub struct IssueFact {
     pub value: FactValue,
 }
 
-/// What an issue's pane shows beyond its row: its review round, its facts and the tabs it has
-/// data for.
+/// What an issue's pane shows beyond its row: its review round, facts and available cards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IssueDetail {
     pub updated_ms: Option<u64>,
@@ -511,7 +510,7 @@ pub struct Project {
     previous: Option<SharedString>,
     /// When the pane started closing `previous`.
     left_at: Option<Instant>,
-    /// The issue and tab the pane drew last.
+    /// The issue the pane drew last.
     drawn: Option<SharedString>,
     /// The project the person chose in SideNav; none until they choose, when the page shows the
     /// first.
@@ -639,7 +638,7 @@ impl Project {
     }
 
     /// Replaces what the page shows with `view`, or with nothing for `None`. What the person
-    /// chose stays: the issue open in the pane or the pane closed, View, Group by and the tab.
+    /// chose stays: the issue open in the pane or the pane closed, View and Group by.
     /// The first view the page gets opens its first issue.
     pub fn set_view(&mut self, view: Option<ProjectView>) {
         self.dirty = true;
@@ -1822,7 +1821,7 @@ struct RowFacts {
     moving: Option<Moving>,
 }
 
-/// The issue open in the pane: its row and what its pane shows, the open tab, whether its
+/// The issue open in the pane: its row and what its pane shows, whether its
 /// actions menu is open, and the issue the pane held before while it closes.
 #[derive(Clone, PartialEq)]
 struct PaneFacts {

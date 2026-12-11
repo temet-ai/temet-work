@@ -327,7 +327,7 @@ impl RenderOnce for IssuePane {
             )
             .children(buttons);
 
-        let mut panels: Vec<(&str, &'static str, Option<usize>, AnyElement)> = Vec::new();
+        let mut panels: Vec<(&str, &'static str, AnyElement)> = Vec::new();
         if let Some(plan) = self.plan {
             let props = [
                 plan.folder
@@ -337,7 +337,6 @@ impl RenderOnce for IssuePane {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-            let count = plan.checks.len();
             let panel = div()
                 .flex()
                 .flex_col()
@@ -347,7 +346,7 @@ impl RenderOnce for IssuePane {
                     SharedString::from(format!("checks-{key}")),
                     plan.checks,
                 ));
-            panels.push(("plan", "Plan", Some(count), panel.into_any_element()));
+            panels.push(("plan", "Plan", panel.into_any_element()));
         }
         if let Some(pull) = self.pull {
             let ci = pull.ci.map(|status| match pull.ci_text {
@@ -375,7 +374,7 @@ impl RenderOnce for IssuePane {
                 .flatten()
                 .collect(),
             );
-            panels.push(("pull", "Pull request", None, props.into_any_element()));
+            panels.push(("pull", "Pull request", props.into_any_element()));
         }
         if let Some(decisions) = self.decisions.filter(|d| !d.is_empty()) {
             let plain: Vec<Decision> = decisions.iter().map(|d| d.decision.clone()).collect();
@@ -405,7 +404,7 @@ impl RenderOnce for IssuePane {
                 }
             });
             let panel = div().children(deadline).children(rows);
-            panels.push(("decisions", "Decisions", None, panel.into_any_element()));
+            panels.push(("decisions", "Decisions", panel.into_any_element()));
         }
 
         use super::pane_parts;
@@ -421,14 +420,14 @@ impl RenderOnce for IssuePane {
             panels.retain(|p| p.0 != "pull");
             parts.push(pull);
         } else if let Some(n) = panels.iter().position(|p| p.0 == "pull") {
-            let (_, title, _, content) = panels.remove(n);
+            let (_, title, content) = panels.remove(n);
             parts.push(pane_parts::card(title, content, cx));
         }
         if let Some(files) = pane_parts::read_card(ReadKind::Files, &self.reads, &self.on_read, cx)
         {
             parts.push(files);
         }
-        for (_, title, _, content) in panels {
+        for (_, title, content) in panels {
             parts.push(pane_parts::card(title, content, cx));
         }
         if let Some(notes) = pane_parts::notes_card(&self.detail, &self.reads, &self.on_read, cx) {

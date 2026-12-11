@@ -207,7 +207,7 @@ impl Placer {
 }
 
 impl RenderOnce for AppShell {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rest = State::Rest;
         let shell = look::get(cx, "AppShell", "tm-shell tm-shell-side", rest);
         let nav = look::get(
@@ -229,6 +229,45 @@ impl RenderOnce for AppShell {
             rest,
         );
         let width = window.viewport_size().width;
+        if width < gpui::px(600.)
+            && let Some(side) = self.side.take()
+        {
+            let body = match side {
+                Side::Plain(el) => div()
+                    .id("side-scroll")
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(el)
+                    .into_any_element(),
+                Side::Fit(el) => div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(el)
+                    .into_any_element(),
+            };
+            return type_of(div(), &shell)
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(shell.background)
+                .font_family(text::family(cx))
+                .line_height(text::line_height(cx))
+                .child(
+                    box_of(div(), &pane)
+                        .debug_selector(|| "side".into())
+                        .p(Pixels::ZERO)
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(body),
+                )
+                .children(self.status);
+        }
+
         let left = if self.nav_collapsed {
             size::col_rail(cx)
         } else {

@@ -272,6 +272,16 @@ fn on_the_board_the_pane_lies_over_it_and_on_the_list_it_takes_a_column() {
         .size
         .width;
     assert_eq!(main, main_alone, "the pane lies over the main column");
+    vcx.simulate_resize(gpui::size(px(360.), px(800.)));
+    draw(vcx);
+    let side = vcx.debug_bounds("side").expect("the narrow pane");
+    assert_eq!(side.left(), px(0.));
+    assert_eq!(side.size.width, px(360.));
+    assert!(vcx.debug_bounds("main").is_none());
+    vcx.simulate_keystrokes("q");
+    draw(vcx);
+    assert!(vcx.debug_bounds("side").is_none());
+    assert!(vcx.debug_bounds("main").is_some());
 }
 
 /// A check list in a column as wide as the pane's, outlined for the test to measure: a check
