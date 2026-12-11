@@ -1531,10 +1531,31 @@ impl crate::world::World {
             let Value::Text(text) = &text.value else {
                 return None;
             };
-            let why = crate::flow::parse(text).err()?;
+            let why = match crate::flow::parse(text) {
+                Err(why) => format!("{why}; it runs on the default stages until the file reads"),
+                Ok(flow) => {
+                    let problems: Vec<String> = self
+                        .groups
+                        .values()
+                        .filter(|g| {
+                            g.projects.contains(p)
+                                || g.areas.contains(p)
+                                || g.areas
+                                    .iter()
+                                    .filter_map(|a| self.areas.get(a))
+                                    .any(|a| a.projects.contains(p))
+                        })
+                        .flat_map(|g| flow.problems(g, self.catalog.get("runtime")))
+                        .collect();
+                    if problems.is_empty() {
+                        return None;
+                    }
+                    problems.join("; ")
+                }
+            };
             Some((
                 format!("{p}'s {} at {}", crate::flow::FILE, short(&s.commit)),
-                format!("{why}; it runs on the default stages until the file reads"),
+                why,
             ))
         });
         errors.chain(ignored).chain(flows).collect()
@@ -1544,7 +1565,9 @@ impl crate::world::World {
 /// Whether `key` is the key of a line [`crate::world::World::project_file_problems`]
 /// gives, so the host can drop the lines of files that have since been applied.
 pub fn of_a_project_file(key: &str) -> bool {
-    key.contains(&format!("'s {} at ", File::Project.path()))
+    [File::Project.path(), crate::flow::FILE]
+        .iter()
+        .any(|path| key.contains(&format!("'s {path} at ")))
 }
 
 /// A commit's first 12 characters, as a line names it.

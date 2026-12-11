@@ -170,7 +170,7 @@ impl World {
 
     /// What an agent of `role` that `group` starts on `issue` runs: a person's value,
     /// else the ladder ([`crate::escalate`]), else a plan's, else an experiment variant's,
-    /// else the group's agent. A ladder step that switched the agent outranks the middle two.
+    /// else the stage's, else the group's agent. A switched agent outranks the middle three.
     pub fn chosen(&self, group: &GroupId, role: Role, issue: Option<&IssueId>) -> Chosen {
         let step = issue
             .and_then(|id| self.issues.get(id))
@@ -204,6 +204,24 @@ impl World {
         let own = agent
             .as_ref()
             .filter(|a| runs.as_deref() == Some(a.runtime.as_str()));
+        let flow = issue.map(|i| self.flow_of(&i.project).0);
+        let stage = flow
+            .as_ref()
+            .and_then(|f| f.stage_of(Step::of(role)))
+            .filter(|_| switched.is_none());
+        let takes = runs
+            .as_ref()
+            .and_then(|r| Some((r, self.catalog.get("runtime")?.takes.get(r)?)));
+        let stage_model = || {
+            stage
+                .and_then(|s| s.model.clone())
+                .filter(|v| takes.is_none_or(|(r, t)| t.check_model(r, v).is_ok()))
+        };
+        let stage_effort = || {
+            stage
+                .and_then(|s| s.effort.clone())
+                .filter(|v| takes.is_none_or(|(r, t)| t.check_effort(r, v).is_ok()))
+        };
         let variant_model = || {
             experiment("model").filter(|_| {
                 experiment("runtime").is_none_or(|r| runs.as_deref() == Some(r.as_str()))
@@ -214,11 +232,13 @@ impl World {
             .and_then(|r| task(&format!("model.{r}")))
             .or_else(|| task("model"))
             .or_else(variant_model)
+            .or_else(stage_model)
             .or_else(|| own.map(|a| a.model.clone()));
         let effort = match step {
             Some(e) => person("effort").or_else(|| e.effort.clone()),
             None => task("effort")
                 .or_else(|| experiment("effort"))
+                .or_else(stage_effort)
                 .or_else(|| own.and_then(|a| a.effort.clone())),
         };
         Chosen {

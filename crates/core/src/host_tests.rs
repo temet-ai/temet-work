@@ -1162,6 +1162,64 @@ fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
         "{:?}",
         h.problems()
     );
+    h.world.catalog.insert(
+        "runtime".into(),
+        crate::settings::Choice {
+            key: "runtime".into(),
+            allowed: vec!["hex".into()],
+            default: Some("hex".into()),
+            takes: [(
+                "hex".into(),
+                crate::settings::Takes {
+                    efforts: vec!["low".into(), "high".into()],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            accounts: Vec::new(),
+            resumes: Vec::new(),
+        },
+    );
+    let flow = |commit: &str, effort: &str| Event::ProjectFileRead {
+        project: ProjectId::new("ankh"),
+        commit: commit.into(),
+        text: None,
+        briefs: [(
+            crate::flow::FILE.into(),
+            format!(
+                "[[stage]]\nname = 'build'\ncheckout = 'worktree'\n\
+             [[stage]]\nname = 'review'\nreviewers = ['vimes']\neffort = '{effort}'\n"
+            ),
+        )]
+        .into(),
+    };
+    h.handle(7, flow("bad4444444444444", "unknown"))
+        .expect("logged");
+    h.advance(8).expect("advanced");
+    let key = "ankh's .temet/flow.toml at bad444444444";
+    let line = h.problems().get(key).expect("stage problem");
+    assert!(line.contains("stage review effort"), "{line}");
+    let status = crate::text::text(h.world(), h.problems());
+    assert!(
+        status.contains(&format!("Problems\n  {key}: {line}\n")),
+        "{status}"
+    );
+    assert_eq!(
+        crate::view::View::new(h.world(), h.problems())
+            .problems
+            .get(key),
+        Some(line)
+    );
+    h.handle(9, flow("c0ffee66666666", "high")).expect("logged");
+    h.advance(10).expect("advanced");
+    assert!(
+        !h.problems()
+            .keys()
+            .any(|k| crate::files::of_a_project_file(k)),
+        "{:?}",
+        h.problems()
+    );
+    assert!(!crate::text::text(h.world(), h.problems()).contains(key));
 }
 
 /// A part whose every worktree removal fails, as on a machine that cannot be

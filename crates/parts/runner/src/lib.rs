@@ -5149,6 +5149,66 @@ mod tests {
             (agent.runtime.as_deref(), agent.model.as_deref()),
             (Some("hex"), Some("octavo"))
         );
+
+        let mut w = world();
+        w.apply(&Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        w.apply(&Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: [(
+                Role::Reviewer,
+                temet_work_core::model::AgentSpec {
+                    id: "vimes".into(),
+                    runtime: "fake".into(),
+                    model: "sonnet".into(),
+                    effort: Some("low".into()),
+                    escalate_to: None,
+                },
+            )]
+            .into(),
+        });
+        w.apply(&Event::ProjectFileRead {
+            project: ProjectId::new("ankh"),
+            commit: "c0ffee11111111".into(),
+            text: None,
+            briefs: [(
+                temet_work_core::flow::FILE.into(),
+                "[[stage]]\nname = 'build'\ncheckout = 'worktree'\n\
+                 [[stage]]\nname = 'review'\nreviewers = ['vimes']\n\
+                 model = 'opus'\neffort = 'high'\n"
+                    .into(),
+            )]
+            .into(),
+        });
+        let fake = FakeRunner::default();
+        let mut part = Runners::default();
+        part.add(Box::new(fake.clone()));
+        let events = run_as(&mut part, &mut w, Role::Reviewer, &["cat"]);
+        assert_eq!(fake.starts().lock().unwrap().len(), 1);
+        assert!(
+            matches!(events.as_slice(), [Event::AgentStarted {
+            role: Role::Reviewer, model: Some(model), effort: Some(effort), ..
+        }] if model == "opus" && effort == "high"),
+            "{events:?}"
+        );
+        assert_eq!(
+            w.agents.values().next().unwrap().model.as_deref(),
+            Some("opus")
+        );
     }
 
     #[test]

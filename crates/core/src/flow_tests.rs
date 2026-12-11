@@ -115,8 +115,233 @@ fn started(effects: &[Effect]) -> Vec<Role> {
         .collect()
 }
 
+fn runtime() -> crate::settings::Choice {
+    crate::settings::Choice {
+        key: "runtime".into(),
+        allowed: vec!["hex".into(), "octavo".into()],
+        default: Some("hex".into()),
+        takes: [
+            (
+                "hex".into(),
+                crate::settings::Takes {
+                    models: vec!["sonnet".into(), "opus".into(), "haiku".into()],
+                    efforts: vec!["low".into(), "medium".into(), "high".into(), "max".into()],
+                    permissions: Vec::new(),
+                },
+            ),
+            (
+                "octavo".into(),
+                crate::settings::Takes {
+                    models: vec!["octavo-*".into()],
+                    efforts: Vec::new(),
+                    permissions: Vec::new(),
+                },
+            ),
+        ]
+        .into(),
+        accounts: Vec::new(),
+        resumes: Vec::new(),
+    }
+}
+
+fn stage_agents(w: &mut World) {
+    w.catalog.insert("runtime".into(), runtime());
+    w.groups.get_mut(&GroupId::new("watch")).unwrap().agents =
+        [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter]
+            .into_iter()
+            .map(|role| {
+                (
+                    role,
+                    crate::model::AgentSpec {
+                        id: "vimes".into(),
+                        runtime: "hex".into(),
+                        model: "sonnet".into(),
+                        effort: Some("low".into()),
+                        escalate_to: None,
+                    },
+                )
+            })
+            .collect();
+}
+
+#[test]
+fn stage_agents_use_valid_stage_values_below_issue_choices_and_escalation() {
+    use crate::settings::{Scope, Value};
+    for (case, role, model, effort) in [
+        ("reviewer", Role::Reviewer, Some("opus"), Some("high")),
+        ("arbiter", Role::Arbiter, Some("opus"), Some("high")),
+        ("refiner", Role::Refiner, Some("opus"), Some("high")),
+        ("author", Role::Author, Some("opus"), Some("high")),
+        ("absent", Role::Reviewer, Some("sonnet"), Some("low")),
+        ("other stage", Role::Author, Some("sonnet"), Some("low")),
+        ("person", Role::Reviewer, Some("haiku"), Some("medium")),
+        ("plan", Role::Author, Some("haiku"), Some("medium")),
+        ("ladder effort", Role::Author, Some("opus"), Some("max")),
+        ("ladder agent", Role::Author, Some("sonnet"), Some("max")),
+        (
+            "person above ladder",
+            Role::Author,
+            Some("haiku"),
+            Some("medium"),
+        ),
+        ("bad model", Role::Reviewer, Some("sonnet"), Some("high")),
+        ("bad effort", Role::Reviewer, Some("opus"), Some("low")),
+        ("both bad", Role::Reviewer, Some("sonnet"), Some("low")),
+        ("other runtime", Role::Reviewer, None, None),
+        (
+            "unrestricted runtime",
+            Role::Reviewer,
+            Some("opus"),
+            Some("high"),
+        ),
+    ] {
+        let values = match case {
+            "absent" => "",
+            "bad model" => "model = 'unknown'\neffort = 'high'\n",
+            "bad effort" => "model = 'opus'\neffort = 'unknown'\n",
+            "both bad" => "model = 'unknown'\neffort = 'unknown'\n",
+            _ => "model = 'opus'\neffort = 'high'\n",
+        };
+        let text = if case == "other stage" {
+            REVIEW.replace("reviewers =", &format!("{values}reviewers ="))
+        } else {
+            REVIEW.replace("[[stage]]", &format!("[[stage]]\n{values}"))
+        };
+        let mut w = watch(Some(&[(FILE.into(), text)]));
+        stage_agents(&mut w);
+        w.apply(&sync());
+        if case == "plan" {
+            let refiner = AgentId::new("refiner-1");
+            w.apply(&Event::AgentStarted {
+                agent: refiner.clone(),
+                group: GroupId::new("watch"),
+                role: Role::Refiner,
+                issue: Some(six()),
+                machine: MachineId::new("morpork"),
+                folder: None,
+                secret_digest: None,
+                runtime: None,
+                model: None,
+                effort: None,
+                session_id: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+            });
+            let plan = crate::command::Command::Plan {
+                issue: six(),
+                plan: crate::model::Plan {
+                    checks: vec![crate::model::Check {
+                        done_when: "the clock strikes thirteen".into(),
+                        proven_by: "listening at midnight".into(),
+                        state: None,
+                    }],
+                    settings: [
+                        ("model".into(), Value::Text("haiku".into())),
+                        ("effort".into(), Value::Text("medium".into())),
+                    ]
+                    .into(),
+                    ..Default::default()
+                },
+            };
+            for event in w.events(Some(&refiner), &plan).expect("plan accepted") {
+                w.apply(&event);
+            }
+        }
+        if case.starts_with("ladder") || case == "person above ladder" {
+            let mut agent = w.groups[&GroupId::new("watch")].agents[&role].clone();
+            agent.effort = Some("max".into());
+            w.issues
+                .get_mut(&six())
+                .unwrap()
+                .escalations
+                .push(crate::model::Escalation {
+                    round: 2,
+                    at: 1,
+                    reason: "review block".into(),
+                    effort: Some("max".into()),
+                    agent: (case != "ladder effort").then_some(agent),
+                });
+        }
+        if case.starts_with("person") {
+            for (key, value) in [("model.hex", "haiku"), ("effort", "medium")] {
+                w.apply(&Event::SettingSet {
+                    scope: Scope::Task(six()),
+                    role: Some(role),
+                    key: key.into(),
+                    value: Value::Text(value.into()),
+                    by: "person".into(),
+                });
+            }
+        }
+        if case == "other runtime" {
+            w.apply(&Event::SettingSet {
+                scope: Scope::Task(six()),
+                role: Some(role),
+                key: "runtime".into(),
+                value: Value::Text("octavo".into()),
+                by: "person".into(),
+            });
+        }
+        if case == "unrestricted runtime" {
+            w.catalog.get_mut("runtime").unwrap().takes.clear();
+        }
+        let launch = w
+            .launch(&GroupId::new("watch"), role, &six(), None)
+            .expect(case);
+        assert_eq!(
+            (
+                launch.brief.model.as_deref(),
+                launch.brief.effort.as_deref()
+            ),
+            (model, effort),
+            "{case}"
+        );
+        assert_eq!(
+            launch.brief.runtime.as_deref(),
+            Some(if case == "other runtime" {
+                "octavo"
+            } else {
+                "hex"
+            }),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_set() {
+    let mut w = watch(None);
+    stage_agents(&mut w);
+    let group = &w.groups[&GroupId::new("watch")];
+    for (values, expected) in [
+        ("model = 'opus'\neffort = 'high'", None),
+        ("model = 'unknown'", Some("model")),
+        ("effort = 'unknown'", Some("effort")),
+    ] {
+        let text = REVIEW.replace("name = \"review\"", &format!("name = \"review\"\n{values}"));
+        let flow = parse(&text).unwrap();
+        let problems = flow.problems(group, w.catalog.get("runtime"));
+        match expected {
+            None => assert!(problems.is_empty(), "{values}: {problems:?}"),
+            Some(key) => {
+                assert_eq!(problems.len(), 2, "{values}: {problems:?}");
+                assert!(
+                    problems
+                        .iter()
+                        .all(|p| p.contains(&format!("stage review {key}"))),
+                    "{values}: {problems:?}"
+                );
+            }
+        }
+    }
+    for key in ["model", "effort"] {
+        let text = format!("[[stage]]\nname = 'review'\n{key} = 42");
+        assert_eq!(
+            parse(&text).unwrap_err(),
+            format!("review: {key} must be text")
+        );
+    }
     let flow = parse(OWN).unwrap();
     assert_eq!(
         flow.runs(),
