@@ -25,6 +25,8 @@ use temet_work::daemon::{Daemon, Input, Views, now_ms};
 use temet_work::socket::Pending;
 use temet_work_core::ids::{AgentId, DecisionId, IssueId, ProjectId};
 use temet_work_core::model::{Check, Decision, DecisionKind, Plan, Review};
+use temet_work_core::settings::Target;
+use temet_work_core::version::Guard;
 use temet_work_core::{Command, Host, Object, ObjectKey, Peer, Reply, Request, World};
 use tracker::{FakeTracker, TrackedIssue};
 
@@ -275,22 +277,23 @@ fn recorded() -> Vec<(ObjectKey, Object)> {
 struct Running {
     inbox: tokio::sync::mpsc::Sender<Input>,
     views: Views,
+    closers: codehost::Closers,
 }
 
-/// A daemon for ankh, whose checkout is `repo`'s and whose `[project.settings]` are
-/// `settings`, with the tracker holding each of `repo`'s issues, closed, and the code
-/// host saying each merged pull request closed its issue.
-fn start(dir: &Path, repo: &Repo, settings: &str) -> Running {
+/// A daemon for the closed issues and merged pull requests in the checkout.
+fn start(dir: &Path, repo: &Repo) -> Running {
     let issues = repo
         .changes
         .keys()
+        .map(String::as_str)
+        .chain(["5"])
         .enumerate()
         .map(|(n, key)| {
             (
                 CITY_ANKH.to_string(),
                 TrackedIssue {
                     meta: None,
-                    key: key.clone(),
+                    key: key.into(),
                     title: "Count the coppers".into(),
                     body: body(key),
                     milestone: None,
@@ -342,9 +345,8 @@ fn start(dir: &Path, repo: &Repo, settings: &str) -> Running {
         clones,
         ..fake_host
     };
-    let mut code_hosts = codehost::CodeHosts::default()
-        .every(0)
-        .copies(dir.join("copies"));
+    let closers = fake_host.closers.clone();
+    let mut code_hosts = codehost::CodeHosts::default().copies(dir.join("copies"));
     code_hosts.add(Box::new(fake_host));
 
     let scripts = dir.join("scripts");
@@ -358,7 +360,7 @@ fn start(dir: &Path, repo: &Repo, settings: &str) -> Running {
 
     let file = format!(
         "[[project]]\nid = \"{ANKH}\"\nrepo = \"fake:{CITY_ANKH}\"\npath = \"{}\"\n\n\
-         [project.settings]\nrunner = \"tmux\"\n{settings}",
+         [project.settings]\nrunner = \"tmux\"\n",
         repo.checkout.display()
     );
     let mut world = World {
@@ -387,7 +389,11 @@ fn start(dir: &Path, repo: &Repo, settings: &str) -> Running {
             .expect("runtime");
         let _ = runtime.block_on(daemon.run());
     });
-    Running { inbox, views }
+    Running {
+        inbox,
+        views,
+        closers,
+    }
 }
 
 impl Running {
@@ -414,6 +420,14 @@ impl Running {
             Reply::Done { text } => text,
             other => panic!("not done: {other:?}"),
         }
+    }
+
+    fn setting(&self, command: Command) {
+        let reply = self
+            .send(command)
+            .recv_timeout(AT_ONCE)
+            .expect("a settings reply");
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
     }
 
     /// Asks for ankh's cases to be built.
@@ -487,8 +501,14 @@ fn merged_changes_keep_only_cases_whose_tests_fail_before_and_pass_after_and_wat
     let dir = test_folder("kept");
     let changes = [COUNT, MIXED[0], MIXED[1], MIXED[2]];
     let repo = repo(&dir, &changes);
-    without_test_command(&repo);
-    let daemon = start(&dir, &repo, &format!("case_test = \"{CASE_TEST}\"\n"));
+    let daemon = start(&dir, &repo);
+    daemon.setting(Command::Set {
+        guard: Guard::FORCE,
+        target: Target::parse(ANKH),
+        role: None,
+        key: "case_test".into(),
+        value: CASE_TEST.into(),
+    });
     let mut follower = Follower::of(&daemon);
     daemon.build();
     let list = daemon.built(4, Some(&mut follower));
@@ -560,6 +580,7 @@ fn merged_changes_keep_only_cases_whose_tests_fail_before_and_pass_after_and_wat
             .as_deref()
             .is_some_and(|d| d.contains("+grep -q vimes_counts"))
     );
+    without_test_command(&daemon, &repo);
 }
 
 /// Changes refused for implement: one whose test passes at the base, one with no test
@@ -590,24 +611,31 @@ const MIXED: [Change; 3] = [
     },
 ];
 
-fn without_test_command(repo: &Repo) {
-    let dir = test_folder("no-command");
-    let repo = Repo {
-        origin: repo.origin.clone(),
-        checkout: repo.checkout.clone(),
-        changes: [("2".into(), repo.changes["2"].clone())].into(),
-    };
-    let daemon = start(&dir, &repo, "");
+fn without_test_command(daemon: &Running, repo: &Repo) {
+    daemon.setting(Command::Unset {
+        guard: Guard::FORCE,
+        target: Target::parse(ANKH),
+        role: None,
+        key: "case_test".into(),
+    });
+    daemon.closers.lock().expect("closers").insert(
+        CITY_ANKH.into(),
+        Ok(vec![Closer {
+            issue: "5".into(),
+            pull: "2".into(),
+            merged_ms: repo.changes["2"].merged_ms,
+        }]),
+    );
     daemon.build();
-    let list = daemon.built(repo.changes.len(), None);
-    let line = line_of(&list, "2");
+    let list = daemon.built(repo.changes.len() + 1, None);
+    let line = line_of(&list, "5");
     assert!(
         line.contains("refused for implement: no case_test setting names the test command"),
         "{line}"
     );
-    let two = daemon.case("2");
-    assert!(two.contains("command: none\n"), "{two}");
-    assert!(!two.contains("run at the base"), "{two}");
+    let five = daemon.case("5");
+    assert!(five.contains("command: none\n"), "{five}");
+    assert!(!five.contains("run at the base"), "{five}");
 }
 
 /// What a `watch` client hears: its first view, then each view and news line
