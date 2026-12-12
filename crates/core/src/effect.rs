@@ -143,7 +143,10 @@ pub enum Effect {
         round: u8,
     },
     /// Run a flow command at the checkout held by this step.
-    RunStage { issue: IssueId, step: u32 },
+    RunStage {
+        issue: IssueId,
+        step: u32,
+    },
     /// Run the plan's bug test of the issue at the merge base and at the head
     /// of review round `round`'s change, in the issue's first work folder, and
     /// report it with [`crate::Event::BugTestRan`].
