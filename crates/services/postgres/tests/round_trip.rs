@@ -1654,7 +1654,9 @@ fn schedules_round_trip(db: &Db) {
     assert_eq!(w.schedule_due_ms(), Some(10_010));
     let owner = db.store("carrot");
     block_on(store.claim(Stream::Global)).unwrap().unwrap();
-    block_on(owner.claim(Stream::Project(project.clone()))).unwrap().unwrap();
+    block_on(owner.claim(Stream::Project(project.clone())))
+        .unwrap()
+        .unwrap();
     let mut project_host = Host::new(loaded(&owner).unwrap(), vec![]);
     let stale = project_host.flush(10_010).unwrap().batch;
     assert!(!stale.writes().contains(&Stream::Global));
