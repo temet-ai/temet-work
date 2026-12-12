@@ -165,8 +165,39 @@ impl Findings {
 enum Phase {
     Checking,
     Telling(u64),
-    Waiting { working: bool, finished: bool },
+    Waiting,
     Rechecking,
+}
+
+#[derive(Default)]
+struct Turns {
+    working: bool,
+    finished: bool,
+    /// The last completion accounted for, including a status whose count is still to come.
+    through: Option<u64>,
+}
+
+impl Turns {
+    fn observe(&mut self, status: &Status, turns: Option<u64>) {
+        match status {
+            Status::Working => {
+                self.working = true;
+                self.through = self.through.or(turns);
+            }
+            Status::Between | Status::Error { .. } => {
+                if self.working {
+                    self.working = false;
+                    self.finished = true;
+                    self.through = self.through.map(|n| n.saturating_add(1));
+                }
+                if let Some(n) = turns {
+                    self.finished |= self.through.is_some_and(|last| n > last);
+                    self.through = self.through.max(Some(n));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// One automatic stop waiting for its author's changes.
@@ -174,6 +205,7 @@ pub(super) struct Wait {
     issue: IssueId,
     stop: Stop,
     phase: Phase,
+    turns: Turns,
     minutes: u64,
     deadline: u64,
     targets: Vec<Target>,
@@ -189,34 +221,30 @@ impl Wait {
         matches!(self.phase, Phase::Telling(n) if n == id)
     }
 
-    pub(super) fn sent(&mut self, id: u64) {
-        if self.message(id) {
-            self.wait();
-        }
-    }
-
-    fn wait(&mut self) {
-        self.phase = Phase::Waiting {
-            working: false,
-            finished: false,
+    pub(super) fn sending(&mut self, turns: Option<u64>) {
+        self.turns = Turns {
+            through: turns,
+            ..Default::default()
         };
     }
 
-    pub(super) fn observe(&mut self, status: &Status, advanced: bool) {
-        if let Phase::Waiting { working, finished } = &mut self.phase {
-            match status {
-                Status::Working => *working = true,
-                Status::Between | Status::Error { .. } if *working || advanced => *finished = true,
-                _ => {}
-            }
+    pub(super) fn sent(&mut self, id: u64) {
+        if self.message(id) {
+            self.phase = Phase::Waiting;
         }
+    }
+
+    pub(super) fn observe(&mut self, status: &Status, turns: Option<u64>) {
+        self.turns.observe(status, turns);
     }
 
     fn current(&self, world: &World, a: &Agent) -> bool {
         a.state != AgentState::Ended
-            && world.looks_after(&a.id)
             && a.issue.as_ref() == Some(&self.issue)
-            && (matches!(self.stop, Stop::Asked) || world.reminds(a))
+            && match self.stop {
+                Stop::Asked => world.looks_after(&a.id) || world.must_let_go(a),
+                _ => world.looks_after(&a.id) && world.reminds(a),
+            }
     }
 }
 
@@ -282,6 +310,7 @@ impl Runners {
                 issue: issue.clone(),
                 stop,
                 phase: Phase::Checking,
+                turns: Turns::default(),
                 minutes,
                 deadline: now_ms.saturating_add(minutes.saturating_mul(60_000)),
                 targets,
@@ -339,7 +368,7 @@ impl Runners {
         if found.unreadable {
             eprintln!("not all of {id}'s work could be read before stopping");
             if recheck && now_ms < entry.deadline {
-                entry.wait();
+                entry.phase = Phase::Waiting;
                 return Outcome::done();
             }
         }
@@ -353,7 +382,7 @@ impl Runners {
         let reason = std::mem::take(&mut found.reasons).join(", ");
         entry.found = found;
         if recheck {
-            entry.wait();
+            entry.phase = Phase::Waiting;
             return Outcome::done();
         }
         self.serial += 1;
@@ -406,7 +435,7 @@ impl Runners {
                 continue;
             }
             next.at(entry.deadline);
-            if matches!(entry.phase, Phase::Waiting { finished: true, .. }) {
+            if matches!(entry.phase, Phase::Waiting) && entry.turns.finished {
                 let current = targets(world, a, &entry.issue);
                 let same_folders = current
                     .iter()
@@ -418,12 +447,11 @@ impl Runners {
                     None
                 };
                 if let Some(wait) = self.unpushed.get_mut(&name) {
+                    wait.turns.finished = false;
                     if let Some(read) = read {
                         wait.targets = current;
                         wait.phase = Phase::Rechecking;
                         work.push(read);
-                    } else {
-                        wait.wait();
                     }
                 }
             }

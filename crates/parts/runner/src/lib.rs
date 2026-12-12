@@ -1890,6 +1890,9 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
+            if let Some(wait) = self.unpushed.get_mut(&m.agent) {
+                wait.sending(self.turns.get(&m.agent).copied());
+            }
             m.sending = true;
             let text = m.text.clone();
             let check = Self::input_check(world, &m.agent);
@@ -4376,13 +4379,11 @@ impl Part for Runners {
                 {
                     events.push(Event::LaunchSettled { agent: id.clone() });
                 }
-                let advanced = u.turns.is_some_and(|n| {
-                    self.turns
-                        .insert(agent.clone(), n)
-                        .is_some_and(|prev| n > prev)
-                });
+                if let Some(n) = u.turns {
+                    self.turns.insert(agent.clone(), n);
+                }
                 if let Some(wait) = self.unpushed.get_mut(&agent) {
-                    wait.observe(&u.status, advanced);
+                    wait.observe(&u.status, u.turns);
                 }
                 let past = matches!(u.status, Status::Working | Status::Error { .. })
                     || u.turns.is_some_and(|n| n > 0);
@@ -6216,6 +6217,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Shared {
         fake: std::sync::Arc<std::sync::Mutex<FakeRunner>>,
+        updates: Arc<Mutex<Vec<Update>>>,
         list: std::sync::Arc<std::sync::Mutex<Option<Vec<Update>>>>,
         problem: std::sync::Arc<std::sync::Mutex<Option<String>>>,
         /// A terminal whose program is lost to a shell once the next call to
@@ -6271,7 +6273,8 @@ mod tests {
     impl Feed for Shared {
         fn updates(&self) -> Vec<Update> {
             let mut fake = self.fake.lock().expect("fake");
-            let updates = fake.updates();
+            let mut updates = fake.updates();
+            updates.append(&mut self.updates.lock().expect("updates"));
             if let Some(t) = self.lose_after_read.lock().expect("lose").take() {
                 fake.lose_to_shell(&t);
             }
@@ -10455,6 +10458,8 @@ mod tests {
             "pushed",
             "timeout",
             "dirty",
+            "early push",
+            "reminder lost claim",
             "still dirty",
             "person",
             "failed stop",
@@ -10462,11 +10467,14 @@ mod tests {
             let mut w = world();
             at_stage(&mut w, temet_work_core::model::Stage::Working);
             let (mut part, handle) = shared();
+            if case == "reminder lost claim" {
+                claim_issues(&mut w);
+            }
             let author = run_and_remind_twice(&mut part, &mut w, 0);
             let terminal = TerminalId("t1".into());
             let report = match case {
                 "clean" => "unpushed 0 0 0 0 old",
-                "dirty" | "still dirty" => "unpushed 0 2 0 1 old",
+                "dirty" | "early push" | "still dirty" => "unpushed 0 2 0 1 old",
                 _ => "unpushed 0 0 1 0 head-2400000",
             };
             let mut fake = handle
@@ -10475,6 +10483,40 @@ mod tests {
                 .expect("fake")
                 .clone()
                 .prints(unpushed::SCRIPT_NAME, report);
+            if matches!(case, "early push" | "reminder lost claim") {
+                let at = 30 * minute;
+                move_on(&mut w, at);
+                let due = part.due(&w, at);
+                apply(&mut w, &due.events);
+                let mut work = due.work.into_iter();
+                let read = work.next().expect("checkout read");
+                for other in work {
+                    let events = settle_all(&mut part, &w, at, other);
+                    apply(&mut w, &events);
+                }
+                if case == "reminder lost claim" {
+                    transfer_claim(&mut w);
+                    assert!(!w.let_go().is_empty());
+                    assert!(settle_all(&mut part, &w, at, read).is_empty());
+                    assert!(part.unpushed.is_empty());
+                    assert_eq!(preservation_counts(&handle), (1, 0, 0));
+                    continue;
+                }
+                let Outcome::Later { work, .. } = part.settled(read.wait(), &w, at) else {
+                    panic!("send the push request")
+                };
+                let sent = work.wait();
+                let _ = fake.prints(unpushed::SCRIPT_NAME, "unpushed 0 0 0 0 new");
+                let turn = still(&mut part, &mut w, at + 1);
+                assert!(turn.iter().any(|e| matches!(e, Event::AgentChanged {
+                    agent, state: AgentState::Idle, ..
+                } if agent == &author)));
+                assert_eq!(preservation_counts(&handle), (1, 1, 0));
+                assert_eq!(part.settled(sent, &w, at + 2), Outcome::done());
+                assert!(ended(&still(&mut part, &mut w, at + 3), &author));
+                assert_eq!(preservation_counts(&handle), (2, 1, 1));
+                continue;
+            }
             fake.keep_working(&terminal);
             let events = step(&mut part, &mut w, 30 * minute);
             if case == "clean" {
@@ -10514,10 +10556,20 @@ mod tests {
                             .prints(unpushed::SCRIPT_NAME, "unpushed 0 0 0 0 new");
                     }
                     fake.unblock(&terminal);
+                    if case == "still dirty" {
+                        let mut between = fake.updates().pop().expect("turn ended");
+                        assert_eq!(between.status, Status::Between);
+                        between.turns = Some(part.turns[&author.0]);
+                        handle.updates.lock().unwrap().push(between);
+                    }
                     let turn = step(&mut part, &mut w, 40 * minute);
                     if case == "dirty" {
                         (turn, (2, 1, 1))
                     } else {
+                        assert_eq!(preservation_counts(&handle), (2, 1, 0));
+                        fake.unblock(&terminal);
+                        still(&mut part, &mut w, 40 * minute + 1);
+                        assert_eq!(preservation_counts(&handle), (2, 1, 0));
                         still(&mut part, &mut w, 60 * minute - 1);
                         assert_eq!(preservation_counts(&handle), (2, 1, 0));
                         (still(&mut part, &mut w, 60 * minute), (2, 1, 1))
@@ -10543,26 +10595,55 @@ mod tests {
         }
     }
 
+    fn claim_issues(w: &mut World) {
+        w.claims = Some(temet_work_core::Claims {
+            daemon: "lancre".into(),
+            issues: w.issues.keys().cloned().collect(),
+            ..Default::default()
+        });
+    }
+
+    fn transfer_claim(w: &mut World) {
+        let claims = w.claims.as_mut().unwrap();
+        let issue = claims.issues.pop_first().unwrap();
+        claims
+            .others
+            .insert(temet_work_core::Stream::Issue(issue), "ankh".into());
+    }
+
     #[test]
     fn unpushed_work_delays_loop_stops_but_a_person_or_zero_wait_skips_the_read() {
-        for case in ["clean", "person", "disabled", "waiting", "interrupted"] {
+        for case in [
+            "clean",
+            "person",
+            "disabled",
+            "waiting",
+            "interrupted",
+            "transfer clean",
+            "transfer dirty",
+        ] {
             let mut w = world();
             at_stage(&mut w, temet_work_core::model::Stage::Working);
             let (mut part, handle) = shared();
+            let issue = IssueId::new("ankh", "1");
+            let transfer = case.starts_with("transfer");
+            if transfer {
+                claim_issues(&mut w);
+            }
             let author = run(&mut part, &mut w, &["cat"]);
             let stop = Effect::StopAgent {
                 agent: author.clone(),
             };
-            let _fake = handle.fake.lock().expect("fake").clone().prints(
+            let mut fake = handle.fake.lock().expect("fake").clone().prints(
                 unpushed::SCRIPT_NAME,
-                if case == "clean" {
-                    "unpushed 0 0 0 0 old"
-                } else {
-                    "unpushed 0 0 1 0 next"
+                match case {
+                    "clean" | "transfer clean" => "unpushed 0 0 0 0 old",
+                    "transfer dirty" => "unpushed 0 1 0 0 old",
+                    _ => "unpushed 0 0 1 0 next",
                 },
             );
             w.apply(&Event::SettingSet {
-                scope: Scope::Task(IssueId::new("ankh", "1")),
+                scope: Scope::Task(issue),
                 role: None,
                 key: "unpushed_wait".into(),
                 value: temet_work_core::settings::Value::Number(if case == "disabled" {
@@ -10572,6 +10653,33 @@ mod tests {
                 }),
                 by: "person".into(),
             });
+            if transfer {
+                transfer_claim(&mut w);
+                assert!(!w.looks_after(&author));
+                assert_eq!(w.let_go(), std::slice::from_ref(&stop));
+                fake.keep_working(&TerminalId("t1".into()));
+                let Outcome::Later { work, .. } = part.carry_out(&stop, &w, 0) else {
+                    panic!("initial read")
+                };
+                still(&mut part, &mut w, 10_000);
+                assert_eq!(carry(&mut part, &w.let_go()[0], &w), Outcome::done());
+                let events = settle_all(&mut part, &w, 10_000, work);
+                if case == "transfer clean" {
+                    assert!(ended(&events, &author));
+                    assert_eq!(preservation_counts(&handle), (1, 0, 1));
+                } else {
+                    assert!(!ended(&events, &author));
+                    for at in [20_000, 59_999] {
+                        still(&mut part, &mut w, at);
+                        assert_eq!(carry(&mut part, &w.let_go()[0], &w), Outcome::done());
+                        assert_eq!(preservation_counts(&handle), (1, 1, 0), "at {at}");
+                    }
+                    assert!(ended(&still(&mut part, &mut w, 60_000), &author));
+                    assert_eq!(preservation_counts(&handle), (1, 1, 1));
+                }
+                assert!(part.unpushed.is_empty());
+                continue;
+            }
             if case == "waiting" {
                 moved_back(&mut w);
                 w.apply(&Event::Held);
