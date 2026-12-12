@@ -560,12 +560,13 @@ fn variant(command: &Command) -> usize {
         Command::Emit { .. } => 88,
         Command::SearchIssues { .. } => 89,
         Command::Offers { .. } => 90,
-        Command::ClosedMilestone { .. } => 91,
+        Command::List { .. } => 91,
+        Command::ClosedMilestone { .. } => 92,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 92;
+const VARIANTS: usize = 93;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1032,6 +1033,9 @@ fn one_of_each() -> Vec<Command> {
         Command::Offers {
             project: ProjectId::new("watch"),
             hide: Vec::new(),
+        },
+        Command::List {
+            project: ProjectId::new("ankh"),
         },
         Command::ClosedMilestone {
             project: ankh,

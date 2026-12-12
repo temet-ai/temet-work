@@ -42,6 +42,124 @@ fn kettle() -> Command {
     }
 }
 
+fn list_reads_on_the_receiving_daemon_and_guards_the_next_edit() {
+    use mirror::global::GlobalWrites;
+    use temet_work_core::{Claims, Event, ids::ProjectId, version::Guard};
+    for global in [false, true] {
+        let fake = Arc::new(FakeMirror::default());
+        let service = fake.clone();
+        let part = GlobalWrites::new(move || {
+            let mut part = Mirrors::default();
+            part.add(service.clone());
+            part
+        });
+        let mut world = World {
+            claims: Some(Claims {
+                global,
+                ..Claims::default()
+            }),
+            ..World::default()
+        };
+        for (id, tracker) in [("watch", "fake"), ("guild", "elsewhere")] {
+            world.apply(&Event::ProjectAdded {
+                project: ProjectId::new(id),
+                tracker: tracker.into(),
+                name: "Ankh-Morpork/Watch".into(),
+                code_host: Some("bare".into()),
+                repo: Some("ankh-morpork/clacks".into()),
+            });
+        }
+        let mut host = Host::new(world, vec![Box::new(part)]);
+        let list = |project: &str| Command::List {
+            project: ProjectId::new(project),
+        };
+        host.advance(1).unwrap();
+        for (id, reason) in [
+            ("unknown", "no project"),
+            ("guild", "elsewhere"),
+            ("watch", "no complete"),
+        ] {
+            let reply = ask(&mut host, 2, list(id));
+            assert!(
+                matches!(&reply,Reply::Refused { why,.. } if why.contains(reason)),
+                "{id} {global} {reply:?}"
+            );
+        }
+        assert_eq!(fake.row_reads(), (1, 0));
+        fake.sync_rows(REPO, Ok((vec![], vec![]))).unwrap();
+        let read = |host: &mut Host| {
+            let Reply::Done { text } = ask(host, 3, list("watch")) else {
+                panic!("list refused for global={global}")
+            };
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+        assert_eq!(
+            read(&mut host),
+            serde_json::json!({"milestones":[],"issues":[]})
+        );
+        assert_eq!(fake.row_reads(), (2, 0));
+        fake.sync_rows(
+            REPO,
+            Ok((
+                vec![mirror::IssueRow {
+                    number: 12,
+                    title: "Lamp".into(),
+                    labels: vec![],
+                    milestone: None,
+                    state: "open".into(),
+                    closed_at: None,
+                    updated_at: None,
+                    mark: mirror::issue_mark(
+                        &serde_json::json!({"number":12,"title":"Lamp","body":"Wick"}),
+                    ),
+                }],
+                vec![],
+            )),
+        )
+        .unwrap();
+        let row = &read(&mut host)["issues"][0];
+        assert_eq!(row["number"], 12);
+        assert_eq!(fake.row_reads(), (3, 0));
+        if global {
+            let edit = |id: &str| Command::Write {
+                repo: "fake:Ankh-Morpork/WATCH".into(),
+                id: id.into(),
+                guard: Guard {
+                    expect: Some(serde_json::from_value(row["version"].clone()).unwrap()),
+                    force: false,
+                },
+                write: Write::Move {
+                    issue: 12,
+                    milestone: Some(3),
+                },
+            };
+            assert!(matches!(
+                ask(&mut host, 4, edit("vimes")),
+                Reply::Write {
+                    progress: Progress::Pending,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                ask(&mut host, 4, edit("carrot")),
+                Reply::Refused {
+                    conflict: Some(_),
+                    ..
+                }
+            ));
+            let updated = read(&mut host);
+            assert_eq!(
+                updated["issues"][0]["pending"],
+                serde_json::json!(["vimes"])
+            );
+            assert_eq!(updated["issues"][0]["milestone"], 3);
+            assert_eq!(fake.row_reads(), (4, 0));
+        }
+        assert_eq!((fake.reads(), fake.pulls(), fake.finds()), (0, 0, 0));
+        assert!(fake.contexts().is_empty() && fake.made().is_empty());
+    }
+}
+
 fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
     let (mut host, fake) = host();
     host.advance(1_000).expect("first call");
@@ -835,6 +953,7 @@ fn with_every_part_repo_reaches_the_mirror() {
 #[test]
 fn the_mirror_part_writes_and_reads_through_its_service() {
     each::cases!(
+        list_reads_on_the_receiving_daemon_and_guards_the_next_edit,
         two_edits_of_the_same_repository_observation_and_a_retry_reach_the_service_once,
         a_write_is_pending_at_once_then_done_once_and_the_state_holds_it,
         #[cfg(feature = "store")]

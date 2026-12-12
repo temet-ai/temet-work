@@ -680,11 +680,11 @@ field beside `id` and `write`. Copy the JSON value as returned by the read.
 | Change | Version to send in `expect` |
 |---|---|
 | `set`, `unset` | `version` for the exact setting scope, role and key, including keys with no local value. The settings text lists local versions for its displayed keys. A followed issue's `choices[].set[KEY].version` gives the local version of a stage-role setting. A plain `model` version is bound to the runtime that role runs. |
-| `move` | The issue's `version` in `view`, `issue` or a followed issue line or detail. |
+| `move` | The issue’s `stage_version` in `list`, or its `version` in `view`, `issue` or a followed issue line or detail. |
 | `run_milestone`, `pause_milestone`, `resume_milestone`, `stop_milestone`, `cancel_milestone_at` | The milestone's `run.version` in `view` or the project summary. Setting a time, taking it back and running its scheduled action each advances it. |
 | `set_workflow` | The workflow's `at_ms`, or `0` when the read found none. |
-| `write` of kind `labels`, `move`, `issue_edit` | The matching issue's `version` in the `repo` answer. |
-| `write` of kind `milestone_edit` | The milestone's `version` in the `repo` answer. |
+| `write` of kind `labels`, `move`, `issue_edit` | The matching issue's `version` in `list` or `repo`. |
+| `write` of kind `milestone_edit` | The milestone's `version` in `list` or `repo`. |
 | `write` of kind `label` with action `rename`, `recolour` or `delete` | The label's `version` in the `repo` answer, matched by numeric id. |
 
 A `version` request also reads the current version of a setting, issue, milestone run or
@@ -787,6 +787,43 @@ membership silently, so adding it again produces a new change. GitHub can
 report every kind. GitLab covers issues and pulls, and Jira covers issues. An adapter reports unsupported kinds as `not offered`.
 Without a channel, a branch outside those reads or an issue opened and closed
 between syncs can go unseen.
+
+## Open issues and milestones
+
+`temet-work list PROJECT` prints one JSON object. Use the configured project id, even
+when the tracker and code host have different names. For example, `temet-work list watch`
+sends this request. The second line is the socket reply for a project with no open rows.
+
+```json
+{"by":null,"command":{"command":"list","project":"watch"}}
+{"reply":"done","text":"{\"milestones\":[],\"issues\":[]}"}
+```
+
+The CLI prints the contents of `text`. Each array contains only open rows.
+
+| Array | Fields |
+|---|---|
+| `milestones` | `number`, `title`, `due_on`, `state`, `updated_at`, `version`, `pending` |
+| `issues` | `number`, `title`, `milestone` (number or null), `labels` (each with `name` and `color`, empty colour if unknown), `state`, `stage`, `stage_version`, `updated_at`, `version`, `pending` |
+
+`updated_at` is the tracker time, or null if unknown. Use `version` for repository
+edits. Use `stage_version` for a flow move. The stage and its version are null until
+the daemon knows that issue by project and key. A move between stages appears when
+applied. Editing a label definition still takes the label id and version from `repo`.
+
+`pending` lists the client ids of accepted writes affecting the row in acceptance
+order. A new issue has a null number and version until the tracker assigns its
+number. On success the id disappears immediately. The daemon shows the confirmed
+fields while its listing lags, until each field catches up or ten minutes pass.
+A refused or failed edit drops out independently. Edits to bodies or descriptions
+alone do not appear here. The hour of completed writes in `repo.pending` applies
+only to that reply.
+
+The receiving daemon reads its last complete local listing once, even if another
+daemon sends the writes. It never requests a sync. An unknown project, a project
+using only an area tracker, a build or service without listing support, or missing
+local data gives a refusal with the reason. A stale lookup that finishes after a
+newer listing can also be refused.
 
 ## Repositories for other clients
 

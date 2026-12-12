@@ -246,6 +246,7 @@ impl Command {
             | Self::WatchSummary
             | Self::Follow { .. }
             | Self::Unfollow { .. }
+            | Self::List { .. }
             | Self::Repo { .. }
             | Self::Pull { .. }
             | Self::Write { .. }

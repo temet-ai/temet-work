@@ -90,6 +90,9 @@ pub struct Counters {
     /// The highest decision number made.
     #[serde(default)]
     pub last_decision: u64,
+    /// The last acceptance number assigned to a client write.
+    #[serde(default)]
+    pub writes: u64,
     /// Whether [`Event::LoopRulesChanged`] has been applied.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub one_round: bool,
@@ -2910,17 +2913,19 @@ impl World {
                     self.image_branch_for(repo)
                         .unwrap_or_else(|_| crate::settings::DEFAULT_IMAGE_BRANCH.into())
                 });
-                self.writes
-                    .entry(id.clone())
-                    .or_insert_with(|| crate::write::WriteRecord {
+                self.writes.entry(id.clone()).or_insert_with(|| {
+                    self.counters.writes += 1;
+                    crate::write::WriteRecord {
                         repo: repo.clone(),
                         write: write.clone(),
                         image_branch,
                         progress: crate::write::Progress::Pending,
                         asked_ms: 0,
+                        accepted: self.counters.writes,
                         reservation,
                         finished_ms: None,
-                    });
+                    }
+                });
             }
             Event::WriteDone { id, done, .. } => {
                 self.finish_mirror(id);

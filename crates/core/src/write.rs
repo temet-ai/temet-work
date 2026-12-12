@@ -565,6 +565,9 @@ pub struct WriteRecord {
     pub progress: Progress,
     /// When it was asked for; 0 when the event had no time.
     pub asked_ms: u64,
+    /// The order in which the daemon accepted this write.
+    #[serde(default)]
+    pub accepted: u64,
     /// The reservation sequence of the object, if this write edits one.
     #[serde(default)]
     pub reservation: u64,

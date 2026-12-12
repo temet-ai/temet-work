@@ -87,46 +87,8 @@ pub struct RecentWrite {
     pub done: Written,
 }
 
-/// A label on an issue in a compact listing.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RowLabel {
-    pub name: String,
-    pub color: String,
-}
-
-/// An issue in a compact listing. The mark identifies the source record for guarded edits.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct IssueRow {
-    pub number: u64,
-    pub title: String,
-    pub milestone: Option<u64>,
-    pub labels: Vec<RowLabel>,
-    pub state: String,
-    pub updated_at: Option<String>,
-    pub closed_at: Option<String>,
-    pub mark: String,
-}
-
-/// An open milestone and the counts reported for it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct MilestoneRow {
-    pub number: u64,
-    pub title: String,
-    pub state: String,
-    pub due_on: Option<String>,
-    pub open: u64,
-    pub closed: u64,
-    pub updated_at: Option<String>,
-    pub mark: String,
-}
-
-/// The latest complete listings. The generation belongs to this repository in this process.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenRows {
-    pub generation: u64,
-    pub issues: Vec<IssueRow>,
-    pub milestones: Vec<MilestoneRow>,
-}
+use temet_work_core::list::{Inputs, Reconciliation};
+pub use temet_work_core::list::{IssueRow, MilestoneRow, OpenRows, RowLabel};
 
 /// Where an issue lives: its tracker service id (`github`, `jira`, ...) and repository or tracker project.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -521,6 +483,13 @@ pub struct Mirrors {
     followed: BTreeMap<(usize, String), String>,
     observations: Arc<Mutex<BTreeMap<String, Observation>>>,
     read_sequence: u64,
+    listings: BTreeMap<String, Arc<Mutex<Listing>>>,
+}
+
+#[derive(Default)]
+struct Listing {
+    sequence: u64,
+    history: Reconciliation,
 }
 
 #[derive(Default)]
@@ -635,6 +604,96 @@ impl Mirrors {
                 .map(|i| (i, name.to_string())),
             None => (!self.services.is_empty()).then(|| (0, repo.to_string())),
         }
+    }
+
+    fn revisions(world: &World, repo: &str) -> BTreeMap<MirrorObject, u64> {
+        world
+            .mirror_revisions
+            .iter()
+            .filter(|((key, _), _)| key == repo)
+            .map(|((_, object), revision)| (*object, *revision))
+            .collect()
+    }
+
+    fn list(
+        &mut self,
+        world: &World,
+        project: &temet_work_core::ids::ProjectId,
+        now_ms: u64,
+    ) -> Result<Answer, String> {
+        let p = world
+            .projects
+            .get(project)
+            .ok_or_else(|| format!("there is no project {project}"))?;
+        if p.tracker.is_empty() || p.name.is_empty() {
+            return Err(format!(
+                "{project} has no project listing on its area's tracker"
+            ));
+        }
+        let name = p.name.to_ascii_lowercase();
+        let repo = format!("{}:{name}", p.tracker);
+        let (index, _) = self.service(&repo).ok_or_else(|| {
+            format!(
+                "this build cannot list projects on the {} tracker",
+                p.tracker
+            )
+        })?;
+        let service = Arc::clone(&self.services[index]);
+        let inputs = Inputs::capture(
+            world,
+            project,
+            |alias| {
+                self.service(alias)
+                    .is_some_and(|(i, n)| i == index && n.eq_ignore_ascii_case(&name))
+            },
+            now_ms,
+            RECENT_MS,
+        );
+        let revisions = Self::revisions(world, &repo);
+        self.read_sequence += 1;
+        let sequence = self.read_sequence;
+        let observations = Arc::clone(&self.observations);
+        let listing = Arc::clone(self.listings.entry(repo.clone()).or_default());
+        Ok(Answer::Future(Box::pin(async move {
+            let rows = service.open_rows(&name).await.map_err(|f| f.why)?;
+            let mut listing = listing.lock().unwrap_or_else(|e| e.into_inner());
+            if listing.sequence > sequence {
+                return Err("a newer project listing has already completed".into());
+            }
+            let marks = rows
+                .issues
+                .iter()
+                .map(|i| (MirrorObject::Issue(i.number), i.mark.clone()))
+                .chain(
+                    rows.milestones
+                        .iter()
+                        .map(|m| (MirrorObject::Milestone(m.number), m.mark.clone())),
+                )
+                .collect::<BTreeMap<_, _>>();
+            let snapshot = inputs.project(rows, &mut listing.history, &repo, &revisions)?;
+            listing.sequence = sequence;
+            drop(listing);
+            {
+                let mut cache = observations.lock().unwrap_or_else(|e| e.into_inner());
+                let found = cache.entry(repo).or_default();
+                if sequence > found.sequence {
+                    found.sequence = sequence;
+                    found
+                        .marks
+                        .retain(|key, _| matches!(key, MirrorObject::Label(_)));
+                    found
+                        .revisions
+                        .retain(|key, _| matches!(key, MirrorObject::Label(_)));
+                    found.marks.extend(marks);
+                    found.revisions.extend(
+                        revisions
+                            .into_iter()
+                            .filter(|(key, _)| !matches!(key, MirrorObject::Label(_))),
+                    );
+                }
+            }
+            serde_json::to_string(&snapshot).map_err(|e| e.to_string())
+        })))
     }
 
     /// Follows each project's webhook channel on the service that holds its
@@ -1368,6 +1427,9 @@ impl Part for Mirrors {
     }
 
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
+        if let Command::List { project } = command {
+            return Some(self.list(world, project, world.clock.now_ms.max(self.now_ms)));
+        }
         if let Command::ClosedMilestone {
             project,
             milestone,
@@ -1457,12 +1519,7 @@ impl Part for Mirrors {
         let pending = pending(world, repo, self.now_ms);
         let recent = recent_writes(world, repo, self.now_ms);
         let repo = format!("{}:{}", service.id(), name.to_ascii_lowercase());
-        let revisions: BTreeMap<_, _> = world
-            .mirror_revisions
-            .iter()
-            .filter(|((key, _), _)| key == &repo)
-            .map(|((_, object), revision)| (*object, *revision))
-            .collect();
+        let revisions = Self::revisions(world, &repo);
         self.read_sequence += 1;
         let sequence = self.read_sequence;
         let observations = Arc::clone(&self.observations);

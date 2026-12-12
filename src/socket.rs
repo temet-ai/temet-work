@@ -1655,6 +1655,10 @@ pub fn answer_or_defer(
                 Err(why) => return refused(why),
             }
         }
+        command @ temet_work_core::Command::List { .. } => {
+            host.set_clock(now_ms);
+            host.read(command)
+        }
         command => host.read(command),
     };
     let repo = matches!(request.command, temet_work_core::Command::Repo { .. });
@@ -4701,6 +4705,25 @@ mod tests {
             "reads"
         }
 
+        fn issue_text(
+            &self,
+            _: &temet_work_core::World,
+            issue: &temet_work_core::ids::IssueId,
+        ) -> Option<Result<temet_work_core::IssueText, String>> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(temet_work_core::Command::Issue {
+                    issue: issue.clone(),
+                    json: true,
+                });
+            Some(Ok(temet_work_core::IssueText {
+                meta: None,
+                from: "Watch".into(),
+                text: "Mend the lamp".into(),
+            }))
+        }
+
         fn read(
             &mut self,
             _world: &temet_work_core::World,
@@ -4719,8 +4742,13 @@ mod tests {
                     }
                 }))));
             }
+            let text = match &command {
+                temet_work_core::Command::List { .. } => r#"{"milestones":[],"issues":[]}"#,
+                temet_work_core::Command::Repo { .. } => r#"{"pending":[]}"#,
+                _ => "read",
+            };
             seen.lock().expect("reads").push(command);
-            Some(Ok(temet_work_core::Answer::Now("read".into())))
+            Some(Ok(temet_work_core::Answer::Now(text.into())))
         }
     }
 
@@ -4797,6 +4825,15 @@ mod tests {
             code_host: None,
             repo: None,
         });
+        world.apply(&Event::IssueSynced {
+            issue: temet_work_core::ids::IssueId::new("watch", "12"),
+            title: "Lamp".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            from_outside: false,
+            closed: false,
+        });
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut host = Host::new(world, vec![Box::new(Reads(seen.clone()))]);
         let status = Request::new(None, Command::Status);
@@ -4835,6 +4872,65 @@ mod tests {
             assert_eq!(run(), expected);
             assert_eq!(seen.lock().unwrap().len(), n + 1);
         }
+        let parse = |args: &[&str]| {
+            crate::cli::request(
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                None,
+                |_| panic!(),
+            )
+            .unwrap()
+        };
+        let request = parse(&["list", "watch"]);
+        let wire = r#"{"by":null,"command":{"command":"list","project":"watch"}}"#;
+        assert_eq!(serde_json::to_string(&request).unwrap(), wire);
+        let decoded: Request = serde_json::from_str(wire).unwrap();
+        assert_eq!(request.command, decoded.command);
+        assert!(
+            host.world()
+                .events(None, &decoded.command)
+                .unwrap()
+                .is_empty()
+        );
+        let before = host.world().applied;
+        let reply = answer_or_defer(&mut host, 1, &decoded, &Peer::NONE)
+            .unwrap()
+            .wait();
+        assert_eq!(host.world().applied, before);
+        assert_eq!(
+            serde_json::to_string(&reply).unwrap(),
+            r#"{"reply":"done","text":"{\"milestones\":[],\"issues\":[]}"}"#
+        );
+        assert_eq!(request_line(&decoded, &reply), None);
+        let legacy = Request::new(
+            None,
+            Command::Repo {
+                repo: "ankh-morpork/watch".into(),
+            },
+        );
+        assert_eq!(
+            answer(&mut host, 2, &legacy, &Peer::NONE).unwrap(),
+            Reply::Repo {
+                state: serde_json::json!({"pending":[]})
+            }
+        );
+        let detail = parse(&["issue", "watch#12", "--json"]);
+        let Reply::Done { text } = answer(&mut host, 3, &detail, &Peer::NONE).unwrap() else {
+            panic!("no issue data")
+        };
+        assert_eq!(
+            serde_json::from_str::<temet_work_core::pane::IssueRead>(&text)
+                .unwrap()
+                .text,
+            "Mend the lamp"
+        );
+        assert_eq!(
+            &seen.lock().unwrap()[2..],
+            &[request.command.clone(), legacy.command, detail.command]
+        );
+        let mut missing = Host::new(host.world().clone(), vec![]);
+        assert!(
+            matches!(answer(&mut missing,4,&request,&Peer::NONE).unwrap(),Reply::Refused {why,..} if why.contains("mirror"))
+        );
     }
 
     #[test]

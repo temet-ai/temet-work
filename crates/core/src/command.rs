@@ -85,6 +85,8 @@ pub enum Command {
         /// What to stop sending.
         what: crate::follow::Followed,
     },
+    /// Open milestones and issues of a configured project.
+    List { project: ProjectId },
     /// A repository's state as the part that holds repositories keeps it, as
     /// JSON, for an outside client that would otherwise read the service
     /// itself (`docs/commands.md`, "Repositories for other clients").
@@ -1217,6 +1219,7 @@ impl Command {
             | Self::Unfollow { .. }
             | Self::Health
             | Self::ReportProblem { .. }
+            | Self::List { .. }
             | Self::Repo { .. }
             | Self::Pull { .. }
             | Self::Write { .. }
@@ -2466,6 +2469,12 @@ impl World {
             | Command::Health
             | Command::ReportProblem { .. }
             | Command::Screen { .. } => {
+                return Ok(None);
+            }
+            Command::List { project } => {
+                if !self.projects.contains_key(project) {
+                    return Err(format!("there is no project {project}"));
+                }
                 return Ok(None);
             }
             Command::Repo { repo } => {
