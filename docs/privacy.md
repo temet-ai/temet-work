@@ -16,8 +16,9 @@ record is set or loaded, to start a milestone's issues in the order a person kep
 kept anywhere else. The view, `status --json` and the window's watch carry the run of each
 milestone.
 
-The daemon sends the project's flow stage names in status, the issue's view and its list
-of allowed moves. The view also carries the loop state as `loop_word`. A move or milestone
+The daemon sends the project's flow stage names in status and the issue's view. The list
+of allowed moves includes the `flow:` prefix where needed to distinguish a stage name
+from a loop word. The view also carries the loop state as `loop_word`. A move or milestone
 run accepts a stage name and records the resolved loop state in the event log.
 
 Account outage detection keeps a health record in the database's `facts` table: the runtime,

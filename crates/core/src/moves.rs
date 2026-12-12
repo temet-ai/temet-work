@@ -103,7 +103,7 @@ impl World {
         TARGETS
             .into_iter()
             .filter(|to| self.may_move(issue, *to).is_ok())
-            .map(|to| flow.stage_name(to).to_owned())
+            .map(|to| flow.stage_input(to))
             .collect()
     }
 

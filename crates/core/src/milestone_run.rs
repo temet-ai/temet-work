@@ -326,7 +326,7 @@ impl crate::World {
                 flow.resolve_stage(name, &UNTIL)
                     .filter(|word| UNTIL.contains(word))
                     .ok_or_else(|| {
-                        let listed = UNTIL.map(|word| flow.stage_name(word)).join(", ");
+                        let listed = UNTIL.map(|word| flow.stage_input(word)).join(", ");
                         format!("a run goes up to {listed}, not {name}")
                     })
             })

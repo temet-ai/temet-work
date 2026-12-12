@@ -2723,7 +2723,7 @@ impl World {
                 let flow = self.project_flow(&issue.project);
                 let targets = crate::moves::TARGETS;
                 let word = flow.resolve_stage(stage, &targets).ok_or_else(|| {
-                    let names = targets.map(|w| flow.stage_name(w)).join(", ");
+                    let names = targets.map(|w| flow.stage_input(w)).join(", ");
                     format!("no stage {stage} for move on {issue}; use {names}")
                 })?;
                 self.may_move(i, word)?;

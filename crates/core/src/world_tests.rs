@@ -10,6 +10,31 @@ fn issue(key: &str) -> IssueId {
     IssueId::new("ankh", key)
 }
 
+pub(super) fn flow_with_loop_words(project: ProjectId, author: &str) -> Event {
+    let flow = format!(
+        r#"
+        [[stage]]
+        name = "ready"
+        [[stage]]
+        name = "{author}"
+        checkout = "worktree"
+        [[stage]]
+        name = "check"
+        reviewers = ["watch"]
+        [[stage]]
+        name = "in_review"
+        merge = "squash"
+    "#
+    );
+    Event::SettingSet {
+        scope: Scope::Project(project),
+        role: None,
+        key: crate::flow::FLOW_SETTING.into(),
+        value: Value::Text(flow),
+        by: "person".into(),
+    }
+}
+
 fn group(milestones: &[&str], refining_at_once: usize) -> Event {
     Event::GroupCreated {
         group: GroupId::new("watch"),

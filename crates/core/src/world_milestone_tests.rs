@@ -253,6 +253,38 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
     w.apply(&ran(Action::Run, Some(StageWord::Merging)));
     assert_eq!(w.missing().start, vec![Effect::Merge { issue: wi("1") }]);
 
+    w.apply(&flow_with_loop_words(pid(), "build"));
+    let until = |name: &str, at_ms| Command::RunMilestone {
+        project: pid(),
+        milestone: hog(),
+        until: Some(name.into()),
+        at_ms,
+    };
+    assert_eq!(person(&w, &until("check", None)).unwrap(), [run]);
+    assert_eq!(
+        person(&w, &until("done", None)).unwrap_err(),
+        "a run goes up to flow:ready, build, check, flow:in_review, not done"
+    );
+    for at_ms in [None, Some(5_000)] {
+        let mut w = w.clone();
+        let events = person(&w, &until("in_review", at_ms)).unwrap();
+        assert_eq!(events.len(), 1, "{at_ms:?}");
+        w.apply(&events[0]);
+        if let Some(at) = at_ms {
+            let pending = run_of(&w).pending[&Action::Run];
+            assert_eq!(pending.until, Some(StageWord::InReview));
+            let due = w.milestone_actions_due(at);
+            assert_eq!(due.len(), 1);
+            w.apply_at(at, &due[0]);
+        }
+        assert_eq!(run_of(&w).until, Some(StageWord::InReview), "{at_ms:?}");
+        assert_eq!(w.missing(), Missing::default(), "{at_ms:?}");
+        let merge = person(&w, &until("flow:in_review", None)).unwrap();
+        assert_eq!(merge, [ran(Action::Run, Some(StageWord::Merging))]);
+        w.apply(&merge[0]);
+        assert_eq!(w.missing().start, [Effect::Merge { issue: wi("1") }]);
+    }
+
     let mut w = city(1);
     w.apply(&ran(Action::Run, None));
     w.apply(&Event::Held);

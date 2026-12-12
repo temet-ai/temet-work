@@ -477,12 +477,27 @@ impl Flow {
         self.stage_at(word).map_or(word.name(), |stage| &stage.name)
     }
 
+    /// The command spelling of a stage whose name may also be a loop word.
+    pub(crate) fn stage_input(&self, word: StageWord) -> String {
+        let name = self.stage_name(word);
+        if name.starts_with("flow:")
+            || StageWord::ALL
+                .iter()
+                .any(|&w| w != word && w.name() == name)
+        {
+            format!("flow:{name}")
+        } else {
+            name.to_owned()
+        }
+    }
+
     pub(crate) fn resolve_stage(&self, name: &str, choices: &[StageWord]) -> Option<StageWord> {
-        choices
-            .iter()
-            .copied()
-            .find(|&word| self.stage_name(word) == name)
-            .or_else(|| StageWord::parse(name).ok())
+        StageWord::parse(name).ok().or_else(|| {
+            choices
+                .iter()
+                .copied()
+                .find(|&word| self.stage_input(word) == name)
+        })
     }
 
     /// The stage and round an issue is at, from the start of planning through merge.

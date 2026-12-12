@@ -856,6 +856,34 @@ fn the_view_lists_exactly_the_moves_the_command_takes() {
         assert_eq!(moves(&l, &twelve()), Vec::<String>::new());
     }
     assert_eq!(moves(&guild_half_merged(), &gld()), Vec::<String>::new());
+
+    for (author, input) in [("build", "build"), ("flow:ready", "flow:flow:ready")] {
+        let mut l = working(&["w1"]);
+        l.apply(super::tests::flow_with_loop_words(twelve().project, author));
+        let view = View::new(&l.w, &Default::default());
+        let shown = view.issues.iter().find(|i| i.id == "watch#12").unwrap();
+        assert_eq!(shown.moves, ["flow:ready", input], "{author}");
+        assert_eq!(shown.moves, moves(&l, &twelve()));
+        assert_eq!(
+            l.refused(None, &move_to(twelve(), StageWord::Unknown)),
+            format!("no stage unknown for move on watch#12; use flow:ready, {input}")
+        );
+        for (name, stage) in shown.moves.iter().zip([Stage::New, Stage::Ready]) {
+            let command = Command::Move {
+                issue: twelve(),
+                stage: name.clone(),
+            };
+            assert_eq!(
+                l.w.check(None, &command),
+                Ok(Some(Event::Moved {
+                    issue: twelve(),
+                    stage
+                })),
+                "{name}"
+            );
+        }
+        moves_back_to_ready(author, l, &["author-1"]);
+    }
 }
 
 #[test]

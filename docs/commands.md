@@ -393,7 +393,7 @@ decisions and problems (`crates/core/src/view.rs`; what it carries is listed in
 or `new`. Its `stage_text` gives the line shown by status, including the flow round.
 The `loop_word` field distinguishes states such as `ready`, `working` and `fixing` within
 one stage. The `round` field counts the latest review round, zero before the first review.
-The names in `moves` are the stages a person can move the issue to now. The list is
+Each entry in `moves` can be passed directly to `temet-work move`. The list is
 empty when no move is allowed. Agent states have a fixed word and the text form's
 words. Check states are `passed`, `running`, `waiting` or `failed`. Review points are
 `open` or `resolved`. Decision options are numbered from 1.
@@ -943,8 +943,13 @@ milestone's run"). `temet-work milestone run PROJECT MILESTONE` runs it: its ope
 in the order a person kept them, as many at once as the group allows. With `--until STAGE`, each
 issue finishes the named stage and waits. The default names are `plan`, `implement`,
 `review` and `merge`. Review includes fixes and arbitration. The loop words `refining`,
-`working`, `in_review` and `merging` still work. The daemon resolves the name when it
-accepts the command, including a run set for later. `pause` starts nothing new and leaves agents at work to
+`working`, `in_review` and `merging` keep their meanings. If a flow uses a loop word
+for a different stage, prefix the stage name with `flow:`. For example, if the merge
+stage is called `in_review`, `--until in_review` stops after review and
+`--until flow:in_review` allows the merge. The daemon resolves the name when it
+accepts the command, including a run set for later.
+
+`pause` starts nothing new and leaves agents at work to
 finish; `resume` lifts a pause and nothing else; `stop` leaves the open issues waiting for a
 person, and agents at work finish their stage. `run` lifts a pause or a stop. A hold of the
 daemon wins over all of them.
@@ -991,7 +996,12 @@ change nothing.
 `temet-work move ISSUE STAGE` moves an issue back to an earlier stage, as the window's
 Move to does. Use the names in the issue's `moves` list. On the default flow,
 `temet-work move watch#12 plan` sends it back to new and `temet-work move watch#12 implement`
-sends it back to ready. A person runs it from a shell outside any agent's terminal; it is refused
+sends it back to ready. The loop words `new` and `ready` keep their meanings. If the
+planning stage is called `ready`, use `flow:ready` to start planning again. A move to
+`ready` still keeps the plan. For both `move` and `--until`, repeat the prefix if the
+stage name itself starts with `flow:`.
+
+A person runs it from a shell outside any agent's terminal; it is refused
 from an agent, as `overturn` is (see "How the daemon knows who sent a command"). Two moves
 are taken, both backwards, and only while none of the issue's pull requests has merged:
 
