@@ -2417,6 +2417,13 @@ fn since_last(issue: &IssueId, heard: &[Note]) -> Vec<Part> {
     )
 }
 
+/// The prompt when the reviewer has used its round's request budget.
+pub fn request_verdict(issue: &IssueId, round: u8) -> String {
+    marked(format!(
+        "Your review of {issue} in round {round} has passed its request budget. Give your verdict now with temet-work review {issue}. Use the instructions in your review brief."
+    ))
+}
+
 /// What an agent its issue is waiting on hears when it has been idle a while.
 /// The last reminder before its session is stopped (`last`) also asks it for a
 /// handoff note.

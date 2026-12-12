@@ -134,6 +134,26 @@ pub fn main_red_title(check: &str) -> String {
     format!("Main is red: {check}")
 }
 
+/// A review's session baseline and whether its prompt was scheduled.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReviewMeter {
+    /// The seat, unchanged when its reviewer is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    /// The review stage.
+    pub stage: String,
+    /// Its round.
+    pub round: u8,
+    /// The reviewer of this step.
+    pub agent: AgentId,
+    /// The step that supplied the reading.
+    pub step: u32,
+    /// Requests made before this round in this session.
+    pub baseline: u64,
+    /// Whether a prompt was scheduled, even if delivery was interrupted.
+    pub requested: bool,
+}
+
 /// An issue as the loop sees it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Issue {
@@ -198,6 +218,9 @@ pub struct Issue {
     /// Whether it is being fixed for CI or a merge, not for a review: the next
     /// review keeps its round.
     pub fix_keeps_round: bool,
+    /// The latest request budget for each stage and reviewer seat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_meters: Vec<ReviewMeter>,
     /// Its latest review round; 0 before its first review.
     pub round: u8,
     /// Whether the loop closed it, after its last pull request merged. One the

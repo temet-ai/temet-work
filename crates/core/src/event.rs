@@ -681,6 +681,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unread: Option<String>,
     },
+    /// A continued session's review baseline or a round's single verdict request.
+    ReviewMetered {
+        /// The issue under review.
+        issue: IssueId,
+        /// The review budget decision.
+        meter: crate::model::ReviewMeter,
+    },
     /// What an issue's agent was to hear reached it: the fixes, or a new round.
     Told {
         /// The issue.
@@ -1625,6 +1632,7 @@ kinds!(
     PullRequestReady,
     BugTestRan,
     HandoverRead,
+    ReviewMetered,
     Told,
     MessageSent,
     QuestionAsked,

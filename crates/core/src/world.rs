@@ -1078,6 +1078,7 @@ impl World {
                     fix: Vec::new(),
                     told: false,
                     fix_keeps_round: false,
+                    review_meters: Vec::new(),
                     round: 0,
                     closed_by_loop: false,
                     after_merge: Default::default(),
@@ -1432,6 +1433,9 @@ impl World {
                         a.heard = applied;
                     }
                 }
+            }
+            Event::ReviewMetered { issue, meter } => {
+                self.record_review_meter(issue, meter, &mut out)
             }
             Event::Told { issue, upto } => {
                 if let Some(i) = self.issues.get_mut(issue)

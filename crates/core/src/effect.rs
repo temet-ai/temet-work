@@ -123,6 +123,11 @@ pub enum Effect {
         /// Its new title.
         title: String,
     },
+    /// Ask this reviewer once to submit the verdict of its current round.
+    RequestVerdict {
+        /// The step that exceeded its budget.
+        read: crate::review_requests::ReviewRead,
+    },
     /// Ask the issue's author to fix what the review or the checks found.
     RequestFix {
         /// The issue.
@@ -432,6 +437,7 @@ impl Effect {
             self,
             Self::Analyse { .. }
                 | Self::Replay { .. }
+                | Self::RequestVerdict { .. }
                 | Self::Lesson { .. }
                 | Self::ForgetLesson { .. }
                 | Self::File { .. }
@@ -467,6 +473,10 @@ impl Effect {
             Self::BlockedBy { issue, on } => {
                 format!("link {issue} as blocked by {on} in its tracker")
             }
+            Self::RequestVerdict { read } => format!(
+                "ask {} for a verdict on {} in round {}",
+                read.agent, read.issue, read.round
+            ),
             Self::RequestFix { issue, .. } => format!("send the fixes for {issue} to its author"),
             Self::StartReview { issue, round } => format!("start review round {round} of {issue}"),
             Self::RunBugTest { issue, .. } => format!("run the bug test of {issue}"),

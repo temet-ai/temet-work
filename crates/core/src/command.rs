@@ -5551,7 +5551,7 @@ mod plan_settings {
                         why,
                         "ci is the same for every role, so it takes no --role; the \
                      settings that take a role are: runtime, model, effort, runner, machine, \
-                     account, variant, permission, remind_after, reminders, starts, compact_at, subagent_model, \
+                     account, variant, permission, remind_after, reminders, starts, compact_at, subagent_model, review_requests, \
                      brief"
                     );
                 }
@@ -5645,7 +5645,7 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, trial_issues, replay_budget, analyse_every, analyst_budget, \
+                 compact_at, subagent_model, fresh_at, review_requests, trial_issues, replay_budget, analyse_every, analyst_budget, \
                  eval_main_score, eval_cost_ratio, case_test, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
                  keep_writes, image_branch:"
@@ -5664,6 +5664,7 @@ mod plan_settings {
             only_a_person_may_set("compact_at", "300000", Value::Number(300_000));
             only_a_person_may_set("subagent_model", "sonnet", Value::Text("sonnet".into()));
             only_a_person_may_set("fresh_at", "150000", Value::Number(150_000));
+            only_a_person_may_set("review_requests", "0", Value::Number(0));
         }
         {
             let bypass = Value::Text("bypassPermissions".into());

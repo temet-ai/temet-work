@@ -120,6 +120,7 @@ impl World {
             | Effect::Brief { issue: i, .. }
             | Effect::Tell { issue: i, .. }
             | Effect::Prepare { issue: i, .. } => issue(i),
+            Effect::RequestVerdict { read } => issue(&read.issue),
             Effect::CheckReady { event } => self.decides(&self.stream(event)),
             Effect::ResumeAgent { agent } => self.decides_manual_agent(agent),
             Effect::StopAgent { agent } => self.looks_after(agent),

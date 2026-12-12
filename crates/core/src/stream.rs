@@ -107,6 +107,7 @@ impl World {
             | E::BugTestRan { issue: i, .. }
             | E::HandoverRead { issue: i, .. }
             | E::Told { issue: i, .. }
+            | E::ReviewMetered { issue: i, .. }
             | E::MessageHeard { issue: i, .. }
             | E::MessageNotHeard { issue: i, .. }
             | E::ReviewFinished { issue: i, .. }
