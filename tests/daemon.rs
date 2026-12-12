@@ -369,7 +369,10 @@ fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
         "the terminal's first update changes nothing"
     );
     let text = temet_work_core::text::text(host.world(), host.problems());
-    assert!(text.contains("ankh#1  refining  Mend the clock"), "{text}");
+    assert!(
+        text.contains("ankh#1  plan, round 1  Mend the clock"),
+        "{text}"
+    );
     assert!(
         text.contains("refiner-1 on ankh#1: idle (on local)"),
         "{text}"
@@ -2825,6 +2828,7 @@ fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
     let Reply::Done { text } = ask(None, Command::Status) else {
         panic!("status refused");
     };
+    assert!(text.contains("ankh#1  implement, round 1  "), "{text}");
     assert!(
         text.contains(
             "chose pigeon, by author-1: the towers are down past Sto Lat; cost medium, point \
@@ -4731,13 +4735,13 @@ mod moves {
             replies: Vec::new(),
         };
         ask(&mut host, Some("author-1"), ready);
-        let back = |stage| Command::Move {
+        let back = |stage: StageWord| Command::Move {
             issue: issue.clone(),
-            stage,
+            stage: stage.name().into(),
         };
         assert_eq!(
             ask(&mut host, None, back(StageWord::Ready)),
-            "ankh#1 is working; the move dropped its pull request 57, which is left open on \
+            "ankh#1 is at implement, round 1; the move dropped its pull request 57, which is left open on \
              the code host for you to close or reuse"
         );
         assert_eq!(
@@ -4747,7 +4751,7 @@ mod moves {
         assert!(host.world().agents.contains_key(&AgentId::new("author-2")));
         assert_eq!(
             ask(&mut host, None, back(StageWord::New)),
-            "ankh#1 is refining"
+            "ankh#1 is at plan, round 1"
         );
         assert!(host.world().agents.contains_key(&AgentId::new("refiner-2")));
         let refused = answer(
@@ -4806,11 +4810,11 @@ mod moves {
     }
 
     /// `temet-work ARGS` against the daemon in `dir`, as a person, with the
-    /// person token that daemon made: its standard output, after a success.
-    fn cli(dir: &std::path::Path, args: &[&str]) -> String {
+    /// person token that daemon made.
+    fn cli(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
         let person = std::fs::read_to_string(dir.join("temet-work/person-token"))
             .expect("the daemon made its person token");
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .args(args)
             .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
             .env_remove("TEMET_WORK_DAEMON")
@@ -4818,9 +4822,7 @@ mod moves {
             .env_remove(SECRET_VAR)
             .env(PERSON_VAR, person.trim())
             .output()
-            .expect("runs");
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
+            .expect("runs")
     }
 
     #[cfg(all(
@@ -4897,18 +4899,18 @@ mod moves {
 
         let mut first = daemon(&db, dir);
         let moved = cli(dir, &["move", "ankh#1", "new"]);
-        let refused = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
-            .args(["move", "ankh#1", "sideways"])
-            .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
-            .output()
-            .expect("runs");
+        let refused = cli(dir, &["move", "ankh#1", "sideways"]);
         first.kill().expect("stopped");
         first.wait().expect("ended");
-        assert_eq!(moved.trim_end(), "ankh#1 is new");
+        assert!(moved.status.success(), "{moved:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&moved.stdout).trim_end(),
+            "ankh#1 is new"
+        );
         assert!(!refused.status.success());
         assert!(
             String::from_utf8_lossy(&refused.stderr)
-                .contains("no stage sideways; the stages are new"),
+                .contains("no stage sideways for move on ankh#1; use plan, implement"),
             "{refused:?}"
         );
         assert_eq!(db.events_of("Moved"), 1);
@@ -5072,7 +5074,7 @@ fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_vie
         panic!("status refused");
     };
     assert!(
-        text.contains("\n  ankh#1  refining  Mend the clock by dusk\n"),
+        text.contains("\n  ankh#1  plan, round 1  Mend the clock by dusk\n"),
         "{text}"
     );
     let Reply::Done { text } = ask(

@@ -836,7 +836,7 @@ fn move_to_ready_sends_the_move_and_shows_a_refusal_in_a_danger_toast() {
         sent.borrow().as_slice(),
         [Command::Move {
             issue: IssueId::new("clacks", "212"),
-            stage: StageWord::Ready,
+            stage: "ready".into(),
         }]
     );
     let (toast, intent, open) = vcx.read_entity(&page, |p, _| {
@@ -1595,7 +1595,7 @@ fn a_cards_menu_moves_its_own_issue() {
         *sent.borrow(),
         [Command::Move {
             issue: IssueId::new("clacks", "215"),
-            stage: StageWord::Ready,
+            stage: "ready".into(),
         }],
         "the card's issue, not the one in the pane"
     );
@@ -1618,7 +1618,7 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
         *sent.borrow(),
         [Command::Move {
             issue: IssueId::new("clacks", "215"),
-            stage: StageWord::Ready,
+            stage: "ready".into(),
         }]
     );
 }
@@ -2568,7 +2568,7 @@ mod milestone_list {
         Command::RunMilestone {
             project,
             milestone,
-            until,
+            until: until.map(|word| word.name().into()),
             at_ms: None,
         }
     }

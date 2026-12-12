@@ -489,7 +489,7 @@ fn agent_stage(view: &View, a: &Agent) -> Option<Stage> {
     view.issues
         .iter()
         .find(|i| i.id == id)
-        .map(|i| stage(i.stage))
+        .map(|i| stage(i.loop_word()))
 }
 
 /// An agent as SideNav lists it: its id, the issue it is on, its state (idle when it is on no
@@ -567,7 +567,7 @@ fn stage_counts(view: &View, issues: &[&Issue]) -> Vec<(Stage, usize)> {
             let n = if st == Stage::Done {
                 view.done
             } else {
-                issues.iter().filter(|i| stage(i.stage) == st).count()
+                issues.iter().filter(|i| stage(i.loop_word()) == st).count()
             };
             (st, n)
         })
@@ -578,7 +578,7 @@ fn summary(view: &View, issue: &Issue, now_ms: u64, counts: &Counts) -> IssueSum
     IssueSummary {
         key: s(issue.id.clone()),
         title: s(issue.title.clone()),
-        stage: stage(issue.stage),
+        stage: stage(issue.loop_word()),
         group: issue.group.as_ref().map(|group| {
             view.groups
                 .iter()
@@ -606,7 +606,7 @@ pub fn issue_status(view: &View, issue: &Issue) -> IssueStatus {
                 .iter()
                 .any(|d| view.issues.iter().any(|i| &i.id == d)),
         not_started: matches!(
-            issue.stage,
+            issue.loop_word(),
             StageWord::New | StageWord::Ready | StageWord::Unknown
         ),
     })
@@ -626,7 +626,7 @@ pub fn work_line(view: &View, issue: &Issue, now_ms: u64) -> Option<WorkFacts> {
         key: s(issue.id.clone()),
         number: s(number(&issue.id)),
         title: s(issue.title.clone()),
-        stage: stage(issue.stage),
+        stage: stage(issue.loop_word()),
         round: usize::from(issue.round),
         agent: s(lead.id.0.clone()),
         runtime: lead.runtime.clone().map(s),
@@ -832,12 +832,7 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         choices: issue.choices.clone(),
         offers: issue.offers.clone(),
         id: temet_work_core::ids::IssueId::parse(&issue.id),
-        moves: issue
-            .moves
-            .iter()
-            .filter(|w| **w != StageWord::Unknown)
-            .map(|w| stage(*w))
-            .collect(),
+        moves: issue.loop_moves().map(stage).collect(),
         assignable: assignable(view, issue),
         assigned: assigned(view, issue),
         stopped: issue.stopped.as_ref().map(|a| s(a.0.clone())),

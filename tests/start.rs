@@ -62,9 +62,12 @@ fn ankh_1_after_a_round(name: &str, hold: bool) -> String {
 #[test]
 fn hold_is_logged_before_the_configuration_places_work() {
     let line = ankh_1_after_a_round("start-unheld-order", false);
-    assert!(line.contains("refining"), "{line}");
+    assert!(line.contains("plan, round 1"), "{line}");
     let line = ankh_1_after_a_round("start-hold-order", true);
-    assert!(line.contains("new") && !line.contains("refining"), "{line}");
+    assert!(
+        line.contains("new") && !line.contains("plan, round 1"),
+        "{line}"
+    );
 }
 
 #[test]

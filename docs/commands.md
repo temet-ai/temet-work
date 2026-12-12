@@ -68,9 +68,9 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
-| `temet-work milestone run\|pause\|resume\|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` | a person only: runs, pauses, resumes or stops one milestone of a project or area (see "Running a milestone"). `--until` goes with `run` and is `refining`, `working`, `in_review` or `merging`. `--at` sets the action for a time instead of doing it now | no issue: while the milestone's run allows it; a refusal says why |
+| `temet-work milestone run\|pause\|resume\|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` | a person only: runs, pauses, resumes or stops one milestone of a project or area (see "Running a milestone"). `--until` goes with `run` and names the last flow stage to run. `--at` sets the action for a time instead of doing it now | no issue: while the milestone's run allows it; a refusal says why |
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
-| `temet-work move ISSUE STAGE` | a person only. `STAGE` is one of the view's stage words: `new`, `refining`, `ready`, `working`, `in_review`, `fixing`, `arbitration`, `merging`, `done`; another word is refused with a list of them. Back to new the issue is refined again; back to ready a new author does it again from its plan (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
+| `temet-work move ISSUE STAGE` | a person only. `STAGE` is the project's planning or author stage (`plan` or `implement` by default). The words `new` and `ready` still work (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
@@ -371,6 +371,13 @@ command was not understood or no daemon answered. It also exits 2 when its
 output cannot be written, and says why on standard error. A reader that stops reading
 early, as `head` does, is no such failure: the command line says nothing and exits 0.
 
+Under Issues, `temet-work status` shows each open issue's flow stage and round, as in
+`watch#12  implement, round 2  A night shift rota`. A planned issue waiting for an author
+says `implement, round 1, waiting to start`. An arbiter working on the second review
+appears as `review, round 2, with the arbiter`. These are the default names. A project
+with its own `.temet/flow.toml` uses the names in that file. An issue awaiting planning
+says `new`.
+
 The text form of `temet-work status` lists each machine under Machines with the free space on
 the disk of its work folders and its limit, and, for a machine the machine file gives build
 slots, how many are in use: `local  41.2 GB free, no limit; 2 of 3 build slots in use`. Under
@@ -382,12 +389,14 @@ and the step: `rota#44 waiting for a build slot on mac (review round 2)`, `(fix)
 and prints the reply as indented JSON: projects with the web addresses of their issues and
 code, milestones, groups, the issues that are not done and the count of done ones, agents,
 decisions and problems (`crates/core/src/view.rs`; what it carries is listed in
-`docs/privacy.md`). Issue ids are `project#key`, each stage and agent state is a
-fixed word with the text form's words beside it, each check's state (`passed`, `running`,
-`waiting`, `failed`) and each review point's state (`open`, `resolved`) is a fixed word, and
-decision options are numbered from 1. Each issue lists the stages a person may move it to
-(`moves`), worked out by the rule `move` is checked by, so a front end offers only moves the
-daemon takes; an issue that may not be moved lists none.
+`docs/privacy.md`). Issue ids are `project#key`. Each issue's `stage` is the flow stage name
+or `new`. Its `stage_text` gives the line shown by status, including the flow round.
+The `loop_word` field distinguishes states such as `ready`, `working` and `fixing` within
+one stage. The `round` field counts the latest review round, zero before the first review.
+Each entry in `moves` can be passed directly to `temet-work move`. The list is
+empty when no move is allowed. Agent states have a fixed word and the text form's
+words. Check states are `passed`, `running`, `waiting` or `failed`. Review points are
+`open` or `resolved`. Decision options are numbered from 1.
 Times, such as when an issue last changed, are milliseconds since 1970, and due dates are
 `YYYY-MM-DD`; a value temet-work does not know, such as a due date the tracker does not
 give, is `null`. `--json` on any other command is refused
@@ -931,9 +940,16 @@ next round starts what each issue's stage needs.
 
 A milestone is worked with its group until a person runs it (`docs/configuration.md`, "A
 milestone's run"). `temet-work milestone run PROJECT MILESTONE` runs it: its open issues start
-in the order a person kept them, as many at once as the group allows. With `--until STAGE` an
-issue goes no further than `refining`, `working`, `in_review` (review, fixes and arbitration)
-or `merging`, then waits for a person. `pause` starts nothing new and leaves agents at work to
+in the order a person kept them, as many at once as the group allows. With `--until STAGE`, each
+issue finishes the named stage and waits. The default names are `plan`, `implement`,
+`review` and `merge`. Review includes fixes and arbitration. The loop words `refining`,
+`working`, `in_review` and `merging` keep their meanings. If a flow uses a loop word
+for a different stage, prefix the stage name with `flow:`. For example, if the merge
+stage is called `in_review`, `--until in_review` stops after review and
+`--until flow:in_review` allows the merge. The daemon resolves the name when it
+accepts the command, including a run set for later.
+
+`pause` starts nothing new and leaves agents at work to
 finish; `resume` lifts a pause and nothing else; `stop` leaves the open issues waiting for a
 person, and agents at work finish their stage. `run` lifts a pause or a stop. A hold of the
 daemon wins over all of them.
@@ -952,7 +968,7 @@ stages, and a `--cancel` with no time set. The MCP server offers `milestone_run`
 `milestone_pause`, `milestone_resume`, `milestone_stop` and `milestone_cancel` at `--allow act`,
 with an `at` argument in the same two forms. `status --json` and the view give each milestone's
 `run`: its `state` (`with_group`, `running`, `paused` or `stopped`), `since_ms`, `until` and the
-`pending` times.
+`pending` times. Each `until` holds the resolved loop word.
 
 ## An agent at its usage limit
 
@@ -978,7 +994,14 @@ change nothing.
 ## Moving an issue
 
 `temet-work move ISSUE STAGE` moves an issue back to an earlier stage, as the window's
-Move to does. A person runs it from a shell outside any agent's terminal; it is refused
+Move to does. Use the names in the issue's `moves` list. On the default flow,
+`temet-work move watch#12 plan` sends it back to new and `temet-work move watch#12 implement`
+sends it back to ready. The loop words `new` and `ready` keep their meanings. If the
+planning stage is called `ready`, use `flow:ready` to start planning again. A move to
+`ready` still keeps the plan. For both `move` and `--until`, repeat the prefix if the
+stage name itself starts with `flow:`.
+
+A person runs it from a shell outside any agent's terminal; it is refused
 from an agent, as `overturn` is (see "How the daemon knows who sent a command"). Two moves
 are taken, both backwards, and only while none of the issue's pull requests has merged:
 
@@ -1014,16 +1037,16 @@ stopped and its folders released at once, and no refiner or author starts on it 
 person resumes the daemon.
 
 The reply says the stage the issue is at now, which is the next one when the loop took it
-at once: `radar#44 is new`, `radar#44 is refining` when a refining slot was free, or
-`radar#44 is working` when a folder was free. It names each pull request the move dropped:
-`radar#44 is ready; the move dropped its pull request 57, which is left open on the code
-host for you to close or reuse`.
+at once. On the default flow, moving to `plan` gives `watch#12 is new` or
+`watch#12 is at plan, round 1` when a refining slot was free. A move to `implement`
+with a free work folder gives `watch#12 is at implement, round 1`. The reply lists
+each pull request left open on the code host.
 
 Every other move is refused with its reason, and nothing is logged:
 
 | Move | Reason given |
 |---|---|
-| To the stage the issue is at | it is already there |
+| To the loop state the issue is at | it is already there |
 | To ready from new or refining | it has no plan yet: its refiner's plan moves it to ready |
 | To refining | the loop takes an issue at new for refining when its group has a refining slot free: move it to new |
 | To working | the loop starts an author on a ready issue once a work folder is free: move it to ready |
@@ -1034,7 +1057,7 @@ Every other move is refused with its reason, and nothing is logged:
 | Any move of an issue merging, or with a pull request merged | the loop cannot undo a merge: the issue finishes, and once it is done a person reopens it in its tracker to have it worked again |
 | To done | close it in its tracker, and the loop takes it as done at the next sync |
 | Out of done | reopen it in its tracker |
-| A stage word this build does not know | the reply lists the words |
+| An unknown stage name | the reply lists the planning and author stage names |
 
 The move is an event in the log, with the issue and the stage, so a restart keeps it.
 

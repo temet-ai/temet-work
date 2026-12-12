@@ -17,7 +17,6 @@ use crate::model::{
 };
 use crate::settings::{self, Agents, Scope, Target};
 use crate::text::{clean, stage};
-use crate::view::StageWord;
 use crate::world::World;
 
 /// One command.
@@ -843,7 +842,7 @@ pub enum Command {
         milestone: MilestoneId,
         /// The last stage it runs; none runs them all.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<StageWord>,
+        until: Option<String>,
         /// When to do it, in milliseconds since 1970; none does it now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_ms: Option<u64>,
@@ -893,9 +892,8 @@ pub enum Command {
     Move {
         /// The issue.
         issue: IssueId,
-        /// The stage, as one of the view's words; a word this build does not
-        /// know reads as [`StageWord::Unknown`] and is refused.
-        stage: StageWord,
+        /// The project's stage name or a loop word.
+        stage: String,
     },
     /// A person resumes an ended agent on its original machine.
     ResumeAgent {
@@ -2722,9 +2720,15 @@ impl World {
                     .issues
                     .get(issue)
                     .ok_or_else(|| format!("there is no issue {issue}"))?;
-                self.may_move(i, *stage)?;
-                let stage = World::move_target(*stage)
-                    .ok_or_else(|| format!("{issue} is not moved to {}", stage.name()))?;
+                let flow = self.project_flow(&issue.project);
+                let targets = crate::moves::TARGETS;
+                let word = flow.resolve_stage(stage, &targets).ok_or_else(|| {
+                    let names = targets.map(|w| flow.stage_input(w)).join(", ");
+                    format!("no stage {stage} for move on {issue}; use {names}")
+                })?;
+                self.may_move(i, word)?;
+                let stage = World::move_target(word)
+                    .ok_or_else(|| format!("{issue} is not moved to {stage}"))?;
                 Event::Moved {
                     issue: issue.clone(),
                     stage,
@@ -4125,7 +4129,7 @@ mod tests {
             let w = working();
             let back = Command::Move {
                 issue: issue(),
-                stage: StageWord::Ready,
+                stage: "ready".into(),
             };
             for agent in ["author-1", "reviewer-1", "refiner-1"] {
                 let why = w
@@ -4149,7 +4153,7 @@ mod tests {
                 None,
                 Command::Move {
                     issue: issue(),
-                    stage: StageWord::InReview,
+                    stage: "in_review".into(),
                 },
             );
             let line = serde_json::to_string(&request).expect("json");
@@ -4164,7 +4168,7 @@ mod tests {
             let line = line.replace("in_review", "sideways");
             let read: Request = serde_json::from_str(&line).expect("a request");
             let why = working().check(None, &read.command).expect_err("refused");
-            assert!(why.contains("new, refining, ready"), "{why}");
+            assert!(why.contains("plan, implement"), "{why}");
         }
     }
 

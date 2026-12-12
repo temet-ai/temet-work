@@ -846,7 +846,7 @@ fn assigns_and_unassigns_replay_show_in_the_view_and_count_starts_from_the_assig
         &mut w,
         &Command::Move {
             issue: issue("1"),
-            stage: crate::view::StageWord::New,
+            stage: "new".into(),
         },
     );
     assert!(w.before_move(agent(&w, "refiner-1")));

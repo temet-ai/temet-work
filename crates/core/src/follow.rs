@@ -78,8 +78,11 @@ pub struct AtWork {
     pub id: String,
     /// Its title.
     pub title: String,
-    /// Where it is in the loop.
-    pub stage: StageWord,
+    /// The project's stage name.
+    pub stage: String,
+    /// The loop state within the stage.
+    #[serde(default)]
+    pub loop_word: StageWord,
     /// The agents on it that have not ended.
     pub agents: Vec<AgentId>,
     /// The agent a person stopped on it, while nothing starts on it until a person starts it again.
@@ -443,7 +446,8 @@ fn thin(at: &AtWork) -> Issue {
         offers: Vec::new(),
         id: at.id.clone(),
         title: at.title.clone(),
-        stage: at.stage,
+        stage: at.stage.clone(),
+        loop_word: at.loop_word,
         stage_text: String::new(),
         milestone: None,
         group: None,
@@ -479,7 +483,7 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
     let stages = StageWord::ALL
         .into_iter()
         .filter_map(|stage| {
-            let issues = own.iter().filter(|i| i.stage == stage).count();
+            let issues = own.iter().filter(|i| i.loop_word() == stage).count();
             (issues > 0).then_some(StageCount { stage, issues })
         })
         .collect();
@@ -495,7 +499,8 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
             (!agents.is_empty() || i.stopped.is_some()).then(|| AtWork {
                 id: i.id.clone(),
                 title: i.title.clone(),
-                stage: i.stage,
+                stage: i.stage.clone(),
+                loop_word: i.loop_word(),
                 agents,
                 stopped: i.stopped.clone(),
             })

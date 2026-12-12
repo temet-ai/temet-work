@@ -1123,7 +1123,7 @@ impl Project {
         let issue = self.view.details.get(key)?.id.clone()?;
         Some(Command::Move {
             issue,
-            stage: word(stage),
+            stage: word(stage).name().into(),
         })
     }
 

@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use temet_work_core::ids::{AgentId, DecisionId, IssueId, ProjectId, RuleId};
 use temet_work_core::model::{Check, Plan, Role};
 use temet_work_core::settings::{Target, Value as Setting};
-use temet_work_core::view::StageWord;
 use temet_work_core::{At, Command, Request, Verdict};
 
 use crate::socket::Reply;
@@ -107,11 +106,7 @@ fn milestone(name: &str, args: &Value) -> Result<Command, String> {
         "run" => Command::RunMilestone {
             project,
             milestone,
-            until: args
-                .get("until")
-                .and_then(Value::as_str)
-                .map(StageWord::parse)
-                .transpose()?,
+            until: args.get("until").and_then(Value::as_str).map(str::to_owned),
             at_ms,
         },
         "pause" => Command::PauseMilestone {
@@ -437,7 +432,7 @@ fn tools() -> Vec<Tool> {
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),
-                "stage": {"type": "string", "enum": StageWord::ALL.map(StageWord::name), "description": "The stage to move it to: new or ready are taken; the loop or an agent moves it to the others."}
+                "stage": {"type": "string", "description": "The planning or author stage from the issue's moves. The words new and ready also work."}
             }, "required": ["issue", "stage"]}),
         },
         Tool {
@@ -474,9 +469,9 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "milestone_run",
-            description: "A person's: run a milestone. The loop takes its open issues in the order a person kept them, as many at once as the group allows; until names the last stage it runs (refining, working, in_review or merging), after which an issue waits for a person. Lifts a pause or a stop. at sets it for a time, hh:mm or yyyy-mm-dd hh:mm in this machine's local time. A hold wins over a run. Refused from an agent.",
+            description: "A person's: run a milestone. The loop takes its open issues in the order a person kept them, as many at once as the group allows; until names the last flow stage it runs (by default plan, implement, review or merge), after which an issue waits for a person. Lifts a pause or a stop. at sets it for a time, hh:mm or yyyy-mm-dd hh:mm in this machine's local time. A hold wins over a run. Refused from an agent.",
             acts: true,
-            schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "until": {"type": "string", "enum": ["refining", "working", "in_review", "merging"]}, "at": milestone_time_field()}, "required": ["project", "milestone"]}),
+            schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "until": {"type": "string"}, "at": milestone_time_field()}, "required": ["project", "milestone"]}),
         },
         Tool {
             name: "milestone_pause",
@@ -981,7 +976,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         },
         "move" => Command::Move {
             issue: issue(args)?,
-            stage: StageWord::parse(&text(args, "stage")?)?,
+            stage: text(args, "stage")?,
         },
         "proposal" => {
             let rule = RuleId(number(args, "rule")?);
@@ -1675,14 +1670,14 @@ mod tests {
         call(
             Level::Act,
             "move",
-            json!({"issue": "radar#1", "stage": "ready"}),
+            json!({"issue": "radar#1", "stage": "build"}),
             &mut sent,
         );
         assert_eq!(
             sent.iter().map(|r| r.command.clone()).collect::<Vec<_>>(),
             [Command::Move {
                 issue: IssueId::new("radar", "1"),
-                stage: StageWord::Ready
+                stage: "build".into()
             }]
         );
         assert!(names(Level::Act).contains(&"move".to_string()));
@@ -1843,7 +1838,7 @@ mod tests {
             args
         };
         let calls = [
-            ("milestone_run", with("until", "in_review")),
+            ("milestone_run", with("until", "check")),
             ("milestone_pause", both.clone()),
             ("milestone_resume", both.clone()),
             ("milestone_stop", both.clone()),
@@ -1863,7 +1858,7 @@ mod tests {
                 Command::RunMilestone {
                     project: p.clone(),
                     milestone: m.clone(),
-                    until: Some(StageWord::InReview),
+                    until: Some("check".into()),
                     at_ms: None
                 },
                 Command::PauseMilestone {

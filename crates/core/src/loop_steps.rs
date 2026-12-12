@@ -1,6 +1,6 @@
 //! The steps of agents and merges, kept with the issue's client steps.
 
-use crate::flow::{Flow, Kind};
+use crate::flow::Flow;
 use crate::ids::{AgentId, IssueId, MachineId};
 use crate::model::{
     AgentState, DecisionKind, IssueStep, LoopStep, NoteKind, Role, Stage, Step, StepKind,
@@ -16,11 +16,7 @@ impl LoopStep {
                 let step = Step::of(role);
                 flow.stage_of(step).map_or(step.name(), |s| &s.name)
             }
-            None => flow
-                .stages
-                .iter()
-                .find(|s| s.kind == Kind::Merge)
-                .map_or("merge", |s| &s.name),
+            None => flow.merge_stage().map_or("merge", |s| &s.name),
         };
         IssueStep {
             issue: issue.clone(),

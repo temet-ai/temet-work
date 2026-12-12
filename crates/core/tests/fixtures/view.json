@@ -189,8 +189,9 @@
       ],
       "id": "unseen#1",
       "title": "Catalogue the library",
-      "stage": "ready",
-      "stage_text": "ready",
+      "stage": "implement",
+      "loop_word": "ready",
+      "stage_text": "implement, round 1, waiting to start",
       "milestone": "The Clacks",
       "group": "night-watch",
       "depends_on": [
@@ -206,7 +207,7 @@
       "person_checks": [],
       "reviews": [],
       "moves": [
-        "new"
+        "plan"
       ],
       "stopped": null,
       "stopped_since": null,
@@ -322,6 +323,7 @@
       "id": "watch#1",
       "title": "Count the spoons",
       "stage": "new",
+      "loop_word": "new",
       "stage_text": "new",
       "milestone": "The Clacks",
       "group": null,
@@ -449,8 +451,9 @@
       ],
       "id": "watch#2",
       "title": "Light the lamps",
-      "stage": "refining",
-      "stage_text": "refining",
+      "stage": "plan",
+      "loop_word": "refining",
+      "stage_text": "plan, round 1",
       "milestone": "The Clacks",
       "group": "night-watch",
       "depends_on": [],
@@ -466,7 +469,7 @@
       "person_checks": [],
       "reviews": [],
       "moves": [
-        "new"
+        "plan"
       ],
       "stopped": "refiner-1",
       "stopped_since": 1795001860000,
@@ -611,8 +614,9 @@
       ],
       "id": "watch#3",
       "title": "Wind the clock",
-      "stage": "working",
-      "stage_text": "working",
+      "stage": "implement",
+      "loop_word": "working",
+      "stage_text": "implement, round 1",
       "milestone": "The Clacks",
       "group": "night-watch",
       "depends_on": [],
@@ -637,8 +641,8 @@
       ],
       "reviews": [],
       "moves": [
-        "new",
-        "ready"
+        "plan",
+        "implement"
       ],
       "stopped": null,
       "stopped_since": null,
@@ -784,8 +788,9 @@
       ],
       "id": "watch#4",
       "title": "Ring the bells",
-      "stage": "in_review",
-      "stage_text": "in review, round 3",
+      "stage": "review",
+      "loop_word": "in_review",
+      "stage_text": "review, round 3",
       "milestone": "The Clacks",
       "group": "night-watch",
       "depends_on": [],
@@ -843,8 +848,8 @@
         }
       ],
       "moves": [
-        "new",
-        "ready"
+        "plan",
+        "implement"
       ],
       "stopped": null,
       "stopped_since": null,
@@ -994,8 +999,9 @@
       ],
       "id": "watch#5",
       "title": "Sweep the yard",
-      "stage": "fixing",
-      "stage_text": "fixing, round 1, out of scope",
+      "stage": "implement",
+      "loop_word": "fixing",
+      "stage_text": "implement, round 2, out of scope",
       "milestone": null,
       "group": "night-watch",
       "depends_on": [],
@@ -1038,8 +1044,8 @@
       "person_checks": [],
       "reviews": [],
       "moves": [
-        "new",
-        "ready"
+        "plan",
+        "implement"
       ],
       "stopped": null,
       "stopped_since": null,

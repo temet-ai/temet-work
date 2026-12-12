@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::ids::{IssueId, ProjectId};
-use crate::model::{Role, Step};
+use crate::model::{Issue, Role, Stage as LoopStage, Step};
+use crate::view::StageWord;
 use crate::world::World;
 
 /// Where a project's stage file is in its repository.
@@ -59,6 +60,16 @@ pub enum Kind {
     Merge,
     /// A command.
     Run,
+}
+
+/// An issue's current stage in its project's flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub stage: String,
+    pub kind: Kind,
+    pub round: u8,
+    pub waiting: bool,
+    pub with_arbiter: bool,
 }
 
 /// One stage of a stage file.
@@ -247,6 +258,9 @@ const STAGE_KEYS: &[&str] = &[
     "kits",
 ];
 
+static DEFAULT: std::sync::LazyLock<Flow> =
+    std::sync::LazyLock::new(|| parse(DEFAULT_FLOW).expect("the built-in flow"));
+
 /// Reads a stage file's text.
 pub fn parse(text: &str) -> Result<Flow, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -407,11 +421,7 @@ impl Flow {
 
     /// The check on the first merge stage.
     pub fn merge_check(&self) -> Option<Run> {
-        self.stages
-            .iter()
-            .find(|s| s.kind == Kind::Merge)?
-            .check
-            .clone()
+        self.merge_stage()?.check.clone()
     }
 
     /// The command stages following the merge, in file order.
@@ -440,6 +450,72 @@ impl Flow {
             Step::Review | Step::Arbitrate => after.iter().find(|s| s.kind == Kind::Review),
             _ => None,
         }
+    }
+
+    /// The first merge stage in the file.
+    pub fn merge_stage(&self) -> Option<&Stage> {
+        self.stages.iter().find(|stage| stage.kind == Kind::Merge)
+    }
+
+    /// The stage for a loop position, including the stage a move to new or ready starts.
+    pub(crate) fn stage_at(&self, word: StageWord) -> Option<&Stage> {
+        fn at(flow: &Flow, word: StageWord) -> Option<&Stage> {
+            match word {
+                StageWord::New | StageWord::Refining => flow.stage_of(Step::Refine),
+                StageWord::Ready | StageWord::Working | StageWord::Fixing => {
+                    flow.stage_of(Step::Author)
+                }
+                StageWord::InReview | StageWord::Arbitration => flow.stage_of(Step::Review),
+                StageWord::Merging => flow.merge_stage(),
+                StageWord::Done | StageWord::Unknown => None,
+            }
+        }
+        at(self, word).or_else(|| at(&DEFAULT, word))
+    }
+
+    pub(crate) fn stage_name(&self, word: StageWord) -> &str {
+        self.stage_at(word).map_or(word.name(), |stage| &stage.name)
+    }
+
+    /// The command spelling of a stage whose name may also be a loop word.
+    pub(crate) fn stage_input(&self, word: StageWord) -> String {
+        let name = self.stage_name(word);
+        if name.starts_with("flow:")
+            || StageWord::ALL
+                .iter()
+                .any(|&w| w != word && w.name() == name)
+        {
+            format!("flow:{name}")
+        } else {
+            name.to_owned()
+        }
+    }
+
+    pub(crate) fn resolve_stage(&self, name: &str, choices: &[StageWord]) -> Option<StageWord> {
+        StageWord::parse(name).ok().or_else(|| {
+            choices
+                .iter()
+                .copied()
+                .find(|&word| self.stage_input(word) == name)
+        })
+    }
+
+    /// The stage and round an issue is at, from the start of planning through merge.
+    pub fn place(&self, issue: &Issue) -> Option<Place> {
+        let round = match issue.stage {
+            LoopStage::New | LoopStage::Done => return None,
+            LoopStage::Refining | LoopStage::Merging => 1,
+            LoopStage::Ready | LoopStage::Working | LoopStage::Fixing { .. } => issue.next_round(),
+            LoopStage::InReview { round } | LoopStage::Arbitration { round } => round,
+        };
+        let stage = self.stage_at(issue.stage.into())?;
+        Some(Place {
+            stage: stage.name.clone(),
+            kind: stage.kind,
+            round,
+            waiting: issue.stage == LoopStage::Ready,
+            with_arbiter: matches!(issue.stage, LoopStage::Arbitration { .. }),
+        })
     }
 
     /// The stages temet-workd runs, in the file's order, each with its step;
@@ -538,7 +614,7 @@ impl Flow {
 
 /// The default set: its stage file and its role files.
 pub fn default_set() -> (Flow, BTreeMap<String, String>) {
-    let flow = parse(DEFAULT_FLOW).unwrap_or_default();
+    let flow = DEFAULT.clone();
     let agents = DEFAULT_AGENTS
         .iter()
         .map(|(n, t)| ((*n).to_string(), (*t).to_string()))
@@ -568,6 +644,28 @@ pub fn stage_settings(briefs: &BTreeMap<String, String>) -> Vec<(String, String)
 }
 
 impl World {
+    /// An issue's place in its project's flow.
+    pub fn place(&self, issue: &Issue) -> Option<Place> {
+        self.project_flow(&issue.id.project).place(issue)
+    }
+
+    fn own_flow(&self, project: &ProjectId) -> Option<Flow> {
+        use crate::settings::{Scope, Value};
+        let key = (
+            Scope::Project(project.clone()),
+            None,
+            FLOW_SETTING.to_string(),
+        );
+        match &self.settings.get(&key)?.value {
+            Value::Text(t) => parse(t).ok(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn project_flow(&self, project: &ProjectId) -> Flow {
+        self.own_flow(project).unwrap_or_else(|| DEFAULT.clone())
+    }
+
     /// `project`'s stage file and role files as last read, or the default set
     /// when it has none; with whether it is the default.
     pub fn flow_of(&self, project: &ProjectId) -> (Flow, BTreeMap<String, String>, bool) {
@@ -577,12 +675,7 @@ impl World {
             Value::Text(t) => Some(t.clone()),
             _ => None,
         };
-        let own = self
-            .settings
-            .get(&(at.clone(), None, FLOW_SETTING.to_string()))
-            .and_then(text)
-            .and_then(|t| parse(&t).ok());
-        match own {
+        match self.own_flow(project) {
             Some(flow) => {
                 let agents = self
                     .settings

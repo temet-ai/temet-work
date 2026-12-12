@@ -741,7 +741,7 @@ fn stages_shown(view: &View) -> Vec<(String, Stage, String)> {
                 .issues
                 .iter()
                 .find(|i| i.id == id)
-                .map(|i| serde_json::to_value(i.stage).expect("a word"))
+                .map(|i| serde_json::to_value(i.loop_word()).expect("a word"))
                 .and_then(|w| w.as_str().map(str::to_string))
                 .expect("the issue is in the view");
             out.push((id, issue.stage, word));

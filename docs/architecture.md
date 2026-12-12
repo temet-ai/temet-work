@@ -155,13 +155,22 @@ on are done. No agent starts, and no work folder is prepared, on a machine whose
 has less free space than its `disk_free_min` (`crates/core/src/disk.rs`); the issue is still
 taken or placed, since the limits and the readings are not in the log and a replay must
 place it alike, and `World::missing` asks for the start again once the machine has room.
+
+An issue's place is the name and kind of its stage in the project's flow and the round
+it is in. `World::place` reads it from the loop state and the project's current flow.
+A new or done issue has no place in the flow. Planning and merging each run in round 1.
+An issue waiting for an author is already at the author's stage, in round 1. A fix
+belongs to the round the author's next `ready` starts, which can be the same round
+after a failed check. Arbitration stays in the review stage and its current round.
+The events and stored issues keep the loop state, so replay uses the same mapping.
+
 A machine's build slots (`slots` in the machine file's `[[machine]]`) cap how many issues
 have an author or a reviewer building there at once. They are in the log
 (`Event::MachineSet`), because a slot decides which issue is placed. An issue holds one slot,
 on the machine where its author or its unapproved reviewer runs, and gives it up when its
 step moves elsewhere or ends. `World::settle_slots` (`crates/core/src/placement.rs`) gives
 them up and out after each event, first to fixes and review rounds that wait, in their
-group's order, then `World::place` places a new author only on a machine with one free.
+group's order, then `World::place_agents` places a new author only on a machine with one free.
 `World::waits_for_slot` drops a start, review round or fix for an issue that wants a slot and
 holds none, in the effects of the event and in `World::missing`, which asks again once the
 issue has one; nothing waits on its idle agent meanwhile. A machine without `slots` has no
@@ -514,7 +523,7 @@ agent its stage needs, or asks for the merge.
 
 A person can hold the daemon (`temet-work hold`, or `temet-workd --hold` at start) and
 resume it (`docs/commands.md`, "Holding the daemon"). The hold is an event, so a restart
-keeps it. While it holds, `World::place` takes no issue and places no author, no
+keeps it. While it holds, `World::place_agents` takes no issue and places no author, no
 investigation starts, every issue with nothing merged is paused as one out of scope is
 (`World::paused`), and nothing waits on an investigator or an agent of a paused issue
 (`World::waiting_on`): no reminder is typed into its terminal and no idle session is
@@ -530,7 +539,7 @@ retries with increasing delays after a failure, as it does the loop's own stops;
 again after each batch until the agent ends, after the start too. Nothing waits on the agent
 (`World::waiting_on`), so its end uses no start, and nothing is typed into it. Until a person
 starts its issue, `World::apply` drops any effect that would start an agent on the issue, and
-`World::missing` and `World::place` start none, whatever the role; an effect that would tell
+`World::missing` and `World::place_agents` start none, whatever the role; an effect that would tell
 a stopped agent something is dropped too. The issue's other agents carry on, and its merge
 goes ahead, for the reason above. A stopped investigator's investigation ends
 with its session, as any does.
@@ -603,12 +612,14 @@ The instruction text both systems give a session is built the same way from the 
 
 Each part is trimmed, and a missing part is left out. A role the project's stage file gives
 no text, such as the arbiter of a review stage that names none, is told the default set's text
-for that role, after a sentence saying so (`temet_work_core::flow::unnamed_role`). temet-workd maps each stage to a step of
-its loop by the stage's kind, as TemeT classifies it: a session stage with `checkout =
-"worktree"` is the author's step, any other session stage before it is the refiner's (the
-plan), a stage with `reviewers` after the author's step is review, with its `arbiter` the
-arbiter, and a stage with `merge` is the merge. A step the file has no stage for does not run:
-with no review stage, a ready goes straight to the merge.
+for that role, after a sentence saying so (`temet_work_core::flow::unnamed_role`).
+
+The first session stage with `checkout = "worktree"` gives the author stage its name.
+The refiner takes the first session stage before it. Review and arbitration share the
+first stage with reviewers after it. The first stage with `merge` names the merge.
+A stage with `run` is a command. If a position has no stage in the file, an issue
+at that position takes its name from the default flow. This fallback affects the name
+only. For example, with an author stage and no review after it, the loop skips review.
 
 A project with no stage file runs on the default set in this repository, `stages/default/`
 (`flow.toml` and `agents/*.md`), and each of its prompts says so. temet-workd builds the set

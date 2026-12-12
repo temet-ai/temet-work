@@ -15,7 +15,6 @@ use temet_work_core::event::Verdict;
 use temet_work_core::ids::{DecisionId, GroupId, ProjectId, RuleId};
 use temet_work_core::model::Plan;
 use temet_work_core::settings::Target;
-use temet_work_core::view::StageWord;
 
 use super::*;
 
@@ -686,7 +685,7 @@ fn one_of_each() -> Vec<Command> {
         Command::Resume,
         Command::Move {
             issue: ankh_1.clone(),
-            stage: StageWord::New,
+            stage: "new".into(),
         },
         Command::Stop {
             agent: refiner.clone(),

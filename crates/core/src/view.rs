@@ -202,8 +202,11 @@ pub struct Issue {
     pub id: String,
     /// Its title.
     pub title: String,
-    /// Where it is in the loop, in a fixed word.
-    pub stage: StageWord,
+    /// The project's stage name, or new or done outside the flow.
+    pub stage: String,
+    /// The loop state within the stage.
+    #[serde(default)]
+    pub loop_word: StageWord,
     /// Where it is, in the text form's words: the round, and whether it left its
     /// group's scope.
     pub stage_text: String,
@@ -242,7 +245,7 @@ pub struct Issue {
     /// [`World::may_move`] allows. Empty when every move is refused, and when the
     /// daemon has no `move`.
     #[serde(default)]
-    pub moves: Vec<StageWord>,
+    pub moves: Vec<String>,
     /// The first agent a person stopped on it since it last started, while no
     /// agent starts on it until a person starts it again. Null when it is not
     /// stopped, and when the daemon has no stop.
@@ -489,7 +492,7 @@ pub struct Pull {
 }
 
 /// Where an issue is in the loop, as one word. They sort in the loop's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StageWord {
     /// [`Stage::New`].
@@ -511,8 +514,33 @@ pub enum StageWord {
     /// [`Stage::Done`].
     Done,
     /// A word this build lacks, from a newer daemon. It sorts after the others.
+    #[default]
     #[serde(other)]
     Unknown,
+}
+
+impl Issue {
+    /// Move targets in loop order. A move to ready is offered only alongside a move to new.
+    pub fn loop_moves(&self) -> impl Iterator<Item = StageWord> {
+        self.moves
+            .iter()
+            .zip(crate::moves::TARGETS)
+            .filter_map(|(name, target)| {
+                if self.loop_word == StageWord::Unknown {
+                    StageWord::parse(name).ok()
+                } else {
+                    Some(target)
+                }
+            })
+    }
+
+    /// The loop state, including the word in `stage` on older views.
+    pub fn loop_word(&self) -> StageWord {
+        match self.loop_word {
+            StageWord::Unknown => StageWord::parse(&self.stage).unwrap_or_default(),
+            word => word,
+        }
+    }
 }
 
 impl StageWord {
@@ -767,6 +795,7 @@ pub fn shows(event: &crate::event::Event) -> bool {
 impl View {
     /// The view of `world`, with what is wrong now.
     pub fn new(world: &World, problems: &BTreeMap<String, String>) -> Self {
+        let mut flows = BTreeMap::new();
         Self {
             projects: world.projects.values().map(|p| project(world, p)).collect(),
             milestones: milestones(world),
@@ -775,7 +804,12 @@ impl View {
                 .issues
                 .values()
                 .filter(|i| i.stage != Stage::Done)
-                .map(|i| issue(world, i))
+                .map(|i| {
+                    let flow = flows
+                        .entry(&i.id.project)
+                        .or_insert_with(|| world.project_flow(&i.id.project));
+                    issue(world, i, flow)
+                })
                 .collect(),
             done: world
                 .issues
@@ -939,14 +973,16 @@ fn group(g: &model::Group) -> Group {
     }
 }
 
-fn issue(world: &World, i: &model::Issue) -> Issue {
+fn issue(world: &World, i: &model::Issue, flow: &crate::flow::Flow) -> Issue {
+    let (stage, stage_text) = text::stage_line(world, i, flow);
     Issue {
         choices: world.role_choices(&i.id),
         offers: world.runtime_offers(),
         id: i.id.to_string(),
         title: i.title.clone(),
-        stage: i.stage.into(),
-        stage_text: text::issue_stage(world, i),
+        stage,
+        loop_word: i.stage.into(),
+        stage_text,
         milestone: i.milestone.clone(),
         group: i.group.clone(),
         depends_on: i.depends_on.iter().map(ToString::to_string).collect(),
@@ -973,7 +1009,7 @@ fn issue(world: &World, i: &model::Issue) -> Issue {
             .map(|a| a.id.clone())
             .collect(),
         updated_ms: world.updated.at(&i.id),
-        moves: world.moves_of(i),
+        moves: world.move_names(i, flow),
         assignable: world.assignable(&i.id),
         checks: i
             .plan
@@ -1771,6 +1807,11 @@ mod tests {
         for old in [BEFORE_130, BEFORE_161, AT_156] {
             let view = parsed(old);
             assert!(!view.issues.is_empty(), "{old}");
+            assert!(
+                view.issues
+                    .iter()
+                    .all(|i| i.loop_word == StageWord::Unknown)
+            );
             assert_eq!((view.held, view.held_since), (false, None));
             assert!(
                 view.issues
@@ -2127,9 +2168,9 @@ mod tests {
         {
             let mut json: serde_json::Value = serde_json::from_str(SNAPSHOT).expect("json");
             assert_eq!(json["issues"][0]["id"], "unseen#1");
-            json["issues"][0]["stage"] = "polishing".into();
+            json["issues"][0]["loop_word"] = "polishing".into();
             let mut want = parsed(SNAPSHOT);
-            want.issues[0].stage = StageWord::Unknown;
+            want.issues[0].loop_word = StageWord::Unknown;
             assert_eq!(parsed(json), want);
         }
         {
