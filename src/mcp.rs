@@ -1286,6 +1286,7 @@ pub fn handle(
                         | Reply::Heard { .. }
                         | Reply::Changed { .. }
                         | Reply::Version { .. }
+                        | Reply::RepositoryChange { .. }
                         | Reply::Progress { .. }
                         | Reply::Health { .. }),
                     ) => tool_text(json!(reply).to_string(), false),

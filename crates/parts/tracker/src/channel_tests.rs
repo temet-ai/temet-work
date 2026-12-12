@@ -224,6 +224,7 @@ fn repeated_sync_errors_back_off_and_success_or_delivery_can_resume_them() {
     );
     part.after_read(
         Read {
+            stamp: None,
             source: ankh(),
             name: NAME.into(),
             open: Ok(Vec::new()),
@@ -241,4 +242,100 @@ fn repeated_sync_errors_back_off_and_success_or_delivery_can_resume_them() {
     channel.changed(NAME);
     assert!(synced(&mut part, &mut w, at + 120_001));
     assert_eq!(part.retries[&ankh()].0, 1, "a new outage starts afresh");
+}
+
+#[test]
+fn repository_change_observations_reconcile() {
+    use feed::{Delivery, Detail, IssueNotice, Listed, Ticket};
+    let list = |w: &World, labels: &[&str]| {
+        let mut sample = w.sample(&ankh(), feed::Part::Issues, None).unwrap();
+        sample.listed(
+            100,
+            [Listed {
+                ticket: Ticket {
+                    number: "12".into(),
+                    milestone: None,
+                },
+                labels: Some(labels.iter().map(|l| l.to_string()).collect()),
+                created_ms: None,
+            }],
+        );
+        sample.finish()
+    };
+    let apply = |w: &mut World, events: Vec<Event>| {
+        let mut changes = Vec::new();
+        for e in events {
+            w.apply_at(100, &e);
+            if let Event::RepositoryChanged { change } = e {
+                changes.push(change.id);
+            }
+        }
+        changes
+    };
+    let change = |id: &str| {
+        IssueNotice::Change(Delivery {
+            id: id.into(),
+            detail: Detail::Labelled {
+                number: "12".into(),
+                label: "watch".into(),
+                milestone: None,
+            },
+        })
+    };
+    for read_first in [false, true] {
+        let channel = Arc::new(FakeChannel::default());
+        let mut tracker = part(&channel);
+        let mut w = world();
+        synced(&mut tracker, &mut w, 0);
+        let before = w.observation(&ankh(), feed::Part::Issues).unwrap();
+        let mut ids = Vec::new();
+        if read_first {
+            let events = list(&w, &["watch"]);
+            ids.extend(apply(&mut w, events));
+        }
+        channel.change(NAME, change("d-1"));
+        channel.change(NAME, change("d-1"));
+        let events = tracker.hear(&w, 1);
+        ids.extend(apply(&mut w, events));
+        let events = list(&w, &["watch"]);
+        ids.extend(apply(&mut w, events));
+        assert_eq!(ids.len(), 1, "read first {read_first}");
+        assert_eq!(ids[0].starts_with("read-"), read_first);
+        assert!(w.delivered(&ankh(), "d-1"));
+        let mut stale = w
+            .sample(&ankh(), feed::Part::Issues, Some(&before))
+            .unwrap();
+        stale.listed(105, []);
+        assert!(stale.finish().is_empty());
+        w = World::from_loaded(w.objects(), BTreeMap::new());
+        channel.change(NAME, change("d-1"));
+        assert!(tracker.hear(&w, 2).is_empty());
+        let removed = list(&w, &[]);
+        assert!(apply(&mut w, removed).is_empty());
+        channel.change(NAME, change("d-2"));
+        let events = tracker.hear(&w, 3);
+        assert_eq!(apply(&mut w, events), ["d-2"]);
+        assert!(list(&w, &["watch"]).is_empty());
+        channel.change(
+            NAME,
+            IssueNotice::Removed {
+                id: "d-3".into(),
+                number: "12".into(),
+                label: "watch".into(),
+            },
+        );
+        let events = tracker.hear(&w, 4);
+        assert!(apply(&mut w, events).is_empty());
+        let events = list(&w, &["watch"]);
+        let added = apply(&mut w, events);
+        assert_eq!(added.len(), 1);
+        assert_ne!(added, ids);
+        w.projects.get_mut(&ankh()).unwrap().name = "ankh/guards".into();
+        assert!(
+            w.sample(&ankh(), feed::Part::Issues, Some(&before))
+                .is_none()
+        );
+        w.projects.get_mut(&ankh()).unwrap().leaving = true;
+        assert!(w.sample(&ankh(), feed::Part::Issues, None).is_none());
+    }
 }

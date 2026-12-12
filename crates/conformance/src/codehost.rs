@@ -67,7 +67,27 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
             .is_some_and(|a| a.starts_with("https://") && a.contains(&repo)),
         "the repository's code has an https address that holds its name",
     )?;
-    let pull = block_on(host.pull(&repo, &number, true)).map_err(|e| format!("pull: {e}"))?;
+    let read =
+        block_on(host.pull_observed(&repo, &number, true)).map_err(|e| format!("pull: {e}"))?;
+    for run in &read.checks {
+        ensure(
+            !run.check.run.is_empty()
+                && !run.check.branch.is_empty()
+                && ::codehost::feed::commit(&run.check.head),
+            "an observed check names the run, head and branch",
+        )?;
+        if let Some(passed) = run.passed {
+            host.changes().check(
+                ::codehost::feed::Source::Read,
+                if passed {
+                    ::codehost::feed::Kind::CheckPassed
+                } else {
+                    ::codehost::feed::Kind::CheckFailed
+                },
+            )?;
+        }
+    }
+    let pull = read.value;
     ensure(
         pull.number == number,
         "a pull request reports its own number",

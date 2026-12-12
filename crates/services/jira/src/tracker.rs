@@ -153,7 +153,9 @@ const LIMIT: usize = 1000;
 /// Issues asked for in one page.
 const PAGE: usize = 100;
 
-const FIELDS: [&str; 5] = [
+const FIELDS: [&str; 7] = [
+    "labels",
+    "created",
     "summary",
     "description",
     "fixVersions",
@@ -456,7 +458,7 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
         }
     }
     Some(TrackedIssue {
-        meta: None,
+        meta: ::tracker::listing_meta(fields.get("labels"), fields.get("created")),
         title: fields
             .get("summary")
             .and_then(Value::as_str)
@@ -473,6 +475,12 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
 }
 
 impl BlockingTracker for Jira {
+    fn changes(&self) -> ::tracker::feed::Offers {
+        ::tracker::feed::Offers {
+            reads: ::tracker::feed::ISSUES,
+            channel: &[],
+        }
+    }
     fn id(&self) -> &'static str {
         "jira"
     }

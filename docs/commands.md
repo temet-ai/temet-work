@@ -665,6 +665,63 @@ commit or the final result of work the command waits on, including a repository 
 Followers receive a safe refusal reason. The direct reply carries the full reason.
 Progress is live and is not replayed when a follower reconnects.
 
+## Repository changes
+
+Use a configured project's ID to read its history in commit order.
+
+```sh
+temet-work changes watch
+temet-work changes watch --after d-1 --kind labelled
+temet-work emit watch opened number=12
+temet-work emit watch labelled number=12 label=night
+```
+
+Each page has up to 100 `changes`. Pass `next` as `--after` while it has a value.
+The cursor is exclusive and belongs to that project. The daemon locates the cursor
+before filtering by kind, so you can change filters between pages. An unknown ID
+or a daemon without a store gives a refusal.
+
+A project followed on a `watch_summary` connection receives each new committed
+change in a `repository_change` reply. Its `change` has the same fields and ID as
+the history entry. To catch up after a disconnect, follow the project again, buffer
+live replies and read history after the last ID you processed. Discard duplicates
+by project and ID. A slow connection can close if it falls behind.
+
+```json
+{"reply":"repository_change","change":{"project":"watch","id":"d-1","at_ms":1781542800000,"source":"channel","kind":"labelled","number":"12","label":"night"}}
+```
+
+Only a person can use `emit`. It records a change with source `person` in the
+project's history and sends it to followers. It makes no upstream edit.
+Use the following fields with `emit`. The `number` is a string and can be an
+issue key. The daemon sets `at_ms` in milliseconds since the Unix epoch.
+
+| Kind | Fields |
+| --- | --- |
+| `opened`, `closed`, `reopened` | `number`, optional `milestone` |
+| `labelled` | `number`, `label`, optional `milestone` |
+| `pull_opened`, `merged`, `pull_closed` | `number` |
+| `check_passed`, `check_failed` | `branch`, `head`, `name`, `run` |
+| `push` | `branch`, `before`, `after` |
+
+Use branch names without `refs/heads/` and full commit IDs. For a delivered
+GitHub branch push with two usable endpoints, the daemon requests one comparison
+unless it already knows the move. For a new branch, `before` is all zeroes and
+the commit IDs come from the delivery. A failed comparison appears in Problems
+and leaves both endpoints on the change. The `commits` list
+holds up to 100 IDs and `complete` says whether it covers the range.
+
+The first committed ID stays valid. A delivery seen first uses its ID and source
+`channel`. A change seen first on a read keeps its generated ID and source `read`
+when a matching delivery arrives. The initial read supplies a baseline. Later
+reads use the regular tracker sync for issues, review reads for pulls and
+checks, and the shared Git copy for default-branch moves. Only terminal check
+runs with a known branch can report a pass or failure. A label removal updates
+membership silently, so adding it again produces a new change. GitHub can
+report every kind. GitLab covers issues and pulls, and Jira covers issues. An adapter reports unsupported kinds as `not offered`.
+Without a channel, a branch outside those reads or an issue opened and closed
+between syncs can go unseen.
+
 ## Repositories for other clients
 
 `repo`, `pull` and `write` let a client that would otherwise read GitHub itself, such as

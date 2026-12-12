@@ -17,9 +17,54 @@ use temet_work_core::settings::Scope;
 use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream, Work, World};
 
 pub use temet_work_core::pane::{IssueMeta, Label};
+pub use temet_work_core::repository_change as feed;
+
+/// Label names and creation time reported by a tracker that returns a list of names.
+pub fn listing_meta(
+    labels: Option<&serde_json::Value>,
+    created: Option<&serde_json::Value>,
+) -> Option<IssueMeta> {
+    let opened_ms = created
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        .and_then(|t| u64::try_from(t.as_millisecond()).ok());
+    let names = labels.and_then(serde_json::Value::as_array);
+    if names.is_none() && opened_ms.is_none() {
+        return None;
+    }
+    Some(IssueMeta {
+        opened_ms,
+        labels: names
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str())
+            .map(|name| Label {
+                name: name.into(),
+                colour: String::new(),
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
 pub use temet_work_core::cases::TextFrom;
+
+impl TrackedIssue {
+    pub fn observation(&self) -> feed::Listed {
+        feed::Listed {
+            ticket: feed::Ticket {
+                number: self.key.clone(),
+                milestone: self.milestone.clone(),
+            },
+            labels: self
+                .meta
+                .as_ref()
+                .map(|m| m.labels.iter().map(|l| l.name.clone()).collect()),
+            created_ms: self.meta.as_ref().and_then(|m| m.opened_ms),
+        }
+    }
+}
 
 /// An issue as a tracker reports it.
 #[derive(
@@ -125,6 +170,10 @@ pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, TrackerError>> + Se
 pub trait Tracker: Send + Sync {
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
+
+    fn changes(&self) -> feed::Offers {
+        feed::Offers::default()
+    }
 
     /// The project's open issues.
     fn issues<'a>(&'a self, project: &'a str) -> Call<'a, Vec<TrackedIssue>>;
@@ -251,6 +300,10 @@ pub trait BlockingTracker: Send {
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
 
+    fn changes(&self) -> feed::Offers {
+        feed::Offers::default()
+    }
+
     /// The project's open issues.
     fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError>;
 
@@ -341,6 +394,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     fn id(&self) -> &'static str {
         (**self).id()
     }
+    fn changes(&self) -> feed::Offers {
+        (**self).changes()
+    }
     fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
         (**self).issues(project)
     }
@@ -400,6 +456,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
 impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     fn id(&self) -> &'static str {
         (**self).id()
+    }
+    fn changes(&self) -> feed::Offers {
+        (**self).changes()
     }
     fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
         (**self).issues(project)
@@ -461,6 +520,7 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
 /// its future is first polled, which the part does on a thread of the daemon's
 /// pool ([`Tracker::blocks`]).
 pub struct Blocked<T> {
+    changes: feed::Offers,
     tracker: Mutex<T>,
     id: &'static str,
     links: bool,
@@ -472,6 +532,7 @@ impl<T: BlockingTracker> Blocked<T> {
     pub fn new(tracker: T) -> Self {
         Self {
             id: tracker.id(),
+            changes: tracker.changes(),
             links: tracker.links(),
             channel: tracker.channel(),
             tracker: Mutex::new(tracker),
@@ -484,6 +545,9 @@ impl<T: BlockingTracker> Blocked<T> {
 }
 
 impl<T: BlockingTracker> Tracker for Blocked<T> {
+    fn changes(&self) -> feed::Offers {
+        self.changes
+    }
     fn id(&self) -> &'static str {
         self.id
     }
@@ -690,6 +754,12 @@ impl FakeTracker {
 }
 
 impl BlockingTracker for FakeTracker {
+    fn changes(&self) -> feed::Offers {
+        feed::Offers {
+            reads: feed::ISSUES,
+            channel: feed::ISSUES,
+        }
+    }
     fn id(&self) -> &'static str {
         self.id
     }
@@ -1038,6 +1108,7 @@ fn work<T: std::any::Any + Send>(
 
 /// What a sync read from a source's tracker.
 struct Read {
+    stamp: Option<feed::Stamp>,
     source: ProjectId,
     name: String,
     open: Result<Vec<TrackedIssue>, TrackerError>,
@@ -1530,12 +1601,25 @@ impl Trackers {
                 self.owed.remove(id);
             }
         }
+        let mut events = Vec::new();
+        let mut drained = BTreeMap::<_, Heard>::new();
         for (id, (tracker, name, url)) in &now {
             let Some(channel) = self.adapter(tracker).and_then(|a| a.channel.clone()) else {
                 continue;
             };
             channel.follow(name, url);
-            let heard = channel.take(name);
+            let heard = drained
+                .entry((tracker, name))
+                .or_insert_with(|| channel.take(name))
+                .clone();
+            if !heard.changes.is_empty()
+                && let Some(mut observations) = world.sample(id, feed::Part::Issues, None)
+            {
+                for change in &heard.changes {
+                    observations.issue_notice(change);
+                }
+                events.extend(observations.finish());
+            }
             let seen = self.connects.entry(id.clone()).or_default();
             let reconnected = heard.connects > *seen;
             *seen = heard.connects;
@@ -1569,7 +1653,6 @@ impl Trackers {
         }
         self.followed = now;
         self.pending.retain(|id| world.projects.contains_key(id));
-        let mut events = Vec::new();
         for p in world.projects.values() {
             let id = &p.id;
             let reports = self
@@ -1744,6 +1827,9 @@ impl Part for Trackers {
                 continue;
             };
             self.syncing.insert(source.clone());
+            let stamp = (!tracker.changes().reads.is_empty())
+                .then(|| world.observation(&source, feed::Part::Issues))
+                .flatten();
             let lost = (source.clone(), name.clone());
             let blocks = tracker.blocks();
             work.push(self::work(
@@ -1755,6 +1841,7 @@ impl Part for Trackers {
                         Err(_) => Ok(Vec::new()),
                     };
                     Read {
+                        stamp,
                         source,
                         name,
                         open,
@@ -1762,6 +1849,7 @@ impl Part for Trackers {
                     }
                 },
                 move |why| Read {
+                    stamp: None,
                     source: lost.0,
                     name: lost.1,
                     open: Err(TrackerError::Other(why)),
@@ -2199,11 +2287,41 @@ impl Trackers {
     /// now; otherwise the work that writes and checks what the read shows,
     /// decided against the world as it is when the read comes back.
     fn after_read(&mut self, read: Read, world: &World, now_ms: u64) -> Outcome {
+        let observed = match (&read.open, &read.stamp) {
+            (Ok(open), Some(stamp))
+                if world
+                    .configured(&read.source)
+                    .is_ok_and(|p| p.name == read.name) =>
+            {
+                world
+                    .sample(&read.source, feed::Part::Issues, Some(stamp))
+                    .map(|mut sample| {
+                        sample.listed(
+                            now_ms,
+                            open.iter()
+                                .filter(|t| !t.closed)
+                                .map(TrackedIssue::observation),
+                        );
+                        sample.finish()
+                    })
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        let mut outcome = self.apply_read(read, world, now_ms);
+        if let Outcome::Done { events, .. } | Outcome::Later { events, .. } = &mut outcome {
+            events.extend(observed);
+        }
+        outcome
+    }
+
+    fn apply_read(&mut self, read: Read, world: &World, now_ms: u64) -> Outcome {
         let Read {
             source,
             name,
             open,
             milestones,
+            ..
         } = read;
         let open = match open {
             Ok(open) => open,
@@ -2866,7 +2984,7 @@ mod tests {
         part.add(Box::new(gone));
         let events = due_here(&mut part, &w, 1).events;
         assert!(
-            matches!(events.as_slice(), [Event::IssueSynced { issue, closed: true, .. }] if issue.key == "2"),
+            matches!(events.as_slice(), [Event::IssueSynced { issue, closed: true, .. }, Event::RepositoryChanged{ change }, Event::RepositoryObserved { .. }] if issue.key == "2" && matches!(&change.detail,super::feed::Detail::Closed(t) if t.number=="2")),
             "{events:?}"
         );
     }
@@ -3180,7 +3298,18 @@ mod tests {
         let mut part = Trackers::default();
         part.add(Box::new(fake()));
         let first = due_here(&mut part, &w, 0);
-        assert_eq!(first.events.len(), 4, "the project that works still syncs");
+        assert_eq!(
+            first
+                .events
+                .iter()
+                .filter(|e| !matches!(e, Event::RepositoryObserved { .. }))
+                .count(),
+            4,
+            "the project that works still syncs"
+        );
+        assert!(
+            matches!(first.events.last(), Some(Event::RepositoryObserved{project,..}) if project.0=="ankh")
+        );
         assert!(
             first
                 .problem
@@ -3642,11 +3771,13 @@ mod tests {
         );
         apply(&mut w, &after);
         assert_eq!(w.issues[&filed].stage, temet_work_core::model::Stage::New);
-        assert_eq!(
-            due_here(&mut part, &w, 2).events,
-            vec![],
-            "the sync after lists it"
+        let next = due_here(&mut part, &w, 2).events;
+        assert!(
+            matches!(next.as_slice(), [Event::RepositoryObserved { .. }]),
+            "only the baseline learns about the filed issue: {next:?}"
         );
+        apply(&mut w, &next);
+        assert!(due_here(&mut part, &w, 3).events.is_empty());
     }
 
     /// Settles `note` with `part`, running any work it asks for next here.
@@ -3709,11 +3840,13 @@ mod tests {
             ]
         );
         apply(&mut w, &events);
-        assert_eq!(
-            due_here(&mut part, &w, 1).events,
-            vec![],
-            "the next sync changes nothing"
+        let next = due_here(&mut part, &w, 1).events;
+        assert!(
+            matches!(next.as_slice(), [Event::RepositoryObserved { .. }]),
+            "the next sync records only the new membership: {next:?}"
         );
+        apply(&mut w, &next);
+        assert!(due_here(&mut part, &w, 2).events.is_empty());
         let elsewhere = Effect::File {
             part_of: None,
             group: GroupId::new("watch"),

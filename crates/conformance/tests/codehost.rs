@@ -2,6 +2,7 @@
 //! fake, with the code hosts it must reject, GitHub on its fake REST API, and
 //! GitLab on recorded `glab` output.
 
+use ::codehost::feed;
 use ::codehost::{
     CheckRun, Checks, Closer, FakeCodeHost, MergedPull, Pull, PullOfCommit, PullState, RunState,
 };
@@ -78,6 +79,16 @@ fn fake() -> FakeCodeHost {
 #[test]
 fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
     let mut host = fake();
+    assert_eq!(
+        temet_work_conformance::check_changes(
+            ::codehost::BlockingCodeHost::changes(&host),
+            feed::Offers {
+                reads: feed::CODE,
+                channel: feed::CODE
+            }
+        ),
+        Ok(())
+    );
     for (_, p) in &mut host.pulls {
         p.branch = format!("ankh-{}", p.number);
     }
@@ -191,6 +202,16 @@ fn closed(repo: &str, closers: &[(&str, &str)], unmerged: &str) -> Closed {
 #[test]
 fn github_passes_the_code_host_contract_on_recorded_answers() {
     let gh: github::codehost::GitHub = Pulls::new().github();
+    assert_eq!(
+        temet_work_conformance::check_changes(
+            ::codehost::CodeHost::changes(&gh),
+            feed::Offers {
+                reads: feed::CODE,
+                channel: feed::CODE
+            }
+        ),
+        Ok(())
+    );
     let radar = On {
         repo: "temet-ai/radar",
         pull: "46",
@@ -254,6 +275,16 @@ fn a_code_host_that_misses_a_closer_or_lists_an_unmerged_one_fails_the_contract(
 #[test]
 fn gitlab_passes_the_code_host_contract_on_recorded_output() {
     let mut host = GitLab::with(Box::new(Recorded));
+    assert_eq!(
+        temet_work_conformance::check_changes(
+            ::codehost::BlockingCodeHost::changes(&host),
+            feed::Offers {
+                reads: feed::PULLS,
+                channel: &[]
+            }
+        ),
+        Ok(())
+    );
     let project = On {
         repo: REPO,
         pull: "7",
@@ -286,6 +317,16 @@ fn local_passes_the_code_host_contract_and_counts_the_merge_it_refuses() {
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("local-codehost");
     let folder = local::fixture::made(&root);
     let mut host = local::codehost::Local::new(folder.clone());
+    assert_eq!(
+        temet_work_conformance::check_changes(
+            ::codehost::BlockingCodeHost::changes(&host),
+            feed::Offers {
+                reads: &[],
+                channel: &[]
+            }
+        ),
+        Ok(())
+    );
     let reads = On {
         repo: local::fixture::PROJECT,
         pull: local::fixture::PULL,

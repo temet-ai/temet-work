@@ -536,7 +536,9 @@ fn serve(
                     following = views.as_ref().map(|v| (v.follow(), v.news(), v.progress()));
                 }
                 if request.command == temet_work_core::Command::WatchSummary {
-                    summary = views.as_ref().map(|v| (v.summary(), v.progress()));
+                    summary = views
+                        .as_ref()
+                        .map(|v| (v.summary(), v.progress(), v.repository_changes()));
                 }
                 let Some(reply) = ask(request, relayed, person, tx) else {
                     return;
@@ -554,11 +556,21 @@ fn serve(
             follow(&mut writer, views, news, progress, text);
             return;
         }
-        if let (Some((snapshots, progress)), Reply::Changed { changes, .. }) = (summary, &reply) {
+        if let (Some((snapshots, progress, projects)), Reply::Changed { changes, .. }) =
+            (summary, &reply)
+        {
             let mut sent = Snapshot::default();
             sent.apply(changes);
             let mut asker = |request: Request| ask(request, relayed, person, tx);
-            follow_summary(&mut writer, lines, snapshots, progress, sent, &mut asker);
+            follow_summary(
+                &mut writer,
+                lines,
+                snapshots,
+                progress,
+                projects,
+                sent,
+                &mut asker,
+            );
             return;
         }
     }
@@ -579,6 +591,7 @@ fn write_changed(
 /// What a connection that sent `watch_summary` hears and sends after its first answer.
 enum Heard {
     Progress(Arc<str>),
+    Project(crate::daemon::ProjectLine),
     /// The daemon built a newer snapshot.
     Snapshot(Arc<Snapshot>),
     /// A request line.
@@ -595,6 +608,7 @@ fn follow_summary(
     lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
     mut snapshots: tokio::sync::watch::Receiver<Option<Arc<Snapshot>>>,
     mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
+    mut projects: tokio::sync::broadcast::Receiver<crate::daemon::ProjectLine>,
     mut sent: Snapshot,
     ask: &mut dyn FnMut(Request) -> Option<Reply>,
 ) {
@@ -616,6 +630,10 @@ fn follow_summary(
                     Ok(Some(line)) => Heard::Progress(line),
                     _ => Heard::Gone,
                 },
+                item = projects.recv() => match item {
+                    Ok(change) => Heard::Project(change),
+                    Err(_) => Heard::Gone,
+                },
                 line = read.recv() => line.map_or(Heard::Gone, Heard::Line),
                 changed = snapshots.changed() => match changed {
                     Ok(()) => snapshots
@@ -628,6 +646,11 @@ fn follow_summary(
         });
         match heard {
             Heard::Gone => return,
+            Heard::Project((project, line)) => {
+                if following.follows_project(&project) && writeln!(writer, "{line}").is_err() {
+                    return;
+                }
+            }
             Heard::Progress(line) => {
                 if writeln!(writer, "{line}").is_err() {
                     return;
@@ -2527,6 +2550,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Leases { .. }
         | Reply::Heard { .. }
         | Reply::Version { .. }
+        | Reply::RepositoryChange { .. }
         | Reply::Progress { .. }
         | Reply::Applied { .. }
         | Reply::Changed { .. }

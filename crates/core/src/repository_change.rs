@@ -1,0 +1,687 @@
+//! Project changes, the observations behind them and a cursor over committed changes.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ids::ProjectId;
+use crate::{Event, Stream, World};
+
+pub const PAGE: usize = 100;
+pub const COMMITS: usize = 100;
+
+/// The part of a change clients can filter by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Push,
+    PullOpened,
+    Merged,
+    PullClosed,
+    Opened,
+    Closed,
+    Reopened,
+    Labelled,
+    CheckPassed,
+    CheckFailed,
+}
+
+impl Kind {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        serde_json::from_value(Value::String(name.into()))
+            .map_err(|_| format!("unknown change kind {name}"))
+    }
+
+    pub fn name(self) -> String {
+        serde_json::to_value(self)
+            .expect("kind")
+            .as_str()
+            .expect("name")
+            .to_owned()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Channel,
+    Read,
+    Person,
+}
+
+/// A branch move. The endpoints describe the range even when its commit list is partial.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Push {
+    pub branch: String,
+    pub before: String,
+    pub after: String,
+    #[serde(default)]
+    pub commits: Vec<String>,
+    #[serde(default)]
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub branch: String,
+    pub head: String,
+    pub name: String,
+    pub run: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ticket {
+    pub number: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<String>,
+}
+
+/// The fields retained for each public kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Detail {
+    Push(Push),
+    PullOpened {
+        number: String,
+    },
+    Merged {
+        number: String,
+    },
+    PullClosed {
+        number: String,
+    },
+    Opened(Ticket),
+    Closed(Ticket),
+    Reopened(Ticket),
+    Labelled {
+        number: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        milestone: Option<String>,
+    },
+    CheckPassed(Check),
+    CheckFailed(Check),
+}
+
+pub fn commit(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn bounded(field: &str) -> bool {
+    !field.trim().is_empty() && field.len() <= 256 && !field.chars().any(char::is_control)
+}
+
+fn number(key: &str) -> bool {
+    bounded(key)
+        && key != "0"
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+impl Detail {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Push(_) => Kind::Push,
+            Self::PullOpened { .. } => Kind::PullOpened,
+            Self::Merged { .. } => Kind::Merged,
+            Self::PullClosed { .. } => Kind::PullClosed,
+            Self::Opened(_) => Kind::Opened,
+            Self::Closed(_) => Kind::Closed,
+            Self::Reopened(_) => Kind::Reopened,
+            Self::Labelled { .. } => Kind::Labelled,
+            Self::CheckPassed(_) => Kind::CheckPassed,
+            Self::CheckFailed(_) => Kind::CheckFailed,
+        }
+    }
+
+    pub fn parse(kind: &str, fields: &[String]) -> Result<Self, String> {
+        Kind::parse(kind)?;
+        let mut args = serde_json::Map::new();
+        args.insert("kind".into(), Value::String(kind.to_owned()));
+        for field in fields {
+            let (name, value) = field.split_once('=').ok_or("emit expects KEY=VALUE")?;
+            if args
+                .insert(name.to_owned(), Value::String(value.to_owned()))
+                .is_some()
+            {
+                return Err(format!("duplicate field {name}"));
+            }
+        }
+        let detail: Self = serde_json::from_value(Value::Object(args))
+            .map_err(|e| format!("invalid {kind} fields: {e}"))?;
+        detail.validate()?;
+        Ok(detail)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let valid = match self {
+            Self::Push(p) => {
+                bounded(&p.branch)
+                    && !p.branch.starts_with("refs/")
+                    && p.before != p.after
+                    && commit(&p.before)
+                    && commit(&p.after)
+                    && !p.after.bytes().all(|b| b == b'0')
+                    && p.commits.len() <= COMMITS
+                    && p.commits.iter().all(|id| commit(id))
+            }
+            Self::CheckPassed(c) | Self::CheckFailed(c) => {
+                bounded(&c.branch) && bounded(&c.name) && bounded(&c.run) && commit(&c.head)
+            }
+            Self::PullOpened { number: k }
+            | Self::Merged { number: k }
+            | Self::PullClosed { number: k } => number(k),
+            Self::Opened(t) | Self::Closed(t) | Self::Reopened(t) => {
+                number(&t.number) && t.milestone.as_deref().is_none_or(bounded)
+            }
+            Self::Labelled {
+                number: k,
+                label,
+                milestone,
+            } => number(k) && bounded(label) && milestone.as_deref().is_none_or(bounded),
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(format!("invalid {} change fields", self.kind().name()))
+        }
+    }
+}
+
+/// A change on a project's committed stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub project: ProjectId,
+    pub id: String,
+    pub at_ms: u64,
+    pub source: Source,
+    #[serde(flatten)]
+    pub detail: Detail,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub changes: Vec<Change>,
+    pub next: Option<String>,
+}
+
+impl Page {
+    pub fn from_changes(mut changes: Vec<Change>) -> Self {
+        let next = (changes.len() > PAGE).then(|| changes[PAGE - 1].id.clone());
+        changes.truncate(PAGE);
+        Self { changes, next }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delivery {
+    pub id: String,
+    pub detail: Detail,
+}
+
+/// The observed state of a single issue on an open list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub ticket: Ticket,
+    pub labels: Option<BTreeSet<String>>,
+    pub created_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Baseline(u64),
+    Issue {
+        open: bool,
+        labels: BTreeSet<String>,
+    },
+    Pull(Kind),
+    Result(Kind),
+    Head(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Update {
+    items: BTreeMap<String, State>,
+    aliases: BTreeSet<String>,
+}
+
+/// A project's last observations and the delivery ids it has already received.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Feed {
+    serial: u64,
+    items: BTreeMap<String, (u64, State)>,
+    deliveries: BTreeSet<String>,
+}
+
+impl Feed {
+    pub(crate) fn apply(&mut self, update: &Update) {
+        self.serial += 1;
+        for (k, state) in &update.items {
+            self.items.insert(k.clone(), (self.serial, state.clone()));
+        }
+        self.deliveries.extend(update.aliases.iter().cloned());
+    }
+
+    pub(crate) fn record(&mut self, change: &Change) {
+        self.serial += 1;
+        if change.source == Source::Channel {
+            self.deliveries.insert(change.id.clone());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Issues,
+    Code,
+}
+
+/// A source and the project observation sequence as a read began.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    source: String,
+    serial: u64,
+}
+
+pub struct Sample<'a> {
+    project: ProjectId,
+    previous: Option<&'a Feed>,
+    stamp: Stamp,
+    updates: Update,
+    public: Vec<Event>,
+}
+
+impl World {
+    pub fn configured(&self, project: &ProjectId) -> Result<&crate::model::Project, String> {
+        self.projects
+            .get(project)
+            .filter(|p| !p.leaving)
+            .ok_or_else(|| format!("no configured project {project}"))
+    }
+
+    pub fn observation(&self, project: &ProjectId, part: Part) -> Option<Stamp> {
+        let p = self.configured(project).ok()?;
+        if !self.decides(&Stream::Project(project.clone())) {
+            return None;
+        }
+        let (service, name) = match part {
+            Part::Issues => (&p.tracker, &p.name),
+            Part::Code => (&p.code_host, &p.repo),
+        };
+        Some(Stamp {
+            source: format!("{part:?}/{service}/{name}/"),
+            serial: self.repository_feeds.get(project).map_or(0, |f| f.serial),
+        })
+    }
+
+    pub fn sample(
+        &self,
+        project: &ProjectId,
+        part: Part,
+        started: Option<&Stamp>,
+    ) -> Option<Sample<'_>> {
+        let mut stamp = self.observation(project, part)?;
+        if let Some(started) = started {
+            if started.source != stamp.source {
+                return None;
+            }
+            stamp.serial = started.serial;
+        }
+        Some(Sample {
+            project: project.clone(),
+            previous: self.repository_feeds.get(project),
+            stamp,
+            updates: Update::default(),
+            public: Vec::new(),
+        })
+    }
+
+    pub fn delivered(&self, project: &ProjectId, id: &str) -> bool {
+        self.repository_feeds
+            .get(project)
+            .is_some_and(|f| f.deliveries.contains(id))
+    }
+
+    pub(crate) fn emit(&self, project: &ProjectId, detail: &Detail) -> Result<Event, String> {
+        self.configured(project)?;
+        detail.validate()?;
+        let serial = self
+            .repository_feeds
+            .get(project)
+            .map_or(1, |f| f.serial + 1);
+        Ok(change(
+            project,
+            detail.clone(),
+            Source::Person,
+            format!("person-{project}-{serial}"),
+        ))
+    }
+}
+
+fn change(project: &ProjectId, detail: Detail, source: Source, id: String) -> Event {
+    Event::RepositoryChanged {
+        change: Box::new(Change {
+            project: project.clone(),
+            id,
+            at_ms: 0,
+            source,
+            detail,
+        }),
+    }
+}
+
+impl Sample<'_> {
+    fn key(&self, name: &str, id: &str) -> String {
+        format!("{}{name}/{id}", self.stamp.source)
+    }
+
+    fn state(&self, key: &str) -> Option<&State> {
+        self.updates
+            .items
+            .get(key)
+            .or_else(|| self.previous?.items.get(key).map(|(_, state)| state))
+    }
+
+    fn stale(&self, key: &str) -> bool {
+        self.previous
+            .and_then(|f| f.items.get(key))
+            .is_some_and(|(serial, _)| *serial > self.stamp.serial)
+    }
+
+    fn remember(&mut self, key: String, state: State) -> bool {
+        if self.state(&key) == Some(&state) || self.stale(&key) {
+            return false;
+        }
+        self.updates.items.insert(key, state);
+        true
+    }
+
+    fn publish(&mut self, detail: Detail, id: Option<&str>) {
+        let (source, id) = match id {
+            Some(id) => (Source::Channel, id.to_owned()),
+            None => {
+                let serial = self.previous.map_or(0, |f| f.serial);
+                let token =
+                    crate::version::token(&(&self.project, &self.stamp.source, serial, &detail));
+                (Source::Read, format!("read-{token}"))
+            }
+        };
+        self.public.push(change(&self.project, detail, source, id));
+    }
+
+    /// Compares one complete open list with its previous membership.
+    pub fn listed(&mut self, now_ms: u64, issues: impl IntoIterator<Item = Listed>) {
+        let baseline = self.key("sync", "");
+        let since = match self.state(&baseline) {
+            Some(State::Baseline(ms)) => Some(*ms),
+            _ => None,
+        };
+        let mut seen = BTreeSet::new();
+        for issue in issues {
+            let ticket = issue.ticket;
+            let key = self.key("issue", &ticket.number);
+            seen.insert(key.clone());
+            if self.stale(&key) || !number(&ticket.number) {
+                continue;
+            }
+            let (open, old) = match self.state(&key) {
+                Some(State::Issue { open, labels }) => (Some(*open), labels.clone()),
+                _ => (None, BTreeSet::new()),
+            };
+            let labels = issue.labels.unwrap_or_else(|| old.clone());
+            if !self.remember(
+                key,
+                State::Issue {
+                    open: true,
+                    labels: labels.clone(),
+                },
+            ) {
+                continue;
+            }
+            if open == Some(false) {
+                self.publish(Detail::Reopened(ticket.clone()), None);
+            } else if open.is_none()
+                && since
+                    .zip(issue.created_ms)
+                    .is_some_and(|(last, created)| created >= last)
+            {
+                self.publish(Detail::Opened(ticket.clone()), None);
+            }
+            if open.is_some() {
+                for label in labels.difference(&old).filter(|label| bounded(label)) {
+                    self.publish(
+                        Detail::Labelled {
+                            number: ticket.number.clone(),
+                            label: label.clone(),
+                            milestone: ticket.milestone.clone(),
+                        },
+                        None,
+                    );
+                }
+            }
+        }
+        if since.is_none() {
+            self.remember(baseline, State::Baseline(now_ms));
+            return;
+        }
+        let prefix = self.key("issue", "");
+        if let Some(feed) = self.previous {
+            for (key, (_, state)) in feed
+                .items
+                .range(prefix.clone()..)
+                .take_while(|(k, _)| k.starts_with(&prefix))
+            {
+                if seen.contains(key) {
+                    continue;
+                }
+                if let State::Issue { open: true, labels } = state
+                    && self.remember(
+                        key.clone(),
+                        State::Issue {
+                            open: false,
+                            labels: labels.clone(),
+                        },
+                    )
+                {
+                    let number = key[prefix.len()..].to_owned();
+                    self.publish(
+                        Detail::Closed(Ticket {
+                            number,
+                            milestone: None,
+                        }),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn finish(self) -> Vec<Event> {
+        let mut events = self.public;
+        if !self.updates.items.is_empty() || !self.updates.aliases.is_empty() {
+            events.push(Event::RepositoryObserved {
+                project: self.project,
+                update: Box::new(self.updates),
+            });
+        }
+        events
+    }
+}
+
+/// One accepted issue delivery, including label removals that only update membership.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueNotice {
+    Change(Delivery),
+    Removed {
+        id: String,
+        number: String,
+        label: String,
+    },
+}
+
+impl Sample<'_> {
+    pub fn fresh(&self, id: &str) -> bool {
+        bounded(id)
+            && !id.starts_with("read-")
+            && !id.starts_with("person-")
+            && !self.previous.is_some_and(|f| f.deliveries.contains(id))
+            && !self.updates.aliases.contains(id)
+            && !self
+                .public
+                .iter()
+                .any(|e| matches!(e,Event::RepositoryChanged{change} if change.id == id))
+    }
+
+    pub fn issue_notice(&mut self, notice: &IssueNotice) {
+        match notice {
+            IssueNotice::Change(delivery) => self.delivery(delivery),
+            IssueNotice::Removed {
+                id,
+                number: key,
+                label,
+            } => {
+                if !self.fresh(id) || !number(key) || !bounded(label) {
+                    return;
+                }
+                let k = self.key("issue", key);
+                if let Some(State::Issue { open, mut labels }) = self.state(&k).cloned()
+                    && labels.remove(label)
+                {
+                    self.remember(k, State::Issue { open, labels });
+                }
+                self.updates.aliases.insert(id.clone());
+            }
+        }
+    }
+
+    pub fn knows_head(&self, push: &Push) -> bool {
+        matches!(self.state(&self.key("branch", &push.branch)),Some(State::Head(head)) if head == &push.after)
+    }
+
+    pub fn delivery(&mut self, delivery: &Delivery) {
+        let Delivery { id, detail } = delivery;
+        if !self.fresh(id) || detail.validate().is_err() {
+            return;
+        }
+        if !self.transition(detail, true) {
+            self.updates.aliases.insert(id.clone());
+            return;
+        }
+        self.publish(detail.clone(), Some(id));
+    }
+
+    pub fn code_read(&mut self, detail: Detail) {
+        if detail.validate().is_ok() && self.transition(&detail, false) {
+            self.publish(detail, None);
+        }
+    }
+
+    /// A running check is evidence of a new run before its first terminal result.
+    pub fn pending_check(&mut self, check: &Check) {
+        let key = self.check_key(check);
+        if self.state(&key).is_none()
+            && commit(&check.head)
+            && bounded(&check.run)
+            && bounded(&check.branch)
+        {
+            self.remember(key, State::Baseline(0));
+        }
+    }
+
+    fn check_key(&self, check: &Check) -> String {
+        self.key(
+            "check",
+            &format!("{}/{}/{}", check.run, check.head, check.branch),
+        )
+    }
+
+    fn transition(&mut self, detail: &Detail, delivered: bool) -> bool {
+        let kind = detail.kind();
+        let (key, state, announce) = match detail {
+            Detail::Opened(t) | Detail::Closed(t) | Detail::Reopened(t) => {
+                let key = self.key("issue", &t.number);
+                let labels = match self.state(&key) {
+                    Some(State::Issue { labels, .. }) => labels.clone(),
+                    _ => BTreeSet::new(),
+                };
+                (
+                    key,
+                    State::Issue {
+                        open: kind != Kind::Closed,
+                        labels,
+                    },
+                    true,
+                )
+            }
+            Detail::Labelled { number, label, .. } => {
+                let key = self.key("issue", number);
+                let (open, mut labels) = match self.state(&key) {
+                    Some(State::Issue { open, labels }) => (*open, labels.clone()),
+                    _ => (true, BTreeSet::new()),
+                };
+                labels.insert(label.clone());
+                (key, State::Issue { open, labels }, true)
+            }
+            Detail::Push(push) => {
+                let key = self.key("branch", &push.branch);
+                (key, State::Head(push.after.clone()), true)
+            }
+            Detail::CheckPassed(check) | Detail::CheckFailed(check) => {
+                let key = self.check_key(check);
+                let baseline = self.key("checks", &check.branch);
+                let known = self.state(&key).is_some()
+                    || self
+                        .previous
+                        .is_some_and(|f| f.items.contains_key(&baseline));
+                self.remember(baseline, State::Baseline(0));
+                (key, State::Result(kind), known)
+            }
+            Detail::PullOpened { number }
+            | Detail::Merged { number }
+            | Detail::PullClosed { number } => {
+                let key = self.key("pull", number);
+                let known = self.state(&key).is_some();
+                (key, State::Pull(kind), known)
+            }
+        };
+        self.remember(key, state) && (delivered || announce)
+    }
+}
+
+/// The kinds this service sees in the reads it already makes and in channel events.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offers {
+    pub reads: &'static [Kind],
+    pub channel: &'static [Kind],
+}
+
+pub const ISSUES: &[Kind] = &[Kind::Opened, Kind::Closed, Kind::Reopened, Kind::Labelled];
+pub const PULLS: &[Kind] = &[Kind::PullOpened, Kind::PullClosed, Kind::Merged];
+pub const CODE: &[Kind] = &[
+    Kind::Push,
+    Kind::PullOpened,
+    Kind::PullClosed,
+    Kind::Merged,
+    Kind::CheckPassed,
+    Kind::CheckFailed,
+];
+
+impl Offers {
+    pub fn check(self, source: Source, kind: Kind) -> Result<(), String> {
+        let offered = match source {
+            Source::Read => self.reads,
+            Source::Channel => self.channel,
+            Source::Person => &[],
+        };
+        if offered.contains(&kind) {
+            Ok(())
+        } else {
+            Err(format!("{} from {source:?}: not offered", kind.name()))
+        }
+    }
+}

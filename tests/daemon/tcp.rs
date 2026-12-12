@@ -556,11 +556,13 @@ fn variant(command: &Command) -> usize {
         Command::ResumeAgent { .. } => 84,
         Command::Code { .. } => 85,
         Command::ProjectOf { .. } => 86,
+        Command::Changes { .. } => 87,
+        Command::Emit { .. } => 88,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 87;
+const VARIANTS: usize = 89;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -995,7 +997,7 @@ fn one_of_each() -> Vec<Command> {
             agent: AgentId::new("carrot"),
         },
         Command::Code {
-            project: ankh,
+            project: ankh.clone(),
             query: "ring".into(),
             callers: true,
             at: Some("beef".into()),
@@ -1004,6 +1006,19 @@ fn one_of_each() -> Vec<Command> {
         Command::ProjectOf {
             machine: temet_work_core::ids::MachineId::new("pseudopolis"),
             path: "/srv/watch".into(),
+        },
+        Command::Changes {
+            project: ankh.clone(),
+            after: None,
+            kind: None,
+        },
+        Command::Emit {
+            project: ankh,
+            detail: temet_work_core::repository_change::Detail::parse(
+                "opened",
+                &["number=12".into()],
+            )
+            .unwrap(),
         },
     ];
     assert_eq!(

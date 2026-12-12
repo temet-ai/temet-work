@@ -54,6 +54,7 @@ pub mod redact;
 pub mod refine;
 pub mod replay;
 pub mod reply;
+pub mod repository_change;
 mod resume;
 pub mod review_requests;
 pub mod runs;

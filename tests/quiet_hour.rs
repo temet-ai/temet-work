@@ -168,6 +168,15 @@ fn due(part: &mut dyn Part, w: &mut World, now_ms: u64) {
     let reported = due_here(part, w, now_ms);
     assert_eq!(reported.problem, None, "at {now_ms} ms");
     for event in reported.events {
+        if now_ms > 0 {
+            assert!(
+                !matches!(
+                    event,
+                    Event::RepositoryChanged { .. } | Event::RepositoryObserved { .. }
+                ),
+                "extra feed write at {now_ms}: {event:?}"
+            );
+        }
         w.apply(&event);
     }
 }
@@ -358,6 +367,7 @@ fn repository() -> serde_json::Value {
 /// following the fake channel with ankh-morpork/watch's secret set, on a world
 /// where issue 12 is in review with pull request 57; connected at 0 ms.
 struct Rig {
+    changes: Vec<temet_work_core::repository_change::Change>,
     now: Arc<AtomicU64>,
     seen: Arc<Mutex<Vec<Seen>>>,
     overrides: Overrides,
@@ -421,6 +431,7 @@ impl Rig {
             by: "person".into(),
         });
         let mut rig = Self {
+            changes: Vec::new(),
             now,
             seen,
             overrides,
@@ -453,6 +464,9 @@ impl Rig {
         self.now.store(at, Ordering::SeqCst);
         for part in [&mut self.trackers as &mut dyn Part, &mut self.code_hosts] {
             for event in due_here(part, &self.w, at).events {
+                if let temet_work_core::Event::RepositoryChanged { change } = &event {
+                    self.changes.push((**change).clone());
+                }
                 self.w.apply(&event);
             }
         }
@@ -493,23 +507,39 @@ impl Rig {
 
 fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     let mut rig = Rig::new();
+    let baseline = rig.w.repository_feeds.clone();
     for second in (5..=3600).step_by(5) {
         rig.due(second * 1000);
     }
+    assert_eq!(rig.w.repository_feeds, baseline, "no feed writes");
     assert_eq!(rig.since(0), [], "no request after the first round");
+    assert!(rig.changes.is_empty(), "an initial snapshot is silent");
 }
 
 fn an_issues_delivery_makes_one_conditional_sync_of_its_repository() {
     let mut rig = Rig::new();
-    let body = serde_json::json!({ "action": "edited", "issue": { "number": 12 }, "repository": repository() });
+    let path = "/issues?state=open&per_page=100";
+    let mut issues: serde_json::Value =
+        serde_json::from_str(&answer(&format!("{REPO}{path}")).unwrap()).unwrap();
+    issues[0]["labels"] = serde_json::json!([{"name":"night"}]);
+    rig.overrides
+        .lock()
+        .expect("overrides")
+        .insert(path.into(), issues.to_string());
+    let body = serde_json::json!({ "action": "labeled", "label": {"name": "night"}, "issue": { "number": 12 }, "repository": repository() });
     rig.send(1_000, delivery("issues", &body, SECRET), |r| {
         r.since(0).len() >= 3
     });
     rig.due(2_000);
+    assert_eq!(rig.changes.len(), 1);
+    assert_eq!(rig.changes[0].id, "d-1");
+    assert!(
+        matches!(&rig.changes[0].detail,temet_work_core::repository_change::Detail::Labelled { number, label, .. } if number == "12" && label == "night")
+    );
     assert_eq!(
         rig.since(0),
         [
-            ("/issues?state=open&per_page=100".into(), true, 304),
+            (path.into(), true, 200),
             (
                 "/issues/13/dependencies/blocked_by?per_page=100".into(),
                 true,
@@ -536,12 +566,13 @@ fn a_check_run_delivery_makes_one_read_of_its_pull_request() {
 
 fn a_delivery_with_a_bad_signature_reads_nothing() {
     let mut rig = Rig::new();
-    let body = serde_json::json!({ "action": "edited", "issue": { "number": 12 }, "repository": repository() });
+    let body = serde_json::json!({ "action": "closed", "issue": { "number": 12 }, "repository": repository() });
     rig.send(1_000, delivery("issues", &body, "not-the-secret"), |r| {
         r.trackers.problem().is_some() && r.code_hosts.problem().is_some()
     });
     rig.due(2_000);
     assert_eq!(rig.since(0), [], "no read");
+    assert!(rig.changes.is_empty(), "no change from a refused delivery");
     let problem = rig.trackers.problem().expect("a problem");
     assert!(
         problem.contains("watch: a delivery on its channel was refused")
@@ -595,11 +626,29 @@ fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
 
 fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_every_later() {
     let mut rig = Rig::new();
-    let body = serde_json::json!({ "ref": "refs/heads/main", "repository": repository() });
+    let before = "a".repeat(40);
+    let after = "b".repeat(40);
+    let path = format!("/compare/{before}...{after}?per_page=100");
+    rig.overrides.lock().expect("overrides").insert(
+        path.clone(),
+        serde_json::json!({"total_commits":1,"commits":[{"sha":after}]}).to_string(),
+    );
+    let body = serde_json::json!({ "ref": "refs/heads/main", "repository": repository(), "before":before,"after":after });
     rig.send(1_000, delivery("push", &body, SECRET), |r| {
-        !r.since(0).is_empty()
+        !r.changes.is_empty() && r.since(0).len() >= 2
     });
-    assert_eq!(rig.since(0), [("/pulls/57".into(), true, 304)], "at once");
+    assert_eq!(rig.changes.len(), 1);
+    assert_eq!(rig.changes[0].id, "d-1");
+    assert!(
+        matches!(&rig.changes[0].detail,temet_work_core::repository_change::Detail::Push(push) if push.branch == "main" && push.before == before && push.after == after && push.complete && push.commits == std::slice::from_ref(&after))
+    );
+    let mut requests = rig.since(0);
+    requests.sort();
+    assert_eq!(
+        requests,
+        [(path, false, 200), ("/pulls/57".into(), true, 304)],
+        "at once"
+    );
     for second in 2..=30 {
         rig.due(second * 1000);
     }
@@ -610,6 +659,40 @@ fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_ever
         rig.due(second * 1000);
     }
     assert_eq!(rig.since(31_000), [], "quiet again");
+    rig.send(601_000, delivery("push", &body, SECRET), |r| {
+        !r.since(600_000).is_empty()
+    });
+    assert_eq!(rig.changes.len(), 1);
+    assert_eq!(rig.since(600_000), [("/pulls/57".into(), true, 304)]);
+    let next = "c".repeat(40);
+    let moved = serde_json::json!({"ref":"refs/heads/main", "repository":repository(), "before":after,"after":next});
+    rig.send(
+        602_000,
+        delivery("push", &moved, SECRET).replace("d-1", "d-2"),
+        |r| r.changes.len() == 2,
+    );
+    assert!(
+        matches!(&rig.changes[1].detail, temet_work_core::repository_change::Detail::Push(p)
+        if !p.complete && p.before == after && p.after == next && p.commits.is_empty())
+    );
+    assert!(
+        rig.code_hosts
+            .problem()
+            .is_some_and(|p| p.contains("could not read the pushed commits"))
+    );
+    let compares: Vec<_> = rig
+        .since(601_000)
+        .into_iter()
+        .filter(|(path, ..)| path.starts_with("/compare/"))
+        .collect();
+    assert_eq!(
+        compares,
+        [(
+            format!("/compare/{after}...{next}?per_page=100"),
+            false,
+            404
+        )]
+    );
 }
 
 fn a_ci_ask_is_answered_from_the_checks_the_review_read_holds() {

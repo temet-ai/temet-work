@@ -23,6 +23,19 @@ use crate::world::World;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
+    /// A page of changes to one repository.
+    Changes {
+        project: ProjectId,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        kind: Option<crate::repository_change::Kind>,
+    },
+    /// A person supplies a change to this project.
+    Emit {
+        project: ProjectId,
+        detail: crate::repository_change::Detail,
+    },
     /// What a repository says about itself, as `temet-work add` reads it, as
     /// JSON of [`crate::files::RepoSays`]. `source` is a folder or a
     /// repository; `path` a checkout of it, when there is one.
@@ -1167,6 +1180,8 @@ impl Command {
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::Hold
+            | Self::Changes { .. }
+            | Self::Emit { .. }
             | Self::RunMilestone { .. }
             | Self::PauseMilestone { .. }
             | Self::ResumeMilestone { .. }
@@ -2324,6 +2339,22 @@ impl World {
             ));
         }
         let event = match command {
+            Command::Changes { project, after, .. } => {
+                self.configured(project)?;
+                if after
+                    .as_ref()
+                    .is_some_and(|a| a.is_empty() || a.len() > 512)
+                {
+                    return Err("invalid change cursor".into());
+                }
+                return Ok(None);
+            }
+            Command::Emit { project, detail } => {
+                if by.is_some() {
+                    return Err("only a person can emit a change".into());
+                }
+                self.emit(project, detail)?
+            }
             Command::ReadRepo { .. } => return Ok(None),
             Command::Hear | Command::Heard { .. } => {
                 return match by {

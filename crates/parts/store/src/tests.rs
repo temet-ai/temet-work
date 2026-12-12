@@ -1176,7 +1176,35 @@ pub fn done_history(from_ms: u64) -> Vec<(u64, Event)> {
 pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     let store = harness.empty();
     let from_ms = 1_700_000_000_000;
-    let events = done_history(from_ms);
+    use temet_work_core::repository_change::{Change, Detail, Kind, PAGE, Source};
+    let mut events = done_history(from_ms);
+    let at_ms = events.last().expect("history").0 + 1;
+    for n in 0..=PAGE + 1 {
+        let number = n.to_string();
+        let project = if n == 1 {
+            ProjectId::new("morpork")
+        } else {
+            ankh()
+        };
+        let detail = if n == PAGE + 1 {
+            Detail::Merged { number }
+        } else {
+            Detail::PullOpened { number }
+        };
+        let change = Change {
+            project,
+            id: format!("delivery-{n}"),
+            at_ms,
+            source: Source::Channel,
+            detail,
+        };
+        events.push((
+            at_ms,
+            Event::RepositoryChanged {
+                change: Box::new(change),
+            },
+        ));
+    }
     let last_ms = events.last().map_or(from_ms, |(t, _)| *t);
     let (batches, world) = crate::history::import_batches(&events, Default::default());
     ensure(
@@ -1193,6 +1221,31 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     ensure(
         World::from_loaded(whole, Default::default()) == world,
         "the imported store does not hold the world its events replay to",
+    )?;
+    let page = |after: Option<&str>, kind| {
+        block_on(store.repository_changes(ankh(), after.map(str::to_owned), kind))
+            .map_err(|e| format!("a changes read failed: {e}"))
+    };
+    let first = page(None, None)?;
+    let cursor = format!("delivery-{PAGE}");
+    ensure(
+        first.changes.len() == PAGE
+            && first.changes[0].id == "delivery-0"
+            && first.changes[1].id == "delivery-2"
+            && first.next.as_deref() == Some(&cursor),
+        "a changes page crossed projects or lost commit order",
+    )?;
+    let last = page(first.next.as_deref(), Some(Kind::Merged))?;
+    ensure(
+        last.changes.len() == 1
+            && last.changes[0].id == format!("delivery-{}", PAGE + 1)
+            && last.next.is_none()
+            && page(Some(&last.changes[0].id), None)?.changes.is_empty(),
+        "a kind filter lost its cursor or repeated a change",
+    )?;
+    ensure(
+        page(Some("delivery-1"), None).is_err(),
+        "another project's cursor was accepted",
     )?;
     let started = loaded(store.as_ref())?;
     ensure(

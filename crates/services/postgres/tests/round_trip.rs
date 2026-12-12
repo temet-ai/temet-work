@@ -1435,8 +1435,8 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_record_revisions_check TO facts_kind_with_milestone_run_check;
-        DELETE FROM public.temet_work_migrations WHERE version IN ('20261211180000','20261212120000','20261212150000')");
+        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_repository_feeds_check TO facts_kind_with_milestone_run_check;
+        DELETE FROM public.temet_work_migrations WHERE version >= '20261211180000'");
     let boundary = MIGRATIONS
         .iter()
         .position(|m| m.version() == "20261212120000")
@@ -1480,7 +1480,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     }
     block_on(store.commit(vec![h.take_batch()])).unwrap();
     let applied = db.rt.block_on(migrate(&options)).unwrap();
-    assert_eq!(applied.len(), if installed { 2 } else { 0 });
+    assert_eq!(applied.len(), MIGRATIONS.len() - list.len());
     assert!(db.rt.block_on(migrate(&options)).unwrap().is_empty());
     let w = loaded(&store).unwrap();
     assert!(w.quotas[&account].sent);

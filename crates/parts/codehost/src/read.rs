@@ -332,6 +332,7 @@ pub struct ProjectFile {
 /// What a read of a project's own file at its default branch's head found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFileAt {
+    pub push: Option<crate::feed::Push>,
     /// The commit at the head of the default branch.
     pub commit: String,
     /// The files, when that commit is not the one read before; none when it is.
@@ -404,9 +405,11 @@ pub fn project_file(
     let what = repo.what();
     repo.with(&copies, |copy| {
         let commit = copy.resolve(&Point::Default, &what)?;
-        let landed = landed_since(copy, &commit, &since, cap);
+        let mut ids = Vec::new();
+        let landed = landed_since(copy, &commit, &since, cap, &mut ids);
         if last.as_deref() == Some(commit.as_str()) {
             return Ok(ProjectFileAt {
+                push: None,
                 commit,
                 file: None,
                 landed,
@@ -435,7 +438,29 @@ pub fn project_file(
                 }
             }
         }
+        let push = last
+            .filter(|id| crate::feed::commit(id))
+            .and_then(|before| {
+                let branch = self::text(copy.read(&["symbolic-ref", "--quiet", "HEAD"]).ok()?);
+                let branch = branch.trim().strip_prefix("refs/heads/")?.to_string();
+                let exact = matches!(&since,Since::After(id) if id==&before);
+                if !exact {
+                    ids.clear();
+                }
+                let complete = !ids.is_empty()
+                    && ids.len() <= crate::feed::COMMITS
+                    && matches!(&landed,Some(Ok(range)) if !range.cut && range.upto==commit);
+                ids.truncate(crate::feed::COMMITS);
+                Some(crate::feed::Push {
+                    branch,
+                    before,
+                    after: commit.clone(),
+                    commits: ids,
+                    complete,
+                })
+            });
         Ok(ProjectFileAt {
+            push,
             commit,
             file: Some(ProjectFile { text, briefs }),
             landed,
@@ -451,12 +476,13 @@ fn landed_since(
     head: &str,
     since: &Since,
     cap: usize,
+    ids: &mut Vec<String>,
 ) -> Option<Result<Range, String>> {
     match since {
         Since::Off => None,
         Since::Start => Some(Ok(Range::at(head))),
         Since::After(from) if from == head => None,
-        Since::After(from) => Some(list_landed(copy, from, head, cap).map_err(|e| {
+        Since::After(from) => Some(list_landed(copy, from, head, cap, ids).map_err(|e| {
             format!(
                 "git could not list the commits after {} on the default branch: {e}",
                 short(from)
@@ -466,7 +492,13 @@ fn landed_since(
 }
 
 /// See [`landed_since`].
-fn list_landed(copy: &Copy<'_>, from: &str, head: &str, cap: usize) -> Result<Range, String> {
+fn list_landed(
+    copy: &Copy<'_>,
+    from: &str,
+    head: &str,
+    cap: usize,
+    ids: &mut Vec<String>,
+) -> Result<Range, String> {
     if copy.commit(from)?.is_none() {
         return Ok(Range::at(head));
     }
@@ -502,6 +534,9 @@ fn list_landed(copy: &Copy<'_>, from: &str, head: &str, cap: usize) -> Result<Ra
         let id = id.trim();
         if id.is_empty() {
             continue;
+        }
+        if ids.len() <= crate::feed::COMMITS {
+            ids.push(id.to_owned());
         }
         let reverts = reverts_in(lines.next().unwrap_or_default());
         let landed = taken.contains(&id);

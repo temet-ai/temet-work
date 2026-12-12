@@ -15,7 +15,9 @@ use temet_work_core::settings::Scope;
 use temet_work_core::tests_changed::{ReadyTests, TestChange};
 use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
+mod changes;
 pub mod channel;
+pub use changes::{Observed, ObservedRun, RangeRead};
 pub mod copy;
 mod functions;
 mod handover;
@@ -27,6 +29,7 @@ pub mod wire;
 use copy::{Copies, Point};
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
+pub use temet_work_core::repository_change as feed;
 
 /// What a pull request's CI says about its latest commit.
 #[derive(
@@ -240,6 +243,32 @@ pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, CodeHostError>> + S
 /// the repository (`owner/repo`). Its calls take `&self`, so the part may
 /// make several at once.
 pub trait CodeHost: Send + Sync {
+    fn changes(&self) -> feed::Offers {
+        feed::Offers::default()
+    }
+
+    fn compare_push<'a>(
+        &'a self,
+        _repo: &'a str,
+        _before: &'a str,
+        _after: &'a str,
+    ) -> Call<'a, RangeRead> {
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
+    fn pull_observed<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        ci: bool,
+    ) -> Call<'a, Observed<Pull>> {
+        Box::pin(async move { self.pull(repo, number, ci).await.map(Observed::from) })
+    }
+
+    fn main_observed<'a>(&'a self, repo: &'a str) -> Call<'a, Observed<Vec<CheckRun>>> {
+        Box::pin(async move { self.main_ci(repo).await.map(Observed::from) })
+    }
+
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
 
@@ -376,6 +405,19 @@ pub trait CodeHost: Send + Sync {
 /// waits on it. The part holds it in a [`Blocked`], which makes one call at a
 /// time, on a thread of the daemon's pool.
 pub trait BlockingCodeHost: Send {
+    fn changes(&self) -> feed::Offers {
+        feed::Offers::default()
+    }
+
+    fn compare_push(
+        &mut self,
+        _repo: &str,
+        _before: &str,
+        _after: &str,
+    ) -> Result<RangeRead, CodeHostError> {
+        Err(not_offered())
+    }
+
     /// See [`CodeHost::id`].
     fn id(&self) -> &'static str;
 
@@ -474,6 +516,17 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn id(&self) -> &'static str {
         (**self).id()
     }
+    fn changes(&self) -> feed::Offers {
+        (**self).changes()
+    }
+    fn compare_push(
+        &mut self,
+        repo: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<RangeRead, CodeHostError> {
+        (**self).compare_push(repo, before, after)
+    }
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
     }
@@ -546,6 +599,17 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
 impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     fn id(&self) -> &'static str {
         (**self).id()
+    }
+    fn changes(&self) -> feed::Offers {
+        (**self).changes()
+    }
+    fn compare_push(
+        &mut self,
+        repo: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<RangeRead, CodeHostError> {
+        (**self).compare_push(repo, before, after)
     }
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
@@ -620,6 +684,7 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
 /// when its future is first polled, which the part does on a thread of the
 /// daemon's pool ([`CodeHost::blocks`]).
 pub struct Blocked<T> {
+    offers: feed::Offers,
     host: Mutex<T>,
     id: &'static str,
     channel: Option<Arc<dyn Channel>>,
@@ -631,6 +696,7 @@ impl<T: BlockingCodeHost> Blocked<T> {
         Self {
             id: host.id(),
             channel: host.channel(),
+            offers: host.changes(),
             host: Mutex::new(host),
         }
     }
@@ -644,6 +710,17 @@ impl<T: BlockingCodeHost> Blocked<T> {
 }
 
 impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
+    fn changes(&self) -> feed::Offers {
+        self.offers
+    }
+    fn compare_push<'a>(
+        &'a self,
+        repo: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> Call<'a, RangeRead> {
+        Box::pin(async move { self.now(|h| h.compare_push(repo, before, after)) })
+    }
     fn id(&self) -> &'static str {
         self.id
     }
@@ -747,6 +824,8 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
 
 /// A code host in memory, for tests.
 pub struct FakeCodeHost {
+    pub compared: Comparisons,
+    pub range: Option<Result<RangeRead, CodeHostError>>,
     /// Its id.
     pub id: &'static str,
     /// Pull requests, as (repo, pull).
@@ -816,6 +895,8 @@ pub struct FakeCodeHost {
     pub comments_asked: Arc<Mutex<Vec<(String, String, u64)>>>,
 }
 
+pub type Comparisons = Arc<Mutex<Vec<(String, String, String)>>>;
+
 /// What a [`FakeCodeHost`]'s `main_ci` answers, by repository.
 pub type MainRuns = Arc<Mutex<BTreeMap<String, Vec<CheckRun>>>>;
 
@@ -884,6 +965,8 @@ impl FakeCodeHost {
             clones: BTreeMap::new(),
             runs: Vec::new(),
             reads: Arc::default(),
+            compared: Arc::default(),
+            range: None,
             ci_asked: Arc::default(),
             ci_gate: None,
             channel: None,
@@ -905,6 +988,30 @@ impl FakeCodeHost {
 }
 
 impl BlockingCodeHost for FakeCodeHost {
+    fn changes(&self) -> feed::Offers {
+        feed::Offers {
+            reads: feed::CODE,
+            channel: feed::CODE,
+        }
+    }
+
+    fn compare_push(
+        &mut self,
+        repo: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<RangeRead, CodeHostError> {
+        self.compared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.into(), before.into(), after.into()));
+        self.range.clone().unwrap_or_else(|| {
+            Ok(RangeRead {
+                commits: vec![after.into()],
+                complete: true,
+            })
+        })
+    }
     fn id(&self) -> &'static str {
         self.id
     }
@@ -1211,6 +1318,7 @@ fn merge_retry_delay(failures: u32) -> u64 {
 /// in plan order, reads each project's file, and refuses `.temet-work/` changes at ready and merge.
 #[derive(Default)]
 pub struct CodeHosts {
+    inbox: changes::Inbox,
     adapters: Vec<Adapter>,
     /// The issues whose pull requests are being read, so a second read does
     /// not start.
@@ -1398,6 +1506,7 @@ pub const LANDED_PER_READ: usize = 50;
 
 /// What a read of a project's own file found.
 struct FileRead {
+    observation: Option<feed::Stamp>,
     project: ProjectId,
     /// Where it was asked to start listing what landed.
     since: read::Since,
@@ -1704,7 +1813,7 @@ type Reviewed = (u8, BTreeMap<ProjectId, String>, bool, bool);
 
 /// The `ci` calls in flight, by code host, the code host's name for the
 /// repository, and pull request.
-type CiAsks = share::Shared<(&'static str, String, String), Vec<CheckRun>>;
+type CiAsks = share::Shared<(&'static str, String, String), Observed<Vec<CheckRun>>>;
 
 /// A code-host service, shared with the work that calls it. Its calls take
 /// `&self`, so any number run at once.
@@ -1840,6 +1949,7 @@ impl Aim {
 /// What reading an issue's pull requests found: each one's repository, number
 /// and what the code host said.
 struct PullsRead {
+    observations: changes::Reads,
     merged: Vec<Event>,
     issue: IssueId,
     pulls: Vec<(ProjectId, String, Result<Pull, String>)>,
@@ -1851,6 +1961,7 @@ struct PullsRead {
 /// What reading the default branch's checks of a repository for its held issues
 /// found, and what asking for the pull requests' checks to run again answered.
 struct MainChecksRead {
+    observations: changes::Reads,
     repo: ProjectId,
     main: Result<Vec<CheckRun>, String>,
     reruns: Vec<(IssueId, Result<(), CodeHostError>)>,
@@ -2201,12 +2312,21 @@ impl CodeHosts {
             }
         }
         let mut heard: BTreeMap<ProjectId, (Heard, bool)> = BTreeMap::new();
+        let mut by_repo = BTreeMap::new();
         for (id, (host, repo, url)) in &now {
             let Some(channel) = self.channel_of(host) else {
                 continue;
             };
             channel.follow(repo, url);
-            let h = channel.take(repo);
+            let h = by_repo
+                .entry((host, repo))
+                .or_insert_with(|| {
+                    let mut h = channel.take(repo);
+                    self.inbox.hear(host, repo, &h.changes);
+                    h.changes.clear();
+                    h
+                })
+                .clone();
             let seen = self.connects.entry(id.clone()).or_default();
             let reconnected = h.connects > *seen;
             *seen = h.connects;
@@ -2531,19 +2651,25 @@ impl CodeHosts {
                         let runs = match held {
                             Some(runs) => {
                                 asks.ask(key, || async {
-                                    host.logs(&name, runs).await.map_err(|e| e.to_string())
+                                    host.logs(&name, runs)
+                                        .await
+                                        .map(Observed::from)
+                                        .map_err(|e| e.to_string())
                                 })
                                 .await
                             }
                             None => {
                                 asks.ask(key, || async {
-                                    host.ci(&name, &number).await.map_err(|e| e.to_string())
+                                    host.ci(&name, &number)
+                                        .await
+                                        .map(Observed::from)
+                                        .map_err(|e| e.to_string())
                                 })
                                 .await
                             }
                         };
                         match runs {
-                            Ok(runs) => {
+                            Ok(Observed { value: runs, .. }) => {
                                 if let Some(pull) = pull {
                                     data.push(temet_work_core::pane::PullChecks {
                                         project,
@@ -2854,12 +2980,16 @@ impl CodeHosts {
                 }
             };
             self.main_reading.insert(repo.clone());
+            let mut observations = changes::Reads::start(world, [&repo]);
             let lost = repo.clone();
             let blocks = host.blocks();
             work.push(self::work(
                 blocks,
                 async move {
-                    let main = host.main_ci(&name).await;
+                    let main = host
+                        .main_observed(&name)
+                        .await
+                        .map(|read| observations.runs(&repo, read));
                     let mut reruns = Vec::new();
                     if let Ok(runs) = &main {
                         for held in issues
@@ -2871,12 +3001,14 @@ impl CodeHosts {
                         }
                     }
                     MainChecksRead {
+                        observations,
                         repo,
                         main: main.map_err(|e| e.to_string()),
                         reruns,
                     }
                 },
                 move |why| MainChecksRead {
+                    observations: changes::Reads::default(),
                     repo: lost,
                     main: Err(why),
                     reruns: Vec::new(),
@@ -2890,10 +3022,15 @@ impl CodeHosts {
     /// found: each whose pull request was asked to run its checks again is
     /// released; a failed read or re-run is reported and tried again later.
     fn main_settled(&mut self, world: &World, read: MainChecksRead, now_ms: u64) -> Outcome {
-        let MainChecksRead { repo, main, reruns } = read;
+        let MainChecksRead {
+            repo,
+            main,
+            reruns,
+            observations,
+        } = read;
         self.main_reading.remove(&repo);
         let mut error = main.err();
-        let mut events = Vec::new();
+        let mut events = observations.finish(world);
         for (issue, again) in reruns {
             let held = world
                 .issues
@@ -3264,18 +3401,27 @@ impl CodeHosts {
             let since = since_of(world, &project, file.looking);
             let copies = Arc::clone(&copies);
             let lost = (project.clone(), since.clone());
+            let observation = route
+                .0
+                .changes()
+                .reads
+                .contains(&feed::Kind::Push)
+                .then(|| world.observation(&project, feed::Part::Code))
+                .flatten();
             work.push(Work::blocking_or(
                 move || {
                     let read = repo_of(&route, &project).and_then(|repo| {
                         read::project_file(copies, repo, last, since.clone(), LANDED_PER_READ)
                     });
                     FileRead {
+                        observation,
                         project,
                         since,
                         read,
                     }
                 },
                 move |why| FileRead {
+                    observation: None,
                     project: lost.0,
                     since: lost.1,
                     read: Err(why),
@@ -3290,6 +3436,7 @@ impl CodeHosts {
     /// report, which waits for the lookups of its pull requests ([`Landing`]).
     fn file_read(&mut self, world: &World, read: FileRead, now_ms: u64) -> Outcome {
         let FileRead {
+            observation,
             project,
             since,
             read,
@@ -3323,6 +3470,12 @@ impl CodeHosts {
             }],
             _ => Vec::new(),
         };
+        if let (Some(stamp), Some(push)) = (observation, at.push)
+            && let Some(mut sample) = world.sample(&project, feed::Part::Code, Some(&stamp))
+        {
+            sample.code_read(feed::Detail::Push(push));
+            events.extend(sample.finish());
+        }
         let done = |events| Outcome::Done {
             events,
             effects: Vec::new(),
@@ -3869,7 +4022,7 @@ impl Part for CodeHosts {
         self.errors.retain(|id, _| still_waiting(id));
         self.read_retries.retain(|id, _| still_waiting(id));
         self.no_run.retain(|(id, ..), _| still_waiting(id));
-        let events = self.hear(world, &waiting, now_ms);
+        let mut events = self.hear(world, &waiting, now_ms);
         let connected = &self.connected;
         self.held
             .retain(|(repo, _), h| still_waiting(&h.issue) || connected.contains(repo));
@@ -3878,6 +4031,7 @@ impl Part for CodeHosts {
         self.base_moved.retain(|id| still_waiting(id));
         self.recheck.retain(|id, _| still_waiting(id));
         let mut work = Vec::new();
+        self.drain_changes(world, &mut events, &mut work);
         let mut next_ms: Option<u64> = None;
         for i in waiting {
             let issue = i.id.clone();
@@ -3976,6 +4130,7 @@ impl Part for CodeHosts {
                 .filter(|(repo, ..)| !world.flow_of(repo).0.after_merge().is_empty())
                 .map(|(repo, ..)| repo.clone())
                 .collect();
+            let mut observations = changes::Reads::start(world, asked.iter().map(|(repo, _)| repo));
             let lost_issue = issue.clone();
             let blocks = reads.iter().any(|(_, _, (host, ..))| host.blocks());
             let asks = Arc::clone(&self.ci_asks);
@@ -3986,8 +4141,9 @@ impl Part for CodeHosts {
                     let mut merged = Vec::new();
                     for (repo, number, (host, id, name)) in reads {
                         let mut pull = host
-                            .pull(&name, &number, ci)
+                            .pull_observed(&name, &number, ci)
                             .await
+                            .map(|read| observations.pull(&repo, host.changes(), read))
                             .map_err(|e| e.to_string());
                         if pull.as_ref().is_ok_and(|p| p.state == PullState::Merged)
                             && run_repos.contains(&repo)
@@ -4015,14 +4171,18 @@ impl Part for CodeHosts {
                             let key = (id, name.clone(), "main".to_string());
                             let runs = asks
                                 .ask(key, || async {
-                                    host.main_ci(&name).await.map_err(|e| e.to_string())
+                                    host.main_observed(&name).await.map_err(|e| e.to_string())
                                 })
                                 .await;
-                            main.insert(repo.clone(), runs);
+                            main.insert(
+                                repo.clone(),
+                                runs.map(|read| observations.runs(&repo, read)),
+                            );
                         }
                         pulls.push((repo, number, pull));
                     }
                     PullsRead {
+                        observations,
                         issue,
                         pulls,
                         main,
@@ -4030,6 +4190,7 @@ impl Part for CodeHosts {
                     }
                 },
                 move |why| PullsRead {
+                    observations: changes::Reads::default(),
                     merged: Vec::new(),
                     issue: lost_issue,
                     pulls: asked
@@ -4137,6 +4298,7 @@ impl Part for CodeHosts {
                 .chain(self.main_errors.iter().map(|(repo, why)| {
                     format!("{repo}: the default branch's checks, which hold pull requests, could not be read or run again: {why}")
                 }))
+                .chain(self.inbox.problems())
                 .chain(self.refused.iter().map(|(repo, why)| {
                     format!("{repo}: a delivery on its channel was refused: {why}")
                 }))
@@ -4173,22 +4335,32 @@ impl Part for CodeHosts {
             }
             Err(note) => note,
         };
+        let note = match note.downcast::<changes::Compared>() {
+            Ok(batch) => return self.compared(*batch, world),
+            Err(note) => note,
+        };
         let note = match note.downcast::<PullsRead>() {
             Ok(read) => {
                 let PullsRead {
+                    observations,
                     issue,
                     pulls,
                     main,
                     merged,
                 } = *read;
                 self.reading.remove(&issue);
+                let observed = observations.finish(world);
                 let Some(i) = world.issues.get(&issue).filter(|i| reads_pulls(world, i)) else {
-                    return Outcome::done();
+                    return Outcome::Done {
+                        events: observed,
+                        effects: vec![],
+                    };
                 };
                 let i = i.clone();
                 return match self.found(world, &i, pulls, &main) {
                     Ok(mut events) => {
                         events.extend(merged);
+                        events.extend(observed);
                         self.errors.remove(&issue);
                         self.read_retries.remove(&issue);
                         Outcome::Done {
@@ -4198,7 +4370,10 @@ impl Part for CodeHosts {
                     }
                     Err(e) => {
                         self.read_failed(world, issue.clone(), format!("{issue}: {e}"), now_ms);
-                        Outcome::done()
+                        Outcome::Done {
+                            events: observed,
+                            effects: vec![],
+                        }
                     }
                 };
             }
@@ -4392,6 +4567,15 @@ mod tests {
     use temet_work_core::host::{carry_out_here, due_here};
     use temet_work_core::ids::ProjectId;
     use temet_work_core::settings::{Scope, Value};
+
+    /// The work loop's reports apart from the project's persisted read baselines.
+    fn work_reports(part: &mut dyn Part, world: &World, at: u64) -> temet_work_core::Reported {
+        let mut polled = due_here(part, world, at);
+        polled
+            .events
+            .retain(|event| !matches!(event, Event::RepositoryObserved { .. }));
+        polled
+    }
 
     fn pull(number: &str, checks: Checks) -> Pull {
         Pull {
@@ -4776,7 +4960,7 @@ mod tests {
         let w = in_review();
         let mut part = CodeHosts::default();
         part.add(Box::new(fake()));
-        let polled = due_here(&mut part, &w, 0);
+        let polled = work_reports(&mut part, &w, 0);
         assert_eq!(polled.problem, None);
         assert_eq!(
             polled.events,
@@ -4796,7 +4980,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            due_here(&mut part, &w, 30_000 - 1).events,
+            work_reports(&mut part, &w, 30_000 - 1).events,
             vec![],
             "not due yet"
         );
@@ -4921,7 +5105,10 @@ mod tests {
         if let Some(i) = w.issues.get_mut(&one) {
             i.checks_ok = None;
         }
-        assert_eq!(part.settled(read, &w, 0), Outcome::done());
+        let outcome = part.settled(read, &w, 0);
+        assert!(
+            matches!(outcome,Outcome::Done{events,effects} if effects.is_empty() && matches!(&events[..],[Event::RepositoryObserved{project,..}] if project==&one.project))
+        );
     }
 
     #[test]
@@ -5275,27 +5462,27 @@ mod tests {
         };
         let held = |w: &World| w.issues[&watch_12()].branches[&ProjectId::new("watch")].clone();
         on(&mut part, "watch-12-night-shift");
-        let first = due_here(&mut part, &w, 0).events;
+        let first = work_reports(&mut part, &w, 0).events;
         assert_eq!(first, reported("watch-12-night-shift"));
         for e in &first {
             w.apply(e);
         }
         assert_eq!(held(&w), "watch-12-night-shift");
         assert_eq!(
-            due_here(&mut part, &w, 1).events,
+            work_reports(&mut part, &w, 1).events,
             vec![],
             "the world holds it"
         );
 
         on(&mut part, "watch-12-night-shift-2");
-        let changed = due_here(&mut part, &w, 2).events;
+        let changed = work_reports(&mut part, &w, 2).events;
         assert_eq!(changed, reported("watch-12-night-shift-2"));
         for e in &changed {
             w.apply(e);
         }
         assert_eq!(held(&w), "watch-12-night-shift-2");
         assert_eq!(
-            due_here(&mut part, &w, 3).events,
+            work_reports(&mut part, &w, 3).events,
             vec![],
             "the world holds the new one"
         );
@@ -5322,7 +5509,7 @@ mod tests {
             pulls: vec![(repo, p)],
             ..Default::default()
         }));
-        let read = due_here(&mut part, &w, 0);
+        let read = work_reports(&mut part, &w, 0);
         assert_eq!(read.problem, None);
         assert_eq!(
             read.events,
@@ -5364,15 +5551,15 @@ mod tests {
         let mut part = CodeHosts::default().every(0);
         part.add(Box::new(host(PullState::Closed)));
         for now in [0, 1] {
-            let read = due_here(&mut part, &w, now);
+            let read = work_reports(&mut part, &w, now);
             assert_eq!(read.events, vec![closed_57()], "read {now}");
             assert_eq!(read.problem, None, "read {now}");
         }
         let mut open = CodeHosts::default().every(0);
         open.add(Box::new(host(PullState::Open)));
-        assert_eq!(due_here(&mut open, &w, 0).events, vec![]);
+        assert_eq!(work_reports(&mut open, &w, 0).events, vec![]);
         assert!(
-            due_here(&mut open, &w, 1)
+            work_reports(&mut open, &w, 1)
                 .problem
                 .is_some_and(|p| p.contains("still no CI run on pull request 57"))
         );
@@ -5890,7 +6077,7 @@ mod tests {
 
     #[test]
     fn two_adapters_each_project_has_its_ci_read_from_its_own() {
-        let polled = due_here(&mut part_of(two(&REPOS)), &on_two_hosts(), 0);
+        let polled = work_reports(&mut part_of(two(&REPOS)), &on_two_hosts(), 0);
         assert_eq!(polled.problem, None);
         assert_eq!(
             polled.events,
@@ -5928,7 +6115,7 @@ mod tests {
         let hosts = two(&REPOS);
         let merges = hosts.each_ref().map(|h| h.merges.clone());
         let mut part = part_of(hosts);
-        let polled = due_here(&mut part, &w, 0);
+        let polled = work_reports(&mut part, &w, 0);
         assert_eq!(
             polled.problem.as_deref(),
             Some("lancre#1: no code host \"nonesuch\" in this build")
@@ -6088,7 +6275,7 @@ mod tests {
         #[test]
         fn ci_must_pass_on_every_pull_request_and_a_failure_names_its_repository() {
             let w = world(Stage::InReview { round: 1 });
-            let polled = due_here(&mut part(host(Checks::Passed, failed("rust"))), &w, 0);
+            let polled = work_reports(&mut part(host(Checks::Passed, failed("rust"))), &w, 0);
             assert_eq!(
                 polled.events,
                 vec![Event::ChecksFinished {
@@ -6098,12 +6285,12 @@ mod tests {
                     on_main: Vec::new(),
                 }]
             );
-            let polled = due_here(&mut part(host(Checks::Passed, Checks::Passed)), &w, 0);
+            let polled = work_reports(&mut part(host(Checks::Passed, Checks::Passed)), &w, 0);
             assert!(matches!(
                 polled.events.as_slice(),
                 [Event::ChecksFinished { passed: true, .. }]
             ));
-            let polled = due_here(&mut part(host(Checks::Passed, Checks::Pending)), &w, 0);
+            let polled = work_reports(&mut part(host(Checks::Passed, Checks::Pending)), &w, 0);
             assert_eq!(polled.events, vec![], "svc is still running");
         }
 
@@ -6178,6 +6365,7 @@ mod tests {
             let mut part = part(host(Checks::Passed, Checks::Passed));
             part.reading.insert(gld());
             let lost = PullsRead {
+                observations: changes::Reads::default(),
                 merged: Vec::new(),
                 issue: gld(),
                 pulls: vec![(pid("ui"), "1".into(), Err("the work panicked".into()))],
@@ -6399,7 +6587,7 @@ mod tests {
                 code_host: Some("other".into()),
                 repo: None,
             });
-            let read = due_here(&mut part_of(two_with_pulls()), &w, 0);
+            let read = work_reports(&mut part_of(two_with_pulls()), &w, 0);
             assert_eq!(read.problem, None);
             assert_eq!(
                 read.events,
@@ -6463,7 +6651,7 @@ mod tests {
                 let mut fake = host(Checks::Passed, Checks::Passed);
                 fake.pulls[0].1.state = ui;
                 fake.pulls[1].1.state = svc;
-                let read = due_here(&mut part(fake), &world(Stage::InReview { round: 1 }), 0);
+                let read = work_reports(&mut part(fake), &world(Stage::InReview { round: 1 }), 0);
                 assert_eq!(read.events, reported, "ui {ui:?}, svc {svc:?}");
             }
             let mut w = world(Stage::InReview { round: 1 });
@@ -6489,7 +6677,7 @@ mod tests {
             let mut fake = host(Checks::Passed, Checks::Passed);
             fake.pulls[0].1.conflicting = true;
             fake.pulls[1].1.state = PullState::Closed;
-            let read = due_here(&mut part(fake), &w, 0);
+            let read = work_reports(&mut part(fake), &w, 0);
             assert_eq!(
                 read.events,
                 vec![
@@ -6533,7 +6721,7 @@ mod tests {
         fn each_repository_says_whether_it_runs_ci() {
             let mut w = world(Stage::InReview { round: 1 });
             set(&mut w, Scope::Project(pid("svc")), "ci", Value::Flag(false));
-            let polled = due_here(&mut part(host(Checks::Passed, Checks::None)), &w, 0);
+            let polled = work_reports(&mut part(host(Checks::Passed, Checks::None)), &w, 0);
             assert!(matches!(
                 polled.events.as_slice(),
                 [Event::ChecksFinished { passed: true, .. }]
@@ -6686,7 +6874,7 @@ mod tests {
         fn a_pull_request_a_person_merged_is_reported_merged_and_finishes_the_issue() {
             let mut w = merging("person");
             let mut part = part_with(PullState::Merged, "c0ffee");
-            let read = due_here(&mut part, &w, 0);
+            let read = work_reports(&mut part, &w, 0);
             assert_eq!(read.problem, None);
             let merged = Event::Merged {
                 commit: None,
@@ -6710,7 +6898,7 @@ mod tests {
         fn a_pull_request_a_person_closed_goes_back_to_its_author() {
             let mut w = merging("person");
             let mut part = part_with(PullState::Closed, "c0ffee");
-            let read = due_here(&mut part, &w, 0);
+            let read = work_reports(&mut part, &w, 0);
             assert_eq!(read.events, vec![branch(), closed_57()]);
             let effects: Vec<Effect> = read.events.iter().flat_map(|e| w.apply(e)).collect();
             let i = &w.issues[&watch_12()];
@@ -6732,7 +6920,7 @@ mod tests {
         fn a_head_that_is_not_the_one_reviewed_is_reported_and_sends_it_back_to_review() {
             let mut w = merging("person");
             let mut part = part_with(PullState::Open, "deadbeef");
-            let read = due_here(&mut part, &w, 0);
+            let read = work_reports(&mut part, &w, 0);
             let head = Event::PullHead {
                 issue: watch_12(),
                 repo: ProjectId::new("watch"),
@@ -6752,7 +6940,7 @@ mod tests {
         fn the_head_that_was_reviewed_is_reported_no_more() {
             let w = merging("person");
             let mut part = part_with(PullState::Open, "c0ffee");
-            assert_eq!(due_here(&mut part, &w, 0).events, vec![branch()]);
+            assert_eq!(work_reports(&mut part, &w, 0).events, vec![branch()]);
         }
 
         #[test]
@@ -6774,13 +6962,13 @@ mod tests {
                 }],
                 ..Default::default()
             }));
-            let first = due_here(&mut part, &w, 0).events;
+            let first = work_reports(&mut part, &w, 0).events;
             assert_eq!(first, vec![branch(), head("c0ffee")]);
             for e in &first {
                 w.apply(e);
             }
             assert_eq!(
-                due_here(&mut part, &w, 1).events,
+                work_reports(&mut part, &w, 1).events,
                 vec![],
                 "the world holds it"
             );

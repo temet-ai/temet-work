@@ -443,6 +443,7 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
         part.file_read(
             &w,
             FileRead {
+                observation: None,
                 project: project.clone(),
                 since: read::Since::Off,
                 read: Err("cannot reach the clacks".into()),
@@ -459,9 +460,11 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
     part.file_read(
         &w,
         FileRead {
+            observation: None,
             project: project.clone(),
             since: read::Since::Off,
             read: Ok(read::ProjectFileAt {
+                push: None,
                 commit: "abc123".into(),
                 file: None,
                 landed: None,
@@ -471,4 +474,219 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
     );
     assert!(part.files[&project].retry.is_none());
     assert!(part.problem().is_none());
+}
+
+fn publication(w: &mut World, events: Vec<Event>) -> Vec<feed::Change> {
+    let mut changes = Vec::new();
+    for event in events {
+        w.apply(&event);
+        if let Event::RepositoryChanged { change } = event {
+            changes.push(*change);
+        }
+    }
+    changes
+}
+
+fn push_delivery() -> feed::Delivery {
+    feed::Delivery {
+        id: "watch-push".into(),
+        detail: feed::Detail::Push(feed::Push {
+            branch: "trunk".into(),
+            before: "a".repeat(40),
+            after: "c".repeat(40),
+            commits: vec![],
+            complete: false,
+        }),
+    }
+}
+
+#[test]
+fn compare_each_new_push_once_even_with_repeats_in_flight_and_after_restart() {
+    let mut w = world();
+    w.issues.clear();
+    let channel = Arc::new(FakeChannel::default());
+    let commits = vec!["b".repeat(40), "c".repeat(40)];
+    let host = FakeCodeHost {
+        channel: Some(channel.clone()),
+        range: Some(Ok(RangeRead {
+            commits: commits.clone(),
+            complete: true,
+        })),
+        ..Default::default()
+    };
+    let compared = host.compared.clone();
+    let build = || {
+        let mut part = CodeHosts::default();
+        part.add(Box::new(FakeCodeHost {
+            range: host.range.clone(),
+            channel: host.channel.clone(),
+            compared: host.compared.clone(),
+            ..Default::default()
+        }));
+        part
+    };
+    let mut part = build();
+    let _ = part.due(&w, 0);
+    channel.connect(REPO);
+    channel.base_moved(REPO);
+    channel.deliver(REPO, push_delivery());
+    channel.deliver(REPO, push_delivery());
+    let mut first = part.due(&w, 10);
+    assert_eq!(first.work.len(), 1);
+    channel.deliver(REPO, push_delivery());
+    assert!(part.due(&w, 20).work.is_empty());
+    let note = first.work.remove(0).wait();
+    let Outcome::Done { events, .. } = part.settled(note, &w, 30) else {
+        panic!("comparison did not settle")
+    };
+    let changes = publication(&mut w, events);
+    assert!(
+        matches!(&changes[..],[change] if change.id=="watch-push" && change.source==feed::Source::Channel &&
+        matches!(&change.detail,feed::Detail::Push(p) if p.complete && p.commits==commits && p.branch=="trunk"))
+    );
+    assert!(part.due(&w, 40).work.is_empty());
+    let mut again = build();
+    channel.deliver(REPO, push_delivery());
+    assert!(again.due(&w, 50).work.is_empty());
+    assert_eq!(
+        *compared.lock().expect("comparisons"),
+        [(REPO.into(), "a".repeat(40), "c".repeat(40))]
+    );
+}
+
+#[test]
+fn a_read_first_push_keeps_its_identity_and_needs_no_compare() {
+    let mut w = world();
+    w.issues.clear();
+    let project = ProjectId::new("ankh");
+    let mut sample = w
+        .sample(&project, feed::Part::Code, None)
+        .expect("claimant");
+    sample.code_read(push_delivery().detail);
+    let events = sample.finish();
+    let changes = publication(&mut w, events);
+    assert!(
+        matches!(&changes[..],[change] if change.source==feed::Source::Read && change.id.starts_with("read-"))
+    );
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, _) = part(&channel, &[]);
+    let _ = part.due(&w, 0);
+    channel.deliver(REPO, push_delivery());
+    let due = part.due(&w, 10);
+    assert!(due.work.is_empty());
+    assert!(publication(&mut w, due.events).is_empty());
+    assert!(w.delivered(&project, "watch-push"));
+}
+
+#[test]
+fn repository_change_observations_reconcile() {
+    let project = ProjectId::new("ankh");
+    let check = feed::Check {
+        run: "727".into(),
+        head: "d".repeat(40),
+        branch: "trunk".into(),
+        name: "watch".into(),
+    };
+    for channel_first in [false, true] {
+        let mut w = world();
+        let sample = |w: &World, finished: bool| {
+            let mut reads = changes::Reads::start(w, [&project]);
+            let (_, mut p) = pull("57");
+            if finished {
+                p.state = PullState::Merged;
+            }
+            reads.pull(
+                &project,
+                feed::Offers {
+                    reads: feed::CODE,
+                    channel: feed::CODE,
+                },
+                Observed {
+                    value: p,
+                    checks: vec![
+                        ObservedRun {
+                            check: feed::Check {
+                                run: "724".into(),
+                                ..check.clone()
+                            },
+                            passed: Some(true),
+                        },
+                        ObservedRun {
+                            check: feed::Check {
+                                run: "725".into(),
+                                ..check.clone()
+                            },
+                            passed: Some(false),
+                        },
+                        ObservedRun {
+                            check: check.clone(),
+                            passed: finished.then_some(true),
+                        },
+                    ],
+                },
+            );
+            reads
+        };
+        let baseline = sample(&w, false).finish(&w);
+        assert!(publication(&mut w, baseline).is_empty());
+        let stale = sample(&w, false);
+        let delivered = |w: &World| {
+            let mut s = w.sample(&project, feed::Part::Code, None).expect("project");
+            for (id, detail) in [
+                (
+                    "pull",
+                    feed::Detail::Merged {
+                        number: "57".into(),
+                    },
+                ),
+                ("check", feed::Detail::CheckPassed(check.clone())),
+            ] {
+                s.delivery(&feed::Delivery {
+                    id: id.into(),
+                    detail,
+                });
+            }
+            s.finish()
+        };
+        let first = if channel_first {
+            delivered(&w)
+        } else {
+            sample(&w, true).finish(&w)
+        };
+        let public = publication(&mut w, first);
+        assert_eq!(public.len(), 2);
+        assert_eq!(public[0].detail.kind(), feed::Kind::Merged);
+        assert_eq!(public[1].detail.kind(), feed::Kind::CheckPassed);
+        assert_eq!(public[0].id == "pull", channel_first);
+        assert_eq!(public[1].id == "check", channel_first);
+        let second = if channel_first {
+            sample(&w, true).finish(&w)
+        } else {
+            delivered(&w)
+        };
+        assert!(publication(&mut w, second).is_empty());
+        assert!(w.delivered(&project, "check"));
+        assert!(w.delivered(&project, "pull"));
+        assert!(delivered(&w).is_empty());
+        assert!(sample(&w, true).finish(&w).is_empty());
+        assert!(
+            stale.finish(&w).is_empty(),
+            "a late read cannot reopen the pull"
+        );
+        let channel = Arc::new(FakeChannel::default());
+        w.issues.clear();
+        let (mut part, _) = part(&channel, &[]);
+        let _ = part.due(&w, 0);
+        channel.deliver("city/guards", push_delivery());
+        let due = part.due(&w, 1);
+        assert!(
+            due.events
+                .iter()
+                .all(|e| !matches!(e, Event::RepositoryChanged { .. }))
+        );
+        assert!(due.work.is_empty(), "no compare for another repository");
+        let old_source = sample(&w, false);
+        w.projects.get_mut(&project).unwrap().repo = "city/guards".into();
+        assert!(old_source.finish(&w).is_empty());
+    }
 }

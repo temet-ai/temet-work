@@ -412,6 +412,8 @@ fn index(c: &Command) -> usize {
         Command::Version { .. } => 85,
         Command::Code { .. } => 86,
         Command::ProjectOf { .. } => 87,
+        Command::Changes { .. } => 88,
+        Command::Emit { .. } => 89,
     }
 }
 
@@ -847,6 +849,19 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             text: "Which bell?".into(),
             options: Vec::new(),
+        },
+        Command::Changes {
+            project: watch(),
+            after: None,
+            kind: None,
+        },
+        Command::Emit {
+            project: watch(),
+            detail: temet_work_core::repository_change::Detail::parse(
+                "opened",
+                &["number=12".into()],
+            )
+            .unwrap(),
         },
         Command::Version {
             target: temet_work_core::version::Target::Setting {

@@ -392,6 +392,7 @@ pub async fn send_with(
         | Reply::Leases { .. }
         | Reply::Heard { .. }
         | Reply::Changed { .. }
+        | Reply::RepositoryChange { .. }
         | Reply::Progress { .. }
         | Reply::Version { .. }
         | Reply::Health { .. } => Err(Problem::Unreadable {
@@ -570,6 +571,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         }
         let answer = match serde_json::from_str::<Reply>(&line) {
             Ok(Reply::Changed { changes, .. }) => Ok(Heard::Changes(changes)),
+            Ok(Reply::RepositoryChange { .. }) if !was_first => continue,
             Ok(Reply::Progress { progress }) if !was_first => Ok(Heard::Progress(progress)),
             Ok(Reply::Records { records, .. }) if !was_first => Ok(Heard::Records(records)),
             Ok(Reply::Workflow { workflows }) if !was_first => Ok(Heard::News(
@@ -601,6 +603,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 Reply::View { .. }
                 | Reply::Version { .. }
                 | Reply::Applied { .. }
+                | Reply::RepositoryChange { .. }
                 | Reply::Progress { .. }
                 | Reply::Repo { .. }
                 | Reply::Pull { .. }
