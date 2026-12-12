@@ -113,6 +113,8 @@ pub struct Plan {
     /// The project's checkout on this machine.
     pub folder: Option<String>,
     flow: crate::flow::Flow,
+    explicit: bool,
+    selected_agents: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     agents: std::collections::BTreeMap<String, String>,
     rules: Vec<String>,
     notes: Vec<(Role, String)>,
@@ -126,6 +128,7 @@ impl World {
         project: &crate::ids::ProjectId,
         issue: Option<&IssueId>,
     ) -> Result<Plan, String> {
+        let explicit = issue.is_some();
         let issue = match issue {
             Some(i) => i.clone(),
             None => self
@@ -145,7 +148,23 @@ impl World {
             .first()
             .cloned()
             .unwrap_or_else(|| issue.project.clone());
-        let (flow, agents, _) = self.issue_instructions(&issue, &home);
+        let (mut flow, agents, _) = if explicit {
+            self.issue_instructions(&issue, &home)
+        } else {
+            self.flow_of(&home)
+        };
+        let selected_agents = if explicit {
+            if self.issue_flows_enabled() {
+                flow.stages = self.issue_flow(&issue).stages;
+            }
+            i.selection
+                .stages
+                .iter()
+                .filter_map(|s| Some((s.stage.name.clone(), s.inputs.get(&home)?.agents.clone())))
+                .collect()
+        } else {
+            Default::default()
+        };
         let group = self
             .stage_group(i, Step::Author)
             .or_else(|| self.stage_group(i, Step::Review));
@@ -157,6 +176,8 @@ impl World {
                 .map(|p| p.repo.clone())
                 .unwrap_or_default(),
             folder: self.checkout_path(project),
+            explicit,
+            selected_agents,
             flow,
             agents,
             rules: group.map_or_else(Vec::new, |g| self.rules_for(&issue, &g)),
@@ -210,7 +231,7 @@ impl Plan {
         let own = files
             .work
             .iter()
-            .find(|(p, _)| p == FLOW_FILE)
+            .find(|(p, _)| !self.explicit && p == FLOW_FILE)
             .and_then(|(_, t)| crate::flow::parse(t).ok());
         let (flow, agents) = match own {
             Some(flow) => {
@@ -236,6 +257,7 @@ impl Plan {
         let part = |(source, text): (String, String)| TextPart { source, text };
         let mut out = Vec::new();
         for stage in &flow.stages {
+            let agents = self.selected_agents.get(&stage.name).unwrap_or(&agents);
             if !matches!(
                 stage.kind,
                 crate::flow::Kind::Session | crate::flow::Kind::Review
@@ -276,7 +298,28 @@ impl Plan {
                     stage.name.clone()
                 };
                 let mut parts = Self::leading(files, &agent_paths);
-                parts.extend(flow.instruction_parts(r, &agents).into_iter().map(part));
+                if self.explicit && r == Role::Reviewer {
+                    for seat in &stage.reviewers {
+                        if let Some(text) = agents.get(seat) {
+                            parts.push(part((
+                                flow.facts.agent_path(seat),
+                                crate::flow::body(text).into(),
+                            )));
+                        }
+                    }
+                    if let Some(brief) = &stage.brief {
+                        parts.push(part((
+                            format!("{FLOW_FILE} stage {}", stage.name),
+                            brief.trim().into(),
+                        )));
+                    }
+                } else {
+                    parts.extend(
+                        flow.instruction_parts_for(Some(&stage.name), r, None, agents)
+                            .into_iter()
+                            .map(part),
+                    );
+                }
                 let own_brief = format!("{BRIEFS}{}.md", r.name());
                 if let Some((source, text)) = files.work.iter().find(|(p, _)| *p == own_brief) {
                     parts.push(TextPart {

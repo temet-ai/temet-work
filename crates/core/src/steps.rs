@@ -880,7 +880,7 @@ impl World {
         let mut runs = 0u32;
         let mut this_run = 0u32;
         let mut later_run = false;
-        let flow = self.project_flow(&step.issue.project);
+        let flow = self.issue_flow(&step.issue);
         let ancestors = flow.ancestors(&step.stage);
         let issue = self.issues.get(&step.issue);
         let rewinds = issue.and_then(|i| i.flow.as_ref()).map(|f| &f.step_rewinds);

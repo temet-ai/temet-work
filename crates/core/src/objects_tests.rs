@@ -6,6 +6,28 @@ use crate::objects::{Changes, ObjectKey, Snapshot};
 
 /// Every fixture's log, and a few with a hold and a person's stop at the end.
 fn logs() -> Vec<Vec<Event>> {
+    let mut selected = refining().log;
+    selected.extend([
+        crate::flow::tests::saved(
+            &twelve(),
+            serde_json::json!([
+                {"name":"plan","brief":"Inspect the roster."},
+                {"name":"cast","checkout":"worktree"},
+                {"name":"land","merge":true}
+            ]),
+            1,
+        ),
+        Event::IssueFlowsEnabled,
+        Event::StageEntered {
+            issue: twelve(),
+            stage: "plan".into(),
+            source_note: None,
+        },
+        Event::PlanWritten {
+            issue: twelve(),
+            plan: Default::default(),
+        },
+    ]);
     let mut moved = fixing();
     moved.person(&move_to(twelve(), StageWord::New));
     let mut stopped = in_review().log;
@@ -119,6 +141,7 @@ fn logs() -> Vec<Vec<Event>> {
         ]);
     }
     vec![
+        selected,
         experimented,
         limited,
         cased(),

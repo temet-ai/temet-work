@@ -591,6 +591,7 @@ mod tests {
             tells_from: 40,
             questions: Vec::new(),
             flow: None,
+            selection: Default::default(),
         };
         issue.plan = None;
         let _ = world;

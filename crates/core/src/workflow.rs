@@ -127,12 +127,15 @@ impl Baseline {
     }
 }
 
+type Renames = BTreeMap<String, String>;
+type WorkflowFiles = (IssueWorkflow, BTreeMap<String, RoleFile>, Renames);
+
 impl World {
     fn workflow_stages(
         &self,
         issue: &IssueId,
         raw: &[serde_json::Value],
-    ) -> Result<WorkflowStages, String> {
+    ) -> Result<(WorkflowStages, Renames), String> {
         let inputs = decode_workflow_input(raw, true)?;
         let baseline = match self.workflows.get(issue).and_then(|w| w.stages.as_ref()) {
             Some(saved) => Baseline::from_saved(saved),
@@ -155,11 +158,11 @@ impl World {
         check_workflow(&mut stages)?;
         let checked = WorkflowStages::Checked(stages);
         check_size(&checked)?;
-        Ok(checked)
+        Ok((checked, renames))
     }
 
     /// Builds the next workflow after the command's version is checked.
-    fn workflow_draft(&self, command: &Command) -> Result<IssueWorkflow, String> {
+    fn workflow_draft(&self, command: &Command) -> Result<(IssueWorkflow, Renames), String> {
         let Command::SetWorkflow {
             issue,
             stages,
@@ -200,19 +203,39 @@ impl World {
                 ));
             }
         }
-        Ok(IssueWorkflow {
-            agents: Default::default(),
-            agents_commit: None,
-            issue: issue.clone(),
-            stages: stages
-                .as_deref()
-                .map(|raw| self.workflow_stages(issue, raw))
-                .transpose()?,
-            planned: *planned,
-            runs: *runs,
-            until: until.clone(),
-            at_ms,
-        })
+        let (stages, renames) = match stages {
+            Some(raw) => {
+                let (checked, names) = self.workflow_stages(issue, raw)?;
+                (Some(checked), names)
+            }
+            None => (None, Renames::new()),
+        };
+        Ok((
+            IssueWorkflow {
+                agents: Default::default(),
+                agents_commit: None,
+                issue: issue.clone(),
+                stages,
+                planned: *planned,
+                runs: *runs,
+                until: until.clone(),
+                at_ms,
+            },
+            renames,
+        ))
+    }
+
+    fn workflow_event(&self, workflow: IssueWorkflow, renames: Renames) -> crate::Event {
+        if !renames.is_empty()
+            && self
+                .issues
+                .get(&workflow.issue)
+                .is_some_and(|i| !i.selection.is_empty())
+        {
+            crate::Event::WorkflowRenamed { workflow, renames }
+        } else {
+            crate::Event::WorkflowSet { workflow }
+        }
     }
 
     /// The workflow kept for `issue`, or for every issue of `project`, by issue; empty when none.
@@ -317,7 +340,7 @@ impl RoleRead {
                 self.issue
             ));
         }
-        let (mut workflow, files) = world.workflow_files(&self.command)?;
+        let (mut workflow, files, renames) = world.workflow_files(&self.command)?;
         if files != self.files {
             return Err(format!(
                 "{} workflow roles changed during the read",
@@ -337,7 +360,7 @@ impl RoleRead {
                 &self.commit,
             )?;
         }
-        Ok(crate::Event::WorkflowSet { workflow })
+        Ok(world.workflow_event(workflow, renames))
     }
 }
 
@@ -371,11 +394,10 @@ impl World {
         project: &ProjectId,
     ) -> (crate::flow::Flow, BTreeMap<String, String>, bool) {
         let (mut flow, mut agents, default) = self.flow_of(project);
-        if project == &issue.project
-            && let Some(w) = self.workflows.get(issue)
+        if let Some(w) = self.workflows.get(issue)
             && let Some(WorkflowStages::Checked(stages)) = &w.stages
         {
-            flow.stages.clone_from(stages);
+            flow.use_stages(stages);
             agents.retain(|_, text| !crate::flow::body(text).is_empty());
             for (name, text) in crate::flow::DEFAULT_AGENTS {
                 agents.entry(name.into()).or_insert_with(|| text.into());
@@ -386,12 +408,9 @@ impl World {
         (flow, agents, default)
     }
 
-    fn workflow_files(
-        &self,
-        command: &Command,
-    ) -> Result<(IssueWorkflow, BTreeMap<String, RoleFile>), String> {
+    fn workflow_files(&self, command: &Command) -> Result<WorkflowFiles, String> {
         use crate::model::{Role, Step};
-        let mut workflow = self.workflow_draft(command)?;
+        let (mut workflow, renames) = self.workflow_draft(command)?;
         let id = workflow.issue.clone();
         let issue = self
             .issues
@@ -399,7 +418,7 @@ impl World {
             .ok_or_else(|| format!("there is no issue {id}"))?;
         let mut files = BTreeMap::new();
         let Some(WorkflowStages::Checked(stages)) = workflow.stages.as_ref() else {
-            return Ok((workflow, files));
+            return Ok((workflow, files, renames));
         };
         let (flow, agents, _) = self.flow_of(&id.project);
         let commit = self
@@ -494,22 +513,22 @@ impl World {
                 check(Role::Arbiter, name)?
             }
         }
-        Ok((workflow, files))
+        Ok((workflow, files, renames))
     }
 
-    pub(crate) fn checked_workflow(&self, command: &Command) -> Result<IssueWorkflow, String> {
-        let (workflow, files) = self.workflow_files(command)?;
+    pub(crate) fn checked_workflow(&self, command: &Command) -> Result<crate::Event, String> {
+        let (workflow, files, renames) = self.workflow_files(command)?;
         if let Some((name, file)) = files.first_key_value() {
             return Err(format!(
                 "{}: missing agent {name} at {}",
                 file.stage, file.path
             ));
         }
-        Ok(workflow)
+        Ok(self.workflow_event(workflow, renames))
     }
 
     pub fn workflow_read(&self, command: &Command) -> Result<Option<RoleRead>, String> {
-        let (workflow, files) = self.workflow_files(command)?;
+        let (workflow, files, _) = self.workflow_files(command)?;
         if files.is_empty() {
             return Ok(None);
         }

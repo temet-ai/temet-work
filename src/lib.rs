@@ -788,6 +788,9 @@ impl Starting {
         if !host.world().one_round() {
             host.handle(now_ms, temet_work_core::Event::LoopRulesChanged)?;
         }
+        if !host.world().issue_flows_enabled() {
+            host.handle(now_ms, temet_work_core::Event::IssueFlowsEnabled)?;
+        }
         if hold && !host.world().held {
             host.handle(now_ms, temet_work_core::Event::Held)?;
         }

@@ -916,6 +916,7 @@ pub struct FakeCodeHost {
     /// is not found in a repository named in `closers`, and answers
     /// [`NOT_OFFERED`] in any other. Shared, as `closers` is.
     pub merged_pulls: MergedPulls,
+    pub commit_reads: Arc<std::sync::Mutex<Vec<String>>>,
     /// What `main_ci` answers for each repository; one not named here answers
     /// [`NOT_OFFERED`]. Shared with the test that holds the fake.
     pub main_runs: MainRuns,
@@ -1015,6 +1016,7 @@ impl FakeCodeHost {
             closers: Arc::default(),
             closers_asked: Arc::default(),
             merged_pulls: Arc::default(),
+            commit_reads: Arc::default(),
             main_runs: Arc::default(),
             main_asked: Arc::default(),
             reran: Arc::default(),
@@ -1310,6 +1312,10 @@ impl BlockingCodeHost for FakeCodeHost {
     }
 
     fn merged_pull(&mut self, repo: &str, number: &str) -> Result<MergedPull, CodeHostError> {
+        self.commit_reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(number.into());
         let answer = self
             .merged_pulls
             .lock()
@@ -2028,6 +2034,7 @@ impl Aim {
 /// and what the code host said.
 struct PullsRead {
     observations: changes::Reads,
+    execution: u32,
     merged: Vec<Event>,
     issue: IssueId,
     pulls: Vec<(ProjectId, String, Result<Pull, String>)>,
@@ -2070,6 +2077,7 @@ struct MainRead {
 
 /// What a try to merge found.
 struct MergeTried {
+    execution: u32,
     issue: IssueId,
     repo: ProjectId,
     number: String,
@@ -2089,6 +2097,7 @@ struct Merge {
     judged: Option<String>,
     checked_main: Option<String>,
     read_commit: bool,
+    execution: u32,
 }
 
 /// What reading the change of a pull request about to merge found, at the
@@ -2120,12 +2129,18 @@ impl Merge {
     /// Asks the code host to merge the pull request once its state allows
     /// ([`try_merge`]), only at the head `checked` read, when it was read.
     fn start(self, checked: Option<Result<Touched, String>>) -> Outcome {
-        let lost = (self.issue.clone(), self.repo.clone(), self.number.clone());
+        let lost = (
+            self.issue.clone(),
+            self.repo.clone(),
+            self.number.clone(),
+            self.execution,
+        );
         Outcome::later(work(
             self.route.0.blocks(),
             async move {
                 let tried = try_merge(&self, checked).await;
                 MergeTried {
+                    execution: self.execution,
                     issue: self.issue,
                     repo: self.repo,
                     number: self.number,
@@ -2133,6 +2148,7 @@ impl Merge {
                 }
             },
             move |why| MergeTried {
+                execution: lost.3,
                 issue: lost.0,
                 repo: lost.1,
                 number: lost.2,
@@ -2303,7 +2319,7 @@ async fn try_merge(
             .merged_pull(name, number)
             .await
             .map_err(|e| e.to_string())?;
-        if merged.merge.is_empty() {
+        if merged.merge.trim().is_empty() {
             return Err("merged pull request has no merge commit".into());
         }
         return Ok(Tried::Merged(Some(merged.merge)));
@@ -2901,7 +2917,7 @@ impl CodeHosts {
             let key = (issue.id.clone(), repo.clone(), number.clone());
             if issue.stage == Stage::Merging {
                 match pull.state {
-                    PullState::Merged if !world.flow_of(&repo).0.after_merge().is_empty() => {}
+                    PullState::Merged if world.needs_merge_commit(&issue.id, &repo) => {}
                     PullState::Merged => events.push(Event::Merged {
                         commit: None,
                         issue: issue.id.clone(),
@@ -3283,6 +3299,11 @@ impl CodeHosts {
         let Some(i) = world.issues.get(issue) else {
             return Outcome::Failed(format!("{issue} is not known"));
         };
+        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+            || (world.issue_flows_enabled() && i.stage != Stage::Merging)
+        {
+            return Outcome::done();
+        }
         let repos: Vec<ProjectId> = world
             .repos_of(i)
             .into_iter()
@@ -3292,6 +3313,9 @@ impl CodeHosts {
             return Outcome::Failed(format!("{issue} has no pull request on record"));
         }
         let Some(at) = repos.iter().position(|r| !i.merged.contains(r)) else {
+            if !i.after_merge.is_empty() {
+                return Outcome::done();
+            }
             return Outcome::Done {
                 events: vec![Event::Merged {
                     commit: None,
@@ -3337,6 +3361,7 @@ impl CodeHosts {
             .projects
             .get(&repo)
             .and_then(|p| p.merge_check.as_ref())
+            .filter(|check| check.issue == *issue)
             .and_then(|check| check.main.clone());
         let merge = Merge {
             checked_main,
@@ -3346,7 +3371,8 @@ impl CodeHosts {
             how,
             route,
             judged,
-            read_commit: !world.flow_of(&repos[at]).0.after_merge().is_empty(),
+            read_commit: world.needs_merge_commit(issue, &repos[at]),
+            execution: i.selection.merge_execution,
         };
         match self.copies.clone() {
             Some(copies) => merge.check(copies),
@@ -3357,6 +3383,7 @@ impl CodeHosts {
     /// Takes in what a try to merge found.
     fn merge_tried(&mut self, tried: MergeTried, now_ms: u64) -> Outcome {
         let MergeTried {
+            execution: _,
             issue,
             repo,
             number,
@@ -4078,11 +4105,16 @@ fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
 /// Whether the part reads an issue's pull requests: in review, and while an
 /// issue merging by a person waits for them to merge ([`World::person_merges`]).
 fn reads_pulls(world: &World, i: &Issue) -> bool {
+    if !world.decides(&temet_work_core::Stream::Issue(i.id.clone())) {
+        return false;
+    }
     if let Some(job) = i.pending_command() {
         return !job.pre && !i.pulls.is_empty();
     }
     matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
-        || (i.stage == Stage::Merging && world.person_merges(&i.id))
+        || (i.stage == Stage::Merging
+            && world.person_merges(&i.id)
+            && i.pulls.keys().any(|p| !i.merged.contains(p)))
 }
 
 impl Part for CodeHosts {
@@ -4203,9 +4235,12 @@ impl Part for CodeHosts {
                 .iter()
                 .map(|(repo, number, _)| (repo.clone(), number.clone()))
                 .collect();
+            let execution = i.selection.merge_execution;
             let run_repos: BTreeSet<_> = reads
                 .iter()
-                .filter(|(repo, ..)| !world.flow_of(repo).0.after_merge().is_empty())
+                .filter(|(repo, ..)| {
+                    i.stage == Stage::Merging && world.needs_merge_commit(&issue, repo)
+                })
                 .map(|(repo, ..)| repo.clone())
                 .collect();
             let mut observations = changes::Reads::start(world, asked.iter().map(|(repo, _)| repo));
@@ -4227,7 +4262,7 @@ impl Part for CodeHosts {
                             && run_repos.contains(&repo)
                         {
                             match host.merged_pull(&name, &number).await {
-                                Ok(m) if !m.merge.is_empty() => merged.push(Event::Merged {
+                                Ok(m) if !m.merge.trim().is_empty() => merged.push(Event::Merged {
                                     issue: issue.clone(),
                                     repo: Some(repo.clone()),
                                     commit: Some(m.merge),
@@ -4261,6 +4296,7 @@ impl Part for CodeHosts {
                     }
                     PullsRead {
                         observations,
+                        execution,
                         issue,
                         pulls,
                         main,
@@ -4269,6 +4305,7 @@ impl Part for CodeHosts {
                 },
                 move |why| PullsRead {
                     observations: changes::Reads::default(),
+                    execution,
                     merged: Vec::new(),
                     issue: lost_issue,
                     pulls: asked
@@ -4421,6 +4458,7 @@ impl Part for CodeHosts {
             Ok(read) => {
                 let PullsRead {
                     observations,
+                    execution,
                     issue,
                     pulls,
                     main,
@@ -4434,6 +4472,12 @@ impl Part for CodeHosts {
                         effects: vec![],
                     };
                 };
+                if execution != i.selection.merge_execution || merged.iter().any(|event| {
+                    matches!(event, Event::Merged { repo: Some(repo), .. } if i.merged.contains(repo)
+                        || !pulls.iter().any(|(p, n, _)| p == repo && i.pulls.get(p) == Some(n)))
+                }) {
+                    return Outcome::Done { events: observed, effects: Vec::new() };
+                }
                 let i = i.clone();
                 return match self.found(world, &i, pulls, &main) {
                     Ok(mut events) => {
@@ -4482,6 +4526,8 @@ impl Part for CodeHosts {
                 let MergeChecked { merge, found } = *checked;
                 let still = world.issues.get(&merge.issue).is_some_and(|i| {
                     i.stage == Stage::Merging
+                        && i.selection.merge_execution == merge.execution
+                        && world.decides(&temet_work_core::Stream::Issue(i.id.clone()))
                         && !world.paused(i)
                         && !world.person_merges(&i.id)
                         && matches!(world.merge_action(i), Some(Effect::Merge { .. }))
@@ -4500,6 +4546,16 @@ impl Part for CodeHosts {
         let note = match note.downcast::<MergeTried>() {
             Ok(tried) => {
                 self.merging.remove(&tried.issue);
+                if !world.decides(&temet_work_core::Stream::Issue(tried.issue.clone()))
+                    || world.issues.get(&tried.issue).is_none_or(|i| {
+                        (world.issue_flows_enabled() && i.stage != Stage::Merging)
+                            || i.selection.merge_execution != tried.execution
+                            || i.pulls.get(&tried.repo) != Some(&tried.number)
+                            || i.merged.contains(&tried.repo)
+                    })
+                {
+                    return Outcome::done();
+                }
                 return self.merge_tried(*tried, now_ms);
             }
             Err(note) => note,
@@ -4592,7 +4648,7 @@ impl Part for CodeHosts {
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;
         };
-        if self.merging.contains(issue) {
+        if self.merging.contains(issue) || !world.acts_on(effect) {
             return Outcome::done();
         }
         self.merge_next(world, issue, false, now_ms)
@@ -4876,6 +4932,7 @@ mod tests {
         let main = part.main_read.values().next().expect("held");
         assert_eq!(main.at_ms, 7_000);
         let tried = MergeTried {
+            execution: 0,
             issue: issue.clone(),
             repo: ProjectId::new("ankh"),
             number: "57".into(),
@@ -5371,8 +5428,16 @@ mod tests {
 
     #[test]
     fn after_merge_event_carries_the_merged_commit() {
-        for person in [false, true] {
-            let mut w = watch_12_in(Stage::Merging, "57");
+        use serde_json::json;
+        for (person, commands, missing) in [false, true].into_iter().flat_map(|person| {
+            [
+                (person, false, false),
+                (person, true, false),
+                (person, true, true),
+            ]
+        }) {
+            let mut w = watch_12_in(Stage::New, "57");
+            let repo = watch_12().project;
             if person {
                 w.apply(&Event::SettingSet {
                     scope: Scope::Global,
@@ -5382,7 +5447,36 @@ mod tests {
                     by: "person".into(),
                 });
             }
-            w.apply(&Event::ProjectFileRead { project: ProjectId::new("watch"), commit: "c0".into(), text: None, briefs: BTreeMap::from([(temet_work_core::flow::FILE.into(), "[[stage]]\nname = 'merge'\nmerge = true\n[[stage]]\nname = 'deploy'\nrun = 'make deploy'\non = 'morpork'\n".into())]) });
+            if !commands {
+                w.apply(&Event::ProjectFileRead { project:repo.clone(),commit:"c0".into(),text:None,
+                    briefs: BTreeMap::from([(temet_work_core::flow::FILE.into(), "[[stage]]\nname = 'merge'\nmerge = true\n[[stage]]\nname = 'deploy'\nrun = 'make deploy'\non = 'morpork'\n".into())]) });
+            }
+            w.apply(&Event::IssueFlowsEnabled);
+            w.issues.get_mut(&watch_12()).unwrap().stage = Stage::Merging;
+            let save = |w: &mut World, stages, at_ms| {
+                let edit = w
+                    .check(
+                        None,
+                        &temet_work_core::Command::SetWorkflow {
+                            issue: watch_12(),
+                            stages,
+                            at_ms,
+                            planned: false,
+                            runs: true,
+                            until: None,
+                            force: true,
+                            expect: None,
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                w.apply(&edit);
+            };
+            let mut stages = vec![json!({"name":"land","merge":true})];
+            if commands {
+                stages.push(json!({"name":"ring","run":"make bell","on":"quirm"}));
+            }
+            save(&mut w, Some(stages), 1);
             let fake = FakeCodeHost {
                 pulls: vec![watch_pull(
                     "57",
@@ -5395,30 +5489,97 @@ mod tests {
                 )],
                 ..Default::default()
             };
-            fake.merged_pulls.lock().expect("pulls").insert(
+            let reads = fake.commit_reads.clone();
+            let merges = fake.merges.clone();
+            fake.merged_pulls.lock().unwrap().insert(
                 ("ankh-morpork/watch".into(), "57".into()),
                 Ok(MergedPull {
                     head: "c0ffee".into(),
-                    merge: "decaf".into(),
+                    merge: if missing {
+                        String::new()
+                    } else {
+                        "decaf".into()
+                    },
                     merged_ms: 1,
                 }),
             );
-            let mut part = CodeHosts::default().every(0);
+            let mut part = CodeHosts::default().every(30_000);
             part.add(Box::new(fake));
-            let events = if person {
-                due_here(&mut part, &w, 0).events
-            } else {
-                match carry_out_here(&mut part, &Effect::Merge { issue: watch_12() }, &w, 0) {
-                    Outcome::Done { events, .. } => events,
-                    other => panic!("{other:?}"),
+            let effect = Effect::Merge { issue: watch_12() };
+            let idle = |part: &mut CodeHosts, w: &World, now| {
+                if person {
+                    assert!(part.due(w, now).work.is_empty());
+                } else {
+                    assert!(!matches!(
+                        part.carry_out(&effect, w, now),
+                        Outcome::Later { .. }
+                    ));
                 }
             };
-            assert!(
-                events.iter().any(
-                    |e| matches!(e, Event::Merged { commit: Some(commit), .. } if commit == "decaf")
-                ),
-                "{person}: {events:?}"
+            w.claims = Some(Default::default());
+            idle(&mut part, &w, 0);
+            w.claims = None;
+            let work = if person {
+                let mut due = part.due(&w, 0);
+                assert_eq!(due.work.len(), 1);
+                due.work.pop().unwrap()
+            } else {
+                let Outcome::Later { work, .. } = part.carry_out(&effect, &w, 0) else {
+                    panic!("missing merge")
+                };
+                work
+            };
+            idle(&mut part, &w, 1);
+            save(&mut w, None, 2);
+            let result = part.settled(work.wait(), &w, 2);
+            assert_eq!(merges.lock().unwrap().len(), usize::from(!person));
+            assert_eq!(reads.lock().unwrap().len(), usize::from(commands));
+            if missing {
+                assert!(
+                    part.problem()
+                        .is_some_and(|s| s.contains("no merge commit")),
+                    "{person}: {result:?}"
+                );
+                assert!(w.projects[&repo].after_merge.is_empty());
+                let delay = if person { 30_000 } else { merge_retry_delay(1) };
+                idle(&mut part, &w, delay + 1);
+                assert_eq!(reads.lock().unwrap().len(), 1);
+                if person {
+                    due_here(&mut part, &w, delay + 2);
+                } else {
+                    carry_out_here(&mut part, &effect, &w, delay + 2);
+                }
+                assert_eq!(reads.lock().unwrap().len(), 2);
+                assert_eq!(merges.lock().unwrap().len(), usize::from(!person));
+                continue;
+            }
+            let Outcome::Done { events, .. } = result else {
+                panic!("{result:?}")
+            };
+            let mut merged = events.iter().filter(|e| matches!(e, Event::Merged { .. }));
+            let Some(event @ Event::Merged { commit, .. }) = merged.next() else {
+                panic!("{events:?}")
+            };
+            assert!(merged.next().is_none());
+            assert_eq!(commit.as_deref(), commands.then_some("decaf"));
+            let out = w.apply(event);
+            assert_eq!(
+                out.iter()
+                    .filter(|e| matches!(e, Effect::RunAfterMerge { .. }))
+                    .count(),
+                usize::from(commands)
             );
+            assert!(w.apply(event).is_empty());
+            idle(&mut part, &w, 120_000);
+            assert_eq!(merges.lock().unwrap().len(), usize::from(!person));
+            assert_eq!(reads.lock().unwrap().len(), usize::from(commands));
+            let queue = &w.projects[&repo].after_merge;
+            assert_eq!(queue.running.is_some(), commands);
+            assert!(queue.waiting.is_none());
+            if let Some(run) = &queue.running {
+                assert_eq!(run.commands[0].command, "make bell");
+                assert_eq!(run.commands[0].on.0, "quirm");
+            }
         }
     }
 
@@ -6449,6 +6610,7 @@ mod tests {
             part.reading.insert(gld());
             let lost = PullsRead {
                 observations: changes::Reads::default(),
+                execution: 0,
                 merged: Vec::new(),
                 issue: gld(),
                 pulls: vec![(pid("ui"), "1".into(), Err("the work panicked".into()))],
@@ -6534,6 +6696,7 @@ mod tests {
             {
                 part.merge_tried(
                     MergeTried {
+                        execution: 0,
                         issue: gld(),
                         repo: pid("ui"),
                         number: "1".into(),
@@ -6559,6 +6722,7 @@ mod tests {
             assert!(part.merge_failed.is_empty());
             part.merge_tried(
                 MergeTried {
+                    execution: 0,
                     issue: gld(),
                     repo: pid("svc"),
                     number: "2".into(),

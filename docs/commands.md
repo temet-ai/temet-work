@@ -1567,9 +1567,12 @@ runs, and the parts `temet prompt --json` gives for a stage TemeT builds. The fi
 from the checkout the command runs in and from `CLAUDE_CONFIG_DIR` or `~/.claude`; the world's
 part comes from the daemon. The loop's arbiter is the stage `review (arbiter)`. `--stage` prints
 one stage, and `--json` prints the stages as a list of `{stage, parts: [{source, text}]}`.
+For an issue, the daemon supplies the stage definitions and role text. A stage that
+has started shows what it started with, even after an edit or clear. A pending
+stage shows what would run now.
 
 `temet-work brief check PROJECT [--at COMMIT]` runs the stage check on the project's newest
-issue's stages and prints each conflict with the path and line of each side, or that there is
+issue as context, using the project's stages. It prints each conflict with the path and line of each side, or that there is
 none. With `--at` the checkout's files are read at COMMIT (the engine's own text is today's, and
 TemeT's is not read). The check, `temet_work_core::stagecheck::check`, is a function of the
 stage texts alone. It finds four kinds, each from a table of phrases, so a new kind of conflict
@@ -2224,6 +2227,29 @@ do not expose them.
 
 `set_workflow` sets the issue's whole workflow, replacing the one kept. `stages` is a JSON
 list with at least one entry. Pass `null` to clear the list and follow the project workflow.
+
+The list replaces the stages for this issue alone. Each repository keeps its branch
+pattern, checkout, build and test settings and role files. For example, on a project
+with a review, an issue that lists only `plan`, `implement` and `merge` still waits
+for CI. It starts no reviewer or arbiter. Other issues still get the project review.
+
+A stage takes its definition when it starts. Saving or clearing changes the stages
+still to start. A running or completed stage keeps its name and instructions for
+that round. A review keeps its seats, approvals and revision target, even for seats
+that have yet to answer. When work goes back, the target and the stages after it
+on the same dependency path take fresh definitions. A validated rename follows
+the stage. If the target disappeared, the loop goes back to the nearest surviving
+predecessor in flow order, or starts again at the beginning if none survives.
+
+On entry to merge the loop fixes the merge check and the commands after merge for
+each repository. A later edit cannot change that merge. For a daemon merge the
+check runs again if the default branch moves. Whether a person or the daemon
+merges, only a list with commands after merge needs the merge commit. If the
+code host cannot supply it, the issue waits and the daemon reports the problem.
+Commands run in order, one job at a time in each repository. Consecutive waiting
+merges with identical commands, machines, checks and timeouts can share the newest
+commit. Only a passing run of the same list can clear an earlier failure.
+
 `planned` says whether the planner wrote the stages. `runs` is `true` while the workflow
 runs by itself, and `false` while it waits for a person to start each stage. `until`, which may
 be left out, is the name of the last stage that runs by itself, in 1 to 64 characters; without

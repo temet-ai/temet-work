@@ -14,6 +14,10 @@ pub struct MergeCheck {
     pub head: String,
     /// The default branch head the check passed on, absent while running.
     pub main: Option<String>,
+    #[serde(default)]
+    pub execution: u32,
+    #[serde(default)]
+    pub attempt: u32,
 }
 
 impl World {
@@ -28,7 +32,9 @@ impl World {
             self.merge_commands.insert(repo.clone(), run);
         } else {
             self.merge_commands.remove(repo);
-            if let Some(p) = self.projects.get_mut(repo) {
+            if !self.issue_flows_enabled()
+                && let Some(p) = self.projects.get_mut(repo)
+            {
                 p.merge_check = None;
             }
         }
@@ -38,7 +44,7 @@ impl World {
     pub fn merge_action(&self, i: &Issue) -> Option<Effect> {
         let issue = i.id.clone();
         if let Some(repo) = self.next_merge(i)
-            && self.merge_commands.contains_key(&repo)
+            && self.merge_command(&i.id, &repo).is_some()
         {
             let check = self.projects.get(&repo)?.merge_check.as_ref()?;
             if check.issue != issue || i.heads.get(&repo).map_or("", String::as_str) != check.head {
@@ -52,27 +58,32 @@ impl World {
     }
 
     pub(crate) fn settle_merge_checks(&mut self, out: &mut Vec<Effect>) {
-        if self.merge_commands.is_empty() {
+        if !self.issue_flows_enabled() && self.merge_commands.is_empty() {
             return;
         }
         let mut waiting: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for i in self.issues.values().filter(|i| i.stage == Stage::Merging) {
             if let Some(repo) = self.next_merge(i)
-                && self.merge_commands.contains_key(&repo)
+                && self.merge_command(&i.id, &repo).is_some()
                 && !self.person_merges(&i.id)
                 && !self.paused(i)
             {
                 waiting.entry(repo).or_default().push(i);
             }
         }
-        for repo in self.merge_commands.keys() {
+        for (repo, p) in &self.projects {
+            if p.merge_check.is_some() {
+                waiting.entry(repo.clone()).or_default();
+            }
+        }
+        for (ref repo, candidates) in waiting {
             let Some(p) = self.projects.get(repo) else {
                 continue;
             };
-            let candidates = waiting.remove(repo).unwrap_or_default();
             if let Some(check) = &p.merge_check
                 && candidates.iter().any(|i| {
                     check.issue == i.id
+                        && check.execution == i.selection.merge_execution
                         && i.heads.get(repo).map_or("", String::as_str) == check.head
                 })
             {
@@ -94,6 +105,8 @@ impl World {
                     issue: i.id.clone(),
                     head: i.heads.get(repo).cloned().unwrap_or_default(),
                     main: None,
+                    execution: i.selection.merge_execution,
+                    attempt: 0,
                 }
             });
         }
@@ -184,6 +197,8 @@ mod tests {
 
     fn checked(issue: &IssueId, main: &str, passed: bool) -> Event {
         Event::MergeCheckRan {
+            execution: 0,
+            attempt: 0,
             issue: issue.clone(),
             repo: issue.project.clone(),
             head: "feed".into(),
@@ -267,11 +282,37 @@ mod tests {
         let mut w = watch();
         let id = IssueId::new("watch", "12");
         let next = IssueId::new("watch", "11");
+        w.apply(&Event::IssueFlowsEnabled);
+        w.apply(&crate::flow::tests::saved(
+            &id,
+            serde_json::json!([
+                {"name":"land","merge":true,"check":"make bell","on":"quirm","timeout_minutes":3}
+            ]),
+            1,
+        ));
+        let result = |main: &str, attempt, passed| {
+            let mut event = checked(&id, main, passed);
+            if let Event::MergeCheckRan {
+                execution,
+                attempt: serial,
+                ..
+            } = &mut event
+            {
+                *execution = 1;
+                *serial = attempt;
+            }
+            event
+        };
         assert_eq!(ready(&mut w, &id), [run(&id)]);
         assert_eq!(
-            w.apply(&checked(&id, "c0", true)),
+            w.apply(&result("c0", 0, true)),
             [Effect::Merge { issue: id.clone() }]
         );
+        w.apply(&crate::flow::tests::saved(&id, serde_json::json!(null), 2));
+        let pinned = w.merge_command(&id, &id.project).unwrap();
+        assert_eq!(pinned.command, "make bell");
+        assert_eq!(pinned.on.0, "quirm");
+        assert_eq!(pinned.timeout_minutes, 3);
         assert!(ready(&mut w, &next).is_empty());
         let moved = Event::MainMovedBeforeMerge {
             issue: id.clone(),
@@ -279,10 +320,11 @@ mod tests {
             main: "c1".into(),
         };
         assert_eq!(w.apply(&moved), [run(&id)]);
+        assert!(w.apply(&result("c0", 0, true)).is_empty());
         assert_eq!(w.missing().start, [run(&id)]);
         assert!(w.apply(&moved).is_empty());
         assert_eq!(
-            w.apply(&checked(&id, "c1", true)),
+            w.apply(&result("c1", 1, true)),
             [Effect::Merge { issue: id.clone() }]
         );
         assert!(w.apply(&moved).is_empty());
@@ -293,7 +335,7 @@ mod tests {
             head: "cafe".into(),
         });
         assert!(out.contains(&run(&next)));
-        assert!(w.apply(&checked(&id, "c1", false)).is_empty());
+        assert!(w.apply(&result("c1", 1, false)).is_empty());
         assert_eq!(w.issues[&id].stage, Stage::InReview { round: 1 });
         assert!(w.notes_on(&id).is_empty());
     }

@@ -583,6 +583,7 @@ enum Called {
         result: Result<String, RunnerError>,
     },
     AfterMerge {
+        key: String,
         project: ProjectId,
         commit: String,
         result: Result<String, RunnerError>,
@@ -4601,12 +4602,18 @@ impl Part for Runners {
             due
         });
         self.merge_check_failures
-            .retain(|(issue, repo, head), fail| {
+            .retain(|(issue, repo, head, execution, attempt), fail| {
                 if world
                     .projects
                     .get(repo)
                     .and_then(|p| p.merge_check.as_ref())
-                    .is_some_and(|c| c.issue == *issue && c.head == *head && c.main.is_none())
+                    .is_some_and(|c| {
+                        c.issue == *issue
+                            && c.head == *head
+                            && c.main.is_none()
+                            && c.execution == *execution
+                            && c.attempt == *attempt
+                    })
                 {
                     next.at(fail.next(PREPARE_AGAIN_MS));
                     true
@@ -4677,14 +4684,25 @@ impl Part for Runners {
             }
             Called::MergeCheck { key, result } => self.merge_check_ran(world, key, result, now_ms),
             Called::AfterMerge {
+                key,
                 project,
                 commit,
                 result,
             } => {
-                self.after_merges.remove(&(project.clone(), commit.clone()));
+                self.after_merges.remove(&(project.clone(), key.clone()));
+                if !world.decides(&temet_work_core::Stream::Project(project.clone()))
+                    || world
+                        .projects
+                        .get(&project)
+                        .and_then(|p| p.after_merge.running.as_ref())
+                        .is_none_or(|r| r.key() != key)
+                {
+                    return Outcome::done();
+                }
                 let (passed, tail) = after_merge::result(result);
                 Outcome::Done {
                     events: vec![Event::AfterMergeRan {
+                        key: Some(key),
                         project,
                         commit,
                         passed,

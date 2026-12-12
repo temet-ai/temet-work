@@ -188,6 +188,8 @@ pub enum Event {
     /// only its upheld points and merges once CI passes, and a send-back to the
     /// author renews it past `fresh_at`. Recorded once, when the daemon starts.
     LoopRulesChanged,
+    /// Saved issue stages take effect at the next execution boundary.
+    IssueFlowsEnabled,
     /// A project was added, or its tracker changed.
     ProjectAdded {
         /// The project.
@@ -919,6 +921,10 @@ pub enum Event {
     },
     /// The result of checking a pull request merged onto the default branch.
     MergeCheckRan {
+        #[serde(default)]
+        execution: u32,
+        #[serde(default)]
+        attempt: u32,
         /// The issue.
         issue: IssueId,
         /// The repository checked.
@@ -943,6 +949,8 @@ pub enum Event {
     },
     /// A project's command after a merge finished.
     AfterMergeRan {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
         /// The project.
         project: ProjectId,
         /// The merged commit.
@@ -1402,6 +1410,11 @@ pub enum Event {
         /// What is kept now.
         workflow: crate::model::IssueWorkflow,
     },
+    /// A saved workflow and the validated names of earlier stages.
+    WorkflowRenamed {
+        workflow: crate::model::IssueWorkflow,
+        renames: std::collections::BTreeMap<String, String>,
+    },
     /// A person or an outside client started a step (`start_step`).
     StepStarted {
         /// The step, as started.
@@ -1609,6 +1622,7 @@ kinds!(
     GroupRemoved,
     LogStarted,
     LoopRulesChanged,
+    IssueFlowsEnabled,
     ProjectAdded,
     AreaDefined,
     SettingSet,
@@ -1722,6 +1736,7 @@ kinds!(
     NoteWritten,
     WriteFailed,
     WorkflowSet,
+    WorkflowRenamed,
     StepStarted,
     CorpusRead,
     StepChanged,

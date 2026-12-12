@@ -171,7 +171,7 @@ impl World {
     /// confirmation of the pull request from the code host before a rebase.
     pub fn before_review(&self, id: &IssueId, verified_pulls: bool) -> Option<ReadyTests> {
         let item = self.issues.get(id)?;
-        let flow = self.project_flow(&id.project);
+        let flow = self.issue_flow(id);
         let author = flow.stage_of(Step::Author);
         let reviews = flow.executed_review_stages().into_iter().filter(|s| {
             !flow.is_pre_worktree(&s.name)
@@ -218,7 +218,15 @@ impl World {
             }
             for repo in &repos {
                 let local;
-                let check = if repo == &id.project {
+                let check = if let Some(input) = item
+                    .selection
+                    .get(&stage.name)
+                    .and_then(|s| s.inputs.get(repo))
+                {
+                    input.local.as_ref().unwrap_or(stage).check.as_ref()
+                } else if repo == &id.project
+                    || (self.issue_flows_enabled() && self.saved_stages(id).is_some())
+                {
                     stage.check.as_ref()
                 } else {
                     local = self.project_flow(repo);
@@ -252,6 +260,26 @@ impl World {
             base: String::new(),
             head: String::new(),
         })
+    }
+
+    pub(crate) fn refresh_review_checks(&mut self, id: &IssueId) {
+        let Some(item) = self.issues.get(id).filter(|i| i.preparation.session()) else {
+            return;
+        };
+        let mut next = self
+            .before_review(id, true)
+            .map(|tests| tests.preparation)
+            .unwrap_or_default();
+        let session = |job: &Job| matches!(job.action, Action::Check { session: true, .. });
+        next.retain(|job| !session(job));
+        for job in &mut next {
+            if let Some(head) = item.heads.get(&job.repo) {
+                job.head.clone_from(head);
+            }
+        }
+        let preparation = &mut self.issues.get_mut(id).unwrap().preparation;
+        preparation.jobs.retain(session);
+        preparation.jobs.extend(next);
     }
 
     pub(crate) fn waits_for_preparation(&self, e: &Effect) -> bool {
@@ -319,10 +347,7 @@ impl World {
                     );
                     if !session
                         && self.issues[id].flow.is_some()
-                        && self
-                            .project_flow(&id.project)
-                            .revise_target(stage)
-                            .is_some()
+                        && self.issue_flow(id).revise_target(stage).is_some()
                     {
                         let sent = self.issues[id].send_backs;
                         let step = self.failed_again(id, round, "review check", false);
@@ -400,8 +425,8 @@ impl World {
         }
         if session && !i.preparation.session() {
             let tests = i.preparation.submitted.take();
-            let definition = self.project_flow(&id.project);
-            let reviewed = !self.skips_review(&id.project);
+            let definition = self.issue_flow(id);
+            let reviewed = !definition.has(Step::Author) || definition.has(Step::Review);
             Self::enter_ready(
                 self.issues.get_mut(id).unwrap(),
                 id,
@@ -688,6 +713,32 @@ pub(crate) mod tests {
 
     #[test]
     fn review_stage_check_runs_after_rebase_sends_failure_to_on_revise_and_starts_no_reviewer() {
+        let (mut changed, id) = watch("check='make test'", "check='make review'", false);
+        changed.apply(&Event::IssueFlowsEnabled);
+        submit(&mut changed, &id);
+        let sequence = changed.issues[&id].preparation.sequence;
+        changed.apply(&crate::flow::tests::saved(
+            &id,
+            serde_json::json!([
+                {"name":"plan"},
+                {"name":"implement","checkout":"worktree","check":"make later"},
+                {"name":"inspect","reviewers":["angua"],"check":"make bell"},
+                {"name":"merge","merge":true}
+            ]),
+            1,
+        ));
+        assert_eq!(changed.issues[&id].preparation.sequence, sequence);
+        assert!(
+            matches!(&changed.issues[&id].preparing().unwrap().action,Action::Check{run,..} if run.command=="make test")
+        );
+        finish(&mut changed, &id, check("cafe", true));
+        assert!(
+            matches!(&changed.issues[&id].preparing().unwrap().action,Action::Check{run,..} if run.command=="make bell")
+        );
+        assert_eq!(
+            changed.issues[&id].active_review().unwrap().seats,
+            ["angua"]
+        );
         for (target, expected) in [
             ("", Stage::Fixing { round: 1 }),
             ("on_revise='plan'", Stage::Refining),

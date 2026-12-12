@@ -1419,7 +1419,8 @@ impl World {
                     by: who.clone(),
                 });
             }
-            let (flow_def, _, is_default) = self.flow_of(&issue.project);
+            let flow_def = self.issue_flow(issue);
+            let is_default = self.saved_stages(issue).is_none() && self.flow_of(&issue.project).2;
             if let Some(producer) = flow_def.stage_of(Step::Refine)
                 && flow_def.stage_of(Step::Author).is_some()
             {
@@ -1518,7 +1519,7 @@ impl World {
     /// the issue back to its author ([`Self::fresh_author`]).
     fn renewal(&self, issue: &IssueId, round: u8) -> Option<Event> {
         let cap = if let Some(review) = self.issues.get(issue)?.active_review() {
-            let flow = self.project_flow(&issue.project);
+            let flow = self.issue_flow(issue);
             if flow.revise_target(&review.stage)? != flow.stage_of(Step::Author)? {
                 return None;
             }
@@ -1599,7 +1600,7 @@ impl World {
         let first = u32::try_from(self.messages_on(issue).len()).unwrap_or(u32::MAX - 8) + 1;
         let review = self.ruling_review(issue, Some(&decision.by));
         let target = review.and_then(|r| {
-            let flow = self.project_flow(&issue.project);
+            let flow = self.issue_flow(issue);
             flow.revise_target(&r.stage)
                 .map(|s| (s.name.clone(), s.is_worktree()))
         });
@@ -2608,9 +2609,7 @@ impl World {
             },
             Command::SetWorkflow { issue, .. } => {
                 at(issue)?;
-                Event::WorkflowSet {
-                    workflow: self.checked_workflow(command)?,
-                }
+                self.checked_workflow(command)?
             }
             Command::Workflow { issue, project } => {
                 crate::workflow::read_refusal(issue.as_ref(), project.as_ref())?;
@@ -3144,7 +3143,7 @@ impl World {
                     .issues
                     .get(issue)
                     .ok_or_else(|| format!("there is no issue {issue}"))?;
-                let flow = self.project_flow(&issue.project);
+                let flow = self.issue_flow(issue);
                 let targets = crate::moves::TARGETS;
                 let word = flow.resolve_stage(stage, &targets).ok_or_else(|| {
                     let names = targets.map(|w| flow.stage_input(w)).join(", ");

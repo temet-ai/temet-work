@@ -2549,6 +2549,8 @@ fn main_moved_after_the_merge_check_so_the_host_gets_no_merge_request() {
         .into(),
     });
     let passed = |main| Event::MergeCheckRan {
+        execution: 0,
+        attempt: 0,
         issue: issue.clone(),
         repo: repo.clone(),
         head: head.clone(),
