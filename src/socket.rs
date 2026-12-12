@@ -4535,6 +4535,163 @@ mod tests {
         assert_eq!(seen.lock().unwrap().as_slice(), &[req.command]);
     }
 
+    #[cfg(all(feature = "harness", feature = "codehost"))]
+    #[test]
+    fn offers_cli_and_mcp_share_the_daemon_read() {
+        use serde_json::json;
+        use temet_work_core::{
+            Command, Event,
+            ids::{AgentId, GroupId, MachineId, ProjectId},
+            model::Role,
+        };
+        struct Octavo;
+        impl harness::Harness for Octavo {
+            fn id(&self) -> &'static str {
+                "octavo"
+            }
+            fn program(&self, _: &harness::Brief) -> harness::Program {
+                panic!("a read must not start an agent")
+            }
+            fn takes(&self) -> harness::Takes {
+                harness::Takes {
+                    models: vec!["hex".into(), "watch-*".into()],
+                    ..Default::default()
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("temet-work-offers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let origin = watch_origin(&dir);
+        let folder = origin.join(".temet/watch");
+        std::fs::create_dir_all(&folder).unwrap();
+        let flow = "[project]\nagents='./.temet//watch/'\n[[stage]]\nname='implement'\n[[stage]]\nname='review'\nreviewers=['vimes']\narbiter='vetinari'\non_revise='implement'\n";
+        std::fs::write(origin.join(temet_work_core::flow::FILE), flow).unwrap();
+        for name in ["vimes.md", "carrot.md"] {
+            std::fs::write(folder.join(name), "Watch secrets").unwrap();
+        }
+        git(&origin, &["add", "-f", ".temet"]);
+        git(&origin, &["commit", "-qm", "Share the watch roles"]);
+        let mut fake = codehost::FakeCodeHost::default();
+        fake.clones
+            .insert("ankh-morpork/watch".into(), origin.display().to_string());
+        let mut code = codehost::CodeHosts::default().copies(dir.join("copies"));
+        code.add(Box::new(fake));
+        let mut harnesses = harness::Harnesses::default();
+        harnesses.add(Box::new(harness::FakeHarness));
+        harnesses.add(Box::new(Octavo));
+
+        let mut world = working();
+        let agent = AgentId::new("analyst-1");
+        world.apply(&Event::AgentStarted {
+            agent: agent.clone(),
+            group: GroupId::new("night"),
+            role: Role::Analyst,
+            issue: None,
+            machine: MachineId::new("local"),
+            folder: None,
+            fresh: None,
+            secret_digest: None,
+            runtime: Some("fake".into()),
+            model: None,
+            session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
+        });
+        world.cases.insert((ProjectId::new("watch"),"12".into()),serde_json::from_value(json!({
+            "project":"watch","key":"12","side":"holdout","state":"found","tests":[".temet/watch/vimes.md"]
+        })).unwrap());
+        let mut host = Host::new(world, vec![Box::new(code), Box::new(harnesses)]);
+        let before = host.logged().len();
+        let request = crate::cli::request(&["offers", "watch"].map(str::to_owned), None, |_| {
+            panic!("no CLI reads")
+        })
+        .unwrap();
+        assert!(!request.command.changes() && request.command.reads_code());
+        assert_eq!(
+            serde_json::to_value(&request.command).unwrap(),
+            json!({"command":"offers","project":"watch"})
+        );
+        let reply = answer_or_defer(&mut host, 1, &request, &Peer::Person).unwrap();
+        assert!(matches!(reply, Answered::Later(_)));
+        let Reply::Done { text } = reply.wait() else {
+            panic!("expected a report")
+        };
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["project"], "watch");
+        assert!(report["commit"].as_str().is_some_and(|sha| sha.len() >= 40));
+        assert_eq!(
+            report["agent_files"],
+            json!([".temet/watch/carrot.md", ".temet/watch/vimes.md"])
+        );
+        assert_eq!(
+            report["referenced_agent_files"],
+            json!([".temet/watch/vetinari.md", ".temet/watch/vimes.md"])
+        );
+        let runtimes = report["runtimes"].as_array().unwrap();
+        assert!(runtimes.contains(&json!({"runtime":"fake","models":[],"efforts":["low","high"]})));
+        assert!(
+            runtimes.contains(&json!({"runtime":"octavo","models":["hex","watch-*"],"efforts":[]}))
+        );
+        assert!(!text.contains("Watch secrets"));
+
+        let call = json!({"id":1,"method":"tools/call","params":{"name":"offers","arguments":{"project":"watch"}}});
+        let mut sent = false;
+        let response =
+            crate::mcp::handle(&call, crate::mcp::Level::Read, None, None, None, &mut |r| {
+                sent = true;
+                assert_eq!(r.command, request.command);
+                super::answer(&mut host, 2, r, &Peer::Person)
+            })
+            .unwrap();
+        assert!(sent);
+        assert_eq!(response["result"]["content"][0]["text"], text);
+        let analyst = Request::new(
+            Some(agent),
+            Command::Offers {
+                project: ProjectId::new("watch"),
+                hide: vec![".temet/watch/carrot.md".into()],
+            },
+        );
+        let reply = super::answer(&mut host, 3, &analyst, &Peer::Person).unwrap();
+        let Reply::Done { text } = reply else {
+            panic!("unexpected reply {reply:?}")
+        };
+        let visible: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(visible["agent_files"], json!([".temet/watch/carrot.md"]));
+        assert_eq!(
+            visible["referenced_agent_files"],
+            json!([".temet/watch/vetinari.md"])
+        );
+        let unknown = Request::new(
+            None,
+            Command::Offers {
+                project: ProjectId::new("klatch"),
+                hide: Vec::new(),
+            },
+        );
+        let refused = answer_or_defer(&mut host, 4, &unknown, &Peer::Person).unwrap();
+        let Answered::Now(reply) = refused else {
+            panic!("unknown project must be refused before repository I/O");
+        };
+        assert!(
+            matches!(*reply, Reply::Refused { ref why, .. } if why.contains("klatch")),
+            "unexpected unknown-project reply: {reply:?}"
+        );
+        assert_eq!(host.logged().len(), before);
+        assert!(crate::cli::request(&["offers".into()], None, |_| panic!()).is_err());
+        assert!(
+            crate::cli::request(
+                &["offers", "watch", "guild"].map(str::to_owned),
+                None,
+                |_| panic!()
+            )
+            .is_err()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A part that answers every code read and keeps each command it was asked.
     struct Reads(std::sync::Arc<std::sync::Mutex<Vec<temet_work_core::Command>>>);
 

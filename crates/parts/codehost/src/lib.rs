@@ -2633,6 +2633,16 @@ impl CodeHosts {
                     }
                 })))
             }
+            Command::Offers { project, hide } => {
+                let route = self.host_for(world, project)?;
+                let copies = self.shared_copies()?;
+                let runtimes = world.runtime_offers();
+                let (project, hide) = (project.clone(), hide.clone());
+                Ok(Answer::Later(Box::new(move || {
+                    let repo = repo_of(&route, &project)?;
+                    read::offers(copies, repo, runtimes, hide)
+                })))
+            }
             Command::Show { project, path, at } => {
                 let route = self.host_for(world, project)?;
                 let (aim, words) = Self::aim(world, project, at.as_ref())?;

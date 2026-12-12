@@ -295,6 +295,12 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type":"object","properties":{"machine":{"type":"string"},"path":{"type":"string"}},"required":["machine","path"]}),
         },
         Tool {
+            name: "offers",
+            description: "This build's runtime, model and effort choices with referenced and present agent paths at the project's default head, as JSON.",
+            acts: false,
+            schema: json!({"type":"object","properties":{"project":{"type":"string","description":"The project id."}},"required":["project"]}),
+        },
+        Tool {
             name: "show",
             description: "A file of a project's repository, or a folder's entries (a slash after each folder), at the default branch's head, at the head of an issue's pull request, or at a commit. A path, commit or pull request the repository does not have is refused with the reason.",
             acts: false,
@@ -801,6 +807,10 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         "project_of" => Command::ProjectOf {
             machine: MachineId::new(text(args, "machine")?),
             path: text(args, "path")?,
+        },
+        "offers" => Command::Offers {
+            project: ProjectId::new(text(args, "project")?),
+            hide: Vec::new(),
         },
         "show" => Command::Show {
             project: ProjectId::new(text(args, "project")?),
@@ -1403,6 +1413,7 @@ mod tests {
                 "issue",
                 "notes",
                 "offerings",
+                "offers",
                 "project_of",
                 "runs",
                 "scores",
@@ -1417,7 +1428,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 56);
+        assert_eq!(names(Level::Act).len(), 57);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 

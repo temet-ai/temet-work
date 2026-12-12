@@ -183,6 +183,7 @@ impl Command {
             Self::Screen { .. } => "screen",
             Self::Change { .. } => "change",
             Self::ProjectOf { .. } => "project-of",
+            Self::Offers { .. } => "offers",
             Self::Show { .. } => "show",
             Self::Search { .. } | Self::SearchIssues { .. } => "search",
             Self::Code { .. } => "code",
@@ -277,6 +278,7 @@ impl Command {
                 | Self::Screen { .. }
                 | Self::Change { .. }
                 | Self::ProjectOf { .. }
+                | Self::Offers { .. }
                 | Self::Show { .. }
                 | Self::Search { .. }
                 | Self::Code { .. }
@@ -312,7 +314,7 @@ impl Command {
     }
 
     /// Whether a part answers the command with what it reads from where code
-    /// is kept: `change`, `show`, `search`, `code` and `ci` ([`crate::Part::read`]).
+    /// is kept: `change`, `show`, `search`, `code`, `offers` and `ci` ([`crate::Part::read`]).
     pub fn reads_code(&self) -> bool {
         matches!(
             self,
@@ -320,6 +322,7 @@ impl Command {
                 | Self::Show { .. }
                 | Self::Search { .. }
                 | Self::Code { .. }
+                | Self::Offers { .. }
                 | Self::Ci { .. }
         )
     }

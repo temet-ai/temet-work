@@ -938,6 +938,110 @@ fn tidy(path: &str) -> String {
     }
 }
 
+/// Resolve the default head once and inspect the flow and its agent folder at that commit.
+pub fn offers(
+    copies: Arc<Copies>,
+    repo: Repo,
+    runtimes: Vec<temet_work_core::role_choice::Offer>,
+    hide: Vec<String>,
+) -> Result<String, String> {
+    use temet_work_core::flow;
+    use temet_work_core::offering::is_hidden;
+    let what = repo.what();
+    repo.with(&copies, |copy| {
+        let commit = copy.resolve(&Point::Default, &what)?;
+        let (mut referenced, mut present) = (Vec::new(), Vec::new());
+        if !is_hidden(&hide, flow::FILE) {
+            let files = copy
+                .read(&[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-z",
+                    &commit,
+                    "--",
+                    flow::FILE,
+                ])
+                .map_err(|why| format!("{what} cannot look up {}: {why}", flow::FILE))?;
+            let facts = if files.is_empty() {
+                flow::default_facts()
+            } else {
+                if !regular(&files) {
+                    return Err(format!("{what}: {} must be a regular file", flow::FILE));
+                }
+                let bytes = copy
+                    .read(&["cat-file", "blob", &format!("{commit}:{}", flow::FILE)])
+                    .map_err(|why| format!("{what} cannot read {}: {why}", flow::FILE))?;
+                let body = std::str::from_utf8(&bytes)
+                    .map_err(|_| format!("{what}: {} is not UTF-8", flow::FILE))?;
+                let parsed = flow::parse(body)
+                    .map_err(|_| format!("{what}: invalid {} at {commit}", flow::FILE))?;
+                for path in parsed.agent_files().into_values() {
+                    let path = agent_path(&path, &what)?;
+                    if !is_hidden(&hide, &path) {
+                        referenced.push(path);
+                    }
+                }
+                parsed.facts.or_defaults()
+            };
+            let folder = agent_path(facts.agents.as_deref().unwrap_or_default(), &what)?;
+            let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", &commit];
+            let prefix = if folder.is_empty() {
+                String::new()
+            } else {
+                format!("{folder}/")
+            };
+            if !prefix.is_empty() {
+                args.extend(["--", &prefix]);
+            }
+            let tree = copy
+                .read(&args)
+                .map_err(|why| format!("{what} cannot list the agents folder: {why}"))?;
+            for entry in tree.split(|&b| b == 0).filter(|row| regular(row)) {
+                let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
+                    continue;
+                };
+                let Ok(path) = std::str::from_utf8(&entry[tab + 1..]) else {
+                    continue;
+                };
+                let Some(name) = path.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if name.ends_with(".md") && !name.contains('/') && !is_hidden(&hide, path) {
+                    present.push(path.to_owned());
+                }
+            }
+        }
+        for paths in [&mut referenced, &mut present] {
+            paths.sort();
+            paths.dedup();
+        }
+        Ok(serde_json::json!({
+            "project":repo.project,"commit":commit,"runtimes":runtimes,
+            "referenced_agent_files":referenced,"agent_files":present
+        })
+        .to_string())
+    })
+}
+
+fn regular(entry: &[u8]) -> bool {
+    entry.starts_with(b"100644 blob ") || entry.starts_with(b"100755 blob ")
+}
+
+/// The same repository-relative spelling for Git and for the analyst's hidden paths.
+fn agent_path(raw: &str, what: &str) -> Result<String, String> {
+    if raw.starts_with('/') || raw.contains(['\0', '\\']) || raw.split('/').any(|name| name == "..")
+    {
+        return Err(format!(
+            "{what}: an agent path in .temet/flow.toml must stay inside the repository"
+        ));
+    }
+    Ok(raw
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
 /// The file at `path` at `point`, or, for a directory, its entries, one per
 /// line with a slash after each directory. `at` names the point in words.
 pub fn show(

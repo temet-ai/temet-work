@@ -41,6 +41,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work screen AGENT` | anyone: what the agent's terminal shows now | any |
 | `temet-work change ISSUE [PROJECT] [--by-commit]` | anyone: each open pull request of the issue whole, read from the code host without a checkout (see "Reading code and CI") | any |
 | `temet-work project-of MACHINE PATH` | anyone can look up the project of an absolute folder path on one machine | any |
+| `temet-work offers PROJECT` | anyone, the available models, efforts and agent files as JSON | any |
 | `temet-work show PROJECT PATH [--at ISSUE\|COMMIT]` | anyone: a file of the project's repository, or a folder's entries, at the default branch's head, at the issue's pull request head, or at a commit | any |
 | `temet-work search PROJECT PATTERN [--at ISSUE\|COMMIT]` | anyone: each line of the repository's files at that point that matches PATTERN, as `path:line:text` | any |
 | `temet-work code PROJECT NAME\|FILE:LINE [--callers] [--at COMMIT]` | Anyone can read a Rust or JavaScript function or find calls to it. | any |
@@ -557,6 +558,32 @@ addresses. It returns `none` for a folder outside Git, a missing origin or an
 unknown repository. It refuses a failed probe or a match to multiple projects.
 
 ## Reading code and CI
+
+### Choosing models and agent files
+
+`temet-work offers watch` and the read-only MCP tool `offers` with `{"project":"watch"}`
+send `{"command":"offers","project":"watch"}`. The daemon replies with one JSON object.
+
+| Field | Meaning |
+| --- | --- |
+| `project` | The requested project id. |
+| `commit` | The full commit id at the head of its default branch. |
+| `runtimes` | Each runtime available in this build, including task overrides, with `runtime`, `models` and `efforts`. |
+| `referenced_agent_files` | Repository paths the stages name, including files that are missing. |
+| `agent_files` | Regular `.md` files directly in the agents folder, including files no stage names. |
+
+A model entry can be a name or a pattern. An empty `models` list accepts any model.
+An empty `efforts` list means the runtime takes no effort setting. The catalog describes
+the build. It does not check installed programs or signed-in accounts.
+
+The daemon fetches the default head once through the project's shared copy. It uses
+that commit for `.temet/flow.toml` and for the agents folder named by `[project].agents`.
+With no flow file the folder is `.claude/agents` and the reference list is empty. A missing
+folder gives an empty file list. A file can occur in both lists. An analyst sees only
+permitted paths. If the flow itself is hidden, both lists are empty. Invalid flow files
+and failed Git reads return a refusal.
+
+### Reading code and checks
 
 `change`, `show`, `search`, `code` and `ci` give anyone, a person, any agent or the window, the
 context of an issue without a checkout or a build: each is one request on the daemon's

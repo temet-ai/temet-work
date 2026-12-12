@@ -162,6 +162,14 @@ pub enum Command {
         /// Its absolute path.
         path: String,
     },
+    /// Runtimes, models and agent files at a project's default head.
+    Offers {
+        /// The project.
+        project: ProjectId,
+        /// Paths excluded for the admitted sender.
+        #[serde(skip)]
+        hide: Vec<String>,
+    },
     /// A file of a project's repository at a point, or a directory's entries.
     /// It changes nothing.
     Show {
@@ -1207,6 +1215,7 @@ impl Command {
             | Self::Closed { .. }
             | Self::Screen { .. }
             | Self::ProjectOf { .. }
+            | Self::Offers { .. }
             | Self::Show { .. }
             | Self::Search { .. }
             | Self::Code { .. }
@@ -2682,6 +2691,7 @@ impl World {
                 return Ok(None);
             }
             Command::Show { project, .. }
+            | Command::Offers { project, .. }
             | Command::Search { project, .. }
             | Command::Code { project, .. } => {
                 if !self.projects.contains_key(project) {
