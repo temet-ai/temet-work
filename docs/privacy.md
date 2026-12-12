@@ -293,9 +293,10 @@ direct reply and mirror status remain available through their usual request path
 The daemon keeps one row per issue in `temet_work.workflows` for each workflow set
 through `set_workflow`. The row holds the checked stage list (at most 64 KiB of JSON)
 or `null`, whether the planner wrote it, whether it runs, its optional stop and the
-time of the change. Stages can contain stable keys, briefs, reviewer and model
-settings, tool names, machine names and commands to run or check. The daemon
-updates references to renamed stages and drops `renamed_from` before storage.
+time of the change. Stages can contain stable keys, explicit kinds, briefs,
+reviewer and model settings, tool names, machine names and commands to run or
+check. The daemon updates references to renamed stages and drops `renamed_from`
+before storage.
 A later set replaces the row. Older rows can contain unchecked JSON, including
 prompt text, which stays readable until the list is replaced or cleared. Each
 accepted set also writes the whole record to the event log. Replacing or clearing

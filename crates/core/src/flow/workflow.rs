@@ -14,7 +14,7 @@ enum After {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
-enum FlagOrText {
+enum Merge {
     Flag(bool),
     Text(String),
 }
@@ -23,8 +23,9 @@ enum FlagOrText {
 pub(super) struct StageForm {
     after: After,
     agent: Option<String>,
-    merge: Option<FlagOrText>,
-    after_fix: Option<FlagOrText>,
+    explicit_kind: bool,
+    merge: Option<Merge>,
+    after_fix: Option<std::num::NonZeroU64>,
     on: bool,
     timeout: bool,
     reviewer_tables: BTreeMap<String, Option<String>>,
@@ -36,7 +37,8 @@ impl Stage {
     pub(crate) fn to_value(&self) -> Value {
         let f = &self.form;
         let mut value = json!({
-            "name": self.name, "key": self.key, "agent": f.agent, "brief": self.brief,
+            "name": self.name, "key": self.key, "kind": f.explicit_kind.then_some(self.kind),
+            "agent": f.agent, "brief": self.brief,
             "checkout": self.checkout, "color": self.color, "program": self.program,
             "model": self.model, "effort": self.effort, "arbiter": self.arbiter,
             "rounds": self.rounds, "on_revise": self.on_revise, "after_fix": f.after_fix,
@@ -113,6 +115,48 @@ impl Stage {
 fn check_kind(stage: &Stage, s: &toml::Table) -> Result<(), String> {
     let name = &stage.name;
     let has = |k: &str| s.contains_key(k);
+    if let Some(value) = s.get("kind") {
+        let kind = match value.as_str() {
+            Some("session") => Kind::Session,
+            Some("review") => Kind::Review,
+            Some("merge") => Kind::Merge,
+            Some("run") => Kind::Run,
+            _ => {
+                return Err(format!(
+                    "{name}: kind must be session, review, merge or run"
+                ));
+            }
+        };
+        if kind != stage.kind {
+            let why = match kind {
+                Kind::Session => "session cannot set reviewers, merge or run",
+                Kind::Review => "review requires nonempty reviewers",
+                Kind::Merge => "merge requires the merge field",
+                Kind::Run => "run requires run and on",
+            };
+            return Err(format!("{name}: kind {why}"));
+        }
+    }
+    if has("agent") && stage.kind != Kind::Session {
+        return Err(format!("{name}: agent is only valid on a session"));
+    }
+    if !matches!(stage.kind, Kind::Session | Kind::Review) {
+        for key in [
+            "brief", "checkout", "program", "model", "effort", "mcp", "plugins", "skills", "kits",
+        ] {
+            if has(key) {
+                return Err(format!("{name}: {key} requires a session or review"));
+            }
+        }
+    }
+    if let Some(checkout) = stage.checkout.as_deref()
+        && !matches!(checkout, "worktree" | "folder")
+    {
+        return Err(format!("{name}: checkout must be worktree or folder"));
+    }
+    if stage.color.as_ref().is_some_and(|c| c.trim().is_empty()) {
+        return Err(format!("{name}: color must be nonblank"));
+    }
     if has("check") && !stage.is_worktree() && !matches!(stage.kind, Kind::Review | Kind::Merge) {
         return Err(format!(
             "{name}: check requires checkout = worktree, reviewers or merge"
@@ -184,13 +228,13 @@ pub(crate) fn decode_workflow_input(raw: &[Value], editing: bool) -> Result<Vec<
         })?;
         let mut table = toml::Table::new();
         for (key, value) in fields {
-            if key == "key" || (editing && key == "renamed_from") {
+            if editing && key == "renamed_from" {
                 if identity(key).is_none() {
                     return Err(format!("{name}: {key} must be nonempty text"));
                 }
                 continue;
             }
-            if !STAGE_KEYS.contains(&key.as_str()) {
+            if key != "kind" && !STAGE_KEYS.contains(&key.as_str()) {
                 return Err(format!("{name}: unknown stage field {key}"));
             }
             let field =
@@ -207,12 +251,19 @@ pub(crate) fn decode_workflow_input(raw: &[Value], editing: bool) -> Result<Vec<
         let previous = inputs.last().map(|i| i.stage.name.as_str());
         let mut stage = decode_stage(name, &table, previous)?;
         check_kind(&stage, &table)?;
-        stage.key = identity("key").map(str::to_owned);
         stage.form = StageForm::read(name, &table)?;
         inputs.push(Input {
             stage,
             renamed_from: identity("renamed_from").map(str::to_owned),
         });
+    }
+    for input in &inputs {
+        let name = input.stage.name.as_str();
+        if let Some(&owner) = keys.get(name)
+            && owner != name
+        {
+            return Err(format!("{owner}: key {name:?} is another stage's name"));
+        }
     }
     Ok(inputs)
 }
@@ -234,14 +285,25 @@ impl StageForm {
         }
         let merge = field(s, name, "merge")?;
         if let Some(value) = &merge
-            && !matches!(value, FlagOrText::Flag(true))
-            && !matches!(value, FlagOrText::Text(method) if !method.trim().is_empty())
+            && !matches!(value, Merge::Flag(true))
+            && !matches!(value, Merge::Text(method) if matches!(method.as_str(), "squash" | "merge" | "rebase"))
         {
-            return Err(format!("{name}: merge must be true or a merge method"));
+            return Err(format!(
+                "{name}: merge must be true, squash, merge or rebase"
+            ));
         }
         let mut tools = BTreeMap::new();
         for key in ["mcp", "plugins", "skills", "kits"] {
-            if let Some(names) = field(s, name, key)? {
+            if let Some(names) = field::<Vec<String>>(s, name, key)? {
+                let mut seen = BTreeSet::new();
+                for tool in &names {
+                    if tool.trim().is_empty() || !seen.insert(tool) {
+                        return Err(format!("{name}: {key} requires distinct nonblank names"));
+                    }
+                    if tool == "*" && names.len() > 1 {
+                        return Err(format!("{name}: {key} cannot mix * with tool names"));
+                    }
+                }
                 tools.insert(key.to_owned(), names);
             }
         }
@@ -259,8 +321,10 @@ impl StageForm {
                 Some(_) => After::Many,
             },
             agent: field(s, name, "agent")?,
+            explicit_kind: s.contains_key("kind"),
             merge,
-            after_fix: field(s, name, "after_fix")?,
+            after_fix: field(s, name, "after_fix")
+                .map_err(|_| format!("{name}: after_fix must be a positive integer"))?,
             on: s.contains_key("on"),
             timeout: s.contains_key("timeout_minutes"),
             reviewer_tables,

@@ -53,7 +53,8 @@ pub fn unnamed_role(role: &str) -> String {
 }
 
 /// What a stage does, by the keys it sets, as TemeT reads them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// An agent's session.
     Session,
@@ -91,7 +92,7 @@ pub(crate) fn built(program: &str, runtime: Option<&crate::settings::Choice>) ->
 /// One stage of a stage file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stage {
-    /// A stable identity supplied by a workflow client.
+    /// A stable identity for matching stages across edits.
     pub key: Option<String>,
     form: StageForm,
     /// Its name, as the project gives it.
@@ -283,6 +284,7 @@ pub struct Flow {
 
 const STAGE_KEYS: &[&str] = &[
     "name",
+    "key",
     "reviewers",
     "merge",
     "run",
@@ -495,9 +497,13 @@ fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<S
         }
         Some(t) => Some(t),
     };
+    let key = text("key")?;
+    if key.as_ref().is_some_and(|key| key.trim().is_empty()) {
+        return Err(format!("{name}: key must be nonempty text"));
+    }
     Ok(Stage {
         name: name.to_owned(),
-        key: None,
+        key,
         form: StageForm::default(),
         kind,
         after,

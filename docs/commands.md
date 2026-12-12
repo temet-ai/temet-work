@@ -2109,7 +2109,7 @@ socket, through `temet-work relay`, or over TCP with the token. The CLI and `tem
 do not expose them.
 
 ```
-{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","after":"plan","reviewers":["angua"],"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["angua"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
 {"by":null,"command":{"command":"workflow","issue":{"project":"ankh","key":"6"}}}
 {"by":null,"command":{"command":"workflow","project":"ankh"}}
 ```
@@ -2131,32 +2131,38 @@ bytes as JSON, whose refusal gives their size, and when `until` is empty or over
 whose refusal gives its length. A set naming an issue the daemon never took in, such as one
 closed before it started, waits for it to be read from its tracker, as an import does.
 
-The daemon checks the list against the project flow schema. Each entry needs a unique,
-nonblank `name`. Its fields select the kind of stage.
+Each stage needs a unique, nonblank `name`. The daemon infers the stage kind from
+its fields. If you supply `kind`, it must match and the daemon keeps it on reads.
 
-- A session can have an `agent`, `brief` and `checkout`. A name alone is a session.
-- A review needs a nonempty `reviewers` list of distinct names or objects with an
+- A `session` needs only a name. Only sessions can specify a stage-level `agent`.
+- A `review` needs a nonempty `reviewers` list of distinct names or objects with an
   `agent` and optional `program`, `model` and `effort`. A review can set `arbiter`,
   `reviewer_models` (reviewer name to model), `rounds` (1 through 255), `after_fix`
-  and `on_revise`. For an issue workflow, `on_revise` must name a session among
-  the review's direct or indirect predecessors.
-- A merge sets `merge` to `true` or a nonempty method such as `"squash"`.
-- A command stage needs both `run` and `on` (the machine).
+  (a positive integer) and `on_revise`. For an issue workflow, `on_revise` must
+  name a session among the review's direct or indirect predecessors.
+- A `merge` stage sets `merge` to `true`, `"squash"`, `"merge"` or `"rebase"`.
+- A `run` stage needs both `run` and `on` (the machine).
 
-A session with `checkout: "worktree"`, a review or a merge can include a `check`
-command. For either `run` or `check`, `timeout_minutes` is a positive integer.
+Sessions and reviews can set `brief`, `program`, `model`, `effort`, `checkout`
+(`"worktree"` or `"folder"`) and the tool lists `mcp`, `plugins`, `skills` and
+`kits`. Each list takes distinct, nonblank names. Use `["*"]` for a wildcard
+without other names. A worktree session, a review or a merge can include a
+`check` command. For either `run` or `check`, `timeout_minutes` is a positive
+integer. Any stage can set a nonblank `color`.
 
-The stage fields also include `color`, `program`, `model`, `effort` and the name lists
-`mcp`, `plugins`, `skills` and `kits`. The daemon preserves list order and omitted
-fields. Without `after`, a stage follows the previous entry, if any. Use `after: []`
+The daemon preserves list order and omitted fields. Without `after`, a stage
+follows the previous entry, if any. Use `after: []`
 for an independent stage, a name for one predecessor or a list for several. All
 predecessors must exist and the graph must have no cycles.
 
 To rename `plan` to `design`, send `{"name":"design","renamed_from":"plan"}` in the
 replacement list. Or send `{"name":"design","key":"plan"}` and keep that key on
-later edits. The daemon matches a key against the saved key, falling back to the
-name for a stage without a key. It uses the project flow on the first edit and
-after a clear. `renamed_from` must identify a prior name and disappears on save.
+later edits. Each key must be unique and cannot equal another stage's name.
+The daemon matches the saved key, falling back to the name for a stage without
+a key. On the first edit and after a clear it matches the project's stages.
+For example, if `plan` has `key = "rota"` in `.temet/flow.toml`, send
+`{"name":"design","key":"rota"}` to rename it. `renamed_from` must identify a
+prior name and disappears on save.
 Conflicting matches and two entries claiming the same stage are refused. Before
 checking the graph the daemon updates references to renamed stages in scalar and
 list `after` and in `on_revise`. Reordering alone leaves explicit targets unchanged.
@@ -2191,7 +2197,7 @@ reading the workflow.
 `workflow` reads one issue's workflow, or every one of a project's issues in one answer:
 
 ```
-{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","after":"plan","reviewers":["angua"],"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}]}
+{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["angua"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}]}
 ```
 
 The list is empty when none is kept, and a workflow with no stop leaves `until` out. Anyone who
