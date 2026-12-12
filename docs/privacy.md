@@ -224,6 +224,30 @@ lessons, and posts each client step's outcome once its issue is done ("Where it 
 lists every field). What a read found is kept on the step (`feedback`, below), and that an
 outcome was sent, or why its last try failed, too (`outcome_sent`).
 
+### Record versions and command progress
+
+Issue rows hold a record revision and milestone run facts hold a revision for the run
+and its scheduled actions. Setting revision facts hold the scope, role, bound setting
+key and revision, including after an unset. Mirror revision facts hold the canonical
+repository, the kind and numeric id of the object, and its revision. A mirror write row
+holds its reservation number with the existing write data. These revisions are part of
+the durable state daemons load and use for claim handover. Setting and mirror revision
+facts are retained after deletion of the setting or expiry of a completed write.
+The mirror part keeps hashes of editable fields from the latest repository observations
+in memory. It sends the derived version with each editable object in a repository reply.
+
+Versions go to clients that read the records, including app issue and milestone views,
+followed issue details, setting and workflow reads and mirror clients. A guarded request
+carries the expected version or an explicit force flag. On a conflict the direct reply
+and command progress carry the current version.
+
+Connected `watch` and `watch_summary` clients receive the command id, the progress
+state and a sanitized refusal reason. Daemons on the same store relay those fields in
+PostgreSQL notifications with the originating daemon's name. The progress feed has no
+rows in the database or event log. Its payloads omit the sender's credentials, command
+arguments, record values, message text and raw service errors. The command's existing
+direct reply and mirror status remain available through their usual request paths.
+
 An issue's workflow (`set_workflow`, `docs/commands.md`) is stored in the database, one row per
 issue in `temet_work.workflows`, as a person or an outside client last set it: its stages as
 the client sent them, at most 64 KiB of JSON, whatever they hold (a stage's prompt text among

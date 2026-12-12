@@ -136,6 +136,9 @@ fn main() {
                             daemon::DaemonEvent::News(issues) => {
                                 news.update(cx, |page, cx| page.stages_news(issues, cx));
                             }
+                            daemon::DaemonEvent::Progress(progress) => {
+                                news.update(cx, |page, cx| page.command_progress(progress, cx));
+                            }
                             daemon::DaemonEvent::Touched(_) => {}
                         },
                     )

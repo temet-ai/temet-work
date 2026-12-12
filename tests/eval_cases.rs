@@ -394,6 +394,7 @@ impl Running {
     /// Sends a person's `command`; its reply comes on the receiver.
     fn send(&self, command: Command) -> Receiver<Reply> {
         let request = Request {
+            client_id: None,
             by: None,
             secret: None,
             relayed: false,

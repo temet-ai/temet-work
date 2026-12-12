@@ -26,6 +26,8 @@ pub struct IssueMeta {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueRead {
+    #[serde(default)]
+    pub version: u64,
     pub text: String,
     #[serde(flatten)]
     pub meta: IssueMeta,
@@ -34,6 +36,7 @@ pub struct IssueRead {
 impl From<crate::IssueText> for IssueRead {
     fn from(read: crate::IssueText) -> Self {
         Self {
+            version: 0,
             text: read.text,
             meta: read.meta.unwrap_or_default(),
         }
@@ -177,7 +180,7 @@ mod tests {
         assert!(line.contains(&entry.words));
         assert_eq!(entry.agent, Some(AgentId::new("Vimes")));
         let data = serde_json::json!({
-            "text": "The night watch", "labels": [{"name":"area: Watch", "colour":"339955"}],
+            "text": "The night watch", "version": 0, "labels": [{"name":"area: Watch", "colour":"339955"}],
             "assignees": ["Carrot"], "author": "Vimes", "opened_ms": 1, "closed_ms": null, "comments": 4,
         });
         let read: IssueRead = serde_json::from_value(data.clone()).unwrap();

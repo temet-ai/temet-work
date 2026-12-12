@@ -2,18 +2,19 @@
 //! made with [`Fake::daemon`] share it as daemons share a database, each with
 //! its own claims, whose leases lapse on the fake's own clock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
+use temet_work_core::follow::CommandProgress;
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::Stage;
 use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
 
 use crate::contract::{
-    Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
+    Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread, Update,
     checked_claims, expected, held_by_another, loaded_at, lost_claim, saw, stale, written,
 };
 use crate::{Call, Store, StoreError};
@@ -82,6 +83,8 @@ struct Inner {
     waiting: Vec<Waker>,
     /// The followers waiting for a commit.
     following: Vec<Waker>,
+    notice_subscribers: BTreeMap<u64, VecDeque<(String, Vec<CommandProgress>)>>,
+    next_subscriber: u64,
     /// Why the next commit fails, when a test said it should.
     fail: Option<String>,
     /// Whether pings wait until [`Fake::unhang`].
@@ -362,7 +365,7 @@ impl Store for Fake {
             .objects
             .iter()
             .filter_map(|(k, o)| match (k, o) {
-                (ObjectKey::Issue(id), Object::Issue { issue, updated })
+                (ObjectKey::Issue(id), Object::Issue { issue, updated, .. })
                     if issue.stage == Stage::Done && gone_by(*updated, keep.agent_changes_ms) =>
                 {
                     Some(id.clone())
@@ -500,11 +503,31 @@ impl Store for Fake {
     }
 
     fn follow(&self, after: Cursor, kinds: Vec<String>) -> Result<Box<dyn Follower>, StoreError> {
+        let mut inner = self.inner();
+        inner.next_subscriber += 1;
+        let subscriber = inner.next_subscriber;
+        inner.notice_subscribers.insert(subscriber, VecDeque::new());
         Ok(Box::new(FakeFollower {
             fake: self.clone(),
             cursor: after,
             kinds,
+            subscriber,
         }))
+    }
+
+    fn notify_progress(&self, progress: Vec<CommandProgress>) -> Call<'_, Result<(), StoreError>> {
+        let mut inner = self.inner();
+        for queue in inner.notice_subscribers.values_mut() {
+            if queue.len() <= 1024 {
+                queue.push_back((self.daemon.clone(), progress.clone()));
+            }
+        }
+        let wakes = std::mem::take(&mut inner.following);
+        drop(inner);
+        for wake in wakes {
+            wake.wake();
+        }
+        Box::pin(async { Ok(()) })
     }
 
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
@@ -590,22 +613,61 @@ impl Store for Fake {
 /// A follower of the fake: it reads after its cursor, and waits for the next
 /// commit when there is nothing.
 struct FakeFollower {
+    subscriber: u64,
     fake: Fake,
     cursor: Cursor,
     kinds: Vec<String>,
 }
 
+impl Drop for FakeFollower {
+    fn drop(&mut self) {
+        self.fake
+            .inner()
+            .notice_subscribers
+            .remove(&self.subscriber);
+    }
+}
+
 impl Follower for FakeFollower {
     fn next(&mut self) -> Call<'_, Result<Page, StoreError>> {
+        Box::pin(async {
+            loop {
+                if let Update::Events(page) = self.next_update().await? {
+                    return Ok(page);
+                }
+            }
+        })
+    }
+
+    fn next_update(&mut self) -> Call<'_, Result<Update, StoreError>> {
         Box::pin(std::future::poll_fn(move |cx| {
             let mut inner = self.fake.inner();
+            let notices = inner
+                .notice_subscribers
+                .get_mut(&self.subscriber)
+                .expect("subscribed");
+            if notices.len() > 1024 {
+                return Poll::Ready(Err(StoreError("progress follower lagged".into())));
+            }
+            if let Some((origin, transitions)) = notices.pop_front() {
+                return Poll::Ready(Ok(Update::Progress {
+                    origin,
+                    transitions,
+                }));
+            }
             let got = page(&inner, self.cursor, &self.kinds, 1_000);
             if got.events.is_empty() && got.unread.is_none() {
-                inner.following.push(cx.waker().clone());
+                if !inner
+                    .following
+                    .iter()
+                    .any(|waker| waker.will_wake(cx.waker()))
+                {
+                    inner.following.push(cx.waker().clone());
+                }
                 return Poll::Pending;
             }
             self.cursor = got.next;
-            Poll::Ready(Ok(got))
+            Poll::Ready(Ok(Update::Events(got)))
         }))
     }
 }

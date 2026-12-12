@@ -188,6 +188,7 @@ impl Command {
             Self::Set { .. } => "set",
             Self::Unset { .. } => "unset",
             Self::Settings { .. } => "settings",
+            Self::Version { .. } => "version",
             Self::Rule { .. } => "rule",
             Self::Arbitrate { .. } => "arbitrate",
             Self::Choose { .. } => "choose",
@@ -272,6 +273,7 @@ impl Command {
                 | Self::Search { .. }
                 | Self::Ci { .. }
                 | Self::Settings { .. }
+                | Self::Version { .. }
                 | Self::Notes { .. }
                 | Self::Workflow { .. }
                 | Self::Steps { .. }
@@ -392,6 +394,7 @@ mod tests {
             Command::Hold,
             Command::Resume,
             Command::Move {
+                guard: crate::version::Guard::FORCE,
                 issue: issue.clone(),
                 stage: "new".into(),
             },
@@ -401,7 +404,7 @@ mod tests {
                 reason: "Vimes says no".into(),
             },
             Command::Set {
-                expect: None,
+                guard: crate::version::Guard::FORCE,
                 target: crate::settings::Target::Global,
                 role: None,
                 key: "model".into(),

@@ -104,7 +104,7 @@ fn the_lease(reply: Reply) -> ClientLease {
 
 fn refusal(reply: Reply) -> String {
     match reply {
-        Reply::Refused { why } => why,
+        Reply::Refused { why, .. } => why,
         other => panic!("{other:?}"),
     }
 }

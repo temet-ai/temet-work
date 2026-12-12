@@ -118,6 +118,14 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             "setting",
             serde_json::to_string(k).unwrap_or_else(|_| String::new()),
         ),
+        ObjectKey::SettingRevision(key) => fact(
+            "setting_revision",
+            serde_json::to_string(key).unwrap_or_default(),
+        ),
+        ObjectKey::MirrorRevision(key) => fact(
+            "mirror_revision",
+            serde_json::to_string(key).unwrap_or_default(),
+        ),
         ObjectKey::Write(id) => row("writes", id),
         ObjectKey::Note(id) => row("notes", id),
         ObjectKey::Workflow(i) => row("workflows", i),
@@ -208,7 +216,11 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Milestones(v) => to(v)?,
         Object::Channel(v) => to(v)?,
         Object::MilestoneRun(v) => to(v)?,
-        Object::Issue { issue, updated } => json!({"issue": to(issue)?, "updated": updated}),
+        Object::Issue {
+            issue,
+            updated,
+            revision,
+        } => json!({"issue": to(issue)?, "updated": updated, "revision": revision}),
         Object::Plan(v) => to(v)?,
         Object::Round(v) => to(v)?,
         Object::StoppedIssue(v) => to(v)?,
@@ -233,6 +245,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Rule(v) => to(v)?,
         Object::Experiment(v) => to(v)?,
         Object::Setting(v) => to(v)?,
+        Object::SettingRevision(v) | Object::MirrorRevision(v) => to(v)?,
         Object::Write(v) => to(v)?,
         Object::Note(v) => {
             at.round = v.round.map(i64::from);
@@ -375,6 +388,14 @@ pub(crate) fn get(
             let k: Key = serde_json::from_str(key).map_err(|e| e.to_string())?;
             (ObjectKey::Setting(k), Object::Setting(from::<Entry>(v)?))
         }
+        ("facts", "setting_revision") => (
+            ObjectKey::SettingRevision(serde_json::from_str(key).map_err(|e| e.to_string())?),
+            Object::SettingRevision(from(v)?),
+        ),
+        ("facts", "mirror_revision") => (
+            ObjectKey::MirrorRevision(serde_json::from_str(key).map_err(|e| e.to_string())?),
+            Object::MirrorRevision(from(v)?),
+        ),
         ("projects", _) => (
             ObjectKey::Project(ProjectId::new(key)),
             Object::Project(from::<Project>(v)?),
@@ -386,7 +407,14 @@ pub(crate) fn get(
                 from(v.get_mut("updated").map(Value::take).unwrap_or(Value::Null))?;
             (
                 ObjectKey::Issue(issue_id(key)?),
-                Object::Issue { issue, updated },
+                Object::Issue {
+                    issue,
+                    updated,
+                    revision: v
+                        .get("revision")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                },
             )
         }
         ("plans", _) => (
@@ -587,6 +615,7 @@ mod tests {
             (
                 ObjectKey::MilestoneRun(ankh.clone(), MilestoneId::new("Hogswatch")),
                 Object::MilestoneRun(::store::core::milestone_run::MilestoneRun {
+                    revision: 6,
                     state: ::store::core::milestone_run::RunState::Paused,
                     since_ms: Some(1_700_000_000_000),
                     until: None,
@@ -615,6 +644,7 @@ mod tests {
                 Object::Issue {
                     issue,
                     updated: Some(9),
+                    revision: 4,
                 },
             ),
             (
@@ -800,6 +830,17 @@ mod tests {
                     value: SettingValue::Number(2),
                     by: "person".into(),
                 }),
+            ),
+            (
+                ObjectKey::SettingRevision((Scope::Global, None, "sync_every".into())),
+                Object::SettingRevision(4),
+            ),
+            (
+                ObjectKey::MirrorRevision((
+                    "fake:ankh-morpork/watch".into(),
+                    ::store::core::version::MirrorObject::Issue(12),
+                )),
+                Object::MirrorRevision(3),
             ),
             (
                 ObjectKey::CaseProject(ProjectId::new("ankh")),

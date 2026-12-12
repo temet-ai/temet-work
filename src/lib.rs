@@ -39,6 +39,7 @@ pub mod manage;
 pub mod mcp;
 pub mod offering_replay;
 pub mod onboard;
+mod progress;
 pub mod replay;
 mod retry;
 #[cfg(feature = "store")]
@@ -537,7 +538,7 @@ pub fn hook(
             Ok(reply @ socket::Reply::Done { .. } | reply @ socket::Reply::Heard { .. }) => {
                 Some(reply)
             }
-            Ok(socket::Reply::Refused { why }) => {
+            Ok(socket::Reply::Refused { why, .. }) => {
                 eprintln!("temet-work hook: refused: {why}");
                 None
             }

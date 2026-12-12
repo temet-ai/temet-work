@@ -75,6 +75,7 @@ impl Part for Watcher {
 
 /// A daemon over `fake`, running on a thread of its own, and what its part saw.
 struct Running {
+    progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
     inbox: tokio::sync::mpsc::Sender<Input>,
     seen: Receiver<bool>,
     ran: Arc<Mutex<usize>>,
@@ -107,6 +108,7 @@ impl Running {
         let host = Host::new(world, vec![Box::new(watcher)]);
         let daemon = Daemon::new(host, Keep::store(Arc::new(fake.clone())), now_ms);
         let inbox = daemon.inbox();
+        let progress = daemon.views().progress();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -116,6 +118,7 @@ impl Running {
             let _ = runtime.block_on(daemon.run());
         });
         let running = Self {
+            progress,
             inbox,
             seen,
             ran,
@@ -128,6 +131,7 @@ impl Running {
     /// Sends a person's `command`; its reply comes on the receiver.
     fn send(&self, command: Command) -> Receiver<Reply> {
         let request = Request {
+            client_id: Some(command.name().replace(' ', "-")),
             by: None,
             secret: None,
             relayed: false,
@@ -139,6 +143,19 @@ impl Running {
             .blocking_send(Input::Request(Box::new(pending)))
             .expect("the loop takes it");
         reply
+    }
+
+    fn transition(&mut self, id: &str) -> temet_work_core::follow::CommandState {
+        let line = self
+            .progress
+            .try_recv()
+            .expect("progress is available")
+            .expect("not lagged");
+        let Reply::Progress { progress } = serde_json::from_str(&line).unwrap() else {
+            panic!("{line}");
+        };
+        assert_eq!(progress.id, id);
+        progress.state
     }
 
     /// Waits until a batch ends on a world whose hold is `held`.
@@ -172,17 +189,20 @@ fn done(reply: &Receiver<Reply>) -> String {
 
 fn refused(reply: &Receiver<Reply>) -> String {
     match reply.recv_timeout(AT_ONCE).expect("a reply") {
-        Reply::Refused { why } => why,
+        Reply::Refused { why, .. } => why,
         other => panic!("not refused: {other:?}"),
     }
 }
 
 fn a_reply_waits_for_its_commit() {
     let fake = Fake::default();
-    let daemon = Running::new(&fake);
+    use temet_work_core::follow::CommandState;
+    let mut daemon = Running::new(&fake);
     fake.hold();
     let reply = daemon.send(Command::Hold);
     daemon.until(true);
+    assert_eq!(daemon.transition("hold"), CommandState::Pending);
+    assert!(daemon.progress.try_recv().is_err());
     assert_eq!(
         reply.recv_timeout(A_WHILE),
         Err(RecvTimeoutError::Timeout),
@@ -190,6 +210,8 @@ fn a_reply_waits_for_its_commit() {
     );
     fake.release();
     assert!(done(&reply).starts_with("held"));
+    assert_eq!(daemon.transition("hold"), CommandState::Done);
+    assert!(daemon.progress.try_recv().is_err());
     assert_eq!(fake.events().len(), 1, "{:?}", fake.events());
 }
 
@@ -240,13 +262,16 @@ fn queued_batches_go_in_one_commit() {
 
 fn a_failed_commit_answers_why_and_reloads() {
     let fake = Fake::default();
-    let daemon = Running::new(&fake);
+    use temet_work_core::follow::CommandState;
+    let mut daemon = Running::new(&fake);
     fake.hold();
     let held = daemon.send(Command::Hold);
     daemon.until(true);
     called(&fake, 1);
     let resumed = daemon.send(Command::Resume);
     daemon.until(false);
+    assert_eq!(daemon.transition("hold"), CommandState::Pending);
+    assert_eq!(daemon.transition("resume"), CommandState::Pending);
     fake.fail_next("the disk is full");
     fake.release();
     let first = refused(&held);
@@ -255,7 +280,17 @@ fn a_failed_commit_answers_why_and_reloads() {
     assert!(second.contains("the disk is full"), "{second}");
     assert!(fake.events().is_empty(), "nothing kept");
 
+    for id in ["hold", "resume"] {
+        assert!(
+            matches!(daemon.transition(id), CommandState::Refused { why, conflict: None }
+            if why == "the store did not keep the command")
+        );
+    }
     let status = done(&daemon.send(Command::Status));
+    assert!(
+        daemon.progress.try_recv().is_err(),
+        "a read sends no progress"
+    );
     assert!(!status.starts_with("Held"), "{status}");
     assert_eq!(*daemon.ran.lock().expect("ran"), 0);
     let notes = daemon.notes.lock().expect("notes").clone();

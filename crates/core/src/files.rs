@@ -1401,7 +1401,7 @@ impl crate::world::World {
         text: Option<&str>,
         briefs: &BTreeMap<String, String>,
     ) {
-        use crate::settings::{Entry, Scope};
+        use crate::settings::Scope;
         if !self.projects.contains_key(project) {
             return;
         }
@@ -1470,17 +1470,21 @@ impl crate::world::World {
             Scope::Project(p) | Scope::Milestone { of: p, .. } => p == project,
             _ => false,
         };
-        self.settings
-            .retain(|k, e| !(e.by == PROJECT_FILE && ours(&k.0) && !wanted.contains_key(k)));
-        for (k, value) in wanted {
-            if self.settings.get(&k).is_none_or(|e| e.by == PROJECT_FILE) {
-                self.settings.insert(
-                    k,
-                    Entry {
-                        value,
-                        by: PROJECT_FILE.to_string(),
-                    },
-                );
+        self.settings.retain(|key, entry| {
+            let remove = entry.by == PROJECT_FILE && ours(&key.0) && !wanted.contains_key(key);
+            if remove {
+                *self.setting_revisions.entry(key.clone()).or_default() += 1;
+            }
+            !remove
+        });
+        for ((scope, role, key), value) in wanted {
+            let id = (scope.clone(), role, key.clone());
+            if self
+                .settings
+                .get(&id)
+                .is_none_or(|entry| entry.by == PROJECT_FILE && entry.value != value)
+            {
+                self.put(&scope, role, &key, &value, PROJECT_FILE);
             }
         }
         self.index_merge_command(project);

@@ -956,7 +956,16 @@ pub fn settings(
 ) -> Result<String, String> {
     let scope = world.scope_of(target)?;
     let head = role.map_or_else(|| target.to_string(), |r| format!("{target}, {}", r.name()));
-    Ok(format!("{head}\n{}", lines(world, &scope, role)))
+    let mut text = format!("{head}\n{}", lines(world, &scope, role));
+    text.push_str("Local versions\n");
+    for (key, _) in world.in_effect(&scope, role) {
+        let role = role.filter(|_| crate::settings::spec(key).is_ok_and(|spec| spec.per_role));
+        let recorded = crate::settings::recorded_role(role, key, crate::command::PERSON);
+        let bound = world.setting_binding(&scope, recorded, key);
+        let version = world.setting_version(&scope, recorded, &bound);
+        let _ = writeln!(text, "  {key}  {version}");
+    }
+    Ok(text)
 }
 
 /// The longest value listed in the value column.
@@ -1170,6 +1179,7 @@ pub fn issue(
     let i = world.issues.get(id)?;
     let mut out = String::new();
     let _ = writeln!(out, "{}  {}", i.id, i.title);
+    let _ = writeln!(out, "Version: {}", world.updated.revision(id));
     let _ = writeln!(out, "Stage: {}", issue_stage(world, i));
     if let Some(why) = world.waits(i) {
         let _ = writeln!(out, "Waits: {why}");
@@ -1960,10 +1970,15 @@ radar#44, author
   trial_issues   5       built in
   replay_budget  0       built in
 ";
-            assert_eq!(
-                settings(&w, &target, Some(Role::Author)).expect("a known issue"),
-                want
+            let shown = settings(&w, &target, Some(Role::Author)).expect("a known issue");
+            let (values, versions) = shown.split_once("Local versions\n").unwrap();
+            assert_eq!(values, want);
+            let current = w.setting_version(
+                &Scope::Task(IssueId::new("radar", "44")),
+                Some(Role::Author),
+                "model.alpha",
             );
+            assert!(versions.contains(&format!("  model  {current}\n")));
         }
         {
             let w = world();
@@ -2058,7 +2073,7 @@ radar#44, author
                 ("radar#44", Some(Role::Author), "mac"),
             ] {
                 let set = Command::Set {
-                    expect: None,
+                    guard: crate::version::Guard::FORCE,
                     target: Target::parse(at),
                     role,
                     key: "machine".into(),
@@ -2173,7 +2188,7 @@ Problems
             assert_eq!(text(&w, &BTreeMap::new()), want);
             for (key, role) in [("2", None), ("1", Some(Role::Reviewer))] {
                 let set = crate::command::Command::Set {
-                    expect: None,
+                    guard: crate::version::Guard::FORCE,
                     target: Target::Issue(issue(key)),
                     role,
                     key: "machine".into(),
@@ -2254,7 +2269,12 @@ Problems
     fn listings(w: &World) -> [String; 2] {
         let id = IssueId::new("radar", "44");
         [
-            settings(w, &Target::Issue(id.clone()), Some(Role::Author)).expect("a known issue"),
+            settings(w, &Target::Issue(id.clone()), Some(Role::Author))
+                .expect("a known issue")
+                .split_once("Local versions\n")
+                .unwrap()
+                .0
+                .to_owned(),
             issue(w, &id, &unread()).expect("a known issue"),
         ]
     }
@@ -3567,6 +3587,7 @@ pub(crate) mod stages {
             assert!(
                 shown.starts_with(
                     "rota#12  Light lamp 12\n\
+                 Version: 3\n\
                  Stage: review, round 1\n\
                  Waits: no group reviews rota's Next issues\n"
                 ),

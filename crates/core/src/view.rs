@@ -228,6 +228,9 @@ pub struct Group {
 /// The view of one issue.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
+    /// The revision of the issue shown here.
+    #[serde(default)]
+    pub version: u64,
     /// The effective settings for its stage roles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<crate::role_choice::RoleChoice>,
@@ -1148,6 +1151,7 @@ fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
         .collect();
     let (status, close_kind) = status_of(world, i, &live);
     Issue {
+        version: world.updated.revision(&i.id),
         choices: world.role_choices(&i.id),
         offers: world.runtime_offers(),
         id: i.id.to_string(),

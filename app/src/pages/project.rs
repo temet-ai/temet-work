@@ -219,6 +219,7 @@ pub struct IssueFact {
 /// What an issue's pane shows beyond its row: its review round, facts and available cards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IssueDetail {
+    pub version: u64,
     pub updated_ms: Option<u64>,
     pub notes: Vec<temet_work_core::view::NoteLine>,
     pub messages: Vec<temet_work_core::view::MessageLine>,
@@ -1128,8 +1129,13 @@ impl Project {
     }
 
     fn named_move_command(&self, key: &SharedString, stage: &str) -> Option<Command> {
-        let issue = self.view.details.get(key)?.id.clone()?;
+        let detail = self.view.details.get(key)?;
+        let issue = detail.id.clone()?;
         Some(Command::Move {
+            guard: temet_work_core::version::Guard {
+                expect: Some(temet_work_core::version::Version::Revision(detail.version)),
+                force: false,
+            },
             issue,
             stage: stage.into(),
         })
@@ -3727,7 +3733,6 @@ impl Project {
         cx: &mut Context<Self>,
     ) {
         use crate::composites::issues::pane_parts::Action;
-        use crate::pane_reads::ReadKind;
         match action {
             Action::OpenIssue(key) => {
                 self.select(&key);
@@ -3823,6 +3828,7 @@ impl Project {
                         && let Some(sender) = self.sender.clone()
                     {
                         self.pane_reads.picker_pending = true;
+                        self.pane_reads.label_version = None;
                         self.pane_reads.picker_error = None;
                         let id = self.pane_reads.id.clone();
                         let generation = self.pane_generation;
@@ -3839,6 +3845,33 @@ impl Project {
                                 p.pane_reads.picker_pending = false;
                                 match answer {
                                     Ok(temet_work_core::Reply::Repo { state }) => {
+                                        let number =
+                                            id.as_ref().and_then(|id| id.key.parse::<u64>().ok());
+                                        let issue = ["issues", "closed"]
+                                            .into_iter()
+                                            .flat_map(|key| {
+                                                state[key].as_array().into_iter().flatten()
+                                            })
+                                            .find(|issue| {
+                                                number.is_some()
+                                                    && issue["number"].as_u64() == number
+                                            });
+                                        if let Some(issue) = issue {
+                                            p.pane_reads.label_version =
+                                                serde_json::from_value(issue["version"].clone())
+                                                    .ok();
+                                            p.pane_reads.label_base = issue["labels"]
+                                                .as_array()
+                                                .into_iter()
+                                                .flatten()
+                                                .filter_map(|label| {
+                                                    label
+                                                        .as_str()
+                                                        .or_else(|| label["name"].as_str())
+                                                })
+                                                .map(String::from)
+                                                .collect();
+                                        }
                                         p.pane_reads.labels = state["labels"]
                                             .as_array()
                                             .into_iter()
@@ -3853,6 +3886,38 @@ impl Project {
                                                 })
                                             })
                                             .collect();
+                                        if p.pane_reads.label_version.is_some() {
+                                            use crate::pane_reads::ReadKind;
+                                            if let Some(mut read) = p
+                                                .pane_reads
+                                                .data::<temet_work_core::pane::IssueRead>(
+                                                ReadKind::Issue,
+                                            ) {
+                                                read.meta.labels = p
+                                                    .pane_reads
+                                                    .label_base
+                                                    .iter()
+                                                    .map(|name| {
+                                                        p.pane_reads
+                                                            .labels
+                                                            .iter()
+                                                            .find(|label| &label.name == name)
+                                                            .cloned()
+                                                            .unwrap_or_else(|| {
+                                                                temet_work_core::pane::Label {
+                                                                    name: name.clone(),
+                                                                    colour: String::new(),
+                                                                }
+                                                            })
+                                                    })
+                                                    .collect();
+                                                if let Some(state) =
+                                                    p.pane_reads.reads.get_mut(&ReadKind::Issue)
+                                                {
+                                                    state.value = serde_json::to_value(read).ok();
+                                                }
+                                            }
+                                        }
                                     }
                                     Ok(_) => {
                                         p.pane_reads.picker_error =
@@ -3870,119 +3935,140 @@ impl Project {
                 }
             }
             Action::Label(name) => {
-                if self.pane_reads.write_pending {
+                use temet_work_core::{
+                    Reply,
+                    version::Guard,
+                    write::{Progress, Write},
+                };
+                if self.pane_reads.write_pending || self.pane_reads.picker_pending {
                     return;
                 }
-                let Some(mut read) = self
-                    .pane_reads
-                    .data::<temet_work_core::pane::IssueRead>(ReadKind::Issue)
-                else {
+                let Some(version) = self.pane_reads.label_version.clone() else {
+                    self.pane_reads.picker_error =
+                        Some("The repository has not returned this issue's version".into());
+                    self.dirty = true;
+                    self.changed(cx);
                     return;
                 };
-                if read.meta.labels.iter().any(|l| l.name == name) {
-                    read.meta.labels.retain(|l| l.name != name);
-                } else if let Some(label) = self.pane_reads.labels.iter().find(|l| l.name == name) {
-                    read.meta.labels.push(label.clone());
-                }
                 let repo = self
                     .selected
                     .as_ref()
-                    .and_then(|k| self.view.details.get(k))
-                    .and_then(|d| d.labels_repo.clone());
+                    .and_then(|key| self.view.details.get(key))
+                    .and_then(|detail| detail.labels_repo.clone());
                 let Some(id) = self.pane_reads.id.clone() else {
                     return;
                 };
-                if let Some(repo) = repo
-                    && let Ok(issue) = id.key.parse()
-                    && let Some(sender) = self.sender.clone()
+                let (Some(repo), Ok(issue), Some(sender)) =
+                    (repo, id.key.parse(), self.sender.clone())
+                else {
+                    return;
+                };
+                let mut labels = self.pane_reads.label_base.clone();
+                if let Some(index) = labels.iter().position(|label| label == &name) {
+                    labels.remove(index);
+                } else if self
+                    .pane_reads
+                    .labels
+                    .iter()
+                    .any(|label| label.name == name)
                 {
-                    self.pane_reads.write_pending = true;
-                    let labels = read.meta.labels.iter().map(|l| l.name.clone()).collect();
-                    static WRITE_ID: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(0);
-                    let write_id = format!(
-                        "pane-{}-{}-{}",
-                        std::process::id(),
-                        clock::epoch_ms(cx),
-                        WRITE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    );
-                    let generation = self.pane_generation;
-                    let task = sender(
-                        Command::Write {
-                            repo,
-                            id: write_id,
-                            write: temet_work_core::write::Write::Labels { issue, labels },
+                    labels.push(name);
+                } else {
+                    return;
+                }
+                static WRITE_ID: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let write_id = format!(
+                    "pane-{}-{}-{}",
+                    std::process::id(),
+                    clock::epoch_ms(cx),
+                    WRITE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                );
+                self.pane_reads.write_pending = true;
+                self.pane_reads.label_write = Some(write_id.clone());
+                let task = sender(
+                    Command::Write {
+                        guard: Guard {
+                            expect: Some(version),
+                            force: false,
                         },
-                        cx,
-                    );
-                    cx.spawn(async move |page, cx| {
-                        let answer = task.await.and_then(|s| {
-                            serde_json::from_str::<temet_work_core::Reply>(&s)
-                                .map_err(|e| e.to_string())
-                        });
-                        page.update(cx, |p, cx| {
-                            if p.pane_reads.id.as_ref() != Some(&id)
-                                || p.pane_generation != generation
-                            {
-                                return;
-                            }
-                            p.pane_reads.write_pending = false;
-                            match answer {
-                                Ok(temet_work_core::Reply::Write { progress, .. }) => {
-                                    match progress {
-                                        temet_work_core::write::Progress::Failed {
-                                            why, ..
-                                        } => p.pane_reads.picker_error = Some(why),
-                                        progress => {
-                                            if let temet_work_core::write::Progress::Done {
-                                                done:
-                                                    temet_work_core::write::Written::Labels {
-                                                        labels,
-                                                        ..
-                                                    },
-                                            } = progress
-                                            {
-                                                read.meta.labels = labels
-                                                    .into_iter()
-                                                    .map(|name| {
-                                                        p.pane_reads
-                                                            .labels
-                                                            .iter()
-                                                            .find(|l| l.name == name)
-                                                            .cloned()
-                                                            .unwrap_or(
-                                                                temet_work_core::pane::Label {
-                                                                    name,
-                                                                    colour: String::new(),
-                                                                },
-                                                            )
-                                                    })
-                                                    .collect();
-                                            }
-                                            p.pane_reads
-                                                .reads
-                                                .entry(ReadKind::Issue)
-                                                .or_default()
-                                                .value = Some(
-                                                serde_json::to_value(read).expect("issue data"),
-                                            );
-                                        }
-                                    }
-                                }
-                                Ok(_) => {
-                                    p.pane_reads.picker_error =
-                                        Some("The write returned no result".into())
-                                }
-                                Err(why) => p.pane_reads.picker_error = Some(why),
-                            }
-                            p.dirty = true;
-                            p.changed(cx);
-                        })
-                        .ok();
+                        repo,
+                        id: write_id.clone(),
+                        write: Write::Labels { issue, labels },
+                    },
+                    cx,
+                );
+                cx.spawn(async move |page, cx| {
+                    let answer = task.await.and_then(|text| {
+                        serde_json::from_str::<Reply>(&text).map_err(|e| e.to_string())
+                    });
+                    page.update(cx, |page, cx| {
+                        let result = match answer {
+                            Ok(Reply::Write {
+                                progress: Progress::Pending,
+                                ..
+                            }) => return,
+                            Ok(Reply::Write {
+                                progress: Progress::Done { .. },
+                                ..
+                            }) => Ok(()),
+                            Ok(Reply::Write {
+                                progress: Progress::Failed { why, .. },
+                                ..
+                            })
+                            | Err(why) => Err(why),
+                            Ok(_) => Err("The write returned no result".into()),
+                        };
+                        page.label_write_finished(&write_id, result, cx);
                     })
-                    .detach();
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        self.dirty = true;
+        self.changed(cx);
+    }
+
+    /// Applies the terminal status of a command the pane sent.
+    pub fn command_progress(
+        &mut self,
+        progress: &temet_work_core::follow::CommandProgress,
+        cx: &mut Context<Self>,
+    ) {
+        use temet_work_core::follow::CommandState;
+        let result = match &progress.state {
+            CommandState::Pending => return,
+            CommandState::Done => Ok(()),
+            CommandState::Refused { why, .. } => Err(why.clone()),
+        };
+        if self.move_progress(&progress.id, &result) {
+            self.dirty = true;
+            self.changed(cx);
+        }
+        self.label_write_finished(&progress.id, result, cx);
+    }
+
+    fn label_write_finished(
+        &mut self,
+        id: &str,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pane_reads.label_write.as_deref() != Some(id) {
+            return;
+        }
+        self.pane_reads.label_write = None;
+        self.pane_reads.write_pending = false;
+        self.pane_reads.label_version = None;
+        match result {
+            Ok(()) => {
+                use crate::composites::issues::pane_parts::Action;
+                if self.pane_reads.picker_open {
+                    self.pane_action(Action::RetryPicker, cx);
                 }
             }
+            Err(why) => self.pane_reads.picker_error = Some(why),
         }
         self.dirty = true;
         self.changed(cx);

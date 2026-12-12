@@ -74,6 +74,7 @@ fn send(world: &mut World, at_ms: u64, command: &Command) -> Result<usize, Strin
 
 fn write(id: &str, write: Write) -> Command {
     Command::Write {
+        guard: Default::default(),
         repo: REPO.into(),
         id: id.into(),
         write,
@@ -238,7 +239,11 @@ fn a_write_with_no_answer_fails_after_its_tries() {
         issue: 9,
         labels: vec!["plan".into()],
     };
-    send(&mut world, 2_000, &write("omit-5", labels)).expect("asked");
+    let mut command = write("omit-5", labels);
+    command
+        .set_guard(temet_work_core::version::Guard::FORCE)
+        .unwrap();
+    send(&mut world, 2_000, &command).expect("asked");
     let mut now = 2_000;
     let mut last = Vec::new();
     for _ in 0..crate::MOST_TRIES {
@@ -361,4 +366,76 @@ fn the_state_carries_the_repositorys_writes() {
         .wait()
         .expect("a state");
     assert!(other.contains(r#""pending":[]"#), "{other}");
+}
+
+#[test]
+fn delayed_reads_keep_their_revision_and_forced_writes_run_in_acceptance_order() {
+    use temet_work_core::version::{Guard, MirrorObject};
+    let (mut part, fake) = part();
+    let mut world = World::default();
+    fake.open(REPO, 12, "Mend the clock");
+    round(&mut part, &mut world, 1);
+    let repo = Command::Repo { repo: REPO.into() };
+    let delayed = part.read(&world, &repo).unwrap().unwrap();
+    for (id, title) in [
+        ("vimes-last", "Mend the lamps"),
+        ("carrot-first", "Mend the gate"),
+    ] {
+        let command = Command::Write {
+            repo: format!("fake:{REPO}"),
+            id: id.into(),
+            write: Write::IssueEdit {
+                issue: 12,
+                title: Some(title.into()),
+                body: None,
+            },
+            guard: Guard::FORCE,
+        };
+        send(&mut world, 2, &command).unwrap();
+    }
+    assert!(matches!(round(&mut part, &mut world, 2).as_slice(),
+        [Event::WriteDone { id, .. }] if id == "vimes-last"));
+    assert_eq!(fake.made().len(), 1);
+    assert!(matches!(round(&mut part, &mut world, 2).as_slice(),
+        [Event::WriteDone { id, .. }] if id == "carrot-first"));
+    assert_eq!(fake.made().len(), 2);
+
+    let read = |answer: temet_work_core::Answer| {
+        let state: Value = serde_json::from_str(&answer.wait().unwrap()).unwrap();
+        state["issues"][0]["version"].clone()
+    };
+    let current = read(part.read(&world, &repo).unwrap().unwrap());
+    let earlier = read(delayed);
+    assert_ne!(current, earlier);
+    let (repo, mark) = part
+        .mirror_mark(&world, REPO, MirrorObject::Issue(12))
+        .unwrap();
+    let key = temet_work_core::version::mirror_key(&repo, MirrorObject::Issue(12));
+    world.mirror_marks.insert(key, mark.unwrap());
+    let command = Command::Write {
+        repo,
+        id: "vimes-retry".into(),
+        write: Write::IssueEdit {
+            issue: 12,
+            title: Some("Mend the clock".into()),
+            body: None,
+        },
+        guard: Guard {
+            expect: Some(serde_json::from_value(earlier).unwrap()),
+            force: false,
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(
+            world
+                .versioned_events(None, &command)
+                .unwrap_err()
+                .current
+                .unwrap()
+        )
+        .unwrap(),
+        current
+    );
+    assert_eq!(fake.reads(), 2);
+    assert_eq!(fake.made().len(), 2);
 }

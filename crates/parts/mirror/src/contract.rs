@@ -70,6 +70,14 @@ fn read_state(part: &mut Mirrors, world: &World, repo: &str) -> Result<Value, St
     serde_json::from_str(&raw).map_err(|e| format!("repo state was not JSON: {e}"))
 }
 
+fn submit_command(world: &mut World, now_ms: u64, command: &Command) -> Result<usize, String> {
+    let events = world.events(None, command)?;
+    for e in &events {
+        world.apply_at(now_ms, e);
+    }
+    Ok(events.len())
+}
+
 fn submit(
     world: &mut World,
     now_ms: u64,
@@ -77,16 +85,16 @@ fn submit(
     id: &str,
     write: Write,
 ) -> Result<usize, String> {
-    let cmd = Command::Write {
-        repo: repo.to_string(),
-        id: id.to_string(),
-        write,
-    };
-    let events = world.events(None, &cmd)?;
-    for e in &events {
-        world.apply_at(now_ms, e);
-    }
-    Ok(events.len())
+    submit_command(
+        world,
+        now_ms,
+        &Command::Write {
+            guard: Default::default(),
+            repo: repo.into(),
+            id: id.into(),
+            write,
+        },
+    )
 }
 
 struct Driver<'a> {
@@ -106,6 +114,45 @@ impl<'a> Driver<'a> {
         read_state(&mut self.part, &self.world, &self.repo)
     }
 
+    fn edit(&mut self, id: &str, write: Write) -> Result<Command, String> {
+        use temet_work_core::version::{self, Guard, MirrorObject};
+        let mut repo = self.repo.clone();
+        let mut guard = Guard::default();
+        if let Some(object) = MirrorObject::edited(&write) {
+            let state = self.state()?;
+            let (list, field, id) = match object {
+                MirrorObject::Issue(number) => ("issues", "number", number),
+                MirrorObject::Milestone(number) => ("milestones", "number", number),
+                MirrorObject::Label(id) => ("labels", "id", id),
+            };
+            let record = state[list]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|record| record[field].as_u64() == Some(id))
+                .ok_or_else(|| format!("no version for {list} {id}"))?;
+            guard.expect = Some(
+                serde_json::from_value(record["version"].clone())
+                    .map_err(|error| error.to_string())?,
+            );
+            let (canonical, mark) = self
+                .part
+                .mirror_mark(&self.world, &repo, object)
+                .ok_or("repository was not observed")?;
+            repo = canonical;
+            self.world.mirror_marks.insert(
+                version::mirror_key(&repo, object),
+                mark.ok_or("object was not observed")?,
+            );
+        }
+        Ok(Command::Write {
+            repo,
+            id: id.into(),
+            write,
+            guard,
+        })
+    }
+
     /// Runs one write through the real [`Mirrors`] part with duplicate-id checks
     /// before and after settlement, optionally losing the first answer to verify recovery.
     fn drive_write(
@@ -116,17 +163,30 @@ impl<'a> Driver<'a> {
         expected_mutations: usize,
     ) -> Result<Written, String> {
         let before = self.harness.writes();
-        let count = submit(&mut self.world, self.now_ms, &self.repo, id, write.clone())
+        let command = self.edit(id, write)?;
+        let count = submit_command(&mut self.world, self.now_ms, &command)
             .map_err(|e| format!("{id}: initial submit failed: {e}"))?;
         ensure(count == 1, &format!("{id}: expected one WriteAsked"))?;
-        let repeat_pending = submit(
-            &mut self.world,
-            self.now_ms + 1,
-            &self.repo,
-            id,
-            write.clone(),
-        )
-        .map_err(|e| format!("{id}: pending repeat failed: {e}"))?;
+        let mut competing = command.clone();
+        if let Command::Write {
+            id: competing_id,
+            guard,
+            ..
+        } = &mut competing
+            && guard.expect.is_some()
+        {
+            *competing_id = format!("{id}-next");
+            let refused = self
+                .world
+                .versioned_events(None, &competing)
+                .expect_err("stale edit");
+            ensure(
+                refused.current.is_some() && self.harness.writes() == before,
+                "a stale edit was not refused before it reached the service",
+            )?;
+        }
+        let repeat_pending = submit_command(&mut self.world, self.now_ms + 1, &command)
+            .map_err(|e| format!("{id}: pending repeat failed: {e}"))?;
         ensure(
             repeat_pending == 0,
             &format!("{id}: pending repeat emitted a second WriteAsked"),
@@ -161,7 +221,7 @@ impl<'a> Driver<'a> {
                 self.harness.writes() - before
             ),
         )?;
-        let repeat_done = submit(&mut self.world, self.now_ms + 1, &self.repo, id, write)
+        let repeat_done = submit_command(&mut self.world, self.now_ms + 1, &command)
             .map_err(|e| format!("{id}: done repeat failed: {e}"))?;
         ensure(
             repeat_done == 0,

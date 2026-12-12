@@ -66,6 +66,17 @@ fn each_method_sends_one_statement(db: &Db) {
         block_on(store.commit(vec![objects_only.clone()])).expect("a commit");
     });
     let sent = |what: &str, call: &mut dyn FnMut()| sent_n(what, 1, call);
+    sent("a batch of progress notices", &mut || {
+        use store::core::follow::{CommandProgress, CommandState};
+        block_on(store.notify_progress(vec![
+            CommandProgress::pending("vimes-1".into()),
+            CommandProgress {
+                id: "vimes-1".into(),
+                state: CommandState::Done,
+            },
+        ]))
+        .expect("notified");
+    });
     sent("a load", &mut || {
         block_on(store.load()).expect("a load");
     });

@@ -30,6 +30,7 @@ fn ask(host: &mut Host, now_ms: u64, command: Command) -> Reply {
 
 fn kettle() -> Command {
     Command::Write {
+        guard: Default::default(),
         repo: REPO.into(),
         id: "omit-1796201000000-4211".into(),
         write: Write::Issue {
@@ -102,6 +103,7 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
     let img_req = Request::new(
         None,
         Command::Write {
+            guard: Default::default(),
             repo: REPO.into(),
             id: "omit-img-10mib".into(),
             write: Write::Image {
@@ -180,6 +182,7 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
 
     fake.fail(Failure::new(After::Refused, "Forbidden", Some(403)));
     let fail_cmd = Command::Write {
+        guard: Default::default(),
         repo: REPO.into(),
         id: "omit-img-fail".into(),
         write: Write::Image {
@@ -216,6 +219,7 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
     assert!(!failed_state.to_string().contains("AQIDBA=="));
 
     let label_cmd = Command::Write {
+        guard: Default::default(),
         repo: REPO.into(),
         id: "omit-lbl-1".into(),
         write: Write::Label {
@@ -235,6 +239,7 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
     );
 
     let ms_cmd = Command::Write {
+        guard: temet_work_core::version::Guard::FORCE,
         repo: REPO.into(),
         id: "omit-ms-1".into(),
         write: Write::MilestoneEdit {
@@ -253,6 +258,7 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
     );
 
     let issue_cmd = Command::Write {
+        guard: temet_work_core::version::Guard::FORCE,
         repo: REPO.into(),
         id: "omit-issue-edit-1".into(),
         write: Write::IssueEdit {
@@ -268,6 +274,77 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
         issue_done,
         r#"{"reply":"write","id":"omit-issue-edit-1","state":"done","kind":"issue_edit","issue":5,"title":"Dry boots","body":"","updated_at":"2026-12-12T10:00:00Z"}"#
     );
+}
+
+fn two_edits_of_the_same_repository_observation_and_a_retry_reach_the_service_once() {
+    use temet_work_core::version::{Guard, Version};
+    let (mut host, fake) = host();
+    fake.open(REPO, 12, "Mend the clock");
+    host.advance(1).unwrap();
+    let read = |host: &mut Host, at| {
+        let Reply::Repo { state } = ask(host, at, Command::Repo { repo: REPO.into() }) else {
+            panic!("no state");
+        };
+        serde_json::from_value::<Version>(state["issues"][0]["version"].clone()).unwrap()
+    };
+    let seen = read(&mut host, 2);
+    let edit = |id: &str, expect: Version| Command::Write {
+        guard: Guard {
+            expect: Some(expect),
+            force: false,
+        },
+        repo: "fake:Ankh-Morpork/Watch".into(),
+        id: id.into(),
+        write: Write::IssueEdit {
+            issue: 12,
+            title: Some("Mend the lamp".into()),
+            body: None,
+        },
+    };
+    let first = edit("vimes-1", seen.clone());
+    let pending = ask(&mut host, 3, first.clone());
+    assert!(matches!(
+        pending,
+        Reply::Write {
+            progress: Progress::Pending,
+            ..
+        }
+    ));
+    let stale = ask(&mut host, 3, edit("carrot-1", seen.clone()));
+    assert!(
+        matches!(
+            stale,
+            Reply::Refused {
+                conflict: Some(_),
+                ..
+            }
+        ),
+        "{stale:?}"
+    );
+    assert_eq!(ask(&mut host, 3, first.clone()), pending);
+    assert_eq!(fake.reads(), 1);
+    assert!(fake.made().is_empty());
+
+    host.advance(4).unwrap();
+    assert_eq!(fake.made().len(), 1);
+    assert!(matches!(
+        ask(&mut host, 4, first),
+        Reply::Write {
+            progress: Progress::Done { .. },
+            ..
+        }
+    ));
+    let after = read(&mut host, 5);
+    assert_ne!(after, seen);
+    fake.open(REPO, 12, "Mend the gate");
+    let current = read(&mut host, 6);
+    assert_ne!(current, after);
+    let refused = ask(&mut host, 7, edit("carrot-2", after));
+    assert!(
+        matches!(refused, Reply::Refused { conflict: Some(conflict), .. } if conflict.current == current)
+    );
+    assert_eq!(fake.reads(), 3);
+    assert_eq!(fake.made().len(), 1);
 }
 
 fn a_bad_repository_or_id_is_refused() {
@@ -286,6 +363,7 @@ fn a_bad_repository_or_id_is_refused() {
         unreachable!()
     };
     let bad = Command::Write {
+        guard: Default::default(),
         repo: REPO.into(),
         id: "no spaces".into(),
         write,
@@ -331,7 +409,7 @@ fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() 
 fn with_every_part_repo_reaches_the_mirror() {
     let mut host = Host::new(World::default(), temet_work::parts());
     let reply = ask(&mut host, 1, Command::Repo { repo: REPO.into() });
-    let Reply::Refused { why } = reply else {
+    let Reply::Refused { why, .. } = reply else {
         panic!("not refused in the sandbox: {reply:?}");
     };
     assert!(why.contains("TEMET_WORK_SANDBOX"), "{why}");
@@ -340,6 +418,7 @@ fn with_every_part_repo_reaches_the_mirror() {
 #[test]
 fn the_mirror_part_writes_and_reads_through_its_service() {
     each::cases!(
+        two_edits_of_the_same_repository_observation_and_a_retry_reach_the_service_once,
         a_write_is_pending_at_once_then_done_once_and_the_state_holds_it,
         a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes,
         a_bad_repository_or_id_is_refused,

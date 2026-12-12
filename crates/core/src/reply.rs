@@ -2,7 +2,22 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::version::Version;
 use crate::view::View;
+
+/// The current revision on a changed refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub code: ConflictCode,
+    pub current: Version,
+}
+
+/// The reason a precondition failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictCode {
+    Changed,
+}
 
 /// The daemon's answer to one request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +33,18 @@ pub enum Reply {
     Refused {
         /// Why, in a line.
         why: String,
+        /// Version conflict details.
+        #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+        conflict: Option<Conflict>,
+    },
+    /// The version of the record read.
+    Version { version: Version },
+    /// A guarded change committed, with the version it produced.
+    Applied { text: String, version: Version },
+    /// A command transition sent to followers.
+    Progress {
+        #[serde(flatten)]
+        progress: crate::follow::CommandProgress,
     },
     /// The state as data, for the `view` command.
     View {
@@ -129,6 +156,19 @@ pub enum Reply {
     },
 }
 
+impl Reply {
+    /// The refusal of a versioned edit.
+    pub fn version_refused(refusal: crate::version::Refusal) -> Self {
+        Self::Refused {
+            why: refusal.why,
+            conflict: refusal.current.map(|current| Conflict {
+                code: ConflictCode::Changed,
+                current,
+            }),
+        }
+    }
+}
+
 /// What a client that follows the view hears of `event` once it is kept,
 /// besides the next view: an issue's workflow, as it was set; a step; a note
 /// written; a record set or removed; a text kept, without its text.
@@ -173,6 +213,7 @@ mod tests {
             ),
             (
                 Reply::Refused {
+                    conflict: None,
                     why: "there is no issue watch#2".into(),
                 },
                 r#"{"reply":"refused","why":"there is no issue watch#2"}"#,

@@ -185,6 +185,7 @@ fn secret(starts: &Starts, agent: &str) -> String {
 /// from a person.
 fn from(starts: &Starts, by: Option<&str>, command: Command) -> Request {
     Request {
+        client_id: None,
         by: by.map(AgentId::new),
         secret: by.map(|a| secret(starts, a)),
         person: None,
@@ -496,8 +497,8 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
         match answer(host, 1, &request, &Peer::Person).expect("answer") {
-            Reply::Done { text } => text,
-            Reply::Refused { why } => panic!("refused: {why}"),
+            Reply::Done { text } | Reply::Applied { text, .. } => text,
+            Reply::Refused { why, .. } => panic!("refused: {why}"),
             other => panic!("not text: {other:?}"),
         }
     };
@@ -746,15 +747,15 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
         answer(host, 1, &request, &Peer::Person).expect("answer")
     };
     let done = |reply: Reply| match reply {
-        Reply::Done { text } => text,
-        Reply::Refused { why } => panic!("refused: {why}"),
+        Reply::Done { text } | Reply::Applied { text, .. } => text,
+        Reply::Refused { why, .. } => panic!("refused: {why}"),
         other => panic!("not text: {other:?}"),
     };
     done(run(
         &mut host,
         None,
         Command::Set {
-            expect: None,
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::parse("ankh"),
             role: None,
             key: "permission".into(),
@@ -783,7 +784,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     let logged = kept(&host).len();
     let refused = run(&mut host, Some("refiner-1"), plan(&[("runtime", "codex")]));
     assert!(
-        matches!(&refused, Reply::Refused { why } if why.contains(
+        matches!(&refused, Reply::Refused { why, .. } if why.contains(
             "only a person sets runtime, because a runtime may not follow permission"
         )),
         "{refused:?}"
@@ -906,6 +907,7 @@ fn commands_reach_the_daemon_over_its_socket() {
     assert_eq!(
         ready,
         Reply::Refused {
+            conflict: None,
             why: "ready for ankh#1 is the author's: no author is working on it; \
                   you are refiner-1"
                 .into()
@@ -966,7 +968,7 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
     );
     assert!(matches!(
         ask(&mut again, &starts, Some("refiner-1"), Command::Hold),
-        Reply::Refused { why } if why.starts_with("hold is a person's: refiner-1 is an agent")
+        Reply::Refused { why, .. } if why.starts_with("hold is a person's: refiner-1 is an agent")
     ));
 }
 
@@ -999,12 +1001,12 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         &Peer::Person,
     );
     assert!(
-        matches!(&own, Reply::Refused { why } if why.starts_with("stop is a person's: refiner-1 is an agent")),
+        matches!(&own, Reply::Refused { why, .. } if why.starts_with("stop is a person's: refiner-1 is an agent")),
         "{own:?}"
     );
     let bare = ask(&mut host, &Request::new(None, stop.clone()), &Peer::NONE);
     assert!(
-        matches!(&bare, Reply::Refused { why } if why.starts_with("stop is a person's command and the request carries no person token")),
+        matches!(&bare, Reply::Refused { why, .. } if why.starts_with("stop is a person's command and the request carries no person token")),
         "{bare:?}"
     );
     assert!(
@@ -1037,7 +1039,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     );
     let again = ask(&mut host, &Request::new(None, stop.clone()), &Peer::Person);
     assert!(
-        matches!(&again, Reply::Refused { why } if why.starts_with("refiner-1 is already stopped by a person")),
+        matches!(&again, Reply::Refused { why, .. } if why.starts_with("refiner-1 is already stopped by a person")),
         "{again:?}"
     );
 
@@ -1121,7 +1123,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         &Peer::Person,
     );
     assert!(
-        matches!(&twice, Reply::Refused { why } if why.starts_with("ankh#1 is not stopped")),
+        matches!(&twice, Reply::Refused { why, .. } if why.starts_with("ankh#1 is not stopped")),
         "{twice:?}"
     );
 }
@@ -1295,8 +1297,8 @@ fn issue_view(host: &mut Host) -> String {
     };
     let request = Request::new(None, command);
     match socket::answer(host, 1, &request, &Peer::Person).expect("answer") {
-        Reply::Done { text } => text,
-        Reply::Refused { why } => panic!("refused: {why}"),
+        Reply::Done { text } | Reply::Applied { text, .. } => text,
+        Reply::Refused { why, .. } => panic!("refused: {why}"),
         other => panic!("not text: {other:?}"),
     }
 }
@@ -1377,8 +1379,8 @@ fn review_after_fix(failed_check: bool) {
     let run = |host: &mut Host, by: &str, command: Command| {
         let request = from(&starts, Some(by), command);
         match answer(host, 1, &request, &Peer::Person).expect("answer") {
-            Reply::Done { text } => text,
-            Reply::Refused { why } => panic!("{by}: refused: {why}"),
+            Reply::Done { text } | Reply::Applied { text, .. } => text,
+            Reply::Refused { why, .. } => panic!("{by}: refused: {why}"),
             other => panic!("not text: {other:?}"),
         }
     };
@@ -1411,6 +1413,7 @@ fn review_after_fix(failed_check: bool) {
     assert_eq!(
         answer(&mut host, 1, &wrong, &Peer::Person).expect("answer"),
         Reply::Refused {
+            conflict: None,
             why: "refiner-1 has ended, so no request may name it; an agent the issue \
                   still needs is started again with a new id"
                 .into()
@@ -1629,7 +1632,7 @@ mod settings_commands {
         value: &str,
     ) -> Command {
         Command::Set {
-            expect: None,
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::parse(target),
             role,
             key: key.into(),
@@ -1651,18 +1654,100 @@ mod settings_commands {
 
     fn done(reply: Reply) -> String {
         match reply {
-            Reply::Done { text } => text,
-            Reply::Refused { why } => panic!("refused: {why}"),
+            Reply::Done { text } | Reply::Applied { text, .. } => text,
+            Reply::Refused { why, .. } => panic!("refused: {why}"),
             other => panic!("not text: {other:?}"),
         }
     }
 
     fn refused(reply: Reply) -> String {
         match reply {
-            Reply::Refused { why } => why,
+            Reply::Refused { why, .. } => why,
             Reply::Done { text } => panic!("done: {text}"),
             other => panic!("not text: {other:?}"),
         }
+    }
+
+    pub(super) fn two_socket_clients_cannot_both_set_the_record_they_read() {
+        use temet_work::socket::{Local, Transport, listen_on};
+        use temet_work_core::reply::ConflictCode;
+        use temet_work_core::version::{Guard, Target as RecordTarget};
+        let dir = socket_folder();
+        let path = dir.path().join("versions.sock");
+        let listener = temet_work::socket::bind(&path).expect("bind");
+        let pending = listen_on(listener, &person_file(&path));
+        let server = std::thread::spawn(move || {
+            let mut host = Host::new(World::default(), vec![]);
+            for _ in 0..5 {
+                let pending = pending.recv().unwrap();
+                let reply = answer(&mut host, 42, &pending.request, &pending.peer).unwrap();
+                pending.answer(reply);
+            }
+            kept(&host)
+        });
+        let first = Local { path: path.clone() };
+        let second = Local { path };
+        let send = |client: &Local, command| {
+            let mut request = Request::new(None, command);
+            request.person = Some(PERSON.into());
+            client.send(&request).unwrap()
+        };
+        let version = Command::Version {
+            target: RecordTarget::Setting {
+                target: Target::Global,
+                role: None,
+                key: "sync_every".into(),
+            },
+        };
+        let Reply::Version { version: seen } = send(&first, version.clone()) else {
+            panic!("first client needs a version");
+        };
+        assert_eq!(
+            send(&second, version),
+            Reply::Version {
+                version: seen.clone()
+            }
+        );
+        let change = |value| {
+            let mut change = set("global", None, "sync_every", value);
+            change
+                .set_guard(Guard {
+                    expect: Some(seen.clone()),
+                    force: false,
+                })
+                .unwrap();
+            change
+        };
+        let Reply::Applied {
+            version: current, ..
+        } = send(&first, change("30"))
+        else {
+            panic!("first change was refused");
+        };
+        let refused = send(&second, change("60"));
+        assert!(
+            matches!(&refused,
+                Reply::Refused { conflict: Some(conflict), .. }
+                    if conflict.code == ConflictCode::Changed && conflict.current == current
+            ),
+            "{refused:?}"
+        );
+        let shown = done(send(
+            &second,
+            Command::Settings {
+                target: Target::Global,
+                role: None,
+            },
+        ));
+        assert_eq!(row(&shown, "sync_every"), "30 global, set by person");
+        let events = server.join().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::SettingSet { .. }))
+                .count(),
+            1
+        );
     }
 
     pub(super) fn set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them() {
@@ -1731,6 +1816,7 @@ mod settings_commands {
         );
 
         let unset = Command::Unset {
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::parse("ankh#1"),
             role: None,
             key: "model".into(),
@@ -1795,6 +1881,7 @@ mod settings_commands {
         ));
         assert!(why.contains("are a person's to set"), "{why}");
         let unset = Command::Unset {
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::parse("ankh#1"),
             role: None,
             key: "model".into(),
@@ -1915,7 +2002,7 @@ mod settings_commands {
         });
         let (mut host, _) = host();
         host.advance(0).expect("sync");
-        for _ in 0..4 {
+        for _ in 0..7 {
             let pending = requests
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .expect("a request");
@@ -2358,6 +2445,7 @@ fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
     assert_eq!(
         client.join().expect("client"),
         Ok(Reply::Refused {
+            conflict: None,
             why: format!(
                 "temet-work on lancre is build {}, the daemon is build octarine: update it",
                 temet_work::BUILD
@@ -2425,7 +2513,7 @@ fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
     };
     assert!(matches!(
         ask(Some("refiner-1"), overturn.clone()),
-        Reply::Refused { why } if why.contains("a person's")
+        Reply::Refused { why, .. } if why.contains("a person's")
     ));
     assert!(matches!(ask(None, overturn), Reply::Done { .. }));
     let Reply::Done { text } = ask(None, Command::Status) else {
@@ -2585,8 +2673,8 @@ agent = "clerk"
 
     fn done(reply: Reply) -> String {
         match reply {
-            Reply::Done { text } => text,
-            Reply::Refused { why } => panic!("refused: {why}"),
+            Reply::Done { text } | Reply::Applied { text, .. } => text,
+            Reply::Refused { why, .. } => panic!("refused: {why}"),
             other => panic!("not text: {other:?}"),
         }
     }
@@ -2779,7 +2867,7 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
     bare.secret = from(&starts, Some("author-1"), Command::Status).secret;
     assert!(matches!(
         answer(&mut host, 1, &bare, &Peer::Person).expect("answer"),
-        Reply::Refused { why } if why.contains("cost to undo: low, medium or high")
+        Reply::Refused { why, .. } if why.contains("cost to undo: low, medium or high")
     ));
     assert_eq!(host.world().decisions.len(), 1);
     let events = kept(&host).clone();
@@ -2849,7 +2937,7 @@ fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
     };
     assert!(matches!(
         ask(Some("author-1"), overturn.clone()),
-        Reply::Refused { why } if why.contains("overturn is a person's")
+        Reply::Refused { why, .. } if why.contains("overturn is a person's")
     ));
     assert_eq!(
         ask(None, overturn),
@@ -3253,7 +3341,7 @@ agent = "clerk"
         };
         assert!(matches!(
             ask("refiner-1", Some("0".repeat(64)), plan("1")),
-            Reply::Refused { why } if why.contains("secret is wrong")
+            Reply::Refused { why, .. } if why.contains("secret is wrong")
         ));
         assert_eq!(
             ask("refiner-1", Some(earlier), plan("1")),
@@ -3263,7 +3351,7 @@ agent = "clerk"
         );
         assert!(matches!(
             ask("refiner-9", None, plan("2")),
-            Reply::Refused { why } if why.starts_with("refiner-9 has ended")
+            Reply::Refused { why, .. } if why.starts_with("refiner-9 has ended")
         ));
         assert_eq!(
             ask("refiner-0", None, plan("2")),
@@ -3862,7 +3950,7 @@ agent = "clerk"
                 ),
             );
             assert!(
-                matches!(reply, Reply::Refused { why: ref reason } if reason.contains(why)),
+                matches!(reply, Reply::Refused { why: ref reason, .. } if reason.contains(why)),
                 "{reply:?}"
             );
         }
@@ -4014,6 +4102,7 @@ agent = "clerk"
         assert_eq!(
             ask(&mut host, depend(&["9"])),
             Reply::Refused {
+                conflict: None,
                 why: "ankh#2 was not linked; its tracker did not link it as blocked by ankh#9: \
                       the fake tracker did not link issue 2 of city/ankh as blocked by ankh#9: \
                       not found: city/ankh#9"
@@ -4047,7 +4136,7 @@ agent = "clerk"
             ),
         );
         assert!(
-            matches!(&refused, Reply::Refused { why } if why.contains("investigator-1 is the investigator")),
+            matches!(&refused, Reply::Refused { why, .. } if why.contains("investigator-1 is the investigator")),
             "{refused:?}"
         );
         let mut failing = file("Oil the gate");
@@ -4122,7 +4211,7 @@ agent = "clerk"
             from(&starts, Some("investigator-1"), file("Wind the clock")),
         );
         assert!(
-            matches!(&again, Reply::Refused { why } if why.contains("ankh#2 is open with the title")),
+            matches!(&again, Reply::Refused { why, .. } if why.contains("ankh#2 is open with the title")),
             "{again:?}"
         );
         let person = ask(&mut host, Request::new(None, file("Ring the bell")));
@@ -4588,7 +4677,7 @@ mod reads {
         );
         assert_eq!(
             replies[4],
-            Reply::Refused {
+            Reply::Refused { conflict: None,
                 why: "ankh-morpork/watch (ankh-morpork/watch) has no clock.rs at the default branch's head".into()
             }
         );
@@ -4756,8 +4845,8 @@ mod moves {
         )
         .expect("answer")
         {
-            Reply::Done { text } => text,
-            Reply::Refused { why } => panic!("refused: {why}"),
+            Reply::Done { text } | Reply::Applied { text, .. } => text,
+            Reply::Refused { why, .. } => panic!("refused: {why}"),
             other => panic!("not text: {other:?}"),
         };
         plan_one_check(&mut host, &starts);
@@ -4769,6 +4858,7 @@ mod moves {
         };
         ask(&mut host, Some("author-1"), ready);
         let back = |stage: StageWord| Command::Move {
+            guard: temet_work_core::version::Guard::FORCE,
             issue: issue.clone(),
             stage: stage.name().into(),
         };
@@ -4795,7 +4885,7 @@ mod moves {
         )
         .expect("answer");
         assert!(
-            matches!(&refused, Reply::Refused { why } if why.contains("a step the loop or an agent owns")),
+            matches!(&refused, Reply::Refused { why, .. } if why.contains("a step the loop or an agent owns")),
             "{refused:?}"
         );
         let refused = answer(
@@ -4806,7 +4896,7 @@ mod moves {
         )
         .expect("answer");
         assert!(
-            matches!(&refused, Reply::Refused { why } if why.starts_with("move is a person's: refiner-2 is an agent")),
+            matches!(&refused, Reply::Refused { why, .. } if why.starts_with("move is a person's: refiner-2 is an agent")),
             "{refused:?}"
         );
     }
@@ -5163,7 +5253,7 @@ fn a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged() {
         refine_ankh_1(Some("Mend the clock by dusk"), &[("a check", "")], true),
     );
     let reply = answer(&mut host, 1, &request, &Peer::Person).expect("answer");
-    let Reply::Refused { why } = reply else {
+    let Reply::Refused { why, .. } = reply else {
         panic!("taken: {reply:?}");
     };
     assert!(
@@ -5333,7 +5423,9 @@ fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
     let issue = IssueId::new("ankh", "1");
     let run = |host: &mut Host, by: &str, command: Command| {
         let request = from(starts, Some(by), command);
-        if let Reply::Refused { why } = answer(host, 1, &request, &Peer::Person).expect("answer") {
+        if let Reply::Refused { why, .. } =
+            answer(host, 1, &request, &Peer::Person).expect("answer")
+        {
             panic!("{by}: refused: {why}");
         }
     };
@@ -5685,6 +5777,7 @@ fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
         a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume,
         a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_until_a_start,
         a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_refused_with_1,
+        settings_commands::two_socket_clients_cannot_both_set_the_record_they_read,
         settings_commands::set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them,
         settings_commands::a_refiners_plan_model_leaves_the_persons_reviewer_model,
         settings_commands::a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why,

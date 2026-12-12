@@ -420,7 +420,12 @@ impl crate::Host {
         let one = |lease| Reply::Leases {
             leases: vec![lease],
         };
-        let refused = |why| Some(Ok(Reply::Refused { why }));
+        let refused = |why| {
+            Some(Ok(Reply::Refused {
+                conflict: None,
+                why,
+            }))
+        };
         Some(Ok(match command {
             Command::Leases { project } => match self.world().leases_of(project) {
                 Ok(leases) => Reply::Leases { leases },

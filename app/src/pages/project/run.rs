@@ -60,6 +60,7 @@ pub(super) struct MenuUi {
 #[derive(Default)]
 pub(super) struct TimeField {
     text: SharedString,
+    version: Option<u64>,
     why: Option<SharedString>,
 }
 
@@ -232,12 +233,45 @@ impl Project {
         name: &SharedString,
         verb: &'static str,
         shows: Option<RunState>,
-        command: Command,
+        mut command: Command,
         cx: &mut Context<Self>,
     ) {
         if self.run.asks.get(name).is_some_and(|a| !a.answered) {
             return;
         }
+        let Some(run) = self
+            .view
+            .milestones
+            .iter()
+            .find(|m| &m.name == name)
+            .map(|m| &m.run)
+        else {
+            return;
+        };
+        use temet_work_core::version::{Guard, Version};
+        let action = match &command {
+            Command::RunMilestone { at_ms: Some(_), .. } => Some(Action::Run),
+            Command::PauseMilestone { at_ms: Some(_), .. } => Some(Action::Pause),
+            Command::ResumeMilestone { at_ms: Some(_), .. } => Some(Action::Resume),
+            Command::StopMilestone { at_ms: Some(_), .. } => Some(Action::Stop),
+            _ => None,
+        };
+        let field = action.map(|action| (name.clone(), action));
+        let original = field
+            .as_ref()
+            .and_then(|key| self.run.fields.get(key))
+            .map(|field| field.text.clone());
+        let version = field
+            .as_ref()
+            .and_then(|key| self.run.fields.get(key))
+            .and_then(|field| field.version)
+            .unwrap_or(run.revision);
+        command
+            .set_guard(Guard {
+                expect: Some(Version::Revision(version)),
+                force: false,
+            })
+            .expect("a milestone run command carries a guard");
         if let Some(state) = shows {
             self.run.asks.insert(
                 name.clone(),
@@ -257,6 +291,20 @@ impl Project {
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if let Some((key, original)) = field.zip(original)
+                    && let Some(field) = page.run.fields.get_mut(&key)
+                    && field.text == original
+                {
+                    match &answer {
+                        Ok(_) => {
+                            page.run.fields.remove(&key);
+                        }
+                        Err(why) => {
+                            field.version = None;
+                            field.why = Some(why.clone().into());
+                        }
+                    }
+                }
                 page.run_answered(&name, verb, answer);
                 page.apply(cx);
                 cx.notify();
@@ -294,6 +342,7 @@ impl Project {
                 "pause",
                 RunState::Paused,
                 Command::PauseMilestone {
+                    guard: Default::default(),
                     project,
                     milestone,
                     at_ms: None,
@@ -303,6 +352,7 @@ impl Project {
                 "resume",
                 RunState::Running,
                 Command::ResumeMilestone {
+                    guard: Default::default(),
                     project,
                     milestone,
                     at_ms: None,
@@ -312,6 +362,7 @@ impl Project {
                 "run",
                 RunState::Running,
                 Command::RunMilestone {
+                    guard: Default::default(),
                     project,
                     milestone,
                     until: None,
@@ -331,6 +382,7 @@ impl Project {
     ) {
         let (project, milestone) = self.ids(name);
         let command = Command::RunMilestone {
+            guard: Default::default(),
             project,
             milestone,
             until: until.map(|word| word.name().into()),
@@ -343,6 +395,7 @@ impl Project {
     pub fn stop_milestone(&mut self, name: &SharedString, cx: &mut Context<Self>) {
         let (project, milestone) = self.ids(name);
         let command = Command::StopMilestone {
+            guard: Default::default(),
             project,
             milestone,
             at_ms: None,
@@ -439,8 +492,15 @@ impl Project {
 
     /// Keeps what is typed in the field of a time.
     pub fn type_at(&mut self, name: &SharedString, action: Action, text: &SharedString) {
+        let version = self
+            .view
+            .milestones
+            .iter()
+            .find(|m| &m.name == name)
+            .map(|m| m.run.revision);
         let field = self.run.fields.entry((name.clone(), action)).or_default();
         if field.text != *text {
+            field.version.get_or_insert(version.unwrap_or_default());
             field.text = text.clone();
             field.why = None;
             self.dirty = true;
@@ -473,13 +533,14 @@ impl Project {
                 return;
             }
         };
-        self.clear_at(name, action);
+        self.type_at(name, action, text);
         let (project, milestone) = self.ids(name);
         let at_ms = Some(at);
         let (verb, command) = match action {
             Action::Run => (
                 "run",
                 Command::RunMilestone {
+                    guard: Default::default(),
                     project,
                     milestone,
                     until: None,
@@ -489,6 +550,7 @@ impl Project {
             Action::Resume => (
                 "resume",
                 Command::ResumeMilestone {
+                    guard: Default::default(),
                     project,
                     milestone,
                     at_ms,
@@ -497,6 +559,7 @@ impl Project {
             Action::Pause => (
                 "pause",
                 Command::PauseMilestone {
+                    guard: Default::default(),
                     project,
                     milestone,
                     at_ms,
@@ -505,6 +568,7 @@ impl Project {
             Action::Stop => (
                 "stop",
                 Command::StopMilestone {
+                    guard: Default::default(),
                     project,
                     milestone,
                     at_ms,
@@ -518,6 +582,7 @@ impl Project {
     pub fn cancel_at(&mut self, name: &SharedString, action: Action, cx: &mut Context<Self>) {
         let (project, milestone) = self.ids(name);
         let command = Command::CancelMilestoneAt {
+            guard: Default::default(),
             project,
             milestone,
             action,

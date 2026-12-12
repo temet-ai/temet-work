@@ -1110,7 +1110,12 @@ impl crate::Host {
         by: Option<&AgentId>,
         command: &Command,
     ) -> Option<Result<Reply, String>> {
-        let refused = |why| Some(Ok(Reply::Refused { why }));
+        let refused = |why| {
+            Some(Ok(Reply::Refused {
+                conflict: None,
+                why,
+            }))
+        };
         self.raise_leases(now_ms);
         let issue = match command {
             Command::Steps {
@@ -1120,12 +1125,16 @@ impl crate::Host {
                 open,
             } => {
                 return Some(Ok(match read_refusal(issue.as_ref(), project.as_ref()) {
-                    Err(why) => Reply::Refused { why },
+                    Err(why) => Reply::Refused {
+                        conflict: None,
+                        why,
+                    },
                     Ok(()) => match (issue, before) {
                         (Some(i), Some(_)) => Reply::Steps {
                             steps: self.world().recent_steps(i, *before, *open),
                         },
                         (None, Some(_)) => Reply::Refused {
+                            conflict: None,
                             why: "before needs one issue".into(),
                         },
                         (_, None) => Reply::Steps {
@@ -1141,7 +1150,10 @@ impl crate::Host {
                     .and_then(|()| self.renew_steps(now_ms, machine, steps));
                 return Some(Ok(match renewed {
                     Ok(text) => Reply::Done { text },
-                    Err(why) => Reply::Refused { why },
+                    Err(why) => Reply::Refused {
+                        conflict: None,
+                        why,
+                    },
                 }));
             }
             Command::StartStep { issue, .. }

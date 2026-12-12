@@ -5,12 +5,13 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 pub use temet_work_core::links::closes_in;
 pub use temet_work_core::settings::DEFAULT_IMAGE_BRANCH;
 use temet_work_core::settings::Scope;
+use temet_work_core::version::{self, MirrorObject};
 pub use temet_work_core::write::{
     ImageContent, LabelAction, MAX_IMAGE_BYTES, Write, Written, escape_markdown_alt, image_path,
     normalize_color,
@@ -180,6 +181,50 @@ pub struct Mirrors {
     now_ms: u64,
     /// The channel each repository is followed on, by service and name.
     followed: BTreeMap<(usize, String), String>,
+    observations: Arc<Mutex<BTreeMap<String, Observation>>>,
+    read_sequence: u64,
+}
+
+#[derive(Default)]
+struct Observation {
+    sequence: u64,
+    marks: BTreeMap<MirrorObject, String>,
+    revisions: BTreeMap<MirrorObject, u64>,
+}
+
+fn version_repository(
+    state: &mut Value,
+    repo: &str,
+    revisions: &BTreeMap<MirrorObject, u64>,
+) -> BTreeMap<MirrorObject, String> {
+    let mut marks = BTreeMap::new();
+    for (list, key, identity) in [
+        (
+            "issues",
+            "number",
+            MirrorObject::Issue as fn(u64) -> MirrorObject,
+        ),
+        ("closed", "number", MirrorObject::Issue),
+        ("milestones", "number", MirrorObject::Milestone),
+        ("labels", "id", MirrorObject::Label),
+    ] {
+        for record in state
+            .get_mut(list)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = record[key].as_u64() else {
+                continue;
+            };
+            let object = identity(id);
+            let mark = version::mirror_mark(record, object);
+            let revision = revisions.get(&object).copied().unwrap_or(0);
+            record["version"] = json!(version::token(&((repo, object), revision, Some(&mark))));
+            marks.insert(object, mark);
+        }
+    }
+    marks
 }
 
 impl Mirrors {
@@ -514,11 +559,32 @@ impl Part for Mirrors {
         let started = *self.started_ms.get_or_insert(now_ms);
         self.follow(world);
         let mut due = Due::nothing();
+        let mut next = BTreeMap::new();
+        let mut ready = Vec::new();
         for (id, record) in &world.writes {
             if record.progress != Progress::Pending {
                 self.attempts.remove(id);
                 continue;
             }
+            let Some(object) = MirrorObject::edited(&record.write) else {
+                ready.push((id, record));
+                continue;
+            };
+            let key = self
+                .service(&record.repo)
+                .map(|(index, name)| format!("{}:{name}", self.services[index].id()))
+                .unwrap_or_else(|| record.repo.clone());
+            let entry = next
+                .entry(version::mirror_key(&key, object))
+                .or_insert((id, record));
+            if (record.reservation, record.asked_ms, id)
+                < (entry.1.reservation, entry.1.asked_ms, entry.0)
+            {
+                *entry = (id, record);
+            }
+        }
+        ready.extend(next.into_values());
+        for (id, record) in ready {
             let attempt = self.attempts.entry(id.clone()).or_default();
             if attempt.running {
                 continue;
@@ -622,6 +688,35 @@ impl Part for Mirrors {
         }
     }
 
+    fn mirror_mark(
+        &self,
+        world: &World,
+        repo: &str,
+        object: MirrorObject,
+    ) -> Option<(String, Option<String>)> {
+        let (i, name) = self.service(repo)?;
+        let repo = format!("{}:{}", self.services[i].id(), name.to_ascii_lowercase());
+        let cache = self.observations.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = world
+            .mirror_revisions
+            .get(&version::mirror_key(&repo, object))
+            .copied()
+            .unwrap_or(0);
+        let mark = cache
+            .get(&repo)
+            .filter(|found| {
+                found.revisions.get(&object).copied().unwrap_or(0) == revision
+                    || world.writes.values().any(|record| {
+                        record.reservation == revision
+                            && record.progress == Progress::Pending
+                            && record.repo == repo
+                            && MirrorObject::edited(&record.write) == Some(object)
+                    })
+            })
+            .map(|found| found.marks.get(&object).cloned().unwrap_or_default());
+        Some((repo, mark))
+    }
+
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
         let repo = match command {
             Command::Repo { repo } | Command::Pull { repo, .. } => repo,
@@ -640,11 +735,32 @@ impl Part for Mirrors {
         }
         let pending = pending(world, repo, self.now_ms);
         let recent = recent_writes(world, repo, self.now_ms);
+        let repo = format!("{}:{}", service.id(), name.to_ascii_lowercase());
+        let revisions: BTreeMap<_, _> = world
+            .mirror_revisions
+            .iter()
+            .filter(|((key, _), _)| key == &repo)
+            .map(|((_, object), revision)| (*object, *revision))
+            .collect();
+        self.read_sequence += 1;
+        let sequence = self.read_sequence;
+        let observations = Arc::clone(&self.observations);
         Some(Ok(Answer::Future(Box::pin(async move {
             let mut state = service
                 .state_with(&name, &recent)
                 .await
                 .map_err(|f| f.why)?;
+            let marks = version_repository(&mut state, &repo, &revisions);
+            let mut cache = observations.lock().unwrap_or_else(|e| e.into_inner());
+            let found = cache.entry(repo).or_default();
+            if sequence > found.sequence {
+                *found = Observation {
+                    sequence,
+                    marks,
+                    revisions,
+                };
+            }
+            drop(cache);
             state["pending"] = pending;
             Ok(state.to_string())
         }))))

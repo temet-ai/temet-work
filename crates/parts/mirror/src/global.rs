@@ -141,6 +141,15 @@ impl Part for GlobalWrites {
         self.inner.issue_text(world, issue)
     }
 
+    fn mirror_mark(
+        &self,
+        world: &World,
+        repo: &str,
+        object: temet_work_core::version::MirrorObject,
+    ) -> Option<(String, Option<String>)> {
+        self.inner.mirror_mark(world, repo, object)
+    }
+
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
         self.inner.read(world, command)
     }
@@ -217,6 +226,7 @@ mod tests {
             ..World::default()
         };
         let asked = Command::Write {
+            guard: Default::default(),
             repo: REPO.into(),
             id: "omit-9".into(),
             write: kettle(),
@@ -273,6 +283,7 @@ mod tests {
             alt: Some("boots".into()),
         };
         let asked_img = Command::Write {
+            guard: Default::default(),
             repo: REPO.into(),
             id: "omit-img-1".into(),
             write: img.clone(),
@@ -353,6 +364,7 @@ mod tests {
         };
         assert_eq!(part.due(&world, 40_000).next_ms, None);
         let asked = Command::Write {
+            guard: Default::default(),
             repo: REPO.into(),
             id: "omit-11".into(),
             write: kettle(),
@@ -390,6 +402,7 @@ mod tests {
         });
         let mut world = World::default();
         let asked = Command::Write {
+            guard: Default::default(),
             repo: REPO.into(),
             id: "omit-10".into(),
             write: kettle(),

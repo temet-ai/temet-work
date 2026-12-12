@@ -191,6 +191,12 @@ pub struct World {
     pub investigations: BTreeMap<GroupId, Investigation>,
     /// Settings by level, role and key (`docs/settings.md`).
     pub settings: BTreeMap<crate::settings::Key, crate::settings::Entry>,
+    /// Revisions of local settings, including removed settings.
+    pub setting_revisions: BTreeMap<crate::settings::Key, u64>,
+    /// Revisions reserved for repository objects by accepted writes.
+    pub mirror_revisions: BTreeMap<crate::version::MirrorKey, u64>,
+    /// The latest editable state observed by the mirror part, when checking a request.
+    pub mirror_marks: BTreeMap<crate::version::MirrorKey, String>,
     /// The `model.<runtime>` an older log's last plain `model` at each scope and
     /// role was bound to, so its next plain change there takes that value away
     /// after the global runtime has changed. Built from the log as it replays.
@@ -410,6 +416,7 @@ pub struct World {
 pub struct Updated {
     /// The time, in milliseconds since 1970, by issue.
     at: BTreeMap<IssueId, u64>,
+    revisions: BTreeMap<IssueId, u64>,
     /// A mark of each issue's record after the last event, to tell whether the
     /// next one changed it ([`mark`]).
     marks: BTreeMap<IssueId, u64>,
@@ -431,11 +438,40 @@ impl Updated {
         };
     }
 
+    /// The revision an issue's current record carries.
+    pub fn revision(&self, issue: &IssueId) -> u64 {
+        self.revisions.get(issue).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn set_revision(&mut self, issue: &IssueId, revision: u64) {
+        if revision == 0 {
+            self.revisions.remove(issue);
+        } else {
+            self.revisions.insert(issue.clone(), revision);
+        }
+    }
+
     /// The times a store kept, with each issue marked as it is now, as after
     /// the last event applied to it.
-    pub(crate) fn restore(at: BTreeMap<IssueId, u64>, issues: &BTreeMap<IssueId, Issue>) -> Self {
+    pub(crate) fn restore(
+        at: BTreeMap<IssueId, u64>,
+        revisions: BTreeMap<IssueId, u64>,
+        issues: &BTreeMap<IssueId, Issue>,
+    ) -> Self {
         let marks = issues.iter().map(|(id, i)| (id.clone(), mark(i))).collect();
-        Self { at, marks }
+        Self {
+            at,
+            marks,
+            revisions,
+        }
+    }
+
+    pub(crate) fn remember(&mut self, issue: &Issue) {
+        self.marks.insert(issue.id.clone(), mark(issue));
+    }
+
+    fn advance(&mut self, issue: &IssueId) {
+        *self.revisions.entry(issue.clone()).or_default() += 1;
     }
 
     /// Marks every issue as it is now, and stamps `at_ms` on each whose mark
@@ -454,6 +490,9 @@ impl Updated {
                     true
                 }
             };
+            if changed {
+                self.advance(id);
+            }
             if let (true, Some(at)) = (changed, at_ms) {
                 self.at.insert(id.clone(), at);
             }
@@ -477,6 +516,10 @@ fn mark(i: &Issue) -> u64 {
     )
         .hash(&mut h);
     (i.stage, &i.group, &i.folder, &i.other_folders).hash(&mut h);
+    i.flow
+        .as_ref()
+        .map(|flow| (&flow.stage, flow.generation))
+        .hash(&mut h);
     i.plan
         .as_ref()
         .map(|p| (p.checks.len(), p.repos.len(), p.settings.len()))
@@ -907,7 +950,7 @@ impl World {
                     match ci.filter(|c| !c).map(Value::Flag) {
                         Some(v) => self.put(&scope, None, "ci", &v, FILE),
                         None => {
-                            self.settings.remove(&(scope, None, "ci".to_string()));
+                            self.remove_setting(&(scope, None, "ci".to_string()));
                         }
                     }
                 }
@@ -948,8 +991,7 @@ impl World {
                         .then(|| self.drop_plain_model(scope, role, by))
                         .flatten();
                     self.overturn_agents_value(scope, role, &bound, by);
-                    self.settings
-                        .remove(&(scope.clone(), role, plain.unwrap_or(bound)));
+                    self.remove_setting(&(scope.clone(), role, plain.unwrap_or(bound)));
                 }
             }
             Event::GroupCreated {
@@ -2763,6 +2805,11 @@ impl World {
             Event::Briefed { agent, issue } => self.briefed(agent, issue),
             Event::Held => self.held = true,
             Event::WriteAsked { id, repo, write } => {
+                let reservation = if self.writes.contains_key(id) {
+                    0
+                } else {
+                    self.advance_mirror(repo, write)
+                };
                 let image_branch = matches!(write, crate::write::Write::Image { .. }).then(|| {
                     self.image_branch_for(repo)
                         .unwrap_or_else(|_| crate::settings::DEFAULT_IMAGE_BRANCH.into())
@@ -2775,10 +2822,12 @@ impl World {
                         image_branch,
                         progress: crate::write::Progress::Pending,
                         asked_ms: 0,
+                        reservation,
                         finished_ms: None,
                     });
             }
             Event::WriteDone { id, done, .. } => {
+                self.finish_mirror(id);
                 if let Some(w) = self.writes.get_mut(id) {
                     w.progress = crate::write::Progress::Done { done: done.clone() };
                 }
@@ -2790,6 +2839,7 @@ impl World {
                 status,
                 ..
             } => {
+                self.finish_mirror(id);
                 if let Some(w) = self.writes.get_mut(id) {
                     w.progress = crate::write::Progress::Failed {
                         kind: kind.clone(),
@@ -2823,6 +2873,7 @@ impl World {
                     run.pending.remove(action);
                 }
                 run.act(*action, *until, None);
+                run.revision += 1;
             }
             Event::MilestoneActionSet {
                 project,
@@ -2831,17 +2882,18 @@ impl World {
                 until,
                 at_ms,
             } => {
-                self.milestone_runs
+                let run = self
+                    .milestone_runs
                     .entry((project.clone(), milestone.clone()))
-                    .or_default()
-                    .pending
-                    .insert(
-                        *action,
-                        crate::milestone_run::Pending {
-                            at_ms: *at_ms,
-                            until: *until,
-                        },
-                    );
+                    .or_default();
+                run.revision += 1;
+                run.pending.insert(
+                    *action,
+                    crate::milestone_run::Pending {
+                        at_ms: *at_ms,
+                        until: *until,
+                    },
+                );
             }
             Event::MilestoneActionCancelled {
                 project,
@@ -2853,6 +2905,7 @@ impl World {
                     .get_mut(&(project.clone(), milestone.clone()))
                 {
                     run.pending.remove(action);
+                    run.revision += 1;
                 }
             }
             Event::ChannelChanged { project, channel } => {
@@ -3161,9 +3214,15 @@ impl World {
                 self.order_lists.retain(|(project, _), _| *project != p);
                 self.gone.insert(p.clone(), left);
             }
-            self.settings.retain(|(scope, _, _), e| {
-                e.by != FILE
-                    || !matches!(scope, Scope::Project(id) | Scope::Milestone { of: id, .. } if *id == p)
+            self.settings.retain(|key, entry| {
+                let remove = entry.by == FILE
+                    && matches!(&key.0,
+                        Scope::Project(id) | Scope::Milestone { of: id, .. } if *id == p
+                    );
+                if remove {
+                    *self.setting_revisions.entry(key.clone()).or_default() += 1;
+                }
+                !remove
             });
             self.milestones.remove(&p);
             self.channels.remove(&p);

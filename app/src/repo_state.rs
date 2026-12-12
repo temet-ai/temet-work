@@ -2,7 +2,7 @@
 //! not carry, and the issues the repository closed in the last week.
 
 use serde_json::Value;
-use temet_work_core::Reply;
+use temet_work_core::{Reply, version::Version};
 
 /// An issue the repository closed this week.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub struct RepoFacts {
     pub milestones: Vec<(u64, String)>,
     /// The issues closed in the last week.
     pub done: Vec<ClosedIssue>,
+    pub(crate) versions: std::collections::BTreeMap<u64, Version>,
 }
 
 impl RepoFacts {
@@ -54,6 +55,20 @@ impl RepoFacts {
                 })
             })
             .collect();
-        Some(Self { milestones, done })
+        let versions = ["issues", "closed"]
+            .into_iter()
+            .flat_map(|key| state[key].as_array().into_iter().flatten())
+            .filter_map(|issue| {
+                Some((
+                    issue["number"].as_u64()?,
+                    serde_json::from_value(issue["version"].clone()).ok()?,
+                ))
+            })
+            .collect();
+        Some(Self {
+            milestones,
+            done,
+            versions,
+        })
     }
 }

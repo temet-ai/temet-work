@@ -1,6 +1,6 @@
 //! Reconnect a failed store follower from the last page delivered to the loop.
 
-use store::contract::{Cursor, Follower, Page};
+use store::contract::{Cursor, Follower, Update};
 use tokio::sync::mpsc;
 
 use crate::daemon::Input;
@@ -23,14 +23,22 @@ impl Reader {
         })
     }
 
-    async fn next(&mut self) -> Result<Page, String> {
+    async fn next(&mut self) -> Result<Update, String> {
         if self.follower.is_none() {
             self.follower = Some(self.keep.follow(self.from)?);
         }
-        match self.follower.as_mut().expect("opened above").next().await {
-            Ok(page) => {
-                self.from = page.next;
-                Ok(page)
+        match self
+            .follower
+            .as_mut()
+            .expect("opened above")
+            .next_update()
+            .await
+        {
+            Ok(update) => {
+                if let Update::Events(page) = &update {
+                    self.from = page.next;
+                }
+                Ok(update)
             }
             Err(e) => {
                 self.follower = None;
@@ -50,7 +58,7 @@ pub(crate) fn start(keep: Keep, from: Cursor, tx: mpsc::Sender<Input>) -> Result
                 result = reader.next() => result,
             };
             match result {
-                Ok(page) => {
+                Ok(update) => {
                     if retry.succeeded(crate::daemon::now_ms(), 0)
                         && tx
                             .send(Input::Problem {
@@ -62,8 +70,23 @@ pub(crate) fn start(keep: Keep, from: Cursor, tx: mpsc::Sender<Input>) -> Result
                     {
                         return;
                     }
-                    let last = page.unread.is_some();
-                    if tx.send(Input::Followed(page)).await.is_err() || last {
+                    let (input, last) = match update {
+                        Update::Events(page) => {
+                            let last = page.unread.is_some();
+                            (Input::Followed(page), last)
+                        }
+                        Update::Progress {
+                            origin,
+                            transitions,
+                        } => (
+                            Input::Progress {
+                                origin,
+                                transitions,
+                            },
+                            false,
+                        ),
+                    };
+                    if tx.send(input).await.is_err() || last {
                         return;
                     }
                 }
@@ -97,7 +120,7 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
-    use store::contract::{Call, Store, StoreError};
+    use store::contract::{Call, Page, Store, StoreError};
     use temet_work_core::{Batch, Loaded};
 
     struct BrokenFollower(VecDeque<Result<Page, StoreError>>);
@@ -171,10 +194,12 @@ mod tests {
             ),
         ]);
         let mut reader = Reader::new(Keep::store(pages.clone()), Cursor::default()).unwrap();
-        assert_eq!(reader.next().await.unwrap().next, first);
+        assert!(matches!(reader.next().await.unwrap(), Update::Events(page) if page.next == first));
         assert!(reader.next().await.is_err());
         assert!(reader.next().await.is_err());
-        assert_eq!(reader.next().await.unwrap().next, second);
+        assert!(
+            matches!(reader.next().await.unwrap(), Update::Events(page) if page.next == second)
+        );
         assert_eq!(
             *pages.opened.lock().unwrap(),
             [Cursor::default(), first, first]

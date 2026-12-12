@@ -17,6 +17,7 @@ use temet_work_core::{Command, Reply};
 use super::{Milestone, PreviewFacts, Project, RunFacts};
 use crate::components::lists::issue_line::Moving;
 use crate::components::lists::work_line::WorkFacts;
+use crate::components::motion::clock;
 use crate::composites::issues::issue_table::IssueSummary;
 use crate::composites::milestones::filter_bar::FilterFacts;
 use crate::list_state::{
@@ -34,9 +35,11 @@ pub const ASK_TIMES: u32 = 12;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct MoveState {
     id: String,
+    version: temet_work_core::version::Version,
     pub target: SharedString,
     pub state: Moving,
     repeats: u32,
+    finished: bool,
 }
 
 /// What the list holds between frames.
@@ -49,7 +52,6 @@ pub(super) struct ListState {
     pub read_for: Option<SharedString>,
     pub panel_open: bool,
     pub moves: HashMap<SharedString, MoveState>,
-    pub writes: u64,
 }
 
 /// The rows a card shows, in its place in the reach window.
@@ -473,18 +475,43 @@ impl Project {
         let Some(project) = self.list_project() else {
             return;
         };
-        let id = format!("move-{issue}-{}", self.list.writes);
-        self.list.writes += 1;
+        let Some(version) = self.list.repo.versions.get(&issue).cloned() else {
+            self.sent(Err(
+                "the repository has not returned this issue's version".into()
+            ));
+            return;
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static MOVE_ID: AtomicU64 = AtomicU64::new(0);
+        let id = format!(
+            "move-{}-{}-{}-{issue}",
+            std::process::id(),
+            clock::epoch_ms(cx),
+            MOVE_ID.fetch_add(1, Ordering::Relaxed)
+        );
         self.list.moves.insert(
             key.clone(),
             MoveState {
                 id: id.clone(),
+                version,
                 target: target.clone(),
                 state: Moving::Pending,
                 repeats: 0,
+                finished: false,
             },
         );
         self.ask_move(key.clone(), project.0, issue, milestone, cx);
+    }
+
+    pub(super) fn move_progress(&mut self, id: &str, result: &Result<(), String>) -> bool {
+        let Some(moving) = self.list.moves.values_mut().find(|moving| moving.id == id) else {
+            return false;
+        };
+        moving.finished = true;
+        if let Err(why) = result {
+            moving.state = Moving::Failed(why.clone().into());
+        }
+        true
     }
 
     fn ask_move(
@@ -495,21 +522,27 @@ impl Project {
         milestone: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self
+        let Some(moving) = self
             .list
             .moves
             .get(&key)
-            .filter(|m| m.state == Moving::Pending)
-            .map(|m| m.id.clone())
+            .filter(|m| m.state == Moving::Pending && !m.finished)
         else {
             return;
         };
         let command = Command::Write {
+            guard: temet_work_core::version::Guard {
+                expect: Some(moving.version.clone()),
+                force: false,
+            },
             repo: repo.clone(),
-            id,
+            id: moving.id.clone(),
             write: Write::Move { issue, milestone },
         };
         self.ask(command, cx, move |page, answer, cx| {
+            let Some(state) = page.list.moves.get_mut(&key) else {
+                return;
+            };
             let failed = match answer {
                 Err(why) => Some(why),
                 Ok(text) => match serde_json::from_str::<Reply>(&text) {
@@ -520,12 +553,12 @@ impl Project {
                     Ok(Reply::Write {
                         progress: Progress::Done { .. },
                         ..
-                    }) => return,
+                    }) => {
+                        state.finished = true;
+                        return;
+                    }
                     _ => None,
                 },
-            };
-            let Some(state) = page.list.moves.get_mut(&key) else {
-                return;
             };
             if let Some(why) = failed {
                 state.state = Moving::Failed(why.into());

@@ -794,6 +794,7 @@ pub fn at_stop(workflow: &IssueWorkflow, steps: &[IssueStep]) -> bool {
 /// cleared so it runs on to the end; `expect` is the kept workflow's `at_ms`.
 pub fn switch_command(workflow: &IssueWorkflow, stopped: bool, now_ms: u64) -> Command {
     Command::SetWorkflow {
+        force: false,
         issue: workflow.issue.clone(),
         stages: workflow.stages.clone(),
         planned: workflow.planned,

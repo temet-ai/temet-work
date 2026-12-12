@@ -288,9 +288,35 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
         loaded(store.as_ref())? == World::default(),
         "an empty store loads something",
     )?;
-    let events = batches();
+    let mut events = batches();
+    use temet_work_core::settings::{Scope, Value};
+    let set = Event::SettingSet {
+        scope: Scope::Global,
+        role: None,
+        key: "sync_every".into(),
+        value: Value::Number(30),
+        by: "person".into(),
+    };
+    events[2].push(set.clone());
+    events.last_mut().expect("the last batch").extend([
+        Event::SettingUnset {
+            scope: Scope::Global,
+            role: None,
+            key: "sync_every".into(),
+            by: "person".into(),
+        },
+        set,
+        Event::WriteAsked {
+            repo: "fake:ankh-morpork/watch".into(),
+            id: "vimes-12".into(),
+            write: temet_work_core::write::Write::Labels {
+                issue: 12,
+                labels: vec!["watch".into()],
+            },
+        },
+    ]);
     let (_, before_last) = made(events[..events.len() - 1].to_vec());
-    let (mut first, whole) = made(events);
+    let (mut first, whole) = made(events.clone());
     let last = first.pop().expect("a last batch");
     let mut rest = first.split_off(1);
     block_on(store.commit(first)).map_err(|e| format!("a commit failed: {e}"))?;
@@ -327,7 +353,7 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
         loaded(again.as_ref())? == whole,
         "an empty batch changed what is kept",
     )?;
-    reads(again.as_ref())
+    reads(again.as_ref(), events)
 }
 
 /// Note `n` on watch#12, by a person: the first says the oil is watered, the
@@ -699,7 +725,7 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     let run = |host: &mut Host, command: Command| -> Result<(), String> {
         match host.record_command(1_700_000_001_000, None, &command) {
-            Some(Ok(temet_work_core::Reply::Refused { why })) => Err(why),
+            Some(Ok(temet_work_core::Reply::Refused { why, .. })) => Err(why),
             Some(Ok(_)) => Ok(()),
             Some(Err(why)) => Err(why),
             None => Err("not a record command".into()),
@@ -1298,8 +1324,8 @@ fn all_after(
 
 /// The reads of kept events, on a store that holds every batch of
 /// [`batches`].
-fn reads(store: &dyn Store) -> Result<(), String> {
-    let (made, _) = made(batches());
+fn reads(store: &dyn Store, events: Vec<Vec<Event>>) -> Result<(), String> {
+    let (made, _) = made(events);
     let want: Vec<(u64, Event, Stream)> = made
         .iter()
         .flat_map(|b| {
@@ -1563,6 +1589,20 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         names.len() == 2 && !names.contains(""),
         &format!("the events do not name the two daemons that committed them: {names:?}"),
     )?;
+
+    let transitions = vec![temet_work_core::follow::CommandProgress::pending(
+        "carrot-1".into(),
+    )];
+    block_on(holder.notify_progress(transitions.clone()))
+        .map_err(|e| format!("progress relay failed: {e}"))?;
+    let notice =
+        block_on(follower.next_update()).map_err(|e| format!("following progress: {e}"))?;
+    ensure(
+        matches!(notice, crate::contract::Update::Progress { origin, transitions: got }
+        if origin == holder.daemon() && got == transitions),
+        "the notice lost its origin or transitions",
+    )?;
+    drop(follower);
 
     let end = page.next;
     if harness.write_unread(&twelve, "Boiled") {

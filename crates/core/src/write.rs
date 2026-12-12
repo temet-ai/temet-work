@@ -565,6 +565,9 @@ pub struct WriteRecord {
     pub progress: Progress,
     /// When it was asked for; 0 when the event had no time.
     pub asked_ms: u64,
+    /// The reservation sequence of the object, if this write edits one.
+    #[serde(default)]
+    pub reservation: u64,
     /// When it finished, done or failed.
     pub finished_ms: Option<u64>,
 }
@@ -886,6 +889,7 @@ mod tests {
             .events(
                 None,
                 &Command::Write {
+                    guard: Default::default(),
                     repo: "ankh-morpork/watch".into(),
                     id: "img-exact".into(),
                     write: valid_exact,
@@ -1099,6 +1103,7 @@ mod tests {
                 .events(
                     None,
                     &Command::Write {
+                        guard: Default::default(),
                         repo: "ankh-morpork/watch".into(),
                         id: "refused-id".into(),
                         write,
@@ -1171,6 +1176,7 @@ mod tests {
             alt: Some("boots".into()),
         };
         let cmd = Command::Write {
+            guard: Default::default(),
             repo: "ankh-morpork/watch".into(),
             id: "img-1".into(),
             write: img.clone(),
@@ -1213,6 +1219,7 @@ mod tests {
             .events(
                 None,
                 &Command::Write {
+                    guard: Default::default(),
                     repo: "ankh-morpork/watch".into(),
                     id: "img-conflict".into(),
                     write: img.clone(),

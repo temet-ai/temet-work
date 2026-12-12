@@ -542,7 +542,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
     };
     assert_eq!(author(&w).as_deref(), Some("opus"));
     let set = |role: Option<Role>, value: &str| Command::Set {
-        expect: None,
+        guard: crate::version::Guard::FORCE,
         target: Target::Issue(issue.clone()),
         role,
         key: "runtime".into(),
@@ -1498,7 +1498,7 @@ fn unread(key: &str, level: &str) -> String {
 
 fn set_command(target: &str, key: &str, value: &str) -> Command {
     Command::Set {
-        expect: None,
+        guard: crate::version::Guard::FORCE,
         target: Target::parse(target),
         role: None,
         key: key.into(),
@@ -1508,6 +1508,7 @@ fn set_command(target: &str, key: &str, value: &str) -> Command {
 
 fn unset_command(target: &str, key: &str) -> Command {
     Command::Unset {
+        guard: crate::version::Guard::FORCE,
         target: Target::parse(target),
         role: None,
         key: key.into(),

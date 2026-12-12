@@ -264,11 +264,25 @@ pub fn matches_words(text: &str, words: &str) -> bool {
         .all(|w| text.contains(&w.to_lowercase()))
 }
 
+/// The next update from a shared store.
+pub enum Update {
+    Events(Page),
+    Progress {
+        origin: String,
+        transitions: Vec<temet_work_core::follow::CommandProgress>,
+    },
+}
+
 /// A reader that follows the kept events of some kinds as they are committed.
 pub trait Follower: Send {
     /// The next events of its kinds after its cursor, waiting until there is
     /// at least one; its cursor moves past them.
     fn next(&mut self) -> Call<'_, Result<Page, StoreError>>;
+
+    /// The next event page or transient notice, without moving the event cursor for notices.
+    fn next_update(&mut self) -> Call<'_, Result<Update, StoreError>> {
+        Box::pin(async { self.next().await.map(Update::Events) })
+    }
 }
 
 /// Where temet-work keeps its events and objects; the daemon's writer task is
@@ -685,6 +699,15 @@ pub trait Store: Send + Sync {
         Err(StoreError(
             "this store is one daemon's alone: nothing follows its events".into(),
         ))
+    }
+
+    /// Broadcasts transient command progress. An empty batch signals a gap.
+    fn notify_progress(
+        &self,
+        transitions: Vec<temet_work_core::follow::CommandProgress>,
+    ) -> Call<'_, Result<(), StoreError>> {
+        let _ = transitions;
+        Box::pin(async { Ok(()) })
     }
 
     /// Takes the claim on `on` for this handle's daemon when it is free or

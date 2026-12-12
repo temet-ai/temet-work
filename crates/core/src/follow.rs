@@ -74,6 +74,9 @@ pub struct StageCount {
 /// An open issue with an agent on it, or one a person stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtWork {
+    /// The revision of the issue shown here.
+    #[serde(default)]
+    pub version: u64,
     /// `project#key`.
     pub id: String,
     /// Its title.
@@ -110,6 +113,88 @@ pub struct ProjectSummary {
     pub waiting: Vec<Decision>,
 }
 
+/// A command transition, correlated with the sender's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandProgress {
+    pub id: String,
+    #[serde(flatten)]
+    pub state: CommandState,
+}
+
+/// The progress all followers may see. Refusal details contain no command arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CommandState {
+    Pending,
+    Done,
+    Refused {
+        why: String,
+        #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+        conflict: Option<crate::reply::Conflict>,
+    },
+}
+
+impl CommandProgress {
+    /// Begins a command.
+    pub fn pending(id: String) -> Self {
+        Self {
+            id,
+            state: CommandState::Pending,
+        }
+    }
+
+    /// Closes a command after its result is committed.
+    pub fn finished(id: String, reply: &crate::Reply) -> Option<Self> {
+        let state = match reply {
+            crate::Reply::Refused { conflict, .. } => CommandState::Refused {
+                why: if conflict.is_some() {
+                    "the record changed since it was read"
+                } else {
+                    "the command was refused"
+                }
+                .into(),
+                conflict: conflict.clone(),
+            },
+            crate::Reply::Write {
+                progress: crate::write::Progress::Pending,
+                ..
+            } => return None,
+            _ => CommandState::Done,
+        };
+        Some(Self { id, state })
+    }
+
+    /// Closes a command whose batch could not be committed.
+    pub fn discarded(id: String) -> Self {
+        Self::refused(id, "the store did not keep the command")
+    }
+
+    /// Closes a mirror write at the service result.
+    pub fn mirror(event: &crate::Event) -> Option<Self> {
+        match event {
+            crate::Event::WriteDone { id, .. } => Some(Self {
+                id: id.clone(),
+                state: CommandState::Done,
+            }),
+            crate::Event::WriteFailed { id, .. } => Some(Self::refused(
+                id.clone(),
+                "the repository service failed the write",
+            )),
+            _ => None,
+        }
+    }
+
+    fn refused(id: String, why: &str) -> Self {
+        Self {
+            id,
+            state: CommandState::Refused {
+                why: why.into(),
+                conflict: None,
+            },
+        }
+    }
+}
+
 /// An open issue as a followed project sends it: the view's issue with its notes, messages,
 /// reviews, checks, person checks and use left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +210,9 @@ pub struct IssueLine {
 /// What a followed issue adds to its line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueDetail {
+    /// The revision of the issue shown here.
+    #[serde(default)]
+    pub version: u64,
     /// The effective settings for its stage roles.
     #[serde(default)]
     pub choices: Vec<crate::role_choice::RoleChoice>,
@@ -263,6 +351,7 @@ impl Snapshot {
                 .filter(|d| d.issue == issue.id)
                 .collect();
             put(Item::Detail(Box::new(IssueDetail {
+                version: issue.version,
                 id: issue.id.clone(),
                 stages: issue.stages.clone(),
                 choices: issue.choices.clone(),
@@ -454,6 +543,7 @@ fn open(d: &Decision) -> bool {
 /// An issue as the summary names it at work: only what it holds.
 fn thin(at: &AtWork) -> Issue {
     Issue {
+        version: at.version,
         choices: Vec::new(),
         offers: Vec::new(),
         id: at.id.clone(),
@@ -513,6 +603,7 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
                 .map(|a| a.id.clone())
                 .collect();
             (!agents.is_empty() || i.stopped.is_some()).then(|| AtWork {
+                version: i.version,
                 id: i.id.clone(),
                 title: i.title.clone(),
                 stage: i.stage.clone(),

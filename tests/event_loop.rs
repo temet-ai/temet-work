@@ -88,10 +88,11 @@ fn start_every(
     parts: Vec<Box<dyn Part>>,
     keep: temet_work::Keep,
     every_ms: u64,
-) {
+) -> tokio::sync::mpsc::Sender<temet_work::daemon::Input> {
     let host = Host::new(world, parts);
     let mut daemon = Daemon::new(host, keep, now_ms);
     daemon.view_every(every_ms);
+    let inbox = daemon.inbox();
     let listener = socket::bind(at).expect("bind");
     daemon.take_requests(socket::listen_on_with(
         listener,
@@ -109,10 +110,12 @@ fn start_every(
         let _ = runtime.block_on(daemon.run());
     });
     ready.recv().expect("runtime ready");
+    inbox
 }
 
 fn request(command: Command) -> Request {
     Request {
+        client_id: None,
         by: None,
         secret: None,
         person: Some(PERSON.into()),
@@ -290,6 +293,15 @@ fn watch(at: &Path) -> BufReader<UnixStream> {
 
 /// Reads one line from `follower` within `wait`, or `None`.
 fn line_within(follower: &mut BufReader<UnixStream>, wait: Duration) -> Option<String> {
+    loop {
+        let line = raw_line(follower, wait)?;
+        if !line.starts_with(r#"{"reply":"progress","#) {
+            return Some(line);
+        }
+    }
+}
+
+fn raw_line(follower: &mut BufReader<UnixStream>, wait: Duration) -> Option<String> {
     follower
         .get_ref()
         .set_read_timeout(Some(wait))
@@ -353,6 +365,109 @@ fn ask_summary(
         panic!("{answer}")
     };
     changes
+}
+
+fn both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view() {
+    use temet_work_core::follow::{CommandProgress, CommandState};
+    use temet_work_core::settings::Target;
+    use temet_work_core::version::{Guard, Target as RecordTarget};
+    let at = path("progress");
+    let inbox = start_every(
+        &at,
+        World::default(),
+        vec![],
+        temet_work::Keep::nothing(),
+        10_000,
+    );
+    let mut whole = watch(&at);
+    let (mut brief, _, _) = summary(&at);
+    let (reply, _) = timed(
+        &at,
+        Command::Version {
+            target: RecordTarget::Setting {
+                target: Target::Global,
+                role: None,
+                key: "sync_every".into(),
+            },
+        },
+    );
+    let Reply::Version { version: seen } = reply else {
+        panic!("{reply:?}");
+    };
+    let set = |id: &str, value: &str| {
+        let mut request = request(Command::Set {
+            guard: Guard {
+                expect: Some(seen.clone()),
+                force: false,
+            },
+            target: Target::Global,
+            role: None,
+            key: "sync_every".into(),
+            value: value.into(),
+        });
+        request.client_id = Some(id.into());
+        socket::send(&at, &request).unwrap()
+    };
+    let Reply::Applied {
+        version: current, ..
+    } = set("vimes-7", "30")
+    else {
+        panic!("first set");
+    };
+    assert!(matches!(
+        set("carrot-7", "60"),
+        Reply::Refused {
+            conflict: Some(_),
+            ..
+        }
+    ));
+    for follower in [&mut whole, &mut brief] {
+        let mut progress = Vec::<CommandProgress>::new();
+        for _ in 0..4 {
+            let line = raw_line(follower, Duration::from_secs(1)).expect("ordered progress");
+            let Reply::Progress {
+                progress: transition,
+            } = serde_json::from_str(&line).unwrap()
+            else {
+                panic!("an intervening frame: {line}");
+            };
+            progress.push(transition);
+        }
+        assert_eq!(
+            progress.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["vimes-7", "vimes-7", "carrot-7", "carrot-7"]
+        );
+        assert_eq!(progress[0].state, CommandState::Pending);
+        assert_eq!(progress[1].state, CommandState::Done);
+        assert_eq!(progress[2].state, CommandState::Pending);
+        assert_eq!(
+            raw_line(follower, QUIET),
+            None,
+            "the read and idle interval send no progress"
+        );
+        assert!(matches!(&progress[3].state,
+            CommandState::Refused { conflict: Some(conflict), .. } if conflict.current == current));
+    }
+    #[cfg(feature = "store")]
+    {
+        inbox
+            .blocking_send(temet_work::daemon::Input::Problem {
+                key: "store-follow",
+                why: Some("listener lost".into()),
+            })
+            .unwrap();
+        for follower in [&mut whole, &mut brief] {
+            follower.get_ref().set_read_timeout(Some(AT_ONCE)).unwrap();
+            let mut line = String::new();
+            assert_eq!(
+                follower
+                    .read_line(&mut line)
+                    .expect("a gap closes the connection"),
+                0
+            );
+        }
+    }
+    drop(inbox);
 }
 
 fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view() {
@@ -646,6 +761,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
         ])
     };
     let set = |runs: bool, at_ms: u64| Command::SetWorkflow {
+        force: true,
         issue: six.clone(),
         stages: stages(),
         planned: true,
@@ -657,8 +773,9 @@ fn a_follower_hears_a_workflow_another_client_set() {
     let (reply, _) = timed(&at, set(true, 20));
     assert_eq!(
         reply,
-        Reply::Done {
-            text: "the workflow of ankh#6 is kept".into()
+        Reply::Applied {
+            text: "the workflow of ankh#6 is kept".into(),
+            version: temet_work_core::version::Version::Revision(20),
         }
     );
     let kept = IssueWorkflow {
@@ -679,11 +796,24 @@ fn a_follower_hears_a_workflow_another_client_set() {
         }),
         "{heard:?}"
     );
-    let (reply, _) = timed(&at, set(false, 10));
-    let Reply::Done { text } = reply else {
-        panic!("{reply:?}")
-    };
-    assert!(text.contains("nothing changed"), "{text}");
+    let mut stale = set(false, 30);
+    stale
+        .set_guard(temet_work_core::version::Guard {
+            expect: Some(temet_work_core::version::Version::Revision(0)),
+            force: false,
+        })
+        .unwrap();
+    let (reply, _) = timed(&at, stale);
+    assert!(
+        matches!(
+            reply,
+            Reply::Refused {
+                conflict: Some(_),
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
     assert_eq!(line_within(&mut follower, QUIET), None);
     let (read, _) = timed(
         &at,
@@ -744,7 +874,7 @@ fn a_follower_hears_a_step_another_client_started() {
         .collect();
     assert!(heard.contains(&reply), "{heard:?}");
     let (refused, _) = timed(&at, start("pseudopolis"));
-    let Reply::Refused { why } = refused else {
+    let Reply::Refused { why, .. } = refused else {
         panic!("{refused:?}")
     };
     assert!(why.contains("step 1"), "{why}");
@@ -879,7 +1009,7 @@ fn a_follower_hears_a_record_another_client_set() {
     assert_eq!(heard, reply);
     assert_eq!(line_within(&mut follower, QUIET), None);
     let (refused, _) = timed(&at, set_milestones(Some(0)));
-    let Reply::Refused { why } = refused else {
+    let Reply::Refused { why, .. } = refused else {
         panic!("{refused:?}")
     };
     assert!(why.contains("at version 1, not 0"), "{why}");
@@ -907,7 +1037,7 @@ fn a_daemon_with_no_store_refuses_a_record_it_could_not_read_back() {
         },
     ] {
         let (reply, _) = timed(&at, command);
-        let Reply::Refused { why } = reply else {
+        let Reply::Refused { why, .. } = reply else {
             panic!("{reply:?}")
         };
         assert!(why.contains("keeps no store"), "{why}");
@@ -1018,7 +1148,7 @@ fn an_archived_agents_issue_is_read_once_before_resume_is_validated() {
                 agent: AgentId::new(id),
             },
         );
-        let Reply::Refused { why } = reply else {
+        let Reply::Refused { why, .. } = reply else {
             panic!("{reply:?}")
         };
         assert!(
@@ -1056,6 +1186,7 @@ fn a_follower_gets_one_view_per_change() {
         a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes,
         a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
         two_followers_share_the_one_view_built_for_the_change,
+        both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view,
         a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view,
         a_saved_configuration_reaches_a_follower_without_a_restart,
         a_changed_reading_sends_a_new_view_with_no_event,

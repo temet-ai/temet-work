@@ -64,6 +64,7 @@ pub struct Pending {
     /// What the daemon learned about the process that sent it.
     pub peer: Peer,
     reply: Sender<Reply>,
+    pub(crate) progress_id: Option<String>,
 }
 
 impl Pending {
@@ -76,6 +77,7 @@ impl Pending {
                 request,
                 peer,
                 reply,
+                progress_id: None,
             },
             replies,
         )
@@ -221,16 +223,18 @@ fn accept_local(
                 Arc::clone(&person),
             );
             std::thread::spawn(move || {
+                let mut stream = stream;
                 let Ok(read) = stream.try_clone() else { return };
                 serve(
                     BufReader::new(read),
-                    stream,
+                    &mut stream,
                     &person,
                     false,
                     &build,
                     &tx,
                     views,
                 );
+                let _ = stream.shutdown(std::net::Shutdown::Both);
             });
         }
     });
@@ -328,7 +332,7 @@ fn accept_tcp(
 /// `within` and [`HELLO_LIMIT`], or it closes with nothing sent; a client at another
 /// build gets the relay's refusal. Each request is judged by [`peer_of`], as relayed.
 fn serve_tcp(
-    stream: TcpStream,
+    mut stream: TcpStream,
     token: &Path,
     person: &Path,
     within: Duration,
@@ -360,13 +364,17 @@ fn serve_tcp(
     if hello.build.as_deref() != Some(build) {
         let why = other_build(hello.host.as_deref(), hello.build.as_deref(), build);
         let _ = first_line(&mut reader, within, usize::MAX);
-        if let Ok(text) = serde_json::to_string(&Reply::Refused { why }) {
+        if let Ok(text) = serde_json::to_string(&Reply::Refused {
+            conflict: None,
+            why,
+        }) {
             let mut writer = stream;
             let _ = writeln!(writer, "{text}");
         }
         return;
     }
-    serve(reader, stream, person, true, build, tx, views);
+    serve(reader, &mut stream, person, true, build, tx, views);
+    let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
 /// The first line `reader` sends within `within`, without its newline: `None`
@@ -418,10 +426,9 @@ fn other_build(host: Option<&str>, build: Option<&str>, daemon: &str) -> String 
 /// already written. A slow follower gets the latest view, and is let go if it misses news.
 fn follow(
     writer: &mut impl Write,
-    (mut views, mut news): (
-        tokio::sync::watch::Receiver<Option<Arc<str>>>,
-        tokio::sync::broadcast::Receiver<Arc<str>>,
-    ),
+    mut views: tokio::sync::watch::Receiver<Option<Arc<str>>>,
+    mut news: tokio::sync::broadcast::Receiver<Arc<str>>,
+    mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
     sent: String,
 ) {
     use tokio::sync::broadcast::error::RecvError;
@@ -435,6 +442,10 @@ fn follow(
         let next = temet_work_core::work::block_on(async {
             tokio::select! {
                 biased;
+                line = progress.recv() => match line {
+                    Ok(Some(line)) => Next::News(line),
+                    _ => Next::Gone,
+                },
                 heard = news.recv() => match heard {
                     Ok(line) => Next::News(line),
                     Err(RecvError::Lagged(_) | RecvError::Closed) => Next::Gone,
@@ -469,15 +480,28 @@ fn follow(
 /// `None` when the loop has stopped.
 fn ask(mut request: Request, relayed: bool, person: &Path, tx: &Sender<Pending>) -> Option<Reply> {
     request.relayed |= relayed;
+    if request.command.changes() && request.client_id.is_none() {
+        match crate::cli::fresh_id() {
+            Ok(id) => request.client_id = Some(id),
+            Err(why) => {
+                return Some(Reply::Refused {
+                    why,
+                    conflict: None,
+                });
+            }
+        }
+    }
     let (reply, answered) = mpsc::channel();
     let peer = peer_of(&request, person);
     tx.send(Pending {
         request,
         peer,
         reply,
+        progress_id: None,
     })
     .ok()?;
     Some(answered.recv().unwrap_or(Reply::Refused {
+        conflict: None,
         why: "the daemon stopped before it answered".into(),
     }))
 }
@@ -503,15 +527,16 @@ fn serve(
             Err(e) => match serde_json::from_str::<Question>(&line) {
                 Ok(Question::Build) => Reply::Done { text: build.into() },
                 Err(_) => Reply::Refused {
+                    conflict: None,
                     why: format!("not a request: {e}"),
                 },
             },
             Ok(request) => {
                 if request.command == temet_work_core::Command::Watch {
-                    following = views.as_ref().map(|v| (v.follow(), v.news()));
+                    following = views.as_ref().map(|v| (v.follow(), v.news(), v.progress()));
                 }
                 if request.command == temet_work_core::Command::WatchSummary {
-                    summary = views.as_ref().map(crate::daemon::Views::summary);
+                    summary = views.as_ref().map(|v| (v.summary(), v.progress()));
                 }
                 let Some(reply) = ask(request, relayed, person, tx) else {
                     return;
@@ -525,15 +550,15 @@ fn serve(
         if writeln!(&mut writer, "{text}").is_err() {
             return;
         }
-        if let (Some(following), Reply::View { .. }) = (following, &reply) {
-            follow(&mut writer, following, text);
+        if let (Some((views, news, progress)), Reply::View { .. }) = (following, &reply) {
+            follow(&mut writer, views, news, progress, text);
             return;
         }
-        if let (Some(snapshots), Reply::Changed { changes, .. }) = (summary, &reply) {
+        if let (Some((snapshots, progress)), Reply::Changed { changes, .. }) = (summary, &reply) {
             let mut sent = Snapshot::default();
             sent.apply(changes);
             let mut asker = |request: Request| ask(request, relayed, person, tx);
-            follow_summary(&mut writer, lines, snapshots, sent, &mut asker);
+            follow_summary(&mut writer, lines, snapshots, progress, sent, &mut asker);
             return;
         }
     }
@@ -553,6 +578,7 @@ fn write_changed(
 
 /// What a connection that sent `watch_summary` hears and sends after its first answer.
 enum Heard {
+    Progress(Arc<str>),
     /// The daemon built a newer snapshot.
     Snapshot(Arc<Snapshot>),
     /// A request line.
@@ -568,6 +594,7 @@ fn follow_summary(
     writer: &mut impl Write,
     lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
     mut snapshots: tokio::sync::watch::Receiver<Option<Arc<Snapshot>>>,
+    mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
     mut sent: Snapshot,
     ask: &mut dyn FnMut(Request) -> Option<Reply>,
 ) {
@@ -585,6 +612,10 @@ fn follow_summary(
         let heard = temet_work_core::work::block_on(async {
             tokio::select! {
                 biased;
+                line = progress.recv() => match line {
+                    Ok(Some(line)) => Heard::Progress(line),
+                    _ => Heard::Gone,
+                },
                 line = read.recv() => line.map_or(Heard::Gone, Heard::Line),
                 changed = snapshots.changed() => match changed {
                     Ok(()) => snapshots
@@ -597,6 +628,11 @@ fn follow_summary(
         });
         match heard {
             Heard::Gone => return,
+            Heard::Progress(line) => {
+                if writeln!(writer, "{line}").is_err() {
+                    return;
+                }
+            }
             Heard::Snapshot(snapshot) => {
                 let changes = sent.diff(&snapshot.heard_by(&following));
                 if !changes.is_empty()
@@ -606,7 +642,10 @@ fn follow_summary(
                 }
             }
             Heard::Line(line) => {
-                let refuse = |why: String| Reply::Refused { why };
+                let refuse = |why: String| Reply::Refused {
+                    conflict: None,
+                    why,
+                };
                 let reply = match serde_json::from_str::<Request>(&line) {
                     Ok(request) => match request.command.clone() {
                         temet_work_core::Command::Follow { what } => {
@@ -1134,7 +1173,10 @@ pub fn relay(
     };
     let reply = match refusal {
         Some(why) => {
-            let refusal = Reply::Refused { why };
+            let refusal = Reply::Refused {
+                conflict: None,
+                why,
+            };
             serde_json::to_string(&refusal).map_err(|e| e.to_string())? + "\n"
         }
         None => exchange(&stream, &mut replies, &relayed(line.trim_end()))?,
@@ -1195,21 +1237,67 @@ pub fn send(path: &Path, request: &Request) -> Result<Reply, String> {
 pub const ANSWER_LOST: &str =
     "the temet-work daemon took the request and closed the connection before it answered";
 
+/// The line front ends show for a refused command.
+pub fn refusal_text(why: &str, conflict: Option<&temet_work_core::reply::Conflict>) -> String {
+    match conflict {
+        Some(conflict) => format!("changed (current version {}): {why}", conflict.current),
+        None => why.into(),
+    }
+}
+
+/// Reads a guarded command's baseline over the same transport, then sends it once.
+pub fn send_prepared(
+    request: &Request,
+    mut send: impl FnMut(&Request) -> Result<Reply, String>,
+) -> Result<Reply, String> {
+    use temet_work_core::version::Guard;
+    let mut request = request.clone();
+    if request.command.version_target().is_some() && request.client_id.is_none() {
+        request.client_id = Some(crate::cli::fresh_id()?);
+    }
+    if let (
+        Some(target),
+        Some(Guard {
+            expect: None,
+            force: false,
+        }),
+    ) = (request.command.version_target(), request.command.guard())
+    {
+        let read = Request {
+            command: temet_work_core::Command::Version { target },
+            client_id: None,
+            ..request.clone()
+        };
+        let version = match send(&read)? {
+            Reply::Version { version } => version,
+            refused @ Reply::Refused { .. } => return Ok(refused),
+            _ => return Err("the daemon did not give the record's version".into()),
+        };
+        request.command.set_guard(Guard {
+            expect: Some(version),
+            force: false,
+        })?;
+    }
+    send(&request)
+}
+
 /// Sends `request` through `transport`. A note is sent once more with the same id
 /// after a lost answer ([`ANSWER_LOST`]); if that fails too, the error names the id
 /// to give `temet-work note --id`.
 pub fn send_request(transport: &dyn Transport, request: &Request) -> Result<Reply, String> {
-    let temet_work_core::Command::Note { id, .. } = &request.command else {
-        return transport.send(request);
-    };
-    match transport.send(request) {
-        Err(e) if e.starts_with(ANSWER_LOST) => transport.send(request),
-        sent => sent,
-    }
-    .map_err(|e| {
-        format!(
-            "{e}; the note's id is {id}: give --id {id} when you send it again, so it is recorded once"
-        )
+    send_prepared(request, |request| {
+        let temet_work_core::Command::Note { id, .. } = &request.command else {
+            return transport.send(request);
+        };
+        match transport.send(request) {
+            Err(e) if e.starts_with(ANSWER_LOST) => transport.send(request),
+            sent => sent,
+        }
+        .map_err(|e| {
+            format!(
+                "{e}; the note's id is {id}: give --id {id} when you send it again, so it is recorded once"
+            )
+        })
     })
 }
 
@@ -1309,6 +1397,7 @@ impl Answered {
             Self::Later(work) => work(),
             Self::Future(future) => temet_work_core::work::block_on(future),
             Self::Waiting { .. } => Reply::Refused {
+                conflict: None,
                 why: "the command waits on work the daemon runs apart".into(),
             },
         }
@@ -1346,7 +1435,10 @@ fn read_issue_first(
         now_ms,
         performed,
         Box::new(move |host, now_ms, result| match result {
-            Err(why) if why != no_part => Ok(Answered::now(Reply::Refused { why })),
+            Err(why) if why != no_part => Ok(Answered::now(Reply::Refused {
+                conflict: None,
+                why,
+            })),
             _ => answer_here(host, now_ms, &request, &peer).map(Answered::now),
         }),
     )
@@ -1399,7 +1491,12 @@ pub fn answer_or_defer(
     request: &Request,
     peer: &Peer,
 ) -> Result<Answered, String> {
-    let refused = |why| Ok(Answered::now(Reply::Refused { why }));
+    let refused = |why| {
+        Ok(Answered::now(Reply::Refused {
+            conflict: None,
+            why,
+        }))
+    };
     if matches!(
         request.command,
         temet_work_core::Command::ReadRepo { .. } | temet_work_core::Command::AddProject { .. }
@@ -1415,7 +1512,10 @@ pub fn answer_or_defer(
         return Ok(Answered::Later(Box::new(
             move || match crate::onboard::answer(&command, &crate::onboard::Cli) {
                 Ok(text) => Reply::Done { text },
-                Err(why) => Reply::Refused { why },
+                Err(why) => Reply::Refused {
+                    conflict: None,
+                    why,
+                },
             },
         )));
     }
@@ -1471,17 +1571,22 @@ pub fn answer_or_defer(
         Ok(text) if repo => match serde_json::from_str(&text) {
             Ok(state) => Reply::Repo { state },
             Err(e) => Reply::Refused {
+                conflict: None,
                 why: format!("the repository's state is not JSON: {e}"),
             },
         },
         Ok(text) if pull => match serde_json::from_str(&text) {
             Ok(pull) => Reply::Pull { pull },
             Err(e) => Reply::Refused {
+                conflict: None,
                 why: format!("the pull request's page is not JSON: {e}"),
             },
         },
         Ok(text) => Reply::Done { text },
-        Err(why) => Reply::Refused { why },
+        Err(why) => Reply::Refused {
+            conflict: None,
+            why,
+        },
     };
     Ok(match answer {
         Ok(temet_work_core::Answer::Now(text)) => Answered::now(reply(Ok(text))),
@@ -1491,7 +1596,10 @@ pub fn answer_or_defer(
         Ok(temet_work_core::Answer::Future(future)) => {
             Answered::Future(Box::pin(async move { reply(future.await) }))
         }
-        Err(why) => Answered::now(Reply::Refused { why }),
+        Err(why) => Answered::now(Reply::Refused {
+            conflict: None,
+            why,
+        }),
     })
 }
 
@@ -1503,6 +1611,7 @@ fn write_reply(host: &Host, id: &str) -> Reply {
             progress: w.progress.clone(),
         },
         None => Reply::Refused {
+            conflict: None,
             why: format!("there is no write {id}"),
         },
     }
@@ -1529,10 +1638,17 @@ fn answer_here(
     request: &Request,
     peer: &Peer,
 ) -> Result<Reply, String> {
-    let request = &match admitted(host, request, peer) {
+    let mut request = match admitted(host, request, peer) {
         Ok(request) => request,
-        Err(why) => return Ok(Reply::Refused { why }),
+        Err(why) => {
+            return Ok(Reply::Refused {
+                conflict: None,
+                why,
+            });
+        }
     };
+    host.mirror_guard(&mut request.command);
+    let request = &request;
     let hidden = host.world().scores_hidden(request.by.as_ref());
     let analyst = host.world().is_analyst(request.by.as_ref());
     host.set_clock(now_ms);
@@ -1552,16 +1668,44 @@ fn answer_here(
         return reply;
     }
     if let Some(why) = host.rows_wait(request.by.as_ref(), &request.command) {
-        return Ok(Reply::Refused { why });
+        return Ok(Reply::Refused {
+            conflict: None,
+            why,
+        });
     }
-    match host.world().events(request.by.as_ref(), &request.command) {
-        Err(why) => Ok(Reply::Refused { why }),
+    if let temet_work_core::Command::Version { target } = &request.command {
+        return Ok(match host.world().version(request.by.as_ref(), target) {
+            Ok(version) => Reply::Version { version },
+            Err(why) => Reply::Refused {
+                why,
+                conflict: None,
+            },
+        });
+    }
+    let applied = |host: &Host, text: String| match request.command.version_target() {
+        Some(target) => match host.world().version(request.by.as_ref(), &target) {
+            Ok(version) => Reply::Applied { text, version },
+            Err(why) => Reply::Refused {
+                why,
+                conflict: None,
+            },
+        },
+        None => Reply::Done { text },
+    };
+    match host
+        .world()
+        .versioned_events(request.by.as_ref(), &request.command)
+    {
+        Err(refusal) => Ok(Reply::version_refused(refusal)),
         Ok(events) if events.is_empty() => Ok(match &request.command {
             temet_work_core::Command::Write { id, .. } => write_reply(host, id),
             temet_work_core::Command::Settings { target, role } => {
                 match temet_work_core::text::settings(host.world(), target, *role) {
                     Ok(text) => Reply::Done { text },
-                    Err(why) => Reply::Refused { why },
+                    Err(why) => Reply::Refused {
+                        conflict: None,
+                        why,
+                    },
                 }
             }
             temet_work_core::Command::View | temet_work_core::Command::Watch => Reply::View {
@@ -1586,16 +1730,25 @@ fn answer_here(
                 }
             }
             temet_work_core::Command::Unfollow { .. } => Reply::Refused {
+                conflict: None,
                 why: "unfollow belongs to a connection that sent watch_summary".into(),
             },
             temet_work_core::Command::Issue { issue, json: true } => match host.issue_text(issue) {
                 Ok(read) => {
-                    match serde_json::to_string(&temet_work_core::pane::IssueRead::from(read)) {
+                    let mut read = temet_work_core::pane::IssueRead::from(read);
+                    read.version = host.world().updated.revision(issue);
+                    match serde_json::to_string(&read) {
                         Ok(text) => Reply::Done { text },
-                        Err(e) => Reply::Refused { why: e.to_string() },
+                        Err(e) => Reply::Refused {
+                            conflict: None,
+                            why: e.to_string(),
+                        },
                     }
                 }
-                Err(why) => Reply::Refused { why },
+                Err(why) => Reply::Refused {
+                    conflict: None,
+                    why,
+                },
             },
             temet_work_core::Command::Issue { issue, json: false } => Reply::Done {
                 text: temet_work_core::text::issue(host.world(), issue, &host.issue_text(issue))
@@ -1618,6 +1771,7 @@ fn answer_here(
                     Ok(after) => after,
                     Err(_) => {
                         return Ok(Reply::Refused {
+                            conflict: None,
                             why: format!(
                                 "--after takes the number the last page ended with, not {:?}",
                                 after.as_deref().unwrap_or_default()
@@ -1652,6 +1806,7 @@ fn answer_here(
             }
             temet_work_core::Command::Records { .. } | temet_work_core::Command::Text { .. } => {
                 Reply::Refused {
+                    conflict: None,
                     why: NO_RECORD_STORE.into(),
                 }
             }
@@ -1670,6 +1825,7 @@ fn answer_here(
             },
             temet_work_core::Command::Health | temet_work_core::Command::ReportProblem { .. } => {
                 Reply::Refused {
+                    conflict: None,
                     why: "health and report_problem are answered by the daemon's loop".into(),
                 }
             }
@@ -1685,7 +1841,10 @@ fn answer_here(
                 files,
             } => match host.world().brief_parts(project, issue.as_ref(), files) {
                 Ok(text) => Reply::Done { text },
-                Err(why) => Reply::Refused { why },
+                Err(why) => Reply::Refused {
+                    conflict: None,
+                    why,
+                },
             },
             temet_work_core::Command::Cases {
                 project,
@@ -1713,7 +1872,10 @@ fn answer_here(
                             &rows, *holdout,
                         )) {
                             Ok(text) => Reply::Done { text },
-                            Err(e) => Reply::Refused { why: e.to_string() },
+                            Err(e) => Reply::Refused {
+                                conflict: None,
+                                why: e.to_string(),
+                            },
                         }
                     } else {
                         Reply::Done {
@@ -1721,12 +1883,6 @@ fn answer_here(
                         }
                     }
                 }
-            },
-            temet_work_core::Command::SetWorkflow { issue, at_ms, .. } => Reply::Done {
-                text: match host.world().set_workflow(None, &request.command) {
-                    Ok(set) => temet_work_core::workflow::unchanged(issue, *at_ms, &set),
-                    Err(why) => return Ok(Reply::Refused { why }),
-                },
             },
             temet_work_core::Command::Workflow { issue, project } => Reply::Workflow {
                 workflows: host.world().workflows_of(issue.as_ref(), project.as_ref()),
@@ -1796,7 +1952,7 @@ fn answer_here(
                 return Ok(write_reply(host, id));
             }
             if let Some(text) = changed.or(moved) {
-                return Ok(Reply::Done { text });
+                return Ok(applied(host, text));
             }
             match &request.command {
                 temet_work_core::Command::Choose { .. } => {
@@ -1842,9 +1998,7 @@ fn answer_here(
                     });
                 }
                 temet_work_core::Command::SetWorkflow { issue, .. } => {
-                    return Ok(Reply::Done {
-                        text: temet_work_core::workflow::kept(issue),
-                    });
+                    return Ok(applied(host, temet_work_core::workflow::kept(issue)));
                 }
                 temet_work_core::Command::Hold => {
                     return Ok(Reply::Done {
@@ -1880,12 +2034,12 @@ fn answer_here(
                         .get(&(project.clone(), milestone.clone()));
                     let state = run.map_or("with its group", |r| r.state.name());
                     let times = run.map_or(0, |r| r.pending.len());
-                    return Ok(Reply::Done {
-                        text: format!(
-                            "{project} milestone {milestone} is {state}, with {times} \
-                             time(s) set"
+                    return Ok(applied(
+                        host,
+                        format!(
+                            "{project} milestone {milestone} is {state}, with {times} time(s) set"
                         ),
-                    });
+                    ));
                 }
                 temet_work_core::Command::BuildCases { project } => {
                     let w = host.world();
@@ -1899,9 +2053,10 @@ fn answer_here(
                     });
                 }
                 temet_work_core::Command::Move { issue, .. } => {
-                    return Ok(Reply::Done {
-                        text: temet_work_core::text::moved(host.world(), issue, &dropped),
-                    });
+                    return Ok(applied(
+                        host,
+                        temet_work_core::text::moved(host.world(), issue, &dropped),
+                    ));
                 }
                 temet_work_core::Command::ResumeAgent { agent } => {
                     let key = temet_work_core::Effect::ResumeAgent {
@@ -1909,7 +2064,10 @@ fn answer_here(
                     }
                     .describe();
                     return Ok(match host.problems().get(&key) {
-                        Some(why) => Reply::Refused { why: why.clone() },
+                        Some(why) => Reply::Refused {
+                            conflict: None,
+                            why: why.clone(),
+                        },
                         None => Reply::Done {
                             text: format!("resuming {agent}; a failed start is shown in status"),
                         },
@@ -2009,7 +2167,12 @@ fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result
     use temet_work_core::{Effect, Event};
     let events = match host.world().events(request.by.as_ref(), &request.command) {
         Ok(events) => events,
-        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
+        Err(why) => {
+            return Ok(Answered::now(Reply::Refused {
+                conflict: None,
+                why,
+            }));
+        }
     };
     let Some(at) = events
         .iter()
@@ -2035,7 +2198,12 @@ fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result
                     .filter_map(|(i, e)| (i != at).then_some(e))
                     .collect(),
                 Err(why) if why == no_part => events,
-                Err(why) => return Ok(Answered::now(Reply::Refused { why })),
+                Err(why) => {
+                    return Ok(Answered::now(Reply::Refused {
+                        conflict: None,
+                        why,
+                    }));
+                }
             };
             for event in rest {
                 host.handle(now_ms, event)?;
@@ -2057,7 +2225,12 @@ fn review(
     use temet_work_core::Effect;
     let mut events = match host.world().events(request.by.as_ref(), &request.command) {
         Ok(events) => events,
-        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
+        Err(why) => {
+            return Ok(Answered::now(Reply::Refused {
+                conflict: None,
+                why,
+            }));
+        }
     };
     let Some(at) = events.iter().position(|e| e.measured_review().is_some()) else {
         return answer_here(host, now_ms, request, peer).map(Answered::now);
@@ -2095,7 +2268,7 @@ fn review(
         Box::new(move |host, now_ms, result| {
             match result {
                 Ok(recorded) if !recorded.iter().any(|e| e.measured_review().is_some()) => {
-                    return Ok(Answered::now(Reply::Refused {
+                    return Ok(Answered::now(Reply::Refused { conflict: None,
                         why: "the review changed while its files were read; review the current round and head".into(),
                     }));
                 }
@@ -2231,7 +2404,7 @@ fn assignment(
 /// second does not bury the commands that changed something or were refused.
 pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
     let came_of_it = match reply {
-        Reply::Refused { why } => format!("refused: {why}"),
+        Reply::Refused { why, .. } => format!("refused: {why}"),
         Reply::Write { id, progress } => {
             let state = serde_json::to_value(progress)
                 .ok()
@@ -2263,7 +2436,8 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
                 .collect();
             format!("leases {}", named.join(", "))
         }
-        Reply::Done { .. }
+        Reply::Applied { .. }
+        | Reply::Done { .. }
         | Reply::View { .. }
         | Reply::Repo { .. }
         | Reply::Pull { .. }
@@ -2284,6 +2458,9 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Text { .. }
         | Reply::Leases { .. }
         | Reply::Heard { .. }
+        | Reply::Version { .. }
+        | Reply::Progress { .. }
+        | Reply::Applied { .. }
         | Reply::Changed { .. }
         | Reply::Health { .. } => {
             return None;
@@ -2304,10 +2481,16 @@ fn refine(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
     let now = |reply| Ok(Answered::now(reply));
     let events = match host.world().events(request.by.as_ref(), &request.command) {
         Ok(events) => events,
-        Err(why) => return now(Reply::Refused { why }),
+        Err(why) => {
+            return now(Reply::Refused {
+                conflict: None,
+                why,
+            });
+        }
     };
     let Some(issue) = request.command.issue().cloned() else {
         return now(Reply::Refused {
+            conflict: None,
             why: "refine names no issue".into(),
         });
     };
@@ -2363,7 +2546,10 @@ fn retitle_then_refine(
         now_ms,
         performed,
         Box::new(move |host, now_ms, result| match result {
-            Err(why) => Ok(Answered::now(Reply::Refused { why })),
+            Err(why) => Ok(Answered::now(Reply::Refused {
+                conflict: None,
+                why,
+            })),
             Ok(_) => retitle_then_refine(host, now_ms, events, issue, i + 1),
         }),
     )
@@ -2378,10 +2564,16 @@ fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
         .depending(request.by.as_ref(), &request.command)
     {
         Ok(links) => links,
-        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
+        Err(why) => {
+            return Ok(Answered::now(Reply::Refused {
+                conflict: None,
+                why,
+            }));
+        }
     };
     let temet_work_core::Command::Depend { issue, .. } = &request.command else {
         return Ok(Answered::now(Reply::Refused {
+            conflict: None,
             why: "depend names no issue".into(),
         }));
     };
@@ -2442,6 +2634,7 @@ fn depended(
     };
     if linked.is_empty() {
         return Reply::Refused {
+            conflict: None,
             why: format!("{issue} was not linked{failed}"),
         };
     }
@@ -2459,7 +2652,12 @@ fn depended(
 fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
     let effect = match host.world().filing(request.by.as_ref(), &request.command) {
         Ok(effect) => effect,
-        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
+        Err(why) => {
+            return Ok(Answered::now(Reply::Refused {
+                conflict: None,
+                why,
+            }));
+        }
     };
     let performed = host.perform(now_ms, &effect)?;
     after(
@@ -2474,7 +2672,12 @@ fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, Str
 fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
     let events = match result {
         Ok(events) => events,
-        Err(why) => return Reply::Refused { why },
+        Err(why) => {
+            return Reply::Refused {
+                conflict: None,
+                why,
+            };
+        }
     };
     let Some((issue, milestone, unlinked, part_of)) = events.iter().find_map(|e| match e {
         temet_work_core::Event::IssueFiled {
@@ -2487,6 +2690,7 @@ fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
         _ => None,
     }) else {
         return Reply::Refused {
+            conflict: None,
             why: "the tracker filed nothing".into(),
         };
     };
@@ -2568,6 +2772,86 @@ mod tests {
 
     fn target(value: Option<&str>) -> Result<(String, Option<String>), String> {
         transport_for(value, PathBuf::from("/s")).map(|t| t.describe())
+    }
+
+    #[test]
+    fn a_versioned_cli_request_reads_once_or_uses_the_supplied_guard() {
+        use temet_work_core::version::{Guard, Version};
+        let seen = Version::Token("v1-watch".into());
+        for (name, args, fail_read, refused, calls) in [
+            ("automatic", "", false, false, 2),
+            ("explicit", "--expect v1-watch", false, false, 1),
+            ("forced", "--force", false, false, 1),
+            ("failed read", "", true, false, 1),
+            ("stale", "", false, true, 2),
+        ] {
+            let args = format!("set global sync_every 30 --id vimes-4 {args}")
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            let mut request =
+                crate::cli::request(&args, Some("vimes".into()), |_| unreachable!()).unwrap();
+            request.secret = Some("vimes-secret".into());
+            let mut got = Vec::new();
+            let reply = send_prepared(&request, |r| {
+                got.push(r.clone());
+                if matches!(r.command, temet_work_core::Command::Version { .. }) {
+                    return if fail_read {
+                        Err("read failed".into())
+                    } else {
+                        Ok(Reply::Version {
+                            version: seen.clone(),
+                        })
+                    };
+                }
+                Ok(if refused {
+                    Reply::version_refused(temet_work_core::version::Refusal {
+                        why: "the record changed since it was read".into(),
+                        current: Some(Version::Token("v1-new".into())),
+                    })
+                } else {
+                    Reply::Applied {
+                        text: "kept".into(),
+                        version: seen.clone(),
+                    }
+                })
+            });
+            assert_eq!(got.len(), calls, "{name}");
+            assert!(
+                got.iter()
+                    .all(|r| r.by == request.by && r.secret == request.secret),
+                "{name}"
+            );
+            if fail_read {
+                assert_eq!(reply, Err("read failed".into()));
+                assert!(matches!(
+                    got[0].command,
+                    temet_work_core::Command::Version { .. }
+                ));
+                continue;
+            }
+            match reply.unwrap() {
+                Reply::Refused {
+                    conflict: Some(conflict),
+                    ..
+                } if refused => {
+                    assert_eq!(conflict.current, Version::Token("v1-new".into()), "{name}")
+                }
+                Reply::Applied { .. } if !refused => {}
+                other => panic!("{name}: {other:?}"),
+            }
+            let last = got.last().unwrap();
+            assert_eq!(last.client_id.as_deref(), Some("vimes-4"), "{name}");
+            let guard = if name == "forced" {
+                Guard::FORCE
+            } else {
+                Guard {
+                    expect: Some(seen.clone()),
+                    force: false,
+                }
+            };
+            assert_eq!(last.command.guard(), Some(guard), "{name}");
+        }
     }
 
     #[test]
@@ -2677,6 +2961,7 @@ mod tests {
             text: "all quiet".into(),
         };
         let refused = Reply::Refused {
+            conflict: None,
             why: "the clacks are down".into(),
         };
         let view = Reply::View {
@@ -2696,7 +2981,7 @@ mod tests {
             },
         };
         let set = Command::Set {
-            expect: None,
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::Global,
             role: None,
             key: "model".into(),
@@ -2798,6 +3083,7 @@ mod tests {
         assert_eq!(
             ask("guild"),
             Reply::Refused {
+                conflict: None,
                 why: "there is no group guild".into()
             }
         );
@@ -3093,6 +3379,7 @@ mod tests {
 
     fn note(id: &str) -> Request {
         Request {
+            client_id: None,
             by: None,
             secret: None,
             relayed: false,
@@ -3208,6 +3495,7 @@ mod tests {
         assert_eq!(
             reply,
             Reply::Refused {
+                conflict: None,
                 why: format!(
                     "the daemon at {} does not say its build: it was started from an older temet-work; restart it",
                     path.display()
@@ -3224,7 +3512,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(
             reply,
-            Reply::Refused {
+            Reply::Refused { conflict: None,
                 why: "temet-work on the other machine is build unknown, the daemon is build octarine: update it".into()
             }
         );
@@ -3724,6 +4012,7 @@ mod tests {
         assert_eq!(
             as_the_daemon(&mut host, &import("4")),
             Reply::Refused {
+                conflict: None,
                 why: "there is no issue watch#4".into()
             }
         );
@@ -3731,6 +4020,7 @@ mod tests {
         let workflow = Request::new(
             None,
             Command::SetWorkflow {
+                force: true,
                 issue: five.clone(),
                 stages: Some(vec![serde_json::json!({"key": "plan"})]),
                 planned: false,
@@ -3742,8 +4032,9 @@ mod tests {
         );
         assert_eq!(
             as_the_daemon(&mut host, &workflow),
-            Reply::Done {
-                text: "the workflow of watch#5 is kept".into()
+            Reply::Applied {
+                text: "the workflow of watch#5 is kept".into(),
+                version: temet_work_core::version::Version::Revision(1_764_770_000_000),
             }
         );
         assert_eq!(host.world().issues[&five].stage, Stage::Done);
@@ -3773,6 +4064,7 @@ mod tests {
         assert_eq!(
             as_the_daemon(&mut host, &ready_of("57")),
             Reply::Refused {
+                conflict: None,
                 why:
                     "pull request 57 in watch (ankh-morpork/watch) edits .temet-work/config.toml; \
                       only a person changes the project's configuration under .temet-work/, so \

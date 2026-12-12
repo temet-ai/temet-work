@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use temet_work_core::follow::Snapshot;
+use temet_work_core::follow::{CommandProgress, Snapshot};
 use temet_work_core::host::{Finished, Flushed, Ticket};
 use temet_work_core::model::Stage;
 use temet_work_core::{Host, PublicView, Reply, View, Wake, World};
@@ -65,6 +65,14 @@ pub enum Input {
     /// Events other daemons committed to the store it shares.
     #[cfg(feature = "store")]
     Followed(store::contract::Page),
+    /// Progress relayed by the store listener.
+    #[cfg(feature = "store")]
+    Progress {
+        origin: String,
+        transitions: Vec<CommandProgress>,
+    },
+    /// A guarded write's baseline read completed off the loop.
+    MirrorRead { pending: Box<Pending>, reply: Reply },
 }
 
 /// Where the loop lists a configuration file it refused on a reload.
@@ -144,6 +152,7 @@ pub struct Views {
     views: Arc<watch::Sender<Option<Arc<str>>>>,
     snapshots: Arc<watch::Sender<Option<Arc<Snapshot>>>>,
     news: broadcast::Sender<Arc<str>>,
+    progress: crate::progress::Feed,
 }
 
 /// How many news lines a follower may fall behind before it is let go: its
@@ -160,6 +169,11 @@ impl Views {
     /// A follower of the summary from now on: each snapshot built and kept after this.
     pub fn summary(&self) -> watch::Receiver<Option<Arc<Snapshot>>> {
         self.snapshots.subscribe()
+    }
+
+    /// Ordered command progress from now on.
+    pub fn progress(&self) -> broadcast::Receiver<Option<Arc<str>>> {
+        self.progress.listen()
     }
 
     /// A follower of the news from now on: each line kept after this.
@@ -202,6 +216,7 @@ pub struct Daemon {
     rx: mpsc::Receiver<Input>,
     /// Commands waiting on a part's work, by the ticket that answers them.
     waiting: BTreeMap<Ticket, (Pending, Then)>,
+    mirror_reads: BTreeMap<String, (String, temet_work_core::write::Write)>,
     /// Per part, whether a wake is already in the inbox.
     woken: BTreeMap<&'static str, Arc<AtomicBool>>,
     views: Arc<watch::Sender<Option<Arc<str>>>>,
@@ -214,6 +229,7 @@ pub struct Daemon {
     snapshot_viewed: Option<Viewed>,
     /// The news every follower hears ([`Views::news`]).
     news: broadcast::Sender<Arc<str>>,
+    progress: crate::progress::Feed,
     /// What the last view was built from: the events applied and the problems.
     viewed: Option<Viewed>,
     /// The status page's view: what anyone with the page's token sees.
@@ -396,12 +412,14 @@ impl Daemon {
             tx,
             rx,
             waiting: BTreeMap::new(),
+            mirror_reads: BTreeMap::new(),
             woken,
             views,
             snapshots: Arc::new(watch::Sender::new(None)),
             snapshot_out: None,
             snapshot_viewed: None,
             news: broadcast::Sender::new(NEWS),
+            progress: crate::progress::Feed::default(),
             viewed: None,
             public: watch::Sender::new(None),
             public_viewed: None,
@@ -560,6 +578,7 @@ impl Daemon {
                 },
                 Ok(None) => Reply::Done { text },
                 Err(why) => Reply::Refused {
+                    conflict: None,
                     why: format!("the store could not be read: {why}"),
                 },
             }
@@ -707,18 +726,29 @@ impl Daemon {
     ) -> Result<Reply, String> {
         let request = match socket::admitted(&self.host, &pending.request, &pending.peer) {
             Ok(request) => request,
-            Err(why) => return Ok(Reply::Refused { why }),
+            Err(why) => {
+                return Ok(Reply::Refused {
+                    conflict: None,
+                    why,
+                });
+            }
         };
         if let Err(why) = self
             .host
             .world()
             .events(request.by.as_ref(), &request.command)
         {
-            return Ok(Reply::Refused { why });
+            return Ok(Reply::Refused {
+                conflict: None,
+                why,
+            });
         }
         Ok(match self.manage(now_ms, change)? {
             Ok(text) => Reply::Done { text },
-            Err(why) => Reply::Refused { why },
+            Err(why) => Reply::Refused {
+                conflict: None,
+                why,
+            },
         })
     }
 
@@ -781,6 +811,7 @@ impl Daemon {
             views: Arc::clone(&self.views),
             snapshots: Arc::clone(&self.snapshots),
             news: self.news.clone(),
+            progress: self.progress.clone(),
         }
     }
 
@@ -820,6 +851,12 @@ impl Daemon {
     /// cannot be loaded after a failed commit. Before it returns, the last
     /// batch goes to the writer without its work, and the writer is let finish.
     pub async fn run(mut self) -> Result<(), String> {
+        #[cfg(feature = "store")]
+        if self.shared.is_some()
+            && let Some(store) = self.keep.handle()
+        {
+            self.progress.share(store, self.tx.clone());
+        }
         let (to_writer, batches) = mpsc::unbounded_channel();
         let writer = tokio::spawn(
             Writer {
@@ -829,6 +866,7 @@ impl Daemon {
                 views: Arc::clone(&self.views),
                 snapshots: Arc::clone(&self.snapshots),
                 news: self.news.clone(),
+                progress: self.progress.clone(),
                 dead: None,
                 #[cfg(feature = "store")]
                 claimer: self.shared.as_mut().and_then(|s| s.take_claimer()),
@@ -993,9 +1031,12 @@ impl Daemon {
                 }
             }
             let now = (self.clock)();
-            self.quiet = batch
-                .iter()
-                .all(|input| matches!(input, Input::Request(p) if !p.request.command.changes()));
+            self.quiet = batch.iter().all(|input| match input {
+                Input::Request(pending) => !pending.request.command.changes(),
+                #[cfg(feature = "store")]
+                Input::Progress { .. } => true,
+                _ => false,
+            });
             for input in batch {
                 match input {
                     Input::CommitFailed { generation, why } => {
@@ -1020,10 +1061,12 @@ impl Daemon {
         if generation < self.generation {
             return Ok(());
         }
-        for (pending, _) in replies.drain(..) {
+        for (mut pending, _) in replies.drain(..) {
+            self.progress.discard(pending.progress_id.take());
             answer(
                 pending,
                 Reply::Refused {
+                    conflict: None,
                     why: format!("not done, because the store did not keep it: {why}"),
                 },
             );
@@ -1089,7 +1132,68 @@ impl Daemon {
     ) -> Result<(), String> {
         match input {
             Input::Request(pending) => {
-                let pending = *pending;
+                let mut pending = *pending;
+                let changes = pending.request.command.changes();
+                let admitted = changes
+                    && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok();
+                if admitted
+                    && let temet_work_core::Command::Write {
+                        repo, id, write, ..
+                    } = &pending.request.command
+                    && let Some((reading_repo, reading_write)) = self.mirror_reads.get(id)
+                {
+                    let reply = if temet_work_core::version::same_repository(reading_repo, repo)
+                        && reading_write == write
+                    {
+                        Reply::Write {
+                            id: id.clone(),
+                            progress: temet_work_core::write::Progress::Pending,
+                        }
+                    } else {
+                        Reply::Refused {
+                            why: "the id already names a different mirror write".into(),
+                            conflict: None,
+                        }
+                    };
+                    self.answered(pending, Answered::now(reply), replies);
+                    return Ok(());
+                }
+                if admitted && pending.progress_id.is_none() {
+                    let id = match &pending.request.command {
+                        temet_work_core::Command::Write { id, .. }
+                            if self.host.world().writes.contains_key(id) =>
+                        {
+                            None
+                        }
+                        temet_work_core::Command::Write { id, .. } => Some(id.clone()),
+                        _ => pending.request.client_id.clone(),
+                    };
+                    if pending
+                        .request
+                        .client_id
+                        .as_deref()
+                        .and_then(temet_work_core::write::id_refusal)
+                        .is_some()
+                        || id
+                            .as_deref()
+                            .and_then(temet_work_core::write::id_refusal)
+                            .is_some()
+                    {
+                        self.answered(
+                            pending,
+                            Answered::now(Reply::Refused {
+                                why: "invalid client id".into(),
+                                conflict: None,
+                            }),
+                            replies,
+                        );
+                        return Ok(());
+                    }
+                    if let Some(id) = id {
+                        self.progress.publish(CommandProgress::pending(id.clone()));
+                        pending.progress_id = Some(id);
+                    }
+                }
                 if pending.peer == temet_work_core::Peer::Person {
                     self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
                 }
@@ -1114,8 +1218,51 @@ impl Daemon {
                     let sender = socket::sender_of(&pending.request, &pending.peer);
                     s.refusal(self.host.world(), &sender, &pending.request.command)
                 }) {
-                    self.answered(pending, Answered::now(Reply::Refused { why }), replies);
+                    self.answered(
+                        pending,
+                        Answered::now(Reply::Refused {
+                            conflict: None,
+                            why,
+                        }),
+                        replies,
+                    );
                     return Ok(());
+                }
+                if admitted
+                    && pending.request.by.is_none()
+                    && let temet_work_core::Command::Write {
+                        repo,
+                        id,
+                        write,
+                        guard,
+                    } = &pending.request.command
+                    && temet_work_core::write::id_refusal(id).is_none()
+                    && temet_work_core::write::repo_refusal(repo).is_none()
+                    && write.refusal().is_none()
+                    && !guard.force
+                {
+                    let (repo, id, write) = (repo.clone(), id.clone(), write.clone());
+                    if !self.host.mirror_guard(&mut pending.request.command) {
+                        let mut read = pending.request.clone();
+                        read.command = temet_work_core::Command::Repo { repo: repo.clone() };
+                        let task =
+                            socket::answer_or_defer(&mut self.host, now_ms, &read, &pending.peer)?;
+                        self.mirror_reads.insert(id, (repo, write));
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            let reply = match task {
+                                Answered::Future(future) => future.await,
+                                other => other.wait(),
+                            };
+                            let _ = tx
+                                .send(Input::MirrorRead {
+                                    pending: Box::new(pending),
+                                    reply,
+                                })
+                                .await;
+                        });
+                        return Ok(());
+                    }
                 }
                 if let Some(reply) = self.health_answer(now_ms, &pending) {
                     self.answered(pending, Answered::now(reply), replies);
@@ -1148,6 +1295,26 @@ impl Daemon {
                     .count(started);
                 self.answered(pending, answered, replies);
             }
+            Input::MirrorRead { pending, reply } => {
+                let pending = *pending;
+                if let temet_work_core::Command::Write { id, .. } = &pending.request.command {
+                    self.mirror_reads.remove(id);
+                }
+                if let Reply::Refused { .. } = reply {
+                    self.answered(pending, Answered::now(reply), replies);
+                } else if self.host.mirror_guard(&mut pending.request.command.clone()) {
+                    self.take(now_ms, Input::Request(Box::new(pending)), replies)?;
+                } else {
+                    self.answered(
+                        pending,
+                        Answered::now(Reply::Refused {
+                            why: "the repository observation expired during the read".into(),
+                            conflict: None,
+                        }),
+                        replies,
+                    );
+                }
+            }
             Input::ResumeLoaded { pending, rows } => {
                 if let temet_work_core::Command::ResumeAgent { agent } = &pending.request.command
                     && self.host.world().agents.contains_key(agent)
@@ -1166,6 +1333,7 @@ impl Daemon {
                         self.answered(
                             *pending,
                             Answered::now(Reply::Refused {
+                                conflict: None,
                                 why: "the stored issue no longer contains that agent".into(),
                             }),
                             replies,
@@ -1175,7 +1343,14 @@ impl Daemon {
                         let why = result
                             .err()
                             .unwrap_or_else(|| "there is no such stored agent".into());
-                        self.answered(*pending, Answered::now(Reply::Refused { why }), replies);
+                        self.answered(
+                            *pending,
+                            Answered::now(Reply::Refused {
+                                conflict: None,
+                                why,
+                            }),
+                            replies,
+                        );
                     }
                 }
             }
@@ -1200,7 +1375,30 @@ impl Daemon {
             }
             Input::Closed => return Err("the socket stopped listening".into()),
             #[cfg(feature = "store")]
-            Input::Problem { key, why } => self.host.set_problem(key, why),
+            Input::Problem { key, why } => {
+                if key == "store-follow" && why.is_some() {
+                    self.progress.invalidate();
+                }
+                self.host.set_problem(key, why);
+            }
+            #[cfg(feature = "store")]
+            Input::Progress {
+                origin,
+                transitions,
+            } => {
+                if self
+                    .shared
+                    .as_ref()
+                    .is_some_and(|s| s.claims().daemon != origin)
+                {
+                    if transitions.is_empty() {
+                        self.progress.invalidate();
+                    }
+                    for progress in transitions {
+                        self.progress.local(progress);
+                    }
+                }
+            }
             #[cfg(feature = "store")]
             Input::Claims(claims) => {
                 if let Some(shared) = &mut self.shared {
@@ -1231,7 +1429,10 @@ impl Daemon {
         }
         let sender = socket::sender_of(&pending.request, &pending.peer);
         if let Err(why) = self.host.world().admit(&sender, command) {
-            return Some(Reply::Refused { why });
+            return Some(Reply::Refused {
+                conflict: None,
+                why,
+            });
         }
         self.health.answer(now_ms, &self.host, command)
     }
@@ -1247,7 +1448,12 @@ impl Daemon {
         if !(read || (write && !self.keep.has_store())) {
             return None;
         }
-        let refused = |why: String| Some(Answered::now(Reply::Refused { why }));
+        let refused = |why: String| {
+            Some(Answered::now(Reply::Refused {
+                conflict: None,
+                why,
+            }))
+        };
         let sender = socket::sender_of(&pending.request, &pending.peer);
         let world = self.host.world();
         if let Err(why) = world.admit(&sender, command) {
@@ -1265,9 +1471,11 @@ impl Daemon {
             match reading.await {
                 Ok(Some(reply)) => reply,
                 Ok(None) => Reply::Refused {
+                    conflict: None,
                     why: socket::NO_RECORD_STORE.into(),
                 },
                 Err(why) => Reply::Refused {
+                    conflict: None,
                     why: format!("the store could not be read: {why}"),
                 },
             }
@@ -1375,7 +1583,12 @@ impl Daemon {
         use temet_work_core::scores;
         let world = self.host.world();
         let since_ms = match since.map(|d| scores::since_ms(d, world.clock.offset_s)) {
-            Some(Err(why)) => return Answered::now(Reply::Refused { why }),
+            Some(Err(why)) => {
+                return Answered::now(Reply::Refused {
+                    conflict: None,
+                    why,
+                });
+            }
             Some(Ok(ms)) => Some(ms),
             None => None,
         };
@@ -1390,6 +1603,7 @@ impl Daemon {
                 Ok(Some(text)) => Reply::Done { text },
                 Ok(None) => Reply::Done { text },
                 Err(why) => Reply::Refused {
+                    conflict: None,
                     why: format!("the store could not be read: {why}"),
                 },
             }
@@ -1411,6 +1625,7 @@ impl Daemon {
                 Ok(Some(text)) => Reply::Done { text },
                 Ok(None) => Reply::Done { text },
                 Err(why) => Reply::Refused {
+                    conflict: None,
                     why: format!("the store could not be read: {why}"),
                 },
             }
@@ -1436,23 +1651,29 @@ impl Daemon {
             Answered::Now(reply) => replies.push((pending, *reply)),
             Answered::Later(work) => {
                 let permits = Arc::clone(&self.starter.blocking);
+                let progress = self.progress.clone();
                 tokio::spawn(async move {
                     let _permit = permits.acquire_owned().await;
                     let reply = tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
                         Reply::Refused {
+                            conflict: None,
                             why: format!("the read ended without an answer: {e}"),
                         }
                     });
+                    progress.finish(pending.progress_id.clone(), &reply);
                     answer(pending, reply);
                 });
             }
             Answered::Future(future) => {
+                let progress = self.progress.clone();
                 tokio::spawn(async move {
                     let reply = temet_work_core::work::caught(future)
                         .await
                         .unwrap_or_else(|why| Reply::Refused {
+                            conflict: None,
                             why: format!("the read ended without an answer: {why}"),
                         });
+                    progress.finish(pending.progress_id.clone(), &reply);
                     answer(pending, reply);
                 });
             }

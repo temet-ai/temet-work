@@ -533,11 +533,13 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
     let request = Request {
+        client_id: None,
         by: None,
         secret: None,
         person: None,
         relayed: false,
         command: Command::Move {
+            guard: temet_work_core::version::Guard::FORCE,
             issue: issue("1"),
             stage: "ready".into(),
         },
@@ -584,15 +586,16 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
     use temet_work_core::{Command, Peer, Request};
 
     let fake = store();
-    let (mut vimes, carrot) = two(&fake);
+    let (mut vimes, mut carrot) = two(&fake);
     assert!(!carrot.shared.claims().global);
     let request = Request {
+        client_id: None,
         by: None,
         secret: None,
         person: None,
         relayed: false,
         command: Command::Set {
-            expect: None,
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::Global,
             role: None,
             key: "starts".into(),
@@ -608,6 +611,9 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
         why.contains("vimes") && why.contains("global claim"),
         "{why}"
     );
+    let target = request.command.version_target().unwrap();
+    let initial = carrot.host.world().version(None, &target).unwrap();
+    let followed = carrot.shared.from();
     let settings = |w: &World| w.settings.len();
     let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
     assert_eq!(settings(&loaded), 0);
@@ -623,6 +629,39 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
     vimes.commit().expect("vimes commits the setting");
     let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
     assert_eq!(settings(&loaded), 1);
+    carrot.follow(followed);
+    let current = loaded.version(None, &target).unwrap();
+    assert_ne!(current, initial);
+    assert_eq!(
+        carrot.host.world().version(None, &target),
+        Ok(current.clone())
+    );
+
+    fake.expire(&Stream::Global);
+    let claim = block_on(carrot.store.claims())
+        .unwrap()
+        .held
+        .into_iter()
+        .find(|held| held.claim.on == Stream::Global)
+        .unwrap()
+        .claim;
+    assert!(block_on(carrot.store.take_over(claim)).unwrap().is_some());
+    let mut stale = request.command;
+    stale
+        .set_guard(temet_work_core::version::Guard {
+            expect: Some(initial),
+            force: false,
+        })
+        .unwrap();
+    assert_eq!(
+        carrot
+            .host
+            .world()
+            .versioned_events(None, &stale)
+            .unwrap_err()
+            .current,
+        Some(current)
+    );
 }
 
 /// The third issue of the store, synced into `fake` by a lone daemon and taken to
@@ -1195,6 +1234,7 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
     });
     let send = |command| {
         let request = Request {
+            client_id: None,
             by: None,
             secret: None,
             relayed: false,
@@ -1217,6 +1257,7 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
         }
     );
     let kept = send(Command::SetWorkflow {
+        force: false,
         issue: one.clone(),
         stages: None,
         planned: false,
@@ -1227,8 +1268,9 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
     });
     assert_eq!(
         kept,
-        Reply::Done {
-            text: "the workflow of watch#1 is kept".into()
+        Reply::Applied {
+            text: "the workflow of watch#1 is kept".into(),
+            version: temet_work_core::version::Version::Revision(20),
         }
     );
     let last = block_on(
@@ -1256,9 +1298,79 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
     assert_eq!(handle.loads(), 1, "carrot loaded only at its start");
 }
 
+fn progressing_on_one_daemon_reaches_its_peer_without_a_second_origin_notice() {
+    use temet_work::daemon::{Daemon as Loop, Input};
+    use temet_work::socket::Pending;
+    use temet_work::writer::Keep;
+    use temet_work_core::follow::{CommandProgress, CommandState};
+    use temet_work_core::{Command, Peer, Reply, Request};
+    let store = store();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_time()
+        .build()
+        .unwrap();
+    let fake = |name| Daemon::start(store.daemon(name), Wants::of);
+    let start = |daemon: Daemon| {
+        let mut real = Loop::new(daemon.host, Keep::store(daemon.store), clock);
+        real.share(daemon.shared);
+        let progress = real.views().progress();
+        let inbox = real.inbox();
+        runtime.spawn(real.run());
+        (inbox, progress)
+    };
+    let (first, mut local) = start(fake("vimes"));
+    let (second, mut remote) = start(fake("carrot"));
+    runtime.block_on(async {
+        for daemon in [&first, &second] {
+            let (pending, reply) = Pending::new(Request::new(None, Command::Status), Peer::Person);
+            daemon
+                .send(Input::Request(Box::new(pending)))
+                .await
+                .unwrap();
+            assert!(
+                reply
+                    .recv_timeout(std::time::Duration::from_secs(1))
+                    .is_ok()
+            );
+        }
+        let mut request = Request::new(None, Command::Hold);
+        request.client_id = Some("vimes-4".into());
+        let (pending, reply) = Pending::new(request, Peer::Person);
+        first.send(Input::Request(Box::new(pending))).await.unwrap();
+        for stream in [&mut local, &mut remote] {
+            for state in [CommandState::Pending, CommandState::Done] {
+                let line = tokio::time::timeout(std::time::Duration::from_secs(1), stream.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Reply>(&line).unwrap(),
+                    Reply::Progress {
+                        progress: CommandProgress {
+                            id: "vimes-4".into(),
+                            state
+                        },
+                    }
+                );
+            }
+        }
+        assert!(matches!(
+            reply.recv_timeout(std::time::Duration::from_secs(1)),
+            Ok(Reply::Done { .. })
+        ));
+        assert!(local.try_recv().is_err());
+        assert!(remote.try_recv().is_err());
+        first.send(Input::Closed).await.unwrap();
+        second.send(Input::Closed).await.unwrap();
+    });
+}
+
 #[test]
 fn two_daemons_on_one_store_follow_each_others_events() {
     each::cases!(
+        progressing_on_one_daemon_reaches_its_peer_without_a_second_origin_notice,
         two_daemons_each_work_their_own_issues_and_apply_each_others_events_once,
         an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed,
         a_followed_workflow_set_is_heard_when_newer_and_not_when_older,

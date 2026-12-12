@@ -96,6 +96,10 @@ pub enum ObjectKey {
     Experiment(crate::ids::ExperimentId),
     /// A setting, by level, role and key.
     Setting(crate::settings::Key),
+    /// The revision of a local setting, even after removal.
+    SettingRevision(crate::settings::Key),
+    /// The latest reservation of a repository object.
+    MirrorRevision(crate::version::MirrorKey),
     /// An outside client's write, by its id.
     Write(String),
     /// A note on an issue, by its id.
@@ -170,6 +174,8 @@ pub enum Object {
         issue: Issue,
         /// When it last changed, in milliseconds since 1970.
         updated: Option<u64>,
+        /// The record revision.
+        revision: u64,
     },
     /// [`ObjectKey::Plan`].
     Plan(Plan),
@@ -211,6 +217,10 @@ pub enum Object {
     Experiment(Box<crate::experiment::Experiment>),
     /// [`ObjectKey::Setting`].
     Setting(Entry),
+    /// [`ObjectKey::SettingRevision`].
+    SettingRevision(u64),
+    /// [`ObjectKey::MirrorRevision`].
+    MirrorRevision(u64),
     /// [`ObjectKey::Write`].
     Write(WriteRecord),
     /// [`ObjectKey::Note`].
@@ -408,6 +418,7 @@ impl World {
         if !rounds.is_empty() {
             issue.reviews = rounds.into_values().collect();
         }
+        self.updated.remember(issue);
     }
 }
 
@@ -460,6 +471,7 @@ fn issue_objects(
     id: &IssueId,
     issue: &Issue,
     updated: Option<u64>,
+    revision: u64,
     out: &mut BTreeMap<ObjectKey, Object>,
 ) {
     out.insert(
@@ -467,6 +479,7 @@ fn issue_objects(
         Object::Issue {
             issue: bare(issue),
             updated,
+            revision,
         },
     );
     if let Some(plan) = &issue.plan {
@@ -511,6 +524,9 @@ impl World {
             experiments: _,
             investigations: _,
             settings: _,
+            setting_revisions: _,
+            mirror_revisions: _,
+            mirror_marks: _,
             plain_models: _,
             project_files: _,
             ignored_keys: _,
@@ -618,7 +634,13 @@ impl World {
             )
         });
         for (id, issue) in &self.issues {
-            issue_objects(id, issue, self.updated.at(id), &mut o);
+            issue_objects(
+                id,
+                issue,
+                self.updated.at(id),
+                self.updated.revision(id),
+                &mut o,
+            );
         }
         each(&self.stopped_issues, &mut o, |k, v| {
             (
@@ -685,6 +707,18 @@ impl World {
         });
         each(&self.settings, &mut o, |k, v| {
             (ObjectKey::Setting(k.clone()), Object::Setting(v.clone()))
+        });
+        each(&self.setting_revisions, &mut o, |k, v| {
+            (
+                ObjectKey::SettingRevision(k.clone()),
+                Object::SettingRevision(*v),
+            )
+        });
+        each(&self.mirror_revisions, &mut o, |k, v| {
+            (
+                ObjectKey::MirrorRevision(k.clone()),
+                Object::MirrorRevision(*v),
+            )
         });
         each(&self.writes, &mut o, |k, v| {
             (ObjectKey::Write(k.clone()), Object::Write(v.clone()))
@@ -762,6 +796,7 @@ impl World {
             held_out: loaded.held_out,
             ..World::default()
         };
+        let mut revisions = BTreeMap::new();
         let mut times = BTreeMap::new();
         let mut plans = BTreeMap::new();
         let mut rounds: BTreeMap<IssueId, BTreeMap<usize, Review>> = BTreeMap::new();
@@ -797,7 +832,17 @@ impl World {
                 (ObjectKey::MilestoneRun(p, m), Object::MilestoneRun(v)) => {
                     w.milestone_runs.insert((p, m), v);
                 }
-                (ObjectKey::Issue(k), Object::Issue { issue, updated }) => {
+                (
+                    ObjectKey::Issue(k),
+                    Object::Issue {
+                        issue,
+                        updated,
+                        revision,
+                    },
+                ) => {
+                    if revision != 0 {
+                        revisions.insert(k.clone(), revision);
+                    }
                     if let Some(at) = updated {
                         times.insert(k.clone(), at);
                     }
@@ -863,6 +908,12 @@ impl World {
                 (ObjectKey::Setting(k), Object::Setting(v)) => {
                     w.settings.insert(k, v);
                 }
+                (ObjectKey::SettingRevision(k), Object::SettingRevision(v)) => {
+                    w.setting_revisions.insert(k, v);
+                }
+                (ObjectKey::MirrorRevision(k), Object::MirrorRevision(v)) => {
+                    w.mirror_revisions.insert(k, v);
+                }
                 (ObjectKey::Write(k), Object::Write(v)) => {
                     w.writes.insert(k, v);
                 }
@@ -921,7 +972,7 @@ impl World {
                 issue.reviews = kept.into_values().collect();
             }
         }
-        w.updated = Updated::restore(times, &w.issues);
+        w.updated = Updated::restore(times, revisions, &w.issues);
         w.activity = Activity::restore(as_of, tracks);
         w.index_leases();
         w.index_client_leases();
@@ -1223,6 +1274,20 @@ impl Snapshot {
         );
         walk(
             &mut c,
+            &mut old.setting_revisions,
+            &now.setting_revisions,
+            |k| ObjectKey::SettingRevision(k.clone()),
+            |v| Object::SettingRevision(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.mirror_revisions,
+            &now.mirror_revisions,
+            |k| ObjectKey::MirrorRevision(k.clone()),
+            |v| Object::MirrorRevision(*v),
+        );
+        walk(
+            &mut c,
             &mut old.writes,
             &now.writes,
             |k| ObjectKey::Write(k.clone()),
@@ -1374,8 +1439,10 @@ fn held_out(c: &mut Changes, old: &mut World, now: &World) {
 fn issues(c: &mut Changes, old: &mut World, now: &World) {
     for (id, issue) in &now.issues {
         let at = now.updated.at(id);
+        let revision = now.updated.revision(id);
+        let unchanged = old.updated.at(id) == at && old.updated.revision(id) == revision;
         let was = old.issues.get(id);
-        if was == Some(issue) && old.updated.at(id) == at {
+        if was == Some(issue) && unchanged {
             continue;
         }
         let empty = Issue {
@@ -1384,12 +1451,13 @@ fn issues(c: &mut Changes, old: &mut World, now: &World) {
             ..issue.clone()
         };
         let before = was.unwrap_or(&empty);
-        if was.is_none() || bare(before) != bare(issue) || old.updated.at(id) != at {
+        if was.is_none() || bare(before) != bare(issue) || !unchanged {
             c.put.insert(
                 ObjectKey::Issue(id.clone()),
                 Object::Issue {
                     issue: bare(issue),
                     updated: at,
+                    revision,
                 },
             );
         }
@@ -1418,6 +1486,7 @@ fn issues(c: &mut Changes, old: &mut World, now: &World) {
         }
         old.issues.insert(id.clone(), issue.clone());
         old.updated.set_at(id, at);
+        old.updated.set_revision(id, revision);
     }
     if old.issues.len() == now.issues.len() {
         return;
@@ -1439,5 +1508,6 @@ fn issues(c: &mut Changes, old: &mut World, now: &World) {
             }
         }
         old.updated.set_at(&id, None);
+        old.updated.set_revision(&id, 0);
     }
 }

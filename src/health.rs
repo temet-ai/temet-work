@@ -86,7 +86,10 @@ impl Watch {
                 key,
                 problem,
             } => Some(match report_refusal(key, problem.as_deref()) {
-                Some(why) => Reply::Refused { why },
+                Some(why) => Reply::Refused {
+                    conflict: None,
+                    why,
+                },
                 None => {
                     let line: Option<String> = problem
                         .as_ref()

@@ -116,9 +116,9 @@ fn main() -> ExitCode {
         }
     };
     match socket::send_request(transport.as_ref(), &request) {
-        Ok(Reply::Done { text }) => output(text.trim_end()),
-        Ok(Reply::Refused { why }) => {
-            eprintln!("refused: {why}");
+        Ok(Reply::Done { text } | Reply::Applied { text, .. }) => output(text.trim_end()),
+        Ok(Reply::Refused { why, conflict }) => {
+            eprintln!("refused: {}", socket::refusal_text(&why, conflict.as_ref()));
             if let Some(unread) = unread {
                 eprintln!("no person token was sent: {unread}");
             }
@@ -143,6 +143,8 @@ fn main() -> ExitCode {
             | Reply::Text { .. }
             | Reply::Leases { .. }
             | Reply::Heard { .. }
+            | Reply::Version { .. }
+            | Reply::Progress { .. }
             | Reply::Changed { .. }
             | Reply::Health { .. }),
         ) => match serde_json::to_string(&reply) {
@@ -193,7 +195,7 @@ fn health(args: &[String]) -> ExitCode {
     let answered = match ask(temet_work_core::Command::Health) {
         Ok(Reply::Health { readings, problems }) => Ok(Some((readings, problems))),
         Ok(Reply::Refused { .. }) | Ok(_) => match ask(temet_work_core::Command::Status) {
-            Ok(Reply::Refused { why }) => Err(format!("it refused: {why}")),
+            Ok(Reply::Refused { why, .. }) => Err(format!("it refused: {why}")),
             Ok(_) => Ok(None),
             Err(e) => Err(e),
         },
@@ -465,7 +467,7 @@ fn through_the_daemon(command: temet_work_core::Command) -> Option<ExitCode> {
     };
     match socket::send_request(transport.as_ref(), &request) {
         Ok(Reply::Done { text }) => Some(output(text.trim_end())),
-        Ok(Reply::Refused { why }) => {
+        Ok(Reply::Refused { why, .. }) => {
             eprintln!("refused: {why}");
             Some(ExitCode::from(1))
         }
@@ -869,7 +871,7 @@ fn brief(args: &[String]) -> ExitCode {
             };
             match socket::send_request(self.0.as_ref(), &request)? {
                 Reply::Done { text } => Ok(text),
-                Reply::Refused { why } => Err(format!("refused: {why}")),
+                Reply::Refused { why, .. } => Err(format!("refused: {why}")),
                 other => Err(format!("the daemon answered {other:?}")),
             }
         }

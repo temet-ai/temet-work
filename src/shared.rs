@@ -303,7 +303,8 @@ impl Shared {
         }
         let reads = matches!(
             command,
-            Command::StartStep { .. }
+            Command::Version { .. }
+                | Command::StartStep { .. }
                 | Command::ChangeStep { .. }
                 | Command::EndStep { .. }
                 | Command::ImportSteps { .. }

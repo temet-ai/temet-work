@@ -263,6 +263,7 @@ impl InProcess {
     fn ask(&mut self, command: Command, peer: &Peer) -> Reply {
         let host = self.host.as_mut().expect("started");
         let request = Request {
+            client_id: None,
             by: None,
             secret: None,
             person: None,

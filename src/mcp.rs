@@ -104,27 +104,32 @@ fn milestone(name: &str, args: &Value) -> Result<Command, String> {
     };
     Ok(match name {
         "run" => Command::RunMilestone {
+            guard: Default::default(),
             project,
             milestone,
             until: args.get("until").and_then(Value::as_str).map(str::to_owned),
             at_ms,
         },
         "pause" => Command::PauseMilestone {
+            guard: Default::default(),
             project,
             milestone,
             at_ms,
         },
         "resume" => Command::ResumeMilestone {
+            guard: Default::default(),
             project,
             milestone,
             at_ms,
         },
         "stop" => Command::StopMilestone {
+            guard: Default::default(),
             project,
             milestone,
             at_ms,
         },
         _ => Command::CancelMilestoneAt {
+            guard: Default::default(),
             project,
             milestone,
             action: Action::parse(&text(args, "action")?)?,
@@ -704,7 +709,7 @@ fn issues(args: &Value, key: &str) -> Result<Vec<IssueId>, String> {
 
 /// The command a tool call asks for.
 fn command(name: &str, args: &Value) -> Result<Command, String> {
-    Ok(match name {
+    let mut command = match name {
         "status" => Command::Status,
         "issue" => Command::Issue {
             json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
@@ -975,6 +980,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             reason: text(args, "reason")?,
         },
         "move" => Command::Move {
+            guard: Default::default(),
             issue: issue(args)?,
             stage: text(args, "stage")?,
         },
@@ -992,13 +998,14 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             role: role(args)?,
         },
         "set" => Command::Set {
-            expect: None,
+            guard: Default::default(),
             target: target(args)?,
             role: role(args)?,
             key: text(args, "key")?,
             value: text(args, "value")?,
         },
         "unset" => Command::Unset {
+            guard: Default::default(),
             target: target(args)?,
             role: role(args)?,
             key: text(args, "key")?,
@@ -1114,7 +1121,19 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             agent: AgentId::new(text(args, "agent")?),
         },
         other => return Err(format!("no tool {other}")),
-    })
+    };
+    if command.version_target().is_some() {
+        let expect = args
+            .get("expect")
+            .filter(|value| !value.is_null())
+            .map(|value| serde_json::from_value(value.clone()).map_err(|e| format!("expect: {e}")))
+            .transpose()?;
+        command.set_guard(temet_work_core::version::Guard {
+            expect,
+            force: false,
+        })?;
+    }
+    Ok(command)
 }
 
 fn result(id: &Value, result: Value) -> Value {
@@ -1162,7 +1181,17 @@ pub fn handle(
             let listed: Vec<Value> = tools()
                 .into_iter()
                 .filter(|t| !t.acts || level == Level::Act)
-                .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": t.schema}))
+                .map(|mut t| {
+                    if t.acts {
+                        t.schema["properties"]["client_id"] = json!({"type": "string"});
+                    }
+                    if matches!(t.name, "set" | "unset" | "move")
+                        || t.name.starts_with("milestone_")
+                    {
+                        t.schema["properties"]["expect"] = json!({"type": ["string", "integer"]});
+                    }
+                    json!({"name": t.name, "description": t.description, "inputSchema": t.schema})
+                })
                 .collect();
             result(id, json!({"tools": listed}))
         }
@@ -1186,19 +1215,32 @@ pub fn handle(
                 ));
             }
             let reply = command(name, &args).and_then(|command| {
-                send(&Request {
+                let request = Request {
+                    client_id: args
+                        .get("client_id")
+                        .and_then(Value::as_str)
+                        .map(String::from),
                     by: by.filter(|b| !b.is_empty()).map(AgentId::new),
                     secret: secret.filter(|s| !s.is_empty()).map(String::from),
                     person: person.filter(|s| !s.is_empty()).map(String::from),
                     relayed: false,
                     command,
-                })
+                };
+                crate::socket::send_prepared(&request, send)
             });
             result(
                 id,
                 match reply {
-                    Ok(Reply::Done { text }) => tool_text(text, false),
-                    Ok(Reply::Refused { why }) => tool_text(format!("refused: {why}"), true),
+                    Ok(Reply::Done { text } | Reply::Applied { text, .. }) => {
+                        tool_text(text, false)
+                    }
+                    Ok(Reply::Refused { why, conflict }) => tool_text(
+                        format!(
+                            "refused: {}",
+                            crate::socket::refusal_text(&why, conflict.as_ref())
+                        ),
+                        true,
+                    ),
                     Ok(Reply::View { view }) => tool_text(json!(view).to_string(), false),
                     Ok(
                         reply @ (Reply::Repo { .. }
@@ -1213,6 +1255,8 @@ pub fn handle(
                         | Reply::Leases { .. }
                         | Reply::Heard { .. }
                         | Reply::Changed { .. }
+                        | Reply::Version { .. }
+                        | Reply::Progress { .. }
                         | Reply::Health { .. }),
                     ) => tool_text(json!(reply).to_string(), false),
                     Err(e) => tool_text(e, true),
@@ -1233,7 +1277,12 @@ mod tests {
         let msg = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": args}});
         let mut send = |r: &Request| {
             sent.push(r.clone());
-            Ok(Reply::Done { text: "ok".into() })
+            match r.command {
+                Command::Version { .. } => Ok(Reply::Version {
+                    version: temet_work_core::version::Version::Revision(4),
+                }),
+                _ => Ok(Reply::Done { text: "ok".into() }),
+            }
         };
         handle(
             &msg,
@@ -1577,6 +1626,7 @@ mod tests {
         assert_eq!(
             sent,
             [Request {
+                client_id: None,
                 by: Some(AgentId::new("reviewer-1")),
                 secret: Some("reviewer-secret".into()),
                 person: None,
@@ -1674,8 +1724,15 @@ mod tests {
             &mut sent,
         );
         assert_eq!(
-            sent.iter().map(|r| r.command.clone()).collect::<Vec<_>>(),
+            sent.iter()
+                .filter(|r| !matches!(r.command, Command::Version { .. }))
+                .map(|r| r.command.clone())
+                .collect::<Vec<_>>(),
             [Command::Move {
+                guard: temet_work_core::version::Guard {
+                    expect: Some(temet_work_core::version::Version::Revision(4)),
+                    force: false
+                },
                 issue: IssueId::new("radar", "1"),
                 stage: "build".into()
             }]
@@ -1850,33 +1907,57 @@ mod tests {
             assert!(names(Level::Act).contains(&name.to_string()));
             assert!(!names(Level::Read).contains(&name.to_string()));
         }
-        let commands: Vec<_> = sent.iter().map(|r| r.command.clone()).collect();
+        let commands: Vec<_> = sent
+            .iter()
+            .filter(|r| !matches!(r.command, Command::Version { .. }))
+            .map(|r| r.command.clone())
+            .collect();
         let (p, m) = (project, milestone);
         assert_eq!(
             commands,
             [
                 Command::RunMilestone {
+                    guard: temet_work_core::version::Guard {
+                        expect: Some(temet_work_core::version::Version::Revision(4)),
+                        force: false
+                    },
                     project: p.clone(),
                     milestone: m.clone(),
                     until: Some("check".into()),
                     at_ms: None
                 },
                 Command::PauseMilestone {
+                    guard: temet_work_core::version::Guard {
+                        expect: Some(temet_work_core::version::Version::Revision(4)),
+                        force: false
+                    },
                     project: p.clone(),
                     milestone: m.clone(),
                     at_ms: None
                 },
                 Command::ResumeMilestone {
+                    guard: temet_work_core::version::Guard {
+                        expect: Some(temet_work_core::version::Version::Revision(4)),
+                        force: false
+                    },
                     project: p.clone(),
                     milestone: m.clone(),
                     at_ms: None
                 },
                 Command::StopMilestone {
+                    guard: temet_work_core::version::Guard {
+                        expect: Some(temet_work_core::version::Version::Revision(4)),
+                        force: false
+                    },
                     project: p.clone(),
                     milestone: m.clone(),
                     at_ms: None
                 },
                 Command::CancelMilestoneAt {
+                    guard: temet_work_core::version::Guard {
+                        expect: Some(temet_work_core::version::Version::Revision(4)),
+                        force: false
+                    },
                     project: p,
                     milestone: m,
                     action: Action::Pause
@@ -2158,49 +2239,37 @@ mod tests {
             json!({"target": "global", "key": "model"}),
             &mut sent,
         );
-        let by = Some(AgentId::new("reviewer-1"));
+        use temet_work_core::version::{Guard, Version};
         assert_eq!(
-            sent,
-            [
-                Request {
-                    by: by.clone(),
-                    secret: Some("reviewer-secret".into()),
-                    person: None,
-                    relayed: false,
-                    command: Command::Settings {
-                        target: Target::Issue(IssueId::new("radar", "44")),
-                        role: Some(Role::Author)
-                    }
-                },
-                Request {
-                    by: by.clone(),
-                    secret: Some("reviewer-secret".into()),
-                    person: None,
-                    relayed: false,
-                    command: Command::Set {
-                        expect: None,
-                        target: Target::Milestone {
-                            of: "radar".into(),
-                            name: "Slack sign-in rework".into()
-                        },
-                        role: Some(Role::Reviewer),
-                        key: "runtime".into(),
-                        value: "codex".into()
-                    }
-                },
-                Request {
-                    by,
-                    secret: Some("reviewer-secret".into()),
-                    person: None,
-                    relayed: false,
-                    command: Command::Unset {
-                        target: Target::Global,
-                        role: None,
-                        key: "model".into()
-                    }
-                },
-            ]
+            sent.len(),
+            5,
+            "settings plus one read and one write per change"
         );
+        assert!(matches!(sent[0].command, Command::Settings { .. }));
+        let (pairs, tail) = sent[1..].as_chunks::<2>();
+        assert!(tail.is_empty());
+        for [read, write] in pairs {
+            assert!(
+                matches!(&read.command, Command::Version { target } if Some(target) == write.command.version_target().as_ref())
+            );
+            assert_eq!(read.client_id, None);
+            assert!(write.client_id.is_some());
+            assert_eq!(read.by, write.by);
+            assert_eq!(read.secret, write.secret);
+            assert_eq!(write.by, Some(AgentId::new("reviewer-1")));
+            assert_eq!(write.secret.as_deref(), Some("reviewer-secret"));
+            assert_eq!(
+                write.command.guard(),
+                Some(Guard {
+                    expect: Some(Version::Revision(4)),
+                    force: false
+                })
+            );
+        }
+        assert!(
+            matches!(&sent[2].command, Command::Set { key, value, .. } if key == "runtime" && value == "codex")
+        );
+        assert!(matches!(&sent[4].command, Command::Unset { key, .. } if key == "model"));
     }
 
     fn a_plan_may_carry_task_level_settings() {

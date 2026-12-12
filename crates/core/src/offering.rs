@@ -1444,7 +1444,11 @@ impl World {
             ))
         };
         match command {
-            C::Issue { issue, .. }
+            C::Version {
+                target:
+                    crate::version::Target::Issue { issue } | crate::version::Target::Workflow { issue },
+            }
+            | C::Issue { issue, .. }
             | C::Notes {
                 issue: Some(issue), ..
             }
