@@ -5119,6 +5119,7 @@ mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         w
@@ -5994,6 +5995,7 @@ mod tests {
             milestone: None,
             depends_on: vec![],
             order: 2,
+            from_outside: false,
             closed: false,
         });
         for key in ["1", "2"] {
@@ -10709,6 +10711,7 @@ mod tests {
                 milestone: Some(MilestoneId::new("m1")),
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             Event::PlanWritten {
@@ -11310,6 +11313,7 @@ mod tests {
             milestone: None,
             depends_on: vec![],
             order: key.parse().unwrap_or(0),
+            from_outside: false,
             closed: false,
         }));
         events.push(Event::GroupCreated {

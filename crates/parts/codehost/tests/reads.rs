@@ -45,6 +45,7 @@ fn world(repos: &[(&str, &str)]) -> World {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     let i = w.issues.get_mut(&watch_12()).expect("issue");
@@ -79,6 +80,7 @@ fn city() -> World {
         milestone: None,
         depends_on: vec![],
         order: 2,
+        from_outside: false,
         closed: false,
     });
     let i = w.issues.get_mut(&city_12()).expect("issue");

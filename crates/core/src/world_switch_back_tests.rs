@@ -59,6 +59,7 @@ fn ready_issue(key: &str, order: u64) -> [Event; 2] {
             milestone: Some(MilestoneId::new("Clocks")),
             depends_on: Vec::new(),
             order,
+            from_outside: false,
             closed: false,
         },
         Event::PlanWritten {
@@ -155,6 +156,7 @@ impl Finish {
                 milestone: Some(MilestoneId::new("Clocks")),
                 depends_on: Vec::new(),
                 order: 1,
+                from_outside: false,
                 closed: true,
             },
         }
@@ -299,6 +301,7 @@ fn a_main_folder_is_switched_back_once_its_author_has_ended_and_given_out_only_a
             milestone: Some(MilestoneId::new("Elsewhere")),
             depends_on: Vec::new(),
             order: 5,
+            from_outside: false,
             closed: false,
         };
         log.push(order.clone());

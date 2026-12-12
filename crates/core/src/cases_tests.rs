@@ -378,6 +378,7 @@ fn an_issue_reaching_done_lists_the_project_again_for_its_case() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     });
     assert!(
@@ -392,6 +393,7 @@ fn an_issue_reaching_done_lists_the_project_again_for_its_case() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: true,
     });
     assert!(
@@ -445,6 +447,7 @@ fn a_case_takes_a_free_slot_no_issue_holds_or_wants_gives_it_up_to_an_issue_and_
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     });
     w.apply(&listed(&["1"]));
@@ -477,6 +480,7 @@ fn a_case_takes_a_free_slot_no_issue_holds_or_wants_gives_it_up_to_an_issue_and_
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     });
     if let Some(i) = w.issues.get_mut(&fifty) {

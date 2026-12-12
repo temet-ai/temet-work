@@ -310,6 +310,7 @@ mod issues {
                 let issue = json!({
                     "number": next,
                     "id": id_of(next),
+                    "author_association": "OWNER",
                     "title": body["title"],
                     "body": body["body"],
                     "state": "open",

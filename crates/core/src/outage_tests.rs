@@ -386,6 +386,7 @@ fn events() -> Vec<Event> {
             milestone: None,
             depends_on: vec![],
             order: n.parse().unwrap(),
+            from_outside: false,
             closed: false,
         });
     }

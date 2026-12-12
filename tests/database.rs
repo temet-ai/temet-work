@@ -58,6 +58,7 @@ fn synced(total: usize) -> Vec<Event> {
                 milestone: None,
                 depends_on: vec![],
                 order: n as u64,
+                from_outside: false,
                 closed: round + 2 >= rounds && n % 4 == 0,
             });
         }

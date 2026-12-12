@@ -24,6 +24,7 @@ fn events() -> Vec<Event> {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     };
     vec![

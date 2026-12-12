@@ -24,6 +24,7 @@ fn synced(project: &str, key: &str, title: &str, closed: bool) -> Event {
         milestone: Some(MilestoneId::new("The Clacks")),
         depends_on: Vec::new(),
         order: key.parse().unwrap_or_default(),
+        from_outside: false,
         closed,
     }
 }
@@ -424,6 +425,7 @@ fn an_issue_done_within_14_days_of_the_last_event_is_listed_and_a_dependency_hea
             milestone: None,
             depends_on: Vec::new(),
             order: 0,
+            from_outside: false,
             closed: true,
         },
     ));

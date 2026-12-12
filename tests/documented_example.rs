@@ -75,6 +75,7 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
             milestone: g.milestones.first().map(MilestoneId::new),
             depends_on: vec![],
             order: n as u64 + 1,
+            from_outside: false,
             closed: false,
         });
         for (role, agent) in config.agents_of(g) {

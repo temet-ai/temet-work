@@ -70,6 +70,7 @@ fn world(part: &Harnesses, account: bool, pieces: Vec<Piece>) -> World {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     w.apply(&Event::GroupCreated {

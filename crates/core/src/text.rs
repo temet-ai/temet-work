@@ -1893,6 +1893,7 @@ mod settings {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             set(Scope::Global, "runtime", "alpha", "file"),
@@ -2067,6 +2068,7 @@ radar#44, author
                 milestone: None,
                 depends_on,
                 order: key.parse().unwrap_or_default(),
+                from_outside: false,
                 closed: false,
             };
             let mac = |key: &str| Event::SettingSet {
@@ -2500,6 +2502,7 @@ Problems
                 milestone: Some(MilestoneId::new(milestone)),
                 depends_on: Vec::new(),
                 order: key,
+                from_outside: false,
                 closed: false,
             };
             for key in 1..=12 {
@@ -2587,6 +2590,7 @@ Problems
                     milestone: milestone.map(MilestoneId::new),
                     depends_on,
                     order: 1,
+                    from_outside: false,
                     closed: false,
                 }
             };
@@ -2688,6 +2692,7 @@ mod closed_issues {
             milestone: None,
             depends_on: Vec::new(),
             order,
+            from_outside: false,
             closed,
         });
     }
@@ -2833,6 +2838,7 @@ mod review_rounds {
                 milestone: None,
                 depends_on: Vec::new(),
                 order: 12,
+                from_outside: false,
                 closed: false,
             },
             started("refiner-1", Role::Refiner),
@@ -3214,6 +3220,7 @@ mod decisions {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             Event::DecisionMade {
@@ -3325,6 +3332,7 @@ mod person_stops {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         w.issues
@@ -3446,6 +3454,7 @@ pub(crate) mod stages {
             milestone: milestone.map(MilestoneId::new),
             depends_on: vec![],
             order: key.parse().unwrap_or_default(),
+            from_outside: false,
             closed: false,
         }
     }
@@ -3718,6 +3727,7 @@ mod issue_threads {
                 milestone: None,
                 depends_on: Vec::new(),
                 order: 0,
+                from_outside: false,
                 closed: false,
             });
             let i = w.issues.get_mut(&issue).expect("issue");

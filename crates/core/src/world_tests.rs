@@ -43,6 +43,7 @@ fn sync(key: &str, milestone: &str, order: u64, deps: &[&str]) -> Event {
         milestone: Some(MilestoneId::new(milestone)),
         depends_on: deps.iter().map(|d| issue(d)).collect(),
         order,
+        from_outside: false,
         closed: false,
     }
 }
@@ -120,6 +121,7 @@ fn refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_firs
         milestone: None,
         depends_on: vec![],
         order: 3,
+        from_outside: false,
         closed: false,
     };
     let mut w = World::default();
@@ -154,6 +156,7 @@ fn no_milestone(key: &str, deps: &[&str]) -> Event {
         milestone: None,
         depends_on: deps.iter().map(|d| issue(d)).collect(),
         order: key.parse().unwrap_or(0),
+        from_outside: false,
         closed: false,
     }
 }
@@ -196,6 +199,7 @@ fn refines_and_starts_a_dependency_first_even_one_another_group_takes() {
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![issue("100")],
         order: 3,
+        from_outside: false,
         closed: false,
     };
     let three = IssueId::new("klatch", "3");
@@ -232,6 +236,7 @@ fn starts_authors_in_scope_on_a_free_folder_one_issue_to_a_folder_once_dependenc
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     };
     let (w, effects) = World::replay(&[group(&["m1"], 5), other_project, sync("2", "m9", 2, &[])]);
@@ -771,6 +776,7 @@ fn closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     };
     assert_eq!(
@@ -790,6 +796,7 @@ fn closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     });
     assert_eq!(
@@ -1051,6 +1058,7 @@ fn watch_12_working() -> World {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
         Event::PlanWritten {
@@ -2310,6 +2318,7 @@ fn the_newest_agent_hears_a_closed_issue_frees_its_folder_once_its_agents_end_an
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     };
     let effects = w.apply(&close);
@@ -2430,6 +2439,7 @@ fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed,
     };
     let (mut w, _) = World::replay(&[group(&["m1"], 1), sync("1", "m1", 1, &[]), reopen(true)]);
@@ -3118,6 +3128,7 @@ fn a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_fi
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     });
     assert_eq!(
@@ -3154,6 +3165,7 @@ fn an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_afte
             milestone: Some(MilestoneId::new("m1")),
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: true,
         },
     ]);
@@ -3244,6 +3256,7 @@ fn area_issue(source: &str, key: &str) -> Event {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     }
 }
@@ -3457,6 +3470,7 @@ fn an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_rel
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     });
     let released: Vec<&Effect> = effects
@@ -3731,6 +3745,7 @@ fn a_new_pull_request_in_a_merged_repository_merges_again_and_a_close_after_the_
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     });
     assert!(matches!(w.issues[&gld()].stage, Stage::Fixing { .. }));

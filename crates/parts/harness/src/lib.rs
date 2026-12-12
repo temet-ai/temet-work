@@ -1604,6 +1604,7 @@ mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let start = Effect::StartAgent {
@@ -2063,6 +2064,7 @@ mod tests {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             });
         }
@@ -3010,6 +3012,7 @@ mod account_tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         w.apply(&Event::FolderAdded {

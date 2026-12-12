@@ -58,6 +58,7 @@ fn world() -> World {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     let issue = w.issues.get_mut(&twelve()).expect("synced");
@@ -168,6 +169,7 @@ fn a_project_with_no_notify_sends_nothing() {
         milestone: None,
         depends_on: vec![],
         order: 2,
+        from_outside: false,
         closed: false,
     });
     let notice = Notice::Stage {

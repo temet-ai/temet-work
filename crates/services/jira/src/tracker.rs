@@ -466,6 +466,7 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
         body,
         milestone: first_version(issue),
         order,
+        from_outside: false,
         closed: false,
         key,
     })
@@ -619,6 +620,7 @@ impl BlockingTracker for Jira {
             body,
             milestone: milestone.map(String::from),
             order,
+            from_outside: false,
             closed: false,
         })
     }

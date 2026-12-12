@@ -64,6 +64,7 @@ fn review_events(with_agents: bool) -> World {
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         });
         events.push(Event::PlanWritten {
@@ -444,6 +445,7 @@ fn synced(key: &str, closed: bool) -> Event {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed,
     }
 }

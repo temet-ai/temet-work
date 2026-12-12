@@ -130,6 +130,7 @@ fn synced(issue: IssueId, order: u64) -> Event {
         milestone: None,
         depends_on: vec![],
         order,
+        from_outside: false,
         closed: false,
     }
 }

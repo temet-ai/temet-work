@@ -82,6 +82,7 @@ fn refining(rounds: u64) -> World {
             milestone: None,
             depends_on: Vec::new(),
             order: 4,
+            from_outside: false,
             closed: false,
         },
         started("refiner-1", Role::Refiner),

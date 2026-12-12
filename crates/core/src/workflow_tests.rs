@@ -23,6 +23,7 @@ fn world() -> World {
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         });
     }

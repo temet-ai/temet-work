@@ -79,6 +79,7 @@ fn synced(closed: bool) -> Event {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed,
     }
 }

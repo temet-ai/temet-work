@@ -160,6 +160,7 @@ impl Run {
             milestone: None,
             depends_on: Vec::new(),
             order: issue.key.parse().unwrap_or(0),
+            from_outside: false,
             closed: false,
         });
     }
@@ -453,6 +454,7 @@ fn assignment_is_the_same_on_a_replay_and_an_experiment_decision_is_in_the_globa
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         });
         restarted.issues.get_mut(i).expect("synced").started_by = Some(crate::model::Start {

@@ -141,6 +141,7 @@ fn world_with(file: Option<&str>, briefs: &BTreeMap<String, String>) -> World {
             milestone: Some(MilestoneId::new("Next")),
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
     ] {

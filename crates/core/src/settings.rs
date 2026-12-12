@@ -1678,6 +1678,7 @@ mod level {
                 milestone: Some(MilestoneId::new("Sign-in")),
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
         ]
@@ -2025,6 +2026,7 @@ mod milestone {
                 milestone: None,
                 depends_on: vec![],
                 order: 2,
+                from_outside: false,
                 closed: false,
             });
             events.push(Event::IssueSynced {
@@ -2033,6 +2035,7 @@ mod milestone {
                 milestone: Some(MilestoneId::new("Other")),
                 depends_on: vec![],
                 order: 3,
+                from_outside: false,
                 closed: false,
             });
             let w = world(&events);
@@ -2077,6 +2080,7 @@ mod milestone {
                 milestone: Some(MilestoneId::new("Heist")),
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             });
             events.push(set(
@@ -2128,6 +2132,7 @@ mod area {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             });
             events.push(set(

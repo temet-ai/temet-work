@@ -2767,6 +2767,7 @@ mod tests {
             milestone: None,
             depends_on: Vec::new(),
             order: 3,
+            from_outside: false,
             closed,
         };
         let (world, _) = World::replay(&[
@@ -3419,6 +3420,7 @@ mod tests {
                 milestone: None,
                 depends_on: Vec::new(),
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             Event::AgentStarted {
@@ -3678,6 +3680,7 @@ mod tests {
                 milestone: None,
                 depends_on: Vec::new(),
                 order: 3,
+                from_outside: false,
                 closed: true,
             },
         ));
@@ -3691,6 +3694,7 @@ mod tests {
                 milestone: None,
                 depends_on: Vec::new(),
                 order: 5,
+                from_outside: false,
                 closed: true,
             },
         ));
@@ -3836,6 +3840,7 @@ mod tests {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             Event::AgentStarted {

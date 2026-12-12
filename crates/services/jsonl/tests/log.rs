@@ -63,6 +63,7 @@ fn events() -> Vec<Event> {
             milestone: Some(MilestoneId::new("m1")),
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
         Event::PlanWritten {
@@ -624,6 +625,7 @@ fn replaying_an_investigation_gives_the_same_state_as_applying_its_events() {
             milestone: Some(MilestoneId::new("m1")),
             depends_on: vec![IssueId::new("ankh", "1")],
             order: 2,
+            from_outside: false,
             closed: false,
         },
         Event::IssueFiled {
@@ -878,6 +880,7 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
             milestone: Some(MilestoneId::new("m1")),
             depends_on: vec![],
             order: 2,
+            from_outside: false,
             closed: false,
         },
         reader("refiner-1", store::core::model::Role::Refiner, "2"),

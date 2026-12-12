@@ -1127,6 +1127,7 @@ fn seed_log(path: &Path, issues: &[(String, String, String)]) -> Result<(), Stri
             milestone: None,
             depends_on: Vec::new(),
             order: n as u64 + 1,
+            from_outside: false,
             closed: false,
         });
     }

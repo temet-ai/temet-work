@@ -366,6 +366,7 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     };
     let (world, _) = World::replay([
@@ -634,6 +635,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     };
     start_on(&at, World::replay([&synced]).0, vec![]);
@@ -709,6 +711,7 @@ fn a_follower_hears_a_step_another_client_started() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     };
     start_on(&at, World::replay([&synced]).0, vec![]);
@@ -759,6 +762,7 @@ fn a_follower_hears_a_note_another_client_wrote() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     };
     start_on(&at, World::replay([&synced]).0, vec![]);
@@ -992,6 +996,7 @@ fn an_archived_agents_issue_is_read_once_before_resume_is_validated() {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: true,
         },
     ]);

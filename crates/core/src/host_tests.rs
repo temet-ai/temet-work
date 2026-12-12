@@ -142,6 +142,7 @@ fn synced(key: &str) -> Event {
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: key.parse().unwrap_or(0),
+        from_outside: false,
         closed: false,
     }
 }
@@ -197,6 +198,7 @@ fn each_event_is_applied_at_the_time_it_is_logged_with() {
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     };
     h.handle(9_000, renamed).expect("handle");
@@ -809,6 +811,7 @@ fn stop_problem_goes_when_the_agent_ends() {
             milestone: Some(MilestoneId::new("m1")),
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: true,
         }],
     );
@@ -1505,6 +1508,7 @@ fn sync_in_m1(key: &str, closed: bool) -> Event {
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed,
     }
 }
@@ -2203,6 +2207,7 @@ fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_i
             milestone: None,
             depends_on: vec![],
             order: 77,
+            from_outside: false,
             closed: false,
         },
         Event::IssueFiled {

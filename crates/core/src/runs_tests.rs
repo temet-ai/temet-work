@@ -106,6 +106,7 @@ fn setup() -> [Event; 4] {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
     ]

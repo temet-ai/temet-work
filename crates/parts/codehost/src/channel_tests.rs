@@ -46,6 +46,7 @@ fn world() -> World {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let i = w.issues.get_mut(&issue).expect("issue");
@@ -219,6 +220,7 @@ fn an_issue_that_enters_review_or_a_new_round_while_connected_is_read_at_once() 
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     let four = w.issues.get_mut(&IssueId::new("ankh", "4")).expect("issue");

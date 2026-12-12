@@ -674,6 +674,10 @@
           },
           "type": "array"
         },
+        "from_outside": {
+          "description": "Whether the tracker marks the issue's author as an outsider.",
+          "type": "boolean"
+        },
         "key": {
           "description": "The tracker's key for it (`516`, `ENG-41`).",
           "type": "string"
@@ -810,5 +814,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.5"
+  "version": "1.6"
 }

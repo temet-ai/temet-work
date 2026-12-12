@@ -319,6 +319,7 @@ fn closed_by_a_person() -> Logged {
         milestone: None,
         depends_on: vec![],
         order: 12,
+        from_outside: false,
         closed: true,
     });
     l
@@ -360,6 +361,7 @@ fn a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one() {
             milestone: None,
             depends_on: vec![twelve()],
             order: 9,
+            from_outside: false,
             closed: false,
         };
         assert_eq!(a.apply_at(1, &next), b.apply_at(1, &next));
@@ -462,6 +464,7 @@ fn a_world_started_from_its_objects_is_the_replayed_one() {
             milestone: None,
             depends_on: vec![],
             order: 9,
+            from_outside: false,
             closed: false,
         };
         assert_eq!(a.apply_at(1, &next), b.apply_at(1, &next));

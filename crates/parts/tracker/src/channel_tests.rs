@@ -59,6 +59,7 @@ fn part_on(channel: &Arc<FakeChannel>, listed: bool) -> Trackers {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     };
     part.add(Box::new(FakeTracker {

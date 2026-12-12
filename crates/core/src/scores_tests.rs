@@ -204,6 +204,7 @@ impl Log {
             milestone: None,
             depends_on: vec![],
             order: issue.key.parse().unwrap_or(1),
+            from_outside: false,
             closed,
         });
     }

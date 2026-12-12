@@ -144,6 +144,7 @@ fn synced(key: &str) -> Event {
         milestone: Some(MilestoneId::new("m1")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     }
 }

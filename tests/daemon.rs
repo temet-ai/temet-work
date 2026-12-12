@@ -233,6 +233,7 @@ fn tracked(name: &str, key: &str, order: u64) -> (String, TrackedIssue) {
             milestone: None,
             depends_on: vec![],
             order,
+            from_outside: false,
             closed: false,
         },
     )
@@ -426,6 +427,7 @@ fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             model(Scope::Task(issue.clone()), None, "opus", "refiner-1"),
@@ -1296,6 +1298,7 @@ fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     }]);
     let (mut host, starts) = host_from(
@@ -2029,6 +2032,7 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: false,
     });
     let mut view = View::new(&world, &Default::default());
@@ -2498,6 +2502,7 @@ agent = "clerk"
                     milestone: None,
                     depends_on: vec![],
                     order: 1,
+                    from_outside: false,
                     closed: false,
                 },
             )],
@@ -3246,6 +3251,7 @@ agent = "clerk"
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             });
         }
@@ -4215,6 +4221,7 @@ mod reads {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let i = w
@@ -4838,6 +4845,7 @@ mod moves {
             milestone: None,
             depends_on: vec![],
             order,
+            from_outside: false,
             closed: false,
         };
         for event in [

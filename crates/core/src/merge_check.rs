@@ -140,6 +140,7 @@ mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         w.issues.get_mut(issue).unwrap().stage = Stage::Working;

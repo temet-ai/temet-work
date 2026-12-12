@@ -699,6 +699,7 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     rig.w.issues.get_mut(&twelve).expect("issue 12").stage = Stage::Done;

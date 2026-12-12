@@ -63,6 +63,7 @@ fn a_channel_report_changes_no_issue_and_replays_to_the_same_state() {
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
         channel("watch", Channel::Connected),

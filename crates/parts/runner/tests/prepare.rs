@@ -55,6 +55,7 @@ fn world(kind: FolderKind, path: &Path, machine: &str, setup: Option<&str>) -> W
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     if let Some(setup) = setup {

@@ -3182,6 +3182,7 @@ mod tests {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             agent(Role::Refiner, "ankh", "1"),
@@ -3243,6 +3244,7 @@ mod tests {
                 milestone: None,
                 depends_on: vec![IssueId::new("ankh", "2")],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
         ] {
@@ -4624,6 +4626,7 @@ mod plan_settings {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             Event::AgentStarted {
@@ -5790,6 +5793,7 @@ mod ready_in_several_repositories {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         events.push(Event::PlanWritten {

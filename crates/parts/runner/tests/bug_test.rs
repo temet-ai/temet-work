@@ -70,6 +70,7 @@ fn world(f: &Fix, kind: FolderKind, command: &str, base: Option<&str>, head: &st
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     let i = w.issues.get_mut(&issue()).expect("issue");
