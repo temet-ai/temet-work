@@ -931,11 +931,11 @@ pub enum Event {
         /// When, in milliseconds since the Unix epoch.
         at_ms: u64,
     },
-    /// An investigator filed an issue in a tracker.
+    /// An investigator or refiner filed an issue in a tracker.
     IssueFiled {
         /// Its group.
         group: GroupId,
-        /// The investigator.
+        /// The filing agent.
         agent: AgentId,
         /// The new issue.
         issue: IssueId,
@@ -947,6 +947,9 @@ pub enum Event {
         /// why; the issue stays filed without the link.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unlinked: Vec<(IssueId, String)>,
+        /// The issue this piece implements.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_of: Option<IssueId>,
     },
     /// temet-work linked `issue` in its tracker as blocked by `on`, at `at_ms`:
     /// the issue waits for `on` from now on ([`crate::World::links_made`]).

@@ -1207,6 +1207,7 @@ fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
     assert!(gated.is_empty(), "{gated:?}");
     let issue = IssueId::new("ankh", "77");
     w.apply(&Event::IssueFiled {
+        part_of: None,
         group: watch(),
         agent: agent.clone(),
         issue: issue.clone(),
@@ -1251,6 +1252,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
         closed: false,
     });
     w.apply(&Event::IssueFiled {
+        part_of: None,
         group: watch(),
         agent,
         issue: issue.clone(),

@@ -2272,6 +2272,7 @@ impl World {
                     Change::Code { title, text } => {
                         let group = self.groups.get(&o.group);
                         out.push(Effect::File {
+                            part_of: None,
                             group: o.group.clone(),
                             agent: o.analyst.clone(),
                             source: o.project.clone(),

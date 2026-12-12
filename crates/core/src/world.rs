@@ -451,7 +451,15 @@ impl Updated {
 fn mark(i: &Issue) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
-    (&i.id, &i.title, &i.milestone, &i.depends_on, i.order).hash(&mut h);
+    (
+        &i.id,
+        &i.title,
+        &i.milestone,
+        &i.depends_on,
+        &i.pieces,
+        i.order,
+    )
+        .hash(&mut h);
     (i.stage, &i.group, &i.folder, &i.other_folders).hash(&mut h);
     i.plan
         .as_ref()
@@ -970,6 +978,7 @@ impl World {
                     title: String::new(),
                     milestone: None,
                     depends_on: Vec::new(),
+                    pieces: Vec::new(),
                     order: 0,
                     stage: Stage::New,
                     group: None,
@@ -1018,6 +1027,7 @@ impl World {
                     entry.stage = Stage::New;
                     entry.group = None;
                     entry.plan = None;
+                    entry.pieces.clear();
                     entry.review_ok = false;
                     entry.forget_checks();
                     entry.pulls.clear();
@@ -2345,6 +2355,15 @@ impl World {
                 title,
                 ..
             } => {
+                if let Event::IssueFiled {
+                    part_of: Some(parent),
+                    ..
+                } = event
+                    && let Some(parent) = self.issues.get_mut(parent)
+                    && !parent.pieces.contains(issue)
+                {
+                    parent.pieces.push(issue.clone());
+                }
                 self.main_red_filed_as(&issue.project, title, issue);
                 if let Some(i) = self.investigations.get_mut(group)
                     && i.running()
@@ -2524,6 +2543,15 @@ impl World {
         ) {
             self.apply_offering(event, &mut out);
         }
+        if matches!(
+            event,
+            Event::PlanWritten { .. }
+                | Event::Merged { .. }
+                | Event::IssueSynced { closed: true, .. }
+                | Event::AfterMergeRan { passed: true, .. }
+        ) {
+            self.finish_pieces(&mut out);
+        }
         self.record_probe_start(event);
         self.settle_slots();
         out.retain(|e| {
@@ -2563,6 +2591,33 @@ impl World {
         }
         self.settle_case_slots();
         out
+    }
+
+    pub(crate) fn finish_pieces(&mut self, out: &mut Vec<Effect>) {
+        loop {
+            let finished: Vec<IssueId> = self
+                .issues
+                .values()
+                .filter(|i| i.stage == Stage::Ready && !i.pieces.is_empty())
+                .filter(|i| {
+                    i.pieces
+                        .iter()
+                        .all(|id| self.issues.get(id).is_some_and(|p| p.stage == Stage::Done))
+                })
+                .map(|i| i.id.clone())
+                .collect();
+            if finished.is_empty() {
+                break;
+            }
+            for id in finished {
+                if let Some(i) = self.issues.get_mut(&id) {
+                    i.stage = Stage::Done;
+                    i.closed_by_loop = true;
+                }
+                out.push(Effect::Close { issue: id.clone() });
+                out.extend(self.stop(&id, &[Role::Refiner]));
+            }
+        }
     }
 
     /// How many issues are done in each project with eval cases, read from that
@@ -3948,7 +4003,13 @@ impl World {
     /// configuration still lists the group ([`Event::GroupRemoved`]). A leaving
     /// group's issues in the loop stay in its scope and finish.
     pub(crate) fn takes(&self, group: &Group, issue: &Issue) -> bool {
-        !group.leaving && self.in_scope(group, issue)
+        !group.leaving
+            && self.in_scope(group, issue)
+            && self
+                .issues
+                .values()
+                .filter(|parent| parent.pieces.contains(&issue.id))
+                .all(|parent| parent.group.as_ref() == Some(&group.id))
     }
 
     /// What `group` does not list that it would need to for `issue` to be in its
@@ -4226,6 +4287,7 @@ impl World {
                 .values()
                 .filter(|i| {
                     i.stage == Stage::Ready
+                        && i.pieces.is_empty()
                         && self.stage_group(i, Step::Author).as_ref() == Some(&group.id)
                         && !self.stopped_issues.contains_key(&i.id)
                         && !self.milestone_blocks(i)

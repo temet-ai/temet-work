@@ -208,7 +208,7 @@ mod tests {
         id
     }
 
-    fn merge(w: &mut World, project: &ProjectId, n: &str) -> Vec<Effect> {
+    fn sync(w: &mut World, project: &ProjectId, n: &str) -> IssueId {
         let issue = IssueId::new(&project.0, n);
         w.apply(&Event::IssueSynced {
             issue: issue.clone(),
@@ -218,6 +218,11 @@ mod tests {
             order: 0,
             closed: false,
         });
+        issue
+    }
+
+    fn merge(w: &mut World, project: &ProjectId, n: &str) -> Vec<Effect> {
+        let issue = sync(w, project, n);
         let i = w.issues.get_mut(&issue).expect("issue");
         i.stage = Stage::Merging;
         i.pulls.insert(project.clone(), n.into());
@@ -236,6 +241,10 @@ mod tests {
             let other = project(&mut w, "guild", false);
             let run = Effect::RunAfterMerge { project: p.clone() };
             let id = |n| IssueId::new("watch", n);
+            let parent = sync(&mut w, &p, "5");
+            let split = w.issues.get_mut(&parent).unwrap();
+            split.stage = Stage::Ready;
+            split.pieces = vec![id("1"), id("3")];
             assert_eq!(merge(&mut w, &p, "1"), vec![run.clone()]);
             assert!(merge(&mut w, &p, "2").is_empty());
             assert!(merge(&mut w, &p, "3").is_empty());
@@ -264,6 +273,7 @@ mod tests {
                 tail: "last output line".into(),
             };
             let out = w.apply(&event);
+            assert_eq!(w.issues[&parent].stage, Stage::Ready);
             assert_eq!(out.iter().filter(|e| **e == run).count(), 1);
             assert_eq!(out.contains(&Effect::Close { issue: id("1") }), passed);
             assert_eq!(out.contains(&Effect::Reopen { issue: id("1") }), !passed);
@@ -278,17 +288,20 @@ mod tests {
                 w.apply(&event).is_empty(),
                 "a repeated completion does nothing"
             );
-            let out = w.apply(&Event::AfterMergeRan {
+            let (w, out) = w.replay_onto(&[Event::AfterMergeRan {
                 project: p.clone(),
                 commit: "c3".into(),
                 passed: true,
                 tail: "done".into(),
-            });
+            }]);
+            assert_eq!(w.issues[&parent].stage, Stage::Done);
+            let close = Effect::Close { issue: parent };
+            assert_eq!(out.iter().filter(|e| **e == close).count(), 1);
             assert_eq!(
                 out.iter()
                     .filter(|e| matches!(e, Effect::Close { .. }))
                     .count(),
-                if passed { 2 } else { 3 }
+                if passed { 3 } else { 4 }
             );
             for n in ["1", "2", "3"] {
                 assert_eq!(w.issues[&id(n)].stage, Stage::Done);

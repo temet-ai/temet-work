@@ -73,6 +73,7 @@ fn a_check_failing_on_main_holds_the_issue_and_files_one_issue_for_all_that_repo
 
     let filed = IssueId::new("watch", "99");
     w.apply(&Event::IssueFiled {
+        part_of: None,
         group: GroupId::new("watch"),
         agent: AgentId::new("daemon"),
         issue: filed.clone(),

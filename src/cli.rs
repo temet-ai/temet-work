@@ -160,8 +160,9 @@ temet-work assign ISSUE AGENT               a person's: move a running refiner, 
 temet-work unassign ISSUE AGENT             a person's: take an agent off the issue it works on and
                                             stop its session now; the issue gets a fresh agent of
                                             that role once it has ended, if its stage needs one
-temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]...
-                                            an investigator's: file an issue in a project or area its
+temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]... [--part-of ISSUE]
+                                            an investigator's, or a refiner's with --part-of ISSUE:
+                                            file an issue in a project or area its
                                             group takes; BODY - reads it from standard input; each
                                             --depends-on links it in the tracker as blocked by that
                                             issue, or, for a tracker that does not link, names it
@@ -1199,6 +1200,11 @@ pub fn request_in_session(
         },
         "file" => {
             let (rest, depends_on) = take_issues(args, "--depends-on")?;
+            let (rest, parents) = take_issues(&rest, "--part-of")?;
+            if parents.len() > 1 {
+                return Err("file takes one --part-of issue".into());
+            }
+            let part_of = parents.into_iter().next();
             let arg = |i: usize, what: &str| {
                 rest.get(i)
                     .map(String::as_str)
@@ -1217,6 +1223,7 @@ pub fn request_in_session(
                 .map_err(|why| format!("{why} (see .github/ISSUE_TEMPLATE/work.md)"))?,
                 milestone,
                 depends_on,
+                part_of,
             }
         }
         "depend" => {
@@ -2176,6 +2183,7 @@ pub(crate) mod tests {
         assert_eq!(
             r.command,
             Command::File {
+                part_of: None,
                 project: ProjectId::new("ankh"),
                 title: "Wind the clock".into(),
                 body: "Wind it nightly.\nDepends on #12\n".into(),
@@ -2194,6 +2202,8 @@ pub(crate) mod tests {
                 "it",
                 "--depends-on",
                 "klatch#4",
+                "--part-of",
+                "ankh#8",
             ]),
             None,
             no_files,
@@ -2201,8 +2211,8 @@ pub(crate) mod tests {
         .expect("request");
         assert!(matches!(
             linked.command,
-            Command::File { body, depends_on, .. }
-                if body == "Wind it"
+            Command::File { body, depends_on, part_of, .. }
+                if part_of == Some(IssueId::new("ankh", "8")) && body == "Wind it"
                     && depends_on == [IssueId::new("ankh", "12"), IssueId::new("klatch", "4")]
         ));
         assert!(

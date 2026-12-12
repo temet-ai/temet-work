@@ -59,6 +59,7 @@ impl World {
             let filed = open.clone().or_else(|| other.clone().flatten());
             if open.is_none() && other.is_none() {
                 out.push(Effect::File {
+                    part_of: None,
                     group: group.clone(),
                     agent: crate::ids::AgentId::new(FILER),
                     source: red.repo.clone(),
