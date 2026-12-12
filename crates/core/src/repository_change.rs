@@ -233,15 +233,28 @@ pub struct Listed {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum State {
+enum IssueStatus {
+    Baseline,
+    Open,
+    Closed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Publication {
+    Silent,
+    Published,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum State {
     Baseline(u64),
     Issue {
-        open: bool,
-        labels: BTreeSet<String>,
+        status: IssueStatus,
+        labels: BTreeMap<String, Publication>,
     },
-    Pull(Kind),
-    Result(Kind),
+    Outcome(Kind, Publication),
     Head(String),
+    Move,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,41 +442,51 @@ impl Sample<'_> {
             if self.stale(&key) || !number(&ticket.number) {
                 continue;
             }
-            let (open, old) = match self.state(&key) {
-                Some(State::Issue { open, labels }) => (Some(*open), labels.clone()),
-                _ => (None, BTreeSet::new()),
+            let (status, mut labels) = match self.state(&key) {
+                Some(State::Issue { status, labels }) => (Some(status.clone()), labels.clone()),
+                _ => (None, BTreeMap::new()),
             };
-            let labels = issue.labels.unwrap_or_else(|| old.clone());
-            if !self.remember(
-                key,
-                State::Issue {
-                    open: true,
-                    labels: labels.clone(),
-                },
-            ) {
-                continue;
-            }
-            if open == Some(false) {
-                self.publish(Detail::Reopened(ticket.clone()), None);
-            } else if open.is_none()
-                && since
+            let next = match status {
+                Some(IssueStatus::Closed) => {
+                    self.publish(Detail::Reopened(ticket.clone()), None);
+                    IssueStatus::Open
+                }
+                None if since
                     .zip(issue.created_ms)
-                    .is_some_and(|(last, created)| created >= last)
-            {
-                self.publish(Detail::Opened(ticket.clone()), None);
-            }
-            if open.is_some() {
-                for label in labels.difference(&old).filter(|label| bounded(label)) {
-                    self.publish(
-                        Detail::Labelled {
-                            number: ticket.number.clone(),
-                            label: label.clone(),
-                            milestone: ticket.milestone.clone(),
-                        },
-                        None,
-                    );
+                    .is_some_and(|(last, created)| created >= last) =>
+                {
+                    self.publish(Detail::Opened(ticket.clone()), None);
+                    IssueStatus::Open
+                }
+                Some(IssueStatus::Open) => IssueStatus::Open,
+                _ => IssueStatus::Baseline,
+            };
+            if let Some(listed) = issue.labels {
+                labels.retain(|label, _| listed.contains(label));
+                for label in listed.into_iter().filter(|label| bounded(label)) {
+                    labels.entry(label).or_insert_with_key(|label| {
+                        if status.is_none() {
+                            return Publication::Silent;
+                        }
+                        self.publish(
+                            Detail::Labelled {
+                                number: ticket.number.clone(),
+                                label: label.clone(),
+                                milestone: ticket.milestone.clone(),
+                            },
+                            None,
+                        );
+                        Publication::Published
+                    });
                 }
             }
+            self.remember(
+                key,
+                State::Issue {
+                    status: next,
+                    labels,
+                },
+            );
         }
         if since.is_none() {
             self.remember(baseline, State::Baseline(now_ms));
@@ -479,11 +502,14 @@ impl Sample<'_> {
                 if seen.contains(key) {
                     continue;
                 }
-                if let State::Issue { open: true, labels } = state
+                if let State::Issue {
+                    status: IssueStatus::Open | IssueStatus::Baseline,
+                    labels,
+                } = state
                     && self.remember(
                         key.clone(),
                         State::Issue {
-                            open: false,
+                            status: IssueStatus::Closed,
                             labels: labels.clone(),
                         },
                     )
@@ -549,18 +575,52 @@ impl Sample<'_> {
                     return;
                 }
                 let k = self.key("issue", key);
-                if let Some(State::Issue { open, mut labels }) = self.state(&k).cloned()
-                    && labels.remove(label)
+                if let Some(State::Issue { status, mut labels }) = self.state(&k).cloned()
+                    && labels.remove(label).is_some()
                 {
-                    self.remember(k, State::Issue { open, labels });
+                    self.remember(k, State::Issue { status, labels });
                 }
                 self.updates.aliases.insert(id.clone());
             }
         }
     }
 
-    pub fn knows_head(&self, push: &Push) -> bool {
-        matches!(self.state(&self.key("branch", &push.branch)),Some(State::Head(head)) if head == &push.after)
+    fn move_key(&self, push: &Push) -> String {
+        self.key(
+            "move",
+            &format!("{}/{}/{}", push.before, push.after, push.branch),
+        )
+    }
+
+    pub fn knows_move(&self, push: &Push) -> bool {
+        self.state(&self.move_key(push)).is_some()
+    }
+
+    pub fn head(&self, branch: &str) -> Option<&str> {
+        match self.state(&self.key("branch", branch)) {
+            Some(State::Head(head)) => Some(head),
+            _ => None,
+        }
+    }
+
+    fn moved(&mut self, push: &Push, delivered: bool) -> bool {
+        let branch = self.key("branch", &push.branch);
+        if !delivered && self.stale(&branch) {
+            return false;
+        }
+        if !self.remember(self.move_key(push), State::Move) {
+            return false;
+        }
+        if !delivered
+            || self
+                .head(&push.branch)
+                .is_none_or(|head| head == push.before)
+        {
+            self.updates
+                .items
+                .insert(branch, State::Head(push.after.clone()));
+        }
+        true
     }
 
     pub fn delivery(&mut self, delivery: &Delivery) {
@@ -602,35 +662,30 @@ impl Sample<'_> {
 
     fn transition(&mut self, detail: &Detail, delivered: bool) -> bool {
         let kind = detail.kind();
-        let (key, state, announce) = match detail {
+        let (key, state) = match detail {
             Detail::Opened(t) | Detail::Closed(t) | Detail::Reopened(t) => {
                 let key = self.key("issue", &t.number);
                 let labels = match self.state(&key) {
                     Some(State::Issue { labels, .. }) => labels.clone(),
-                    _ => BTreeSet::new(),
+                    _ => BTreeMap::new(),
                 };
-                (
-                    key,
-                    State::Issue {
-                        open: kind != Kind::Closed,
-                        labels,
-                    },
-                    true,
-                )
+                let status = if kind == Kind::Closed {
+                    IssueStatus::Closed
+                } else {
+                    IssueStatus::Open
+                };
+                (key, State::Issue { status, labels })
             }
             Detail::Labelled { number, label, .. } => {
                 let key = self.key("issue", number);
-                let (open, mut labels) = match self.state(&key) {
-                    Some(State::Issue { open, labels }) => (*open, labels.clone()),
-                    _ => (true, BTreeSet::new()),
+                let (status, mut labels) = match self.state(&key).cloned() {
+                    Some(State::Issue { status, labels }) => (status, labels),
+                    _ => (IssueStatus::Baseline, BTreeMap::new()),
                 };
-                labels.insert(label.clone());
-                (key, State::Issue { open, labels }, true)
+                labels.insert(label.clone(), Publication::Published);
+                (key, State::Issue { status, labels })
             }
-            Detail::Push(push) => {
-                let key = self.key("branch", &push.branch);
-                (key, State::Head(push.after.clone()), true)
-            }
+            Detail::Push(push) => return self.moved(push, delivered),
             Detail::CheckPassed(check) | Detail::CheckFailed(check) => {
                 let key = self.check_key(check);
                 let baseline = self.key("checks", &check.branch);
@@ -639,17 +694,38 @@ impl Sample<'_> {
                         .previous
                         .is_some_and(|f| f.items.contains_key(&baseline));
                 self.remember(baseline, State::Baseline(0));
-                (key, State::Result(kind), known)
+                return self.outcome(key, kind, delivered, known);
             }
             Detail::PullOpened { number }
             | Detail::Merged { number }
             | Detail::PullClosed { number } => {
                 let key = self.key("pull", number);
                 let known = self.state(&key).is_some();
-                (key, State::Pull(kind), known)
+                return self.outcome(key, kind, delivered, known);
             }
         };
-        self.remember(key, state) && (delivered || announce)
+        self.remember(key, state)
+    }
+
+    fn outcome(&mut self, key: String, kind: Kind, delivered: bool, known: bool) -> bool {
+        if let Some(State::Outcome(previous, publication)) = self.state(&key)
+            && *previous == kind
+        {
+            if !delivered || *publication == Publication::Published {
+                return false;
+            }
+            self.updates
+                .items
+                .insert(key, State::Outcome(kind, Publication::Published));
+            return true;
+        }
+        let publish = delivered || known;
+        let publication = if publish {
+            Publication::Published
+        } else {
+            Publication::Silent
+        };
+        self.remember(key, State::Outcome(kind, publication)) && publish
     }
 }
 

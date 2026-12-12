@@ -199,20 +199,18 @@ impl CodeHosts {
                     && ids.insert(d.id.clone())
             });
             let mut comparisons = BTreeSet::new();
-            let mut heads = BTreeMap::new();
+            let mut moves = BTreeSet::new();
             for (n, d) in deliveries.iter().enumerate() {
-                if let feed::Detail::Push(push) = &d.detail {
-                    let known = match heads.insert(&push.branch, &push.after) {
-                        Some(head) => head == &push.after,
-                        None => projects.iter().all(|(id, _)| {
-                            world
-                                .sample(id, feed::Part::Code, None)
-                                .is_some_and(|s| s.knows_head(push))
-                        }),
-                    };
-                    if !known && !push.before.bytes().all(|b| b == b'0') {
-                        comparisons.insert(n);
-                    }
+                if let feed::Detail::Push(push) = &d.detail
+                    && !push.before.bytes().all(|b| b == b'0')
+                    && moves.insert((&push.branch, &push.before, &push.after))
+                    && projects.iter().any(|(id, _)| {
+                        world
+                            .sample(id, feed::Part::Code, None)
+                            .is_some_and(|s| s.fresh(&d.id) && !s.knows_move(push))
+                    })
+                {
+                    comparisons.insert(n);
                 }
             }
             let mut batch = Compared {

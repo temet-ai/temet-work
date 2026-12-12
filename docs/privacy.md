@@ -305,10 +305,11 @@ signatures and credentials.
 The store keeps observations alongside the history so the next daemon holding
 the project can recognize a repeated delivery. Those records include the service
 and repository or tracker name, the initial sync time, issue state and label
-membership, pull state, branch heads, check run identities and results, and
-delivery IDs. These records survive restarts and claim transfers. Project
-followers receive the public change once it commits. They do not receive those
-internal observations.
+membership, pull state, branch heads, both commit IDs for each branch move,
+check run identities and results, and delivery IDs. The store records which
+observations produced a public change. These records survive restarts and
+claim transfers. Project followers receive the public change once it commits.
+The observations stay internal.
 
 ### Record versions and command progress
 

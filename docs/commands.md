@@ -713,8 +713,10 @@ holds up to 100 IDs and `complete` says whether it covers the range.
 
 The first committed ID stays valid. A delivery seen first uses its ID and source
 `channel`. A change seen first on a read keeps its generated ID and source `read`
-when a matching delivery arrives. The initial read supplies a baseline. Later
-reads use the regular tracker sync for issues, review reads for pulls and
+when a matching delivery arrives. The initial read supplies a silent baseline.
+A matching delivery can still publish that change once. For pushes the daemon
+matches the branch and both commit IDs, even after the branch advances.
+Later reads use the regular tracker sync for issues, review reads for pulls and
 checks, and the shared Git copy for default-branch moves. Only terminal check
 runs with a known branch can report a pass or failure. A label removal updates
 membership silently, so adding it again produces a new change. GitHub can

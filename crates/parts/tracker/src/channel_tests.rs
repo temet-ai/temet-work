@@ -282,16 +282,26 @@ fn repository_change_observations_reconcile() {
             },
         })
     };
-    for read_first in [false, true] {
+    for (known, read_first) in [(false, true), (false, false), (true, true), (true, false)] {
         let channel = Arc::new(FakeChannel::default());
         let mut tracker = part(&channel);
         let mut w = world();
-        synced(&mut tracker, &mut w, 0);
+        if known {
+            assert!(synced(&mut tracker, &mut w, 0));
+        } else {
+            let mut empty = w.sample(&ankh(), feed::Part::Issues, None).unwrap();
+            empty.listed(0, []);
+            let events = empty.finish();
+            assert!(apply(&mut w, events).is_empty());
+        }
         let before = w.observation(&ankh(), feed::Part::Issues).unwrap();
         let mut ids = Vec::new();
         if read_first {
             let events = list(&w, &["watch"]);
             ids.extend(apply(&mut w, events));
+            assert_eq!(ids.len(), usize::from(known), "known {known}");
+            w = World::from_loaded(w.objects(), BTreeMap::new());
+            assert!(list(&w, &["watch"]).is_empty());
         }
         channel.change(NAME, change("d-1"));
         channel.change(NAME, change("d-1"));
@@ -299,8 +309,12 @@ fn repository_change_observations_reconcile() {
         ids.extend(apply(&mut w, events));
         let events = list(&w, &["watch"]);
         ids.extend(apply(&mut w, events));
-        assert_eq!(ids.len(), 1, "read first {read_first}");
-        assert_eq!(ids[0].starts_with("read-"), read_first);
+        assert_eq!(ids.len(), 1, "known {known}, read first {read_first}");
+        if known && read_first {
+            assert!(ids[0].starts_with("read-"));
+        } else {
+            assert_eq!(ids, ["d-1"]);
+        }
         assert!(w.delivered(&ankh(), "d-1"));
         let mut stale = w
             .sample(&ankh(), feed::Part::Issues, Some(&before))
@@ -310,6 +324,10 @@ fn repository_change_observations_reconcile() {
         w = World::from_loaded(w.objects(), BTreeMap::new());
         channel.change(NAME, change("d-1"));
         assert!(tracker.hear(&w, 2).is_empty());
+        channel.change(NAME, change("same-label"));
+        let events = tracker.hear(&w, 2);
+        assert!(apply(&mut w, events).is_empty());
+        assert!(w.delivered(&ankh(), "same-label"));
         let removed = list(&w, &[]);
         assert!(apply(&mut w, removed).is_empty());
         channel.change(NAME, change("d-2"));
