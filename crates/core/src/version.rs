@@ -236,6 +236,7 @@ impl Command {
             }),
             Self::ReadRepo { .. }
             | Self::ProjectOf { .. }
+            | Self::SearchIssues { .. }
             | Self::AddProject { .. }
             | Self::Machine { .. }
             | Self::Status

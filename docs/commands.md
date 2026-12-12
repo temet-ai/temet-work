@@ -44,6 +44,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work show PROJECT PATH [--at ISSUE\|COMMIT]` | anyone: a file of the project's repository, or a folder's entries, at the default branch's head, at the issue's pull request head, or at a commit | any |
 | `temet-work search PROJECT PATTERN [--at ISSUE\|COMMIT]` | anyone: each line of the repository's files at that point that matches PATTERN, as `path:line:text` | any |
 | `temet-work code PROJECT NAME\|FILE:LINE [--callers] [--at COMMIT]` | Anyone can read a Rust or JavaScript function or find calls to it. | any |
+| `temet-work search PROJECT WORDS --issues` | anyone, matching open issue numbers from the last successful tracker sync | any |
 | `temet-work ci ISSUE` | anyone: each check of the issue's pull requests with its state, and the output of each failing one | any |
 | `temet-work plan ISSUE FILE` | only the refiner working on ISSUE, with the plan as YAML; `-` reads it from standard input | refining |
 | `temet-work ready ISSUE PULL`, or `ready ISSUE REPO=PULL ...`, with `--reply TEXT` for each point of the block it answers | only the author working on ISSUE, once the pull requests are open and the plan's checks hold; `PULL` is a number, needed the first time, and again in a repository where a person closed the pull request on record without merging, since a read in review or the merge then drops it; an issue that changes several repositories names each as `REPO=PULL`. The first ready after a block (from the review, or from an arbiter's fix ruling, where the replies answer the reviewer's last block) carries one `--reply` for each of the block's points, in their order: what the author did about it, or why not. A ready without exactly one reply for each point is refused, and the refusal lists the points and the form to use; any other ready takes no `--reply`. Each reply is kept on its point and shown with it by `temet-work issue` and `status --json`. A ready that starts a review round sets each of the plan's checks to running, since the author reports that every check holds, and the round's reviewer starts once CI has passed on the change; after a person's overturn has waived the review, the checks keep their state. A ready naming a pull request not on record, as after one is closed, ends that waiver and asks for the review again. Before it counts, the daemon reads the change of each pull request the issue has open once it does (those it names, and those on record that have not merged) from the code host's copy, as `change` does, and refuses the ready when any adds, edits or removes a file under `.temet-work/`, naming each such file: only a person changes a project's configuration. The daemon answers other requests while it reads (`docs/configuration.md`, "The project file"). A ready while the issue is in review is refused with what to do instead: push the fix to the pull request and tell the reviewer, which judges the new head in the same round once its checks pass ("Messages between an issue's agents") | working, or fixing |
@@ -543,10 +544,11 @@ socket, and it changes nothing. As JSON, with an issue written
 {"command":"show","project":"watch","path":"src/rota.rs","at":{"issue":{"project":"watch","key":"12"}}}
 {"command":"search","project":"watch","pattern":"fn rota","at":{"commit":"1a2b3c4d"}}
 {"command":"code","project":"watch","query":"ring","callers":true,"at":"1a2b3c4d"}
+{"command":"search","project":"watch","words":"LAMP oil"}
 {"command":"ci","issue":{"project":"watch","key":"12"}}
 ```
 
-`project` on `change` and `at` on `show`, `search` and `code` may be left out. A refusal says why, and
+`project` on `change` and `at` on `show`, code `search` and `code` may be left out. A refusal says why, and
 the command line exits 1 on it.
 
 - `change ISSUE [PROJECT]` prints each open pull request of the issue, in the order its
@@ -578,6 +580,16 @@ the command line exits 1 on it.
   a value does not count. If there are no visible calls, the reply says so.
   The daemon indexes `.rs`, `.js` and `.mjs` files on demand. If any of those files
   exceeds 8 MiB, the read fails.
+- `temet-work search watch LAMP oil --issues` finds open issues whose title and body
+  together contain both `lamp` and `oil`. Each whitespace-separated word is a literal
+  substring, ignoring case. A match in either field counts. The daemon returns the
+  matching issue numbers once each, for example `{"numbers":[12]}` in the text of a
+  `Done` reply. Only numeric issue keys appear. An analyst's results omit holdout cases.
+  Use `words` alone for this search. Blank input and combinations with `pattern` or `at`
+  are refused. The MCP `search` tool takes a code pattern.
+  A failed sync leaves the last good listing available. Before the first successful
+  sync the daemon gives the reason it cannot answer. A closed issue retained while a
+  merge finishes is absent from results.
 - `ci ISSUE` prints each of the issue's pull requests with each of its checks and the
   check's state: `passed`, `failed`, `running`, `waiting`, `skipped` or `cancelled`.
   After them comes the output of each failing check's failed steps, whole: on GitHub the
@@ -586,7 +598,7 @@ the command line exits 1 on it.
   check the code host keeps no log of, such as one an outside app reports, prints its
   summary and web address instead.
 
-`change`, `show`, `search` and `code` read the code-host part's one copy of the repository,
+`change`, `show`, code `search` and `code` read the code-host part's one copy of the repository,
 kept beside the event log (`docs/privacy.md`), so readers of one repository share it and
 none makes a checkout. A read at a head fetches that head first, so it shows a commit
 pushed just before it. A read at a commit the copy already holds fetches nothing. These

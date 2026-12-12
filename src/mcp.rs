@@ -811,6 +811,9 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 .to_string(),
             at: at(args),
         },
+        "search" if args.get("words").is_some() => {
+            return Err("the search tool takes a code pattern only".into());
+        }
         "search" => Command::Search {
             project: ProjectId::new(text(args, "project")?),
             pattern: text(args, "pattern")?,
@@ -1667,6 +1670,13 @@ mod tests {
             let refused = call(Level::Read, "code", invalid, &mut sent);
             assert_eq!(refused["result"]["isError"], true);
         }
+        let mixed = call(
+            Level::Read,
+            "search",
+            json!({"project":"watch","pattern":"lamp","words":"lamp"}),
+            &mut sent,
+        );
+        assert_eq!(mixed["result"]["isError"], true);
         assert!(sent.is_empty());
     }
 

@@ -59,6 +59,7 @@ temet-work show PROJECT PATH [--at ISSUE|COMMIT]
                                             the default branch's head, the issue's pull request
                                             head or a commit
 temet-work search PROJECT PATTERN [--at ISSUE|COMMIT]
+temet-work search PROJECT WORDS --issues
                                             each line matching PATTERN (a regular expression,
                                             as grep -E) as path:line:text, at the same points
 temet-work code PROJECT NAME|FILE:LINE [--callers] [--at COMMIT]
@@ -745,6 +746,26 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
                 callers,
                 at,
             )
+        }
+        "search" if rest.iter().any(|s| s == "--issues") => {
+            if rest.iter().any(|s| s == "--at" || s.starts_with("--at="))
+                || rest.iter().filter(|s| *s == "--issues").count() != 1
+            {
+                return Err("issue search takes --issues once and no --at".into());
+            }
+            let mut args = rest.iter().filter(|s| *s != "--issues");
+            let project = args
+                .next()
+                .ok_or_else(|| format!("missing PROJECT\n\n{USAGE}"))?;
+            let words = args.map(String::as_str).collect::<Vec<_>>().join(" ");
+            if words.trim().is_empty() {
+                return Err("issue search needs at least one word".into());
+            }
+            Ok(Command::SearchIssues {
+                project: ProjectId::new(project.as_str()),
+                words,
+                hide: Default::default(),
+            })
         }
         _ => {
             let (rest, at) = take(rest, "--at")?;
@@ -1476,6 +1497,7 @@ pub(crate) mod tests {
             thread_reuses_the_paginated_timeline_command_and_cache_key,
             experiment_start_reads_its_variant_and_experiments_reads_nothing,
             scores_reads_its_grouping_and_start_day,
+            issue_search_accepts_words_and_refuses_a_code_revision,
             the_analysts_commands_and_the_step_and_text_reads_become_their_commands,
             json_asks_for_data_and_is_refused_on_commands_without_a_data_form,
             refuses_a_bad_issue_or_command_with_how_to_call_it,
@@ -1657,6 +1679,46 @@ pub(crate) mod tests {
         assert!(read(&["scores", "--by", "seat"]).is_err());
         assert!(read(&["scores", "--since", "1 Dec"]).is_err());
         assert!(read(&["scores", "watch#12"]).is_err());
+    }
+
+    fn issue_search_accepts_words_and_refuses_a_code_revision() {
+        let read = |line: &[&str]| {
+            request(
+                &line.iter().copied().map(str::to_owned).collect::<Vec<_>>(),
+                None,
+                no_files,
+            )
+            .map(|r| r.command)
+        };
+        for line in [
+            &["search", "watch", "red", "lamp", "--issues"][..],
+            &["search", "watch", "red lamp", "--issues"][..],
+        ] {
+            assert_eq!(
+                read(line),
+                Ok(Command::SearchIssues {
+                    project: ProjectId::new("watch"),
+                    words: "red lamp".into(),
+                    hide: Default::default()
+                })
+            );
+        }
+        for line in [
+            &["search", "watch", "--issues"][..],
+            &["search", "watch", " \t ", "--issues"][..],
+            &["search", "watch", "lamp", "--issues", "--at", "1234567"][..],
+            &["search", "watch", "lamp", "--at=1234567", "--issues"][..],
+            &["search", "watch", "lamp", "--issues", "--issues"][..],
+        ] {
+            assert!(read(line).is_err(), "{line:?}");
+        }
+        assert!(
+            matches!(read(&["search","watch","lamp"]),Ok(Command::Search{pattern,at:None,..}) if pattern=="lamp")
+        );
+        assert!(matches!(
+            read(&["search", "watch", "lamp", "--at", "1234567"]),
+            Ok(Command::Search { at: Some(_), .. })
+        ));
     }
 
     fn code_host_reads_accept_their_selectors_and_options() {
