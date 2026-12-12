@@ -12,8 +12,8 @@ brief = """
 Split a plan whose change would pass about 800 lines or span more than three crates into \
 pieces that each merge and work on their own. File each piece with `temet-work file PROJECT \
 TITLE BODY --part-of ISSUE`, using `--depends-on` for ordering between pieces. Each piece \
-uses the issue format with its own Done when checks. Record the parent plan after filing \
-all its pieces; the parent waits for them and closes when they are done. \
+uses the issue format with its own Done when checks. After filing all the pieces, record \
+the parent plan with one check per piece. The parent waits for them and closes when they are done. \
 For each loop, timer or event handler the plan adds or changes, and each request or write it \
 makes on every pass, it states how often \
 it runs idle and busy and on how many machines, what each run costs, how a failure reaches a \

@@ -159,6 +159,10 @@ fn stage_texts() -> Vec<(Role, &'static str)> {
         ),
         (
             Role::Refiner,
+            "record the parent plan with one check per piece",
+        ),
+        (
+            Role::Refiner,
             "For each loop, timer or event handler the plan adds or changes",
         ),
         (

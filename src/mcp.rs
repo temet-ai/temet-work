@@ -543,13 +543,13 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "file",
-            description: "An investigator's, or a refiner's with part_of naming its current issue: file an issue in a project or area its group takes issues from. The milestone is the last of the group's when none is named. Each issue in depends_on is linked in the tracker as blocking the new one, once it is filed, or, for a tracker that does not link issues, named on a Depends on line at the end of the body; a link the tracker does not make is said in the reply with the depend that retries it, and the issue stays filed. The reply names the new issue, so a later one can depend on it.",
+            description: "An investigator can file an issue in a project or area its group covers. A refiner can file a piece in the same project with part_of naming the issue it is refining. A piece defaults to the parent's milestone. An investigator's issue defaults to the group's last milestone. If the group lists milestones, the new issue must have one of them. Each issue in depends_on is linked in the tracker as blocking the new one, once it is filed, or, for a tracker that does not link issues, named on a Depends on line at the end of the body; a link the tracker does not make is said in the reply with the depend that retries it, and the issue stays filed. The reply names the new issue, so a later one can depend on it.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "project": {"type": "string", "description": "The project or area id, as the investigator's brief lists it."},
                 "title": {"type": "string"},
                 "body": {"type": "string", "description": "What to change and what done means."},
-                "milestone": {"type": "string", "description": "A milestone the group takes; the last of its milestones when left out."},
+                "milestone": {"type": "string", "description": "A milestone the group takes. Defaults to the parent's milestone for a piece and the group's last milestone for an investigator."},
                 "depends_on": {"type": "array", "items": issue_field(), "description": "The issues it waits for, each as project#key, such as the id an earlier file's reply named."},
                 "part_of": issue_field()
             }, "required": ["project", "title", "body"]}),

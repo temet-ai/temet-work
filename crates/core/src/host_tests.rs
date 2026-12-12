@@ -158,6 +158,29 @@ fn events_are_applied_at_their_logged_time_in_a_batch_a_reload_drops() {
     each_event_is_applied_at_the_time_it_is_logged_with();
     a_batch_holds_its_events_with_their_times_and_the_objects_they_changed();
     a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on();
+    a_split_is_checked_on_load_and_reload_but_not_on_idle_passes();
+}
+
+fn a_split_is_checked_on_load_and_reload_but_not_on_idle_passes() {
+    let (mut world, _) = World::replay(&[synced("1"), synced("2")]);
+    let piece = IssueId::new("ankh", "2");
+    let parent = world.issues.get_mut(&ankh_one()).unwrap();
+    parent.stage = crate::model::Stage::Ready;
+    parent.pieces.push(piece.clone());
+    world.issues.get_mut(&piece).unwrap().stage = crate::model::Stage::Done;
+    let (mut h, seen) = recorded(world.clone(), None);
+    let close = Effect::Close { issue: ankh_one() };
+    let closes = || Recorder::offered(&seen, |e| *e == close).len();
+    h.recover(1).unwrap();
+    assert_eq!(closes(), 1);
+    h.world
+        .issues
+        .insert(ankh_one(), world.issues[&ankh_one()].clone());
+    h.advance(2).unwrap();
+    assert_eq!(closes(), 1, "an idle pass must not rediscover the parent");
+    h.reload(world);
+    h.advance(3).unwrap();
+    assert_eq!(closes(), 2, "check the reloaded rows once");
 }
 
 fn each_event_is_applied_at_the_time_it_is_logged_with() {

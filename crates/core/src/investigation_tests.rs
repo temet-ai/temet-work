@@ -1711,7 +1711,7 @@ fn file_is_refused_for_a_project_the_group_does_not_take() {
 }
 
 fn file_is_refused_for_a_milestone_the_group_does_not_take() {
-    let w = investigating();
+    let mut w = investigating();
     let why = w
         .filing(
             Some(&AgentId::new("investigator-1")),
@@ -1722,6 +1722,36 @@ fn file_is_refused_for_a_milestone_the_group_does_not_take() {
         why,
         "watch does not take milestone Later; it takes: First, Second"
     );
+
+    let parent = IssueId::new("ankh", "1");
+    w.apply(&sync("2", Some("First")));
+    w.apply(&Event::DependencyLinked {
+        issue: IssueId::new("ankh", "2"),
+        on: parent.clone(),
+        at_ms: 1,
+    });
+    let refiner = AgentId::new("refiner-9");
+    let piece = |milestone| Command::File {
+        project: ankh(),
+        title: "Wind the clock".into(),
+        body: "Wind it".into(),
+        milestone,
+        depends_on: vec![],
+        part_of: Some(parent.clone()),
+    };
+    for (inherited, reason) in [
+        (Some("Later"), "does not take milestone Later"),
+        (None, "requires a milestone"),
+    ] {
+        w.apply(&sync("1", inherited));
+        let why = w.filing(Some(&refiner), &piece(None)).unwrap_err();
+        assert!(why.contains(reason), "{inherited:?}: {why}");
+        let named = w.filing(Some(&refiner), &piece(Some("First".into())));
+        assert!(
+            matches!(&named, Ok(Effect::File { milestone: Some(m), .. }) if m.0 == "First"),
+            "{inherited:?}: {named:?}"
+        );
+    }
 }
 
 fn file_is_refused_for_an_open_issue_with_the_same_title() {

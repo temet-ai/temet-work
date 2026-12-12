@@ -1913,24 +1913,31 @@ impl World {
                 }
             ));
         }
-        let milestone = match milestone
+        let milestone = milestone
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())
+            .map(MilestoneId::new)
+            .or_else(|| match parent {
+                Some(issue) => issue.milestone.clone(),
+                None => self.filing_milestone(group),
+            });
+        if !group.milestones.is_empty()
+            && milestone
+                .as_ref()
+                .is_none_or(|m| !group.milestones.contains(m))
         {
-            Some(m) if group.milestones.is_empty() || group.milestones.iter().any(|g| g.0 == m) => {
-                Some(MilestoneId::new(m))
-            }
-            Some(m) => {
-                let list: Vec<String> = group.milestones.iter().map(ToString::to_string).collect();
-                return Err(format!(
-                    "{} does not take milestone {m}; it takes: {}",
-                    group.id,
-                    list.join(", ")
-                ));
-            }
-            None => parent.map_or_else(|| self.filing_milestone(group), |i| i.milestone.clone()),
-        };
+            let list: Vec<String> = group.milestones.iter().map(ToString::to_string).collect();
+            let reason = match milestone {
+                Some(m) => format!("does not take milestone {m}"),
+                None => "requires a milestone".into(),
+            };
+            return Err(format!(
+                "{} {reason}; it takes: {}",
+                group.id,
+                list.join(", ")
+            ));
+        }
         let same = |t: &str| t.trim().eq_ignore_ascii_case(title);
         let titled = || {
             self.issues

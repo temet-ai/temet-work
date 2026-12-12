@@ -13,6 +13,14 @@ fn filed(key: &str) -> Event {
     }
 }
 
+fn closed(key: &str) -> Event {
+    let mut event = sync(key, "m1", 2, &[]);
+    if let Event::IssueSynced { closed, .. } = &mut event {
+        *closed = true;
+    }
+    event
+}
+
 #[test]
 fn a_split_waits_for_its_pieces_and_closes_once_after_the_plan_and_last_piece() {
     for (merge, early) in [(false, false), (true, false), (false, true)] {
@@ -48,11 +56,7 @@ fn a_split_waits_for_its_pieces_and_closes_once_after_the_plan_and_last_piece() 
                     repo: None,
                 }
             } else {
-                let mut event = sync(key, "m1", 2, &[]);
-                if let Event::IssueSynced { closed, .. } = &mut event {
-                    *closed = true;
-                }
-                event
+                closed(key)
             };
             effects.extend(w.apply(&event));
             effects.extend(w.apply(&event));
@@ -64,6 +68,8 @@ fn a_split_waits_for_its_pieces_and_closes_once_after_the_plan_and_last_piece() 
             effects.extend(w.apply(&planned("1")));
         }
         effects.extend(w.apply(&planned("1")));
+        effects.extend(w.apply(&sync("1", "m1", 1, &[])));
+        assert_eq!(w.issues[&issue("1")].pieces, [issue("2"), issue("3")]);
         assert_eq!(w.issues[&issue("1")].stage, Stage::Done);
         assert!(w.issues[&issue("1")].closed_by_loop);
         assert!(w.issues[&issue("1")].folder.is_none());
@@ -79,4 +85,23 @@ fn a_split_waits_for_its_pieces_and_closes_once_after_the_plan_and_last_piece() 
                 if *id == issue("1")
         )));
     }
+
+    let (mut w, _) = World::replay(&[
+        group(&["m1"], 2),
+        sync("1", "m1", 1, &[]),
+        filed("2"),
+        sync("2", "m1", 2, &[]),
+        planned("1"),
+        closed("1"),
+        sync("1", "m1", 1, &[]),
+    ]);
+    assert!(w.issues[&issue("1")].pieces.is_empty());
+    w.apply(&planned("1"));
+    assert_eq!(stage(&w, "1"), Stage::Ready);
+    assert!(
+        !w.apply(&closed("2"))
+            .contains(&Effect::Close { issue: issue("1") })
+    );
+    assert_eq!(stage(&w, "1"), Stage::Ready);
+    assert_eq!(w.apply(&folder("f1")), [author("1", "f1")]);
 }

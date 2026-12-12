@@ -1027,6 +1027,7 @@ impl World {
                     entry.stage = Stage::New;
                     entry.group = None;
                     entry.plan = None;
+                    entry.pieces.clear();
                     entry.review_ok = false;
                     entry.forget_checks();
                     entry.pulls.clear();
@@ -2544,7 +2545,10 @@ impl World {
         }
         if matches!(
             event,
-            Event::PlanWritten { .. } | Event::Merged { .. } | Event::IssueSynced { .. }
+            Event::PlanWritten { .. }
+                | Event::Merged { .. }
+                | Event::IssueSynced { closed: true, .. }
+                | Event::AfterMergeRan { passed: true, .. }
         ) {
             self.finish_pieces(&mut out);
         }

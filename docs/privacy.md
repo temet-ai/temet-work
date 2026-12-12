@@ -5,7 +5,8 @@
 A refiner's `file --part-of` records the parent issue id in the filing event and the piece's
 id on the parent in the database. It sends the piece's title, body, milestone and dependency
 links to the project's tracker. When all pieces are done, the daemon posts a comment on the
-parent naming the pieces and closes it in the tracker.
+parent naming the pieces and closes it in the tracker. When a person closes and reopens
+the parent, the daemon clears its list of pieces along with its plan.
 
 The daemon keeps how a person ran each milestone, in the database's `facts` table under the kind
 `milestone_run`: the project or area and milestone name, its state, when the state began, the
