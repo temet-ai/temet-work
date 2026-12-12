@@ -691,6 +691,7 @@ mod tests {
                         arm: Some("mod".into()),
                         ..Default::default()
                     }),
+                    by_loop: None,
                     outcome_sent: Some(::store::core::model::OutcomeSent {
                         at_ms: 1_764_772_460_001,
                         failed: None,

@@ -1346,6 +1346,8 @@ fn steps_section(world: &World, id: &IssueId) -> String {
         }
         let ended = match &s.result {
             None => "runs".to_string(),
+            Some(crate::model::StepResult::Done(())) => "done".into(),
+            Some(crate::model::StepResult::Replaced(by)) => format!("replaced by {by}"),
             Some(crate::model::StepResult::Note(note)) => format!("ended with note {note}"),
             Some(crate::model::StepResult::Lost(())) => "lost".to_string(),
             Some(crate::model::StepResult::Stopped(())) => "stopped".to_string(),
@@ -2422,6 +2424,7 @@ Problems
                         issue: None,
                         machine: MachineId::new("local"),
                         folder: None,
+                        fresh: None,
                         secret_digest: None,
                         runtime: None,
                         model: None,
@@ -2790,6 +2793,7 @@ mod review_rounds {
             issue: Some(watch12()),
             machine: MachineId::new("pseudopolis"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,
@@ -3303,6 +3307,7 @@ mod person_stops {
             issue: Some(IssueId::new("ankh", "1")),
             machine: MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,

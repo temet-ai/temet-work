@@ -495,6 +495,9 @@ pub enum Command {
         /// The project, for its issues' steps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
+        /// Return up to twenty steps numbered below this one on the issue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u32>,
         /// Only steps that still run.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open: bool,
@@ -3207,6 +3210,7 @@ mod tests {
             issue: Some(IssueId::new(project, key)),
             machine: MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,
@@ -4633,6 +4637,7 @@ mod plan_settings {
                 issue: Some(issue()),
                 machine: MachineId::new("local"),
                 folder: None,
+                fresh: None,
                 secret_digest: None,
                 runtime: None,
                 model: None,
@@ -5805,6 +5810,7 @@ mod ready_in_several_repositories {
             issue: Some(gld()),
             machine: MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,

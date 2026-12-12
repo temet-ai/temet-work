@@ -120,6 +120,34 @@ async fn report_retry(
 }
 
 impl Keep {
+    /// Recover the steps of issues this daemon owns after it has its claims.
+    #[cfg(feature = "store")]
+    pub(crate) fn fold_steps(
+        &self,
+        host: &mut temet_work_core::Host,
+        now: u64,
+    ) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        for issue in host.world().unfolded_issues() {
+            match temet_work_core::work::block_on(store.runs(issue.clone())) {
+                Ok(rows) => {
+                    let mut fold = temet_work_core::runs::Fold::default();
+                    for row in rows {
+                        fold.apply(row.at_ms, &row.event);
+                    }
+                    host.handle(now, host.world().folded_steps(issue, fold))?;
+                }
+                Err(why) => host.set_problem(
+                    &format!("steps of {issue}"),
+                    Some(format!("steps of {issue} not folded: {why}")),
+                ),
+            }
+        }
+        Ok(())
+    }
+
     /// Keeps nothing: every commit succeeds, and a start begins empty.
     pub fn nothing() -> Self {
         Self::default()
@@ -878,12 +906,6 @@ async fn read_history(
             let rows: Vec<(u64, &temet_work_core::Event)> =
                 page.rows.iter().map(|h| (h.at_ms, &h.event)).collect();
             text::timeline_page(issue, &rows, page.next)
-        }
-        Command::Runs { issue } => {
-            let rows = store.runs(issue.clone()).await.map_err(err)?;
-            let rows: Vec<(u64, temet_work_core::Event)> =
-                rows.into_iter().map(|h| (h.at_ms, h.event)).collect();
-            as_json(&temet_work_core::runs::runs(&rows))?
         }
         Command::Decisions { issue, after } => {
             let page = store

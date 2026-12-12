@@ -615,6 +615,7 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),
                 "project": {"type": "string", "description": "Instead of an issue, every step of this project's issues."},
+                "before": {"type": "integer", "minimum": 0, "maximum": 4294967295_u32, "description": "The last twenty steps below this number on one issue."},
                 "open": {"type": "boolean", "description": "Only the steps that still run."}
             }}),
         },
@@ -1051,7 +1052,19 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             if issue.is_some() == project.is_some() {
                 return Err("steps takes an issue or a project, one of them".into());
             }
+            let before = args
+                .get("before")
+                .map(|v| {
+                    v.as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or("before needs a step number")
+                })
+                .transpose()?;
+            if before.is_some() && issue.is_none() {
+                return Err("before needs one issue".into());
+            }
             Command::Steps {
+                before,
                 issue,
                 project,
                 open: args.get("open").and_then(Value::as_bool) == Some(true),
@@ -1392,6 +1405,7 @@ mod tests {
                     reason: "the replay ran on the wrong clock".into(),
                 },
                 Command::Steps {
+                    before: None,
                     issue: None,
                     project: Some(ProjectId::new("ankh")),
                     open: true,

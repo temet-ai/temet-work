@@ -173,6 +173,7 @@ fn a_hold_outlasts_a_replay_and_agents_of_a_merged_issue_are_still_waited_on_whi
             issue: Some(gld()),
             machine: MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,

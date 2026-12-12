@@ -59,6 +59,7 @@ fn events() -> Vec<Event> {
             issue: Some(watch_12()),
             machine: MachineId::new("pseudopolis"),
             folder: Some(FolderId::new("w1")),
+            fresh: None,
             secret_digest: None,
             runtime: Some("alpha".into()),
             model: None,

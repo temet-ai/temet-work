@@ -227,6 +227,7 @@ impl Project {
                     let kept = stages::workflow_of(workflows, &issue);
                     let command = match &kept {
                         Some(_) => Command::Steps {
+                            before: None,
                             issue: Some(issue.clone()),
                             project: None,
                             open: false,

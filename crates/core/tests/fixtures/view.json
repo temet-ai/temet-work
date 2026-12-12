@@ -473,6 +473,36 @@
       "assignable": [],
       "waits": null,
       "notes": [],
+      "steps": [
+        {
+          "issue": {
+            "project": "watch",
+            "key": "2"
+          },
+          "step": 1,
+          "by_loop": {
+            "agent": "refiner-1",
+            "role": "Refiner",
+            "phase": "Refining",
+            "round": 0,
+            "verdict": null,
+            "start": "unknown",
+            "note": null
+          },
+          "stage": "plan",
+          "kind": "session",
+          "machine": "pseudopolis",
+          "started_ms": 1795000960000,
+          "ended_ms": null,
+          "until_ms": null,
+          "result": null,
+          "version": 1,
+          "again": false,
+          "was": null,
+          "body": {},
+          "runtime": "hex"
+        }
+      ],
       "used": [],
       "messages": []
     },
@@ -615,6 +645,37 @@
       "assignable": [],
       "waits": null,
       "notes": [],
+      "steps": [
+        {
+          "issue": {
+            "project": "watch",
+            "key": "3"
+          },
+          "step": 1,
+          "by_loop": {
+            "agent": "author-2",
+            "role": "Author",
+            "phase": "Working",
+            "round": 0,
+            "verdict": null,
+            "start": "unknown",
+            "note": null
+          },
+          "stage": "implement",
+          "kind": "session",
+          "machine": "pseudopolis",
+          "started_ms": 1795001080000,
+          "ended_ms": null,
+          "until_ms": null,
+          "result": null,
+          "version": 1,
+          "again": false,
+          "was": null,
+          "body": {},
+          "runtime": "hex",
+          "model": "anthill"
+        }
+      ],
       "used": [],
       "messages": []
     },
@@ -790,6 +851,41 @@
       "assignable": [],
       "waits": null,
       "notes": [],
+      "steps": [
+        {
+          "issue": {
+            "project": "watch",
+            "key": "4"
+          },
+          "step": 1,
+          "by_loop": {
+            "agent": "reviewer-3",
+            "role": "Reviewer",
+            "phase": {
+              "InReview": {
+                "round": 1
+              }
+            },
+            "round": 1,
+            "verdict": null,
+            "start": "unknown",
+            "note": null
+          },
+          "stage": "review",
+          "kind": "session",
+          "machine": "pseudopolis",
+          "started_ms": 1795001200000,
+          "ended_ms": null,
+          "until_ms": null,
+          "result": null,
+          "version": 1,
+          "again": false,
+          "was": null,
+          "body": {},
+          "runtime": "hex",
+          "model": "anthill"
+        }
+      ],
       "used": [],
       "messages": []
     },
@@ -950,6 +1046,37 @@
       "assignable": [],
       "waits": "no group authors watch's issues with no milestone",
       "notes": [],
+      "steps": [
+        {
+          "issue": {
+            "project": "watch",
+            "key": "5"
+          },
+          "step": 1,
+          "by_loop": {
+            "agent": "author-4",
+            "role": "Author",
+            "phase": "Working",
+            "round": 0,
+            "verdict": null,
+            "start": "unknown",
+            "note": null
+          },
+          "stage": "implement",
+          "kind": "session",
+          "machine": "pseudopolis",
+          "started_ms": 1795001320000,
+          "ended_ms": null,
+          "until_ms": null,
+          "result": null,
+          "version": 1,
+          "again": false,
+          "was": null,
+          "body": {},
+          "runtime": "hex",
+          "model": "anthill"
+        }
+      ],
       "used": [],
       "messages": []
     }

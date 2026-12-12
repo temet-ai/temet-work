@@ -2782,6 +2782,7 @@ mod unknown_adapter {
                 issue: Some(IssueId::new("radar", "44")),
                 folder: None,
                 machine: MachineId::new("local"),
+                fresh: None,
                 secret_digest: None,
                 runtime: None,
                 model: None,

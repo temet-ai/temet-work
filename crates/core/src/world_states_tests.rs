@@ -30,6 +30,7 @@ fn started(agent: &str, role: Role) -> Event {
         issue: Some(watch4()),
         machine: MachineId::new("pseudopolis"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,

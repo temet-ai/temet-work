@@ -81,6 +81,7 @@ fn started(id: &str, role: Role, issue: Option<IssueId>, folder: Option<&str>) -
         issue,
         machine: MachineId::new("morpork"),
         folder: folder.map(FolderId::new),
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,

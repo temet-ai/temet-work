@@ -74,6 +74,7 @@ fn author(id: &str) -> Event {
         issue: Some(rota12()),
         machine: MachineId::new("pseudopolis"),
         folder: Some(FolderId::new("w1")),
+        fresh: None,
         secret_digest: None,
         runtime: Some("alpha".into()),
         model: None,

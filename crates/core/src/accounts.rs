@@ -148,7 +148,7 @@ impl World {
         let chosen = self.chosen(&group, role, issue);
         if let Some(resume) = issue
             .filter(|_| !matches!(role, Role::Investigator | Role::Analyst))
-            .and_then(|i| self.start_resume(i, role, &machine, folder, &chosen))
+            .and_then(|i| self.start_resume(i, role, &machine, folder, &chosen).ok())
         {
             return self
                 .agents

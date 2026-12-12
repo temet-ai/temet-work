@@ -1285,6 +1285,7 @@ impl World {
             group: group.clone(),
             machine,
             folder: None,
+            fresh: None,
             resume: None,
             account,
             variant: None,

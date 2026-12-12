@@ -454,6 +454,7 @@ impl Scorer {
         self.world
             .steps
             .iter()
+            .filter(|(_, s)| s.by_loop.is_none())
             .filter_map(|(k, s)| match &s.result {
                 Some(StepResult::Note(id)) => resolve(id).map(|t| (k.clone(), t)),
                 _ => None,
@@ -532,9 +533,8 @@ impl Scorer {
             .is_some_and(|i| i.stage == Stage::Done);
         let mut issue_steps: Vec<&IssueStep> = self
             .world
-            .steps
-            .range((id.clone(), 0)..=(id.clone(), u32::MAX))
-            .map(|(_, s)| s)
+            .steps_on(id)
+            .filter(|s| s.by_loop.is_none())
             .collect();
         issue_steps.sort_by_key(|s| (s.started_ms, s.step));
         let mut workflow: Vec<&str> = Vec::new();

@@ -79,6 +79,7 @@ impl Source for LiveSource {
 
     fn steps(&mut self, project: &ProjectId) -> Result<Vec<IssueStep>, String> {
         match self.ask(Command::Steps {
+            before: None,
             issue: None,
             project: Some(project.clone()),
             open: false,

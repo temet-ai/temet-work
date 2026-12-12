@@ -377,6 +377,10 @@ pub fn stages_steps() -> Vec<IssueStep> {
 pub fn stages_runs() -> Vec<StageRuns> {
     let run =
         |agent: &str, role: Role, runtime: &str, model: &str, round: u8, span: (u64, u64)| Run {
+            step: None,
+            start: None,
+            session: None,
+            note: None,
             agent: Some(AgentId::new(agent)),
             role: Some(role),
             machine: Some(MachineId::new("pseudopolis")),

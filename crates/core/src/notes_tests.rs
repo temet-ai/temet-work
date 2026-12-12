@@ -29,6 +29,7 @@ fn started(agent: &str, role: Role, key: &str) -> Event {
         issue: Some(ankh(key)),
         machine: MachineId::new("morpork"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,
@@ -39,6 +40,10 @@ fn started(agent: &str, role: Role, key: &str) -> Event {
 /// Issues 1 and 2 of ankh in review round 1: author-1 and reviewer-1 on 1,
 /// author-2 on 2, and pull request 51's head known.
 fn in_review() -> World {
+    review_events(true)
+}
+
+fn review_events(with_agents: bool) -> World {
     let mut events = vec![Event::GroupCreated {
         group: GroupId::new("watch"),
         name: "Night watch".into(),
@@ -81,6 +86,9 @@ fn in_review() -> World {
         head: "c0ffee".into(),
     });
     events.push(started("reviewer-1", Role::Reviewer, "1"));
+    if !with_agents {
+        events.retain(|e| !matches!(e, Event::AgentStarted { .. }));
+    }
     World::replay(&events).0
 }
 
@@ -571,7 +579,7 @@ fn a_world_loaded_without_a_done_issues_rows_waits_for_them_before_its_notes_and
 /// ankh#1 of `in_review` with the clock set and steps 1 to 3 started on the
 /// daemon, one a stage.
 fn with_steps() -> World {
-    let mut world = in_review();
+    let mut world = review_events(false);
     world.clock.now_ms = 1_764_770_000_000;
     for stage in ["plan", "implement", "review"] {
         let start = Command::StartStep {
@@ -649,7 +657,7 @@ fn a_note_names_the_step_that_wrote_it_and_one_naming_a_missing_or_imported_step
     assert!(why.contains("there is no step 1 on ankh#2"), "{why}");
     assert_eq!(world.notes, notes, "a refused note changes nothing");
 
-    let mut world = in_review();
+    let mut world = review_events(false);
     world.clock.now_ms = 1_764_770_000_000;
     let imported = |step: u32, stage: &str, started_ms: u64| crate::model::ImportedStep {
         step,

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use temet_work_core::ids::{AgentId, IssueId};
-use temet_work_core::model::Stage;
+use temet_work_core::model::{AgentState, Stage, StepResult};
 use temet_work_core::settings::Choice;
 use temet_work_core::{Batch, Event, Object, ObjectKey, World};
 
@@ -30,7 +30,7 @@ pub fn import_batches(
     for chunk in events.chunks(IMPORT_BATCH) {
         let mut b = Batch::default();
         for (at, e) in chunk {
-            world.apply_at(*at, e);
+            world.replay_event_at(*at, e);
             b.streams.push(world.stream(e));
             b.events.push((*at, e.clone()));
         }
@@ -53,8 +53,7 @@ pub struct Verified {
     /// retention explains: none for a store in order.
     pub differs: Vec<String>,
     /// Each object that differs because retention deleted the events behind
-    /// it: an agent of a done issue none of whose state changes are kept, and
-    /// the counts of events applied.
+    /// it, including a done issue's agents and their step ends.
     pub retained: Vec<String>,
 }
 
@@ -87,7 +86,7 @@ pub async fn verify(
             if let Event::AgentChanged { agent, .. } = &f.event {
                 changed.insert(agent.clone());
             }
-            world.apply_at(f.at_ms, &f.event);
+            world.replay_event_at(f.at_ms, &f.event);
         }
         events += page.events.len();
         after = page.next;
@@ -125,6 +124,40 @@ pub async fn verify(
                 Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
         })
     };
+    let pruned_end = |key: &ObjectKey| {
+        let (Some(Object::Step(stored)), Some(Object::Step(open))) =
+            (kept.get(key), replayed.get(key))
+        else {
+            return false;
+        };
+        let Some(work) = &stored.by_loop else {
+            return false;
+        };
+        let Some(id) = &work.agent else {
+            return false;
+        };
+        let agent_end = match &stored.result {
+            Some(StepResult::Done(())) => work.note.is_none(),
+            Some(StepResult::Note(note)) => work.note.as_ref() == Some(note),
+            Some(StepResult::Failed(_) | StepResult::Stopped(()) | StepResult::Lost(())) => true,
+            Some(StepResult::Replaced(_)) | None => false,
+        };
+        if !agent_end
+            || !pruned_agents.contains(id)
+            || !matches!(kept.get(&ObjectKey::Agent(id.clone())),
+                Some(Object::Agent(a)) if a.state == AgentState::Ended && a.issue.as_ref() == Some(&stored.issue))
+            || stored.ended_ms.is_none()
+            || !open.is_open()
+            || open.ended_ms.is_some()
+        {
+            return false;
+        }
+        let mut ended = open.clone();
+        ended.ended_ms = stored.ended_ms;
+        ended.result.clone_from(&stored.result);
+        ended.version += 1;
+        &ended == stored
+    };
     let pruned_write = |k: &ObjectKey| {
         !kept.contains_key(k)
             && matches!(replayed.get(k), Some(Object::Write(w)) if w.finished_ms.is_some())
@@ -143,6 +176,7 @@ pub async fn verify(
         let by_retention = match key {
             ObjectKey::Agent(a) | ObjectKey::Activity(a) => pruned_agents.contains(a),
             ObjectKey::Issue(i) => pruned_issue(i),
+            ObjectKey::Step(..) => pruned_end(key),
             ObjectKey::Write(_) => pruned_write(key),
             _ => false,
         };
