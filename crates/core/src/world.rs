@@ -3776,7 +3776,7 @@ impl World {
                 {
                     out.start.push(e);
                 }
-                if i.active_review().is_none() {
+                if i.active_review().is_none() && !i.fixing_in_review() {
                     continue;
                 }
             }
@@ -4820,8 +4820,16 @@ impl World {
             return;
         };
         let alongside_session = i.in_session() && i.review_for(Some(stage)).is_some();
+        let fixing = i.fixing_in_review();
         let Some(flow) = i.flow.as_mut() else { return };
         flow.completed.insert(stage.to_owned());
+        if fixing
+            && def
+                .stage_by_name(stage)
+                .is_some_and(|s| s.kind == crate::flow::Kind::Run)
+        {
+            return;
+        }
         flow.retain_reviews(|r| r.stage != stage);
         flow.review_budgets.remove(stage);
         let previous = flow.generation;

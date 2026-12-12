@@ -96,11 +96,18 @@ impl World {
         match e {
             Effect::StartAgent { issue, role, .. } => self.issues.get(issue).is_some_and(|i| {
                 i.pending_command().is_some()
-                    && (*role != Role::Reviewer || i.active_review().is_none())
+                    && match role {
+                        Role::Author => !i.fixing_in_review(),
+                        Role::Reviewer => i.active_review().is_none(),
+                        _ => true,
+                    }
             }),
-            Effect::StartReview { issue, .. }
-            | Effect::RequestFix { issue, .. }
-            | Effect::Merge { issue } => self
+            Effect::RequestFix { issue, .. } => self.issues.get(issue).is_some_and(|i| {
+                i.pending_command().is_some()
+                    && i.active_review().is_none()
+                    && !i.fixing_in_review()
+            }),
+            Effect::StartReview { issue, .. } | Effect::Merge { issue } => self
                 .issues
                 .get(issue)
                 .is_some_and(|i| i.pending_command().is_some() && i.active_review().is_none()),
@@ -491,6 +498,7 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Effect::RunStage { .. }))
         );
+        pushed_head_ci_failure(w.clone(), &id);
         let mut revisit = w.clone();
         revisit.issues.get_mut(&id).unwrap().stage = Stage::Fixing { round: 1 };
         assert!(
@@ -524,6 +532,99 @@ mod tests {
         started(&ready(&mut w, &id, "fade"));
         after_submission_checks();
         before_worktree_and_after_review();
+    }
+
+    fn pushed_head_ci_failure(mut w: World, id: &IssueId) {
+        let mut author = crate::tell::tests::started("author-1", Role::Author);
+        if let Event::AgentStarted { group, folder, .. } = &mut author {
+            let i = w.issues.get_mut(id).unwrap();
+            i.group = Some(group.clone());
+            folder.clone_from(&i.folder);
+            w.folders
+                .get_mut(folder.as_ref().unwrap())
+                .unwrap()
+                .prepared = Some(id.clone());
+        }
+        w.apply(&author);
+        w.apply(&checks(id));
+        let review = w.issues[id].active_review().unwrap();
+        w.apply(&Event::StageTold {
+            issue: id.clone(),
+            stage: review.stage.clone(),
+            generation: review.generation,
+            seat: Some(review.seats[0].clone()),
+            upto: w.applied,
+        });
+        let step = started(&w.apply(&moved(id, "fade")));
+        let failure = w.apply(&Event::ChecksFinished {
+            issue: id.clone(),
+            passed: false,
+            failing: vec!["lamps".into()],
+            on_main: vec![],
+        });
+        let request = Effect::RequestFix {
+            issue: id.clone(),
+            points: vec!["CI check lamps failed".into()],
+        };
+        let gated = |effects: &[Effect], requests: usize| {
+            assert_eq!(
+                effects
+                    .iter()
+                    .filter(|e| matches!(e, Effect::RequestFix { .. }))
+                    .count(),
+                requests,
+                "{effects:?}"
+            );
+            assert_eq!(effects.contains(&request), requests == 1, "{effects:?}");
+            assert!(
+                !effects.iter().any(|e| matches!(
+                    e,
+                    Effect::StartReview { .. }
+                        | Effect::StartAgent {
+                            role: Role::Reviewer,
+                            ..
+                        }
+                        | Effect::Merge { .. }
+                )),
+                "{effects:?}"
+            );
+        };
+        gated(&failure, 1);
+        assert!(w.issues[id].fixing_in_review());
+        let pending = w.missing().start;
+        assert_eq!(started(&pending), step);
+        gated(&pending, 1);
+        let flow = w.issues[id].flow.as_ref().unwrap();
+        let ack = Event::StageTold {
+            issue: id.clone(),
+            stage: flow.stage.clone(),
+            generation: flow.generation,
+            seat: None,
+            upto: w.applied,
+        };
+        let pass = done(id, step, "fade", 0);
+        for early in [true, false] {
+            let mut case = w.clone();
+            if early {
+                case.apply(&ack);
+                gated(&case.missing().start, 0);
+            }
+            gated(&case.apply(&pass), 0);
+            let i = &case.issues[id];
+            assert!(i.fixing_in_review() && !i.review_ok && i.pending_command().is_none());
+            assert_eq!(i.fix, ["CI check lamps failed"]);
+            if !early {
+                gated(&case.missing().start, 1);
+                case.apply(&ack);
+            }
+            gated(&case.missing().start, 0);
+            assert!(case.issues[id].told);
+            let next = started(&case.apply(&moved(id, "beef")));
+            assert!(case.issues[id].fix.is_empty());
+            case.apply(&checks(id));
+            case.apply(&done(id, next, "beef", 0));
+            assert_eq!(case.issues[id].active_review().unwrap().stage, "review");
+        }
     }
 
     fn after_submission_checks() {
