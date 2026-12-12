@@ -430,6 +430,9 @@ impl Rig {
             value: Value::Text(url),
             by: "person".into(),
         });
+        w.apply(&Event::PersonalSchedulesSet { definitions: temet_work_core::schedule::personal(
+            &"[[schedule]]\nproject='watch'\nname='bells'\non='push'\nbranch='main'\ndebounce='1s'\nrun='ring'".parse().unwrap()
+        ).unwrap() });
         let mut rig = Self {
             changes: Vec::new(),
             now,
@@ -464,9 +467,13 @@ impl Rig {
         self.now.store(at, Ordering::SeqCst);
         let mut apply = |world: &mut World, events: Vec<Event>| {
             for event in events {
-                world.apply(&event);
-                if let Event::RepositoryChanged { change } = event {
-                    self.changes.push(*change);
+                if let Event::RepositoryChanged { change } = &event {
+                    self.changes.push((**change).clone());
+                    let mut host = temet_work_core::Host::new(std::mem::take(world), Vec::new());
+                    host.handle(at, event).unwrap();
+                    *world = host.world().clone();
+                } else {
+                    world.apply(&event);
                 }
             }
         };
@@ -527,10 +534,17 @@ impl Rig {
 fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     let mut rig = Rig::new();
     let baseline = rig.w.repository_feeds.clone();
+    let queues = rig.w.schedule_queues.clone();
+    assert!(
+        queues[&ProjectId::new("watch")].entries["bells"]
+            .since
+            .is_some()
+    );
     for second in (5..=3600).step_by(5) {
         rig.due(second * 1000);
     }
     assert_eq!(rig.w.repository_feeds, baseline, "no feed writes");
+    assert_eq!(rig.w.schedule_queues, queues, "no schedule writes");
     assert_eq!(rig.since(0), [], "no request after the first round");
     assert!(rig.changes.is_empty(), "an initial snapshot is silent");
 }
@@ -658,6 +672,14 @@ fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_ever
     });
     assert_eq!(rig.changes.len(), 1);
     assert_eq!(rig.changes[0].id, "d-1");
+    let queued = rig.w.schedule_queues[&ProjectId::new("watch")].entries["bells"]
+        .waiting
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        queued.causes,
+        [temet_work_core::schedule::Cause::Signal("d-1".into())]
+    );
     assert!(
         matches!(&rig.changes[0].detail,temet_work_core::repository_change::Detail::Push(push) if push.branch == "main" && push.before == before && push.after == after && push.complete && push.commits == std::slice::from_ref(&after))
     );

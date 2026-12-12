@@ -14,6 +14,7 @@ pub enum Timing {
     },
     Cron(Cron),
     After(String),
+    On(super::Trigger),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,7 +235,7 @@ impl Timing {
 
     /// The first occurrence at or after a time, optionally including a window already open.
     pub fn next(&self, zone: &TimeZone, from_ms: u64, open: bool) -> Option<Tick> {
-        if matches!(self, Self::After(_)) {
+        if matches!(self, Self::After(_) | Self::On(_)) {
             return None;
         }
         let from = Timestamp::from_millisecond(i64::try_from(from_ms).ok()?)

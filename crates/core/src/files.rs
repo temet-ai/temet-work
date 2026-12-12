@@ -182,6 +182,18 @@ pub const KEYS: &[Key] = &[
         "retries",
         "how many times to retry a failed run, from 0 to 10",
     ),
+    key(
+        Machine,
+        "schedule",
+        "on",
+        "the change that starts this schedule",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "filters",
+        "patterns for the change fields",
+    ),
     key(Machine, "schedule", "run", "a command for this run"),
     key(Machine, "schedule", "skill", "a skill for a session"),
     key(Machine, "schedule", "brief", "instructions for a session"),

@@ -1291,6 +1291,7 @@ fn an_unapplied_project_file_a_failed_removal_and_a_full_disk_are_listed_until_r
     a_project_file_that_was_not_applied_is_listed_until_one_is();
     a_failed_removal_is_listed_while_it_is_asked_for_and_goes_once_its_project_leaves();
     a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_again();
+    a_full_disk_rings_once_per_crossing_on_the_claiming_machine();
 }
 
 fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
@@ -1898,28 +1899,40 @@ fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
     );
 }
 
-/// Gives the free space it holds as this machine's disk reading.
-struct Disk(Arc<Mutex<u64>>);
-
+#[derive(Clone, Default)]
+struct Disk {
+    readings: Arc<Mutex<BTreeMap<MachineId, crate::model::DiskReading>>>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl Disk {
+    fn sample(&self, machine: &str, read_ms: u64, free_bytes: u64) {
+        self.readings.lock().unwrap().insert(
+            MachineId::new(machine),
+            crate::model::DiskReading {
+                free_bytes,
+                read_ms,
+            },
+        );
+    }
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 impl Part for Disk {
     fn id(&self) -> &'static str {
         "disk"
     }
     fn disk_free(&self) -> BTreeMap<MachineId, crate::model::DiskReading> {
-        let free_bytes = *self.0.lock().expect("lock");
-        BTreeMap::from([(
-            MachineId::new(crate::world::LOCAL),
-            crate::model::DiskReading {
-                free_bytes,
-                read_ms: 0,
-            },
-        )])
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.readings.lock().unwrap().clone()
     }
 }
 
 fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_again() {
-    let free = Arc::new(Mutex::new(5 * crate::disk::GB));
-    let mut h = Host::new(World::default(), vec![Box::new(Disk(Arc::clone(&free)))]);
+    let disk = Disk::default();
+    disk.sample("local", 1, 5 * crate::disk::GB);
+    let mut h = Host::new(World::default(), vec![Box::new(disk.clone())]);
     h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 20)]));
     h.advance(1).expect("tick");
     assert_eq!(
@@ -1929,13 +1942,163 @@ fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_aga
              no new agent starts there"
         )
     );
-    *free.lock().expect("lock") = 25 * crate::disk::GB;
+    disk.sample("local", 2, 25 * crate::disk::GB);
     h.advance(2).expect("tick");
     assert_eq!(h.problems().get("disk on local"), None);
-    *free.lock().expect("lock") = 0;
+    disk.sample("local", 3, 0);
     h.set_disk_limits(BTreeMap::new());
     h.advance(3).expect("tick");
     assert_eq!(h.problems().get("disk on local"), None);
+}
+
+fn a_full_disk_rings_once_per_crossing_on_the_claiming_machine() {
+    use crate::{
+        Claims,
+        disk::GB,
+        schedule::tests::{Runs, flow, world},
+    };
+    let disk = Disk::default();
+    let runs = Runs::default();
+    let spec = "[[schedule]]\nname='cellar'\non='low_disk'\nrun='ring'\noverlap='allow'";
+    let host = |w| {
+        let mut h = Host::new(w, vec![Box::new(disk.clone()), Box::new(runs.clone())]);
+        h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 2)]));
+        h
+    };
+    let mut h = host(world(spec));
+    let sample = |at, free| disk.sample("local", at, free);
+    let mut found = Vec::new();
+    for (now, reading, edges, clears, requests) in [
+        (1, Some((1, 2 * GB)), 0, 0, 0),
+        (2, Some((2, 2 * GB - 1)), 1, 0, 1),
+        (3, Some((3, GB)), 0, 0, 0),
+        (4, None, 0, 0, 0),
+        (5, Some((1, 3 * GB)), 0, 0, 0),
+        (400_000, Some((6, 3 * GB)), 0, 0, 0),
+        (400_001, Some((400_001, GB)), 0, 0, 0),
+        (400_002, Some((400_002, 2 * GB)), 0, 1, 0),
+        (400_003, Some((400_003, 2 * GB)), 0, 0, 0),
+        (400_004, Some((400_004, GB)), 1, 0, 2),
+    ] {
+        if let Some((read_ms, free)) = reading {
+            sample(read_ms, free);
+        } else {
+            disk.readings.lock().unwrap().clear();
+        }
+        if now == 3 {
+            h = host(World::from_loaded(h.world().objects(), BTreeMap::new()));
+            h.handle(
+                now,
+                flow(&format!("{spec}\n{}", spec.replace("cellar", "loft"))),
+            )
+            .unwrap();
+        }
+        let calls = disk.calls();
+        let batch = h.flush(now).unwrap().batch;
+        assert_eq!(disk.calls(), calls + 1, "at {now}");
+        assert_eq!(
+            batch
+                .changes
+                .put
+                .contains_key(&crate::objects::ObjectKey::RepositoryFeed(ProjectId::new(
+                    "watch"
+                ))),
+            edges + clears > 0,
+            "at {now}"
+        );
+        let ids: Vec<_> = batch
+            .events
+            .iter()
+            .filter_map(|(_, e)| match e {
+                Event::RepositoryChanged { change } => Some(change.id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), edges, "at {now}");
+        found.extend(ids);
+        assert_eq!(
+            batch
+                .events
+                .iter()
+                .filter(|(_, e)| matches!(e, Event::RepositoryObserved { .. }))
+                .count(),
+            clears,
+            "at {now}"
+        );
+        let actual = runs.take();
+        assert_eq!(actual.len(), requests, "at {now}");
+        for run in actual {
+            assert_eq!(run.lookup("event.machine").as_deref(), Some("local"));
+            assert_eq!(run.lookup("event.kind").as_deref(), Some("low_disk"));
+            assert_eq!(run.lookup("event.id").as_ref(), found.last());
+        }
+    }
+    assert_ne!(found[0], found[1]);
+    h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 3)]));
+    h.flush(400_005).unwrap();
+    assert!(runs.take().is_empty());
+    sample(400_006, GB);
+    h.flush(400_006).unwrap();
+    assert_eq!(runs.take().len(), 2);
+    h.set_disk_limits(BTreeMap::new());
+    h.flush(400_007).unwrap();
+    assert!(
+        h.world().repository_feeds[&ProjectId::new("watch")]
+            .disk
+            .is_empty()
+    );
+    let mut paused = host(world(spec));
+    paused.set_claims(Some(Claims::default()));
+    sample(400_008, GB);
+    assert!(paused.flush(400_008).unwrap().batch.events.is_empty());
+    assert!(runs.take().is_empty());
+    let mut claim = Claims::default();
+    claim.projects.insert(ProjectId::new("watch"));
+    paused.set_claims(Some(claim.clone()));
+    paused.flush(400_009).unwrap();
+    assert_eq!(
+        runs.take().len(),
+        1,
+        "a new claimant sees the current reading"
+    );
+    paused.set_claims(Some(claim));
+    paused.flush(400_010).unwrap();
+    assert!(
+        runs.take().is_empty(),
+        "renewal does not repeat the crossing"
+    );
+
+    let mut multiple = host(world(spec));
+    for event in setup(1).into_iter().take(2) {
+        multiple.handle(400_011, event).unwrap();
+    }
+    multiple.set_disk_limits([(MachineId::new("local"), 2), (MachineId::new("morpork"), 2)].into());
+    disk.sample("local", 400_012, GB);
+    disk.sample("morpork", 400_012, GB);
+    let events = multiple.flush(400_012).unwrap().batch.events;
+    let mut crossings = events
+        .iter()
+        .filter_map(|(_, e)| {
+            if let Event::RepositoryChanged { change } = e
+                && let crate::repository_change::Detail::LowDisk { machine, .. } = &change.detail
+            {
+                Some((change.project.to_string(), machine.to_string()))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    crossings.sort();
+    assert_eq!(
+        crossings,
+        [
+            ("ankh".into(), "local".into()),
+            ("ankh".into(), "morpork".into()),
+            ("watch".into(), "local".into())
+        ]
+    );
+    assert_eq!(runs.take().len(), 1);
+    assert!(multiple.flush(400_013).unwrap().batch.events.is_empty());
 }
 
 /// When the analyst tests run: far enough from 1970 for a 37-day trend read.

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 fn watch() -> ProjectId {
     ProjectId::new("watch")
 }
-fn flow(text: &str) -> Event {
+pub(crate) fn flow(text: &str) -> Event {
     Event::ProjectFileRead {
         project: watch(),
         commit: "abc123def4567890".into(),
@@ -14,7 +14,7 @@ fn flow(text: &str) -> Event {
         briefs: BTreeMap::from([(crate::flow::FILE.into(), text.into())]),
     }
 }
-fn world(text: &str) -> World {
+pub(crate) fn world(text: &str) -> World {
     let mut w = World::default();
     w.apply(&Event::ProjectAdded {
         project: watch(),
@@ -114,6 +114,10 @@ fn schedules_follow_the_clock_and_queue() {
             retries_keep_their_attempt_and_an_after_chain_uses_each_completion_once,
         ),
         ("commit", a_run_stays_with_the_uncommitted_batch),
+        (
+            "event burst",
+            a_burst_has_one_wake_and_retries_with_the_last_notice,
+        ),
         ("hold and restore", only_unchanged_waiters_survive_a_hold),
         ("dispatch refused", a_refusal_releases_only_its_own_start),
     ];
@@ -888,4 +892,419 @@ fn each_source_keeps_its_names_and_waits_for_the_right_zone() {
             "{name}"
         );
     }
+}
+
+fn notice(id: &str, detail: crate::repository_change::Detail) -> Event {
+    use crate::repository_change::{Change as Notice, Source};
+    Event::RepositoryChanged {
+        change: Box::new(Notice {
+            project: watch(),
+            id: id.into(),
+            at_ms: 1,
+            source: Source::Channel,
+            detail,
+        }),
+    }
+}
+
+fn closed(id: &str, number: &str, milestone: &str) -> Event {
+    use crate::repository_change::{Detail, Ticket};
+    notice(
+        id,
+        Detail::Closed(Ticket {
+            number: number.into(),
+            milestone: Some(milestone.into()),
+        }),
+    )
+}
+
+const CLOSE: &str = "[[schedule]]\nname='bell'\non='closed'\nrun='ring'\n";
+
+#[test]
+fn event_schedules_match_changes() {
+    use crate::repository_change::{Check, Detail, Push, Ticket};
+    let ticket = Ticket {
+        number: "issue-42".into(),
+        milestone: Some("Night Watch 1 - lamps".into()),
+    };
+    let close = Detail::Closed(ticket.clone());
+    let check = Check {
+        branch: "watch/yard".into(),
+        head: "a".repeat(40),
+        name: "lamps".into(),
+        run: "27".into(),
+    };
+    let branch = Push {
+        branch: "watch/yard".into(),
+        before: "b".repeat(40),
+        after: "c".repeat(40),
+        commits: vec!["b".repeat(40), "c".repeat(40)],
+        complete: true,
+    };
+    let push = Detail::Push(branch.clone());
+    for (case, kind, filter, detail, matched) in [
+        (
+            "lamps",
+            "closed",
+            "milestone='Night Watch 1*'",
+            close.clone(),
+            true,
+        ),
+        (
+            "other watch",
+            "closed",
+            "milestone='Night Watch 1*'",
+            Detail::Closed(Ticket {
+                milestone: Some("Night Watch 2".into()),
+                ..ticket.clone()
+            }),
+            false,
+        ),
+        (
+            "missing",
+            "closed",
+            "milestone='*'",
+            Detail::Closed(Ticket {
+                milestone: None,
+                ..ticket.clone()
+            }),
+            false,
+        ),
+        (
+            "named",
+            "closed",
+            r"number='re:^issue-(?P<n>\d+)$'",
+            close.clone(),
+            true,
+        ),
+        (
+            "veto",
+            "closed",
+            "milestone=['Night Watch*','!*lamps']",
+            close.clone(),
+            false,
+        ),
+        (
+            "negative",
+            "opened",
+            "number='!issue-17'",
+            Detail::Opened(ticket.clone()),
+            true,
+        ),
+        (
+            "any",
+            "reopened",
+            "number=['17','issue-42']",
+            Detail::Reopened(ticket.clone()),
+            true,
+        ),
+        ("wrong kind", "opened", "", close.clone(), false),
+        (
+            "all fields",
+            "closed",
+            "number='issue-*'\nmilestone='Day*'",
+            close.clone(),
+            false,
+        ),
+        (
+            "label",
+            "labelled",
+            "label='pa?t{rol,h}'",
+            Detail::Labelled {
+                number: "93".into(),
+                label: "patrol".into(),
+                milestone: None,
+            },
+            false,
+        ),
+        (
+            "alternatives",
+            "labelled",
+            "label='p?t{rol,h}'",
+            Detail::Labelled {
+                number: "93".into(),
+                label: "patrol".into(),
+                milestone: None,
+            },
+            true,
+        ),
+        (
+            "pull",
+            "pull_opened",
+            "number='[1-3]?'",
+            Detail::PullOpened {
+                number: "27".into(),
+            },
+            true,
+        ),
+        (
+            "merged",
+            "merged",
+            "number='!7'",
+            Detail::Merged { number: "7".into() },
+            false,
+        ),
+        (
+            "shut",
+            "pull_closed",
+            "number='[!1]'",
+            Detail::PullClosed { number: "2".into() },
+            true,
+        ),
+        (
+            "checks",
+            "check_passed",
+            "filters.name='lamp*'\nfilters.run='27'",
+            Detail::CheckPassed(check.clone()),
+            true,
+        ),
+        (
+            "slash",
+            "check_failed",
+            "branch='*'",
+            Detail::CheckFailed(check),
+            false,
+        ),
+        (
+            "move",
+            "push",
+            "branch='**/yard'\ncommits='c*'\ncomplete='true'",
+            push.clone(),
+            true,
+        ),
+        (
+            "push capture",
+            "push",
+            r"branch='re:^issue-(?P<n>\d+)$'",
+            Detail::Push(Push {
+                branch: "issue-12".into(),
+                ..branch
+            }),
+            true,
+        ),
+        (
+            "veto later item",
+            "push",
+            "commits=['b*','!c*']",
+            push,
+            false,
+        ),
+        (
+            "disk",
+            "low_disk",
+            "machine='yard'\nfree_bytes='99'\ndisk_free_min='5'",
+            Detail::LowDisk {
+                machine: crate::ids::MachineId::new("yard"),
+                free_bytes: 99,
+                disk_free_min: 5,
+            },
+            true,
+        ),
+    ] {
+        let text = format!("[[schedule]]\nname='bell'\non='{kind}'\nrun='ring'\n{filter}");
+        let book = project(&text.parse().unwrap());
+        assert!(book.problems.is_empty(), "{case} {:?}", book.problems);
+        let personal = personal(&format!("{text}\nproject='watch'").parse().unwrap()).unwrap();
+        assert_eq!(personal[&watch()], book.entries, "{case}");
+        let timing = &book.entries["bell"].timing;
+        let packed = serde_json::to_string(timing).unwrap();
+        let decoded: Timing = serde_json::from_str(&packed).unwrap();
+        assert_eq!(timing, &decoded, "{case}");
+        let runs = Runs::default();
+        let mut host = runs.host(world(&text));
+        let count = trigger::COMPILATIONS.get();
+        host.handle(1, flow(&text)).unwrap();
+        host.handle(2, notice("yard", detail)).unwrap();
+        host.flush(2).unwrap();
+        let requests = runs.take();
+        assert_eq!(requests.len(), usize::from(matched), "{case}");
+        assert_eq!(trigger::COMPILATIONS.get(), count, "{case} compiled again");
+        if case == "named" {
+            assert_eq!(requests[0].lookup("match.n").as_deref(), Some("42"));
+            assert_eq!(
+                requests[0].lookup("event.number").as_deref(),
+                Some("issue-42")
+            );
+        }
+        if case == "push capture" {
+            assert_eq!(requests[0].lookup("match.n").as_deref(), Some("12"));
+            assert_eq!(
+                requests[0].lookup("event.branch").as_deref(),
+                Some("issue-12")
+            );
+        }
+    }
+    for (key, filter) in [
+        ("on", "cron='* * * * *'"),
+        ("branch", "branch='trunk'"),
+        ("number", "number=[]"),
+        ("number", "number=['42',7]"),
+        ("number", "number='re:('"),
+        ("label", "filters.label='lamp'"),
+        ("number", "number='['"),
+        ("number", "number='!'"),
+        ("number", "number='{'"),
+    ] {
+        assert!(
+            personal(&format!("{CLOSE}{filter}\nproject='watch'").parse().unwrap()).is_err(),
+            "{filter}"
+        );
+        let parsed = project(&format!("{CLOSE}{filter}\n{BELL}").parse().unwrap());
+        assert_eq!(parsed.entries.len(), 1, "{filter}");
+        assert!(parsed.entries.contains_key("bells"));
+        assert!(
+            parsed.problems[0].contains(key) && parsed.problems[0].contains("bell"),
+            "{filter} {:?}",
+            parsed.problems
+        );
+    }
+    let runs = Runs::default();
+    let mut host = runs.host(world(&format!("{CLOSE}number='re:('")));
+    host.flush(1).unwrap();
+    assert!(host.problems().values().any(|why| why.contains("number")));
+    host.handle(2, flow(CLOSE)).unwrap();
+    host.flush(2).unwrap();
+    assert!(
+        !host
+            .problems()
+            .keys()
+            .any(|key| key.starts_with("schedules of "))
+    );
+}
+
+#[test]
+fn event_schedules_start_at_activation() {
+    let runs = Runs::default();
+    let mut h = runs.host(world(""));
+    h.handle(1000, closed("old", "3", "Watch")).unwrap();
+    h.handle(1000, flow(CLOSE)).unwrap();
+    let start = entry(&h, "bell").since.unwrap();
+    assert_eq!((start.at_ms, start.position), (1000, 1));
+    h.handle(1000, closed("new", "4", "Watch")).unwrap();
+    h.handle(1000, closed("old", "3", "Watch")).unwrap();
+    h.handle(1001, flow(&CLOSE.replace("ring", "chime")))
+        .unwrap();
+    assert_eq!(entry(&h, "bell").since, Some(start));
+    let w = World::from_loaded(h.world().objects(), BTreeMap::new());
+    let mut h = runs.host(w);
+    assert_eq!(entry(&h, "bell").since, Some(start));
+    h.flush(1001).unwrap();
+    let batch = runs.take();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].input.causes, [Cause::Signal("new".into())]);
+    assert_eq!(batch[0].lookup("event.at_ms").as_deref(), Some("1000"));
+    assert_eq!(batch[0].work.action, Action::Run("chime".into()));
+    h.handle(1002, done("bell", batch[0].id, true)).unwrap();
+    h.handle(1002, flow(&format!("{CLOSE}number='42'")))
+        .unwrap();
+    assert_eq!(entry(&h, "bell").since.unwrap().at_ms, 1002);
+    h.handle(1003, flow(&format!("{CLOSE}enabled=false")))
+        .unwrap();
+    h.handle(1003, closed("off", "42", "Yard")).unwrap();
+    h.handle(1003, flow(CLOSE)).unwrap();
+    assert_eq!(entry(&h, "bell").since.unwrap().position, 3);
+    h.flush(1003).unwrap();
+    assert!(runs.take().is_empty());
+    h.handle(1004, flow("")).unwrap();
+    h.handle(1004, flow(CLOSE)).unwrap();
+    assert_eq!(entry(&h, "bell").since.unwrap().at_ms, 1004);
+    h.handle(1004, flow("")).unwrap();
+    h.handle(1005, closed("gone", "43", "Watch")).unwrap();
+    let definitions = personal(&format!("{CLOSE}project='watch'").parse().unwrap()).unwrap();
+    h.handle(1006, Event::PersonalSchedulesSet { definitions })
+        .unwrap();
+    assert_eq!(entry(&h, "bell").since.unwrap().at_ms, 1006);
+    let mut wrong = closed("other", "44", "Watch");
+    if let Event::RepositoryChanged { change } = &mut wrong {
+        change.project = ProjectId::new("yard");
+    }
+    h.handle(1007, wrong).unwrap();
+    let detail = crate::repository_change::Detail::parse("closed", &["number=45".into()]).unwrap();
+    let person = h.world().emit(&watch(), &detail).unwrap();
+    h.handle(1008, person).unwrap();
+    h.flush(1008).unwrap();
+    let batch = runs.take();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].input.causes.len(), 1);
+    assert_eq!(batch[0].lookup("event.source").as_deref(), Some("person"));
+}
+
+fn a_burst_has_one_wake_and_retries_with_the_last_notice() {
+    let runs = Runs::default();
+    let spec = format!(
+        "{CLOSE}number='re:^issue-(?P<n>\\d+)(?:-(?P<letter>[a-z]))?$'\ndebounce='1s'\nretries=1"
+    );
+    let mut h = runs.host(world(&spec));
+    let mut follower = runs.host(world(&spec));
+    follower.set_claims(Some(Claims::default()));
+    for (at, id, number) in [
+        (1, "a", "issue-9-b"),
+        (2, "b", "issue-42"),
+        (3, "c", "issue-16"),
+        (4, "c", "issue-16"),
+        (5, "d", "watch-12"),
+    ] {
+        h.handle(at, closed(id, number, "Lamps")).unwrap();
+    }
+    let batch = h.flush(6).unwrap();
+    assert_eq!(h.world().schedule_queues[&watch()].entries.len(), 1);
+    assert_eq!(batch.next_ms, Some(1003));
+    let matches = batch.batch.events.iter().filter(|(_, event)| {
+        matches!(event, Event::ScheduleChanged { change, .. } if matches!(**change, Change::Matched { .. }))
+    });
+    assert_eq!(matches.count(), 3);
+    for (at, e) in batch.batch.events {
+        follower.follow(at, &e).unwrap();
+    }
+    assert_eq!(h.world().schedule_queues, follower.world().schedule_queues);
+    assert_eq!(follower.flush(1003).unwrap().next_ms, None);
+    let idle = h.flush(1002).unwrap();
+    assert_eq!(idle.next_ms, Some(1003));
+    assert!(idle.batch.events.is_empty());
+    assert!(idle.batch.changes.is_empty());
+    assert!(runs.take().is_empty());
+    h.set_claims(Some(Claims::default()));
+    follower.set_claims(None);
+    h.flush(1003).unwrap();
+    assert_eq!(follower.flush(1003).unwrap().next_ms, None);
+    let batch = runs.take();
+    assert_eq!(batch.len(), 1);
+    let run = &batch[0];
+    assert_eq!(
+        run.input.causes,
+        ["a", "b", "c"].map(|id| Cause::Signal(id.into()))
+    );
+    assert_eq!(run.lookup("event.id").as_deref(), Some("c"));
+    assert_eq!(run.lookup("match.n").as_deref(), Some("16"));
+    assert_eq!(run.lookup("match.letter"), None);
+    let mut h = runs.host(World::from_loaded(
+        follower.world().objects(),
+        BTreeMap::new(),
+    ));
+    h.handle(1100, done("bell", run.id, false)).unwrap();
+    let next = 1100 + 1_800_000;
+    assert_eq!(h.flush(1100).unwrap().next_ms, Some(next));
+    h.flush(next).unwrap();
+    let retry = runs.take();
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0].input.payload, run.input.payload);
+    assert_eq!(retry[0].input.attempt, 1);
+    assert_eq!(&retry[0].input.causes[1..], run.input.causes.as_slice());
+    let mut limited = runs.host(world(&format!(
+        "{CLOSE}at_most='1/h'\n[[schedule]]\nname='report'\nafter='bell'\nrun='report'"
+    )));
+    limited.handle(1, closed("x", "1", "Watch")).unwrap();
+    limited.flush(1).unwrap();
+    let first = runs.take().remove(0);
+    limited.handle(2, closed("y", "2", "Watch")).unwrap();
+    assert_eq!(limited.flush(2).unwrap().next_ms, None);
+    assert!(runs.take().is_empty());
+    limited.handle(3, done("bell", first.id, true)).unwrap();
+    assert_eq!(limited.flush(3).unwrap().next_ms, Some(1 + HOUR));
+    assert_eq!(runs.take().remove(0).name, "report");
+    limited.flush(1 + HOUR).unwrap();
+    assert_eq!(
+        runs.take().remove(0).lookup("event.id").as_deref(),
+        Some("y")
+    );
 }

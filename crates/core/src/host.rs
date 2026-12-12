@@ -374,6 +374,8 @@ pub struct Host {
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
+    disk_samples: BTreeMap<crate::ids::MachineId, u64>,
+    disk_scope_changed: bool,
     /// The same, for events another daemon committed ([`Host::follow`]),
     /// with when each was committed: applied, not carried out, once the rows
     /// are back.
@@ -530,6 +532,8 @@ impl Host {
             rows_asked: BTreeSet::new(),
             record_changes: crate::objects::Changes::default(),
             parked: Vec::new(),
+            disk_samples: BTreeMap::new(),
+            disk_scope_changed: true,
             followed_parked: Vec::new(),
             recover_pieces: true,
             raise_all: true,
@@ -796,6 +800,13 @@ impl Host {
     /// Counts `event`, about to be applied, toward [`Host::shown`], and makes the
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
+        self.disk_scope_changed |= matches!(
+            event,
+            Event::FolderAdded { .. }
+                | Event::FolderRemoved { .. }
+                | Event::ProjectAdded { .. }
+                | Event::ProjectRemoved { .. }
+        );
         self.schedules_changed |= matches!(
             event,
             Event::Held
@@ -889,6 +900,16 @@ impl Host {
             .cloned()
             .collect();
         self.schedules_changed |= self.world.claims != claims;
+        if self.world.claims != claims
+            && self.world.projects.keys().any(|p| {
+                let stream = crate::Stream::Project(p.clone());
+                !self.world.decides(&stream)
+                    && claims.as_ref().is_none_or(|now| now.decides(&stream))
+            })
+        {
+            self.disk_samples.clear();
+            self.disk_scope_changed = true;
+        }
         self.world.claims = claims;
         let world = &self.world;
         self.raise.extend(
@@ -940,6 +961,7 @@ impl Host {
     /// ([`World::disk_limits`]), from the machine file; a machine left out has
     /// no limit.
     pub fn set_disk_limits(&mut self, limits: BTreeMap<crate::ids::MachineId, u64>) {
+        self.disk_scope_changed |= self.world.disk_limits != limits;
         self.world.disk_limits = limits;
     }
 
@@ -1354,6 +1376,11 @@ impl Host {
                 }
                 Step::Event(mut e) => {
                     if let Event::RepositoryChanged { change } = &mut e {
+                        if change.source == crate::repository_change::Source::Channel
+                            && self.world.delivered(&change.project, &change.id)
+                        {
+                            continue;
+                        }
                         change.at_ms = now_ms;
                     }
                     if let Some(used) = crate::used::at_end(&self.world, &e) {
@@ -1375,6 +1402,15 @@ impl Host {
                             .rev()
                             .map(|notice| Step::Effect(Effect::Notify { notice })),
                     );
+                    if let Event::RepositoryChanged { change } = &e {
+                        stack.extend(
+                            self.world
+                                .match_schedules(change)
+                                .into_iter()
+                                .rev()
+                                .map(Step::Event),
+                        );
+                    }
                 }
                 Step::Effect(effect) => {
                     if let Effect::Run {
@@ -1645,6 +1681,15 @@ impl Host {
     pub fn advance(&mut self, now_ms: u64) -> Result<usize, String> {
         self.set_clock(now_ms);
         self.put_addresses();
+        let crossings = self.world.disk_crossings(
+            now_ms,
+            &mut self.disk_samples,
+            std::mem::take(&mut self.disk_scope_changed),
+        );
+        self.run(
+            now_ms,
+            crossings.into_iter().rev().map(Step::Event).collect(),
+        )?;
         let probes = self.world.quota_events(now_ms);
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())?;
         let before = self.from_due;
@@ -1828,6 +1873,9 @@ impl Host {
         world.worktrees = now.worktrees.clone();
         world.daemon_host = now.daemon_host.clone();
         world.readings = now.readings.clone();
+        world.disk_limits.clone_from(&now.disk_limits);
+        self.disk_samples.clear();
+        self.disk_scope_changed = true;
         world.usage_programs = now.usage_programs.clone();
         world.sign_in_programs = now.sign_in_programs.clone();
         world.clock = now.clock;

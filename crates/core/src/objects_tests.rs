@@ -178,6 +178,35 @@ fn logs() -> Vec<Vec<Event>> {
         }
         schedules.push(host.logged().iter().map(|(_, e)| e.clone()).collect());
     }
+    let space = "[[schedule]]\nname='space'\non='low_disk'\nmachine='re:^(?P<where>local)$'\ndebounce='5s'\nrun='ring'";
+    host.handle(4, crate::schedule::tests::flow(space)).unwrap();
+    host.handle(
+        4,
+        Event::RepositoryChanged {
+            change: Box::new(crate::repository_change::Change {
+                project: project.clone(),
+                id: "disk-watch-1".into(),
+                at_ms: 4,
+                source: crate::repository_change::Source::Machine,
+                detail: crate::repository_change::Detail::LowDisk {
+                    machine: crate::ids::MachineId::new("local"),
+                    free_bytes: 1,
+                    disk_free_min: 2,
+                },
+            }),
+        },
+    )
+    .unwrap();
+    let entry = &host.world().schedule_queues[&project].entries["space"];
+    assert_eq!(entry.since.unwrap().at_ms, 4);
+    let waiting = entry.waiting.as_ref().unwrap();
+    assert_eq!(
+        waiting.causes,
+        [crate::schedule::Cause::Signal("disk-watch-1".into())]
+    );
+    assert_eq!(waiting.payload.as_ref().unwrap().captures["where"], "local");
+    assert_eq!(host.world().repository_feeds[&project].disk.len(), 1);
+    schedules.push(host.logged().iter().map(|(_, e)| e.clone()).collect());
     let mut all = vec![
         selected,
         experimented,

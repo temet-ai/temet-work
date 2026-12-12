@@ -257,7 +257,11 @@ through herdr-core's `machine.exec` on that machine: `df -Pk` on each work folde
 the daemon's worktrees and readers' folders, or on the nearest folder above one that does not
 exist yet. It keeps the smallest free figure of each machine and the time it was read, in memory,
 until the machine leaves the configuration or the daemon stops. The limits come from the machine
-file (`disk_free_min`). Neither goes into the database. A machine below its limit is listed
+file (`disk_free_min`). When a reading first falls below the limit, each affected project's
+feed records a `low_disk` change with the machine name, free bytes and limit. The feed keeps
+the limit while low and the time of entry or recovery through a restart. Project followers
+receive the change. A schedule that matches the change can also retain those
+fields in its queue and run. Regular readings stay in memory. A machine below its limit is listed
 under Problems, with its name, its free space and its limit, and that line goes where every
 problem line goes: standard error, `status`, the desktop app and, when a project names one, the
 `notify` webhook. `temet-work status` lists each machine with its free space and its limit.
@@ -853,6 +857,11 @@ that configuration. Its name, command, session instructions or issue template
 can appear in saved events, snapshots and database backups. Keep credentials
 out of those fields. Removing an entry stops new requests and leaves the
 event history intact.
+
+Event schedules store the filter text, activation time and project feed position.
+The event log keeps each match with the change's fields and named captures.
+The waiting run and any saved retry input keep the cause ids and the latest
+matching change with its captures. The part handling the run receives these too.
 
 Daemons sharing the database can read the definitions and each project's
 queue. The queue and its events record the next due time, start times used

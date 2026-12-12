@@ -2100,6 +2100,7 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "jiff",
+ "regex",
  "schemars",
  "serde",
  "serde_json",

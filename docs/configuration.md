@@ -810,8 +810,8 @@ run = "scripts/check-report"
 ```
 
 To keep your own schedule, add it to the daemon's machine file with the
-project's id. In a file that already lists the project, add just the
-`[[schedule]]` entry.
+project's id. If the project and machine are already listed, add the
+`[[schedule]]` entries and set `disk_free_min` on the existing machine.
 
 ```toml
 # ~/.config/temet-work/config.toml
@@ -819,6 +819,10 @@ project's id. In a file that already lists the project, add just the
 id = "rota"  # a short name, used in issue ids such as rota#12
 repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
 path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+
+[[machine]]
+id = "local"  # a machine: local for this one, or the machine of a [[project.checkout]]
+disk_free_min = 20  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
 
 [[schedule]]
 project = "rota"  # the id of the project for this personal schedule
@@ -828,6 +832,13 @@ at = "06:30"  # a local time or a window that ends before the closing minute
 zone = "Africa/Johannesburg"  # a time zone name such as Africa/Johannesburg
 jitter = "2m"  # the most time to add to a scheduled start
 run = "scripts/check-patrol"  # a command for this run
+
+[[schedule]]
+project = "rota"  # the id of the project for this personal schedule
+name = "space"  # a name unique among this project's schedules
+on = "low_disk"  # the change that starts this schedule
+filters = { machine = "local" }  # patterns for the change fields
+brief = "Check space on {event.machine}."  # instructions for a session
 ```
 
 Use letters from A to Z, digits, underscores or hyphens for a name. If the
@@ -868,6 +879,66 @@ Closed windows and points at least five minutes old make one missed record
 per schedule with the first and last times and the count. The daemon keeps
 the next occurrence, waiting run, active run ids and recent starts across a
 restart or a change of claimant.
+
+### Starting a schedule on a change
+
+Use `on` in place of a time or `after`. To check the lamps when someone
+closes an issue in a Night Watch milestone, add this entry to the flow.
+
+```toml
+# .temet/flow.toml
+[[schedule]]
+name = "lamps"
+on = "closed"
+milestone = "Night Watch 1*"
+number = 're:^(?P<ticket>[0-9]+)$'
+debounce = "30s"
+brief = "Check the lamps for {match.ticket} in {event.milestone}."
+```
+
+Each change carries `id`, `kind`, `project`, `source` and `at_ms`. A schedule
+can also use the fields of its kind.
+
+| Change | Fields |
+| --- | --- |
+| `opened`, `closed`, `reopened` | `number`, optional `milestone` title |
+| `labelled` | `number`, `label`, optional `milestone` title |
+| `pull_opened`, `pull_closed`, `merged` | `number` |
+| `push` | `branch`, `before`, `after`, `commits`, `complete` |
+| `check_failed`, `check_passed` | `branch`, `head`, `name`, `run` |
+| `low_disk` | `machine`, `free_bytes`, `disk_free_min` in decimal GB |
+
+Write a field directly or put it in `filters`. Use `filters` for a field
+whose name already has a job, such as `filters = { name = "tests", run = "23" }`
+for a check or `filters = { after = "ab*" }` for a push. A workflow or issue
+action keeps its own `milestone`. On `low_disk`, `machine` filters the reading.
+
+All fields you specify must match. A glob covers the whole value. Use `?`
+for one character, `*` for any number within a path component and `**` to
+cross slashes. Use `[1-3]` for a range, `{yard,tower}` for alternatives and
+a backslash to quote a character. Prefix a regular expression with `re:`.
+Single quotes in TOML keep backslashes intact.
+
+A list such as `branch = ["release/**", "main", "!release/old/**"]` accepts
+any positive match unless an exclusion matches. An exclusion alone accepts
+everything else. A missing field cannot satisfy a positive filter. A list
+field such as `commits` is checked one item at a time. The first matching
+positive pattern supplies the named captures, in field name, item and pattern
+order. Each field takes up to 64 patterns of up to 4096 bytes each.
+
+A trigger starts at its place in the project's log. An earlier change cannot
+start it, even in the same millisecond. Changing filters or enabling it again
+starts a new boundary. Editing the action keeps the boundary. A burst keeps
+each distinct change id and restarts the debounce period at the last match.
+The request and its retries carry the last change's fields as `{event.FIELD}`
+and that change's named groups as `{match.NAME}`.
+
+The project's daemon watches its own machine and the machines with a current
+work folder for that project. A fresh reading strictly below `disk_free_min`
+raises one change, even on the first reading. It takes a fresh reading at or
+above the limit to arm the next crossing. A missing or stale reading does
+neither. Adding a schedule while the disk is already low waits for the next
+crossing.
 
 ### What waits in the queue
 

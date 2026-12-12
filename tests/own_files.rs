@@ -79,6 +79,7 @@ fn documented() -> Vec<(File, String)> {
 
 fn schedules_in_the_examples_belong_to_their_project() {
     use temet_work::config::Config;
+    use temet_work_core::{repository_change::Kind, schedule::Timing};
     let text = read("docs/configuration.md");
     let section = text.split_once("## Schedules\n").unwrap().1;
     let block = section
@@ -92,6 +93,19 @@ fn schedules_in_the_examples_belong_to_their_project() {
     assert_eq!(book.problems, Vec::<String>::new());
     assert_eq!(book.entries.len(), 2);
     assert!(book.entries.contains_key("night-watch"));
+    let example = section
+        .split_once("### Starting a schedule on a change")
+        .unwrap()
+        .1
+        .split_once("```toml\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let schedules = temet_work_core::flow::parse(example).unwrap().schedules;
+    assert!(schedules.problems.is_empty(), "{:?}", schedules.problems);
+    assert!(matches!(&schedules.entries["lamps"].timing, Timing::On(t) if t.kind == Kind::Closed));
     let (_, mine) = documented()
         .into_iter()
         .find(|(_, b)| b.contains("[[schedule]]"))
@@ -99,6 +113,9 @@ fn schedules_in_the_examples_belong_to_their_project() {
     let config = Config::parse(&mine).unwrap();
     let rota = ProjectId::new("rota");
     assert!(config.schedules[&rota].contains_key("morning"));
+    assert!(
+        matches!(&config.schedules[&rota]["space"].timing, Timing::On(t) if t.kind == Kind::LowDisk)
+    );
     let changes = |e: &Event| matches!(e, Event::PersonalSchedulesSet { .. });
     let mut world = World::default();
     let events = config.events(&world);
