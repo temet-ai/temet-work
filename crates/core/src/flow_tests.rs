@@ -1634,3 +1634,227 @@ fn stage_check_and_rebase_follow_the_worktree_boundary() {
         );
     }
 }
+
+#[test]
+fn settings_read_reports_values_defaults_and_sources() {
+    use crate::settings::{Scope, Target, Value};
+    let mut file = String::from("[project]\nbranch = 'watch-{n}'\nsetup = 'make start'\n");
+    file.push_str(&REVIEW.replace(
+        "name = \"implement\"",
+        "name = \"implement\"\nmodel = 'sonnet'\neffort = 'low'",
+    ));
+    let mut w = watch(Some(&[(FILE.into(), file)]));
+    stage_agents(&mut w);
+    w.apply(&sync());
+    let area = ProjectId::new("guild");
+    w.apply(&Event::AreaDefined {
+        area: area.clone(),
+        name: "Guild".into(),
+        projects: vec![ankh()],
+        tracker: String::new(),
+        tracker_name: String::new(),
+    });
+    let author = Some(Role::Author);
+    let issue = Target::Issue(six());
+    let set = |w: &mut World, scope: Scope, role: Option<Role>, key: &str, value: Value| {
+        w.apply(&Event::SettingSet {
+            scope,
+            role,
+            key: key.into(),
+            value,
+            by: "person".into(),
+        });
+    };
+    let row = |w: &World, target: &Target, role: Option<Role>, key: &str| {
+        w.settings_read(target, role)
+            .expect("known target")
+            .into_iter()
+            .find(|r| r.key == key)
+            .expect("applicable setting")
+    };
+    let initial = row(&w, &issue, author, "remind_after");
+    assert_eq!(initial.value, Some(Value::Number(10)));
+    assert_eq!(initial.source.unwrap().level, "built_in");
+    let chain = [
+        (Scope::Global, Target::Global, "global"),
+        (Scope::Area(area), Target::Id("guild".into()), "area"),
+        (Scope::Project(ankh()), Target::Id("ankh".into()), "project"),
+        (
+            Scope::Milestone {
+                of: ankh(),
+                name: "m1".into(),
+            },
+            Target::Milestone {
+                of: "ankh".into(),
+                name: "m1".into(),
+            },
+            "milestone",
+        ),
+        (Scope::Task(six()), issue.clone(), "task"),
+    ];
+    for (i, (scope, target, level)) in chain.into_iter().enumerate() {
+        let n = 11 + i as u64;
+        set(
+            &mut w,
+            scope.clone(),
+            None,
+            "remind_after",
+            Value::Number(n),
+        );
+        for at in [&target, &issue] {
+            let effective = row(&w, at, author, "remind_after");
+            assert_eq!(effective.value, Some(Value::Number(n)), "{at:?}");
+            assert_eq!(effective.default, Some(Value::Number(10)));
+            let winner = effective.source.unwrap();
+            assert_eq!(winner.level, level);
+            assert_eq!(winner.scope.as_deref(), Some(scope.to_string().as_str()));
+            assert_eq!(winner.by.as_deref(), Some("person"));
+        }
+        set(&mut w, scope, author, "remind_after", Value::Number(60 + n));
+        assert_eq!(
+            row(&w, &issue, author, "remind_after").value,
+            Some(Value::Number(60 + n))
+        );
+        assert_eq!(
+            row(&w, &issue, Some(Role::Reviewer), "remind_after").value,
+            Some(Value::Number(n))
+        );
+    }
+    assert_eq!(row(&w, &issue, None, "ci").value, Some(Value::Flag(true)));
+    for (key, expected) in [("model", "sonnet"), ("effort", "low")] {
+        let chosen = row(&w, &issue, author, key);
+        assert_eq!(chosen.value, Some(Value::Text(expected.into())));
+        assert_eq!(chosen.default, None);
+        let source = chosen.source.unwrap();
+        assert_eq!(source.level, "flow");
+        assert_eq!(source.file, Some(FILE));
+        assert_eq!(source.stage.as_deref(), Some("implement"));
+    }
+    let mut custom = w.clone();
+    custom.apply(&Event::WorkflowSet {
+        workflow: crate::model::IssueWorkflow {
+            agents: Default::default(),
+            agents_commit: None,
+            issue: six(),
+            stages: Some(crate::model::WorkflowStages::Checked(
+                parse(&REVIEW.replace(
+                    "name = \"implement\"",
+                    "name = \"implement\"\nmodel = 'opus'",
+                ))
+                .unwrap()
+                .stages,
+            )),
+            planned: true,
+            runs: true,
+            until: None,
+            at_ms: 1,
+        },
+    });
+    let model = row(&custom, &issue, author, "model");
+    assert_eq!(model.value, Some(Value::Text("opus".into())));
+    let source = model.source.unwrap();
+    assert_eq!(source.level, "workflow");
+    assert_eq!(source.scope, Some(six().to_string()));
+    assert_eq!(source.stage.as_deref(), Some("implement"));
+    assert_eq!(source.file, None);
+
+    let runtime = row(&w, &issue, author, "runtime");
+    assert_eq!(runtime.default, Some(Value::Text("hex".into())));
+    let agent = runtime.source.unwrap();
+    assert_eq!(agent.level, "agent");
+    assert_eq!(agent.agent.as_deref(), Some("vimes"));
+    assert_eq!(agent.group.as_deref(), Some("watch"));
+    set(
+        &mut w,
+        Scope::Task(six()),
+        author,
+        "model.hex",
+        Value::Text("sonnet".into()),
+    );
+    assert_eq!(
+        row(&w, &issue, author, "model").source.unwrap().level,
+        "task"
+    );
+
+    let mut escalated = w.clone();
+    let agent = escalated.groups[&GroupId::new("watch")].agents[&Role::Author].clone();
+    escalated
+        .issues
+        .get_mut(&six())
+        .unwrap()
+        .escalations
+        .push(crate::model::Escalation {
+            round: 2,
+            at: 1,
+            reason: "blocked".into(),
+            effort: Some("low".into()),
+            agent: Some(agent),
+        });
+    let effort = row(&escalated, &issue, author, "effort").source.unwrap();
+    assert_eq!(effort.level, "escalation");
+    assert_eq!(effort.round, Some(2));
+    assert_eq!(
+        row(&escalated, &issue, author, "model")
+            .source
+            .unwrap()
+            .level,
+        "task"
+    );
+
+    let project = Target::Id("ankh".into());
+    set(
+        &mut w,
+        Scope::Project(ankh()),
+        None,
+        "setup",
+        Value::Text("make old".into()),
+    );
+    let defaults = default_facts();
+    for at in [&project, &Target::parse("ankh:m1"), &issue] {
+        for (key, value) in [("branch", "watch-{n}"), ("setup", "make start")] {
+            let fact = row(&w, at, None, key);
+            assert_eq!(fact.value, Some(Value::Text(value.into())));
+            let source = fact.source.unwrap();
+            assert_eq!(source.file, Some(FILE));
+            assert_eq!(source.scope.as_deref(), Some("ankh"));
+            assert!(source.stage.is_none());
+        }
+        let fallback = row(&w, at, None, "worktrees");
+        assert_eq!(fallback.value, defaults.worktrees.clone().map(Value::Text));
+        assert_eq!(fallback.value, fallback.default);
+        assert_eq!(fallback.source.unwrap().level, "built_in");
+        let facts = w.settings_read(at, None).unwrap();
+        assert!(facts.iter().rev().take(7).map(|r| r.key).eq([
+            "setup",
+            "check",
+            "test",
+            "build",
+            "agents",
+            "worktrees",
+            "branch"
+        ]));
+    }
+    for files in [
+        vec![(FILE.into(), REVIEW.into())],
+        vec![(FILE.into(), "bad [".into())],
+        vec![],
+    ] {
+        w.apply(&read(&files));
+        let setup = row(&w, &project, None, "setup");
+        assert_eq!(setup.value, Some(Value::Text("make old".into())));
+        assert_eq!(setup.source.unwrap().level, "project");
+        let branch = row(&w, &issue, None, "branch");
+        assert_eq!(branch.value, defaults.branch.clone().map(Value::Text));
+        assert_eq!(branch.source.unwrap().level, "built_in");
+    }
+    let blank = watch(None);
+    let optional = row(&blank, &project, None, "setup");
+    assert!(optional.value.is_none() && optional.default.is_none() && optional.source.is_none());
+    assert!(
+        !blank
+            .settings_read(&Target::Global, None)
+            .unwrap()
+            .iter()
+            .any(|r| r.key == "branch")
+    );
+}

@@ -1065,6 +1065,11 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
     let working = IssueId::new("ankh", k.working[0].as_str());
     let by = Some(&agent);
     for command in [
+        crate::Command::Settings {
+            target: crate::settings::Target::Issue(holdout.clone()),
+            role: None,
+            json: true,
+        },
         crate::Command::Issue {
             json: false,
             issue: holdout.clone(),
@@ -1107,6 +1112,11 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         );
     }
     for command in [
+        crate::Command::Settings {
+            target: crate::settings::Target::Issue(working.clone()),
+            role: None,
+            json: true,
+        },
         crate::Command::Issue {
             json: false,
             issue: working,

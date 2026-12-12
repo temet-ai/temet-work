@@ -1767,8 +1767,15 @@ fn answer_here(
         Err(refusal) => Ok(Reply::version_refused(refusal)),
         Ok(events) if events.is_empty() => Ok(match &request.command {
             temet_work_core::Command::Write { id, .. } => write_reply(host, id),
-            temet_work_core::Command::Settings { target, role } => {
-                match temet_work_core::text::settings(host.world(), target, *role) {
+            temet_work_core::Command::Settings { target, role, json } => {
+                let result = if *json {
+                    host.world()
+                        .settings_read(target, *role)
+                        .and_then(|rows| serde_json::to_string(&rows).map_err(|e| e.to_string()))
+                } else {
+                    temet_work_core::text::settings(host.world(), target, *role)
+                };
+                match result {
                     Ok(text) => Reply::Done { text },
                     Err(why) => Reply::Refused {
                         conflict: None,
@@ -3055,6 +3062,7 @@ mod tests {
             value: "sonnet".into(),
         };
         let settings = Command::Settings {
+            json: false,
             target: Target::Global,
             role: None,
         };
@@ -4338,6 +4346,73 @@ mod tests {
         ));
         assert_eq!(copies.ran.lock().unwrap().len(), reads);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_json_cli_and_mcp_share_the_daemon_read() {
+        use temet_work_core::World;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut host = Host::new(World::default(), vec![Box::new(Reads(seen.clone()))]);
+        let words = ["settings", "global", "--role", "reviewer", "--json"].map(str::to_owned);
+        let request = crate::cli::request(&words, None, |_| panic!("no reads")).unwrap();
+        let answer = answer_or_defer(&mut host, 1, &request, &Peer::Person).expect("settings");
+        assert!(matches!(answer, Answered::Now(_)));
+        let Reply::Done { text } = answer.wait() else {
+            panic!("expected a JSON read")
+        };
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+        let row = |key: &str| rows.iter().find(|r| r["key"] == key).unwrap();
+        assert_eq!(row("remind_after")["default"], 10);
+        assert_eq!(row("remind_after")["value"], 10);
+        assert_eq!(row("ci")["value"], true);
+        assert_eq!(row("ci")["source"]["level"], "built_in");
+        assert_eq!(
+            row("machine"),
+            &serde_json::json!({"key":"machine","value":null,"default":null,"source":null})
+        );
+        let call = serde_json::json!({"id":1,"method":"tools/call","params":{"name":"settings","arguments":{"target":"global","role":"reviewer","json":true}}});
+        let mut sent = 0;
+        let response =
+            crate::mcp::handle(&call, crate::mcp::Level::Read, None, None, None, &mut |r| {
+                sent += 1;
+                assert_eq!(r.command, request.command);
+                super::answer(&mut host, 2, r, &Peer::Person)
+            })
+            .expect("response");
+        assert_eq!(sent, 1);
+        assert_eq!(response["result"]["content"][0]["text"], text);
+        let legacy = crate::cli::request(&words[..4], None, |_| panic!()).unwrap();
+        let encoded = serde_json::to_value(&legacy.command).unwrap();
+        assert!(!encoded.to_string().contains("\"json\""));
+        assert_eq!(
+            serde_json::from_value::<temet_work_core::Command>(encoded).unwrap(),
+            legacy.command
+        );
+        let Reply::Done { text: plain } =
+            super::answer(&mut host, 3, &legacy, &Peer::Person).unwrap()
+        else {
+            panic!("expected text")
+        };
+        assert_eq!(
+            plain,
+            temet_work_core::text::settings(
+                host.world(),
+                &temet_work_core::settings::Target::Global,
+                Some(temet_work_core::model::Role::Reviewer),
+            )
+            .unwrap()
+        );
+        assert!(plain.contains("remind_after") && plain.contains("Local versions"));
+        let bad = crate::cli::request(
+            &["settings", "unknown", "--json"].map(str::to_owned),
+            None,
+            |_| panic!(),
+        )
+        .unwrap();
+        assert!(
+            matches!(super::answer(&mut host, 4, &bad, &Peer::Person), Ok(Reply::Refused { why, conflict: None }) if why.contains("unknown"))
+        );
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     /// A part that answers every code read and keeps each command it was asked.

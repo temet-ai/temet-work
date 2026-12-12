@@ -193,7 +193,8 @@ temet-work set TARGET [--role ROLE] KEY VALUE [--expect VERSION|--force]
                                             give a setting a value at one level
 temet-work unset TARGET [--role ROLE] KEY [--expect VERSION|--force]
                                             remove it, so the next level answers
-temet-work settings TARGET [--role ROLE]    every setting in effect there, and the level that set it
+temet-work settings TARGET [--role ROLE] [--json]
+                                            show effective settings, with defaults and sources in JSON
 temet-work mcp [--allow read|act]           the same views and commands as MCP tools, for agents;
                                             read (the default) offers status, issue, closed,
                                             screen, settings, change, show, search, code and ci
@@ -267,7 +268,7 @@ pub fn refuses_json(args: &[String]) -> bool {
 /// The response to a command without a JSON form.
 pub fn json_refused() -> String {
     format!(
-        "{JSON} goes with status, replay, brief print, issue, ci, change and timeline only\n\n{USAGE}"
+        "{JSON} goes with status, replay, brief print, issue, ci, change, settings and timeline only\n\n{USAGE}"
     )
 }
 
@@ -922,7 +923,12 @@ pub fn request_in_session(
     };
     let name = arg(0, "a command")?;
     let json = has_json(args);
-    if json && !matches!(name, "status" | "issue" | "timeline" | "thread") {
+    if json
+        && !matches!(
+            name,
+            "status" | "issue" | "timeline" | "thread" | "settings"
+        )
+    {
         return Err(json_refused());
     }
     let mut command = match name {
@@ -1265,10 +1271,18 @@ pub fn request_in_session(
             role,
             key: arg(2, "KEY")?.to_string(),
         },
-        "settings" => Command::Settings {
-            target: Target::parse(arg(1, "TARGET")?),
-            role,
-        },
+        "settings" => {
+            let target = args
+                .iter()
+                .skip(1)
+                .find(|s| s.as_str() != JSON)
+                .ok_or_else(|| format!("missing TARGET\n\n{USAGE}"))?;
+            Command::Settings {
+                target: Target::parse(target),
+                role,
+                json,
+            }
+        }
         "file" => {
             let (rest, depends_on) = take_issues(args, "--depends-on")?;
             let (rest, parents) = take_issues(&rest, "--part-of")?;
@@ -1764,7 +1778,7 @@ pub(crate) mod tests {
             (&["search", "watch"][..], "missing PATTERN"),
             (
                 &["search", "--json", "watch", "x"][..],
-                "--json goes with status, replay, brief print, issue, ci, change and timeline only",
+                "--json goes with status, replay, brief print, issue, ci, change, settings and timeline only",
             ),
             (&["show", "watch", "x", "--at"][..], "--at needs a value"),
         ] {
@@ -1790,7 +1804,7 @@ pub(crate) mod tests {
         assert!(read("move radar ready").is_err_and(|e| e.contains("not an issue")));
         assert!(
             read("move radar#1 new --json").is_err(),
-            "--json goes with status, replay, brief print, issue, ci, change and timeline only"
+            "--json goes with status, replay, brief print, issue, ci, change, settings and timeline only"
         );
         assert!(USAGE.contains("temet-work move ISSUE STAGE"));
     }
@@ -1882,7 +1896,7 @@ pub(crate) mod tests {
             (&["refine", "ankh"][..], "ankh is not an issue"),
             (
                 &["refine", "--json", "ankh#1", "--send"][..],
-                "--json goes with status, replay, brief print, issue, ci, change and timeline only",
+                "--json goes with status, replay, brief print, issue, ci, change, settings and timeline only",
             ),
         ] {
             let why = read(line).expect_err("refused");
@@ -2050,7 +2064,7 @@ pub(crate) mod tests {
         assert_eq!(read("resume"), Ok(Command::Resume));
         assert!(
             read("hold --json").is_err(),
-            "--json goes with status, replay, brief print, issue, ci, change and timeline only"
+            "--json goes with status, replay, brief print, issue, ci, change, settings and timeline only"
         );
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
     }
@@ -2262,7 +2276,7 @@ pub(crate) mod tests {
         for (words, refused) in [
             (
                 &["choose", "--json", "ankh#1"][..],
-                "--json goes with status, replay, brief print, issue, ci, change and timeline only",
+                "--json goes with status, replay, brief print, issue, ci, change, settings and timeline only",
             ),
             (&["choose"][..], "missing ISSUE"),
             (&["choose", "ankh"][..], "ankh is not an issue"),
@@ -2522,12 +2536,23 @@ pub(crate) mod tests {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("status"), Ok(Command::Status));
         assert_eq!(read("status --json"), Ok(Command::View));
+        for line in ["settings radar --json", "settings --json radar"] {
+            assert_eq!(
+                read(line),
+                Ok(Command::Settings {
+                    target: temet_work_core::settings::Target::Id("radar".into()),
+                    role: None,
+                    json: true
+                })
+            );
+        }
+        assert!(read("settings --json").is_err());
+
         for line in [
             "closed watch --json",
             "screen author-1 --json",
             "ready ankh#1 --json",
             "review ankh#1 approve --json",
-            "settings radar --json",
             "unset radar model --json",
             "set radar --json model opus",
             "file --json ankh title body",
@@ -2660,6 +2685,7 @@ pub(crate) mod tests {
         assert_eq!(
             all.command,
             Command::Settings {
+                json: false,
                 target: Target::Global,
                 role: Some(Role::Author)
             }

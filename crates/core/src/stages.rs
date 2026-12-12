@@ -24,6 +24,40 @@ pub struct Chosen {
     pub agent: Option<AgentSpec>,
 }
 
+pub(crate) enum Pick {
+    Task(String),
+    Experiment(crate::ids::ExperimentId),
+    Escalation,
+    Flow(String),
+    Workflow(String),
+    BuiltIn,
+    Agent,
+}
+
+enum StageSource {
+    Project,
+    Workflow,
+    BuiltIn,
+}
+
+pub(crate) struct Selection {
+    pub runtime: Option<(String, Pick)>,
+    pub model: Option<(String, Pick)>,
+    pub effort: Option<(String, Pick)>,
+    pub agent: Option<AgentSpec>,
+}
+
+impl From<Selection> for Chosen {
+    fn from(v: Selection) -> Self {
+        Self {
+            runtime: v.runtime.map(|(value, _)| value),
+            model: v.model.map(|(value, _)| value),
+            effort: v.effort.map(|(value, _)| value),
+            agent: v.agent,
+        }
+    }
+}
+
 impl World {
     /// The group the configuration lists that does `step` for `issue`: it
     /// names the step and its scope covers the issue.
@@ -193,6 +227,15 @@ impl World {
     /// else the ladder ([`crate::escalate`]), else a plan's, else an experiment variant's,
     /// else the stage's, else the group's agent. A switched agent outranks the middle three.
     pub fn chosen(&self, group: &GroupId, role: Role, issue: Option<&IssueId>) -> Chosen {
+        self.selection(group, role, issue).into()
+    }
+
+    pub(crate) fn selection(
+        &self,
+        group: &GroupId,
+        role: Role,
+        issue: Option<&IssueId>,
+    ) -> Selection {
         let stage = issue
             .and_then(|id| self.issues.get(id))
             .and_then(|i| i.flow.as_ref())
@@ -202,7 +245,7 @@ impl World {
                 _ => false,
             })
             .map(|f| f.stage.as_str());
-        self.chosen_for(group, role, issue, stage, None)
+        self.selection_for(group, role, issue, stage, None)
     }
 
     /// [`Self::chosen`] with overrides for the given flow stage and reviewer seat.
@@ -214,24 +257,46 @@ impl World {
         stage_name: Option<&str>,
         seat: Option<&str>,
     ) -> Chosen {
+        self.selection_for(group, role, issue, stage_name, seat)
+            .into()
+    }
+
+    fn selection_for(
+        &self,
+        group: &GroupId,
+        role: Role,
+        issue: Option<&IssueId>,
+        stage_name: Option<&str>,
+        seat: Option<&str>,
+    ) -> Selection {
         let flow = issue.map(|i| {
             if let Some(crate::model::WorkflowStages::Checked(stages)) =
                 self.workflows.get(i).and_then(|w| w.stages.as_ref())
             {
-                crate::flow::Flow {
+                let flow = crate::flow::Flow {
                     stages: stages.clone(),
                     ..Default::default()
-                }
+                };
+                (flow, StageSource::Workflow)
             } else {
-                self.project_flow(&i.project)
+                let (flow, fallback) = self.project_flow_with_fallback(&i.project);
+                (
+                    flow,
+                    if fallback {
+                        StageSource::BuiltIn
+                    } else {
+                        StageSource::Project
+                    },
+                )
             }
         });
-        let stage = flow.as_ref().and_then(|f| {
+        let stage = flow.as_ref().and_then(|(f, source)| {
             stage_name
                 .and_then(|name| f.stage_by_name(name))
                 .or_else(|| f.stage_of(Step::of(role)))
+                .map(|stage| (stage, source))
         });
-        self.chosen_at(Some(group), role, issue, stage, seat)
+        self.selection_at(Some(group), role, issue, stage, seat)
     }
 
     pub(crate) fn chosen_at(
@@ -242,6 +307,24 @@ impl World {
         stage: Option<&crate::flow::Stage>,
         seat: Option<&str>,
     ) -> Chosen {
+        self.selection_at(
+            group,
+            role,
+            issue,
+            stage.map(|s| (s, &StageSource::Workflow)),
+            seat,
+        )
+        .into()
+    }
+
+    fn selection_at(
+        &self,
+        group: Option<&GroupId>,
+        role: Role,
+        issue: Option<&IssueId>,
+        stage: Option<(&crate::flow::Stage, &StageSource)>,
+        seat: Option<&str>,
+    ) -> Selection {
         let step = issue
             .and_then(|id| self.issues.get(id))
             .filter(|_| role == Role::Author)
@@ -253,19 +336,36 @@ impl World {
                 .and_then(|g| g.agents.get(&role))
                 .cloned()
         });
-        let given = |key: &str| self.task_setting(issue?, role, key);
-        let person = |key: &str| given(key).filter(|(_, person)| *person).map(|(v, _)| v);
-        let task = |key: &str| {
-            given(key)
-                .filter(|(_, person)| *person || switched.is_none())
-                .map(|(v, _)| v)
+        let from_agent = |v: String| {
+            (
+                v,
+                if switched.is_some() {
+                    Pick::Escalation
+                } else {
+                    Pick::Agent
+                },
+            )
         };
+        let given = |key: &str, person_only: bool| {
+            self.task_entry(issue?, role, key)
+                .filter(|e| !person_only || !crate::settings::is_agent(&e.by))
+                .map(|e| (e.value.to_string(), Pick::Task(e.by.clone())))
+        };
+        let task = |key: &str| given(key, switched.is_some());
         let experiment = |key: &str| {
             self.experiment_value(issue?, role, key)
                 .filter(|_| switched.is_none())
-                .map(|(v, _)| v)
+                .map(|(v, id)| (v, Pick::Experiment(id)))
         };
-        let stage = stage.filter(|_| switched.is_none());
+        let from_stage = |value: String| {
+            let source = match stage {
+                Some((s, StageSource::Workflow)) => Pick::Workflow(s.name.clone()),
+                Some((s, StageSource::Project)) => Pick::Flow(s.name.clone()),
+                _ => Pick::BuiltIn,
+            };
+            (value, source)
+        };
+        let stage = stage.filter(|_| switched.is_none()).map(|(s, _)| s);
         let reviewer = stage
             .filter(|s| {
                 role == Role::Reviewer
@@ -278,19 +378,18 @@ impl World {
         let stage_program = stage.and_then(|s| program(&s.program));
         let runtime = task("runtime")
             .or_else(|| experiment("runtime"))
-            .or_else(|| reviewer_program.clone())
-            .or_else(|| stage_program.clone())
-            .or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
-        let runs = runtime.clone().or_else(|| catalog?.default.clone());
-        let own = agent
+            .or_else(|| reviewer_program.clone().map(from_stage))
+            .or_else(|| stage_program.clone().map(from_stage))
+            .or_else(|| agent.as_ref().map(|a| from_agent(a.runtime.clone())));
+        let runs = runtime
             .as_ref()
-            .filter(|a| runs.as_deref() == Some(a.runtime.as_str()));
-        let takes = runs
-            .as_ref()
-            .and_then(|r| Some((r, catalog?.takes.get(r)?)));
+            .map(|(v, _)| v)
+            .or_else(|| catalog?.default.as_ref());
+        let own = agent.as_ref().filter(|a| runs == Some(&a.runtime));
+        let takes = runs.and_then(|r| Some((r, catalog?.takes.get(r)?)));
         let model_of = |program: &Option<String>, model: &Option<String>| {
             model.clone().filter(|v| {
-                (program.is_none() || program == &runs)
+                (program.is_none() || program.as_ref() == runs)
                     && takes.is_none_or(|(r, t)| t.check_model(r, v).is_ok())
             })
         };
@@ -300,27 +399,35 @@ impl World {
                 .filter(|v| takes.is_none_or(|(r, t)| t.check_effort(r, v).is_ok()))
         };
         let variant_model = || {
-            experiment("model").filter(|_| {
-                experiment("runtime").is_none_or(|r| runs.as_deref() == Some(r.as_str()))
-            })
+            experiment("model")
+                .filter(|_| experiment("runtime").is_none_or(|(r, _)| runs == Some(&r)))
         };
         let model = runs
-            .as_ref()
             .and_then(|r| task(&format!("model.{r}")))
             .or_else(|| task("model"))
             .or_else(variant_model)
-            .or_else(|| reviewer.and_then(|r| model_of(&reviewer_program, &r.model)))
-            .or_else(|| stage.and_then(|s| model_of(&stage_program, &s.model)))
-            .or_else(|| own.map(|a| a.model.clone()));
+            .or_else(|| {
+                reviewer
+                    .and_then(|r| model_of(&reviewer_program, &r.model))
+                    .map(from_stage)
+            })
+            .or_else(|| {
+                stage
+                    .and_then(|s| model_of(&stage_program, &s.model))
+                    .map(from_stage)
+            })
+            .or_else(|| own.map(|a| from_agent(a.model.clone())));
         let effort = match step {
-            Some(e) => person("effort").or_else(|| e.effort.clone()),
+            Some(e) => {
+                given("effort", true).or_else(|| e.effort.clone().map(|v| (v, Pick::Escalation)))
+            }
             None => task("effort")
                 .or_else(|| experiment("effort"))
-                .or_else(|| reviewer.and_then(|r| effort_of(&r.effort)))
-                .or_else(|| stage.and_then(|s| effort_of(&s.effort)))
-                .or_else(|| own.and_then(|a| a.effort.clone())),
+                .or_else(|| reviewer.and_then(|r| effort_of(&r.effort)).map(from_stage))
+                .or_else(|| stage.and_then(|s| effort_of(&s.effort)).map(from_stage))
+                .or_else(|| own.and_then(|a| a.effort.clone()).map(from_agent)),
         };
-        Chosen {
+        Selection {
             runtime,
             model,
             effort,
@@ -336,11 +443,20 @@ impl World {
         role: Role,
         key: &str,
     ) -> Option<(String, bool)> {
+        self.task_entry(issue, role, key)
+            .map(|e| (e.value.to_string(), !crate::settings::is_agent(&e.by)))
+    }
+
+    fn task_entry(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        key: &str,
+    ) -> Option<&crate::settings::Entry> {
         let at = Scope::Task(issue.clone());
         self.settings
             .get(&(at.clone(), Some(role), key.to_string()))
             .or_else(|| self.settings.get(&(at, None, key.to_string())))
-            .map(|e| (e.value.to_string(), !crate::settings::is_agent(&e.by)))
     }
 
     /// The runtime the author of `issue` runs: the issue's own, else that of the

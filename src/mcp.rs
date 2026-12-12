@@ -274,9 +274,9 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "settings",
-            description: "Every setting in effect at a target, each with its value and the level that set it. The target is global, an area or project id, a milestone as project:Milestone name, or an issue.",
+            description: "Every setting in effect at a target, each with its value and the level that set it. The target is global, an area or project id, a milestone as project:Milestone name, or an issue. Use json for typed values, defaults and sources.",
             acts: false,
-            schema: json!({"type": "object", "properties": {"target": target_field(), "role": role_field()}, "required": ["target"]}),
+            schema: json!({"type": "object", "properties": {"target": target_field(), "role": role_field(), "json": {"type":"boolean"}}, "required": ["target"]}),
         },
         Tool {
             name: "change",
@@ -1024,6 +1024,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             }
         }
         "settings" => Command::Settings {
+            json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
             target: target(args)?,
             role: role(args)?,
         },
@@ -2308,7 +2309,14 @@ mod tests {
             5,
             "settings plus one read and one write per change"
         );
-        assert!(matches!(sent[0].command, Command::Settings { .. }));
+        assert_eq!(
+            sent[0].command,
+            Command::Settings {
+                json: false,
+                target: Target::Issue(IssueId::new("radar", "44")),
+                role: Some(Role::Author),
+            }
+        );
         let (pairs, tail) = sent[1..].as_chunks::<2>();
         assert!(tail.is_empty());
         for [read, write] in pairs {
