@@ -50,6 +50,7 @@ pub mod public;
 pub mod question;
 pub mod quota;
 pub mod records;
+pub mod redact;
 pub mod refine;
 pub mod replay;
 pub mod reply;

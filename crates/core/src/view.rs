@@ -2703,7 +2703,11 @@ checkout = "worktree"
                 },
                 Event::AgentChanged {
                     agent: AgentId::new("reviewer-1"),
-                    state: working("ringing the bells"),
+                    state: working(&format!(
+                        "{}{}",
+                        crate::redact::EXAMPLES["activity_prefix"],
+                        "a".repeat(22)
+                    )),
                     lost: false,
                 },
             ];
@@ -2713,7 +2717,10 @@ checkout = "worktree"
             assert_eq!(view.as_of_ms, None);
             assert_eq!(a.state_since_ms, None);
             assert!(a.recent.is_empty());
-            assert_eq!(a.activity.as_deref(), Some("ringing the bells"));
+            assert_eq!(
+                a.activity.as_deref(),
+                Some(crate::redact::EXAMPLES["activity"])
+            );
         }
     }
 

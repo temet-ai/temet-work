@@ -598,6 +598,7 @@ impl World {
     /// Applies one event and returns what the daemon must do. It gives no issue
     /// a time it changed: [`World::apply_at`] does.
     pub fn apply(&mut self, event: &Event) -> Vec<Effect> {
+        let event = &*crate::redact::event(event);
         self.record_launch(None, event);
         self.record_quota(None, event);
         self.record_outage(None, event);
@@ -613,6 +614,10 @@ impl World {
     /// and returns what the daemon must do. Each issue whose record it changed, a
     /// hold ([`World::held_since`]) and a person's stop ([`World::person_stops`]) date from `at_ms`.
     pub fn apply_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
+        self.apply_redacted_at(at_ms, &crate::redact::event(event))
+    }
+
+    pub(crate) fn apply_redacted_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
         let new_note = match event {
             Event::NoteWritten { note } if !self.notes.contains_key(&note.id) => {
                 Some(note.id.clone())

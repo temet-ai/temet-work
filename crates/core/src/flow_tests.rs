@@ -1315,6 +1315,37 @@ fn start_seat(w: &mut World, l: crate::launch::Launch, session_id: Option<String
 }
 
 #[test]
+fn a_followed_seat_review_masks_its_points_before_the_other_seat_answers() {
+    let world = two_seats("reviewers = ['plan-architect', 'plan-specialist']");
+    let mut host = crate::Host::new(world, Vec::new());
+    host.follow(
+        1,
+        &Event::SeatReviewRecorded {
+            issue: six(),
+            stage: "plan-review".into(),
+            generation: 2,
+            round: 1,
+            seat: "plan-architect".into(),
+            agent: None,
+            verdict: crate::Verdict::Block {
+                points: vec![format!("remove sk-{}", "x".repeat(20))],
+            },
+            failed: Vec::new(),
+            open: Vec::new(),
+            dispute: false,
+            report: None,
+        },
+    )
+    .unwrap();
+    let flow = host.world().issues[&six()].flow.as_ref().unwrap();
+    assert_eq!(
+        flow.review.as_ref().unwrap().aggregated_points(),
+        ["remove [redacted:openai]"]
+    );
+    assert!(host.logged().is_empty());
+}
+
+#[test]
 fn every_round_uses_each_reviewers_model_and_resumes_only_that_seat() {
     let mut w = two_seats(
         "reviewers = ['plan-architect', 'plan-specialist']\nmodel = 'opus'\nreviewer_models = { plan-specialist = 'sonnet' }",

@@ -203,6 +203,32 @@ fn each_event_is_applied_at_the_time_it_is_logged_with() {
     };
     h.handle(9_000, renamed).expect("handle");
     assert_eq!(h.world().updated.at(&issue), Some(9_000));
+    let before = h.logged().len();
+    let token = format!("AKIA{}", "Q".repeat(16));
+    h.handle(
+        9_001,
+        Event::AgentChanged {
+            agent: AgentId::new("watchman"),
+            state: AgentState::Errored {
+                line: token,
+                limit: false,
+            },
+            lost: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(h.logged().len(), before + 1);
+    let Some((
+        _,
+        Event::AgentChanged {
+            state: AgentState::Errored { line, .. },
+            ..
+        },
+    )) = h.logged().last()
+    else {
+        panic!("expected the agent's error line");
+    };
+    assert_eq!(line, "[redacted:aws]");
 }
 
 /// Gives the web addresses of every project, as a tracker or code-host part
