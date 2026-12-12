@@ -572,6 +572,7 @@ impl World {
             usage_programs: _,
             disk_limits: _,
             disk_free: _,
+            tree_sizes: _,
             sign_in_programs: _,
             clock: _,
             claims: _,

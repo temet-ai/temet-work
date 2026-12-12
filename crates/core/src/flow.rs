@@ -1180,7 +1180,7 @@ impl World {
         places
     }
 
-    fn own_flow(&self, project: &ProjectId) -> Option<Flow> {
+    fn flow_text(&self, project: &ProjectId) -> Option<&str> {
         use crate::settings::{Scope, Value};
         let key = (
             Scope::Project(project.clone()),
@@ -1188,9 +1188,43 @@ impl World {
             FLOW_SETTING.to_string(),
         );
         match &self.settings.get(&key)?.value {
-            Value::Text(t) => parse(t).ok(),
+            Value::Text(t) => Some(t),
             _ => None,
         }
+    }
+
+    fn own_flow(&self, project: &ProjectId) -> Option<Flow> {
+        parse(self.flow_text(project)?).ok()
+    }
+
+    pub(crate) fn work_limits(
+        &self,
+        project: &ProjectId,
+    ) -> (crate::work_health::Limits, Vec<&'static str>) {
+        use crate::work_health::Limits;
+        let mut limits = Limits::default();
+        let mut invalid = Vec::new();
+        let Some(table) = self
+            .flow_text(project)
+            .and_then(|t| toml::from_str::<toml::Table>(t).ok())
+        else {
+            return (limits, invalid);
+        };
+        if let Some(project) = table.get("project").and_then(toml::Value::as_table) {
+            for (key, limit) in [
+                ("session_requests_per_hour", &mut limits.requests),
+                ("review_rounds", &mut limits.rounds),
+                ("worktree_gb", &mut limits.gb),
+            ] {
+                if let Some(value) = project.get(key) {
+                    match value.as_integer().and_then(|v| u64::try_from(v).ok()) {
+                        Some(n) => *limit = n,
+                        None => invalid.push(key),
+                    }
+                }
+            }
+        }
+        (limits, invalid)
     }
 
     pub(crate) fn project_flow(&self, project: &ProjectId) -> Flow {

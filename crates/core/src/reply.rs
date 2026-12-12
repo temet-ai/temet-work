@@ -151,6 +151,9 @@ pub enum Reply {
     Health {
         /// The readings, by measure, the highest first.
         readings: Vec<crate::health::Reading>,
+        /// Work measurements by issue, absent from older replies.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        work: std::collections::BTreeMap<String, crate::work_health::WorkHealth>,
         /// The problems, by key.
         problems: std::collections::BTreeMap<String, String>,
     },

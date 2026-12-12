@@ -6200,3 +6200,6 @@ agent = "clerk"
 
 #[path = "daemon/review_facts.rs"]
 mod review_facts;
+
+#[path = "daemon/work_health.rs"]
+mod work_health;

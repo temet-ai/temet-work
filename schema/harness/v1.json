@@ -177,6 +177,17 @@
             "null"
           ]
         },
+        "requests": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionRequests"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's request counts at the last observation, when known."
+        },
         "total_tokens": {
           "description": "The tokens it has used in all, cached input included.",
           "format": "uint64",
@@ -930,6 +941,37 @@
       },
       "type": "object"
     },
+    "SessionRequests": {
+      "description": "The model requests observed in one session at the time of a usage read.",
+      "properties": {
+        "at_ms": {
+          "description": "The time of this reading in milliseconds since the epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hour": {
+          "description": "Requests in the preceding hour when each request has a known time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Requests since the session started, including those before a resume.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "at_ms"
+      ],
+      "type": "object"
+    },
     "SignIn": {
       "description": "One line the program that checks an account's sign-in prints\n(`temet-work signed-in RUNTIME`): whether the runtime says the account's\nfolder is signed in, and why not when it is not.",
       "properties": {
@@ -1005,5 +1047,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.7"
+  "version": "1.8"
 }

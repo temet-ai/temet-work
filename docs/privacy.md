@@ -151,21 +151,32 @@ agent's own session file: a Claude Code agent's transcript, `projects/*/SESSION.
 `CLAUDE_CONFIG_DIR` or else `~/.claude`, found by the session id the agent was started with;
 or a Codex agent's rollout, under `sessions/` in `CODEX_HOME` or else `~/.codex`, found by the
 folder and start time on each rollout's first line and by the first user message, which it
-compares by SHA-256 with the agent's task. Of the file it uses only the token counts with the
+compares by SHA-256 with the agent's task. It reads the request information described below, the token counts with the
 model's name (Claude Code) or its context window (Codex), and, for a Codex rollout of an agent
 whose session id the daemon does not hold yet, the session's id from its first line; it prints
 one line of JSON: the tokens in the context, the model's context window, the tokens used in
-all, a cost where the runtime reports one while the session runs, and that session id when
+all, request counts when known, a cost where the runtime reports one, and that session id when
 it found one. Claude Code's cost is the one its status line last kept for the session (below);
 Codex reports none (`docs/findings/session-usage.md`). The daemon logs the
 id once (`SessionFound`), so a lost Codex agent's session can be resumed. The daemon keeps each live agent's latest line in memory
 until the agent ends or the daemon stops, and reads them again after a restart. The command
-writes nothing, and the lines of live agents go nowhere else. One exception: when an agent
-ends, the daemon logs its last line's total tokens and cost, if it has one, as one event
+writes nothing. When an agent ends, the daemon logs its last observed request counts,
+total tokens and cost, where known, as one event
 (`AgentUsed`, just before the end), so what an issue's agents used outlives them. The figure
 under-counts in two cases, and both are left alone: the daemon reads a session once a minute,
 so up to a minute of use at the end is never read; and an agent that ends before the first
 read after a daemon restart has no line to log, so it logs none.
+
+The same pass counts advances in cumulative output tokens on Codex rollouts.
+A repeated usage record, a reset or a change to the context alone adds nothing.
+An attempt without an observed output advance can be missed. The transcript
+reader counts distinct request ids on assistant usage records, skipping synthetic
+and API error records. It uses the first timestamp for a request. A missing id
+can leave the count unknown and a missing time can leave only the total known.
+The reader returns the session total, the trailing hour count when known and
+the time of the sample. Request ids, individual timestamps and transcript text
+stay on the agent's machine. The final sample is stored in the event and agent
+row. A resumed session's count includes earlier steps in that session.
 
 Each Claude Code agent starts with `--settings` naming `temet-work statusline claude` as its
 status line, run by the path in `TEMET_WORK_BIN`, which the daemon sets to its own
@@ -190,6 +201,19 @@ file (`disk_free_min`). Neither goes into the database. A machine below its limi
 under Problems, with its name, its free space and its limit, and that line goes where every
 problem line goes: standard error, `status`, the desktop app and, when a project names one, the
 `notify` webhook. `temet-work status` lists each machine with its free space and its limit.
+
+The same disk request also runs `du -skx` on each prepared author worktree whose
+issue this daemon coordinates. The path goes to the runner as an argument. The
+reply identifies the argument by position and gives allocated blocks or an
+unavailable result. The daemon keeps these sizes in memory while the issue holds
+the same worktree. A failed combined read leaves the last sample in place and the
+next scheduled read checks free space alone.
+
+The health command and issue detail return the counts by session and review
+stage and the worktree sizes. A problem can include an issue, step, stage, agent,
+machine, folder id, reading and limit. It goes to the same recipients as the disk
+problems above. The [project limits](settings.md#work-reported-under-problems)
+govern when it clears.
 
 Each read of a project's own file also reads its stage file, `.temet/flow.toml`, and each
 role file that file names, from the bare copy at the head of the default branch. Their

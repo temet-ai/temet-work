@@ -341,6 +341,40 @@ at each project's level, for that project's lines, so one at a task or milestone
 refused (The settings, above). A task or milestone value of one of the other settings
 reaches no investigator.
 
+## Work reported under Problems
+
+Set these limits in the project's `.temet/flow.toml`. The defaults are shown here.
+
+```toml
+[project]
+session_requests_per_hour = 200
+review_rounds = 3
+worktree_gb = 50
+```
+
+| Setting | What counts |
+| --- | --- |
+| `session_requests_per_hour` | Observed model requests in a live session in the hour ending at its last reading. The starting instant is excluded. |
+| `review_rounds` | Completed rounds in one review stage of an open issue. Reviewers judging the same work in a round count once. |
+| `worktree_gb` | Allocated space in a held author worktree, in decimal gigabytes. |
+
+Each value must be a non-negative integer. Zero reports any positive reading.
+An invalid value appears under Problems and only that limit falls back to its
+default. These settings control reporting. They do not change which stages run,
+stop an agent or limit review rounds.
+
+Once a minute, a reading strictly above its limit opens a problem. It clears at
+the next check within the limit, when the work ends or when the limit changes
+to cover the reading. A worktree the machine could not measure is marked
+unavailable. If a failed read leaves an older reading over its limit, the
+problem gives its age after five minutes.
+
+`temet-work health` and the issue's detail show the readings even within limits.
+A resumed session carries its previous requests forward. Each step retains its
+last observation. Adding the totals of those steps would count earlier requests
+twice. A missing count means the runtime or the session records could not
+supply it. See [the session readings](privacy.md) for what the readers can count.
+
 ## Accounts
 
 `account` lists the accounts, by the ids of the machine file's `[[account]]` entries, that an

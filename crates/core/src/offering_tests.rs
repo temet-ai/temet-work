@@ -1446,6 +1446,7 @@ fn an_analyst_over_its_budget_or_with_no_cost_is_stopped() {
         context_window: None,
         total_tokens: 1,
         cost_cents: cents,
+        requests: None,
     };
     w.readings.insert(agent.clone(), reading(Some(450)));
     assert!(w.analysis_events(NOW + 1, false).is_empty());

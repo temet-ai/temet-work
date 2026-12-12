@@ -213,6 +213,13 @@ fn first_prompt(line: &str) -> Option<String> {
 /// The reading of a rollout's lines: the last token count with a non-null
 /// `info`; none when there is none.
 pub fn last_count(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading> {
+    let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).ok()?;
+    at(lines, now_ms)
+}
+
+fn at(lines: impl IntoIterator<Item = impl AsRef<str>>, now_ms: u64) -> Option<Reading> {
+    let mut requests = Some(::harness::SessionRequests::new(now_ms));
+    let mut output = 0;
     let mut last = None;
     for line in lines {
         let line = line.as_ref();
@@ -234,7 +241,23 @@ pub fn last_count(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Re
         ) else {
             continue;
         };
+        if let Some(next) = info["total_token_usage"]["output_tokens"].as_u64() {
+            if next > output
+                && let Some(count) = &mut requests
+            {
+                count.observe(
+                    v["timestamp"]
+                        .as_str()
+                        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                        .and_then(|t| u64::try_from(t.as_millisecond()).ok()),
+                );
+            }
+            output = next;
+        } else {
+            requests = None;
+        }
         last = Some(Reading {
+            requests,
             context_tokens: context,
             context_window: info["model_context_window"].as_u64(),
             total_tokens: total,
@@ -340,6 +363,7 @@ mod tests {
         assert_eq!(
             read(&home, &session(Some("Review watch#14: the bells."))),
             Some(Reading {
+                requests: None,
                 context_tokens: 34_173,
                 context_window: Some(258_400),
                 total_tokens: 57_033,
@@ -364,6 +388,34 @@ mod tests {
 
     #[test]
     fn a_rollout_whose_token_counts_all_have_no_info_gives_nothing() {
+        let now = "2026-12-10T11:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond() as u64;
+        let line = |when: &str, out: u64, total: u64| {
+            serde_json::json!({
+                "timestamp":when, "type":"event_msg",
+                "payload":{"type":"token_count","info":{
+                    "last_token_usage":{"total_tokens":120},
+                    "total_token_usage":{"total_tokens":total,"output_tokens":out}
+                }}
+            })
+            .to_string()
+        };
+        let old = line("2026-12-10T10:00:00Z", 3, 100);
+        let current = line("2026-12-10T10:00:00.001Z", 4, 140);
+        let changed = line("2026-12-10T10:30:00Z", 4, 180);
+        let reset = line("2026-12-10T10:40:00Z", 0, 42);
+        let latest = line("2026-12-10T11:00:00Z", 2, 133);
+        let future = line("2026-12-10T11:00:01Z", 3, 202);
+        let calls = |lines: &[&str]| at(lines, now).unwrap().requests.unwrap();
+        assert_eq!(calls(&[&reset]).hour, Some(0));
+        let r = calls(&[
+            &old, &current, &current, NO_INFO, &changed, &reset, &latest, &future,
+        ]);
+        assert_eq!((r.total, r.hour, r.at_ms), (4, Some(2), now));
+        let no_time = line("", 4, 140);
+        assert_eq!(calls(&[&no_time]).hour, None);
         let home = home("null");
         write(
             &home,

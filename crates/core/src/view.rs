@@ -288,6 +288,9 @@ pub struct Issue {
     /// The revision of the issue shown here.
     #[serde(default)]
     pub version: u64,
+    /// Session requests, completed review rounds and allocated worktree space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_health: Option<crate::work_health::WorkHealth>,
     /// The effective settings for its stage roles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<crate::role_choice::RoleChoice>,
@@ -994,6 +997,7 @@ impl View {
             .keys()
             .map(|id| (id, world.project_flow(id)))
             .collect();
+        let mut work = world.work_health();
         Self {
             projects: world
                 .projects
@@ -1010,7 +1014,7 @@ impl View {
                     let flow = flows
                         .entry(&i.id.project)
                         .or_insert_with(|| world.project_flow(&i.id.project));
-                    issue(world, i, flow)
+                    issue(world, i, flow, work.remove(&i.id))
                 })
                 .collect(),
             done: world
@@ -1188,10 +1192,20 @@ fn group(g: &model::Group) -> Group {
 
 /// The view of one issue, including closed issues.
 pub fn issue_view(world: &World, i: &model::Issue) -> Issue {
-    issue(world, i, &world.project_flow(&i.id.project))
+    issue(
+        world,
+        i,
+        &world.project_flow(&i.id.project),
+        world.work_health().remove(&i.id),
+    )
 }
 
-fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
+fn issue(
+    world: &World,
+    i: &model::Issue,
+    flow: &Flow,
+    work_health: Option<crate::work_health::WorkHealth>,
+) -> Issue {
     let (stage, stage_text) = text::stage_line(world, i, flow);
     let place = flow.place(i);
     let column = match i.stage {
@@ -1221,6 +1235,7 @@ fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
     let (open_blockers, dependency_chain) = world.dependencies(i);
     Issue {
         version: world.updated.revision(&i.id),
+        work_health,
         choices: world.role_choices(&i.id),
         offers: world.runtime_offers(),
         id: i.id.to_string(),
@@ -2113,6 +2128,7 @@ mod tests {
             context_window,
             total_tokens,
             cost_cents,
+            requests: None,
         };
         w.readings = [
             (
@@ -2143,6 +2159,13 @@ mod tests {
         {
             let view = View::new(&world(), &problems());
             let json = serde_json::to_string_pretty(&view).expect("json") + "\n";
+            let revised = view
+                .issues
+                .iter()
+                .find(|i| i.id == "watch#12")
+                .expect("a completed review");
+            let health = revised.work_health.as_ref().expect("review history");
+            assert_eq!(health.rounds["review"], 1);
             assert_eq!(json, SNAPSHOT);
             let yard = view
                 .issues

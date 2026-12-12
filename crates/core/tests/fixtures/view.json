@@ -556,6 +556,13 @@
     },
     {
       "version": 4,
+      "work_health": {
+        "sessions": [],
+        "rounds": {
+          "review": 1
+        },
+        "trees": []
+      },
       "choices": [
         {
           "role": "Refiner",
@@ -1258,6 +1265,13 @@
     },
     {
       "version": 1,
+      "work_health": {
+        "sessions": [],
+        "rounds": {
+          "review": 2
+        },
+        "trees": []
+      },
       "choices": [
         {
           "role": "Refiner",

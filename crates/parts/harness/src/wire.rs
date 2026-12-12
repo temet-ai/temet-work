@@ -15,7 +15,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 7;
+pub const MINOR: u32 = 8;
 
 /// The trait methods no request names: the runtime's id, whether it is the
 /// build's default, its input box check, its instruction-file rules and

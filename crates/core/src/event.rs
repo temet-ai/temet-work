@@ -507,6 +507,9 @@ pub enum Event {
         /// What it had cost, in cents, where its runtime reports a cost.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_cents: Option<u64>,
+        /// Session counts at the last usage read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requests: Option<crate::model::SessionRequests>,
     },
     /// The terminal of an agent the daemon recorded as started did not start,
     /// as when its runner could not be reached: the agent ends, counting toward
