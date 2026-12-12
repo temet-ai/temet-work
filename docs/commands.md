@@ -829,20 +829,41 @@ repository to be a project: the daemon holds any repository a client asks for.
   (`id`, `author`, `state`, `body`, `submitted_at`, `commit_id`, `url`),
   `review_comments` (the comments on its lines, with `path`, `line`, `side` and
   `in_reply_to`), `comments` (its conversation), `compare` (`ahead_by` and `behind_by`
-  its base branch, and `status`) and `failed`: each failed check run with `id`, `name`,
+  its base branch, and `status`), `failed`: each failed check run with `id`, `name`,
   `conclusion`, `url`, `job` (its Actions job, when it is one), `lines` (the last 40 lines
   its job's failed steps wrote up to the last line that says something failed, passing
   over the runner's own `Process completed with exit code N`; without their times or
   colours, blank lines and the lines of tests that passed or ran slow) and `why` (why it
-  has no lines: not
-  an Actions job, or the log could not be read). An ask for a head the pull request is no
-  longer at is refused, naming the head it is at.
+  has no lines: not an Actions job, or the log could not be read), `issue_key` and
+  `issue`. `issue_key` is `null` or `{"service","source","key"}`, identifying the linked
+  issue by its tracker service, repository or tracker project, and key. `issue` is `null`
+  or the compact issue row (`number`, `title`, `milestone`, `labels` with `name` and
+  `color`, `state`, `updated_at` and `closed_at`). The daemon resolves the link from an
+  explicit workflow association matching the code host, repository and pull number first
+  (keeping the issue's actual tracker source), then an `issue-N` branch name, closing
+  text in the description, and finally the same-repository linked-branch map for open
+  pulls (defaulting inferred links to `repo`). An unlinked pull returns `null` for both
+  fields. A linked issue missing from local data and the on-demand lookup, or held by an
+  unsupported tracker service, keeps `issue_key` and returns `issue: null`. A failed
+  issue or linked-branch lookup returns the service error reason to the caller. An ask
+  for a head the pull request is no longer at is refused, naming the head it is at.
+
+  ```json
+  {"reply":"pull","pull":{"repo":"ankh-morpork/watch","number":12,"sha":"c0ffee1","state":"open","branch":"misc","files":[],"commits":[],"reviews":[],"review_comments":[],"comments":[],"compare":{"ahead_by":1,"behind_by":0,"status":"ahead"},"failed":[],"issue_key":{"service":"github","source":"ankh-morpork/watch","key":"1"},"issue":{"number":1,"title":"Sam Vimes's boots let the rain in","milestone":1,"labels":[{"name":"area: boots","color":"#d94fb0"}],"state":"open","updated_at":"2026-12-11T00:00:00Z","closed_at":null}}}
+  ```
 - The daemon reads a page once for each head. A second ask for the same head is answered
   from memory with nothing sent, unless a `repo` read since the page's check runs were read
   saw them change: then only the check runs and the job and log of each newly failed run
-  are read again. The page is kept while the pull request is open at that head, and dropped
-  when a `repo` read finds it closed or at another head. At most 64 pages and 64 MB are
-  kept, the oldest dropped first, and none is kept for a closed or merged pull request.
+  are read again. `issue_key` and `issue` are attached outside the per-head cache on each
+  request, so changes to the workflow association or the linked issue appear without
+  re-reading the pull page or refreshing the whole repository. When an open pull page
+  needs the same-repository linked-branch fallback and no fresh branch map is held, it
+  reads linked branches alone without forcing a repository refresh. Missing GitHub issues
+  are fetched by key through read-only GraphQL in batches of up to 100 distinct keys and
+  and reused while fresh (60 s, or 10 min on a quiet connected webhook channel, invalidated
+  on delivery, reconnect or write). At most 64 open pull pages and 64 MB are kept in memory
+  (oldest dropped first, none for closed or merged pulls), and a page is dropped when a
+  `repo` read finds it closed or at another head.
 - The daemon reads the repository again only when what it holds can have changed: after a
   minute, or, while the webhook channel a project's `webhook_channel` names for it is
   connected, when a delivery or a reconnect came, or ten minutes passed. Every read goes

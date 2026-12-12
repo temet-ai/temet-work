@@ -96,6 +96,18 @@ impl Rows {
             milestones,
         })
     }
+
+    /// Looks up one open issue from the latest compact tracker sync (with local write reconciliation),
+    /// returning its raw shaped JSON record (retaining label ids for overlay reconciliation).
+    pub(super) fn open_issue_value(&self, repo: &str, number: u64, now: u64) -> Option<Value> {
+        let mut repos = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = repos.get_mut(&repo.to_lowercase())?;
+        let visible = list.visible(now, false)?;
+        visible
+            .iter()
+            .find(|i| i["number"].as_u64() == Some(number))
+            .cloned()
+    }
 }
 
 impl Listing {

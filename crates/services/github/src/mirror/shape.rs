@@ -5,6 +5,353 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+/// Seven rolling days in milliseconds: how long merged and closed pull requests
+/// stay in the compact pull collection.
+pub const RECENT_PULL_MS: u64 = 7 * 86_400_000;
+
+/// Maximum distinct issue keys fetched in one GraphQL batch for a repository.
+pub const ISSUE_BATCH_LIMIT: usize = 100;
+
+/// Parses an RFC 3339 / ISO-8601 timestamp into Unix milliseconds using `jiff`.
+pub fn parse_timestamp_ms(ts: &str) -> Option<u64> {
+    let parsed = ts.parse::<jiff::Timestamp>().ok()?;
+    u64::try_from(parsed.as_millisecond()).ok()
+}
+
+fn normalize_label_color(raw: &str) -> String {
+    if raw.starts_with('#') {
+        raw.to_string()
+    } else {
+        format!("#{raw}")
+    }
+}
+
+/// Converts a shaped local issue JSON object (from `Rows` or `held.state`) into a [`mirror::CompactIssue`].
+pub fn compact_issue_from_value(
+    item: &Value,
+    default_state: &str,
+) -> Option<::mirror::CompactIssue> {
+    let number = item["number"].as_u64()?;
+    let title = optional_text(&item["title"])?;
+    let milestone = match &item["milestone"] {
+        Value::Null => None,
+        Value::Number(n) => Some(n.as_u64()?),
+        Value::Object(obj) => Some(obj.get("number")?.as_u64()?),
+        _ => return None,
+    };
+    let labels = item["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| {
+            let name = optional_text(&label["name"])?;
+            let color = label["color"]
+                .as_str()
+                .map(normalize_label_color)
+                .unwrap_or_else(|| "#888888".into());
+            Some(::mirror::RowLabel { name, color })
+        })
+        .collect();
+    let state = item["state"]
+        .as_str()
+        .unwrap_or(default_state)
+        .to_ascii_lowercase();
+    let updated_at = optional_text(&item["updated_at"]);
+    let closed_at = optional_text(&item["closed_at"]);
+    Some(::mirror::CompactIssue {
+        number,
+        title,
+        milestone,
+        labels,
+        state,
+        updated_at,
+        closed_at,
+    })
+}
+
+/// Compact pull request candidate retained in memory from a repository refresh
+/// before the legacy `repo.pulls` filter drops unlinked closures. Never retains
+/// PR bodies, patches, reviews or logs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullCandidate {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub sha: String,
+    pub branch: String,
+    pub head_repo: Option<String>,
+    pub draft: bool,
+    pub checks: String,
+    pub closed_at_ms: Option<u64>,
+    pub branch_issue: Option<u64>,
+    pub body_issue: Option<u64>,
+}
+
+/// Captures compact pull candidates from GitHub's raw pull list before legacy filtering.
+/// Keeps all open pulls and all merged/closed pulls with their closure timestamps (`merged_at`
+/// for merges, `closed_at` for other closures, never `updated_at`) and minimal parsed link hints.
+pub fn pull_candidates(items: &[Value]) -> Vec<PullCandidate> {
+    let mut out: Vec<PullCandidate> = items
+        .iter()
+        .filter_map(|p| {
+            let number = p["number"].as_u64()?;
+            let merged = p["merged_at"].is_string();
+            let state = if merged {
+                "merged"
+            } else {
+                p["state"].as_str().unwrap_or("open")
+            };
+            let closed_at_ms = match state {
+                "open" => None,
+                "merged" => p["merged_at"].as_str().and_then(parse_timestamp_ms),
+                _ => p["closed_at"].as_str().and_then(parse_timestamp_ms),
+            };
+            let branch = p["head"]["ref"].as_str().unwrap_or("").to_string();
+            let branch_issue = ::mirror::branch_issue(&branch);
+            let body_issue = p["body"]
+                .as_str()
+                .and_then(|body| ::mirror::closes_in(body).into_iter().next());
+            Some(PullCandidate {
+                number,
+                title: p["title"].as_str().unwrap_or("").to_string(),
+                state: state.to_string(),
+                sha: p["head"]["sha"].as_str().unwrap_or("").to_string(),
+                branch,
+                head_repo: p["head"]["repo"]["full_name"].as_str().map(String::from),
+                draft: p["draft"].as_bool().unwrap_or(false),
+                checks: "unknown".into(),
+                closed_at_ms,
+                branch_issue,
+                body_issue,
+            })
+        })
+        .collect();
+    out.sort_by_key(|p| std::cmp::Reverse(p.number));
+    out
+}
+
+/// Projects retained pull candidates into compact wire rows at `now_ms`, applying the
+/// inclusive seven-rolling-day cutoff at read time.
+pub fn recent_pulls_at(
+    candidates: &[PullCandidate],
+    repo: &str,
+    linked: &Linked,
+    linked_error: Option<&str>,
+    now_ms: u64,
+) -> Vec<::mirror::PullRow> {
+    let cutoff_ms = now_ms.saturating_sub(RECENT_PULL_MS);
+    candidates
+        .iter()
+        .filter(|c| c.state == "open" || c.closed_at_ms.is_some_and(|at| at >= cutoff_ms))
+        .map(|c| {
+            let same_repo = c
+                .head_repo
+                .as_deref()
+                .is_none_or(|r| r.eq_ignore_ascii_case(repo));
+            let linked_branch = if c.state == "open" && same_repo {
+                if let Some(why) = linked_error {
+                    ::mirror::LinkedBranchHint::Failed(why.to_string())
+                } else if let Some((n, _)) =
+                    linked.iter().find(|(_, names)| names.contains(&c.branch))
+                {
+                    ::mirror::LinkedBranchHint::Issue(*n)
+                } else {
+                    ::mirror::LinkedBranchHint::None
+                }
+            } else {
+                ::mirror::LinkedBranchHint::None
+            };
+            ::mirror::PullRow {
+                number: c.number,
+                title: c.title.clone(),
+                state: c.state.clone(),
+                sha: c.sha.clone(),
+                branch: c.branch.clone(),
+                draft: c.draft,
+                checks: c.checks.clone(),
+                hints: ::mirror::PullLinkHints {
+                    branch_issue: c.branch_issue,
+                    body_issue: c.body_issue,
+                    linked_branch,
+                    branch: c.branch.clone(),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Minimal parsed pull link hints stored alongside a cached pull page (without keeping the body).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PageHints {
+    pub branch: String,
+    pub branch_issue: Option<u64>,
+    pub body_issue: Option<u64>,
+    pub same_repo: bool,
+    pub open: bool,
+}
+
+/// Extracts minimal link hints from a single `/repos/{repo}/pulls/{number}` response.
+pub(super) fn page_hints(pr: &Value, repo: &str) -> PageHints {
+    let branch = pr["head"]["ref"].as_str().unwrap_or("").to_string();
+    let branch_issue = ::mirror::branch_issue(&branch);
+    let body_issue = pr["body"]
+        .as_str()
+        .and_then(|body| ::mirror::closes_in(body).into_iter().next());
+    let same_repo = pr["head"]["repo"]["full_name"]
+        .as_str()
+        .is_none_or(|r| r.eq_ignore_ascii_case(repo));
+    let open = !pr["merged_at"].is_string() && pr["state"].as_str().unwrap_or("open") == "open";
+    PageHints {
+        branch,
+        branch_issue,
+        body_issue,
+        same_repo,
+        open,
+    }
+}
+
+/// Builds one read-only aliased GraphQL query fetching compact fields for `numbers` in a repository.
+pub fn compact_issues_query(numbers: &[u64]) -> (String, Vec<(String, u64)>) {
+    let mut aliases = Vec::with_capacity(numbers.len());
+    let mut selections = String::new();
+    for (idx, &num) in numbers.iter().enumerate() {
+        let alias = format!("i{idx}");
+        selections.push_str(&format!(
+            "{alias}: issue(number: {num}) {{ ...CompactIssue }} "
+        ));
+        aliases.push((alias, num));
+    }
+    let query = format!(
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {selections}}} }} \
+         fragment CompactIssue on Issue {{ number title state updatedAt closedAt milestone {{ number }} labels(first: 100) {{ nodes {{ name color }} }} }}"
+    );
+    (query, aliases)
+}
+
+/// Parses and validates a GraphQL compact issue batch response for every requested `(alias, number)`.
+/// Only null nodes or issue-specific `NOT_FOUND` errors at `["repository", alias]` become `None`;
+/// repository-level, permissions, rate-limit, incomplete, or malformed responses return an error reason.
+pub fn parse_compact_issues(
+    answer: &Value,
+    repo: &str,
+    aliases: &[(String, u64)],
+) -> Result<BTreeMap<u64, Option<::mirror::CompactIssue>>, (::mirror::After, String)> {
+    let requested: std::collections::BTreeSet<&str> =
+        aliases.iter().map(|(a, _)| a.as_str()).collect();
+    if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
+        let Some(list) = errors.as_array() else {
+            return Err((
+                ::mirror::After::Unknown,
+                format!("GitHub GraphQL issue lookup for {repo} returned malformed errors"),
+            ));
+        };
+        for err in list {
+            let err_type = err["type"].as_str();
+            let is_issue_not_found = err_type == Some("NOT_FOUND")
+                && err["path"].as_array().is_some_and(|path| {
+                    path.len() == 2
+                        && path[0].as_str() == Some("repository")
+                        && path[1]
+                            .as_str()
+                            .is_some_and(|alias| requested.contains(alias))
+                });
+            if is_issue_not_found {
+                continue;
+            }
+            let msg = err["message"]
+                .as_str()
+                .unwrap_or("GitHub GraphQL issue lookup failed");
+            let after = match err_type {
+                Some("RATE_LIMITED") => ::mirror::After::Wait(None),
+                Some("FORBIDDEN" | "NOT_FOUND") => ::mirror::After::Refused,
+                _ => ::mirror::After::Unknown,
+            };
+            return Err((
+                after,
+                format!("GitHub GraphQL issue lookup for {repo} failed: {msg}"),
+            ));
+        }
+    }
+
+    let Some(repo_obj) = answer["data"]["repository"].as_object() else {
+        return Err((
+            ::mirror::After::Unknown,
+            format!("GitHub GraphQL issue lookup returned no repository data for {repo}"),
+        ));
+    };
+
+    let mut out = BTreeMap::new();
+    for (alias, expected) in aliases {
+        let Some(node) = repo_obj.get(alias) else {
+            return Err((
+                ::mirror::After::Unknown,
+                format!("GitHub GraphQL issue lookup omitted issue #{expected} for {repo}"),
+            ));
+        };
+        if node.is_null() {
+            out.insert(*expected, None);
+            continue;
+        }
+        let Some(parsed) = parse_graphql_issue(node, *expected) else {
+            return Err((
+                ::mirror::After::Unknown,
+                format!(
+                    "GitHub GraphQL issue lookup returned invalid data for issue #{expected} in {repo}"
+                ),
+            ));
+        };
+        out.insert(*expected, Some(parsed));
+    }
+    Ok(out)
+}
+
+fn parse_graphql_issue(node: &Value, expected_number: u64) -> Option<::mirror::CompactIssue> {
+    let number = node["number"].as_u64()?;
+    if number != expected_number {
+        return None;
+    }
+    let title = optional_text(&node["title"])?;
+    let state = match node["state"].as_str()? {
+        "OPEN" | "open" => "open".to_string(),
+        "CLOSED" | "closed" => "closed".to_string(),
+        _ => return None,
+    };
+    let milestone = match &node["milestone"] {
+        Value::Null => None,
+        Value::Object(m) => Some(m.get("number")?.as_u64()?),
+        _ => return None,
+    };
+    let updated_at = match &node["updatedAt"] {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        _ => return None,
+    };
+    let closed_at = match &node["closedAt"] {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        _ => return None,
+    };
+    let nodes = node["labels"]["nodes"].as_array()?;
+    let mut labels = Vec::with_capacity(nodes.len());
+    for label in nodes {
+        let name = optional_text(&label["name"])?;
+        let color = label["color"]
+            .as_str()
+            .map(normalize_label_color)
+            .unwrap_or_else(|| "#888888".into());
+        labels.push(::mirror::RowLabel { name, color });
+    }
+    Some(::mirror::CompactIssue {
+        number,
+        title,
+        milestone,
+        labels,
+        state,
+        updated_at,
+        closed_at,
+    })
+}
+
 fn optional_text(field: &Value) -> Option<String> {
     field.as_str().map(String::from)
 }
@@ -645,6 +992,20 @@ fn failed(run: &Value) -> bool {
         .is_some_and(|c| FAILED.contains(&c))
 }
 
+/// One word for a commit's shaped check runs: `failed`, `running`, `passed`, or `unknown`.
+pub fn checks_from_runs(runs: &[Value]) -> &'static str {
+    if runs.is_empty() {
+        return "unknown";
+    }
+    if runs.iter().any(failed) {
+        "failed"
+    } else if runs.iter().any(|r| r["status"] != "completed") {
+        "running"
+    } else {
+        "passed"
+    }
+}
+
 /// One word for a commit's check runs: `failed` when any failed, `running`
 /// while any has not finished, `passed` when all passed, None when it has none.
 pub fn checks(runs: &Value) -> Option<&'static str> {
@@ -1060,5 +1421,213 @@ mod tests {
         assert_eq!(issues(&items, &BTreeMap::new())[0]["depends"], json!([]));
         let blocked = BTreeMap::from([(5, vec![3])]);
         assert_eq!(issues(&items, &blocked)[0]["depends"], json!([3]));
+    }
+
+    #[test]
+    fn recent_pulls_apply_inclusive_seven_day_cutoff_and_exact_compact_fields() {
+        let now = parse_timestamp_ms("2026-12-12T12:00:00Z").unwrap();
+        let raw = vec![
+            json!({
+                "number": 100,
+                "title": "Long-running draft",
+                "body": "Secret body text\nCloses #1",
+                "state": "open",
+                "draft": true,
+                "head": {"ref": "feat-draft", "sha": "sha100", "repo": {"full_name": "o/r"}},
+                "merged_at": null,
+                "closed_at": null,
+                "updated_at": "2026-11-10T00:00:00Z"
+            }),
+            json!({
+                "number": 99,
+                "title": "Exact boundary merge",
+                "body": "Body omitted from compact row",
+                "state": "closed",
+                "draft": false,
+                "head": {"ref": "issue-2", "sha": "sha099", "repo": {"full_name": "o/r"}},
+                "merged_at": "2026-12-05T12:00:00Z",
+                "closed_at": "2026-12-05T12:00:00Z",
+                "updated_at": "2026-12-12T11:59:00Z"
+            }),
+            json!({
+                "number": 98,
+                "title": "Recent unlinked closure",
+                "body": "",
+                "state": "closed",
+                "draft": false,
+                "head": {"ref": "abandoned", "sha": "sha098", "repo": {"full_name": "o/r"}},
+                "merged_at": null,
+                "closed_at": "2026-12-10T08:00:00Z",
+                "updated_at": "2026-12-10T08:00:00Z"
+            }),
+            json!({
+                "number": 97,
+                "title": "Expired but edited today",
+                "body": "Closes #3",
+                "state": "closed",
+                "draft": false,
+                "head": {"ref": "old-pr", "sha": "sha097", "repo": {"full_name": "o/r"}},
+                "merged_at": null,
+                "closed_at": "2026-12-05T11:59:59.999Z",
+                "updated_at": "2026-12-12T11:59:59Z"
+            }),
+            json!({
+                "number": 96,
+                "title": "Closed without timestamp",
+                "body": "",
+                "state": "closed",
+                "draft": false,
+                "head": {"ref": "no-ts", "sha": "sha096", "repo": {"full_name": "o/r"}},
+                "merged_at": null,
+                "closed_at": null,
+                "updated_at": "2026-12-12T11:59:59Z"
+            }),
+            json!({
+                "number": 95,
+                "title": "Closed with invalid timestamp",
+                "body": "",
+                "state": "closed",
+                "draft": false,
+                "head": {"ref": "bad-ts", "sha": "sha095", "repo": {"full_name": "o/r"}},
+                "merged_at": null,
+                "closed_at": "not-a-timestamp",
+                "updated_at": "2026-12-12T11:59:59Z"
+            }),
+        ];
+
+        let mut candidates = pull_candidates(&raw);
+        candidates[0].checks = checks_from_runs(&[json!({
+            "status": "completed",
+            "conclusion": "success"
+        })])
+        .into();
+
+        let linked = BTreeMap::new();
+        let at_boundary = recent_pulls_at(&candidates, "o/r", &linked, None, now);
+        let nums: Vec<u64> = at_boundary.iter().map(|p| p.number).collect();
+        assert_eq!(nums, vec![100, 99, 98]);
+        assert!(at_boundary[0].draft);
+        assert_eq!(at_boundary[0].checks, "passed");
+        assert_eq!(at_boundary[1].state, "merged");
+        assert_eq!(at_boundary[1].checks, "unknown");
+        assert_eq!(at_boundary[2].state, "closed");
+        assert_eq!(at_boundary[2].checks, "unknown");
+
+        let after_boundary = recent_pulls_at(&candidates, "o/r", &linked, None, now + 1);
+        let nums_after: Vec<u64> = after_boundary.iter().map(|p| p.number).collect();
+        assert_eq!(nums_after, vec![100, 98]);
+
+        let wire = ::mirror::ResolvedPull {
+            number: at_boundary[0].number,
+            title: at_boundary[0].title.clone(),
+            state: at_boundary[0].state.clone(),
+            sha: at_boundary[0].sha.clone(),
+            branch: at_boundary[0].branch.clone(),
+            draft: at_boundary[0].draft,
+            checks: at_boundary[0].checks.clone(),
+            issue_key: None,
+            issue: None,
+        }
+        .to_json();
+        let mut keys: Vec<&str> = wire
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "branch",
+                "checks",
+                "draft",
+                "issue",
+                "issue_key",
+                "number",
+                "sha",
+                "state",
+                "title",
+            ]
+        );
+        for forbidden in [
+            "body",
+            "files",
+            "patches",
+            "reviews",
+            "review_comments",
+            "comments",
+            "commits",
+            "failed",
+            "logs",
+        ] {
+            assert!(wire.get(forbidden).is_none(), "unexpected {forbidden}");
+        }
+        assert_eq!(checks_from_runs(&[]), "unknown");
+    }
+
+    #[test]
+    fn graphql_compact_issues_distinguish_missing_issues_from_service_errors() {
+        let (query, aliases) = compact_issues_query(&[1, 99]);
+        assert!(query.contains("i0: issue(number: 1)"));
+        assert!(query.contains("i1: issue(number: 99)"));
+        assert!(!query.contains("body"), "GraphQL query omits issue bodies");
+
+        let ok = json!({
+            "data": {
+                "repository": {
+                    "i0": {
+                        "number": 1,
+                        "title": "Boots",
+                        "state": "OPEN",
+                        "updatedAt": "2026-12-10T00:00:00Z",
+                        "closedAt": null,
+                        "milestone": {"number": 2},
+                        "labels": {"nodes": [{"name": "bug", "color": "d73a4a"}]}
+                    },
+                    "i1": null
+                }
+            },
+            "errors": [{
+                "type": "NOT_FOUND",
+                "path": ["repository", "i1"],
+                "message": "Could not resolve to an issue with the number of 99."
+            }]
+        });
+        let parsed = parse_compact_issues(&ok, "o/r", &aliases).expect("valid");
+        let one = parsed[&1].as_ref().expect("issue 1");
+        assert_eq!(one.number, 1);
+        assert_eq!(one.state, "open");
+        assert_eq!(one.milestone, Some(2));
+        assert_eq!(one.labels[0].color, "#d73a4a");
+        assert_eq!(parsed[&99], None);
+
+        let repo_missing = json!({
+            "data": {"repository": null},
+            "errors": [{"type": "NOT_FOUND", "path": ["repository"], "message": "No such repo"}]
+        });
+        let (after, why) = parse_compact_issues(&repo_missing, "o/r", &aliases).unwrap_err();
+        assert_eq!(after, ::mirror::After::Refused);
+        assert!(why.contains("No such repo"), "{why}");
+
+        let forbidden = json!({
+            "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]
+        });
+        let (after, why) = parse_compact_issues(&forbidden, "o/r", &aliases).unwrap_err();
+        assert_eq!(after, ::mirror::After::Refused);
+        assert!(why.contains("not accessible"), "{why}");
+
+        let rate_limited = json!({
+            "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]
+        });
+        let (after, why) = parse_compact_issues(&rate_limited, "o/r", &aliases).unwrap_err();
+        assert_eq!(after, ::mirror::After::Wait(None));
+        assert!(why.contains("rate limit"), "{why}");
+
+        let incomplete = json!({
+            "data": {"repository": {"i0": null}}
+        });
+        let (_, why) = parse_compact_issues(&incomplete, "o/r", &aliases).unwrap_err();
+        assert!(why.contains("#99"), "{why}");
     }
 }

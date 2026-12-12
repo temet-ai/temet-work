@@ -2,12 +2,13 @@
 //! ([`Mirror::state`]) and makes the writes they send, each once; a write that
 //! may have been sent already is looked for ([`Mirror::find`]) before it is sent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
+use temet_work_core::ids::{IssueId, ProjectId};
 pub use temet_work_core::links::closes_in;
 pub use temet_work_core::settings::DEFAULT_IMAGE_BRANCH;
 use temet_work_core::settings::Scope;
@@ -28,6 +29,9 @@ mod tests;
 
 /// One call to a service, running on the daemon's runtime.
 pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + Send + 'a>>;
+
+/// An asynchronous compact pull collection read returned by [`Mirrors::pulls`].
+pub type PullsCall = Pin<Box<dyn Future<Output = Result<Vec<ResolvedPull>, String>> + Send>>;
 
 /// What a failed call leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +128,217 @@ pub struct OpenRows {
     pub milestones: Vec<MilestoneRow>,
 }
 
+/// Where an issue lives: its tracker service id (`github`, `jira`, ...) and repository or tracker project.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IssueSource {
+    pub service: String,
+    pub source: String,
+}
+
+impl IssueSource {
+    /// Creates an issue source reference.
+    pub fn new(service: impl Into<String>, source: impl Into<String>) -> Self {
+        Self {
+            service: service.into(),
+            source: source.into(),
+        }
+    }
+}
+
+/// A source-qualified issue reference attached to pull collections and pull pages.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IssueKey {
+    pub service: String,
+    pub source: String,
+    pub key: String,
+}
+
+impl IssueKey {
+    /// Creates a source-qualified issue key.
+    pub fn new(
+        service: impl Into<String>,
+        source: impl Into<String>,
+        key: impl Into<String>,
+    ) -> Self {
+        Self {
+            service: service.into(),
+            source: source.into(),
+            key: key.into(),
+        }
+    }
+
+    /// Serializes the source-qualified issue key to JSON.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "service": self.service,
+            "source": self.source,
+            "key": self.key,
+        })
+    }
+}
+
+/// Compact issue fields joined onto pull collections and pull pages.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CompactIssue {
+    pub number: u64,
+    pub title: String,
+    pub milestone: Option<u64>,
+    pub labels: Vec<RowLabel>,
+    pub state: String,
+    pub updated_at: Option<String>,
+    pub closed_at: Option<String>,
+}
+
+impl From<IssueRow> for CompactIssue {
+    fn from(row: IssueRow) -> Self {
+        Self {
+            number: row.number,
+            title: row.title,
+            milestone: row.milestone,
+            labels: row.labels,
+            state: row.state,
+            updated_at: row.updated_at,
+            closed_at: row.closed_at,
+        }
+    }
+}
+
+impl From<&IssueRow> for CompactIssue {
+    fn from(row: &IssueRow) -> Self {
+        Self {
+            number: row.number,
+            title: row.title.clone(),
+            milestone: row.milestone,
+            labels: row.labels.clone(),
+            state: row.state.clone(),
+            updated_at: row.updated_at.clone(),
+            closed_at: row.closed_at.clone(),
+        }
+    }
+}
+
+impl CompactIssue {
+    /// Serializes the compact issue row to JSON without internal comparison marks or bodies.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "number": self.number,
+            "title": self.title,
+            "milestone": self.milestone,
+            "labels": self
+                .labels
+                .iter()
+                .map(|l| json!({"name": l.name, "color": l.color}))
+                .collect::<Vec<_>>(),
+            "state": self.state,
+            "updated_at": self.updated_at,
+            "closed_at": self.closed_at,
+        })
+    }
+}
+
+/// Outcome of the same-repository linked-branch fallback for a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LinkedBranchHint {
+    /// Not applicable (closed pull or fork) or checked with no matching linked branch.
+    #[default]
+    None,
+    /// Matched an open issue in the same repository.
+    Issue(u64),
+    /// Open same-repository pull whose linked branches have not been checked yet.
+    Unchecked,
+    /// Reading linked branches failed or was incomplete; surfaced only if the fallback is needed.
+    Failed(String),
+}
+
+/// Minimal parsed link hints retained for a pull request without keeping its body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullLinkHints {
+    /// Issue number parsed from an `issue-N` or `issue-N-...` head branch.
+    pub branch_issue: Option<u64>,
+    /// First issue number parsed from closing words in the pull request description.
+    pub body_issue: Option<u64>,
+    /// Same-repository linked-branch fallback state.
+    pub linked_branch: LinkedBranchHint,
+    /// Head branch name, used only when an on-demand linked-branch lookup is needed.
+    pub branch: String,
+}
+
+/// One compact pull request row returned by a mirror service before issue resolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRow {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub sha: String,
+    pub branch: String,
+    pub draft: bool,
+    pub checks: String,
+    pub hints: PullLinkHints,
+}
+
+/// A pull request page returned by a mirror service along with minimal link hints.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PullPage {
+    pub page: Value,
+    pub hints: PullLinkHints,
+}
+
+/// One compact pull request row with its resolved linked issue reference and compact issue row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedPull {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub sha: String,
+    pub branch: String,
+    pub draft: bool,
+    pub checks: String,
+    pub issue_key: Option<IssueKey>,
+    pub issue: Option<CompactIssue>,
+}
+
+impl ResolvedPull {
+    /// Serializes the compact pull row to JSON with exact wire fields and no pull details.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "number": self.number,
+            "title": self.title,
+            "state": self.state,
+            "sha": self.sha,
+            "branch": self.branch,
+            "draft": self.draft,
+            "checks": self.checks,
+            "issue_key": self.issue_key.as_ref().map(IssueKey::to_json),
+            "issue": self.issue.as_ref().map(CompactIssue::to_json),
+        })
+    }
+}
+
+/// Parses an issue number from an `issue-N` or `issue-N-...` branch name.
+pub fn branch_issue(branch: &str) -> Option<u64> {
+    let rest = branch.strip_prefix("issue-")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let after = &rest[digits.len()..];
+    (after.is_empty() || after.starts_with('-'))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// Extracts minimal link hints from a pull request page JSON for services that only implement [`Mirror::pull`].
+pub fn hints_from_page(page: &Value) -> PullLinkHints {
+    let branch = page["branch"].as_str().unwrap_or("").to_string();
+    let branch_issue = branch_issue(&branch);
+    let body_issue = page["body"]
+        .as_str()
+        .and_then(|body| closes_in(body).into_iter().next());
+    PullLinkHints {
+        branch_issue,
+        body_issue,
+        linked_branch: LinkedBranchHint::None,
+        branch,
+    }
+}
+
 /// The comparison mark of an issue in a repository read.
 pub fn issue_mark(record: &Value) -> String {
     version::mirror_mark(
@@ -203,6 +418,54 @@ pub trait Mirror: Send + Sync {
     fn pull<'a>(&'a self, repo: &'a str, number: u64, sha: &'a str) -> Call<'a, Value> {
         let _ = (repo, number, sha);
         let why = format!("the {} service reads no pull request's page", self.id());
+        Box::pin(async move { Err(Failure::new(After::Refused, why, None)) })
+    }
+
+    /// Compact open and recent (last seven rolling days) pull requests for `repo`.
+    fn recent_pulls<'a>(
+        &'a self,
+        _repo: &'a str,
+        _recent: &'a [RecentWrite],
+    ) -> Call<'a, Vec<PullRow>> {
+        let why = format!("the {} service does not support pull listings", self.id());
+        Box::pin(async move { Err(Failure::new(After::Refused, why, None)) })
+    }
+
+    /// Pull request `number`'s page at head `sha` with minimal parsed link hints.
+    /// Services that only implement [`Mirror::pull`] inherit this default.
+    fn pull_page<'a>(&'a self, repo: &'a str, number: u64, sha: &'a str) -> Call<'a, PullPage> {
+        Box::pin(async move {
+            let page = self.pull(repo, number, sha).await?;
+            let hints = hints_from_page(&page);
+            Ok(PullPage { page, hints })
+        })
+    }
+
+    /// Looks up the open issue linked to `branch` in `repo` (same-repository linked-branch fallback).
+    fn linked_branch_issue<'a>(
+        &'a self,
+        _repo: &'a str,
+        _branch: &'a str,
+    ) -> Call<'a, Option<u64>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Whether this service supports [`Mirror::issue_rows`].
+    fn supports_issue_rows(&self) -> bool {
+        false
+    }
+
+    /// Looks up compact issue rows for `keys` in `repo`, preferring local data and fetching misses in bounded batches.
+    fn issue_rows<'a>(
+        &'a self,
+        _repo: &'a str,
+        _keys: &'a [String],
+        _recent: &'a [RecentWrite],
+    ) -> Call<'a, BTreeMap<String, Option<CompactIssue>>> {
+        let why = format!(
+            "the {} service does not support compact issue lookups",
+            self.id()
+        );
         Box::pin(async move { Err(Failure::new(After::Refused, why, None)) })
     }
 }
@@ -306,6 +569,59 @@ impl Mirrors {
     /// Holds repositories on `service` too.
     pub fn add(&mut self, service: Arc<dyn Mirror>) {
         self.services.push(service);
+    }
+
+    /// Reads compact open and recent pull requests for `code_host_repo` with resolved linked
+    /// issues; `default_issue_source` sets the tracker for inferred links (`None` uses the repo).
+    pub fn pulls(
+        &self,
+        world: &World,
+        code_host_repo: &str,
+        default_issue_source: Option<IssueSource>,
+    ) -> Result<PullsCall, String> {
+        let Some((i, name)) = self.service(code_host_repo) else {
+            return Err(format!("no service in this build holds {code_host_repo}"));
+        };
+        let service = Arc::clone(&self.services[i]);
+        let default_source =
+            default_issue_source.unwrap_or_else(|| IssueSource::new(service.id(), name.clone()));
+        let explicit = snapshot_explicit(world, service.id(), &name);
+        let services = self.services.clone();
+        let recent_all = snapshot_recent_writes(world, self.now_ms);
+        let repo_recent = recent_for(&recent_all, service.id(), &name);
+        Ok(Box::pin(async move {
+            let rows = service
+                .recent_pulls(&name, &repo_recent)
+                .await
+                .map_err(|f| f.why)?;
+            let pairs: Vec<(u64, &PullLinkHints)> =
+                rows.iter().map(|r| (r.number, &r.hints)).collect();
+            let resolved = resolve_links(
+                &pairs,
+                &service,
+                &name,
+                &default_source,
+                &explicit,
+                &services,
+                &recent_all,
+            )
+            .await?;
+            Ok(rows
+                .into_iter()
+                .zip(resolved)
+                .map(|(row, (issue_key, issue))| ResolvedPull {
+                    number: row.number,
+                    title: row.title,
+                    state: row.state,
+                    sha: row.sha,
+                    branch: row.branch,
+                    draft: row.draft,
+                    checks: row.checks,
+                    issue_key,
+                    issue,
+                })
+                .collect())
+        }))
     }
 
     /// The service a repository's name points at, and the name without the
@@ -601,6 +917,237 @@ pub fn pending(world: &World, repo: &str, now_ms: u64) -> Value {
     )
 }
 
+fn issue_source_of(world: &World, issue_id: &IssueId) -> Option<IssueSource> {
+    if let Some(project) = world.projects.get(&issue_id.project) {
+        let service = if !project.tracker.is_empty() {
+            project.tracker.clone()
+        } else {
+            world
+                .areas
+                .values()
+                .find(|a| a.projects.contains(&project.id) && !a.tracker.is_empty())
+                .map(|a| a.tracker.clone())
+                .unwrap_or_else(|| project.code_host.clone())
+        };
+        let source = world
+            .source_name(issue_id)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&project.repo)
+            .to_string();
+        if !service.is_empty() && !source.is_empty() {
+            return Some(IssueSource { service, source });
+        }
+    }
+    if let Some(area) = world.areas.get(&issue_id.project)
+        && !area.tracker.is_empty()
+        && !area.tracker_name.is_empty()
+    {
+        return Some(IssueSource {
+            service: area.tracker.clone(),
+            source: area.tracker_name.clone(),
+        });
+    }
+    None
+}
+
+fn snapshot_explicit(
+    world: &World,
+    code_host_id: &str,
+    code_host_repo: &str,
+) -> BTreeMap<u64, IssueKey> {
+    let matches_repo = |project_id: &ProjectId| {
+        world.projects.get(project_id).is_some_and(|p| {
+            p.code_host.eq_ignore_ascii_case(code_host_id)
+                && p.repo.eq_ignore_ascii_case(code_host_repo)
+        })
+    };
+    let mut active = BTreeMap::new();
+    let mut closed = BTreeMap::new();
+    for issue in world.issues.values() {
+        let Some(source) = issue_source_of(world, &issue.id) else {
+            continue;
+        };
+        let key = IssueKey::new(source.service, source.source, issue.id.key.clone());
+        for pulled in world.pulled(issue) {
+            if !matches_repo(&pulled.project) {
+                continue;
+            }
+            let Ok(number) = pulled.number.trim_start_matches('#').parse::<u64>() else {
+                continue;
+            };
+            if pulled.closed {
+                closed.entry(number).or_insert_with(|| key.clone());
+            } else {
+                active.entry(number).or_insert_with(|| key.clone());
+            }
+        }
+        for (project_id, closed_pull) in &issue.closed {
+            if !matches_repo(project_id) {
+                continue;
+            }
+            let Ok(number) = closed_pull.number.trim_start_matches('#').parse::<u64>() else {
+                continue;
+            };
+            closed.entry(number).or_insert_with(|| key.clone());
+        }
+    }
+    closed.extend(active);
+    closed
+}
+
+fn snapshot_recent_writes(world: &World, now_ms: u64) -> Vec<(String, RecentWrite)> {
+    let mut out: Vec<(u64, u64, String, RecentWrite)> = world
+        .writes
+        .iter()
+        .filter(|(_, w)| {
+            now_ms == 0
+                || w.finished_ms
+                    .is_none_or(|at| at.saturating_add(RECENT_MS) > now_ms)
+        })
+        .filter_map(|(id, w)| match &w.progress {
+            Progress::Done { done } => {
+                let finished_ms = w.finished_ms.unwrap_or(w.asked_ms);
+                Some((
+                    finished_ms,
+                    w.asked_ms,
+                    w.repo.clone(),
+                    RecentWrite {
+                        id: id.clone(),
+                        finished_ms,
+                        done: done.clone(),
+                    },
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by(|a, b| (a.0, a.1, &a.3.id).cmp(&(b.0, b.1, &b.3.id)));
+    out.into_iter().map(|(_, _, repo, rw)| (repo, rw)).collect()
+}
+
+fn recent_for(all: &[(String, RecentWrite)], service_id: &str, repo: &str) -> Vec<RecentWrite> {
+    all.iter()
+        .filter(|(w_repo, _)| match w_repo.split_once(':') {
+            Some((svc, name)) => {
+                svc.eq_ignore_ascii_case(service_id) && name.eq_ignore_ascii_case(repo)
+            }
+            None => w_repo.eq_ignore_ascii_case(repo),
+        })
+        .map(|(_, rw)| rw.clone())
+        .collect()
+}
+
+async fn resolve_links(
+    items: &[(u64, &PullLinkHints)],
+    code_host: &Arc<dyn Mirror>,
+    code_host_repo: &str,
+    default_source: &IssueSource,
+    explicit: &BTreeMap<u64, IssueKey>,
+    services: &[Arc<dyn Mirror>],
+    recent_all: &[(String, RecentWrite)],
+) -> Result<Vec<(Option<IssueKey>, Option<CompactIssue>)>, String> {
+    let mut chosen: Vec<Option<IssueKey>> = Vec::with_capacity(items.len());
+    let mut checked_branches: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for (number, hints) in items {
+        let key = if let Some(key) = explicit.get(number) {
+            Some(key.clone())
+        } else if let Some(n) = hints.branch_issue {
+            Some(IssueKey::new(
+                &default_source.service,
+                &default_source.source,
+                n.to_string(),
+            ))
+        } else if let Some(n) = hints.body_issue {
+            Some(IssueKey::new(
+                &default_source.service,
+                &default_source.source,
+                n.to_string(),
+            ))
+        } else {
+            match &hints.linked_branch {
+                LinkedBranchHint::Issue(n) => Some(IssueKey::new(
+                    &default_source.service,
+                    &default_source.source,
+                    n.to_string(),
+                )),
+                LinkedBranchHint::Failed(why) => return Err(why.clone()),
+                LinkedBranchHint::Unchecked => {
+                    let found = if let Some(cached) = checked_branches.get(&hints.branch) {
+                        *cached
+                    } else {
+                        let found = code_host
+                            .linked_branch_issue(code_host_repo, &hints.branch)
+                            .await
+                            .map_err(|f| f.why)?;
+                        checked_branches.insert(hints.branch.clone(), found);
+                        found
+                    };
+                    found.map(|n| {
+                        IssueKey::new(
+                            &default_source.service,
+                            &default_source.source,
+                            n.to_string(),
+                        )
+                    })
+                }
+                LinkedBranchHint::None => None,
+            }
+        };
+        chosen.push(key);
+    }
+
+    let mut groups: BTreeMap<(String, String), (String, BTreeSet<String>)> = BTreeMap::new();
+    for key in chosen.iter().flatten() {
+        let group_key = (
+            key.service.to_ascii_lowercase(),
+            key.source.to_ascii_lowercase(),
+        );
+        groups
+            .entry(group_key)
+            .or_insert_with(|| (key.source.clone(), BTreeSet::new()))
+            .1
+            .insert(key.key.clone());
+    }
+
+    let mut resolved_rows: BTreeMap<(String, String, String), Option<CompactIssue>> =
+        BTreeMap::new();
+    for ((svc_lower, src_lower), (source_name, keys)) in groups {
+        let Some(service) = services
+            .iter()
+            .find(|s| s.id().eq_ignore_ascii_case(&svc_lower))
+            .filter(|s| s.supports_issue_rows())
+        else {
+            continue;
+        };
+        let key_list: Vec<String> = keys.into_iter().collect();
+        let recent = recent_for(recent_all, service.id(), &source_name);
+        let found = service
+            .issue_rows(&source_name, &key_list, &recent)
+            .await
+            .map_err(|f| f.why)?;
+        for (k, row) in found {
+            resolved_rows.insert((svc_lower.clone(), src_lower.clone(), k), row);
+        }
+    }
+
+    Ok(chosen
+        .into_iter()
+        .map(|key| {
+            let issue = key.as_ref().and_then(|k| {
+                resolved_rows
+                    .get(&(
+                        k.service.to_ascii_lowercase(),
+                        k.source.to_ascii_lowercase(),
+                        k.key.clone(),
+                    ))
+                    .cloned()
+                    .flatten()
+            });
+            (key, issue)
+        })
+        .collect())
+}
+
 /// The repository's finished writes within [`RECENT_MS`] of `now_ms`, oldest first.
 pub fn recent_writes(world: &World, repo: &str, now_ms: u64) -> Vec<RecentWrite> {
     let bare = |r: &str| r.split_once(':').map_or(r, |(_, n)| n).to_lowercase();
@@ -831,8 +1378,36 @@ impl Part for Mirrors {
         let service = Arc::clone(&self.services[i]);
         if let Command::Pull { number, sha, .. } = command {
             let (number, sha) = (*number, sha.clone());
+            let explicit = snapshot_explicit(world, service.id(), &name);
+            let default_source = IssueSource::new(service.id(), name.clone());
+            let services = self.services.clone();
+            let recent_all = snapshot_recent_writes(world, self.now_ms);
             return Some(Ok(Answer::Future(Box::pin(async move {
-                let page = service.pull(&name, number, &sha).await.map_err(|f| f.why)?;
+                let PullPage { mut page, hints } = service
+                    .pull_page(&name, number, &sha)
+                    .await
+                    .map_err(|f| f.why)?;
+                let resolved = resolve_links(
+                    &[(number, &hints)],
+                    &service,
+                    &name,
+                    &default_source,
+                    &explicit,
+                    &services,
+                    &recent_all,
+                )
+                .await?;
+                let (issue_key, issue) = resolved.into_iter().next().unwrap_or((None, None));
+                if let Some(obj) = page.as_object_mut() {
+                    obj.insert(
+                        "issue_key".into(),
+                        issue_key.as_ref().map_or(Value::Null, IssueKey::to_json),
+                    );
+                    obj.insert(
+                        "issue".into(),
+                        issue.as_ref().map_or(Value::Null, CompactIssue::to_json),
+                    );
+                }
                 Ok(page.to_string())
             }))));
         }
