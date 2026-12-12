@@ -87,6 +87,128 @@ const BRIEF: &str = "a file in the repository whose text is added to this role's
 /// Every key of both files, in the order a file lists them.
 pub const KEYS: &[Key] = &[
     key(
+        Machine,
+        "schedules",
+        "enabled",
+        "whether schedules in this file can run",
+    ),
+    key(
+        Machine,
+        "schedules",
+        "zone",
+        "the default time zone in this file, UTC when left out",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "project",
+        "the id of the project for this personal schedule",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "name",
+        "a name unique among this project's schedules",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "enabled",
+        "whether this schedule can run",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "every",
+        "how often to run, such as day or 30m",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "at",
+        "a local time or a window that ends before the closing minute",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "cron",
+        "five fields for minute, hour, day, month and weekday",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "after",
+        "the schedule in this file whose completion starts this one",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "zone",
+        "a time zone name such as Africa/Johannesburg",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "jitter",
+        "the most time to add to a scheduled start",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "debounce",
+        "how long to wait after the latest arrival",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "at_most",
+        "a maximum number of starts per hour or day",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "overlap",
+        "what to do while a run is active, one of queue, skip or allow",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "priority",
+        "which waiting run goes first, from 1 to 9 with 9 highest",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "retries",
+        "how many times to retry a failed run, from 0 to 10",
+    ),
+    key(Machine, "schedule", "run", "a command for this run"),
+    key(Machine, "schedule", "skill", "a skill for a session"),
+    key(Machine, "schedule", "brief", "instructions for a session"),
+    key(Machine, "schedule", "issue", "a template for an issue"),
+    key(
+        Machine,
+        "schedule",
+        "workflow",
+        "run or wait for a milestone",
+    ),
+    key(
+        Machine,
+        "schedule",
+        "milestone",
+        "the milestone number or pattern",
+    ),
+    key(Machine, "schedule", "labels", "labels for the work"),
+    key(Machine, "schedule", "machines", "machines for the work"),
+    key(Machine, "schedule", "machine", "the machine for the work"),
+    key(Machine, "schedule", "checkout", "the checkout for the work"),
+    key(Machine, "schedule", "report_to", "where the report goes"),
+    key(Machine, "schedule", "timeout", "how long the work may take"),
+    key(Machine, "schedule", "program", "the program for a session"),
+    key(Machine, "schedule", "agent", "the agent for a session"),
+    key(Machine, "schedule", "model", "the model for a session"),
+    key(Machine, "schedule", "effort", "the effort for a session"),
+    key(
         Project,
         "project",
         "tracker",
@@ -1592,16 +1714,21 @@ impl crate::world::World {
                 why,
             ))
         });
-        errors.chain(ignored).chain(flows).collect()
+        errors
+            .chain(ignored)
+            .chain(flows)
+            .chain(self.schedule_problems())
+            .collect()
     }
 }
 
 /// Whether `key` is the key of a line [`crate::world::World::project_file_problems`]
 /// gives, so the host can drop the lines of files that have since been applied.
 pub fn of_a_project_file(key: &str) -> bool {
-    [File::Project.path(), crate::flow::FILE]
-        .iter()
-        .any(|path| key.contains(&format!("'s {path} at ")))
+    key.starts_with("schedules of ")
+        || [File::Project.path(), crate::flow::FILE]
+            .iter()
+            .any(|path| key.contains(&format!("'s {path} at ")))
 }
 
 /// A commit's first 12 characters, as a line names it.

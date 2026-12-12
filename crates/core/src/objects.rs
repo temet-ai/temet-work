@@ -77,6 +77,8 @@ pub enum ObjectKey {
     /// A corpus variant the machine file declares, by name
     /// ([`World::variants`]).
     Variant(String),
+    PersonalSchedules(ProjectId),
+    ScheduleQueue(ProjectId),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -199,6 +201,8 @@ pub enum Object {
     Account(crate::model::AccountFolder),
     /// [`ObjectKey::Variant`].
     Variant(crate::variants::Variant),
+    PersonalSchedules(crate::schedule::Definitions),
+    ScheduleQueue(crate::schedule::Queue),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -538,6 +542,10 @@ impl World {
             held: _,
             held_since: _,
             milestone_runs: _,
+            personal_schedules: _,
+            schedule_queues: _,
+            schedule_plans: _,
+            schedule_zones: _,
             order_lists: _,
             person_stops: _,
             stopped_issues: _,
@@ -679,6 +687,18 @@ impl World {
         });
         each(&self.account_folders, &mut o, |k, v| {
             (ObjectKey::Account(k.clone()), Object::Account(v.clone()))
+        });
+        each(&self.personal_schedules, &mut o, |p, v| {
+            (
+                ObjectKey::PersonalSchedules(p.clone()),
+                Object::PersonalSchedules(v.clone()),
+            )
+        });
+        each(&self.schedule_queues, &mut o, |p, v| {
+            (
+                ObjectKey::ScheduleQueue(p.clone()),
+                Object::ScheduleQueue(v.clone()),
+            )
         });
         each(&self.variants, &mut o, |k, v| {
             (ObjectKey::Variant(k.clone()), Object::Variant(v.clone()))
@@ -889,6 +909,12 @@ impl World {
                 (ObjectKey::Account(k), Object::Account(v)) => {
                     w.account_folders.insert(k, v);
                 }
+                (ObjectKey::PersonalSchedules(p), Object::PersonalSchedules(v)) => {
+                    w.personal_schedules.insert(p, v);
+                }
+                (ObjectKey::ScheduleQueue(p), Object::ScheduleQueue(v)) => {
+                    w.schedule_queues.insert(p, v);
+                }
                 (ObjectKey::Variant(k), Object::Variant(v)) => {
                     w.variants.insert(k, v);
                 }
@@ -992,6 +1018,7 @@ impl World {
         w.index_client_leases();
         for project in w.projects.keys().cloned().collect::<Vec<_>>() {
             w.index_merge_command(&project);
+            w.schedule_inputs(&project);
         }
         w.settle_merge_checks(&mut Vec::new());
         w
@@ -1164,6 +1191,20 @@ impl Snapshot {
             &now.channels,
             |k| ObjectKey::Channel(k.clone()),
             |v| Object::Channel(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.personal_schedules,
+            &now.personal_schedules,
+            |p| ObjectKey::PersonalSchedules(p.clone()),
+            |v| Object::PersonalSchedules(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.schedule_queues,
+            &now.schedule_queues,
+            |p| ObjectKey::ScheduleQueue(p.clone()),
+            |v| Object::ScheduleQueue(v.clone()),
         );
         walk(
             &mut c,

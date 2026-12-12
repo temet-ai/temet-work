@@ -49,6 +49,7 @@ fn starts(host: &Host) -> Vec<String> {
 fn a_daemon_starts_agents_only_for_its_own_issues_and_none_while_paused() {
     two_daemons_each_start_agents_only_for_their_own_issues();
     a_paused_daemon_or_project_starts_nothing();
+    crate::schedule::tests::schedules_move_with_the_claim();
 }
 
 #[test]

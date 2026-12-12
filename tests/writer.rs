@@ -28,6 +28,7 @@ const A_WHILE: Duration = Duration::from_millis(20);
 /// gives the daemon's time zone, `offset_s` east of UTC, when it has one.
 struct Watcher {
     seen: Sender<bool>,
+    scheduled: Sender<u64>,
     held: bool,
     ran: Arc<Mutex<usize>>,
     notes: Arc<Mutex<Vec<String>>>,
@@ -60,6 +61,13 @@ impl Part for Watcher {
     /// on it.
     fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
         match effect {
+            Effect::RunSchedule { run, .. } => {
+                let tx = self.scheduled.clone();
+                let id = run.id;
+                Outcome::later(Work::blocking(move || {
+                    tx.send(id).expect("schedule observed");
+                }))
+            }
             Effect::Retitle { .. } => Outcome::later(Work::blocking(|| {})),
             _ => Outcome::NotMine,
         }
@@ -78,6 +86,7 @@ struct Running {
     progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
     inbox: tokio::sync::mpsc::Sender<Input>,
     seen: Receiver<bool>,
+    scheduled: Receiver<u64>,
     ran: Arc<Mutex<usize>>,
     notes: Arc<Mutex<Vec<String>>>,
 }
@@ -95,18 +104,25 @@ impl Running {
     /// A daemon that starts on `world`, in a time zone `offset_s` east of UTC
     /// when given: its part gives the zone, as the daemon's own part does.
     fn in_zone(fake: &Fake, world: World, offset_s: Option<i32>) -> Self {
+        Self::with_clock(fake, world, offset_s, now_ms)
+    }
+
+    fn with_clock(fake: &Fake, world: World, offset_s: Option<i32>, clock: fn() -> u64) -> Self {
         let (tx, seen) = channel();
+        let (starts, scheduled) = channel();
+        let held = world.held;
         let ran = Arc::new(Mutex::new(0));
         let notes = Arc::new(Mutex::new(Vec::new()));
         let watcher = Watcher {
             seen: tx,
-            held: false,
+            scheduled: starts,
+            held,
             ran: Arc::clone(&ran),
             notes: Arc::clone(&notes),
             offset_s,
         };
         let host = Host::new(world, vec![Box::new(watcher)]);
-        let daemon = Daemon::new(host, Keep::store(Arc::new(fake.clone())), now_ms);
+        let daemon = Daemon::new(host, Keep::store(Arc::new(fake.clone())), clock);
         let inbox = daemon.inbox();
         let progress = daemon.views().progress();
         std::thread::spawn(move || {
@@ -121,10 +137,11 @@ impl Running {
             progress,
             inbox,
             seen,
+            scheduled,
             ran,
             notes,
         };
-        running.until(false);
+        running.until(held);
         running
     }
 
@@ -664,6 +681,7 @@ fn the_writer_commits_in_batches_and_answers_after_the_commit() {
         the_loop_applies_while_a_commit_is_out,
         queued_batches_go_in_one_commit,
         a_failed_commit_answers_why_and_reloads,
+        only_a_committed_schedule_starts,
         a_command_waiting_on_work_whose_commit_fails_is_answered_why,
     );
 }
@@ -700,4 +718,54 @@ fn the_writers_store_reads() {
         a_trend_read_folds_the_log_as_scores_does,
         an_analysts_store_reads_leave_out_the_holdouts_notes_and_a_cases_hidden_test,
     );
+}
+
+fn only_a_committed_schedule_starts() {
+    use temet_work_core::schedule::Change;
+    let mut world = World::default();
+    world.apply(&Event::ProjectAdded {
+        project: temet_work_core::ids::ProjectId::new("watch"),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    world.apply(&Event::PersonalSchedulesSet {
+        definitions: temet_work_core::schedule::personal(
+            &"[[schedule]]\nproject='watch'\nname='bells'\nevery='hour'\nrun='ring'"
+                .parse()
+                .unwrap(),
+        )
+        .unwrap(),
+    });
+    world.apply(&Event::Held);
+    let fake = Fake::holding(world.objects());
+    let daemon = Running::with_clock(&fake, world, None, || 3_600_000);
+    fake.fail_next("the disk is full");
+    assert!(refused(&daemon.send(Command::Resume)).contains("disk is full"));
+    daemon.until(true);
+    assert!(daemon.scheduled.try_recv().is_err());
+    assert!(fake.events().is_empty());
+    fake.hold();
+    let resumed = daemon.send(Command::Resume);
+    daemon.until(false);
+    assert!(daemon.scheduled.try_recv().is_err());
+    fake.release();
+    done(&resumed);
+    let started = daemon.scheduled.recv_timeout(AT_ONCE).unwrap();
+    let requests: Vec<_> = fake
+        .events()
+        .into_iter()
+        .filter_map(|(_, e)| {
+            if let Event::ScheduleChanged { change, .. } = e
+                && let Change::Requested { id } = *change
+            {
+                return Some(id);
+            }
+            None
+        })
+        .collect();
+    assert_eq!(requests, [started]);
+    done(&daemon.send(Command::Status));
+    assert!(daemon.scheduled.try_recv().is_err());
 }

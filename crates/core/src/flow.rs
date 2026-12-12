@@ -277,6 +277,7 @@ impl Facts {
 /// A stage file read: its stages in order and its facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flow {
+    pub schedules: crate::schedule::Book,
     /// The stages in dependency order, with file order breaking ties.
     pub stages: Vec<Stage>,
     /// The project's facts.
@@ -429,6 +430,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
     }
     let order = validate_stage_graph(&mut stages, Source::Project)?;
     Ok(Flow {
+        schedules: crate::schedule::project(&table),
         stages: order.into_iter().map(|n| stages[n].clone()).collect(),
         facts,
         unread,

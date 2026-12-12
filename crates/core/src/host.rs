@@ -234,9 +234,7 @@ pub struct Batch {
     /// The parts' kept answers that changed since the last batch
     /// ([`crate::Part::kept`]), for a daemon that shares its store.
     pub facts: Vec<crate::Fact>,
-    /// Each stream's last number this daemon had applied, loaded or followed when it made the
-    /// batch, for the streams it writes: a shared store refuses the commit when a stream is at
-    /// another number than the higher of this and its handle's last load or commit.
+    /// The last number applied for each stream whose version guards the batch.
     pub applied: BTreeMap<crate::Stream, u64>,
 }
 
@@ -253,6 +251,19 @@ impl Batch {
             .get(n)
             .cloned()
             .unwrap_or(crate::Stream::Global)
+    }
+
+    /// Streams whose versions must still hold, including the source of personal schedules.
+    pub fn guarded_streams(&self) -> BTreeSet<crate::Stream> {
+        let mut streams = self.writes();
+        if self
+            .events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::ScheduleChanged { .. }))
+        {
+            streams.insert(crate::Stream::Global);
+        }
+        streams
     }
 
     /// Every stream it writes, once each: its events' streams, and those
@@ -326,6 +337,9 @@ pub struct Host {
     queued: Vec<Job>,
     /// When each part asked to be called next.
     next: BTreeMap<&'static str, u64>,
+    schedules_changed: bool,
+    schedule_deadline: Option<u64>,
+    schedule_zones: crate::schedule::ZoneRequest,
     /// The last ticket given out.
     tickets: u64,
     /// The events each waiting command has led to so far.
@@ -499,6 +513,9 @@ impl Host {
             deferred: false,
             queued: Vec::new(),
             next: BTreeMap::new(),
+            schedules_changed: true,
+            schedule_deadline: None,
+            schedule_zones: Default::default(),
             tickets: 0,
             performing: BTreeMap::new(),
             answered: Vec::new(),
@@ -756,9 +773,25 @@ impl Host {
         self.shown
     }
 
+    fn changes_schedule_inputs(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::PersonalSchedulesSet { .. } | Event::ProjectFileRead { .. }
+        ) || matches!(event, Event::SettingSet { key, .. } | Event::SettingUnset { key, .. }
+                if key == crate::flow::FLOW_SETTING)
+    }
+
     /// Counts `event`, about to be applied, toward [`Host::shown`], and makes the
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
+        self.schedules_changed |= matches!(
+            event,
+            Event::Held
+                | Event::Resumed
+                | Event::ProjectAdded { .. }
+                | Event::ProjectRemoved { .. }
+                | Event::ScheduleChanged { .. }
+        ) || Self::changes_schedule_inputs(event);
         let shows = crate::view::shows(event);
         self.shown += u64::from(shows);
         self.wide |= shows;
@@ -843,6 +876,7 @@ impl Host {
             .filter(|p| self.world.keeps_leases(p))
             .cloned()
             .collect();
+        self.schedules_changed |= self.world.claims != claims;
         self.world.claims = claims;
         let world = &self.world;
         self.raise.extend(
@@ -875,6 +909,19 @@ impl Host {
         for part in &mut self.parts {
             part.seed(facts);
         }
+    }
+
+    pub fn pending_schedule_zones(&self) -> &crate::schedule::ZoneRequest {
+        &self.schedule_zones
+    }
+
+    pub fn accept_schedule_zones(
+        &mut self,
+        request: &crate::schedule::ZoneRequest,
+        resolved: crate::schedule::Resolved,
+    ) {
+        self.world.accept_schedule_zones(request, resolved);
+        self.schedules_changed = true;
     }
 
     /// Sets the gigabytes that must stay free on each machine's disk
@@ -1249,6 +1296,18 @@ impl Host {
         self.run(now_ms, stops.into_iter().rev().map(Step::LetGo).collect())
     }
 
+    fn invalidate_held_schedules(&self, event: &Event, stack: &mut Vec<Step>) {
+        if self.world.held && Self::changes_schedule_inputs(event) {
+            stack.extend(
+                self.world
+                    .schedule_removals()
+                    .into_iter()
+                    .rev()
+                    .map(Step::Event),
+            );
+        }
+    }
+
     fn run(&mut self, now_ms: u64, mut stack: Vec<Step>) -> Result<(), String> {
         let mut steps = 0;
         while let Some(mut step) = stack.pop() {
@@ -1272,6 +1331,7 @@ impl Host {
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(at_ms, &e);
+                    self.invalidate_held_schedules(&e, &mut stack);
                     stack.extend(
                         effects
                             .into_iter()
@@ -1293,6 +1353,7 @@ impl Host {
                     let before = self.stages();
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(now_ms, &e);
+                    self.invalidate_held_schedules(&e, &mut stack);
                     self.streams.push(self.world.stream(&e));
                     let notices = self.notices_of(&e, before);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
@@ -1325,6 +1386,23 @@ impl Host {
                         effect: Some(effect.describe()),
                         ticket: None,
                     };
+                    if let Effect::RunSchedule { project, run } = &effect
+                        && matches!(outcome, Outcome::NotMine | Outcome::Failed(_))
+                    {
+                        stack.push(Step::Event(Event::ScheduleChanged {
+                            project: project.clone(),
+                            name: run.name.clone(),
+                            change: Box::new(crate::schedule::Change::Finished {
+                                id: run.id,
+                                result: if let Outcome::Failed(why) = outcome {
+                                    crate::schedule::ResultOfRun::Refused(why.into())
+                                } else {
+                                    crate::schedule::ResultOfRun::Unavailable
+                                },
+                            }),
+                        }));
+                        continue;
+                    }
                     match outcome {
                         Outcome::NotMine if effect.needs_a_part() => {
                             self.problems.insert(
@@ -1594,11 +1672,35 @@ impl Host {
         self.lapse_steps(now_ms)?;
         self.lapse_leases(now_ms)?;
         self.fire_milestone_actions(now_ms)?;
+        self.advance_schedules(now_ms)?;
         self.recover(now_ms)?;
         self.report_blocked();
         self.report_parts();
         self.tell_problems(now_ms)?;
         Ok(n + self.from_due - before)
+    }
+
+    fn advance_schedules(&mut self, now_ms: u64) -> Result<(), String> {
+        if self.schedules_changed {
+            self.schedule_zones = self.world.schedule_zones_needed();
+            for e in self.world.configure_schedules(now_ms) {
+                self.handle(now_ms, e)?;
+            }
+            self.schedule_deadline = self.world.schedule_due_ms();
+            self.schedules_changed = false;
+        }
+        if self.schedule_deadline.is_some_and(|at| at <= now_ms) {
+            for e in self.world.schedule_elapsed(now_ms) {
+                self.handle(now_ms, e)?;
+            }
+            for (project, name) in self.world.schedules_ready(now_ms) {
+                if let Some(e) = self.world.request_schedule(&project, &name) {
+                    self.handle(now_ms, e)?;
+                }
+            }
+            self.schedule_deadline = self.world.schedule_due_ms();
+        }
+        Ok(())
     }
 
     /// Ends a batch: asks each part what is due and starts the agents issues are
@@ -1619,6 +1721,7 @@ impl Host {
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
             .chain(self.world.milestone_due_ms(now_ms))
+            .chain(self.schedule_deadline)
             .min();
         Ok(Flushed {
             batch,
@@ -1718,6 +1821,7 @@ impl Host {
             part.reloaded(now, &world);
         }
         self.raise_all = true;
+        self.schedules_changed = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;
         self.logged.clear();

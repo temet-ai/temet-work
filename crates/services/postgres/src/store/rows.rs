@@ -101,6 +101,8 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
         ),
         ObjectKey::Account(name) => fact("account", name),
+        ObjectKey::PersonalSchedules(p) => fact("personal_schedule", p.to_string()),
+        ObjectKey::ScheduleQueue(p) => fact("schedule_queue", p.to_string()),
         ObjectKey::Variant(name) => fact("variant", name),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
@@ -232,6 +234,8 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Launches(v) => to(v)?,
         Object::Quota(v) => to(v)?,
         Object::Account(v) => to(v)?,
+        Object::PersonalSchedules(v) => to(v)?,
+        Object::ScheduleQueue(v) => to(v)?,
         Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
@@ -357,6 +361,14 @@ pub(crate) fn get(
         ("facts", "account") => (
             ObjectKey::Account(key.to_string()),
             Object::Account(from::<AccountFolder>(v)?),
+        ),
+        ("facts", "personal_schedule") => (
+            ObjectKey::PersonalSchedules(ProjectId::new(key)),
+            Object::PersonalSchedules(from(v)?),
+        ),
+        ("facts", "schedule_queue") => (
+            ObjectKey::ScheduleQueue(ProjectId::new(key)),
+            Object::ScheduleQueue(from(v)?),
         ),
         ("facts", "variant") => (
             ObjectKey::Variant(key.to_string()),
@@ -611,6 +623,14 @@ mod tests {
                 ),
             ),
             (ObjectKey::AsOf, Object::AsOf(Some(1_700_000_000_000))),
+            (
+                ObjectKey::PersonalSchedules(ankh.clone()),
+                Object::PersonalSchedules(Default::default()),
+            ),
+            (
+                ObjectKey::ScheduleQueue(ankh.clone()),
+                Object::ScheduleQueue(Default::default()),
+            ),
             (
                 ObjectKey::Milestones(ankh.clone()),
                 Object::Milestones(

@@ -869,16 +869,15 @@ pub fn written(batches: &[Batch]) -> std::collections::BTreeSet<Stream> {
     batches.iter().flat_map(Batch::writes).collect()
 }
 
-/// The last number of each stream `batches` write that a commit of them
-/// expects: the higher of what `seen` holds for it and what the first batch
-/// that writes it says the daemon had applied ([`Batch::applied`]); 0 for none.
+/// The version each guarded stream must have at commit, from the first batch
+/// that depends on it and the handle's last load or commit.
 pub fn expected(
     batches: &[Batch],
     seen: &std::collections::BTreeMap<Stream, u64>,
 ) -> std::collections::BTreeMap<Stream, u64> {
     let mut out = std::collections::BTreeMap::new();
     for b in batches {
-        for s in b.writes() {
+        for s in b.guarded_streams() {
             let applied = b.applied.get(&s).copied().unwrap_or_default();
             let mine = seen.get(&s).copied().unwrap_or_default();
             out.entry(s).or_insert(applied.max(mine));

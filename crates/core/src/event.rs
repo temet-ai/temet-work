@@ -70,6 +70,14 @@ pub enum Event {
     RepositoryChanged {
         change: Box<crate::repository_change::Change>,
     },
+    PersonalSchedulesSet {
+        definitions: crate::schedule::Personal,
+    },
+    ScheduleChanged {
+        project: ProjectId,
+        name: String,
+        change: Box<crate::schedule::Change>,
+    },
     /// A work folder exists for a project on a machine.
     FolderAdded {
         /// The folder.
@@ -1609,6 +1617,8 @@ macro_rules! kinds {
 kinds!(
     RepositoryObserved,
     RepositoryChanged,
+    PersonalSchedulesSet,
+    ScheduleChanged,
     FolderAdded,
     FolderClones,
     FolderPrepared,

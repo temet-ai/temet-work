@@ -144,6 +144,7 @@ fn groups_and_agents_are_held_to_their_roles_runtimes_and_ladders() {
 #[test]
 fn apply_and_the_machine_tables_reach_the_world_or_change_nothing() {
     cases![
+        only_a_changed_personal_schedule_is_published,
         apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away,
         a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_away,
         a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away,
@@ -1609,6 +1610,40 @@ agent = "deep"
             !by_hand.events().is_empty() || change.name().starts_with("agent"),
             "{} changes the world",
             change.name()
+        );
+    }
+}
+
+fn only_a_changed_personal_schedule_is_published() {
+    let file =
+        format!("{ROTA}\n[[schedule]]\nproject='rota'\nname='bells'\nevery='hour'\nrun='ring'");
+    let mut h = Host::new(world(), vec![]);
+    let path = Path::new("config.toml");
+    for (text, expected) in [
+        (&file[..], 1),
+        (&file, 0),
+        (&file.replace("hour", "30m"), 1),
+        (ROTA, 1),
+        (ROTA, 0),
+    ] {
+        let prepared = prepare(h.world(), path, text).unwrap();
+        assert_eq!(
+            prepared
+                .events()
+                .iter()
+                .filter(|e| matches!(e, Event::PersonalSchedulesSet { .. }))
+                .count(),
+            expected
+        );
+        prepared.apply(&mut h, path, 1).unwrap();
+        assert_eq!(h.world().personal_schedules.is_empty(), text == ROTA);
+    }
+    for project in ["", "project='lancre'"] {
+        let bad = file.replace("project='rota'", project);
+        let why = prepare(h.world(), path, &bad).unwrap_err();
+        assert!(
+            why.contains("config.toml") && why.contains("project"),
+            "{why}"
         );
     }
 }

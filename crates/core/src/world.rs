@@ -170,6 +170,10 @@ impl World {
 /// Everything the loop knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
+    pub personal_schedules: crate::schedule::Personal,
+    pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
+    pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
+    pub schedule_zones: crate::schedule::Resolved,
     /// The log's id, once the log has one.
     pub log: Option<String>,
     /// Projects by id.
@@ -1817,6 +1821,12 @@ impl World {
             Event::VariantSet { id, variant } => {
                 self.variants.insert(id.clone(), variant.clone());
             }
+            Event::PersonalSchedulesSet { definitions } => self.set_personal_schedules(definitions),
+            Event::ScheduleChanged {
+                project,
+                name,
+                change,
+            } => self.apply_schedule(project, name, at, change, &mut out),
             Event::VariantRemoved { id } => {
                 self.variants.remove(id);
             }
@@ -3062,6 +3072,22 @@ impl World {
             | Event::OfferingLessonFailed { .. }
             | Event::OfferingOverturned { .. } => self.apply_offering(event, &mut out),
         }
+        match event {
+            Event::ProjectFileRead { project, .. } | Event::ProjectAdded { project, .. } => {
+                self.schedule_inputs(project)
+            }
+            Event::SettingSet {
+                scope: Scope::Project(project),
+                key,
+                ..
+            }
+            | Event::SettingUnset {
+                scope: Scope::Project(project),
+                key,
+                ..
+            } if key == crate::flow::FLOW_SETTING => self.schedule_inputs(project),
+            _ => {}
+        }
         if matches!(
             event,
             Event::IssueFiled { .. } | Event::ExperimentStarted { .. } | Event::AgentStarted { .. }
@@ -3330,6 +3356,8 @@ impl World {
         for p in gone {
             if let Some(left) = self.projects.remove(&p) {
                 self.milestone_runs.retain(|(project, _), _| *project != p);
+                self.schedule_plans.remove(&p);
+                self.schedule_queues.remove(&p);
                 self.order_lists.retain(|(project, _), _| *project != p);
                 self.gone.insert(p.clone(), left);
             }

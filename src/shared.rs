@@ -260,11 +260,9 @@ impl Shared {
         applied
     }
 
-    /// Puts in `batch` the last number the loop has applied of each stream it
-    /// writes, loaded or followed, which the store checks the stream is still
-    /// at ([`temet_work_core::Batch::applied`]).
+    /// Marks the last number the loop applied for each stream the commit checks.
     pub fn mark(&self, batch: &mut temet_work_core::Batch) {
-        for s in batch.writes() {
+        for s in batch.guarded_streams() {
             let n = self.seqs.get(&s).copied().unwrap_or_default();
             batch.applied.insert(s, n);
         }
