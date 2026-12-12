@@ -1145,7 +1145,14 @@ impl Host {
         let asked: BTreeSet<String> = missing
             .start
             .iter()
-            .filter(|e| matches!(e, Effect::SwitchBack { .. } | Effect::RemoveWorktree { .. }))
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::SwitchBack { .. }
+                        | Effect::RemoveWorktree { .. }
+                        | Effect::RunMergeCheck { .. }
+                )
+            })
             .map(Effect::describe)
             .collect();
         self.problems

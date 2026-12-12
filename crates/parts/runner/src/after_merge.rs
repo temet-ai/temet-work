@@ -7,6 +7,75 @@ use temet_work_core::model::Role;
 use temet_work_core::settings::Scope;
 use temet_work_core::{Event, Outcome, World};
 
+pub(crate) const COMMAND: &str = r#"begin_command() {
+    kind=$1
+    key=$2
+    result=$gitdir/$kind-result
+    if [ "$kind" = merge-check ]; then result=$result-$key; fi
+    if [ -f "$result" ] && [ "$(head -n 1 "$result")" = "$key" ]; then
+        tail -n +2 "$result"
+        exit 0
+    fi
+    lock=$gitdir/$kind-running
+    if ! mkdir "$lock" 2>/dev/null; then
+        holder=$(cat "$lock/pid" 2>/dev/null || true)
+        [ -n "$holder" ] || fail "an earlier $kind command may still be running"
+        kill -0 "$holder" 2>/dev/null && fail "an earlier $kind command is still running"
+        previous=$(cat "$lock/commit" 2>/dev/null || true)
+        printf '%s\ncommand interrupted before its result was recorded\n@@%s-exit 1\n' "$previous" "$kind" >"$result"
+        rm -rf "$lock"
+        if [ "$previous" = "$key" ]; then tail -n +2 "$result"; exit 0; fi
+        mkdir "$lock" 2>/dev/null || fail "another $kind command took the worktree"
+    fi
+    echo $$ >"$lock/pid"
+    printf '%s\n' "$key" >"$lock/commit"
+    trap 'rm -rf "$lock"' EXIT
+    trap 'exit 1' HUP INT TERM
+    log=$gitdir/$kind-output
+}
+save_result() {
+    {
+        printf '%s\n' "$key"
+        tail -n 30 "$log" | tail -c 4096
+        printf '\n@@%s-exit %s\n' "$kind" "$code"
+    } >"$result.tmp"
+    mv "$result.tmp" "$result" || fail 'cannot save the command result'
+    tail -n +2 "$result"
+}
+run_command() {
+    late=$gitdir/$kind-timeout
+    rm -f "$late"
+    if command -v ionice >/dev/null 2>&1; then
+        nice -n 19 ionice -c 3 sh -c "$command" sh "$commit" "$@" >"$log" 2>&1 </dev/null &
+    else
+        nice -n 19 sh -c "$command" sh "$commit" "$@" >"$log" 2>&1 </dev/null &
+    fi
+    pid=$!
+    (
+        sleep "$limit" &
+        echo $! >"$lock/sleep"
+        wait $!
+        if [ -d "$lock" ] && [ ! -f "$lock/done" ]; then
+            : >"$late"
+            pkill -KILL -P "$pid" 2>/dev/null || true
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    ) >/dev/null 2>&1 &
+    watch=$!
+    wait "$pid"
+    code=$?
+    : >"$lock/done"
+    sleeper=$(cat "$lock/sleep" 2>/dev/null || true)
+    [ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null || true
+    kill "$watch" 2>/dev/null || true
+    if [ -f "$late" ]; then
+        printf '\ncommand timed out after %s seconds\n' "$limit" >>"$log"
+        code=124
+    fi
+    save_result
+}
+"#;
+
 const SCRIPT: &str = r#"checkout=$1
 path=$2
 commit=$3
@@ -21,65 +90,10 @@ if ! worktree_of "$checkout" "$path"; then
 fi
 cd "$path" || fail 'cannot enter the after-merge worktree'
 gitdir=$(git rev-parse --absolute-git-dir) || fail 'cannot find the worktree metadata'
-result=$gitdir/after-merge-result
-if [ -f "$result" ] && [ "$(head -n 1 "$result")" = "$commit" ]; then
-    tail -n +2 "$result"
-    exit 0
-fi
-lock=$gitdir/after-merge-running
-if ! mkdir "$lock" 2>/dev/null; then
-    holder=$(cat "$lock/pid" 2>/dev/null || true)
-    [ -n "$holder" ] || fail 'an earlier after-merge command may still be running'
-    kill -0 "$holder" 2>/dev/null && fail 'an earlier after-merge command is still running'
-    previous=$(cat "$lock/commit" 2>/dev/null || true)
-    printf '%s\ncommand interrupted before its result was recorded\n@@after-merge-exit 1\n' "$previous" >"$result"
-    rm -rf "$lock"
-    if [ "$previous" = "$commit" ]; then tail -n +2 "$result"; exit 0; fi
-    mkdir "$lock" 2>/dev/null || fail 'another after-merge command took the worktree'
-fi
-echo $$ >"$lock/pid"
-printf '%s\n' "$commit" >"$lock/commit"
-trap 'rm -rf "$lock"' EXIT
-trap 'exit 1' HUP INT TERM
+begin_command after-merge "$commit"
 run 'checkout the merged commit' git checkout --quiet --force --detach "$commit"
 run 'clean the after-merge worktree' git clean -fdq
-log=$gitdir/after-merge-output
-late=$gitdir/after-merge-timeout
-rm -f "$late"
-if command -v ionice >/dev/null 2>&1; then
-    nice -n 19 ionice -c 3 sh -c "$command" sh "$commit" >"$log" 2>&1 </dev/null &
-else
-    nice -n 19 sh -c "$command" sh "$commit" >"$log" 2>&1 </dev/null &
-fi
-pid=$!
-(
-    sleep "$limit" &
-    echo $! >"$lock/sleep"
-    wait $!
-    if [ -d "$lock" ] && [ ! -f "$lock/done" ]; then
-        : >"$late"
-        pkill -KILL -P "$pid" 2>/dev/null || true
-        kill -KILL "$pid" 2>/dev/null || true
-    fi
-) >/dev/null 2>&1 &
-watch=$!
-wait "$pid"
-code=$?
-: >"$lock/done"
-sleeper=$(cat "$lock/sleep" 2>/dev/null || true)
-[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null || true
-kill "$watch" 2>/dev/null || true
-if [ -f "$late" ]; then
-    printf '\ncommand timed out after %s seconds\n' "$limit" >>"$log"
-    code=124
-fi
-{
-    printf '%s\n' "$commit"
-    tail -n 30 "$log" | tail -c 4096
-    printf '\n@@after-merge-exit %s\n' "$code"
-} >"$result.tmp"
-mv "$result.tmp" "$result"
-tail -n +2 "$result"
+run_command
 "#;
 
 fn program(
@@ -91,7 +105,7 @@ fn program(
     minutes: u64,
 ) -> Program {
     let mut program = crate::prepare::script(
-        SCRIPT,
+        &format!("{COMMAND}{SCRIPT}"),
         &[
             checkout,
             path,

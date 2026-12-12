@@ -580,6 +580,20 @@ project prefix. File contents are not kept by this read. With no reviewer sessio
 opened paths and elapsed time are unread. These facts appear in the reviewer brief,
 issue status and thread, and follow the existing retention of review events and rounds.
 
+## Checks before merges
+
+The runner sends the issue id, reviewed commit, command, timeout and checkout and worktree
+paths to the machine named by the merge stage's `on`, or runs locally
+when `on` is absent. The command uses that machine's credentials and may send data to
+services it calls. The `merge-check` worktree's Git metadata keeps the latest output until
+another run replaces it and a result for each issue and pair of commits until the worktree
+is removed.
+
+The project record keeps the issue and pull request head being checked and, on success,
+the default branch head that passed. The event log keeps both commits, the result and
+the last 30 lines of output, capped at 4 KiB. A failed check also puts that output tail
+in a result note on the issue. The note has the same readers as other issue notes.
+
 ## Commands after merges
 
 The project record keeps the running and newest waiting merge commits, their commands,

@@ -31,6 +31,7 @@ pub mod limit;
 pub mod links;
 pub mod machine;
 mod main_red;
+pub mod merge_check;
 pub mod milestone_run;
 pub mod model;
 mod moves;

@@ -1430,6 +1430,9 @@ pub struct Project {
     /// names one.
     #[serde(default)]
     pub listed: (String, String),
+    /// The issue checking its change or waiting to merge it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_check: Option<crate::merge_check::MergeCheck>,
     /// The running, waiting and failed commands after merges.
     #[serde(default, skip_serializing_if = "crate::after_merge::Queue::is_empty")]
     pub after_merge: crate::after_merge::Queue,

@@ -311,6 +311,38 @@ fn stage_agents_use_valid_stage_values_below_issue_choices_and_escalation() {
 
 #[test]
 fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_set() {
+    let default = parse(DEFAULT_FLOW).unwrap();
+    assert!(default.unread.is_empty());
+    assert!(default.merge_check().is_none());
+    let file = "[[stage]]\nname = 'land'\nmerge = true\ncheck = 'make check'\nchek = 'x'\n";
+    let flow = parse(file).unwrap();
+    assert_eq!(flow.unread, [("land".into(), "chek".into())]);
+    assert_eq!(
+        flow.merge_check(),
+        Some(Run {
+            command: "make check".into(),
+            on: MachineId::new(crate::world::LOCAL),
+            timeout_minutes: 60,
+        })
+    );
+    let custom = parse(&format!("{file}on = 'morpork'\ntimeout_minutes = 7")).unwrap();
+    assert_eq!(custom.merge_check().unwrap().on, MachineId::new("morpork"));
+    assert_eq!(custom.merge_check().unwrap().timeout_minutes, 7);
+    for invalid in ["on = ''", "timeout_minutes = 0", "timeout_minutes = '7'"] {
+        assert!(parse(&format!("{file}{invalid}")).is_err(), "{invalid}");
+    }
+    assert!(parse(&file.replace("make check", " ")).is_err());
+    let mut w = watch(None);
+    w.groups.clear();
+    w.apply(&read(&[(FILE.into(), file.into())]));
+    assert_eq!(w.flow_of(&ankh()).0, flow);
+    let problems = w.project_file_problems();
+    assert!(
+        matches!(&problems[..], [(path, why)] if path.contains(FILE) && why.contains("stage land") && why.contains("chek")),
+        "{problems:?}"
+    );
+    w.apply(&read(&[(FILE.into(), DEFAULT_FLOW.into())]));
+    assert!(w.project_file_problems().is_empty());
     let mut w = watch(None);
     stage_agents(&mut w);
     let group = &w.groups[&GroupId::new("watch")];
