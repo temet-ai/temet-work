@@ -226,28 +226,31 @@ fn temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_w
  {
     let own = world_with(None, &own_stage_files());
     let bare = world_with(None, &BTreeMap::new());
+    let roles = [
+        Role::Refiner,
+        Role::Author,
+        Role::Reviewer,
+        Role::Arbiter,
+        Role::Investigator,
+    ];
+    let own_briefs: BTreeMap<_, _> = roles.map(|role| (role, brief(&own, role))).into();
+    let bare_briefs: BTreeMap<_, _> = roles.map(|role| (role, brief(&bare, role))).into();
     for (role, said) in stage_texts() {
-        let theirs = brief(&own, role);
+        let theirs = &own_briefs[&role];
         assert!(theirs.contains(said), "{role:?} has {said}:\n{theirs}");
         assert!(
             !theirs.contains(temet_work_core::flow::ON_DEFAULT),
             "{theirs}"
         );
-        for other in [
-            Role::Refiner,
-            Role::Author,
-            Role::Reviewer,
-            Role::Arbiter,
-            Role::Investigator,
-        ] {
+        for other in roles {
             assert!(
-                !brief(&bare, other).contains(said),
+                !bare_briefs[&other].contains(said),
                 "a project without a stage file: the {other:?}'s brief holds {said}"
             );
         }
     }
     for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
-        let theirs = brief(&bare, role);
+        let theirs = &bare_briefs[&role];
         assert!(
             theirs.contains(temet_work_core::flow::ON_DEFAULT),
             "{role:?}:\n{theirs}"
@@ -380,8 +383,8 @@ fn temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage(
     assert_eq!(flow.instruction(Role::Reviewer, &agents), expected.trim());
 }
 
-/// Each line of a Rust file under `dir` outside its tests that holds `text`.
-fn outside_tests(dir: &Path, text: &str, out: &mut Vec<String>) {
+/// Each line of a Rust file under `dir` outside its tests that holds one of `texts`.
+fn outside_tests(dir: &Path, texts: &[&str], out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -394,7 +397,7 @@ fn outside_tests(dir: &Path, text: &str, out: &mut Vec<String>) {
             {
                 continue;
             }
-            outside_tests(&path, text, out);
+            outside_tests(&path, texts, out);
             continue;
         }
         let name = path.to_string_lossy();
@@ -406,20 +409,21 @@ fn outside_tests(dir: &Path, text: &str, out: &mut Vec<String>) {
         };
         let code = body.split("#[cfg(test)]").next().unwrap_or_default();
         for (n, line) in code.lines().enumerate() {
-            if line.contains(text) {
-                out.push(format!("{name}:{}", n + 1));
+            for text in texts {
+                if line.contains(text) {
+                    out.push(format!("{name}:{}: {text}", n + 1));
+                }
             }
         }
     }
 }
 
 fn the_moved_texts_are_in_no_rust_outside_tests() {
-    for text in ["force-with-lease", "File no issue for a defect"] {
-        let mut found = Vec::new();
-        outside_tests(&root().join("crates"), text, &mut found);
-        outside_tests(&root().join("src"), text, &mut found);
-        assert!(found.is_empty(), "{text}: {found:?}");
-    }
+    let texts = ["force-with-lease", "File no issue for a defect"];
+    let mut found = Vec::new();
+    outside_tests(&root().join("crates"), &texts, &mut found);
+    outside_tests(&root().join("src"), &texts, &mut found);
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
