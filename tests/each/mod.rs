@@ -6,7 +6,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub fn run(cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| catch_unwind(AssertUnwindSafe(case)).is_err())
+        .filter(|(name, case)| {
+            let began = std::time::Instant::now();
+            let result = catch_unwind(AssertUnwindSafe(case));
+            eprintln!("check: {name} took {} ms", began.elapsed().as_millis());
+            result.is_err()
+        })
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "failed cases: {failed:?}");
