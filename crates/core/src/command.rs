@@ -129,6 +129,17 @@ pub enum Command {
         /// The group.
         group: GroupId,
     },
+    /// Closed issues of one milestone in a project over the last `days` 24-hour
+    /// periods, as compact JSON rows.
+    ClosedMilestone {
+        /// The project.
+        project: ProjectId,
+        /// The milestone's number.
+        milestone: u64,
+        /// How many 24-hour periods before the daemon's request time to include.
+        #[serde(default = "crate::closed::default_days")]
+        days: u64,
+    },
     /// What an agent's terminal shows now.
     Screen {
         /// The agent.
@@ -1213,6 +1224,7 @@ impl Command {
             | Self::AddProject { .. }
             | Self::Machine { .. }
             | Self::Closed { .. }
+            | Self::ClosedMilestone { .. }
             | Self::Screen { .. }
             | Self::ProjectOf { .. }
             | Self::Offers { .. }
@@ -2505,6 +2517,15 @@ impl World {
                 if !self.groups.contains_key(group) {
                     return Err(format!("there is no group {group}"));
                 }
+                return Ok(None);
+            }
+            Command::ClosedMilestone {
+                project,
+                milestone,
+                days,
+            } => {
+                crate::closed::cutoff_ms(self.clock.now_ms, *milestone, *days)?;
+                self.tracker_repo(project)?;
                 return Ok(None);
             }
             Command::File { .. } => {

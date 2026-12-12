@@ -49,6 +49,8 @@ temet-work replay --cases PROJECT[:holdout] --stage STAGE --variant FILE --budge
                                             --runner herdr|tmux, --asked-by person|gate:ID,
                                             --chain (also every stage after STAGE)
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
+temet-work closed PROJECT --milestone M [--days N]
+                                            closed issues in milestone M of PROJECT over the last N 24-hour days (default 7), as JSON
 temet-work resume-agent AGENT               a person's: resume an ended session on its original machine
 temet-work screen AGENT                     what an agent's terminal shows now
 temet-work change ISSUE [PROJECT] [--by-commit|--json]
@@ -886,6 +888,92 @@ fn refine(args: &[String]) -> Result<Command, String> {
     })
 }
 
+/// Reads `closed GROUP` or `closed PROJECT --milestone M [--days N]`.
+fn closed_command(args: &[String]) -> Result<Command, String> {
+    let mut positional = Vec::new();
+    let mut milestone: Option<String> = None;
+    let mut days: Option<String> = None;
+    let mut it = args.iter().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--milestone" => {
+                if milestone.is_some() {
+                    return Err("--milestone may be given once".into());
+                }
+                let value = it
+                    .next()
+                    .ok_or_else(|| "--milestone needs a number".to_string())?;
+                milestone = Some(value.clone());
+            }
+            "--days" => {
+                if days.is_some() {
+                    return Err("--days may be given once".into());
+                }
+                let value = it
+                    .next()
+                    .ok_or_else(|| "--days needs a number".to_string())?;
+                days = Some(value.clone());
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "closed takes GROUP or PROJECT --milestone M [--days N], not {other}\n\n{USAGE}"
+                ));
+            }
+            _ => positional.push(arg.clone()),
+        }
+    }
+    if milestone.is_none() && days.is_none() {
+        return match positional.as_slice() {
+            [group] => Ok(Command::Closed {
+                group: GroupId::new(group),
+            }),
+            [] => Err(format!("missing GROUP\n\n{USAGE}")),
+            [_, extra, ..] => Err(format!(
+                "closed takes one GROUP, not also {extra}\n\n{USAGE}"
+            )),
+        };
+    }
+    let Some(raw_milestone) = milestone else {
+        return Err(format!("--days requires --milestone M\n\n{USAGE}"));
+    };
+    let project = match positional.as_slice() {
+        [project] => ProjectId::new(project),
+        [] => return Err(format!("missing PROJECT\n\n{USAGE}")),
+        [_, extra, ..] => {
+            return Err(format!(
+                "closed takes one PROJECT with --milestone, not also {extra}\n\n{USAGE}"
+            ));
+        }
+    };
+    let milestone = raw_milestone
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("--milestone takes a positive number, not {raw_milestone:?}"))?;
+    let days = match days {
+        Some(raw) => {
+            let parsed = raw
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| format!("--days takes a positive number, not {raw:?}"))?;
+            if parsed
+                .checked_mul(temet_work_core::closed::DAY_MS)
+                .is_none()
+            {
+                return Err(format!("--days {parsed} is too large to represent"));
+            }
+            parsed
+        }
+        None => temet_work_core::closed::DEFAULT_DAYS,
+    };
+    Ok(Command::ClosedMilestone {
+        project,
+        milestone,
+        days,
+    })
+}
+
 /// Reads the arguments after the program name into a request. `by` is the
 /// agent sending it; `read` reads a file. The request carries no secret: the
 /// caller adds the one in [`SECRET_VAR`].
@@ -920,6 +1008,12 @@ pub fn request_in_session(
             return Err(json_refused());
         }
         return Ok(Request::new(by, refine(args)?));
+    }
+    if args.first().is_some_and(|a| a == "closed") {
+        if has_json(args) {
+            return Err(json_refused());
+        }
+        return Ok(Request::new(by, closed_command(args)?));
     }
     let (args, guard, client_id) = if matches!(
         args.first().map(String::as_str),
@@ -1138,9 +1232,6 @@ pub fn request_in_session(
                 None => return Err("missing PROJECT".into()),
             }
         }
-        "closed" => Command::Closed {
-            group: GroupId::new(arg(1, "GROUP")?),
-        },
         "screen" => Command::Screen {
             agent: AgentId::new(arg(1, "AGENT")?),
         },
@@ -2637,8 +2728,54 @@ pub(crate) mod tests {
                 group: GroupId::new("watch")
             })
         );
+        assert_eq!(
+            read("closed watch --milestone 2"),
+            Ok(Command::ClosedMilestone {
+                project: ProjectId::new("watch"),
+                milestone: 2,
+                days: temet_work_core::closed::DEFAULT_DAYS,
+            })
+        );
+        assert_eq!(
+            read("closed watch --milestone 2 --days 10"),
+            Ok(Command::ClosedMilestone {
+                project: ProjectId::new("watch"),
+                milestone: 2,
+                days: 10,
+            })
+        );
+        assert_eq!(
+            read("closed --milestone 2 --days 3 watch"),
+            Ok(Command::ClosedMilestone {
+                project: ProjectId::new("watch"),
+                milestone: 2,
+                days: 3,
+            })
+        );
         assert!(read("closed").is_err_and(|e| e.contains("missing GROUP")));
+        for bad in [
+            "closed watch extra",
+            "closed watch --milestone",
+            "closed watch --milestone 0",
+            "closed watch --milestone two",
+            "closed watch --milestone -1",
+            "closed watch --milestone 2 --days",
+            "closed watch --milestone 2 --days 0",
+            "closed watch --milestone 2 --days -3",
+            "closed watch --milestone 2 --days abc",
+            "closed watch --milestone 2 --days 999999999999999",
+            "closed watch --days 10",
+            "closed --milestone 2",
+            "closed watch --milestone 2 --milestone 3",
+            "closed watch --milestone 2 --days 3 --days 7",
+            "closed watch --milestone 2 extra",
+            "closed watch --unknown 1",
+            "closed watch --milestone 2 --json",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
         assert!(USAGE.contains("\ntemet-work closed GROUP "));
+        assert!(USAGE.contains("\ntemet-work closed PROJECT --milestone M [--days N]\n"));
     }
 
     fn json_asks_for_data_and_is_refused_on_commands_without_a_data_form() {

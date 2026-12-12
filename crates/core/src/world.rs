@@ -3492,6 +3492,51 @@ impl World {
             })
     }
 
+    /// Resolves `project` or an area with its own tracker to `(tracker, OWNER/NAME)`.
+    pub fn tracker_repo(&self, project: &ProjectId) -> Result<(String, String), String> {
+        let resolved = if let Some(p) = self.projects.get(project) {
+            if !p.tracker.is_empty() && !p.name.is_empty() {
+                Some((p.tracker.clone(), p.name.clone()))
+            } else {
+                self.areas
+                    .values()
+                    .find(|a| {
+                        a.projects.contains(&p.id)
+                            && !a.tracker.is_empty()
+                            && !a.tracker_name.is_empty()
+                    })
+                    .map(|a| (a.tracker.clone(), a.tracker_name.clone()))
+            }
+        } else if let Some(a) = self.areas.get(project) {
+            (!a.tracker.is_empty() && !a.tracker_name.is_empty())
+                .then(|| (a.tracker.clone(), a.tracker_name.clone()))
+        } else {
+            let mut known: Vec<String> = self
+                .projects
+                .keys()
+                .chain(self.areas.keys())
+                .map(ToString::to_string)
+                .collect();
+            known.sort();
+            known.dedup();
+            return Err(format!(
+                "there is no project {project}; the projects are: {}",
+                if known.is_empty() {
+                    "none".to_string()
+                } else {
+                    known.join(", ")
+                }
+            ));
+        };
+        let Some((tracker, name)) = resolved else {
+            return Err(format!("project {project} has no tracker repository"));
+        };
+        if let Some(why) = crate::write::repo_refusal(&format!("{tracker}:{name}")) {
+            return Err(format!("project {project}'s tracker repository: {why}"));
+        }
+        Ok((tracker, name))
+    }
+
     /// Whether `agent`'s issue waits on it to finish its step: a refiner while refining, an author
     /// while worked on, a reviewer that heard its round, an arbiter with the arbiter, an investigator
     /// until done; never once approved, over for good ([`Self::over_for_good`]), paused, stopped or taken off by a person, or for an investigator while the daemon is held.

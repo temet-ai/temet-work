@@ -1368,6 +1368,49 @@ impl Part for Mirrors {
     }
 
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
+        if let Command::ClosedMilestone {
+            project,
+            milestone,
+            days,
+        } = command
+        {
+            let now_ms = world.clock.now_ms;
+            let cutoff_ms = match temet_work_core::closed::cutoff_ms(now_ms, *milestone, *days) {
+                Ok(cutoff) => cutoff,
+                Err(why) => return Some(Err(why)),
+            };
+            let (tracker, tracker_repo) = match world.tracker_repo(project) {
+                Ok(pair) => pair,
+                Err(why) => return Some(Err(why)),
+            };
+            let qualified = format!("{tracker}:{tracker_repo}");
+            let Some((i, name)) = self.service(&qualified) else {
+                return Some(Err(format!("no service in this build holds {qualified}")));
+            };
+            let service = Arc::clone(&self.services[i]);
+            let (milestone, days) = (*milestone, *days);
+            return Some(Ok(Answer::Future(Box::pin(async move {
+                let rows = service
+                    .closed_rows(&name, milestone, cutoff_ms)
+                    .await
+                    .map_err(|f| f.why)?;
+                let candidates = rows
+                    .into_iter()
+                    .map(|row| temet_work_core::closed::Candidate {
+                        repo: name.clone(),
+                        number: row.number,
+                        title: row.title,
+                        milestone: row.milestone,
+                        state: row.state,
+                        is_pull_request: false,
+                        closed_at: row.closed_at,
+                        updated_at: row.updated_at,
+                    });
+                let selected =
+                    temet_work_core::closed::select(&name, milestone, days, now_ms, candidates)?;
+                serde_json::to_string(&selected).map_err(|e| e.to_string())
+            }))));
+        }
         let repo = match command {
             Command::Repo { repo } | Command::Pull { repo, .. } => repo,
             _ => return None,
