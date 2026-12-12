@@ -801,6 +801,7 @@
   "in_process": [
     "id",
     "channel",
+    "changes",
     "blocks",
     "kept",
     "seed",
@@ -814,5 +815,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.6"
+  "version": "1.7"
 }

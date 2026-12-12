@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use temet_work_core::host::Job;
 use temet_work_core::{Batch, Loaded, Reply, Work};
-use tokio::sync::{Semaphore, broadcast, mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::daemon::{Input, answer};
 use crate::retry::Retry;
@@ -644,7 +644,7 @@ pub struct Writer {
     /// Where each kept batch's snapshot goes.
     pub(crate) snapshots: Arc<watch::Sender<Option<Arc<temet_work_core::follow::Snapshot>>>>,
     /// The news every follower hears of a kept batch's events.
-    pub(crate) news: broadcast::Sender<Arc<str>>,
+    pub(crate) news: crate::daemon::News,
     pub(crate) progress: crate::progress::Feed,
     /// The newest generation whose commit failed, with why: its batches, and
     /// older ones, are dropped.
@@ -889,6 +889,16 @@ async fn read_history(
             }
             text::notes_page(&page.rows, &again, page.next)
         }
+        Command::Changes {
+            project,
+            after,
+            kind,
+        } => as_json(
+            &store
+                .repository_changes(project.clone(), after.clone(), *kind)
+                .await
+                .map_err(err)?,
+        )?,
         Command::Timeline {
             issue,
             before,

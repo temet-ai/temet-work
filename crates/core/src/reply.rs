@@ -23,6 +23,10 @@ pub enum ConflictCode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    /// One committed change in a followed project.
+    RepositoryChange {
+        change: Box<crate::repository_change::Change>,
+    },
     /// Done; the text says what changed, holds the state for `status`, or is
     /// the build the daemon was asked for.
     Done {
@@ -177,6 +181,9 @@ impl Reply {
 /// written; a record set or removed; a text kept, without its text.
 pub fn news(event: &crate::Event) -> Option<Reply> {
     match event {
+        crate::Event::RepositoryChanged { change } => Some(Reply::RepositoryChange {
+            change: change.clone(),
+        }),
         crate::Event::WorkflowSet { workflow } => Some(Reply::Workflow {
             workflows: vec![workflow.clone()],
         }),

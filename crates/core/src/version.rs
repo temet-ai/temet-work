@@ -287,6 +287,8 @@ impl Command {
             | Self::Health
             | Self::ReportProblem { .. }
             | Self::Timeline { .. }
+            | Self::Changes { .. }
+            | Self::Emit { .. }
             | Self::Runs { .. }
             | Self::Scores { .. }
             | Self::BuildCases { .. }

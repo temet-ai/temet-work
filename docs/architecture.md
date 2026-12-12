@@ -943,13 +943,23 @@ REST API's. The task waits on the stream, on a stop its last follower sends as i
 the idle deadline at once, so it does nothing until one of them comes. It connects again after
 a drop, waiting from 1 s up to a minute, and starts again from 1 s only after a connection
 carried more than its first event or lasted 30 s, so a channel that accepts and closes at once
-is not asked every second. It checks each delivery's `X-Hub-Signature-256`
-against the repository's secret, from a file only its owner may read, over the body as the
-channel carries it, which smee keeps byte for byte. A delivery only wakes a read: of its payload
-only the event, the repository, the pull request numbers it names and whether it pushed to or
-ran CI on the default branch are used, to choose what to read, and the read asks the REST API as the timer
-does. Each service turns deliveries into what its part needs (`tracker::Channel`,
-`codehost::Channel`) and calls the part's wake.
+is not asked every second. When the repository has a secret, the channel checks
+`X-Hub-Signature-256` over the original body. Each service takes the accepted
+deliveries for a repository once and wakes its part as shown below. The tracker
+takes issue changes. The code host takes pushes, pull requests and check runs.
+
+The project claimant reconciles those deliveries with observations from the
+existing tracker, review, default-branch check and Git reads. Each read carries
+its source and the project's observation sequence at the start. A read cannot
+replace a newer observation of the same subject. The claimant commits
+`RepositoryChanged` with the baseline and delivery IDs needed to recognize a
+repeat. A delivered branch push with two usable endpoints gets one comparison
+through the shared client, limited to the first page of 100 commits.
+
+Project followers receive each committed change separately from the summary
+snapshot. The store resolves a history cursor by project and change ID, then
+filters by kind and reads in project stream order (`docs/commands.md`, “Repository
+changes”).
 
 | Delivery | Wakes |
 |---|---|
@@ -971,8 +981,8 @@ enters review or a new round while it is connected is read once, since its deliv
 come before. When the channel drops, the timers run again. The part whose service says it reports
 a channel's state (`Channel::reports`: of GitHub's two, the first to follow the repository)
 reports it when its service's differs from the world's (`Event::ChannelChanged`: connected, lost
-or off), so each change is logged once, and the view carries it. The deliveries themselves are not events: they change nothing the loop
-holds until the read they wake reports. With the channel connected and nothing changing, an
+or off), so each change is logged once, and the view carries it. The work loop still acts on the results
+of the reads each delivery wakes. With the channel connected and nothing changing, an
 hour makes no request (`tests/quiet_hour.rs`).
 
 ## How parts meet

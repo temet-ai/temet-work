@@ -358,7 +358,11 @@ fn host_on_trackers(
 
 fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
     let (mut host, _) = host();
-    assert_eq!(host.advance(0), Ok(1), "one issue synced");
+    assert_eq!(
+        host.advance(0),
+        Ok(2),
+        "one issue synced and its baseline recorded"
+    );
     let issue = IssueId::new("ankh", "1");
     assert_eq!(host.world().issues[&issue].stage, Stage::Refining);
     let refiner = &host.world().agents[&AgentId::new("refiner-1")];
@@ -927,7 +931,11 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
         matches!(&held, Reply::Done { text } if text.starts_with("held: no issue is taken")),
         "{held:?}"
     );
-    assert_eq!(host.advance(0), Ok(1), "the tracker still syncs");
+    assert_eq!(
+        host.advance(0),
+        Ok(2),
+        "the tracker still syncs and sets its baseline"
+    );
     host.advance(60_000).expect("advance");
     let issue = IssueId::new("ankh", "1");
     assert_eq!(host.world().issues[&issue].stage, Stage::New, "not taken");
@@ -4248,8 +4256,11 @@ agent = "clerk"
             "at once, before any sync"
         );
         let before = kept(&host).len();
-        assert_eq!(host.advance(60_000), Ok(0), "the next sync finds the link");
-        assert_eq!(kept(&host).len(), before);
+        assert_eq!(host.advance(60_000), Ok(1), "the next sync finds the link");
+        assert!(
+            matches!(&kept(&host)[before..], [Event::RepositoryObserved { .. }]),
+            "only the new issue's baseline"
+        );
         assert_eq!(
             ask(&mut host, depend(&["1"])),
             Reply::Done {
@@ -4359,9 +4370,12 @@ agent = "clerk"
         }));
 
         let before = kept(&host).len();
-        assert_eq!(host.advance(60_000), Ok(0), "no events from the sync");
+        assert_eq!(host.advance(60_000), Ok(1), "one observation from the sync");
         assert_eq!(starts_on(&host, &filed), 1);
-        assert_eq!(kept(&host).len(), before, "nothing logged");
+        assert!(
+            matches!(&kept(&host)[before..], [Event::RepositoryObserved { .. }]),
+            "no second filing"
+        );
 
         let again = ask(
             &mut host,

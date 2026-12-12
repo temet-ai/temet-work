@@ -46,6 +46,7 @@ pub enum ObjectKey {
     Area(ProjectId),
     /// What a project's own file said ([`World::project_files`]).
     ProjectFile(ProjectId),
+    RepositoryFeed(ProjectId),
     /// The open milestones a project's or area's tracker last listed.
     Milestones(ProjectId),
     /// A project's channel.
@@ -161,6 +162,7 @@ pub enum Object {
     Area(Area),
     /// [`ObjectKey::ProjectFile`].
     ProjectFile(ProjectFileState),
+    RepositoryFeed(crate::repository_change::Feed),
     /// [`ObjectKey::Milestones`].
     Milestones(BTreeMap<MilestoneId, Option<String>>),
     /// [`ObjectKey::Channel`].
@@ -529,6 +531,7 @@ impl World {
             mirror_marks: _,
             plain_models: _,
             project_files: _,
+            repository_feeds: _,
             ignored_keys: _,
             milestones: _,
             updated: _,
@@ -613,6 +616,12 @@ impl World {
         });
         each(&self.areas, &mut o, |k, v| {
             (ObjectKey::Area(k.clone()), Object::Area(v.clone()))
+        });
+        each(&self.repository_feeds, &mut o, |k, v| {
+            (
+                ObjectKey::RepositoryFeed(k.clone()),
+                Object::RepositoryFeed(v.clone()),
+            )
         });
         each(&self.project_files, &mut o, |k, v| {
             (
@@ -821,6 +830,9 @@ impl World {
                 }
                 (ObjectKey::Area(k), Object::Area(v)) => {
                     w.areas.insert(k, v);
+                }
+                (ObjectKey::RepositoryFeed(k), Object::RepositoryFeed(v)) => {
+                    w.repository_feeds.insert(k, v);
                 }
                 (ObjectKey::ProjectFile(k), Object::ProjectFile(v)) => {
                     w.project_files.insert(k, v);
@@ -1124,6 +1136,13 @@ impl Snapshot {
             &now.areas,
             |k| ObjectKey::Area(k.clone()),
             |v| Object::Area(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.repository_feeds,
+            &now.repository_feeds,
+            |k| ObjectKey::RepositoryFeed(k.clone()),
+            |v| Object::RepositoryFeed(v.clone()),
         );
         walk(
             &mut c,

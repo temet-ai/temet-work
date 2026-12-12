@@ -351,6 +351,25 @@ fn syncs_on(event: &str) -> bool {
     EVENTS.contains(&event)
 }
 
+fn ticket_change(d: crate::channel::Delivery) -> Option<::tracker::feed::IssueNotice> {
+    use ::tracker::feed::{Delivery, IssueNotice};
+    if d.event != "issues" {
+        return None;
+    }
+    let item = d.change?;
+    if item["kind"] == "unlabelled" {
+        return Some(IssueNotice::Removed {
+            id: d.id,
+            number: item["number"].as_str()?.into(),
+            label: item["label"].as_str()?.into(),
+        });
+    }
+    Some(IssueNotice::Change(Delivery {
+        id: d.id,
+        detail: serde_json::from_value(item).ok()?,
+    }))
+}
+
 impl Channel for Deliveries {
     fn follow(&self, project: &str, url: &str) {
         self.0.follow(WHO, project, url);
@@ -362,6 +381,11 @@ impl Channel for Deliveries {
             connected: news.connected,
             connects: news.connects,
             changed: news.deliveries.iter().any(|d| syncs_on(&d.event)),
+            changes: news
+                .deliveries
+                .into_iter()
+                .filter_map(ticket_change)
+                .collect(),
             refused: news.refused,
         }
     }
@@ -376,6 +400,12 @@ impl Channel for Deliveries {
 }
 
 impl Tracker for GitHub {
+    fn changes(&self) -> ::tracker::feed::Offers {
+        ::tracker::feed::Offers {
+            reads: ::tracker::feed::ISSUES,
+            channel: ::tracker::feed::ISSUES,
+        }
+    }
     fn id(&self) -> &'static str {
         "github"
     }

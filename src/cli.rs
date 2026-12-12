@@ -24,6 +24,8 @@ temet-work tell ISSUE ROLE -                an agent's: sends a message to the a
                                             text on standard input; it arrives once that agent's turn
                                             ends, and an ended one is resumed to read it
 temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
+temet-work changes PROJECT [--after ID] [--kind KIND]           one page of committed repository changes
+temet-work emit PROJECT KIND KEY=VALUE...                      a person records a repository change
 temet-work thread ISSUE [--after N|--json [--before N]]         the issue's recorded activity (also: timeline)
 temet-work brief print ISSUE [--stage S] [--json]  what each stage of the issue's workflow tells a session, each
                                             part with its source, read from this checkout's instruction files
@@ -993,6 +995,31 @@ pub fn request_in_session(
                 after,
             }
         }
+        "changes" => {
+            let (rest, after) = take(args, "--after")?;
+            let (rest, kind) = take(&rest, "--kind")?;
+            let [_, project] = rest.as_slice() else {
+                return Err("changes needs PROJECT [--after ID] [--kind KIND]".into());
+            };
+            let kind = kind
+                .as_deref()
+                .map(temet_work_core::repository_change::Kind::parse)
+                .transpose()?;
+            Command::Changes {
+                project: ProjectId::new(project),
+                after,
+                kind,
+            }
+        }
+        "emit" => {
+            let [_, project, kind, fields @ ..] = args else {
+                return Err("emit needs PROJECT KIND KEY=VALUE...".into());
+            };
+            Command::Emit {
+                project: ProjectId::new(project),
+                detail: temet_work_core::repository_change::Detail::parse(kind, fields)?,
+            }
+        }
         "thread" | "timeline" | "decisions" => {
             let (rest, after) = take(args, "--after")?;
             let (rest, before) = take(&rest, "--before")?;
@@ -1449,6 +1476,22 @@ pub(crate) mod tests {
 
     #[test]
     fn the_reads_and_a_bad_command_line_are_parsed_as_they_are_sent() {
+        use temet_work_core::repository_change::{Detail, Kind};
+        let parse = |s: &str| request(&args(s), None, no_files).map(|r| r.command);
+        assert!(
+            matches!(parse("emit watch opened number=12"), Ok(Command::Emit{detail:Detail::Opened(t),..}) if t.number == "12")
+        );
+        assert!(
+            matches!(parse("changes watch --after d-1 --kind labelled"), Ok(Command::Changes{after:Some(id),kind:Some(Kind::Labelled),..}) if id == "d-1")
+        );
+        for bad in [
+            "emit watch opened",
+            "emit watch opened number=1 number=2",
+            "emit watch opened number=1 body=unwanted",
+            "changes watch --kind bad",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
         for name in ["issue", "ci", "change", "timeline", "thread"] {
             let request = request(
                 &args(&format!("{name} ankh-morpork/watch#12 --json")),

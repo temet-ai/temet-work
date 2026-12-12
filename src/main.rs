@@ -144,6 +144,7 @@ fn main() -> ExitCode {
             | Reply::Leases { .. }
             | Reply::Heard { .. }
             | Reply::Version { .. }
+            | Reply::RepositoryChange { .. }
             | Reply::Progress { .. }
             | Reply::Changed { .. }
             | Reply::Health { .. }),

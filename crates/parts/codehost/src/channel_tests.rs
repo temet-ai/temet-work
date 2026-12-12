@@ -443,6 +443,7 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
         part.file_read(
             &w,
             FileRead {
+                observation: None,
                 project: project.clone(),
                 since: read::Since::Off,
                 read: Err("cannot reach the clacks".into()),
@@ -459,9 +460,11 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
     part.file_read(
         &w,
         FileRead {
+            observation: None,
             project: project.clone(),
             since: read::Since::Off,
             read: Ok(read::ProjectFileAt {
+                push: None,
                 commit: "abc123".into(),
                 file: None,
                 landed: None,
@@ -471,4 +474,353 @@ fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
     );
     assert!(part.files[&project].retry.is_none());
     assert!(part.problem().is_none());
+}
+
+fn publication(w: &mut World, events: Vec<Event>) -> Vec<feed::Change> {
+    let mut changes = Vec::new();
+    for event in events {
+        w.apply(&event);
+        if let Event::RepositoryChanged { change } = event {
+            changes.push(*change);
+        }
+    }
+    changes
+}
+
+fn movement(id: &str, branch: &str, before: &str, after: &str) -> feed::Delivery {
+    feed::Delivery {
+        id: id.into(),
+        detail: feed::Detail::Push(feed::Push {
+            branch: branch.into(),
+            before: before.repeat(40),
+            after: after.repeat(40),
+            commits: vec![],
+            complete: false,
+        }),
+    }
+}
+
+fn push_delivery() -> feed::Delivery {
+    movement("watch-push", "trunk", "a", "c")
+}
+
+#[test]
+fn compare_each_new_push_once_even_with_repeats_in_flight_and_after_restart() {
+    let mut w = world();
+    w.issues.clear();
+    let channel = Arc::new(FakeChannel::default());
+    let commits = vec!["b".repeat(40), "c".repeat(40)];
+    let host = FakeCodeHost {
+        channel: Some(channel.clone()),
+        range: Some(Ok(RangeRead {
+            commits: commits.clone(),
+            complete: true,
+        })),
+        ..Default::default()
+    };
+    let compared = host.compared.clone();
+    let build = || {
+        let mut part = CodeHosts::default();
+        part.add(Box::new(FakeCodeHost {
+            range: host.range.clone(),
+            channel: host.channel.clone(),
+            compared: host.compared.clone(),
+            ..Default::default()
+        }));
+        part
+    };
+    let mut part = build();
+    let _ = part.due(&w, 0);
+    channel.connect(REPO);
+    channel.base_moved(REPO);
+    channel.deliver(REPO, push_delivery());
+    channel.deliver(REPO, push_delivery());
+    let mut first = part.due(&w, 10);
+    assert_eq!(first.work.len(), 1);
+    channel.deliver(REPO, push_delivery());
+    assert!(part.due(&w, 20).work.is_empty());
+    let note = first.work.remove(0).wait();
+    let Outcome::Done { events, .. } = part.settled(note, &w, 30) else {
+        panic!("comparison did not settle")
+    };
+    let changes = publication(&mut w, events);
+    assert!(
+        matches!(&changes[..],[change] if change.id=="watch-push" && change.source==feed::Source::Channel &&
+        matches!(&change.detail,feed::Detail::Push(p) if p.complete && p.commits==commits && p.branch=="trunk"))
+    );
+    assert!(part.due(&w, 40).work.is_empty());
+    let mut again = build();
+    channel.deliver(REPO, push_delivery());
+    assert!(again.due(&w, 50).work.is_empty());
+    assert_eq!(
+        *compared.lock().expect("comparisons"),
+        [(REPO.into(), "a".repeat(40), "c".repeat(40))]
+    );
+}
+
+#[test]
+fn read_and_delivered_pushes_reconcile_by_branch_and_both_endpoints() {
+    let project = ProjectId::new("ankh");
+    let ab = movement("first", "trunk", "a", "b");
+    let bc = movement("next", "trunk", "b", "c");
+    let git = |w: &World, delivery: &feed::Delivery| -> Note {
+        let feed::Detail::Push(push) = &delivery.detail else {
+            unreachable!()
+        };
+        Box::new(FileRead {
+            observation: w.observation(&project, feed::Part::Code),
+            project: project.clone(),
+            since: read::Since::Off,
+            read: Ok(read::ProjectFileAt {
+                push: Some(push.clone()),
+                commit: push.after.clone(),
+                file: None,
+                landed: None,
+            }),
+        })
+    };
+    let settle = |part: &mut CodeHosts, w: &mut World, note| {
+        let Outcome::Done { events, .. } = part.settled(note, w, 30) else {
+            panic!("push did not settle")
+        };
+        publication(w, events)
+    };
+    for order in ["delayed", "git first", "compare first"] {
+        let mut w = world();
+        w.issues.clear();
+        let channel = Arc::new(FakeChannel::default());
+        let host = FakeCodeHost {
+            channel: Some(channel.clone()),
+            ..Default::default()
+        };
+        let compared = host.compared.clone();
+        let mut part = CodeHosts::default();
+        part.add(Box::new(host));
+        let _ = part.due(&w, 0);
+        part.files.entry(project.clone()).or_default().reading = true;
+        let read = git(&w, &ab);
+        let mut changes = vec![];
+        if order == "delayed" {
+            changes.extend(settle(&mut part, &mut w, read));
+            let next = git(&w, &bc);
+            changes.extend(settle(&mut part, &mut w, next));
+            w = World::from_loaded(w.objects(), BTreeMap::new());
+            channel.deliver(REPO, ab.clone());
+            let due = part.due(&w, 10);
+            assert!(due.work.is_empty());
+            assert!(publication(&mut w, due.events).is_empty());
+            assert!(compared.lock().unwrap().is_empty());
+            assert!(
+                changes
+                    .iter()
+                    .all(|c| c.source == feed::Source::Read && c.id.starts_with("read-"))
+            );
+        } else {
+            channel.deliver(REPO, ab.clone());
+            channel.deliver(REPO, bc.clone());
+            channel.deliver(REPO, movement("alias", "trunk", "a", "b"));
+            let mut due = part.due(&w, 10);
+            assert_eq!(due.work.len(), 1, "{order}");
+            assert!(publication(&mut w, due.events).is_empty());
+            channel.deliver(REPO, movement("waiting", "trunk", "a", "b"));
+            assert!(part.due(&w, 20).work.is_empty());
+            let compare = due.work.remove(0).wait();
+            let notes = if order == "git first" {
+                [read, compare]
+            } else {
+                [compare, read]
+            };
+            for note in notes {
+                changes.extend(settle(&mut part, &mut w, note));
+            }
+            let due = part.due(&w, 40);
+            assert!(due.work.is_empty(), "{order}");
+            assert!(publication(&mut w, due.events).is_empty(), "{order}");
+            assert!(w.delivered(&project, "waiting") && w.delivered(&project, "alias"));
+            assert!(w.delivered(&project, "next"));
+            assert_eq!(
+                *compared.lock().unwrap(),
+                [
+                    (REPO.into(), "a".repeat(40), "b".repeat(40)),
+                    (REPO.into(), "b".repeat(40), "c".repeat(40))
+                ],
+                "{order}"
+            );
+            assert_eq!(
+                changes[0].id.starts_with("read-"),
+                order == "git first",
+                "{order}"
+            );
+            assert_eq!(changes[1].id, "next", "{order}");
+        }
+        assert_eq!(changes.len(), 2, "{order}");
+        assert!(w.delivered(&project, "first"), "{order}");
+        for (change, expected) in changes.iter().zip([&ab, &bc]) {
+            let (feed::Detail::Push(p), feed::Detail::Push(want)) =
+                (&change.detail, &expected.detail)
+            else {
+                panic!("expected a push in {order}")
+            };
+            assert_eq!(
+                (&p.branch, &p.before, &p.after),
+                (&want.branch, &want.before, &want.after),
+                "{order}"
+            );
+        }
+        let sample = w.sample(&project, feed::Part::Code, None).unwrap();
+        assert_eq!(
+            sample.head("trunk"),
+            Some("c".repeat(40).as_str()),
+            "{order}"
+        );
+        if order == "delayed" {
+            channel.deliver(REPO, push_delivery());
+            channel.deliver(REPO, movement("side", "watch", "a", "c"));
+            let mut due = part.due(&w, 50);
+            assert_eq!(due.work.len(), 1);
+            let other = settle(&mut part, &mut w, due.work.remove(0).wait());
+            assert_eq!(other.len(), 2);
+            assert_eq!(compared.lock().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn repository_change_observations_reconcile() {
+    let project = ProjectId::new("ankh");
+    let check = feed::Check {
+        run: "727".into(),
+        head: "d".repeat(40),
+        branch: "trunk".into(),
+        name: "watch".into(),
+    };
+    for (known, channel_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut w = world();
+        let sample = |w: &World, finished: bool| {
+            let mut reads = changes::Reads::start(w, [&project]);
+            let (_, mut p) = pull("57");
+            if finished {
+                p.state = PullState::Merged;
+            }
+            reads.pull(
+                &project,
+                feed::Offers {
+                    reads: feed::CODE,
+                    channel: feed::CODE,
+                },
+                Observed {
+                    value: p,
+                    checks: if known {
+                        vec![
+                            ObservedRun {
+                                check: feed::Check {
+                                    run: "724".into(),
+                                    ..check.clone()
+                                },
+                                passed: Some(true),
+                            },
+                            ObservedRun {
+                                check: feed::Check {
+                                    run: "725".into(),
+                                    ..check.clone()
+                                },
+                                passed: Some(false),
+                            },
+                            ObservedRun {
+                                check: check.clone(),
+                                passed: finished.then_some(true),
+                            },
+                        ]
+                    } else {
+                        vec![ObservedRun {
+                            check: check.clone(),
+                            passed: Some(true),
+                        }]
+                    },
+                },
+            );
+            reads
+        };
+        if known {
+            let baseline = sample(&w, false).finish(&w);
+            assert!(publication(&mut w, baseline).is_empty());
+        }
+        let stale = sample(&w, false);
+        let delivered = |w: &World| {
+            let mut s = w.sample(&project, feed::Part::Code, None).expect("project");
+            for (id, detail) in [
+                (
+                    "pull",
+                    feed::Detail::Merged {
+                        number: "57".into(),
+                    },
+                ),
+                ("check", feed::Detail::CheckPassed(check.clone())),
+            ] {
+                s.delivery(&feed::Delivery {
+                    id: id.into(),
+                    detail,
+                });
+            }
+            s.finish()
+        };
+        let first = if channel_first {
+            delivered(&w)
+        } else {
+            sample(&w, true).finish(&w)
+        };
+        let mut public = publication(&mut w, first);
+        assert_eq!(
+            public.len(),
+            if known || channel_first { 2 } else { 0 },
+            "known {known}, channel first {channel_first}"
+        );
+        w = World::from_loaded(w.objects(), BTreeMap::new());
+        if !channel_first {
+            assert!(sample(&w, true).finish(&w).is_empty());
+        }
+        let second = if channel_first {
+            sample(&w, true).finish(&w)
+        } else {
+            delivered(&w)
+        };
+        public.extend(publication(&mut w, second));
+        assert_eq!(
+            public.len(),
+            2,
+            "known {known}, channel first {channel_first}"
+        );
+        assert_eq!(public[0].detail.kind(), feed::Kind::Merged);
+        assert_eq!(public[1].detail.kind(), feed::Kind::CheckPassed);
+        if channel_first || !known {
+            assert_eq!(public[0].id, "pull");
+            assert_eq!(public[1].id, "check");
+        } else {
+            assert!(public.iter().all(|c| c.id.starts_with("read-")));
+        }
+        w = World::from_loaded(w.objects(), BTreeMap::new());
+        assert!(w.delivered(&project, "check"));
+        assert!(w.delivered(&project, "pull"));
+        assert!(delivered(&w).is_empty());
+        assert!(sample(&w, true).finish(&w).is_empty());
+        assert!(
+            stale.finish(&w).is_empty(),
+            "a late read cannot reopen the pull"
+        );
+        let channel = Arc::new(FakeChannel::default());
+        w.issues.clear();
+        let (mut part, _) = part(&channel, &[]);
+        let _ = part.due(&w, 0);
+        channel.deliver("city/guards", push_delivery());
+        let due = part.due(&w, 1);
+        assert!(
+            due.events
+                .iter()
+                .all(|e| !matches!(e, Event::RepositoryChanged { .. }))
+        );
+        assert!(due.work.is_empty(), "no compare for another repository");
+        let old_source = sample(&w, false);
+        w.projects.get_mut(&project).unwrap().repo = "city/guards".into();
+        assert!(old_source.finish(&w).is_empty());
+    }
 }
