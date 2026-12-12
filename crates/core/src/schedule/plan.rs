@@ -21,7 +21,9 @@ pub struct Plan {
 
 impl Definition {
     fn zone(&self, resolved: &Resolved) -> Option<TimeZone> {
-        if self.schedule.zone == "UTC" || matches!(self.schedule.timing, Timing::After(_)) {
+        if self.schedule.zone == "UTC"
+            || matches!(self.schedule.timing, Timing::After(_) | Timing::On(_))
+        {
             return Some(TimeZone::UTC);
         }
         resolved.get(&self.schedule.zone)?.as_ref().ok().cloned()
@@ -108,7 +110,7 @@ impl Definition {
 }
 
 impl World {
-    pub(crate) fn schedule_inputs(&mut self, project: &ProjectId) {
+    pub(crate) fn schedule_inputs(&mut self, project: &ProjectId, at: u64) {
         let mut plan = Plan::default();
         if self.projects.contains_key(project) {
             let book = self.project_flow(project).schedules;
@@ -118,8 +120,11 @@ impl World {
                 if !schedule.enabled {
                     return;
                 }
-                let raw = serde_json::to_string(&(project, &name, mine, &schedule))
-                    .expect("schedule input");
+                let raw = match &schedule.timing {
+                    Timing::On(trigger) => serde_json::to_string(&(project, &name, mine, trigger)),
+                    _ => serde_json::to_string(&(project, &name, mine, &schedule)),
+                }
+                .expect("schedule input");
                 let key = crate::records::text_key(&raw);
                 plan.entries.insert(
                     name,
@@ -144,6 +149,7 @@ impl World {
             }
             plan.problems = problems;
         }
+        self.install_triggers(project, &plan, at);
         if plan.entries.is_empty() && plan.problems.is_empty() {
             self.schedule_plans.remove(project);
         } else {
@@ -157,7 +163,65 @@ impl World {
         self.schedule_zones.retain(|k, _| used.contains(k));
     }
 
-    pub(crate) fn set_personal_schedules(&mut self, defs: &super::Personal) {
+    fn install_triggers(&mut self, project: &ProjectId, plan: &Plan, at_ms: u64) {
+        let position = self
+            .repository_feeds
+            .get(project)
+            .map_or(0, |feed| feed.position());
+        if let Some(queue) = self.schedule_queues.get_mut(project) {
+            queue.entries.retain(|name, e| {
+                e.since.is_none() || plan.entries.get(name).is_some_and(|d| d.key == e.key)
+            });
+        }
+        for (name, d) in &plan.entries {
+            if !matches!(d.schedule.timing, Timing::On(_)) {
+                continue;
+            }
+            let queue = self.schedule_queues.entry(project.clone()).or_default();
+            let e = queue.entries.entry(name.clone()).or_default();
+            if e.key != d.key || e.since.is_none() {
+                *e = super::Entry::default();
+                e.key.clone_from(&d.key);
+                e.since = Some(super::Activation { at_ms, position });
+            }
+        }
+    }
+
+    pub(crate) fn match_schedules(&self, input: &crate::repository_change::Change) -> Vec<Event> {
+        let p = &input.project;
+        if !self.decides(&Stream::Project(p.clone()))
+            || self.projects.get(p).is_none_or(|v| v.leaving)
+        {
+            return Vec::new();
+        }
+        let (Some(plan), Some(queue), Some(feed)) = (
+            self.schedule_plans.get(p),
+            self.schedule_queues.get(p),
+            self.repository_feeds.get(p),
+        ) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for (name, d) in &plan.entries {
+            if let Timing::On(trigger) = &d.schedule.timing
+                && let Some(e) = queue.entries.get(name)
+                && e.key == d.key
+                && e.since.is_some_and(|a| feed.position() > a.position)
+                && let Some(payload) = trigger.matches(input)
+            {
+                events.push(event(
+                    p,
+                    name,
+                    Change::Matched {
+                        payload: Box::new(payload),
+                    },
+                ));
+            }
+        }
+        events
+    }
+
+    pub(crate) fn set_personal_schedules(&mut self, defs: &super::Personal, at: u64) {
         let changed: BTreeSet<_> = self
             .personal_schedules
             .keys()
@@ -167,7 +231,7 @@ impl World {
             .collect();
         self.personal_schedules.clone_from(defs);
         for project in changed {
-            self.schedule_inputs(&project);
+            self.schedule_inputs(&project, at);
         }
     }
 
@@ -187,7 +251,7 @@ impl World {
                 let name = &d.schedule.zone;
                 if !self.schedule_zones.contains_key(name)
                     && name != "UTC"
-                    && !matches!(d.schedule.timing, Timing::After(_))
+                    && !matches!(d.schedule.timing, Timing::After(_) | Timing::On(_))
                 {
                     needed
                         .entry(name.clone())

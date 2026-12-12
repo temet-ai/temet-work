@@ -25,6 +25,7 @@ pub enum Kind {
     Labelled,
     CheckPassed,
     CheckFailed,
+    LowDisk,
 }
 
 impl Kind {
@@ -48,6 +49,7 @@ pub enum Source {
     Channel,
     Read,
     Person,
+    Machine,
 }
 
 /// A branch move. The endpoints describe the range even when its commit list is partial.
@@ -105,6 +107,11 @@ pub enum Detail {
     },
     CheckPassed(Check),
     CheckFailed(Check),
+    LowDisk {
+        machine: crate::ids::MachineId,
+        free_bytes: u64,
+        disk_free_min: u64,
+    },
 }
 
 pub fn commit(id: &str) -> bool {
@@ -136,6 +143,7 @@ impl Detail {
             Self::Labelled { .. } => Kind::Labelled,
             Self::CheckPassed(_) => Kind::CheckPassed,
             Self::CheckFailed(_) => Kind::CheckFailed,
+            Self::LowDisk { .. } => Kind::LowDisk,
         }
     }
 
@@ -160,6 +168,7 @@ impl Detail {
 
     pub fn validate(&self) -> Result<(), String> {
         let valid = match self {
+            Self::LowDisk { .. } => return Err("only a disk reading can emit low_disk".into()),
             Self::Push(p) => {
                 bounded(&p.branch)
                     && !p.branch.starts_with("refs/")
@@ -261,6 +270,8 @@ enum State {
 pub struct Update {
     items: BTreeMap<String, State>,
     aliases: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) cleared: BTreeMap<crate::ids::MachineId, Option<u64>>,
 }
 
 /// A project's last observations and the delivery ids it has already received.
@@ -269,6 +280,14 @@ pub struct Feed {
     serial: u64,
     items: BTreeMap<String, (u64, State)>,
     deliveries: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) disk: BTreeMap<crate::ids::MachineId, DiskState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DiskState {
+    pub limit: Option<u64>,
+    pub at_ms: u64,
 }
 
 impl Feed {
@@ -278,10 +297,41 @@ impl Feed {
             self.items.insert(k.clone(), (self.serial, state.clone()));
         }
         self.deliveries.extend(update.aliases.iter().cloned());
+        for (m, barrier) in &update.cleared {
+            if let Some(at_ms) = barrier {
+                self.disk.insert(
+                    m.clone(),
+                    DiskState {
+                        limit: None,
+                        at_ms: *at_ms,
+                    },
+                );
+            } else {
+                self.disk.remove(m);
+            }
+        }
+    }
+
+    pub(crate) fn position(&self) -> u64 {
+        self.serial
     }
 
     pub(crate) fn record(&mut self, change: &Change) {
         self.serial += 1;
+        if let Detail::LowDisk {
+            machine,
+            disk_free_min,
+            ..
+        } = &change.detail
+        {
+            self.disk.insert(
+                machine.clone(),
+                DiskState {
+                    limit: Some(*disk_free_min),
+                    at_ms: change.at_ms,
+                },
+            );
+        }
         if change.source == Source::Channel {
             self.deliveries.insert(change.id.clone());
         }
@@ -555,6 +605,7 @@ impl Sample<'_> {
         bounded(id)
             && !id.starts_with("read-")
             && !id.starts_with("person-")
+            && !id.starts_with("disk-")
             && !self.previous.is_some_and(|f| f.deliveries.contains(id))
             && !self.updates.aliases.contains(id)
             && !self
@@ -685,6 +736,7 @@ impl Sample<'_> {
                 labels.insert(label.clone(), Publication::Published);
                 (key, State::Issue { status, labels })
             }
+            Detail::LowDisk { .. } => return false,
             Detail::Push(push) => return self.moved(push, delivered),
             Detail::CheckPassed(check) | Detail::CheckFailed(check) => {
                 let key = self.check_key(check);
@@ -752,7 +804,7 @@ impl Offers {
         let offered = match source {
             Source::Read => self.reads,
             Source::Channel => self.channel,
-            Source::Person => &[],
+            Source::Person | Source::Machine => &[],
         };
         if offered.contains(&kind) {
             Ok(())

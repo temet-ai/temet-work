@@ -131,12 +131,24 @@ fn work(t: &Table) -> Result<Work, String> {
 
 fn one(t: &Table, defaults: &Table) -> Result<Schedule, String> {
     let at = text(t, "at")?;
-    let timing = match (text(t, "every")?, text(t, "cron")?, text(t, "after")?) {
-        (Some(s), None, None) => Timing::every(s, at)?,
-        (None, Some(s), None) if at.is_none() => Timing::cron(s)?,
-        (None, None, Some(s)) if at.is_none() => Timing::After(s.to_owned()),
-        (None, _, _) if at.is_some() => return Err("at goes with every".into()),
-        _ => return Err("set exactly one of every, cron or after".into()),
+    let mut options = t.clone();
+    let timing = if let Some(on) = text(t, "on")? {
+        if ["after", "at", "every", "cron"]
+            .iter()
+            .any(|k| t.contains_key(*k))
+        {
+            return Err("on cannot go with every, at, cron or after".into());
+        }
+        options.remove("on");
+        Timing::On(super::Trigger::parse(on, &mut options)?)
+    } else {
+        match (text(t, "every")?, text(t, "cron")?, text(t, "after")?) {
+            (Some(s), None, None) => Timing::every(s, at)?,
+            (None, Some(s), None) if at.is_none() => Timing::cron(s)?,
+            (None, None, Some(s)) if at.is_none() => Timing::After(s.to_owned()),
+            (None, _, _) if at.is_some() => return Err("at goes with every".into()),
+            _ => return Err("set exactly one of every, cron, after or on".into()),
+        }
     };
     let number = |key: &str, default: u8, min: u8, max: u8| {
         t.get(key).map_or(Ok(default), |v| {
@@ -147,7 +159,9 @@ fn one(t: &Table, defaults: &Table) -> Result<Schedule, String> {
         })
     };
     let jitter_ms = duration(t, "jitter")?;
-    if matches!(timing, Timing::After(_)) && (jitter_ms > 0 || t.contains_key("zone")) {
+    if matches!(timing, Timing::After(_) | Timing::On(_))
+        && (jitter_ms > 0 || t.contains_key("zone"))
+    {
         return Err("zone and jitter need every or cron".into());
     }
     let zone = text(t, "zone")?
@@ -170,7 +184,7 @@ fn one(t: &Table, defaults: &Table) -> Result<Schedule, String> {
         limit: text(t, "at_most")?.map(limit).transpose()?,
         priority: number("priority", 5, 1, 9)?,
         retries: number("retries", 0, 0, 10)?,
-        work: work(t)?,
+        work: work(&options)?,
     })
 }
 

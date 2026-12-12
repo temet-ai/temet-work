@@ -76,6 +76,98 @@ impl World {
         (reading.free_bytes < limit.saturating_mul(GB)).then_some((reading.free_bytes, limit))
     }
 
+    pub(crate) fn disk_crossings(
+        &self,
+        now: u64,
+        samples: &mut BTreeMap<MachineId, u64>,
+        scope_changed: bool,
+    ) -> Vec<crate::Event> {
+        use crate::repository_change::{Change, Detail, Source, Update};
+        if scope_changed {
+            samples.retain(|m, _| self.disk_free.contains_key(m));
+        }
+        let mut fresh = BTreeSet::new();
+        for (machine, reading) in &self.disk_free {
+            if reading.read_ms <= now
+                && now - reading.read_ms <= STALE_MS
+                && samples.get(machine).is_none_or(|t| *t < reading.read_ms)
+            {
+                samples.insert(machine.clone(), reading.read_ms);
+                if self.disk_limits.contains_key(machine) {
+                    fresh.insert(machine);
+                }
+            }
+        }
+        if fresh.is_empty() && !scope_changed {
+            return Vec::new();
+        }
+        let local = MachineId::new(LOCAL);
+        let mut events = Vec::new();
+        for (p, project) in &self.projects {
+            let feed = self.repository_feeds.get(p);
+            if fresh.is_empty() && feed.is_none_or(|f| f.disk.is_empty()) {
+                continue;
+            }
+            if project.leaving || !self.decides(&crate::Stream::Project(p.clone())) {
+                continue;
+            }
+            let machines: BTreeSet<_> = self
+                .folders
+                .values()
+                .filter(|f| !f.leaving && &f.project == p)
+                .map(|f| &f.machine)
+                .chain([&local])
+                .filter(|m| self.disk_limits.contains_key(*m))
+                .collect();
+            let mut position = feed.map_or(0, |f| f.position());
+            let mut update = Update::default();
+            for (m, state) in feed.into_iter().flat_map(|f| &f.disk) {
+                if !machines.contains(m) {
+                    update.cleared.insert(m.clone(), None);
+                } else if state.limit.is_some_and(|l| l != self.disk_limits[m])
+                    && !fresh.contains(m)
+                {
+                    update.cleared.insert(m.clone(), Some(now));
+                }
+            }
+            for machine in machines.intersection(&fresh).copied() {
+                let state = feed.and_then(|f| f.disk.get(machine));
+                if state.is_some_and(|old| self.disk_free[machine].read_ms <= old.at_ms) {
+                    continue;
+                }
+                let previous = state.and_then(|s| s.limit);
+                if let Some((free_bytes, disk_free_min)) = self.disk_short(machine) {
+                    if previous == Some(disk_free_min) {
+                        continue;
+                    }
+                    position += 1;
+                    events.push(crate::Event::RepositoryChanged {
+                        change: Box::new(Change {
+                            project: p.clone(),
+                            id: format!("disk-{p}-{position}"),
+                            at_ms: now,
+                            source: Source::Machine,
+                            detail: Detail::LowDisk {
+                                machine: machine.clone(),
+                                free_bytes,
+                                disk_free_min,
+                            },
+                        }),
+                    });
+                } else if previous.is_some() {
+                    update.cleared.insert(machine.clone(), Some(now));
+                }
+            }
+            if !update.cleared.is_empty() {
+                events.push(crate::Event::RepositoryObserved {
+                    project: p.clone(),
+                    update: Box::new(update),
+                });
+            }
+        }
+        events
+    }
+
     /// The machine `effect` would start something on: an agent, or the
     /// preparation of a work folder. `None` for an effect that starts nothing.
     pub fn start_machine(&self, effect: &Effect) -> Option<MachineId> {

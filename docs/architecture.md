@@ -153,8 +153,15 @@ and starts an author on a ready issue when a work folder is free in every reposi
 changes (on the issue's `machine`, when that setting names one) and the issues it depends
 on are done. No agent starts, and no work folder is prepared, on a machine whose work disk
 has less free space than its `disk_free_min` (`crates/core/src/disk.rs`); the issue is still
-taken or placed, since the limits and the readings are not in the log and a replay must
-place it alike, and `World::missing` asks for the start again once the machine has room.
+taken or placed. Placement does not depend on the latest reading. `World::missing`
+asks for the start again once the machine has room.
+
+The runner keeps routine disk readings in memory. The project claimant checks fresh
+readings for its own machine and machines with a current work folder for that project.
+On entry below the floor, it records one `low_disk` change with the machine, free bytes
+and limit. The project feed keeps the limit and transition time across restarts. Recovery
+at or above the floor records an internal update that clears the low flag and keeps
+the time so that an older sample cannot trigger another crossing.
 
 `World::active_stages` lists the stages an issue is running, each with its name, kind
 and round. `World::place` returns the first of these in dependency order.
@@ -982,6 +989,14 @@ replace a newer observation of the same subject. The claimant commits
 `RepositoryChanged` with the baseline and delivery IDs needed to recognize a
 repeat. A delivered branch push with two usable endpoints gets one comparison
 through the shared client, limited to the first page of 100 commits.
+
+An enabled event schedule keeps its installation time and position in the project
+feed. The claimant matches each new local change in order, including changes in
+the same millisecond as installation. It records matches in the same batch.
+The schedule queue keeps the distinct causes, the last matching change and its
+named captures through debounce and retry. The writer releases the work after
+commit. Followers and replay apply the recorded queue decisions without matching
+again. Event schedules use the existing feed and the schedule queue's next wake.
 
 Project followers receive each committed change separately from the summary
 snapshot. The store resolves a history cursor by project and change ID, then

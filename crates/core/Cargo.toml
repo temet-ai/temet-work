@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 jiff.workspace = true
+regex.workspace = true
 serde.workspace = true
 # A repository's state, which the part that holds repositories gives as JSON
 # and the daemon's reply carries whole (`Reply::Repo`).

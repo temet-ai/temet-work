@@ -1821,7 +1821,9 @@ impl World {
             Event::VariantSet { id, variant } => {
                 self.variants.insert(id.clone(), variant.clone());
             }
-            Event::PersonalSchedulesSet { definitions } => self.set_personal_schedules(definitions),
+            Event::PersonalSchedulesSet { definitions } => {
+                self.set_personal_schedules(definitions, at)
+            }
             Event::ScheduleChanged {
                 project,
                 name,
@@ -3074,7 +3076,7 @@ impl World {
         }
         match event {
             Event::ProjectFileRead { project, .. } | Event::ProjectAdded { project, .. } => {
-                self.schedule_inputs(project)
+                self.schedule_inputs(project, at)
             }
             Event::SettingSet {
                 scope: Scope::Project(project),
@@ -3085,7 +3087,7 @@ impl World {
                 scope: Scope::Project(project),
                 key,
                 ..
-            } if key == crate::flow::FLOW_SETTING => self.schedule_inputs(project),
+            } if key == crate::flow::FLOW_SETTING => self.schedule_inputs(project, at),
             _ => {}
         }
         if matches!(

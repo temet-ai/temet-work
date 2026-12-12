@@ -1,4 +1,4 @@
-use super::{Overlap, Schedule, Tick, Timing, Work};
+use super::{Overlap, Payload, Schedule, Tick, Timing, Work};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -39,6 +39,8 @@ pub struct Waiting {
     pub arrival: u64,
     pub attempt: u8,
     pub causes: Vec<Cause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Box<Payload>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +51,24 @@ pub struct Run {
     pub work: Work,
 }
 
+impl Run {
+    pub fn lookup(&self, key: &str) -> Option<String> {
+        self.input.payload.as_ref()?.lookup(key)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activation {
+    pub at_ms: u64,
+    pub position: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Activation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retry_inputs: BTreeMap<u64, Waiting>,
     pub key: String,
     pub next: Option<Alarm>,
     pub waiting: Option<Waiting>,
@@ -124,6 +142,9 @@ pub enum Change {
     Triggered {
         cause: Cause,
     },
+    Matched {
+        payload: Box<Payload>,
+    },
     Requested {
         id: u64,
     },
@@ -159,7 +180,46 @@ impl Entry {
                 arrival,
                 attempt,
                 causes: vec![cause],
+                payload: None,
             });
+        }
+    }
+
+    fn matched(&mut self, s: &Schedule, at: u64, arrival: u64, payload: &Payload) {
+        let cause = Cause::Signal(payload.event.id.clone());
+        if self
+            .waiting
+            .as_ref()
+            .is_some_and(|w| w.causes.contains(&cause))
+            || (s.overlap == Overlap::Skip && !self.active.is_empty())
+        {
+            return;
+        }
+        self.push(s, at, arrival, cause, 0);
+        if let Some(waiting) = &mut self.waiting {
+            waiting.payload = Some(Box::new(payload.clone()));
+        }
+    }
+
+    fn retry(
+        &mut self,
+        s: &Schedule,
+        at: u64,
+        arrival: u64,
+        id: u64,
+        attempt: u8,
+        input: Option<Waiting>,
+    ) {
+        self.push(s, at, arrival, Cause::Retry(id), attempt + 1);
+        if let (Some(w), Some(previous)) = (&mut self.waiting, input) {
+            if w.payload.is_none() {
+                w.payload = previous.payload;
+            }
+            for cause in previous.causes {
+                if !w.causes.contains(&cause) {
+                    w.causes.push(cause);
+                }
+            }
         }
     }
 
@@ -191,6 +251,9 @@ impl Entry {
                 self.starts.pop_front();
             }
             self.starts.push_back(Start { id, at_ms: at });
+        }
+        if input.payload.is_some() && input.attempt < s.retries {
+            self.retry_inputs.insert(id, input.clone());
         }
         self.active.insert(id, input.attempt);
         if !matches!(self.problem, Some(Problem::Exhausted(_))) {
@@ -256,6 +319,7 @@ impl Queue {
                 }
             }
             Change::Triggered { cause } => e.push(s, at, arrival, cause.clone(), 0),
+            Change::Matched { payload } => e.matched(s, at, arrival, payload),
             Change::Requested { id } => {
                 if *id != arrival {
                     return None;
@@ -266,6 +330,7 @@ impl Queue {
             }
             Change::Finished { id, result } => {
                 let attempt = e.active.remove(id)?;
+                let input = e.retry_inputs.remove(id);
                 let passed = match result {
                     ResultOfRun::Unavailable | ResultOfRun::Refused(_) => {
                         e.starts.retain(|start| start.id != *id);
@@ -285,7 +350,7 @@ impl Queue {
                     }
                     ResultOfRun::Failed(why) => {
                         if attempt < s.retries {
-                            e.push(s, at, arrival, Cause::Retry(*id), attempt + 1);
+                            e.retry(s, at, arrival, *id, attempt, input);
                         } else {
                             e.problem = Some(Problem::Exhausted(why.clone()));
                         }

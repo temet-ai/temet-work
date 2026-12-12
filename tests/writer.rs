@@ -328,6 +328,67 @@ fn a_failed_commit_answers_why_and_reloads() {
     }
 }
 
+fn an_event_run_stays_behind_the_commit_of_its_notice() {
+    use temet_work_core::{
+        ids::ProjectId,
+        repository_change::{Detail, Ticket},
+    };
+    let mut world = World::default();
+    let project = ProjectId::new("watch");
+    world.apply_at(
+        1,
+        &Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+    );
+    world.apply_at(
+        2,
+        &Event::ProjectFileRead {
+            project: project.clone(),
+            commit: "abc123def4567890".into(),
+            text: None,
+            briefs: [(
+                temet_work_core::flow::FILE.into(),
+                "[[schedule]]\nname='bell'\non='closed'\nrun='ring'".into(),
+            )]
+            .into(),
+        },
+    );
+    let fake = Fake::holding(world.objects());
+    let daemon = Running::on(&fake, world);
+    fake.hold();
+    let emit = || Command::Emit {
+        project: project.clone(),
+        detail: Detail::Closed(Ticket {
+            number: "12".into(),
+            milestone: None,
+        }),
+    };
+    let reply = daemon.send(emit());
+    called(&fake, 1);
+    assert!(daemon.scheduled.try_recv().is_err());
+    fake.fail_next("the cellar is flooded");
+    fake.release();
+    assert!(refused(&reply).contains("the cellar is flooded"));
+    assert!(fake.events().is_empty());
+    done(&daemon.send(Command::Status));
+    assert!(daemon.scheduled.try_recv().is_err());
+    done(&daemon.send(emit()));
+    one_scheduled_run(&daemon, &fake);
+    let events = fake.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::RepositoryChanged { .. }))
+            .count(),
+        1
+    );
+}
+
 fn a_command_waiting_on_work_whose_commit_fails_is_answered_why() {
     use temet_work_core::ids::{IssueId, ProjectId};
     let issue = IssueId::new("ankh", "1");
@@ -682,6 +743,7 @@ fn the_writer_commits_in_batches_and_answers_after_the_commit() {
         queued_batches_go_in_one_commit,
         a_failed_commit_answers_why_and_reloads,
         only_a_committed_schedule_starts,
+        an_event_run_stays_behind_the_commit_of_its_notice,
         a_command_waiting_on_work_whose_commit_fails_is_answered_why,
     );
 }
@@ -721,7 +783,6 @@ fn the_writers_store_reads() {
 }
 
 fn only_a_committed_schedule_starts() {
-    use temet_work_core::schedule::Change;
     let mut world = World::default();
     world.apply(&Event::ProjectAdded {
         project: temet_work_core::ids::ProjectId::new("watch"),
@@ -752,13 +813,17 @@ fn only_a_committed_schedule_starts() {
     assert!(daemon.scheduled.try_recv().is_err());
     fake.release();
     done(&resumed);
+    one_scheduled_run(&daemon, &fake);
+}
+
+fn one_scheduled_run(daemon: &Running, fake: &Fake) {
     let started = daemon.scheduled.recv_timeout(AT_ONCE).unwrap();
     let requests: Vec<_> = fake
         .events()
         .into_iter()
         .filter_map(|(_, e)| {
             if let Event::ScheduleChanged { change, .. } = e
-                && let Change::Requested { id } = *change
+                && let temet_work_core::schedule::Change::Requested { id } = *change
             {
                 return Some(id);
             }

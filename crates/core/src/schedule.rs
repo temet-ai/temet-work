@@ -2,6 +2,7 @@
 
 mod calendar;
 mod parse;
+mod trigger;
 
 use crate::ids::ProjectId;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use std::collections::BTreeMap;
 
 pub use calendar::{Tick, Timing};
 pub use parse::{personal, project};
+pub use trigger::{Payload, Trigger};
 
 pub type Definitions = BTreeMap<String, Schedule>;
 pub type Personal = BTreeMap<ProjectId, Definitions>;
@@ -74,8 +76,8 @@ mod queue;
 pub use plan::Plan;
 pub use plan::{Resolved, ZoneRequest};
 pub use queue::{
-    Alarm, Cause, Change, Diagnostic, Entry, Missed, Problem, Queue, ResultOfRun, Run, Start,
-    Waiting,
+    Activation, Alarm, Cause, Change, Diagnostic, Entry, Missed, Problem, Queue, ResultOfRun, Run,
+    Start, Waiting,
 };
 
 #[cfg(test)]

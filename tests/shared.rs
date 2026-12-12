@@ -424,6 +424,124 @@ fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
     assert_eq!(vimes.host.world().workflows[&issue("2")].at_ms, 30);
 }
 
+type Starts = Vec<(String, u64)>;
+#[derive(Clone, Default)]
+struct Bells(Arc<Mutex<Starts>>);
+impl Part for Bells {
+    fn id(&self) -> &'static str {
+        "bells"
+    }
+    fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+        let Effect::RunSchedule { run, .. } = effect else {
+            return Outcome::NotMine;
+        };
+        let requested = (run.name.clone(), run.id);
+        let starts = Arc::clone(&self.0);
+        Outcome::later(temet_work_core::Work::blocking(move || {
+            starts.lock().unwrap().push(requested);
+        }))
+    }
+}
+
+fn one_project_claim_commits_the_request_after_a_handover() {
+    use temet_work_core::repository_change::{Change, Detail, Source, Ticket};
+    let fake = Fake::default();
+    let mut lone = Host::new(World::default(), Vec::new());
+    lone.handle(NOW, setup().remove(0)).unwrap();
+    lone.handle(
+        NOW,
+        Event::ProjectFileRead {
+            project: watch(),
+            commit: "abc123def4567890".into(),
+            text: None,
+            briefs: [(
+                temet_work_core::flow::FILE.into(),
+                "[[schedule]]\nname='bell'\non='closed'\ndebounce='1s'\nrun='ring'".into(),
+            )]
+            .into(),
+        },
+    )
+    .unwrap();
+    block_on(fake.commit(vec![lone.take_batch()])).unwrap();
+    let mut vimes = Daemon::start(fake.daemon("vimes"), Wants::of);
+    let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+    let bells = Bells::default();
+    for daemon in [&mut vimes, &mut carrot] {
+        daemon.host = Host::new(daemon.host.world().clone(), vec![Box::new(bells.clone())]).defer();
+    }
+    let project = Stream::Project(watch());
+    assert!(vimes.host.world().decides(&project));
+    assert!(!carrot.host.world().decides(&project));
+    vimes
+        .host
+        .handle(
+            NOW + 1,
+            Event::RepositoryChanged {
+                change: Box::new(Change {
+                    project: watch(),
+                    id: "yard".into(),
+                    at_ms: 0,
+                    source: Source::Channel,
+                    detail: Detail::Closed(Ticket {
+                        number: "12".into(),
+                        milestone: None,
+                    }),
+                }),
+            },
+        )
+        .unwrap();
+    vimes.commit().unwrap();
+    carrot.follow(Cursor {
+        xid: 2,
+        position: 0,
+    });
+    assert_eq!(
+        vimes.host.world().schedule_queues,
+        carrot.host.world().schedule_queues
+    );
+    let follower = carrot.host.flush(NOW + 1001).unwrap();
+    assert!(follower.jobs.is_empty());
+    let requested = |e: &Event| {
+        matches!(e,Event::ScheduleChanged {change,..}
+        if matches!(**change,temet_work_core::schedule::Change::Requested{..}))
+    };
+    assert!(!follower.batch.events.iter().any(|(_, e)| requested(e)));
+    let mut paused = vimes.shared.claims().clone();
+    paused.paused = Some("renewal overdue".into());
+    vimes.host.set_claims(Some(paused));
+    let stopped = vimes.host.flush(NOW + 1001).unwrap();
+    assert!(stopped.jobs.is_empty());
+    assert!(!stopped.batch.events.iter().any(|(_, e)| requested(e)));
+    vimes.host.set_claims(Some(vimes.shared.claims().clone()));
+    fake.advance(store::LEASE_MS + 1);
+    carrot.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    carrot.turn();
+    assert!(carrot.host.world().decides(&project));
+    let mut stale = vimes.host.flush(NOW + 1001).unwrap();
+    assert!(stale.batch.events.iter().any(|(_, e)| requested(e)));
+    assert_eq!(stale.jobs.len(), 1);
+    vimes.shared.mark(&mut stale.batch);
+    block_on(vimes.store.commit(vec![stale.batch]))
+        .expect_err("the previous holder lost its lease");
+    drop(stale.jobs);
+    assert!(bells.0.lock().unwrap().is_empty());
+    assert!(!fake.events().iter().any(|(_, e)| requested(e)));
+    let mut due = carrot.host.flush(NOW + 1001).unwrap();
+    carrot.shared.mark(&mut due.batch);
+    block_on(carrot.store.commit(vec![due.batch])).unwrap();
+    assert_eq!(due.jobs.len(), 1);
+    for job in due.jobs {
+        carrot.host.settle(NOW + 1001, job.run()).unwrap();
+    }
+    assert_eq!(bells.0.lock().unwrap().len(), 1);
+    assert!(carrot.host.flush(NOW + 1002).unwrap().jobs.is_empty());
+    assert_eq!(
+        fake.events().iter().filter(|(_, e)| requested(e)).count(),
+        1
+    );
+}
+
 fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -1559,6 +1677,7 @@ fn two_daemons_on_one_store_follow_each_others_events() {
 fn two_daemons_on_one_store_hold_and_hand_over_claims() {
     each::cases!(
         a_daemon_whose_renewals_stop_pauses_and_goes_on_after_the_next,
+        one_project_claim_commits_the_request_after_a_handover,
         a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing,
         the_project_holder_uses_the_global_schedule_until_it_loses_the_claim,
         a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there,
@@ -1571,25 +1690,6 @@ fn two_daemons_on_one_store_hold_and_hand_over_claims() {
 
 fn the_project_holder_uses_the_global_schedule_until_it_loses_the_claim() {
     use temet_work::config::Config;
-    use temet_work_core::Work;
-    type Starts = Vec<(String, u64)>;
-    #[derive(Clone, Default)]
-    struct Bells(Arc<Mutex<Starts>>);
-    impl Part for Bells {
-        fn id(&self) -> &'static str {
-            "bells"
-        }
-        fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
-            let Effect::RunSchedule { run, .. } = effect else {
-                return Outcome::NotMine;
-            };
-            let requested = (run.name.clone(), run.id);
-            let starts = Arc::clone(&self.0);
-            Outcome::later(Work::blocking(move || {
-                starts.lock().unwrap().push(requested);
-            }))
-        }
-    }
     let text = "[[project]]\nid='watch'\nrepo='fake:ankh-morpork/watch'\npath='/srv/watch'\n[[schedule]]\nproject='watch'\nname='bells'\nevery='hour'\nrun='ring'";
     let drum = "[[schedule]]\nproject='watch'\nname='drum'\nevery='2h'\nrun='sound'";
     let config = Config::parse(&format!("{text}\n{drum}")).unwrap();
