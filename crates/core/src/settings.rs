@@ -380,7 +380,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 37] = [
+pub const SPECS: [Spec; 39] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -575,6 +575,22 @@ pub const SPECS: [Spec; 37] = [
             "it decides the model, and so the cost, of every subagent of every later agent \
              on the issue",
         ),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "sandbox",
+        kind: Kind::Flag,
+        about: "whether the runtime sandboxes the agent's shell commands",
+        agents: Agents::MayNot("it decides where later agents can write and connect"),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "sandbox_hosts",
+        kind: Kind::Text,
+        about: "extra hosts sandboxed commands may reach, separated by spaces or commas",
+        agents: Agents::MayNot("it decides which hosts later agents can reach"),
         per_role: true,
         levels: EVERY_LEVEL,
     },
@@ -915,6 +931,7 @@ fn read_at(key: &str, level: Level) -> bool {
 pub fn builtin(key: &str) -> Option<Value> {
     Some(match key {
         "permission" => Value::Text("auto".into()),
+        "sandbox" => Value::Flag(false),
         "ci" => Value::Flag(true),
         "merge" => Value::Text("squash".into()),
         "merged_by" => Value::Text("daemon".into()),
@@ -1974,6 +1991,8 @@ mod level {
                     "review_requests",
                     "runner",
                     "runtime",
+                    "sandbox",
+                    "sandbox_hosts",
                     "setup",
                     "subagent_model",
                     "trial_issues",
@@ -2050,6 +2069,8 @@ mod level {
                 "starts",
                 "compact_at",
                 "subagent_model",
+                "sandbox",
+                "sandbox_hosts",
                 "review_requests",
                 "brief",
             ];
@@ -2114,6 +2135,7 @@ mod level {
                 ))
             );
             assert_eq!(builtin("permission"), Some(Value::Text("auto".into())));
+            assert_eq!(builtin("sandbox"), Some(Value::Flag(false)));
         }
         {
             assert!(parse_value("starts", "many").is_err_and(|e| e.contains("whole number")));

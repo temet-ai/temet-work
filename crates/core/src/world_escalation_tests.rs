@@ -1083,9 +1083,20 @@ fn a_block_goes_to_the_running_author_below_fresh_at_with_no_reading_or_to_an_ar
 
 fn the_compaction_size_and_subagent_model_reach_the_roles_they_are_set_for() {
     let mut run = worked(climber(), &[]);
+    let yard = FolderId::new("yard");
+    let work = run.w.folders.get_mut(&yard).expect("author's folder");
+    work.kind = FolderKind::Worktree {
+        checkout: "/home/vimes/ankh".into(),
+    };
+    work.work = Some("/srv/yard/issue-44".into());
     for (key, value) in [
         ("compact_at", Value::Number(300_000)),
         ("subagent_model", Value::Text("sonnet".into())),
+        ("sandbox", Value::Flag(true)),
+        (
+            "sandbox_hosts",
+            Value::Text("clacks.invalid, post.invalid  clacks.invalid".into()),
+        ),
     ] {
         run.apply(Event::SettingSet {
             scope: Scope::Global,
@@ -1095,19 +1106,49 @@ fn the_compaction_size_and_subagent_model_reach_the_roles_they_are_set_for() {
             by: "file".into(),
         });
     }
-    let brief = |role| {
+    let remote = &[
+        "example.com",
+        "*.example.com",
+        "clacks.invalid",
+        "post.invalid",
+    ][..];
+    for (address, hosts) in [
+        ("https://vimes@example.com:443/watch/ankh.git", remote),
+        ("ssh://git@example.com:22/watch/ankh", remote),
+        ("git@example.com:watch/ankh.git", remote),
+        (
+            "file:///srv/ankh.git",
+            &["clacks.invalid", "post.invalid"][..],
+        ),
+    ] {
         run.w
-            .launch(&group(), role, &watch44(), None)
+            .clone_addresses
+            .insert(watch44().project, address.into());
+        let author = run
+            .w
+            .launch(&group(), Role::Author, &watch44(), Some(&yard))
             .expect("known")
-            .brief
-    };
-    let author = brief(Role::Author);
-    assert_eq!(
-        (author.compact_at, author.subagent_model.as_deref()),
-        (Some(300_000), Some("sonnet"))
-    );
-    let reviewer = brief(Role::Reviewer);
+            .brief;
+        assert_eq!(
+            (author.compact_at, author.subagent_model.as_deref()),
+            (Some(300_000), Some("sonnet")),
+            "{address}"
+        );
+        let sandbox = author.sandbox.expect("author's sandbox");
+        assert_eq!(
+            sandbox.write,
+            ["/srv/yard/issue-44", "/home/vimes/ankh/.git"],
+            "{address}"
+        );
+        assert_eq!(sandbox.hosts, hosts, "{address}");
+    }
+    let reviewer = run
+        .w
+        .launch(&group(), Role::Reviewer, &watch44(), None)
+        .expect("known")
+        .brief;
     assert_eq!((reviewer.compact_at, reviewer.subagent_model), (None, None));
+    assert_eq!(reviewer.sandbox, None);
     for refused in ["50000", "2000000", "lots"] {
         let why = crate::settings::parse_value("compact_at", refused).expect_err(refused);
         assert!(why.contains("from 100000 to 1000000"), "{why}");

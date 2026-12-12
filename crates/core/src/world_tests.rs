@@ -3864,6 +3864,17 @@ fn an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_rel
 
     let mut w = two_repos_planned();
     plan_two(&mut w);
+    w.apply(&Event::SettingSet {
+        scope: Scope::Area(pid("guild")),
+        role: Some(Role::Author),
+        key: "sandbox".into(),
+        value: Value::Flag(true),
+        by: "person".into(),
+    });
+    w.clone_addresses
+        .insert(pid("ui"), "https://example.com/guild/ui".into());
+    w.clone_addresses
+        .insert(pid("api"), "git@clacks.invalid:guild/api".into());
     let launch = w
         .launch(
             &GroupId::new("watch"),
@@ -3882,6 +3893,17 @@ fn an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_rel
         "{task}"
     );
     assert_eq!(launch.brief.folder, Some("/srv/ui-1".into()));
+    let sandbox = launch.brief.sandbox.expect("area sandbox");
+    assert_eq!(sandbox.write, ["/srv/ui-1", "/srv/api-1"]);
+    assert_eq!(
+        sandbox.hosts,
+        [
+            "example.com",
+            "*.example.com",
+            "clacks.invalid",
+            "*.clacks.invalid"
+        ]
+    );
 
     let mut w = two_repos_planned();
     plan_two(&mut w);

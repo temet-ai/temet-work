@@ -551,9 +551,7 @@ fn origin(brief: &Brief, session: &str) -> Option<String> {
     })
 }
 
-/// The value of `--settings` for `brief`: the status line ([`statusline::settings`]), for
-/// an issue's team the hook ([`hook::settings`]), its denied tools and commands, and
-/// [`ORIGIN_HEADER`] for session `session` when there is one.
+/// The settings for starting or resuming the session.
 fn settings_arg(brief: &Brief, session: Option<&str>) -> String {
     let mut settings = statusline::settings();
     if let Some(origin) = session.and_then(|id| origin(brief, id)) {
@@ -567,6 +565,23 @@ fn settings_arg(brief: &Brief, session: Option<&str>) -> String {
         deny.extend(READER_DENY);
     }
     settings["permissions"] = serde_json::json!({ "deny": deny });
+    if let Some(sandbox) = &brief.sandbox {
+        const PROVIDER: &str = "api.anthropic.com";
+        let mut domains = sandbox.hosts.clone();
+        if !domains
+            .iter()
+            .any(|host| host.eq_ignore_ascii_case(PROVIDER))
+        {
+            domains.push(PROVIDER.into());
+        }
+        settings["sandbox"] = serde_json::json!({
+            "enabled": true,
+            "failIfUnavailable": true,
+            "allowUnsandboxedCommands": false,
+            "filesystem": { "allowWrite": sandbox.write },
+            "network": { "allowedDomains": domains, "allowAllUnixSockets": true },
+        });
+    }
     settings.to_string()
 }
 
@@ -702,6 +717,7 @@ mod tests {
             session_id: None,
             compact_at: None,
             subagent_model: None,
+            sandbox: None,
         };
         let program = runtimes
             .program_as("claude", &brief, "code-reviewer")
@@ -802,6 +818,7 @@ mod tests {
             session_id: None,
             compact_at: None,
             subagent_model: None,
+            sandbox: None,
         }
     }
 
@@ -921,6 +938,7 @@ mod tests {
                 .argv;
             for argv in [started, resumed] {
                 let settings = settings_of(&argv);
+                assert!(settings.get("sandbox").is_none(), "{role:?}: {settings}");
                 assert_eq!(settings["statusLine"], statusline::settings()["statusLine"]);
                 if HEARERS.contains(&role) {
                     assert_eq!(settings["hooks"], hook::settings()["hooks"], "{role:?}");
@@ -943,6 +961,43 @@ mod tests {
                 }
                 assert_eq!(denied, expected, "{role:?}");
             }
+        }
+        let folder = "/srv/yard/issue-7";
+        let git = "/home/vimes/src/rota/.git";
+        let author = Brief {
+            folder: Some(folder.into()),
+            sandbox: Some(::harness::Sandbox {
+                write: vec![folder.into(), git.into()],
+                hosts: vec![
+                    "example.com".into(),
+                    "*.example.com".into(),
+                    "clacks.invalid".into(),
+                ],
+            }),
+            ..brief()
+        };
+        for program in [
+            Claude.program(&author),
+            Claude
+                .resume_program(&author, &resume)
+                .expect("claude resumes"),
+        ] {
+            let settings = settings_of(&program.argv);
+            assert_eq!(
+                settings["sandbox"],
+                serde_json::json!({
+                    "enabled": true,
+                    "failIfUnavailable": true,
+                    "allowUnsandboxedCommands": false,
+                    "filesystem": { "allowWrite": [folder, git] },
+                    "network": {
+                        "allowedDomains": ["example.com", "*.example.com", "clacks.invalid", "api.anthropic.com"],
+                        "allowAllUnixSockets": true,
+                    },
+                }),
+                "{:?}",
+                program.argv,
+            );
         }
     }
 
