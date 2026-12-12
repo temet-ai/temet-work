@@ -890,6 +890,13 @@ fn refine(args: &[String]) -> Result<Command, String> {
 
 /// Reads `closed GROUP` or `closed PROJECT --milestone M [--days N]`.
 fn closed_command(args: &[String]) -> Result<Command, String> {
+    if let [_, group] = args
+        && !matches!(group.as_str(), "--milestone" | "--role")
+    {
+        return Ok(Command::Closed {
+            group: GroupId::new(group),
+        });
+    }
     let mut positional = Vec::new();
     let mut milestone: Option<String> = None;
     let mut days: Option<String> = None;
@@ -2726,6 +2733,18 @@ pub(crate) mod tests {
             read("closed watch"),
             Ok(Command::Closed {
                 group: GroupId::new("watch")
+            })
+        );
+        assert_eq!(
+            read("closed -watch"),
+            Ok(Command::Closed {
+                group: GroupId::new("-watch")
+            })
+        );
+        assert_eq!(
+            read("closed --days"),
+            Ok(Command::Closed {
+                group: GroupId::new("--days")
             })
         );
         assert_eq!(
