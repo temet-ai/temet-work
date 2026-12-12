@@ -687,3 +687,128 @@ pub fn check(mirror: Arc<dyn Mirror>, harness: &mut dyn Harness) -> Result<(), S
 
     Ok(())
 }
+
+/// Checks that two reads return the same complete compact snapshot.
+pub fn check_open(
+    mirror: &dyn Mirror,
+    repo: &str,
+    expected: &crate::OpenRows,
+) -> Result<(), String> {
+    for name in [repo.to_string(), repo.to_ascii_uppercase()] {
+        let found = block_on(mirror.open_rows(&name)).map_err(|e| e.why)?;
+        ensure(
+            &found == expected,
+            "the compact listings or generation changed",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn check_fake_rows() {
+    use crate::{Call, Failure, IssueRow, MilestoneRow, OpenRows, RowLabel, fake::FakeMirror};
+
+    struct Legacy;
+
+    impl Mirror for Legacy {
+        fn id(&self) -> &'static str {
+            "legacy"
+        }
+        fn state<'a>(&'a self, _: &'a str) -> Call<'a, Value> {
+            panic!("state read")
+        }
+        fn write<'a>(&'a self, _: &'a str, _: &'a Write, _: &'a WriteContext) -> Call<'a, Written> {
+            panic!("write")
+        }
+        fn find<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Write,
+            _: u64,
+            _: &'a WriteContext,
+        ) -> Call<'a, Option<Written>> {
+            panic!("lookup")
+        }
+    }
+
+    let repo = "ankh-morpork/watch";
+    for error in [
+        block_on(Legacy.open_rows(repo)).unwrap_err(),
+        block_on(Legacy.closed_rows(repo, 3, 1)).unwrap_err(),
+    ] {
+        assert_eq!(error.after, After::Refused);
+        assert!(error.why.contains("legacy") && error.why.contains("does not support"));
+    }
+    let fake = Arc::new(FakeMirror::default());
+    let mut part = Mirrors::default();
+    part.add(fake.clone());
+    step_part(&mut part, &mut World::default(), 0).unwrap();
+    assert_eq!(fake.row_reads(), (0, 0));
+    assert!(
+        block_on(fake.open_rows(repo))
+            .unwrap_err()
+            .why
+            .contains("no complete")
+    );
+    let mut expected = OpenRows {
+        generation: 1,
+        issues: vec![],
+        milestones: vec![],
+    };
+    let sync = |rows: &OpenRows| {
+        fake.sync_rows(repo, Ok((rows.issues.clone(), rows.milestones.clone())))
+            .unwrap()
+    };
+    sync(&expected);
+    check_open(fake.as_ref(), repo, &expected).unwrap();
+    let mut issue = IssueRow {
+        number: 12,
+        title: "A new kettle".into(),
+        milestone: Some(3),
+        labels: vec![RowLabel {
+            name: "watch".into(),
+            color: "#113355".into(),
+        }],
+        state: "open".into(),
+        updated_at: Some("2026-12-01T10:00:00Z".into()),
+        closed_at: None,
+        mark: "kettle".into(),
+    };
+    expected.generation += 1;
+    expected.issues.push(issue.clone());
+    expected.milestones.push(MilestoneRow {
+        number: 3,
+        title: "Night Watch".into(),
+        state: "open".into(),
+        due_on: None,
+        open: 1,
+        closed: 0,
+        updated_at: None,
+        mark: "night".into(),
+    });
+    sync(&expected);
+    sync(&expected);
+    let error = Failure::new(After::Unknown, "lost the last page", None);
+    assert_eq!(fake.sync_rows(repo, Err(error.clone())), Err(error.clone()));
+    check_open(fake.as_ref(), repo, &expected).unwrap();
+    expected.issues.clear();
+    expected.milestones.clear();
+    expected.generation += 1;
+    sync(&expected);
+    check_open(fake.as_ref(), repo, &expected).unwrap();
+    assert_eq!(fake.row_reads(), (7, 0));
+    assert_eq!(
+        (fake.reads(), fake.pulls(), fake.finds(), fake.made().len()),
+        (0, 0, 0, 0)
+    );
+
+    issue.state = "closed".into();
+    issue.closed_at = Some("2026-12-02T12:00:00Z".into());
+    let closed = vec![issue];
+    fake.set_closed_rows(repo, 3, 100, Ok(closed.clone()));
+    assert_eq!(block_on(fake.closed_rows(repo, 3, 100)), Ok(closed));
+    assert_eq!(fake.row_reads(), (7, 1));
+    fake.set_closed_rows(repo, 3, 100, Err(error.clone()));
+    assert_eq!(block_on(fake.closed_rows(repo, 3, 100)), Err(error));
+    assert_eq!(fake.row_reads(), (7, 2));
+}

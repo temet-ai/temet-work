@@ -19,7 +19,9 @@ use crate::channel::Who;
 use crate::rest::{Error, GITHUB, Kind, MAX_PAGES, civil, iso, now_ms, web_host};
 use crate::{Api, Channels};
 
+mod rows;
 pub mod shape;
+pub(super) use rows::Rows;
 
 /// The name the service follows channels under.
 const WHO: Who = "mirror";
@@ -419,7 +421,7 @@ fn find_issue_pos(state: &Value, n: u64) -> Option<(&'static str, usize)> {
 
 /// Lays what writes made over `state`, and drops each that GitHub's lists
 /// already show, or that is older than [`MADE_MS`] at `now`.
-fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
+fn reconcile(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
     let label_keys = |labels: &[Value]| {
         let mut keys: Vec<_> = labels
             .iter()
@@ -641,6 +643,10 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
             }
         }
     }
+}
+
+fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
+    reconcile(state, made, now);
     for key in ["issues", "closed"] {
         for issue in state[key].as_array_mut().into_iter().flatten() {
             for label in issue["labels"].as_array_mut().into_iter().flatten() {
@@ -778,6 +784,7 @@ fn same_commit(full: &str, given: &str) -> bool {
 
 /// The service.
 pub struct GitHub {
+    rows: Arc<Rows>,
     /// The API, or why there is none, as in the sandbox.
     api: Result<Arc<Api>, String>,
     channels: Option<Arc<Channels>>,
@@ -790,12 +797,18 @@ pub struct GitHub {
 }
 
 impl GitHub {
+    pub(super) fn rows(mut self, rows: Arc<Rows>) -> Self {
+        self.rows = rows;
+        self
+    }
+
     /// The service on `api`, following channels on `channels` when given.
     pub fn on(api: Result<Arc<Api>, String>, channels: Option<Arc<Channels>>) -> Self {
         Self {
             api,
             channels,
             host: GITHUB.into(),
+            rows: Arc::default(),
             image_deadline: IMAGE_DEADLINE,
             held: Mutex::default(),
             pages: Mutex::default(),
@@ -855,6 +868,8 @@ impl GitHub {
             }
         }
         if let Some(m) = made {
+            #[cfg(feature = "tracker")]
+            self.rows.remember(repo, now, &m);
             record_made(&mut held.made, now, m);
         }
     }
@@ -1477,6 +1492,33 @@ async fn upload_image(api: &Api, host: &str, upload: ImageUpload<'_>) -> Result<
 }
 
 impl Mirror for GitHub {
+    fn open_rows<'a>(&'a self, repo: &'a str) -> Call<'a, ::mirror::OpenRows> {
+        Box::pin(async move { self.rows.open(repo, now_ms()) })
+    }
+
+    fn closed_rows<'a>(
+        &'a self,
+        repo: &'a str,
+        milestone: u64,
+        cutoff_ms: u64,
+    ) -> Call<'a, Vec<::mirror::IssueRow>> {
+        Box::pin(async move {
+            let since = iso(cutoff_ms.saturating_sub(1));
+            let route = format!(
+                "/repos/{repo}/issues?state=closed&milestone={milestone}&since={since}&per_page=100"
+            );
+            let items = self
+                .api()?
+                .list_once(&route, None, usize::MAX)
+                .await
+                .map_err(failure)?;
+            Ok(items
+                .iter()
+                .filter_map(|item| shape::closed_row(item, milestone, cutoff_ms))
+                .collect())
+        })
+    }
+
     fn id(&self) -> &'static str {
         "github"
     }

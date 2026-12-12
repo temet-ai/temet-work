@@ -5,6 +5,123 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+fn optional_text(field: &Value) -> Option<String> {
+    field.as_str().map(String::from)
+}
+
+fn listed_issue(item: &Value) -> Option<Value> {
+    if item.get("pull_request").is_some() {
+        return None;
+    }
+    let number = item["number"].as_u64()?;
+    let mut row = json!({
+        "number": number,
+        "title": item["title"].as_str().unwrap_or_default(),
+        "labels": issue_labels(&item["labels"]),
+        "milestone": item["milestone"]["number"].as_u64(),
+        "updated_at": item["updated_at"].as_str(),
+        "closed_at": item["closed_at"].as_str(),
+    });
+    let mut record = json!({
+        "number": number, "title": row["title"],
+        "body": item["body"].as_str().unwrap_or_default(),
+        "labels": labels(&item["labels"]), "milestone": row["milestone"],
+        "updated_at": row["updated_at"],
+    });
+    if item["state"] == "closed" {
+        record["state"] = json!("closed");
+    }
+    row["mark"] = json!(::mirror::issue_mark(&record));
+    row["state"] = json!(item["state"].as_str().unwrap_or("open"));
+    Some(row)
+}
+
+#[cfg(feature = "tracker")]
+pub(super) fn open_issue(item: &Value) -> Option<Value> {
+    (item["state"] != "closed").then(|| listed_issue(item))?
+}
+
+#[cfg(feature = "tracker")]
+pub(super) fn created_issue(issue: &Value) -> Value {
+    let mut record = json!({
+        "number": issue["number"], "title": issue["title"], "body": issue["body"],
+        "labels": issue["labels"], "milestone": issue["milestone"], "updated_at": issue["updated_at"]
+    });
+    for label in record["labels"].as_array_mut().into_iter().flatten() {
+        if let Some(label) = label.as_object_mut() {
+            label.remove("id");
+        }
+    }
+    let mark = ::mirror::issue_mark(&record);
+    json!({
+        "number": issue["number"], "title": issue["title"], "labels": issue["labels"],
+        "milestone": issue["milestone"], "updated_at": issue["updated_at"],
+        "state": "open", "closed_at": null, "mark": mark,
+    })
+}
+
+pub(super) fn row(item: &Value) -> Option<::mirror::IssueRow> {
+    Some(::mirror::IssueRow {
+        number: item["number"].as_u64()?,
+        title: optional_text(&item["title"])?,
+        milestone: item["milestone"].as_u64(),
+        labels: item["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|label| {
+                Some(::mirror::RowLabel {
+                    name: optional_text(&label["name"])?,
+                    color: optional_text(&label["color"])?,
+                })
+            })
+            .collect(),
+        state: optional_text(&item["state"])?,
+        updated_at: optional_text(&item["updated_at"]),
+        closed_at: optional_text(&item["closed_at"]),
+        mark: optional_text(&item["mark"])?,
+    })
+}
+
+pub(super) fn closed_row(
+    item: &Value,
+    milestone: u64,
+    cutoff_ms: u64,
+) -> Option<::mirror::IssueRow> {
+    if item["state"] != "closed" || item["milestone"]["number"] != milestone {
+        return None;
+    }
+    let closed = item["closed_at"]
+        .as_str()?
+        .parse::<jiff::Timestamp>()
+        .ok()?;
+    if u64::try_from(closed.as_millisecond()).ok()? < cutoff_ms {
+        return None;
+    }
+    row(&listed_issue(item)?)
+}
+
+#[cfg(feature = "tracker")]
+pub(super) fn open_milestone(item: &Value) -> Option<::mirror::MilestoneRow> {
+    if item["state"] == "closed" {
+        return None;
+    }
+    let record = json!({
+        "number": item["number"], "title": item["title"], "state": item["state"],
+        "description": item["description"].as_str().unwrap_or_default(), "due_on": item["due_on"],
+    });
+    Some(::mirror::MilestoneRow {
+        number: item["number"].as_u64()?,
+        title: optional_text(&item["title"])?,
+        state: item["state"].as_str().unwrap_or("open").into(),
+        due_on: optional_text(&item["due_on"]),
+        open: item["open_issues"].as_u64().unwrap_or(0),
+        closed: item["closed_issues"].as_u64().unwrap_or(0),
+        updated_at: optional_text(&item["updated_at"]),
+        mark: ::mirror::milestone_mark(&record),
+    })
+}
+
 /// Sorts shaped milestones: open ones first, by due date (none last), then by number.
 pub fn sort_milestones(out: &mut [Value]) {
     out.sort_by(|a, b| {

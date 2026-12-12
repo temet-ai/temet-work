@@ -83,10 +83,84 @@ pub struct RecentWrite {
     pub done: Written,
 }
 
+/// A label on an issue in a compact listing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RowLabel {
+    pub name: String,
+    pub color: String,
+}
+
+/// An issue in a compact listing. The mark identifies the source record for guarded edits.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct IssueRow {
+    pub number: u64,
+    pub title: String,
+    pub milestone: Option<u64>,
+    pub labels: Vec<RowLabel>,
+    pub state: String,
+    pub updated_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub mark: String,
+}
+
+/// An open milestone and the counts reported for it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MilestoneRow {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub due_on: Option<String>,
+    pub open: u64,
+    pub closed: u64,
+    pub updated_at: Option<String>,
+    pub mark: String,
+}
+
+/// The latest complete listings. The generation belongs to this repository in this process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenRows {
+    pub generation: u64,
+    pub issues: Vec<IssueRow>,
+    pub milestones: Vec<MilestoneRow>,
+}
+
+/// The comparison mark of an issue in a repository read.
+pub fn issue_mark(record: &Value) -> String {
+    version::mirror_mark(
+        record,
+        MirrorObject::Issue(record["number"].as_u64().unwrap_or_default()),
+    )
+}
+
+/// The comparison mark of a milestone in a repository read.
+pub fn milestone_mark(record: &Value) -> String {
+    version::mirror_mark(
+        record,
+        MirrorObject::Milestone(record["number"].as_u64().unwrap_or_default()),
+    )
+}
+
 /// A service that holds repositories and makes writes to them.
 pub trait Mirror: Send + Sync {
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
+
+    /// Reads the last complete sync from memory.
+    fn open_rows<'a>(&'a self, _repo: &'a str) -> Call<'a, OpenRows> {
+        let why = format!("the {} service does not support open listings", self.id());
+        Box::pin(async move { Err(Failure::new(After::Refused, why, None)) })
+    }
+
+    /// Lists this milestone's issues closed at or after the cutoff in Unix milliseconds.
+    fn closed_rows<'a>(
+        &'a self,
+        _repo: &'a str,
+        _milestone: u64,
+        _cutoff_ms: u64,
+    ) -> Call<'a, Vec<IssueRow>> {
+        let why = format!("the {} service does not support closed listings", self.id());
+        Box::pin(async move { Err(Failure::new(After::Refused, why, None)) })
+    }
 
     /// Follows the webhook channel at `url` for `repo`, so a quiet channel
     /// lets the service answer from what it holds; an empty `url` stops
