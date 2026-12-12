@@ -109,6 +109,7 @@ impl World {
             | Effect::BlockedBy { issue: i, .. }
             | Effect::RequestFix { issue: i, .. }
             | Effect::StartReview { issue: i, .. }
+            | Effect::RunStage { issue: i, .. }
             | Effect::RunBugTest { issue: i, .. }
             | Effect::ReadOpened { issue: i, .. }
             | Effect::ReadHandover { issue: i, .. }

@@ -100,6 +100,9 @@ impl World {
                     .machine
                     .clone(),
             ),
+            Effect::RunStage { issue, .. } => {
+                Some(self.issues.get(issue)?.pending_command()?.run.on.clone())
+            }
             Effect::RunBugTest { issue, .. } => {
                 folder_machine(self.issues.get(issue)?.folder.as_ref()?)
             }

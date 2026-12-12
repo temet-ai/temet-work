@@ -104,6 +104,7 @@ impl World {
             | E::StageTold { issue: i, .. }
             | E::Refined { issue: i, .. }
             | E::PullRequestReady { issue: i, .. }
+            | E::StageRunFinished { issue: i, .. }
             | E::BugTestRan { issue: i, .. }
             | E::HandoverRead { issue: i, .. }
             | E::Told { issue: i, .. }

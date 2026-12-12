@@ -13,6 +13,9 @@ pub const TAIL_LINES: usize = 30;
 /// The most bytes of a bug test's output kept per run.
 pub const TAIL_BYTES: usize = 4096;
 
+pub const RUN_TAIL_LINES: usize = 40;
+pub const RUN_TAIL_BYTES: usize = 16 * 1024;
+
 /// The most characters of a test's name or a line kept in a [`TestChange`].
 pub const TEXT_CHARS: usize = 200;
 
@@ -199,14 +202,21 @@ pub fn is_test_path(path: &str) -> bool {
 /// The last [`TAIL_LINES`] lines of `output`, at most its last [`TAIL_BYTES`]
 /// bytes, never part of a character.
 pub fn tail(output: &str) -> String {
+    tail_lines(output, TAIL_LINES, TAIL_BYTES)
+}
+
+pub fn tail_lines(output: &str, lines: usize, bytes: usize) -> String {
+    if lines == 0 {
+        return String::new();
+    }
     let output = output.trim_end();
     let start = output
         .rmatch_indices('\n')
-        .nth(TAIL_LINES - 1)
+        .nth(lines - 1)
         .map_or(0, |(i, _)| i + 1);
     let mut text = &output[start..];
-    if text.len() > TAIL_BYTES {
-        let mut cut = text.len() - TAIL_BYTES;
+    if text.len() > bytes {
+        let mut cut = text.len() - bytes;
         while !text.is_char_boundary(cut) {
             cut += 1;
         }

@@ -137,6 +137,8 @@ pub enum Effect {
         /// The round, from 1.
         round: u8,
     },
+    /// Run a flow command at the checkout held by this step.
+    RunStage { issue: IssueId, step: u32 },
     /// Run the plan's bug test of the issue at the merge base and at the head
     /// of review round `round`'s change, in the issue's first work folder, and
     /// report it with [`crate::Event::BugTestRan`].
@@ -469,6 +471,7 @@ impl Effect {
             }
             Self::RequestFix { issue, .. } => format!("send the fixes for {issue} to its author"),
             Self::StartReview { issue, round } => format!("start review round {round} of {issue}"),
+            Self::RunStage { issue, step } => format!("run command step {step} of {issue}"),
             Self::RunBugTest { issue, .. } => format!("run the bug test of {issue}"),
             Self::ReadHandover { issue, from, .. } => {
                 format!("read what {from} left on the pull requests of {issue}")
@@ -549,6 +552,7 @@ impl Effect {
 /// ([`Effect::describe`]).
 pub(crate) fn of_folder_work(key: &str) -> bool {
     (key.starts_with("prepare ") && key.contains(" for review in "))
+        || key.starts_with("run command step ")
         || key.starts_with("remove the worktree ")
         || (key.starts_with("check ") && key.contains(" before merging in "))
         || (key.starts_with("switch ") && key.ends_with(" back to its default branch"))

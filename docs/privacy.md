@@ -730,6 +730,22 @@ event, a result note and the fix request. That output may contain anything the
 command prints. The worktree's Git metadata holds the latest command log and
 results keyed by the command and commit until the worktree is removed.
 
+## Command stages before a merge
+
+The daemon's machine, or the machine named by `on`, receives the command,
+optional check, timeout, checkout and worktree paths, project and issue IDs,
+stage name and commit. The shell can use that account's credentials.
+Commands can send data to services they call.
+The stage worktree and its Git metadata stay on the machine. The metadata
+holds the latest output and a saved result for restart recovery.
+
+The daemon records the step, machine, command definition and commit. The
+result event and note keep the exit code and the last 40 lines of output,
+up to 16 KiB. On failure the same tail can enter the revision request and
+the next agent's brief, which goes to its model provider. A failure without
+a revision target appears in Problems and can reach the configured notification
+webhook. Avoid printing secrets in either command.
+
 ## Checks before merges
 
 The runner sends the issue id, reviewed commit, command, timeout and checkout and worktree

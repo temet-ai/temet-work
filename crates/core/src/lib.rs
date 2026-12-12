@@ -61,6 +61,7 @@ pub mod settings;
 mod setup;
 pub mod socket;
 pub mod stage_check;
+pub mod stage_run;
 pub mod stagecheck;
 mod stages;
 pub mod stagetext;

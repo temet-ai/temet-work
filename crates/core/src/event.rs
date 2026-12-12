@@ -656,6 +656,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tests: Option<crate::tests_changed::ReadyTests>,
     },
+    /// The result for one specific command step and checkout.
+    StageRunFinished {
+        issue: IssueId,
+        step: u32,
+        result: crate::stage_run::Report,
+    },
     /// The plan's bug test of an issue ran, or could not run, at the merge
     /// base and at the head of a review round's change. The round's review,
     /// held for it, starts; one for a round no longer waiting changes nothing.
@@ -1623,6 +1629,7 @@ kinds!(
     PlanWritten,
     Refined,
     PullRequestReady,
+    StageRunFinished,
     BugTestRan,
     HandoverRead,
     Told,

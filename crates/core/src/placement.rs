@@ -485,7 +485,9 @@ impl World {
                 role: Role::Author | Role::Reviewer,
                 ..
             } => issue,
-            Effect::PrepareReview { issue, .. } | Effect::RunBugTest { issue, .. } => issue,
+            Effect::RunStage { issue, .. }
+            | Effect::PrepareReview { issue, .. }
+            | Effect::RunBugTest { issue, .. } => issue,
             _ => return false,
         };
         self.issues

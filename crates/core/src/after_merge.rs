@@ -144,7 +144,7 @@ impl World {
         commit: &str,
         kind: &str,
         text: String,
-    ) {
+    ) -> String {
         let hash = Sha256::digest(format!("{kind}:{project}:{commit}:{id}").as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -158,7 +158,7 @@ impl World {
             &hash[20..32]
         );
         self.notes.entry(key.clone()).or_insert(Note {
-            id: key,
+            id: key.clone(),
             issue: id.clone(),
             kind: NoteKind::Result,
             by: None,
@@ -172,6 +172,7 @@ impl World {
             at_ms: self.activity.as_of_ms().unwrap_or_default(),
             text,
         });
+        key
     }
 
     /// The current after-merge failures, for the problem and notify channels.

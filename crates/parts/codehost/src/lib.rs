@@ -3842,6 +3842,9 @@ fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
 /// Whether the part reads an issue's pull requests: in review, and while an
 /// issue merging by a person waits for them to merge ([`World::person_merges`]).
 fn reads_pulls(world: &World, i: &Issue) -> bool {
+    if let Some(job) = i.pending_command() {
+        return !job.pre && !i.pulls.is_empty();
+    }
     matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
         || (i.stage == Stage::Merging && world.person_merges(&i.id))
 }
@@ -4684,6 +4687,51 @@ mod tests {
         }
         assert!(!w.issues[&id].preparation.awaiting_head(&repo));
         assert!(read(&w, "feed").is_empty());
+    }
+
+    #[test]
+    fn a_command_with_a_pull_keeps_reading_it_and_an_earlier_command_reads_nothing() {
+        use temet_work_core::{flow::Run, ids::MachineId, stage_run::Pending};
+        let mut w = in_review();
+        for i in w.issues.values_mut() {
+            let pre = i.id == IssueId::new("ankh", "2");
+            if pre {
+                i.pulls.clear();
+                i.stage = Stage::Refining;
+            }
+            i.flow.get_or_insert_with(Default::default).command = Some(Pending {
+                stage: "integration".into(),
+                run: Run {
+                    command: "make".into(),
+                    on: MachineId::new("morpork"),
+                    check: None,
+                    timeout_minutes: 20,
+                },
+                pre,
+                step: Some(1),
+                head: None,
+                problem: None,
+            });
+        }
+        let mut host = fake();
+        host.pulls[0].1.head = "cafe".into();
+        host.pulls[2].1.state = PullState::Closed;
+        let calls = host.reads.clone();
+        let mut part = CodeHosts::default();
+        part.add(Box::new(host));
+        let read = due_here(&mut part, &w, 0);
+        assert!(read.problem.is_none());
+        assert!(read.events.iter().any(
+            |e| matches!(e,Event::ChecksFinished{issue,..} if issue == &IssueId::new("ankh","1"))
+        ));
+        assert!(read.events.iter().any(|e| matches!(e, Event::PullHead { number, head, .. } if number == "57" && head == "cafe")));
+        assert!(
+            read.events
+                .iter()
+                .any(|e| matches!(e, Event::PullClosed { number, .. } if number == "59"))
+        );
+        due_here(&mut part, &w, 1);
+        assert_eq!(reads_of(&calls), asked(&[("57", true), ("59", true)]));
     }
 
     #[test]

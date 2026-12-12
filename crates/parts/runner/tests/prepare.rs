@@ -1621,6 +1621,7 @@ fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
                     .into(),
             on: MachineId::new(LOCAL),
             timeout_minutes: 1,
+            check: Some("test -f calls && echo checked > verified".into()),
         }],
     };
     w.projects
@@ -1638,6 +1639,7 @@ fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
         "{outcome:?}"
     );
     let path = r.watch.join(".claude/worktrees/after-merge-0");
+    assert_eq!(read(&path, "verified").as_deref(), Some("checked\n"));
     assert_eq!(read(&path, "calls").as_deref(), Some("ran\n"));
     let mut restarted = part(Local::new(&r.root));
     assert_eq!(carry_out_here(&mut restarted, &effect, &w, 0), outcome);
@@ -1846,4 +1848,144 @@ fn rebase_before_review_script_rebases_pushes_and_aborts_on_conflict() {
     assert_eq!(remote(), conflict);
     assert_eq!(git(&wt, &["rev-parse", "HEAD"]), conflict);
     assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn stage_run_script_checks_out_head_runs_command_then_check_and_keeps_40_lines() {
+    use temet_work_core::model::Stage;
+    use temet_work_core::tests_changed::ReadyTests;
+    let r = repos("stage-run");
+    let local = Local::new(&r.root);
+    let commit = r.origin_main();
+    let default = r.push_to_origin("A new watch house\n");
+    for (machine, on) in [(LOCAL, ""), ("morpork", "on='morpork'")] {
+        let mut w = worktree_world(&r, 1, machine, None);
+        let project = issue().project;
+        w.apply(&Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        let file = format!(
+            r#"[[stage]]
+name="implement"
+checkout="worktree"
+[[stage]]
+name="integration"
+run='test "$1" = "$(git rev-parse HEAD)" && test "$TEMET_WORK_COMMIT" = "$1" && echo ran >> calls'
+check='test -f calls && test "$TEMET_WORK_ISSUE" = "watch#12" && echo "$TEMET_WORK_STAGE" > verified && echo completed'
+timeout_minutes=15
+{on}
+[[stage]]
+name="review"
+reviewers=["vimes"]
+"#
+        );
+        w.apply(&Event::ProjectFileRead {
+            project,
+            commit: commit.clone(),
+            text: None,
+            briefs: [(temet_work_core::flow::FILE.to_string(), file)].into(),
+        });
+        let i = w.issues.get_mut(&issue()).unwrap();
+        i.stage = Stage::Working;
+        i.folder = Some(folder());
+        let out = w.apply(&Event::PullRequestReady {
+            issue: issue(),
+            pull: Some("57".into()),
+            pulls: Default::default(),
+            replies: vec![],
+            tests: Some(ReadyTests {
+                head: commit.clone(),
+                base: commit.clone(),
+                size: vec![],
+                preparation: vec![],
+                changes: vec![],
+            }),
+        });
+        let effect = out
+            .iter()
+            .find(|e| matches!(e, Effect::RunStage { .. }))
+            .unwrap_or_else(|| panic!("{out:?}"));
+        let mut runner = part(local.clone());
+        let Outcome::Later { work, .. } = runner.carry_out(effect, &w, 0) else {
+            panic!("command was not sent")
+        };
+        assert_eq!(runner.carry_out(effect, &w, 1), Outcome::done());
+        let outcome = runner.settled(work.wait(), &w, 2);
+        assert!(
+            matches!(&outcome,Outcome::Done{events,..} if matches!(events.as_slice(),[Event::StageRunFinished{result,..}] if result.exit==0 && result.check && result.commit==commit && result.tail.ends_with("completed"))),
+            "{outcome:?}"
+        );
+        let path = r.watch.join(".claude/worktrees/run-integration");
+        assert_eq!(read(&path, "calls").as_deref(), Some("ran\n"));
+        assert_eq!(read(&path, "verified").as_deref(), Some("integration\n"));
+        put(&path, "keep", "marker");
+        let mut restarted = part(local.clone());
+        assert_eq!(carry_out_here(&mut restarted, effect, &w, 3), outcome);
+        assert_eq!(read(&path, "keep").as_deref(), Some("marker"));
+        if machine == LOCAL {
+            assert_eq!(git(&path, &["rev-parse", "HEAD"]), commit);
+            let run = |command: &str, check: &str, minutes: u64| {
+                let mut case = w.clone();
+                let job = case
+                    .issues
+                    .get_mut(&issue())
+                    .unwrap()
+                    .flow
+                    .as_mut()
+                    .unwrap()
+                    .command
+                    .as_mut()
+                    .unwrap();
+                job.pre = true;
+                job.head = None;
+                job.run.command = command.into();
+                job.run.check = Some(check.into());
+                job.run.timeout_minutes = minutes;
+                let mut runner = part(Local::new(&r.root));
+                let result = carry_out_here(&mut runner, effect, &case, 0);
+                let Outcome::Done { events, .. } = result else {
+                    panic!("{result:?}")
+                };
+                let [Event::StageRunFinished { result, .. }] = events.as_slice() else {
+                    panic!("{events:?}")
+                };
+                assert_eq!(result.commit, default);
+                assert_eq!(git(&path, &["rev-parse", "HEAD"]), default);
+                result.clone()
+            };
+            let failure = run("echo broken; exit 9", "touch unexpected", 1);
+            assert!(!failure.check && failure.exit == 9 && failure.tail == "broken");
+            assert!(!path.join("unexpected").exists());
+            let failed_check = run(
+                "echo done > report",
+                r#"test -s report || exit 1; i=0; while [ "$i" -lt 45 ]; do i=$((i+1)); echo "lamp $i"; done; exit 7"#,
+                1,
+            );
+            assert!(failed_check.check && failed_check.exit == 7);
+            assert_eq!(failed_check.tail.lines().count(), 40);
+            assert!(
+                failed_check.tail.starts_with("lamp 6\n") && failed_check.tail.ends_with("lamp 45")
+            );
+            let timeout = run("exec sleep 10", "touch unexpected", 0);
+            assert_eq!(timeout.exit, 124);
+            assert!(!timeout.check && timeout.tail.contains("timed out"));
+            assert!(!path.join("unexpected").exists());
+        }
+        let Outcome::Done { events, .. } = outcome else {
+            unreachable!()
+        };
+        w.apply(&events[0]);
+        assert_eq!(
+            carry_out_here(&mut restarted, effect, &w, 4),
+            Outcome::done()
+        );
+    }
+    assert_eq!(
+        local.machines(),
+        [None, None, Some("morpork".into()), Some("morpork".into())]
+    );
 }

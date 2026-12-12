@@ -37,6 +37,7 @@ mod merge_check;
 pub mod prepare;
 pub mod rebase;
 pub mod stage_check;
+mod stage_run;
 pub mod wire;
 
 /// What the daemon types into an agent whose turn ended on a usage limit, once
@@ -559,6 +560,10 @@ enum Sending {
 
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
+    StageRun {
+        key: stage_run::Key,
+        result: Result<String, RunnerError>,
+    },
     StageWork {
         key: stage_check::Key,
         result: Result<String, RunnerError>,
@@ -928,6 +933,8 @@ pub struct Runners {
     /// time, however often the loop asks.
     bug_tests: BTreeSet<(IssueId, u8)>,
     after_merges: BTreeSet<(ProjectId, String)>,
+    stage_runs: BTreeSet<stage_run::Key>,
+    run_failures: BTreeMap<stage_run::Key, Failure>,
     stage_work: BTreeSet<stage_check::Key>,
     stage_failures: BTreeMap<stage_check::Key, Failure>,
     merge_checks: BTreeSet<ProjectId>,
@@ -1563,6 +1570,9 @@ impl Runners {
         self.start_failed.iter().map(move |((runner, machine, seat), f)| {
             describe(format!("start via {} on {}{}", self.adapters[*runner].id, machine.as_deref().unwrap_or("this machine"), seat.as_deref().unwrap_or_default()), f, START_AGAIN_MS)
         })
+        .chain(self.run_failures.iter().map(move |((issue, step), f)| {
+            describe(format!("run command step {step} of {issue}"), f, START_AGAIN_MS)
+        }))
         .chain(self.unprepared.iter().map(move |((folder, issue), f)| {
             describe(format!("prepare {folder} for {issue}"), f, PREPARE_AGAIN_MS)
         }))
@@ -4462,6 +4472,14 @@ impl Part for Runners {
         for at in self.send_failures.values().filter_map(|f| f.again) {
             next.at(at);
         }
+        self.run_failures.retain(|key, failure| {
+            if stage_run::pending(world, key).is_some() {
+                next.at(failure.next(START_AGAIN_MS));
+                true
+            } else {
+                false
+            }
+        });
         self.stage_failures.retain(|(id, repo, sequence), failure| {
             let due = world.issues.get(id).is_some_and(|i| {
                 i.preparation.sequence == *sequence
@@ -4541,6 +4559,7 @@ impl Part for Runners {
             return Outcome::done();
         };
         match *called {
+            Called::StageRun { key, result } => self.stage_ran(world, key, result, now_ms),
             Called::StageWork { key, result } => self.stage_work_ran(world, key, result, now_ms),
             Called::MergeCheck { key, result } => self.merge_check_ran(world, key, result, now_ms),
             Called::AfterMerge {
@@ -5067,6 +5086,9 @@ impl Part for Runners {
             } => self.prepare_review(world, (issue.clone(), repo.clone(), *sequence), now_ms),
             Effect::RunMergeCheck { issue, repo } => {
                 self.run_merge_check(world, issue, repo, now_ms)
+            }
+            Effect::RunStage { issue, step } => {
+                self.run_stage(world, (issue.clone(), *step), now_ms)
             }
             Effect::RunAfterMerge { project } => self.run_after_merge(world, project),
             Effect::RunBugTest { issue, round } => self.run_bug_test(world, issue, *round),

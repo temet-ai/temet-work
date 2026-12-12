@@ -102,7 +102,7 @@ impl World {
         }
     }
 
-    fn open_loop(
+    pub(crate) fn open_loop(
         &mut self,
         issue: &IssueId,
         agent: Option<AgentId>,

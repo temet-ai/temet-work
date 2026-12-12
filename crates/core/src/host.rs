@@ -1199,6 +1199,7 @@ impl Host {
                     Effect::SwitchBack { .. }
                         | Effect::RemoveWorktree { .. }
                         | Effect::PrepareReview { .. }
+                        | Effect::RunStage { .. }
                         | Effect::RunMergeCheck { .. }
                 )
             })
@@ -1228,6 +1229,8 @@ impl Host {
         self.problems
             .retain(|k, _| !k.starts_with("after merge of "));
         self.problems.extend(self.world.after_merge_problems());
+        self.problems.retain(|k, _| !k.starts_with("run stage "));
+        self.problems.extend(self.world.stage_run_problems());
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),
