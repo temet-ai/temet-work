@@ -36,6 +36,7 @@ pub mod errored;
 pub mod fake;
 mod merge_check;
 pub mod prepare;
+mod project_of;
 pub mod rebase;
 pub mod stage_check;
 mod stage_run;
@@ -4244,6 +4245,17 @@ impl Part for Runners {
             a.feed.wake_with(wake.clone());
         }
         self.wake = wake;
+    }
+
+    fn read(
+        &mut self,
+        world: &World,
+        command: &temet_work_core::Command,
+    ) -> Option<Result<Answer, String>> {
+        let temet_work_core::Command::ProjectOf { machine, path } = command else {
+            return None;
+        };
+        Some(self.project_of(world, machine, path))
     }
 
     /// Read away from the loop: the read asks the agent's runner.

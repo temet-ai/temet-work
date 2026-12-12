@@ -411,6 +411,7 @@ fn index(c: &Command) -> usize {
         Command::ResumeAgent { .. } => 84,
         Command::Version { .. } => 85,
         Command::Code { .. } => 86,
+        Command::ProjectOf { .. } => 87,
     }
 }
 
@@ -446,6 +447,10 @@ fn commands() -> Vec<Command> {
             project: None,
             by_commit: false,
             hide: Vec::new(),
+        },
+        Command::ProjectOf {
+            machine: temet_work_core::ids::MachineId::new("pseudopolis"),
+            path: "/srv/watch".into(),
         },
         Command::Show {
             project: watch(),

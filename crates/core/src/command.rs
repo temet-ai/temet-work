@@ -142,6 +142,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hide: Vec<String>,
     },
+    /// The configured project containing a folder on one machine.
+    ProjectOf {
+        /// Where the folder is.
+        machine: MachineId,
+        /// Its absolute path.
+        path: String,
+    },
     /// A file of a project's repository at a point, or a directory's entries.
     /// It changes nothing.
     Show {
@@ -1140,6 +1147,7 @@ impl Command {
             | Self::Machine { .. }
             | Self::Closed { .. }
             | Self::Screen { .. }
+            | Self::ProjectOf { .. }
             | Self::Show { .. }
             | Self::Search { .. }
             | Self::Code { .. }
@@ -2580,6 +2588,15 @@ impl World {
                 None => return Ok(None),
             },
             Command::Leases { .. } => return Ok(None),
+            Command::ProjectOf { machine, path } => {
+                if machine.0.trim().is_empty() || machine.0.chars().any(char::is_control) {
+                    return Err("project-of needs a machine".into());
+                }
+                if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
+                    return Err("project-of needs an absolute path".into());
+                }
+                return Ok(None);
+            }
             Command::Show { project, .. }
             | Command::Search { project, .. }
             | Command::Code { project, .. } => {
