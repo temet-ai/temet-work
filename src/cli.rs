@@ -251,6 +251,14 @@ const FAILED: &str = "--failed";
 /// The flag before each point of the round before a reviewer's block keeps open.
 const OPEN: &str = "--open";
 
+/// Whether a command handled before request parsing refuses the JSON flag.
+pub fn refuses_json(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("help" | "-h" | "--help" | "mcp" | "parts" | "--version")
+    ) && args.iter().any(|a| a == JSON)
+}
+
 /// The response to a command without a JSON form.
 pub fn json_refused() -> String {
     format!(
@@ -2363,6 +2371,15 @@ pub(crate) mod tests {
     }
 
     fn json_asks_for_data_and_is_refused_on_commands_without_a_data_form() {
+        for command in ["parts", "help", "-h", "--help", "mcp", "--version"] {
+            assert!(
+                refuses_json(&args(&format!("{command} --json"))),
+                "{command}"
+            );
+            assert!(!refuses_json(&args(command)), "{command}");
+        }
+        assert!(!refuses_json(&args("status --json")));
+        assert!(!refuses_json(&[]));
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("status"), Ok(Command::Status));
         assert_eq!(read("status --json"), Ok(Command::View));

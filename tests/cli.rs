@@ -243,11 +243,12 @@ fn ext_test_with(options: &[&str], example: &str, flags: &[&str]) -> std::proces
 #[test]
 fn ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_takes_no_project_for_it()
  {
-    let out = ext_test("runtime/nobby", &[]);
+    let out = relative_extension("./tests/ext/runtime/nobby");
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
     assert!(
-        said.starts_with("pass: ") && said.trim_end().ends_with("nobby, harness/1.0"),
+        said.starts_with("pass: ./tests/ext/runtime/nobby, ")
+            && said.trim_end().ends_with("nobby, harness/1.0"),
         "{said}"
     );
 
@@ -276,6 +277,27 @@ fn ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_ta
     );
 }
 
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn relative_extension(relative: &str) -> std::process::Output {
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ext-test-home");
+    std::fs::create_dir_all(&home).expect("a home folder");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let without_hc: Vec<_> = std::env::split_paths(&path)
+        .filter(|dir| !dir.join("hc").exists())
+        .collect();
+    temet_work(&["ext", "test", relative])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("HOME", &home)
+        .env("PATH", std::env::join_paths(without_hc).expect("a PATH"))
+        .output()
+        .expect("runs")
+}
+
 /// A program given as a path relative to the current folder is found there,
 /// though the bridge starts it in the home folder, which is elsewhere here.
 #[cfg(all(
@@ -286,23 +308,11 @@ fn ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_ta
 ))]
 #[test]
 fn ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_current_folder() {
-    let out = ext_test("runner/colon", &[]);
+    let out = relative_extension("tests/ext/runner/colon");
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
+    assert!(said.starts_with("pass: tests/ext/runner/colon, "), "{said}");
     assert!(said.trim_end().ends_with("colon, runner/1.0"), "{said}");
-
-    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ext-test-home");
-    std::fs::create_dir_all(&home).expect("a home folder");
-    for relative in ["./tests/ext/runtime/nobby", "tests/ext/runner/colon"] {
-        let out = temet_work(&["ext", "test", relative])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .env("HOME", &home)
-            .output()
-            .expect("runs");
-        assert!(out.status.success(), "{relative}: {out:?}");
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(said.starts_with(&format!("pass: {relative}, ")), "{said}");
-    }
 }
 
 #[cfg(all(
@@ -314,9 +324,16 @@ fn ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_curren
 #[test]
 fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_project_for_it() {
     let out = ext_test_with(
-        &["--project", "night-watch", "--writable", "2"],
+        &[
+            "--project",
+            "night-watch",
+            "--writable",
+            "2",
+            "--secret",
+            "env:CARGO_PKG_NAME",
+        ],
         "tracker/clacks",
-        &[],
+        &["--secret", env!("CARGO_PKG_NAME")],
     );
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
@@ -324,13 +341,6 @@ fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_proje
         said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.2"),
         "{said}"
     );
-    let out = ext_test_with(
-        &["--project", "night-watch", "--secret", "env:CARGO_PKG_NAME"],
-        "tracker/clacks",
-        &["--secret", env!("CARGO_PKG_NAME")],
-    );
-    assert!(out.status.success(), "{out:?}");
-
     let out = ext_test_with(
         &["--project", "night-watch"],
         "tracker/clacks",
