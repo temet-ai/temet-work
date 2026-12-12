@@ -688,7 +688,7 @@ fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict
         issue: issue("1"),
         round,
         verdict: Verdict::Block {
-            points: vec!["no test for an invalid document".into()],
+            points: vec![format!("no test for sk-{}", "x".repeat(20))],
         },
         failed: None,
         open: None,
@@ -706,8 +706,12 @@ fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict
             w.apply(&block(round)),
             vec![Effect::RequestFix {
                 issue: issue("1"),
-                points: vec!["no test for an invalid document".into()]
+                points: vec!["no test for [redacted:openai]".into()]
             }]
+        );
+        assert_eq!(
+            w.issues[&issue("1")].reviews.last().unwrap().points,
+            ["no test for [redacted:openai]"]
         );
     }
     w.apply(&pr);
@@ -1007,6 +1011,30 @@ fn overturned(to: usize) -> Event {
 #[test]
 fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_option_changes_nothing()
  {
+    let mut clean = arbitrating();
+    let mut made = ruling(false);
+    let Event::DecisionMade { decision } = &mut made else {
+        unreachable!()
+    };
+    decision.reason = format!("xoxb-{}", "w".repeat(10));
+    clean.apply_at(14, &made);
+    assert_eq!(
+        clean.decisions[&DecisionId(1)].reason,
+        crate::redact::EXAMPLES["reason"]
+    );
+    let mut reverse = overturned(0);
+    let Event::DecisionOverturned { reason, .. } = &mut reverse else {
+        unreachable!()
+    };
+    *reason = format!(
+        "-----BEGIN {}-----\nWatch\n-----END {}-----",
+        "PRIVATE KEY", "PRIVATE KEY"
+    );
+    clean.apply(&reverse);
+    assert_eq!(
+        clean.decisions[&DecisionId(1)].overturn_reason,
+        "[redacted:private-key]"
+    );
     let mut w = ruled(true);
     assert_eq!(stage(&w, "1"), Stage::Merging);
     assert_eq!(

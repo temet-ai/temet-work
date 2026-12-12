@@ -118,11 +118,19 @@ fn send(world: &mut World, by: Option<&str>, command: &Command) -> Result<Vec<Ev
 fn a_note_is_recorded_once_with_its_session_and_heads_and_one_it_cannot_keep_is_refused_with_the_reason()
  {
     let mut world = in_review();
-    let sent = note("1", 1, "finding", "The lamp oil is watered down");
+    let raw = format!(
+        "The lamp oil is watered down ghp_{} sk-ant-{}",
+        "a".repeat(36),
+        "b".repeat(20)
+    );
+    let sent = note("1", 1, "finding", &raw);
     let events = send(&mut world, Some("author-1"), &sent).expect("recorded");
     let [Event::NoteWritten { note: kept }] = events.as_slice() else {
         panic!("{events:?}");
     };
+    let safe = crate::redact::EXAMPLES["note"];
+    assert_eq!(kept.text, safe);
+    assert_eq!(world.notes_on(&ankh("1"))[0].text, safe);
     let note_kept = kept.clone();
     assert_eq!(note_kept.by, Some(AgentId::new("author-1")));
     assert_eq!(note_kept.kind, NoteKind::Finding);

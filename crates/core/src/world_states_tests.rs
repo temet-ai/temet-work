@@ -440,12 +440,19 @@ fn the_first_ready_after_a_block_carries_one_reply_for_each_point() {
     run(
         &mut w,
         "author-2",
-        &ready(&["recast the bell", "the rope stays: it was checked"]),
+        &ready(&[
+            &format!("recast the bell sk-{}", "x".repeat(20)),
+            "the rope stays: it was checked",
+        ]),
     );
     assert_eq!(
         points(&w),
         [vec![
-            point("the bell is cracked", Some("recast the bell"), Open),
+            point(
+                "the bell is cracked",
+                Some("recast the bell [redacted:openai]"),
+                Open
+            ),
             point(
                 "the rope is frayed",
                 Some("the rope stays: it was checked"),

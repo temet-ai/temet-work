@@ -860,11 +860,13 @@ impl Host {
     /// logging it, and carries out what of it this daemon acts on
     /// ([`World::acts_on`]). The error means an event could not be logged.
     pub fn follow(&mut self, at_ms: u64, event: &Event) -> Result<(), String> {
-        if self.parks(event) {
-            self.followed_parked.push((at_ms, event.clone()));
+        let mut event = event.clone();
+        crate::redact::in_place(&mut event);
+        if self.parks(&event) {
+            self.followed_parked.push((at_ms, event));
             return Ok(());
         }
-        self.run(at_ms, vec![Step::Followed(at_ms, event.clone())])
+        self.run(at_ms, vec![Step::Followed(at_ms, event)])
     }
 
     /// Gives each part the kept answers a store gave back ([`Part::kept`]).
@@ -1238,7 +1240,10 @@ impl Host {
 
     fn run(&mut self, now_ms: u64, mut stack: Vec<Step>) -> Result<(), String> {
         let mut steps = 0;
-        while let Some(step) = stack.pop() {
+        while let Some(mut step) = stack.pop() {
+            if let Step::Event(e) = &mut step {
+                crate::redact::in_place(e);
+            }
             steps += 1;
             if steps > MAX_STEPS {
                 return Err(format!(
@@ -1255,7 +1260,7 @@ impl Host {
                     if !self.world.acts_on(&effect) || self.world.waits_for_outage(&effect) => {}
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
-                    let effects = self.world.apply_at(at_ms, &e);
+                    let effects = self.world.apply_redacted_at(at_ms, &e);
                     stack.extend(
                         effects
                             .into_iter()
@@ -1273,7 +1278,7 @@ impl Host {
                     self.logged.push((now_ms, e.clone()));
                     let before = self.stages();
                     self.note_applied(&e);
-                    let effects = self.world.apply_at(now_ms, &e);
+                    let effects = self.world.apply_redacted_at(now_ms, &e);
                     self.streams.push(self.world.stream(&e));
                     let notices = self.notices_of(&e, before);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));

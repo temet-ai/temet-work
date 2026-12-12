@@ -42,7 +42,7 @@ impl World {
             ));
         }
         let kind = NoteKind::parse(kind)?;
-        let text = clean(text).trim().to_string();
+        let text = crate::redact::text(clean(text).trim()).into_owned();
         if let Some(known) = self.notes.get(id) {
             if known.issue == *issue
                 && known.kind == kind
