@@ -280,7 +280,13 @@ impl World {
                 role.name()
             ));
         }
-        let chosen = self.chosen(&last.group, role, Some(issue));
+        let chosen = self.chosen_for(
+            &last.group,
+            role,
+            Some(issue),
+            last.stage.as_deref(),
+            last.seat.as_deref(),
+        );
         let same_runtime = chosen.runtime.is_none() || chosen.runtime == last.runtime;
         if !by_person && (!same_runtime || chosen.model != last.model) {
             return refused(format!(

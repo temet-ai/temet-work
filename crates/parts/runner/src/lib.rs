@@ -6751,6 +6751,66 @@ mod tests {
     }
 
     #[test]
+    fn stage_model_reaches_the_runner_once_per_seat_each_round() {
+        let mut w = world();
+        let fake = FakeRunner::default();
+        let starts = fake.starts();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let id = IssueId::new("ankh", "1");
+        w.apply(&Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        let flow = "[[stage]]\nname='plan-review'\nreviewers=['plan-architect','plan-specialist']\n\
+            model='opus'\nreviewer_models={plan-specialist='sonnet'}\nrounds=2";
+        w.apply(&Event::ProjectFileRead {
+            project: ProjectId::new("ankh"),
+            commit: "c0ffee".into(),
+            text: None,
+            briefs: [(temet_work_core::flow::FILE.into(), flow.into())].into(),
+        });
+        for round in [1, 2] {
+            plan_review(&mut w, &id);
+            let item = w.issues.get_mut(&id).unwrap();
+            item.stage = temet_work_core::model::Stage::InReview { round };
+            item.round = round;
+            item.flow.as_mut().unwrap().review.as_mut().unwrap().round = round;
+            let mut agents = Vec::new();
+            for (name, expected) in [("plan-architect", "opus"), ("plan-specialist", "sonnet")] {
+                let events = run_as(&mut part, &mut w, Role::Reviewer, &["cat"]);
+                let recorded: Vec<_> = events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::AgentStarted { agent, model, .. } => {
+                            Some((agent.clone(), model.as_deref()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(recorded.len(), 1);
+                let (agent, model) = &recorded[0];
+                assert_eq!(w.agents[agent].seat.as_deref(), Some(name));
+                assert_eq!(*model, Some(expected));
+                agents.push(agent.clone());
+            }
+            let polled = due_here(&mut part, &w, u64::from(round)).events;
+            apply(&mut w, &polled);
+            assert_eq!(starts.lock().unwrap().len(), usize::from(round) * 2);
+            for agent in agents {
+                w.apply(&Event::AgentChanged {
+                    agent,
+                    state: AgentState::Ended,
+                    lost: false,
+                });
+            }
+        }
+    }
+
+    #[test]
     fn an_idle_reviewer_that_approved_is_neither_reminded_nor_stopped() {
         let mut w = world();
         let mut part = runners();
@@ -6906,8 +6966,8 @@ mod tests {
                 repo: None,
             });
             let file = "[[stage]]\nname='implement'\ncheckout='worktree'\n\
-                [[stage]]\nname='security'\nreviewers=['vimes']\nbrief='Test the lock.'\nrounds=2\n\
-                [[stage]]\nname='review'\nreviewers=['vimes']\nbrief='Test the lamp.'\nafter='implement'\n\
+                [[stage]]\nname='security'\nreviewers=['vimes']\nreviewer_models={vimes='brass'}\nbrief='Test the lock.'\nrounds=2\n\
+                [[stage]]\nname='review'\nreviewers=[{agent='vimes',model='copper'}]\nbrief='Test the lamp.'\nafter='implement'\n\
                 [[stage]]\nname='merge'\nmerge=true\nafter=['security','review']";
             w.apply(&Event::ProjectFileRead {
                 project: id.project.clone(),
@@ -6922,8 +6982,17 @@ mod tests {
                 source_note: None,
             });
             w.apply(&pull_ready("7"));
-            for _ in 0..2 {
-                run_as(&mut part, &mut w, Role::Reviewer, &["cat"]);
+            for (stage, expected) in [("security", "brass"), ("review", "copper")] {
+                let events = run_as(&mut part, &mut w, Role::Reviewer, &["cat"]);
+                assert!(
+                    events.iter().any(|e| matches!(e,
+                        Event::AgentStarted { agent, model, .. }
+                            if model.as_deref() == Some(expected)
+                                && w.agents[agent].stage.as_deref() == Some(stage)
+                                && w.agents[agent].seat.as_deref() == Some("vimes")
+                    )),
+                    "{stage}: {events:?}"
+                );
             }
             w.issues.get_mut(&id).unwrap().checks_ok = Some(true);
             let next = Effect::StartReview {

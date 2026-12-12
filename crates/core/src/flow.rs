@@ -72,6 +72,19 @@ pub struct Place {
     pub with_arbiter: bool,
 }
 
+/// A reviewer's overrides for one stage, including its reviewer_models entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewerChoice {
+    pub program: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub unread: Vec<String>,
+}
+
+pub(crate) fn built(program: &str, runtime: Option<&crate::settings::Choice>) -> bool {
+    runtime.is_none_or(|c| c.allowed.is_empty() || c.allowed.iter().any(|r| r == program))
+}
+
 /// One stage of a stage file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stage {
@@ -89,6 +102,8 @@ pub struct Stage {
     pub brief: Option<String>,
     /// Its reviewers' role files, by name.
     pub reviewers: Vec<String>,
+    pub reviewer_choices: BTreeMap<String, ReviewerChoice>,
+    pub program: Option<String>,
     /// Its arbiter's role file, by name.
     pub arbiter: Option<String>,
     /// Maximum review rounds before arbitration; defaults to 1 for review stages.
@@ -283,16 +298,76 @@ const STAGE_KEYS: &[&str] = &[
 static DEFAULT: std::sync::LazyLock<Flow> =
     std::sync::LazyLock::new(|| parse(DEFAULT_FLOW).expect("the built-in flow"));
 
+fn word(t: &toml::Table, k: &str) -> Result<Option<String>, String> {
+    match t.get(k) {
+        None => Ok(None),
+        Some(toml::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("{k} must be text")),
+    }
+}
+
+fn read_reviewers(
+    stage: &str,
+    t: &toml::Table,
+) -> Result<(Vec<String>, BTreeMap<String, ReviewerChoice>), String> {
+    let mut names = Vec::new();
+    let mut choices = BTreeMap::new();
+    if let Some(items) = t.get("reviewers") {
+        let invalid = || format!("{stage}: reviewers must be names or tables");
+        for item in items.as_array().ok_or_else(invalid)? {
+            let (seat, choice) = match item {
+                toml::Value::String(name) => (name.clone(), ReviewerChoice::default()),
+                toml::Value::Table(r) => {
+                    let name = word(r, "agent")
+                        .map_err(|why| format!("{stage}: reviewer {why}"))?
+                        .ok_or_else(|| format!("{stage}: reviewer table needs an agent"))?;
+                    let value =
+                        |key| word(r, key).map_err(|why| format!("{stage} reviewer {name}: {why}"));
+                    let choice = ReviewerChoice {
+                        program: value("program")?,
+                        model: value("model")?,
+                        effort: value("effort")?,
+                        unread: r
+                            .keys()
+                            .filter(|k| {
+                                !matches!(k.as_str(), "agent" | "program" | "model" | "effort")
+                            })
+                            .cloned()
+                            .collect(),
+                    };
+                    (name, choice)
+                }
+                _ => return Err(invalid()),
+            };
+            if seat.trim().is_empty() || choices.insert(seat.clone(), choice).is_some() {
+                return Err(format!(
+                    "{stage}: reviewers must have distinct nonempty names"
+                ));
+            }
+            names.push(seat);
+        }
+    }
+    if let Some(models) = t.get("reviewer_models") {
+        for (seat, model) in models
+            .as_table()
+            .ok_or_else(|| format!("{stage}: reviewer_models must be a table"))?
+        {
+            let model = model
+                .as_str()
+                .ok_or_else(|| format!("{stage}: reviewer_models for {seat} must be text"))?;
+            choices
+                .entry(seat.clone())
+                .or_default()
+                .model
+                .get_or_insert_with(|| model.into());
+        }
+    }
+    Ok((names, choices))
+}
+
 /// Reads a stage file's text.
 pub fn parse(text: &str) -> Result<Flow, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-    let word = |t: &toml::Table, k: &str| -> Result<Option<String>, String> {
-        match t.get(k) {
-            None => Ok(None),
-            Some(toml::Value::String(s)) => Ok(Some(s.clone())),
-            Some(_) => Err(format!("{k} must be text")),
-        }
-    };
     let facts = match table.get("project") {
         None => Facts::default(),
         Some(toml::Value::Table(p)) => Facts {
@@ -341,24 +416,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         for key in s.keys().filter(|k| !STAGE_KEYS.contains(&k.as_str())) {
             unread.push((name.clone(), key.clone()));
         }
-        let reviewers: Vec<String> = match s.get("reviewers") {
-            None => Vec::new(),
-            Some(toml::Value::Array(a)) => a
-                .iter()
-                .map(|r| r.as_str().map(str::to_string))
-                .collect::<Option<_>>()
-                .ok_or_else(|| format!("{name}: reviewers must be names"))?,
-            Some(_) => return Err(format!("{name}: reviewers must be names")),
-        };
-        if reviewers
-            .iter()
-            .enumerate()
-            .any(|(index, seat)| seat.trim().is_empty() || reviewers[..index].contains(seat))
-        {
-            return Err(format!(
-                "{name}: reviewers must have distinct nonempty names"
-            ));
-        }
+        let (reviewers, reviewer_choices) = read_reviewers(&name, s)?;
         let kind = if s.contains_key("merge") {
             Kind::Merge
         } else if s.contains_key("run") {
@@ -422,6 +480,8 @@ pub fn parse(text: &str) -> Result<Flow, String> {
                 .transpose()?,
             brief: word(s, "brief")?,
             reviewers,
+            reviewer_choices,
+            program: word(s, "program").map_err(|why| format!("{name}: {why}"))?,
             arbiter: word(s, "arbiter")?,
             rounds,
             on_revise,
@@ -500,32 +560,95 @@ impl Flow {
         runtime: Option<&crate::settings::Choice>,
     ) -> Vec<String> {
         let mut problems = Vec::new();
+        for stage in &self.stages {
+            for (seat, choice) in &stage.reviewer_choices {
+                if !stage.reviewers.contains(seat) {
+                    problems.push(format!(
+                        "stage {} reviewer_models names unknown reviewer {seat}",
+                        stage.name
+                    ));
+                }
+                for key in &choice.unread {
+                    problems.push(format!(
+                        "stage {} reviewer {seat} has an unknown key {key}",
+                        stage.name
+                    ));
+                }
+            }
+        }
         let mut check_stage = |role: Role, stage: &Stage| {
-            let runs = group
+            let base = group
                 .agents
                 .get(&role)
                 .map(|a| a.runtime.as_str())
                 .or_else(|| runtime?.default.as_deref());
-            let Some((runs, takes)) = runs.and_then(|r| Some((r, runtime?.takes.get(r)?))) else {
-                return;
-            };
-            for (key, result) in [
-                (
-                    "model",
-                    stage.model.as_ref().map(|v| takes.check_model(runs, v)),
-                ),
-                (
-                    "effort",
-                    stage.effort.as_ref().map(|v| takes.check_effort(runs, v)),
-                ),
-            ] {
-                if let Some(Err(why)) = result {
+            let mut check = |seat: Option<&str>,
+                             program: Option<&str>,
+                             model: Option<&str>,
+                             effort: Option<&str>,
+                             fallback: Option<&str>| {
+                let place = seat.map_or_else(
+                    || format!("stage {}", stage.name),
+                    |name| format!("stage {} reviewer {name}", stage.name),
+                );
+                let mut report = |key: &str, why: String| {
+                    let source = if seat.is_some() { "reviewer" } else { "stage" };
                     problems.push(format!(
-                        "stage {} {key}, {} of {}: {why}; this stage value is ignored",
-                        stage.name,
+                        "{place} {key}, {} of {}: {why}; this {source} value is ignored",
                         role.name(),
                         group.id
                     ));
+                };
+                let valid = program.filter(|p| built(p, runtime));
+                if let (Some(p), None, Some(c)) = (program, valid, runtime) {
+                    report(
+                        "program",
+                        format!(
+                            "{p} is not in this build, which has {}",
+                            c.allowed.join(", ")
+                        ),
+                    );
+                }
+                let Some((runs, takes)) = valid
+                    .or(fallback)
+                    .and_then(|r| Some((r, runtime?.takes.get(r)?)))
+                else {
+                    return;
+                };
+                if let Some(value) = model
+                    && let Err(why) = takes.check_model(runs, value)
+                {
+                    report("model", why);
+                }
+                if let Some(value) = effort
+                    && let Err(why) = takes.check_effort(runs, value)
+                {
+                    report("effort", why);
+                }
+            };
+            check(
+                None,
+                stage.program.as_deref(),
+                stage.model.as_deref(),
+                stage.effort.as_deref(),
+                base,
+            );
+            if role == Role::Reviewer {
+                let runs = stage
+                    .program
+                    .as_deref()
+                    .filter(|p| built(p, runtime))
+                    .or(base);
+                for seat in &stage.reviewers {
+                    if let Some(r) = stage.reviewer_choices.get(seat) {
+                        check(
+                            Some(seat),
+                            r.program.as_deref(),
+                            r.model.as_deref(),
+                            r.effort.as_deref(),
+                            runs,
+                        );
+                    }
                 }
             }
         };

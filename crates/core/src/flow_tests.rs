@@ -309,6 +309,7 @@ fn stage_agents_use_valid_stage_values_below_issue_choices_and_escalation() {
             "{case}"
         );
     }
+    reviewer_settings_override_the_stage_below_a_persons_choice();
 }
 
 #[test]
@@ -376,6 +377,7 @@ fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_s
             format!("review: {key} must be text")
         );
     }
+    refused_reviewer_values_fall_back_independently_and_name_the_seat();
     let flow = parse(OWN).unwrap();
     assert_eq!(
         flow.runs(),
@@ -1194,3 +1196,286 @@ name = "merge"
 after = ["security", "review"]
 merge = "squash"
 "#;
+
+fn two_seats(config: &str) -> World {
+    use crate::model::{FlowState, ReviewState};
+    let file = format!(
+        "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'plan-review'\n{config}\nrounds = 2\n[[stage]]\nname = 'implement'\ncheckout = 'worktree'"
+    );
+    let mut w = watch(Some(&[(FILE.into(), file)]));
+    stage_agents(&mut w);
+    w.apply(&sync());
+    let item = w.issues.get_mut(&six()).unwrap();
+    item.stage = IssueStage::InReview { round: 1 };
+    item.flow = Some(FlowState {
+        stage: "plan-review".into(),
+        generation: 2,
+        review: Some(ReviewState {
+            stage: "plan-review".into(),
+            generation: 2,
+            round: 1,
+            pre_worktree: true,
+            seats: vec!["plan-architect".into(), "plan-specialist".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    w
+}
+
+fn start_seat(w: &mut World, l: crate::launch::Launch, session_id: Option<String>) {
+    w.apply(&Event::AgentStarted {
+        agent: l.agent,
+        group: l.group,
+        role: Role::Reviewer,
+        issue: Some(six()),
+        machine: l.machine,
+        folder: l.folder,
+        fresh: None,
+        secret_digest: None,
+        runtime: l.brief.runtime,
+        model: l.brief.model,
+        effort: l.brief.effort,
+        session_id,
+        brief: None,
+        base: None,
+        issue_text: None,
+    });
+}
+
+#[test]
+fn every_round_uses_each_reviewers_model_and_resumes_only_that_seat() {
+    let mut w = two_seats(
+        "reviewers = ['plan-architect', 'plan-specialist']\nmodel = 'opus'\nreviewer_models = { plan-specialist = 'sonnet' }",
+    );
+    w.catalog.get_mut("runtime").unwrap().resumes = vec!["hex".into()];
+    let group = GroupId::new("watch");
+    let mut first = Vec::new();
+    for (name, model) in [("plan-architect", "opus"), ("plan-specialist", "sonnet")] {
+        let l = w.launch(&group, Role::Reviewer, &six(), None).unwrap();
+        assert_eq!(l.seat.as_deref(), Some(name));
+        assert_eq!(l.brief.model.as_deref(), Some(model));
+        first.push(l.agent.clone());
+        start_seat(&mut w, l, Some(name.into()));
+    }
+    for id in &first {
+        w.apply(&Event::AgentChanged {
+            agent: id.clone(),
+            state: crate::model::AgentState::Ended,
+            lost: false,
+        });
+    }
+    let i = w.issues.get_mut(&six()).unwrap();
+    i.stage = IssueStage::InReview { round: 2 };
+    i.flow.as_mut().unwrap().review.as_mut().unwrap().round = 2;
+    assert_eq!(w.call_of(&six(), Role::Reviewer).unwrap().id, first[1]);
+    w.agents.get_mut(&first[0]).unwrap().session_id = None;
+    for id in first {
+        let a = &w.agents[&id];
+        let l = w
+            .launch_for(
+                &group,
+                Role::Reviewer,
+                &six(),
+                None,
+                Some("plan-review"),
+                a.seat.as_deref(),
+                0,
+            )
+            .unwrap();
+        assert_eq!(l.brief.model, a.model);
+        if a.session_id.is_some() {
+            assert_eq!(
+                l.resume.as_ref().map(|r| &r.from),
+                Some(&id),
+                "{:?}",
+                l.fresh
+            );
+        } else {
+            assert!(l.resume.is_none());
+            assert_eq!(l.fresh, Some(crate::launch::Fresh::NoSession));
+        }
+    }
+}
+
+fn reviewer_settings_override_the_stage_below_a_persons_choice() {
+    use crate::settings::{Scope, Value};
+    let mut w = two_seats(
+        "reviewers = ['plan-architect', {agent='plan-specialist',program='hex',model='haiku',effort='medium'}]\nreviewer_models = { plan-specialist='sonnet' }\nprogram='octavo'\nmodel='octavo-small'",
+    );
+    let group = GroupId::new("watch");
+    let launch = |w: &World, name| {
+        w.launch_for(
+            &group,
+            Role::Reviewer,
+            &six(),
+            None,
+            Some("plan-review"),
+            Some(name),
+            0,
+        )
+        .unwrap()
+        .brief
+    };
+    let first = launch(&w, "plan-architect");
+    assert_eq!(first.runtime.as_deref(), Some("octavo"));
+    assert_eq!(first.model.as_deref(), Some("octavo-small"));
+    let second = launch(&w, "plan-specialist");
+    assert_eq!(second.runtime.as_deref(), Some("hex"));
+    assert_eq!(second.model.as_deref(), Some("haiku"));
+    assert_eq!(second.effort.as_deref(), Some("medium"));
+    for (name, runtime) in [("copper", "octavo"), ("brass", "hex")] {
+        w.apply(&Event::AccountSet {
+            account: name.into(),
+            runtime: runtime.into(),
+            machine: w.reader_place(&w.issues[&six()], Role::Reviewer).0,
+            folder: format!("/home/vimes/{name}"),
+        });
+        w.apply(&Event::SettingSet {
+            scope: Scope::Task(six()),
+            role: Some(Role::Reviewer),
+            key: format!("account.{runtime}"),
+            value: Value::Text(name.into()),
+            by: "person".into(),
+        });
+    }
+    let effect = Effect::StartAgent {
+        group: group.clone(),
+        role: Role::Reviewer,
+        issue: six(),
+        folder: None,
+    };
+    for (runtime, name) in [("octavo", "copper"), ("hex", "brass")] {
+        let l = w.launch(&group, Role::Reviewer, &six(), None).unwrap();
+        let account = w.account_of_start(&effect).unwrap();
+        assert_eq!(account.runtime, runtime);
+        assert_eq!(account.name.as_deref(), Some(name));
+        assert_eq!(l.account.as_ref().unwrap().name, name);
+        start_seat(&mut w, l, None);
+    }
+    for (key, value) in [
+        ("model.hex", "opus"),
+        ("effort", "high"),
+        ("runtime", "hex"),
+    ] {
+        w.apply(&Event::SettingSet {
+            scope: Scope::Task(six()),
+            role: Some(Role::Reviewer),
+            key: key.into(),
+            value: Value::Text(value.into()),
+            by: "person".into(),
+        });
+    }
+    for name in ["plan-architect", "plan-specialist"] {
+        let b = launch(&w, name);
+        assert_eq!(b.runtime.as_deref(), Some("hex"));
+        assert_eq!(b.model.as_deref(), Some("opus"));
+        assert_eq!(b.effort.as_deref(), Some("high"));
+    }
+
+    let mut w = two_seats(
+        "reviewers = ['plan-architect', {agent='plan-specialist',program='hex'}]\nprogram='octavo'\nmodel='opus'",
+    );
+    w.catalog
+        .get_mut("runtime")
+        .unwrap()
+        .takes
+        .get_mut("octavo")
+        .unwrap()
+        .models
+        .push("opus".into());
+    assert_eq!(launch(&w, "plan-architect").model.as_deref(), Some("opus"));
+    assert_eq!(
+        launch(&w, "plan-specialist").model.as_deref(),
+        Some("sonnet")
+    );
+}
+
+fn refused_reviewer_values_fall_back_independently_and_name_the_seat() {
+    let w = two_seats(
+        "reviewers = ['plan-architect',{agent='plan-specialist',program='broken',model='invalid',effort='urgent',typo=true}]\nreviewer_models={plan-architect='invalid',ghost='opus'}\nmodel='opus'\neffort='high'",
+    );
+    let problems = w.project_file_problems();
+    let [(file, why)] = &problems[..] else {
+        panic!("{problems:?}")
+    };
+    assert!(file.contains(FILE));
+    for field in [
+        "plan-specialist program",
+        "plan-specialist model",
+        "plan-specialist effort",
+        "plan-specialist has an unknown key typo",
+        "plan-architect model",
+        "reviewer_models names unknown reviewer ghost",
+    ] {
+        assert!(
+            why.contains(&format!(
+                "plan-review {}{field}",
+                if field.starts_with("reviewer_models") {
+                    ""
+                } else {
+                    "reviewer "
+                }
+            )),
+            "{field}: {why}"
+        );
+    }
+    for name in ["plan-architect", "plan-specialist"] {
+        let b = w
+            .launch_for(
+                &GroupId::new("watch"),
+                Role::Reviewer,
+                &six(),
+                None,
+                Some("plan-review"),
+                Some(name),
+                0,
+            )
+            .unwrap()
+            .brief;
+        assert_eq!(b.runtime.as_deref(), Some("hex"));
+        assert_eq!(b.model.as_deref(), Some("opus"));
+        assert_eq!(b.effort.as_deref(), Some("high"));
+    }
+    let w = two_seats(
+        "program='broken'\nmodel='opus'\nreviewers=['plan-architect',{agent='plan-specialist',program='broken',model='haiku'}]",
+    );
+    assert!(
+        w.project_file_problems()[0]
+            .1
+            .contains("stage plan-review program")
+    );
+    for (name, model) in [("plan-architect", "opus"), ("plan-specialist", "haiku")] {
+        let launch = w
+            .launch_for(
+                &GroupId::new("watch"),
+                Role::Reviewer,
+                &six(),
+                None,
+                Some("plan-review"),
+                Some(name),
+                0,
+            )
+            .unwrap()
+            .brief;
+        assert_eq!(launch.runtime.as_deref(), Some("hex"));
+        assert_eq!(launch.model.as_deref(), Some(model));
+    }
+    for fields in [
+        "program=3",
+        "reviewers='vimes'",
+        "reviewers=['']",
+        "reviewers=[1]",
+        "reviewers=[{}]",
+        "reviewers=['vimes',{agent='vimes'}]",
+        "reviewers=[{agent=' ',model=1}]",
+        "reviewers=[{agent='vimes',program=1}]",
+        "reviewers=[{agent='vimes',model=1}]",
+        "reviewers=[{agent='vimes',effort=1}]",
+        "reviewer_models=[]",
+        "reviewer_models={vimes=1}",
+    ] {
+        let err = parse(&format!("[[stage]]\nname='plan-review'\n{fields}")).unwrap_err();
+        assert!(err.contains("plan-review"), "{fields}: {err}");
+    }
+}

@@ -1314,6 +1314,7 @@ fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
             takes: [(
                 "hex".into(),
                 crate::settings::Takes {
+                    models: vec!["opus".into()],
                     efforts: vec!["low".into(), "high".into()],
                     ..Default::default()
                 },
@@ -1336,12 +1337,30 @@ fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
         )]
         .into(),
     };
-    h.handle(7, flow("bad4444444444444", "unknown"))
-        .expect("logged");
+    let mut bad = flow("bad4444444444444", "unknown");
+    if let Event::ProjectFileRead { briefs, .. } = &mut bad {
+        let text = briefs.get_mut(crate::flow::FILE).unwrap();
+        *text = text.replace(
+            "['vimes']",
+            "[{ agent='vimes', program='unknown', model='unknown', effort='urgent', typo=true }]",
+        );
+        text.push_str("program='unknown'\nreviewer_models = { ghost='opus' }\n");
+    }
+    h.handle(7, bad).expect("logged");
     h.advance(8).expect("advanced");
     let key = "ankh's .temet/flow.toml at bad444444444";
     let line = h.problems().get(key).expect("stage problem");
-    assert!(line.contains("stage review effort"), "{line}");
+    for problem in [
+        "stage review effort",
+        "stage review program",
+        "stage review reviewer vimes program",
+        "stage review reviewer vimes model",
+        "stage review reviewer vimes effort",
+        "reviewer vimes has an unknown key typo",
+        "reviewer_models names unknown reviewer ghost",
+    ] {
+        assert!(line.contains(problem), "{problem}: {line}");
+    }
     let status = crate::text::text(h.world(), h.problems());
     assert!(
         status.contains(&format!("Problems\n  {key}: {line}\n")),

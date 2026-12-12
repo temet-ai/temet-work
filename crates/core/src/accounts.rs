@@ -145,10 +145,23 @@ impl World {
             _ => return None,
         };
         let machine = self.start_machine(effect)?;
-        let chosen = self.chosen(&group, role, issue);
+        let next = issue
+            .filter(|_| role == Role::Reviewer)
+            .and_then(|i| self.next_unstarted_seat(i, &[]));
+        let stage = next.as_ref().map(|(s, _, _)| s.as_str());
+        let execution = next.as_ref().map(|(_, n, _)| *n);
+        let seat = next.as_ref().map(|(_, _, s)| s.as_str());
+        let chosen = if next.is_some() {
+            self.chosen_for(&group, role, issue, stage, seat)
+        } else {
+            self.chosen(&group, role, issue)
+        };
         if let Some(resume) = issue
             .filter(|_| !matches!(role, Role::Investigator | Role::Analyst))
-            .and_then(|i| self.start_resume(i, role, &machine, folder, &chosen).ok())
+            .and_then(|i| {
+                self.start_resume_for(i, role, &machine, folder, &chosen, stage, execution, seat)
+                    .ok()
+            })
         {
             return self
                 .agents

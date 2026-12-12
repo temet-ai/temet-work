@@ -69,9 +69,12 @@ The Codex launch command selects three fields for the terminal title. The termin
 subscribers to its title events can see the thread title, project name and run state.
 The Herdr runner discards title events.
 
-A stage file's `model` and `effort` can supply the values sent to an agent's runtime and
-kept in its `AgentStarted` event. The stage file remains in the project's existing `flow`
-setting. Rejected values appear in Problems with the stage, role, group and runtime.
+A stage file can supply an agent's runtime (`program`), model and effort. For
+reviewers these can come from the reviewer's table, and the model can also come
+from `reviewer_models`. The daemon passes the chosen values to the runtime and
+keeps them in `AgentStarted`. The file stays in the project's `flow` setting.
+Problems shows rejected values with the stage, role, group and runtime, and
+names the reviewer for a rejected reviewer choice.
 
 | To | What | When |
 |---|---|---|
