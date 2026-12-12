@@ -46,6 +46,19 @@ impl Selection {
         self.stages.iter().find(|s| s.stage.name == name)
     }
 
+    pub(crate) fn release_merge(&mut self) {
+        self.merges.clear();
+        let mut released = BTreeSet::new();
+        self.stages.retain(|node| {
+            let stage = &node.stage;
+            if stage.kind == Kind::Merge || stage.after.iter().any(|p| released.contains(p)) {
+                released.insert(stage.name.clone());
+                return false;
+            }
+            true
+        });
+    }
+
     pub(crate) fn rename(&mut self, names: &BTreeMap<String, String>) {
         for node in &mut self.stages {
             if let Some(new) = names.get(&node.current) {

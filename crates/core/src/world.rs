@@ -2596,11 +2596,6 @@ impl World {
                 }) {
                     self.cancel_command(issue, at);
                 }
-                let reopen = self
-                    .issues
-                    .get(issue)
-                    .filter(|i| i.flow.is_some() && i.heads.get(repo).is_some_and(|h| h != head))
-                    .map(|_| self.issue_flow(issue));
                 let first = self
                     .issues
                     .get(issue)
@@ -2615,6 +2610,15 @@ impl World {
                     i.preparation.saw_head(repo);
                     let before = i.heads.insert(repo.clone(), head.clone());
                     let moved = before.as_ref().filter(|b| *b != head);
+                    if moved.is_some()
+                        && i.stage == Stage::Merging
+                        && (person || !i.merged.contains(repo))
+                    {
+                        i.selection.release_merge();
+                    }
+                    let reopen =
+                        (i.flow.is_some() && moved.is_some()).then(|| self.issue_flow(issue));
+                    let i = self.issues.get_mut(issue).expect("accepted pull head");
                     if let (Stage::InReview { .. } | Stage::Arbitration { .. }, Some(before)) =
                         (i.stage, moved)
                     {
@@ -4707,6 +4711,9 @@ impl World {
     ) {
         out.extend(arbiters);
         i.checks_wait();
+        if i.stage == Stage::Merging {
+            i.selection.release_merge();
+        }
         i.stage = Stage::Fixing { round };
         i.fix.clone_from(&points);
         i.told = false;
