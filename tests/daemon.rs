@@ -1883,7 +1883,7 @@ fn status_json_prints_the_view() {
 }
 
 fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
-    use temet_work_core::follow::{Following, Snapshot};
+    use temet_work::socket;
     use temet_work_core::ids::ProjectId;
     use temet_work_core::{Event, Reply, View};
 
@@ -1927,13 +1927,7 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
     view.issues.sort_by(|a, b| a.id.cmp(&b.id));
     assert_eq!(view.projects.len(), 20);
     assert_eq!(view.issues.len(), 1_000);
-    let changes = Snapshot::of(&view, 0)
-        .heard_by(&Following::default())
-        .puts();
-    let reply = Reply::Changed {
-        version: 0,
-        changes,
-    };
+    let reply = socket::initial_summary(&view);
     let whole = serde_json::to_string(&Reply::View { view })
         .expect("json")
         .len();

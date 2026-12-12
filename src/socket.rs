@@ -1489,6 +1489,15 @@ fn write_reply(host: &Host, id: &str) -> Reply {
     }
 }
 
+/// The first reply to a client watching the summary.
+pub fn initial_summary(view: &temet_work_core::View) -> Reply {
+    let first = Snapshot::of(view, 0).heard_by(&Following::default());
+    Reply::Changed {
+        version: 0,
+        changes: first.puts(),
+    }
+}
+
 /// The refusal of a client's record and text commands by a daemon with no
 /// store, which keeps no body or text to read back.
 pub(crate) const NO_RECORD_STORE: &str =
@@ -1540,12 +1549,7 @@ fn answer_here(
                 view: temet_work_core::View::new(host.world(), host.problems()),
             },
             temet_work_core::Command::WatchSummary => {
-                let view = temet_work_core::View::new(host.world(), host.problems());
-                let first = Snapshot::of(&view, 0).heard_by(&Following::default());
-                Reply::Changed {
-                    version: 0,
-                    changes: first.puts(),
-                }
+                initial_summary(&temet_work_core::View::new(host.world(), host.problems()))
             }
             temet_work_core::Command::Follow { what } => {
                 let view = temet_work_core::View::new(host.world(), host.problems());
