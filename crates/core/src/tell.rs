@@ -243,6 +243,11 @@ impl World {
         if self.before_move(last) {
             return refused(format!("a person moved {issue} after {} started", last.id));
         }
+        if matches!(role, Role::Reviewer | Role::Arbiter)
+            && !self.agent_is_active_for_stage(last, i)
+        {
+            return refused(format!("{} worked on an earlier stage execution", last.id));
+        }
         if last.not_started {
             return refused(format!(
                 "the resume of {}'s session ended at once",

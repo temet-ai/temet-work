@@ -20,6 +20,44 @@ pub enum Verdict {
     },
 }
 
+/// Measurements recorded with a code review verdict.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReviewReport {
+    /// Each repository's change size.
+    pub size: Option<Vec<crate::tests_changed::ChangeSize>>,
+    /// Files opened by the reviewer.
+    pub opened: Option<Vec<String>>,
+    /// Milliseconds since the reviewer started the round.
+    pub took_ms: Option<u64>,
+}
+
+impl Event {
+    /// The issue for a verdict that records the files its reviewer opened.
+    pub fn measured_review(&self) -> Option<&IssueId> {
+        match self {
+            Self::ReviewFinished { issue, .. }
+            | Self::SeatReviewRecorded {
+                issue,
+                report: Some(_),
+                ..
+            } => Some(issue),
+            _ => None,
+        }
+    }
+
+    /// Records the elapsed review time before the opened-file read.
+    pub fn set_review_time(&mut self, elapsed: Option<u64>) {
+        match self {
+            Self::ReviewFinished { took_ms, .. }
+            | Self::SeatReviewRecorded {
+                report: Some(ReviewReport { took_ms, .. }),
+                ..
+            } => *took_ms = elapsed,
+            _ => {}
+        }
+    }
+}
+
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
@@ -338,6 +376,74 @@ pub enum Event {
         agent: AgentId,
         /// The account and its folder.
         account: crate::model::AgentAccount,
+    },
+    /// An agent just started ([`Event::AgentStarted`], in the same batch) belongs
+    /// to a flow stage execution and optional reviewer seat.
+    AgentStage {
+        /// The agent.
+        agent: AgentId,
+        /// The flow stage name.
+        stage: String,
+        /// The stage execution generation.
+        execution: u32,
+        /// The reviewer seat name, for a reviewer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<String>,
+    },
+    /// Binds a session's result to its execution before completion.
+    StageEntered {
+        /// The issue.
+        issue: IssueId,
+        /// The producing session.
+        stage: String,
+        /// The result the following reviewers read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_note: Option<String>,
+    },
+    /// A reviewer seat recorded its verdict for a named review stage execution.
+    SeatReviewRecorded {
+        /// The issue.
+        issue: IssueId,
+        /// The review stage name.
+        stage: String,
+        /// The review execution generation.
+        generation: u32,
+        /// The review round.
+        round: u8,
+        /// The reviewer seat name.
+        seat: String,
+        /// The reviewer agent that submitted the verdict; none for a person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentId>,
+        /// The verdict.
+        verdict: Verdict,
+        /// Failed plan check numbers (1-based).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<usize>,
+        /// Prior round points kept open.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open: Vec<usize>,
+        /// Whether arbitration was explicitly disputed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dispute: bool,
+        /// Measurements for a single code reviewer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<ReviewReport>,
+    },
+    /// A running seat or stage agent heard its current stage message.
+    StageTold {
+        /// The issue.
+        issue: IssueId,
+        /// The stage name.
+        stage: String,
+        /// The stage execution generation.
+        generation: u32,
+        /// The reviewer seat name, when targeting a reviewer seat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<String>,
+        /// The applied event count when the message was built.
+        #[serde(default)]
+        upto: u64,
     },
     /// The machine file declares an account, or changed one: a sign-in of
     /// `runtime` kept in `folder` on `machine` ([`crate::model::AccountFolder`]).
@@ -1479,6 +1585,10 @@ kinds!(
     MilestoneSynced,
     AgentStarted,
     AgentAccount,
+    AgentStage,
+    StageEntered,
+    SeatReviewRecorded,
+    StageTold,
     AccountSet,
     AccountRemoved,
     AgentVariant,

@@ -176,6 +176,26 @@ impl World {
     /// else the ladder ([`crate::escalate`]), else a plan's, else an experiment variant's,
     /// else the stage's, else the group's agent. A switched agent outranks the middle three.
     pub fn chosen(&self, group: &GroupId, role: Role, issue: Option<&IssueId>) -> Chosen {
+        let stage = issue
+            .and_then(|id| self.issues.get(id))
+            .and_then(|i| i.flow.as_ref())
+            .filter(|f| match role {
+                Role::Reviewer | Role::Arbiter => f.review.is_some(),
+                Role::Author | Role::Refiner => f.review.is_none(),
+                _ => false,
+            })
+            .map(|f| f.stage.as_str());
+        self.chosen_for(group, role, issue, stage)
+    }
+
+    /// [`Self::chosen`] scoped to an explicit flow stage name when given.
+    pub fn chosen_for(
+        &self,
+        group: &GroupId,
+        role: Role,
+        issue: Option<&IssueId>,
+        stage_name: Option<&str>,
+    ) -> Chosen {
         let step = issue
             .and_then(|id| self.issues.get(id))
             .filter(|_| role == Role::Author)
@@ -211,7 +231,11 @@ impl World {
         let flow = issue.map(|i| self.flow_of(&i.project).0);
         let stage = flow
             .as_ref()
-            .and_then(|f| f.stage_of(Step::of(role)))
+            .and_then(|f| {
+                stage_name
+                    .and_then(|name| f.stage_by_name(name))
+                    .or_else(|| f.stage_of(Step::of(role)))
+            })
             .filter(|_| switched.is_none());
         let takes = runs
             .as_ref()
@@ -310,11 +334,23 @@ impl World {
         repos: &[ProjectId],
         role: Role,
     ) -> Vec<(ProjectId, String)> {
+        self.brief_notes_for_stage(issue, repos, role, None, None)
+    }
+
+    /// [`Self::brief_notes_on`] for a specific named flow stage and reviewer seat.
+    pub fn brief_notes_for_stage(
+        &self,
+        issue: &IssueId,
+        repos: &[ProjectId],
+        role: Role,
+        stage: Option<&str>,
+        seat: Option<&str>,
+    ) -> Vec<(ProjectId, String)> {
         let mut notes = self.brief_notes(repos, role);
         notes.extend(
             repos
                 .iter()
-                .map(|p| (p.clone(), self.stage_text(issue, p, role)))
+                .map(|p| (p.clone(), self.stage_text_for(issue, p, role, stage, seat)))
                 .filter(|(_, t)| !t.is_empty()),
         );
         if let Some((e, crate::experiment::Variant::Brief { role: r, text })) =

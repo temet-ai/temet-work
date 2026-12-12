@@ -235,6 +235,66 @@ fn a_reviewer_takes_a_slot_where_it_runs_and_two_machines_reviewing_each_other_d
     a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting();
     a_reviewer_on_another_machine_is_counted_where_it_runs();
     two_machines_reviewing_each_others_issues_do_not_deadlock();
+
+    let mut w = World::default();
+    apply_all(
+        &mut w,
+        &[
+            group(),
+            slots(LOCAL, Some(1)),
+            slots(MAC, Some(1)),
+            folder("yard", LOCAL),
+            sync("12", 12),
+            on("12", Role::Reviewer, MAC),
+            started("refiner-1", Role::Refiner, "12", LOCAL),
+        ],
+    );
+    let id = issue("12");
+    let run = |w: &mut World, by: &str, command| {
+        let events = w.events(Some(&AgentId::new(by)), &command).unwrap();
+        apply_all(w, &events)
+    };
+    use crate::command::Command;
+    run(
+        &mut w,
+        "refiner-1",
+        Command::Note {
+            issue: id.clone(),
+            id: "01950000-0000-7000-8000-000000000831".into(),
+            kind: "result".into(),
+            text: "Check the Watch clock.".into(),
+            step: None,
+            replaces: None,
+        },
+    );
+    run(
+        &mut w,
+        "refiner-1",
+        Command::Plan {
+            issue: id.clone(),
+            plan: Plan {
+                checks: vec![crate::model::Check::new("clock rings", "listen at dusk")],
+                ..Default::default()
+            },
+        },
+    );
+    for name in ["reviewer-1", "reviewer-2"] {
+        w.apply(&started(name, Role::Reviewer, "12", MAC));
+        assert_eq!(holds(&w, "12"), None);
+        run(
+            &mut w,
+            name,
+            Command::Review {
+                issue: id.clone(),
+                verdict: Verdict::Approve,
+                failed: vec![],
+                open: vec![],
+            },
+        );
+    }
+    assert_eq!(holds(&w, "12"), Some(LOCAL));
+    w.apply(&ready("12"));
+    assert_eq!(holds(&w, "12"), Some(MAC));
 }
 
 #[test]

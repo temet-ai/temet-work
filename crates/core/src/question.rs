@@ -75,6 +75,12 @@ impl World {
         if let Some(why) = self.moved_past(agent, "arbitrate") {
             return Err(why);
         }
+        if !self.agent_is_active_for_stage(agent, i) {
+            return Err(format!(
+                "arbitrate for {issue} is no longer {}'s: {issue} moved to another stage execution",
+                agent.id
+            ));
+        }
         if i.questions
             .iter()
             .any(|q| q.from == *by && q.ruled.is_none())

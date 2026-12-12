@@ -286,6 +286,7 @@ fn missing_asks_again_to_stop_every_agent_whose_work_is_over_and_no_agent_still_
     missing_asks_again_to_stop_no_agent_that_is_still_needed();
     missing_asks_again_to_stop_the_old_author_of_a_reopened_issue();
     missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new();
+    seat_scoped_limits_holds_and_claim_holder_apply_independently();
 }
 
 #[test]
@@ -611,4 +612,141 @@ fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new() {
     let w = l.replayed();
     assert_eq!(w.issues[&watch("12")].stage, Stage::New);
     assert_eq!(stops(&w), [stop("author-1")]);
+}
+
+/// Reviewer seats track start/lost limits, holds, person stops and issue claims independently.
+fn seat_scoped_limits_holds_and_claim_holder_apply_independently() {
+    let mut l = watch_project(&["w1"]);
+    l.apply(Event::SettingSet {
+        scope: Scope::Project(pid("watch")),
+        role: Some(Role::Reviewer),
+        key: "starts".into(),
+        value: Value::Number(1),
+        by: "person".into(),
+    });
+    l.apply(Event::LoopRulesChanged);
+    l.apply(synced(watch("12"), false));
+    l.apply(started("refiner-1", Role::Refiner, Some(watch("12")), None));
+    l.run(
+        "refiner-1",
+        &Command::Note {
+            issue: watch("12"),
+            id: "01950000-0000-7000-8000-000000000501".into(),
+            kind: "result".into(),
+            text: "Plan for watch#12".into(),
+            replaces: None,
+            step: None,
+        },
+    );
+    l.run(
+        "refiner-1",
+        &Command::Plan {
+            issue: watch("12"),
+            plan: Plan {
+                checks: vec![crate::model::Check {
+                    done_when: "the gate locks".into(),
+                    proven_by: "cargo test gate".into(),
+                    state: None,
+                }],
+                ..Plan::default()
+            },
+        },
+    );
+    let r1 =
+        l.w.launch(&GroupId::new("watch"), Role::Reviewer, &watch("12"), None)
+            .expect("seat 1")
+            .agent;
+    l.apply(started(&r1.0, Role::Reviewer, Some(watch("12")), None));
+    let r2 =
+        l.w.launch(&GroupId::new("watch"), Role::Reviewer, &watch("12"), None)
+            .expect("seat 2")
+            .agent;
+    l.apply(started(&r2.0, Role::Reviewer, Some(watch("12")), None));
+
+    l.apply(ended(&r1.0));
+    let m = l.replayed().missing();
+    assert!(
+        m.given_up
+            .iter()
+            .any(|g| g.contains("plan-review/plan-architect")),
+        "{:?}",
+        m.given_up
+    );
+    assert!(
+        !m.start.iter().any(|e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Reviewer,
+                ..
+            }
+        )),
+        "seat 2 is still running so no replacement starts: {:?}",
+        m.start
+    );
+
+    l.run(
+        &r2.0,
+        &Command::Review {
+            issue: watch("12"),
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    assert_eq!(l.w.issues[&watch("12")].stage, Stage::InReview { round: 1 });
+
+    let mut held = l.w.clone();
+    held.apply(&Event::SettingSet {
+        scope: Scope::Project(pid("watch")),
+        role: Some(Role::Reviewer),
+        key: "starts".into(),
+        value: Value::Number(3),
+        by: "person".into(),
+    });
+    assert_eq!(
+        held.missing()
+            .start
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Reviewer,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    held.apply(&Event::AgentStoppedByPerson { agent: r2.clone() });
+    assert!(
+        !held.missing().start.iter().any(|e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Reviewer,
+                ..
+            }
+        )),
+        "person stop blocks new starts"
+    );
+    held.apply(&Event::IssueStartedByPerson { issue: watch("12") });
+    let start_effect = Effect::StartAgent {
+        group: GroupId::new("watch"),
+        role: Role::Reviewer,
+        issue: watch("12"),
+        folder: None,
+    };
+    held.claims = Some(crate::Claims {
+        daemon: "lancre".into(),
+        global: true,
+        others: [(crate::Stream::Issue(watch("12")), "ankh".into())].into(),
+        ..Default::default()
+    });
+    assert!(!held.acts_on(&start_effect));
+    held.claims = Some(crate::Claims {
+        daemon: "ankh".into(),
+        global: true,
+        issues: [watch("12")].into(),
+        ..Default::default()
+    });
+    assert!(held.acts_on(&start_effect));
 }

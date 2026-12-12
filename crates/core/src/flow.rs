@@ -85,6 +85,10 @@ pub struct Stage {
     pub reviewers: Vec<String>,
     /// Its arbiter's role file, by name.
     pub arbiter: Option<String>,
+    /// Maximum review rounds before arbitration; defaults to 1 for review stages.
+    pub rounds: Option<u8>,
+    /// The earlier stage name a revision returns to; defaults to the preceding session.
+    pub on_revise: Option<String>,
     /// Where its sessions work: `worktree` for the issue's own worktree.
     pub checkout: Option<String>,
     /// The model its agents use unless an issue overrides it.
@@ -95,6 +99,18 @@ pub struct Stage {
     pub run: Option<Run>,
     /// The command to check the change before merging.
     pub check: Option<Run>,
+}
+
+impl Stage {
+    /// The configured review round cap, defaulting to 1.
+    pub fn review_rounds(&self) -> u8 {
+        self.rounds.unwrap_or(1)
+    }
+
+    /// Whether this stage is a session stage running in a worktree.
+    pub fn is_worktree(&self) -> bool {
+        self.kind == Kind::Session && self.checkout.as_deref() == Some("worktree")
+    }
 }
 
 /// A stage command and its execution settings.
@@ -308,6 +324,15 @@ pub fn parse(text: &str) -> Result<Flow, String> {
                 .ok_or_else(|| format!("{name}: reviewers must be names"))?,
             Some(_) => return Err(format!("{name}: reviewers must be names")),
         };
+        if reviewers
+            .iter()
+            .enumerate()
+            .any(|(index, seat)| seat.trim().is_empty() || reviewers[..index].contains(seat))
+        {
+            return Err(format!(
+                "{name}: reviewers must have distinct nonempty names"
+            ));
+        }
         let kind = if s.contains_key("merge") {
             Kind::Merge
         } else if s.contains_key("run") {
@@ -340,6 +365,23 @@ pub fn parse(text: &str) -> Result<Flow, String> {
                 timeout_minutes,
             })
         };
+        let rounds = match s.get("rounds") {
+            None => None,
+            Some(toml::Value::Integer(n)) if *n >= 1 && *n <= i64::from(u8::MAX) => Some(*n as u8),
+            Some(_) => {
+                return Err(format!(
+                    "{name}: rounds must be a positive integer between 1 and {}",
+                    u8::MAX
+                ));
+            }
+        };
+        let on_revise = match word(s, "on_revise").map_err(|why| format!("{name}: {why}"))? {
+            None => None,
+            Some(t) if t.trim().is_empty() => {
+                return Err(format!("{name}: on_revise must not be empty"));
+            }
+            Some(t) => Some(t),
+        };
         stages.push(Stage {
             name: name.clone(),
             kind,
@@ -352,10 +394,39 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             brief: word(s, "brief")?,
             reviewers,
             arbiter: word(s, "arbiter")?,
+            rounds,
+            on_revise,
             checkout: word(s, "checkout")?,
             model: word(s, "model").map_err(|why| format!("{name}: {why}"))?,
             effort: word(s, "effort").map_err(|why| format!("{name}: {why}"))?,
         });
+    }
+    for (idx, stage) in stages.iter().enumerate() {
+        let Some(target) = stage.on_revise.as_deref() else {
+            continue;
+        };
+        let earlier = stages[..idx].iter().filter(|s| s.name == target).count();
+        match earlier {
+            1 => {}
+            0 if stages[idx..].iter().any(|s| s.name == target) => {
+                return Err(format!(
+                    "{}: on_revise {target:?} must name an earlier stage",
+                    stage.name
+                ));
+            }
+            0 => {
+                return Err(format!(
+                    "{}: on_revise {target:?} names no earlier stage",
+                    stage.name
+                ));
+            }
+            n => {
+                return Err(format!(
+                    "{}: on_revise {target:?} is ambiguous: {n} earlier stages share that name",
+                    stage.name
+                ));
+            }
+        }
     }
     Ok(Flow {
         stages,
@@ -383,18 +454,14 @@ impl Flow {
         runtime: Option<&crate::settings::Choice>,
     ) -> Vec<String> {
         let mut problems = Vec::new();
-        for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
-            let step = Step::of(role);
-            let Some(stage) = self.stage_of(step).filter(|_| group.does(step)) else {
-                continue;
-            };
+        let mut check_stage = |role: Role, stage: &Stage| {
             let runs = group
                 .agents
                 .get(&role)
                 .map(|a| a.runtime.as_str())
                 .or_else(|| runtime?.default.as_deref());
             let Some((runs, takes)) = runs.and_then(|r| Some((r, runtime?.takes.get(r)?))) else {
-                continue;
+                return;
             };
             for (key, result) in [
                 (
@@ -415,8 +482,84 @@ impl Flow {
                     ));
                 }
             }
+        };
+        for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
+            let step = Step::of(role);
+            if !group.does(step) {
+                continue;
+            }
+            match role {
+                Role::Reviewer | Role::Arbiter => {
+                    let mut checked = false;
+                    for stage in self.executed_review_stages() {
+                        checked = true;
+                        check_stage(role, stage);
+                    }
+                    if !checked && let Some(stage) = self.stage_of(step) {
+                        check_stage(role, stage);
+                    }
+                }
+                _ => {
+                    if let Some(stage) = self.stage_of(step) {
+                        check_stage(role, stage);
+                    }
+                }
+            }
         }
         problems
+    }
+
+    /// The index of the first session stage with `checkout = "worktree"`.
+    pub fn author_index(&self) -> Option<usize> {
+        self.stages.iter().position(Stage::is_worktree)
+    }
+
+    /// The index of the first stage with `name`.
+    pub fn stage_index(&self, name: &str) -> Option<usize> {
+        self.stages.iter().position(|s| s.name == name)
+    }
+
+    /// The stage named `name`, if any.
+    pub fn stage_by_name(&self, name: &str) -> Option<&Stage> {
+        self.stages.iter().find(|s| s.name == name)
+    }
+
+    /// Whether `stage_name` appears before the first worktree session stage.
+    pub fn is_pre_worktree(&self, stage_name: &str) -> bool {
+        self.author_index()
+            .is_some_and(|a| self.stage_index(stage_name).is_some_and(|i| i < a))
+    }
+
+    /// Every review stage executed by this flow, before or after the worktree stage.
+    pub fn executed_review_stages(&self) -> Vec<&Stage> {
+        let Some(author) = self.author_index() else {
+            return Vec::new();
+        };
+        let refine = self.stages[..author]
+            .iter()
+            .position(|s| s.kind == Kind::Session);
+        self.stages
+            .iter()
+            .enumerate()
+            .filter(|(idx, s)| {
+                s.kind == Kind::Review
+                    && (*idx > author || refine.is_some_and(|r| *idx > r && *idx < author))
+            })
+            .map(|(_, s)| s)
+            .collect()
+    }
+
+    /// The earlier stage that a REVISE from `stage_name` returns to.
+    pub fn revise_target(&self, stage_name: &str) -> Option<&Stage> {
+        let idx = self.stage_index(stage_name)?;
+        let stage = &self.stages[idx];
+        match stage.on_revise.as_deref() {
+            Some(target) => self.stages[..idx].iter().find(|s| s.name == target),
+            None => self.stages[..idx]
+                .iter()
+                .rev()
+                .find(|s| s.kind == Kind::Session),
+        }
     }
 
     /// The check on the first merge stage.
@@ -438,10 +581,7 @@ impl Flow {
     /// stage with `checkout = "worktree"`, the refiner's the first session stage
     /// before it, review the first review stage after it, and the merge the first.
     pub fn stage_of(&self, step: Step) -> Option<&Stage> {
-        let author = self
-            .stages
-            .iter()
-            .position(|s| s.kind == Kind::Session && s.checkout.as_deref() == Some("worktree"));
+        let author = self.author_index();
         let before = &self.stages[..author.unwrap_or(self.stages.len())];
         let after = author.map_or(&self.stages[..0], |a| &self.stages[a + 1..]);
         match step {
@@ -502,6 +642,26 @@ impl Flow {
 
     /// The stage and round an issue is at, from the start of planning through merge.
     pub fn place(&self, issue: &Issue) -> Option<Place> {
+        if matches!(issue.stage, LoopStage::New | LoopStage::Done) {
+            return None;
+        }
+        if let Some(flow_state) = &issue.flow
+            && issue.stage != LoopStage::Merging
+            && !flow_state.stage.is_empty()
+        {
+            let stage = self
+                .stage_by_name(&flow_state.stage)
+                .or_else(|| DEFAULT.stage_by_name(&flow_state.stage))
+                .or_else(|| self.stage_at(issue.stage.into()))?;
+            let round = flow_state.current_round();
+            return Some(Place {
+                stage: flow_state.stage.clone(),
+                kind: stage.kind,
+                round,
+                waiting: issue.stage == LoopStage::Ready,
+                with_arbiter: matches!(issue.stage, LoopStage::Arbitration { .. }),
+            });
+        }
         let round = match issue.stage {
             LoopStage::New | LoopStage::Done => return None,
             LoopStage::Refining | LoopStage::Merging => 1,
@@ -521,17 +681,29 @@ impl Flow {
     /// The stages temet-workd runs, in the file's order, each with its step;
     /// a merge stage has none.
     pub fn runs(&self) -> Vec<(&str, Option<Step>)> {
-        let steps = [Step::Refine, Step::Author, Step::Review];
+        let author = self.author_index();
+        let refine = self.stages[..author.unwrap_or(self.stages.len())]
+            .iter()
+            .position(|s| s.kind == Kind::Session);
         self.stages
             .iter()
-            .filter_map(|s| {
+            .enumerate()
+            .filter_map(|(idx, s)| {
                 if s.kind == Kind::Merge {
                     return Some((s.name.as_str(), None));
                 }
-                steps
-                    .iter()
-                    .find(|st| self.stage_of(**st).is_some_and(|o| o.name == s.name))
-                    .map(|st| (s.name.as_str(), Some(*st)))
+                if Some(idx) == refine {
+                    return Some((s.name.as_str(), Some(Step::Refine)));
+                }
+                if Some(idx) == author {
+                    return Some((s.name.as_str(), Some(Step::Author)));
+                }
+                if s.kind == Kind::Review
+                    && author.is_some_and(|a| idx > a || refine.is_some_and(|r| idx > r && idx < a))
+                {
+                    return Some((s.name.as_str(), Some(Step::Review)));
+                }
+                None
             })
             .collect()
     }
@@ -561,7 +733,18 @@ impl Flow {
     /// What a session of `role` is told, from the stage it runs and the role
     /// files in `agents` (by name): see docs/architecture.md.
     pub fn instruction(&self, role: Role, agents: &BTreeMap<String, String>) -> String {
-        self.instruction_parts(role, agents)
+        self.instruction_for(None, role, None, agents)
+    }
+
+    /// What a session of `role` in `stage_name` (and reviewer `seat`) is told.
+    pub fn instruction_for(
+        &self,
+        stage_name: Option<&str>,
+        role: Role,
+        seat: Option<&str>,
+        agents: &BTreeMap<String, String>,
+    ) -> String {
+        self.instruction_parts_for(stage_name, role, seat, agents)
             .into_iter()
             .map(|(_, text)| text)
             .filter(|p| !p.is_empty())
@@ -576,6 +759,17 @@ impl Flow {
         role: Role,
         agents: &BTreeMap<String, String>,
     ) -> Vec<(String, String)> {
+        self.instruction_parts_for(None, role, None, agents)
+    }
+
+    /// Instruction parts for a named stage and optional reviewer seat.
+    pub fn instruction_parts_for(
+        &self,
+        stage_name: Option<&str>,
+        role: Role,
+        seat: Option<&str>,
+        agents: &BTreeMap<String, String>,
+    ) -> Vec<(String, String)> {
         let step = match role {
             Role::Refiner => Step::Refine,
             Role::Author => Step::Author,
@@ -583,10 +777,13 @@ impl Flow {
             Role::Arbiter => Step::Arbitrate,
             Role::Investigator | Role::Analyst => return Vec::new(),
         };
-        let Some(stage) = self.stage_of(step) else {
+        let stage = stage_name
+            .and_then(|name| self.stage_by_name(name))
+            .or_else(|| self.stage_of(step));
+        let Some(stage) = stage else {
             return Vec::new();
         };
-        let file = |name: &String| {
+        let file = |name: &str| {
             agents
                 .get(name)
                 .map(|t| (self.facts.agent_path(name), body(t).to_string()))
@@ -598,10 +795,14 @@ impl Flow {
                 .map(|b| (format!("{FILE} stage {}", stage.name), b.trim().to_string()))
         };
         let parts: Vec<(String, String)> = match role {
-            Role::Arbiter => stage.arbiter.as_ref().and_then(file).into_iter().collect(),
-            Role::Reviewer => stage
-                .reviewers
-                .first()
+            Role::Arbiter => stage
+                .arbiter
+                .as_deref()
+                .and_then(file)
+                .into_iter()
+                .collect(),
+            Role::Reviewer => seat
+                .or_else(|| stage.reviewers.first().map(String::as_str))
                 .and_then(file)
                 .into_iter()
                 .chain(brief())
@@ -704,17 +905,39 @@ impl World {
     /// What a session of `role` on `issue` is told by `project`'s stage file,
     /// with the default sentence and the facts that came from the defaults.
     pub fn stage_text(&self, issue: &IssueId, project: &ProjectId, role: Role) -> String {
+        self.stage_text_for(issue, project, role, None, None)
+    }
+
+    /// What a session of `role` in a named stage and reviewer seat is told.
+    pub fn stage_text_for(
+        &self,
+        issue: &IssueId,
+        project: &ProjectId,
+        role: Role,
+        stage: Option<&str>,
+        seat: Option<&str>,
+    ) -> String {
         let (flow, agents, default) = self.flow_of(project);
         let mut parts = Vec::new();
         if default {
             parts.push(ON_DEFAULT.to_string());
         }
-        let said = flow.instruction(role, &agents);
+        let said = flow.instruction_for(stage, role, seat, &agents);
         if !said.is_empty() {
             parts.push(said);
-        } else if !default {
-            let (flow, agents) = default_set();
-            let said = flow.instruction(role, &agents);
+        } else if default {
+            let fallback = flow.instruction(role, &agents);
+            if !fallback.is_empty() {
+                parts.push(fallback);
+            }
+        } else {
+            let (default_flow, default_agents) = default_set();
+            let said = default_flow.instruction_for(stage, role, seat, &default_agents);
+            let said = if said.is_empty() {
+                default_flow.instruction(role, &default_agents)
+            } else {
+                said
+            };
             if !said.is_empty() {
                 parts.push(unnamed_role(role.name()));
                 parts.push(said);

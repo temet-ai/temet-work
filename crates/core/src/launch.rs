@@ -205,6 +205,15 @@ pub struct Launch {
     /// has config or work pieces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant_folder: Option<std::path::PathBuf>,
+    /// The flow stage this launch belongs to, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// The execution generation of that stage, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<u32>,
+    /// The configured reviewer seat name within a review stage, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
 }
 
 /// The session a new agent is to carry on: that of an agent of the same role

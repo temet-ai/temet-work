@@ -132,6 +132,10 @@ impl World {
             step.brief.clone_from(&a.brief);
             step.base.clone_from(&a.base);
             step.issue_text.clone_from(&a.issue_text);
+            if let Some(stage) = &a.stage {
+                step.stage = stage.clone();
+            }
+            step.seat.clone_from(&a.seat);
         }
         self.steps.insert((issue.clone(), n), step);
     }
@@ -151,12 +155,14 @@ impl World {
         let Some(phase) = runs::stage_of(role, fixing, round) else {
             return;
         };
+        let agent_seat = self.agents[agent].seat.clone();
         if !self.agents[agent].called {
             for (_, step) in self
                 .steps
                 .range_mut((issue.clone(), 0)..=(issue.clone(), u32::MAX))
             {
                 if step.is_open()
+                    && (agent_seat.is_none() || step.seat == agent_seat)
                     && step
                         .by_loop
                         .as_ref()
@@ -246,6 +252,32 @@ impl World {
                     fresh.map_or(StepStart::Unknown, StepStart::Fresh),
                     at,
                 );
+            }
+            Event::AgentStage {
+                agent, stage, seat, ..
+            } => {
+                if let Some(step) = self.agent_step_mut(agent) {
+                    step.stage = stage.clone();
+                    step.seat.clone_from(seat);
+                    step.version += 1;
+                }
+            }
+            Event::SeatReviewRecorded {
+                issue,
+                round,
+                agent,
+                verdict,
+                ..
+            } => {
+                let decided = match verdict {
+                    crate::event::Verdict::Approve => RunVerdict::Approve,
+                    crate::event::Verdict::Block { .. } => RunVerdict::Revise,
+                };
+                self.verdict(issue, at, decided, |l| {
+                    l.role == Some(Role::Reviewer)
+                        && l.round == *round
+                        && (agent.is_none() || l.agent.as_ref() == agent.as_ref())
+                });
             }
             Event::SessionResumed {
                 agent,

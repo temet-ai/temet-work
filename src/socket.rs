@@ -2054,15 +2054,12 @@ fn review(
     request: &Request,
     peer: &Peer,
 ) -> Result<Answered, String> {
-    use temet_work_core::{Effect, Event};
+    use temet_work_core::Effect;
     let mut events = match host.world().events(request.by.as_ref(), &request.command) {
         Ok(events) => events,
         Err(why) => return Ok(Answered::now(Reply::Refused { why })),
     };
-    let Some(at) = events
-        .iter()
-        .position(|e| matches!(e, Event::ReviewFinished { .. }))
-    else {
+    let Some(at) = events.iter().position(|e| e.measured_review().is_some()) else {
         return answer_here(host, now_ms, request, peer).map(Answered::now);
     };
     let world = host.world();
@@ -2081,12 +2078,8 @@ fn review(
             .and_then(|t| t.started_ms);
         Some(started.max(round.unwrap_or(started)))
     });
-    if let Event::ReviewFinished { took_ms, .. } = &mut events[at] {
-        *took_ms = since_ms.map(|since| now_ms.saturating_sub(since));
-    }
-    let Event::ReviewFinished { issue, .. } = &events[at] else {
-        unreachable!();
-    };
+    events[at].set_review_time(since_ms.map(|since| now_ms.saturating_sub(since)));
+    let issue = events[at].measured_review().expect("review to measure");
     let check = Effect::ReadOpened {
         issue: issue.clone(),
         events: events.clone(),
@@ -2101,11 +2094,7 @@ fn review(
         performed,
         Box::new(move |host, now_ms, result| {
             match result {
-                Ok(recorded)
-                    if !recorded
-                        .iter()
-                        .any(|e| matches!(e, Event::ReviewFinished { .. })) =>
-                {
+                Ok(recorded) if !recorded.iter().any(|e| e.measured_review().is_some()) => {
                     return Ok(Answered::now(Reply::Refused {
                         why: "the review changed while its files were read; review the current round and head".into(),
                     }));

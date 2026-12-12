@@ -22,6 +22,14 @@ pub const BURST: usize = 30;
 pub enum Key {
     /// One role on an issue, across stage changes and replacement agents.
     Issue { issue: IssueId, role: Role },
+    /// One role scoped to a named flow stage and optional reviewer seat.
+    Seat {
+        issue: IssueId,
+        role: Role,
+        stage: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<String>,
+    },
     /// One role that works for a whole group.
     Group { group: GroupId, role: Role },
 }
@@ -41,10 +49,29 @@ impl Key {
         }
     }
 
+    /// The key for a launch, scoped to its flow stage and reviewer seat when present.
+    pub fn for_launch(launch: &Launch) -> Self {
+        match (&launch.brief.issue, &launch.stage) {
+            (Some(issue), Some(stage)) => Self::Seat {
+                issue: issue.clone(),
+                role: launch.brief.role,
+                stage: stage.clone(),
+                seat: launch.seat.clone(),
+            },
+            _ => Self::new(
+                &launch.group,
+                launch.brief.issue.as_ref(),
+                launch.brief.role,
+            ),
+        }
+    }
+
     /// The stream that owns these attempts.
     pub fn stream(&self) -> crate::Stream {
         match self {
-            Self::Issue { issue, .. } => crate::Stream::Issue(issue.clone()),
+            Self::Issue { issue, .. } | Self::Seat { issue, .. } => {
+                crate::Stream::Issue(issue.clone())
+            }
             Self::Group { .. } => crate::Stream::Global,
         }
     }
@@ -54,6 +81,18 @@ impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Issue { issue, role } => write!(f, "{issue} {}", role.name()),
+            Self::Seat {
+                issue,
+                role,
+                stage,
+                seat: Some(seat),
+            } => write!(f, "{issue} {} ({stage}/{seat})", role.name()),
+            Self::Seat {
+                issue,
+                role,
+                stage,
+                seat: None,
+            } => write!(f, "{issue} {} ({stage})", role.name()),
             Self::Group { group, role } => write!(f, "{group} {}", role.name()),
         }
     }
@@ -130,6 +169,38 @@ impl World {
                     phase: Phase::Recorded,
                 });
             }
+            Event::AgentStage {
+                agent, stage, seat, ..
+            } => {
+                let Some((issue, role)) = self
+                    .agents
+                    .get(agent)
+                    .and_then(|a| Some((a.issue.clone()?, a.role)))
+                else {
+                    return;
+                };
+                let target = Key::Seat {
+                    issue: issue.clone(),
+                    role,
+                    stage: stage.clone(),
+                    seat: seat.clone(),
+                };
+                let original = Key::Issue { issue, role };
+                if let Some(attempts) = self.launches.get_mut(&original)
+                    && let Some(pos) = attempts.iter().position(|a| a.agent == *agent)
+                {
+                    let attempt = attempts.remove(pos);
+                    if attempts.is_empty() {
+                        self.launches.remove(&original);
+                    }
+                    let entry = self.launches.entry(target).or_default();
+                    entry.retain(|a| {
+                        a.phase == Phase::Pending
+                            || a.at_ms.saturating_add(WINDOW_MS) > attempt.at_ms
+                    });
+                    entry.push(attempt);
+                }
+            }
             Event::AgentAccount { agent, account } => {
                 if let Some(a) = self
                     .launches
@@ -187,12 +258,29 @@ impl World {
             if self.stopped_issues.contains_key(issue) || (!by_person && self.paused(i)) {
                 return Some(format!("{issue} is stopped or paused"));
             }
-            if let Some(a) = self.running(issue, launch.brief.role) {
+            if launch.execution != i.flow.as_ref().map(|f| f.generation)
+                || launch.stage.as_ref() != i.flow.as_ref().map(|f| &f.stage)
+            {
+                return Some(format!("{issue} moved past that stage execution"));
+            }
+            if let Some(a) = self.running_for(
+                issue,
+                launch.brief.role,
+                launch.stage.as_deref(),
+                launch.seat.as_deref(),
+            ) {
                 return Some(format!(
                     "{issue}: {} is still live as {}",
                     a.id,
                     a.role.name()
                 ));
+            }
+            if launch.brief.role == Role::Reviewer
+                && let Some(review) = i.active_review()
+                && let Some(seat) = launch.seat.as_ref()
+                && (!review.seats.contains(seat) || review.seat_done(seat))
+            {
+                return Some(format!("{issue}: reviewer seat {seat} already decided"));
             }
             let message = launch.resume.as_ref().is_some_and(|r| {
                 r.messages.iter().any(|n| {
@@ -255,11 +343,7 @@ impl World {
 
     /// The common launch gate, including fresh sessions and every kind of resume.
     pub fn launch_wait(&self, launch: &Launch, runtime: &str, now_ms: u64) -> Option<Wait> {
-        let key = Key::new(
-            &launch.group,
-            launch.brief.issue.as_ref(),
-            launch.brief.role,
-        );
+        let key = Key::for_launch(launch);
         let account =
             crate::quota::Key::new(runtime, launch.account.as_ref().map(|a| a.name.as_str()));
         if let Some(a) = self

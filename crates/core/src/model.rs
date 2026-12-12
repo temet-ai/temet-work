@@ -284,6 +284,187 @@ pub struct Issue {
     /// oldest first ([`crate::Event::QuestionAsked`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
+    /// Active flow-stage execution state, reviewer seats and final-ruling waivers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<FlowState>,
+}
+
+/// Active execution state of an issue moving through its project's flow stages.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FlowState {
+    /// Current flow stage name.
+    pub stage: String,
+    /// Monotonic execution counter on this issue across stage entries and rewinds.
+    pub generation: u32,
+    /// Execution round of each stage (from 1), incremented on rewind or new downstream visit.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stage_rounds: std::collections::BTreeMap<String, u8>,
+    /// Review rounds already spent in each review stage for the current revision cycle.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub review_budgets: std::collections::BTreeMap<String, u8>,
+    /// Index of each stage's latest completed round in the issue's review history.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub last_review: std::collections::BTreeMap<String, usize>,
+    /// Latest producing-stage result note reference, keyed by stage name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stage_results: std::collections::BTreeMap<String, StageResult>,
+    /// Active review stage state when in review or arbitration for a named review stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewState>,
+    /// Review stages waived by a final FIX ruling until their target completes once.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub waived_reviews: std::collections::BTreeSet<String>,
+    /// The review stage name whose FIX or REVISE sent this issue back to its current stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revised_by: Option<String>,
+}
+
+/// Provenance of a stage's producing result note.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StageResult {
+    /// The result note id.
+    pub note_id: String,
+    /// The producing stage's execution generation when it was bound.
+    pub generation: u32,
+    /// The producing stage's round when it was bound.
+    pub round: u8,
+}
+
+/// Per-seat state of an active review stage execution.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReviewState {
+    /// Review stage name.
+    pub stage: String,
+    /// Execution generation of this review run.
+    pub generation: u32,
+    /// Review round number within the review stage's cap (from 1).
+    pub round: u8,
+    /// Whether this review runs before the first worktree stage (no PR, CI or build slot).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pre_worktree: bool,
+    /// The bound producing-stage result note id that reviewers judge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note: Option<String>,
+    /// Configured reviewer seat names in flow order.
+    pub seats: Vec<String>,
+    /// Per-seat heard and verdict state, keyed by seat name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub seat_state: std::collections::BTreeMap<String, SeatState>,
+    /// A reviewer asked the arbiter to settle a disagreement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disputed: bool,
+    /// Whether this review execution is in arbitration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arbitrating: bool,
+    /// Aggregated blocking points in deterministic seat order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_points: Vec<String>,
+}
+
+/// Heard and verdict state of one reviewer seat in a review execution.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeatState {
+    /// Whether this seat's agent has heard the current review round.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+    /// Verdict recorded by this seat for this execution, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<SeatVerdict>,
+}
+
+/// One reviewer seat's recorded verdict within a review execution.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeatVerdict {
+    /// The reviewer agent that submitted it; none for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
+    /// True for approval, false for revise/block.
+    pub approve: bool,
+    /// Blocking points raised by this seat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<String>,
+    /// Failed plan check numbers (1-based).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<usize>,
+    /// Prior round point numbers kept open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<usize>,
+    /// Whether this verdict explicitly disputed for arbitration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dispute: bool,
+}
+
+impl FlowState {
+    pub(crate) fn enter(&mut self, name: &str) {
+        self.stage = name.to_owned();
+        self.generation = self.generation.saturating_add(1);
+        let round = self.stage_rounds.entry(self.stage.clone()).or_default();
+        *round = round.saturating_add(1);
+        self.review = None;
+    }
+
+    pub(crate) fn enter_review(
+        &mut self,
+        stage: &crate::flow::Stage,
+        pre_worktree: bool,
+        source_note: Option<String>,
+        round: u8,
+    ) {
+        self.enter(&stage.name);
+        self.review = Some(ReviewState {
+            stage: stage.name.clone(),
+            generation: self.generation,
+            round,
+            pre_worktree,
+            source_note,
+            seats: stage.reviewers.clone(),
+            ..Default::default()
+        });
+    }
+
+    /// The current stage's round number, defaulting to 1.
+    pub fn current_round(&self) -> u8 {
+        self.stage_rounds.get(&self.stage).copied().unwrap_or(1)
+    }
+
+    /// Whether the active review execution runs before the first worktree stage.
+    pub fn in_pre_worktree_review(&self) -> bool {
+        self.review.as_ref().is_some_and(|r| r.pre_worktree)
+    }
+}
+
+impl ReviewState {
+    /// Whether every configured reviewer seat has submitted a verdict.
+    pub fn all_verdicts_in(&self) -> bool {
+        !self.seats.is_empty()
+            && self.seats.iter().all(|s| {
+                self.seat_state
+                    .get(s)
+                    .is_some_and(|st| st.verdict.is_some())
+            })
+    }
+
+    /// Whether `seat` has already submitted a verdict in this execution.
+    pub fn seat_done(&self, seat: &str) -> bool {
+        self.seat_state
+            .get(seat)
+            .is_some_and(|st| st.verdict.is_some())
+    }
+
+    /// Whether `seat` has heard this round.
+    pub fn seat_told(&self, seat: &str) -> bool {
+        self.seat_state.get(seat).is_some_and(|st| st.told)
+    }
+
+    /// Blocking points aggregated across seats in configured order.
+    pub fn aggregated_points(&self) -> Vec<String> {
+        self.seats
+            .iter()
+            .filter_map(|s| self.seat_state.get(s)?.verdict.as_ref())
+            .filter(|v| !v.approve)
+            .flat_map(|v| v.points.iter().cloned())
+            .collect()
+    }
 }
 
 fn is_none_yet(n: &u64) -> bool {
@@ -550,11 +731,24 @@ impl Issue {
         matches!(self.stage, Stage::InReview { .. }) && self.checks_ok == Some(false)
     }
 
+    /// Whether the issue is currently in a pre-worktree review or its arbitration.
+    pub fn in_pre_worktree_review(&self) -> bool {
+        self.flow
+            .as_ref()
+            .is_some_and(FlowState::in_pre_worktree_review)
+    }
+
+    /// The active review state, when the issue is in a tracked flow review stage.
+    pub fn active_review(&self) -> Option<&ReviewState> {
+        self.flow.as_ref()?.review.as_ref()
+    }
+
     /// The role whose agent its stage needs to hear what to do: the author
     /// while it is being fixed or fixes in review ([`Self::fixing_in_review`]),
-    /// otherwise in review the reviewer. None at any other stage.
+    /// the refiner while revising a plan, otherwise in review the reviewer.
     pub fn to_tell(&self) -> Option<Role> {
         match self.stage {
+            Stage::Refining if !self.fix.is_empty() => Some(Role::Refiner),
             Stage::Fixing { .. } => Some(Role::Author),
             Stage::InReview { .. } if self.fixing_in_review() => Some(Role::Author),
             Stage::InReview { .. } => Some(Role::Reviewer),
@@ -562,11 +756,19 @@ impl Issue {
         }
     }
 
-    /// The review round whose points the verdict on round `round` judges: the
-    /// latest one finished, when `round` is after the first. Round 1 judges
-    /// none.
+    /// The previous verdict of the stage now reviewing this issue.
     pub fn round_before(&self, round: u8) -> Option<&Review> {
-        self.reviews.last().filter(|_| round > 1)
+        self.reviews.get(self.previous_review_index(round)?)
+    }
+
+    pub(crate) fn previous_review_index(&self, round: u8) -> Option<usize> {
+        if round <= 1 {
+            return None;
+        }
+        match &self.flow {
+            Some(flow) => flow.last_review.get(&flow.stage).copied(),
+            None => self.reviews.len().checked_sub(1),
+        }
     }
 
     /// Forgets what CI reported on the pull requests, and with it any hold by
@@ -870,6 +1072,15 @@ pub struct Agent {
     /// author that takes its place is told was pushed since.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub heads: std::collections::BTreeMap<ProjectId, String>,
+    /// The flow stage name this agent was started for, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// The stage execution generation this agent was started for, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<u32>,
+    /// The configured reviewer seat name within a review stage, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
 }
 
 /// What an ended agent used: its last reading, and what that adds to its

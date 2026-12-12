@@ -102,6 +102,7 @@ pub const KINDS: &[&str] = &[
     "AgentNotStarted",
     "AgentStoppedByPerson",
     "PlanWritten",
+    "SeatReviewRecorded",
     "PullRequestReady",
     "ReviewFinished",
     "ChecksFinished",
@@ -378,6 +379,27 @@ impl Fold {
             Event::PlanWritten { .. } => {
                 if self.stage() == Stage::Refining {
                     self.set(Stage::Working);
+                }
+            }
+            Event::SeatReviewRecorded {
+                round,
+                agent,
+                verdict,
+                ..
+            } => {
+                let decided = match verdict {
+                    Verdict::Approve => RunVerdict::Approve,
+                    Verdict::Block { .. } => RunVerdict::Revise,
+                };
+                if let Some(n) = self.runs.iter().rposition(|(s, r)| {
+                    matches!(s, Stage::InReview { .. })
+                        && r.role == Some(Role::Reviewer)
+                        && r.round == *round
+                        && (agent.is_none() || r.agent.as_ref() == agent.as_ref())
+                        && r.verdict.is_none()
+                }) {
+                    self.runs[n].1.verdict = Some(decided);
+                    self.close(n, at, RunEnd::Finished);
                 }
             }
             Event::PullRequestReady { .. } => self.ready(at),

@@ -30,6 +30,7 @@ impl Harness for Reader {
 fn review_facts_are_logged_over_the_socket_and_unread_files_leave_the_verdict_unchanged() {
     for mode in [
         "read",
+        "legacy",
         "no reader",
         "failed",
         "bad output",
@@ -60,6 +61,9 @@ fn review_facts_are_logged_over_the_socket_and_unread_files_leave_the_verdict_un
             fake.clone(),
         );
         host.advance(0).expect("sync");
+        if mode != "legacy" {
+            code_review_only(&mut host, 2);
+        }
         plan_one_check(&mut host, &starts);
         let issue = IssueId::new("ankh", "1");
         let size = vec![ChangeSize {
@@ -197,7 +201,11 @@ fn review_facts_are_logged_over_the_socket_and_unread_files_leave_the_verdict_un
                     opened,
                     took_ms,
                     ..
-                } => Some((size, opened, took_ms)),
+                } if mode == "legacy" => Some((size, opened, took_ms)),
+                Event::SeatReviewRecorded {
+                    report: Some(report),
+                    ..
+                } if mode != "legacy" => Some((&report.size, &report.opened, &report.took_ms)),
                 _ => None,
             })
             .collect();
@@ -205,7 +213,7 @@ fn review_facts_are_logged_over_the_socket_and_unread_files_leave_the_verdict_un
             panic!("one verdict: {events:?}");
         };
         assert_eq!(recorded_size.as_ref(), Some(&size), "{mode}");
-        let expected = (mode == "read")
+        let expected = (matches!(mode, "read" | "legacy"))
             .then(|| vec!["watch:src/rota.rs".into(), "watch:tests/rota.rs".into()]);
         assert_eq!(**opened, expected, "{mode}");
         assert_eq!(**took_ms, Some(72_000), "{mode}");
@@ -227,7 +235,7 @@ fn review_facts_are_logged_over_the_socket_and_unread_files_leave_the_verdict_un
                 _ => None,
             })
             .collect();
-        let runs = usize::from(matches!(mode, "read" | "failed" | "bad output"));
+        let runs = usize::from(matches!(mode, "read" | "legacy" | "failed" | "bad output"));
         assert_eq!(programs.len(), runs, "{mode}: {programs:?}");
         if let Some(program) = programs.first() {
             assert!(program.argv.ends_with(&[

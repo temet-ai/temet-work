@@ -31,7 +31,10 @@ pub fn demand(issue: &Issue, role: Role) -> Demand {
     if matches!(
         issue.stage,
         Stage::Done | Stage::New | Stage::Ready | Stage::Refining
-    ) || (role == Role::Refiner && issue.plan.is_some())
+    ) || (role == Role::Refiner
+        && issue.plan.is_some()
+        && issue.stage != Stage::Refining
+        && !issue.in_pre_worktree_review())
     {
         Demand::Finished
     } else {

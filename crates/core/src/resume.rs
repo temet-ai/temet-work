@@ -32,7 +32,9 @@ impl World {
                 "a person stopped {stopped} on {issue}; run temet-work start {issue} first"
             ));
         }
-        if let Some(live) = self.running(issue, old.role) {
+        if let Some(live) =
+            self.running_for(issue, old.role, old.stage.as_deref(), old.seat.as_deref())
+        {
             return Err(format!(
                 "{} is still live on {issue} as {}",
                 live.id,
@@ -81,8 +83,19 @@ impl World {
             ));
         }
         let mut launch = self
-            .launch(&old.group, old.role, issue, old.folder.as_ref())
+            .launch_for(
+                &old.group,
+                old.role,
+                issue,
+                old.folder.as_ref(),
+                old.stage.as_deref(),
+                old.seat.as_deref(),
+                0,
+            )
             .ok_or_else(|| format!("cannot launch {id} on {issue}"))?;
+        launch.stage.clone_from(&old.stage);
+        launch.execution = old.execution;
+        launch.seat.clone_from(&old.seat);
         if !Self::same_variant(old.variant.as_ref(), launch.variant.as_ref()) {
             return Err(format!(
                 "{id}'s corpus variant changed; its session cannot be resumed"

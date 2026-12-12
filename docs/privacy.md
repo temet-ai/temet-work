@@ -187,6 +187,17 @@ and arbiter on the project's issues, and so to their model's provider. A project
 stage file stores nothing more: its briefs carry the default stage text built into
 temet-work (`stages/default/`).
 
+The event log and stored issues keep the stage name and execution, review
+rounds, reviewer seats, their agents, starts and verdicts, and the arbiter's
+ruling, including points to fix and which review the fix will pass. Each review
+stage references its last verdict so later rounds can address open points.
+A single code reviewer's verdict can include change size, files opened and
+elapsed review time. A stage
+result references the producing agent's result note. Reviewer and arbiter
+briefs can include that note's text, the stage and role instructions and review
+points. The configured runtimes and their model providers receive this text
+even when the review runs before a worktree or pull request exists.
+
 A note (`temet-work note`, `docs/commands.md`) is stored in the database with its issue, kind,
 the stage and review round it was written in, the step number its writer named or the agent's open step number, the
 writer's agent id and Claude Code session id, and the commit at the head of each of the

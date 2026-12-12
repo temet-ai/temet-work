@@ -349,6 +349,95 @@ fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_the
     a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder();
     a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to();
     a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent();
+
+    let mut run = refining(climber());
+    run.apply(Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("ankh")),
+        role: None,
+        key: crate::flow::FLOW_SETTING.into(),
+        value: Value::Text(crate::flow::DEFAULT_FLOW.replace("rounds = 1", "rounds = 3")),
+        by: "person".into(),
+    });
+    run.command(
+        "refiner-1",
+        &Command::Note {
+            issue: watch44(),
+            id: "01950000-0000-7000-8000-000000000821".into(),
+            kind: "result".into(),
+            text: "Check the clock at midnight.".into(),
+            replaces: None,
+            step: None,
+        },
+    )
+    .unwrap();
+    run.command("refiner-1", &plan(&[])).unwrap();
+    let start_reviewer = |run: &mut Run, name: &str| {
+        let mut start = run
+            .log
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    Event::AgentStarted {
+                        role: Role::Refiner,
+                        ..
+                    }
+                )
+            })
+            .unwrap()
+            .clone();
+        if let Event::AgentStarted { agent, role, .. } = &mut start {
+            *agent = AgentId::new(name);
+            *role = Role::Reviewer;
+        }
+        run.apply(start);
+    };
+    for name in ["reviewer-1", "reviewer-2"] {
+        start_reviewer(&mut run, name);
+        run.command(
+            name,
+            &Command::Review {
+                issue: watch44(),
+                verdict: Verdict::Approve,
+                failed: vec![],
+                open: vec![],
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(run.w.issues[&watch44()].send_backs, 0);
+    run.start_author();
+    for (n, name) in ["reviewer-3", "reviewer-4"].into_iter().enumerate() {
+        assert_eq!(run.w.issues[&watch44()].send_backs, n as u8);
+        assert!(run.w.issues[&watch44()].escalations.is_empty());
+        run.apply(Event::PullRequestReady {
+            issue: watch44(),
+            pull: Some("7".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        });
+        run.apply(Event::ChecksFinished {
+            issue: watch44(),
+            passed: true,
+            failing: vec![],
+            on_main: vec![],
+        });
+        start_reviewer(&mut run, name);
+        run.command(
+            name,
+            &Command::Review {
+                issue: watch44(),
+                verdict: Verdict::Block {
+                    points: vec!["the clock still strikes twelve".into()],
+                },
+                failed: vec![1],
+                open: vec![],
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(run.w.issues[&watch44()].escalations.len(), 1);
 }
 
 #[test]

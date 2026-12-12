@@ -554,6 +554,7 @@ mod tests {
             revised_from: [(ankh.clone(), "c0ffee".to_string())].into(),
             tells_from: 40,
             questions: Vec::new(),
+            flow: None,
         };
         issue.plan = None;
         let _ = world;

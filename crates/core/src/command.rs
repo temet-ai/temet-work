@@ -13,7 +13,7 @@ use crate::ids::{
     AgentId, DecisionId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
 use crate::model::{
-    CheckState, Cost, Decision, DecisionKind, Plan, Point, Role, Rule, RuleState, Stage,
+    CheckState, Cost, Decision, DecisionKind, Plan, Point, Role, Rule, RuleState, Stage, Step,
 };
 use crate::settings::{self, Agents, Scope, Target};
 use crate::text::{clean, stage};
@@ -1205,7 +1205,12 @@ impl World {
             let Some(issue) = agent.issue.as_ref() else {
                 return Ok(Vec::new());
             };
-            if self.person_stops.contains_key(&agent.id) {
+            if self.person_stops.contains_key(&agent.id)
+                || self
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| !self.agent_is_active_for_stage(agent, i))
+            {
                 return Ok(Vec::new());
             }
             return Ok(self
@@ -1237,6 +1242,51 @@ impl World {
                     by: who.clone(),
                 });
             }
+            let (flow_def, _, is_default) = self.flow_of(&issue.project);
+            if let Some(producer) = flow_def.stage_of(Step::Refine)
+                && flow_def.stage_of(Step::Author).is_some()
+            {
+                let state = self.issues[issue].flow.as_ref();
+                let note = self.producer_result_note(
+                    issue,
+                    by,
+                    Role::Refiner,
+                    state.map(|f| f.generation),
+                );
+                let current = self.one_round() || !is_default || state.is_some() || note.is_some();
+                let reviews_plan = flow_def
+                    .executed_review_stages()
+                    .iter()
+                    .any(|r| flow_def.is_pre_worktree(&r.name));
+                if current
+                    && note.is_none()
+                    && (reviews_plan || state.is_some_and(|f| f.revised_by.is_some()))
+                {
+                    return Err(format!(
+                        "record your updated plan as a result note first: temet-work note {issue} --kind result -"
+                    ));
+                }
+                if current {
+                    out.push(Event::StageEntered {
+                        issue: issue.clone(),
+                        stage: state.map_or_else(|| producer.name.clone(), |f| f.stage.clone()),
+                        source_note: note.map(|n| n.id.clone()),
+                    });
+                }
+            }
+        }
+        if let Event::NoteWritten { note } = &event
+            && note.kind == crate::model::NoteKind::Result
+            && note.role() == Some(Role::Author)
+            && let Some(i) = self.issues.get(&note.issue)
+            && matches!(i.stage, Stage::Working | Stage::Fixing { .. })
+            && let Some(flow) = &i.flow
+        {
+            out.push(Event::StageEntered {
+                issue: note.issue.clone(),
+                stage: flow.stage.clone(),
+                source_note: Some(note.id.clone()),
+            });
         }
         if let Event::ReviewFinished {
             issue,
@@ -1248,11 +1298,18 @@ impl World {
             out.extend(self.renewal(issue, *round));
         }
         let mut ruled = Vec::new();
-        if self.one_round()
-            && let Event::DecisionMade { decision } = &event
+        let active_review = match &event {
+            Event::DecisionMade { decision } => self
+                .issues
+                .get(&decision.issue)
+                .and_then(|i| i.active_review()),
+            _ => None,
+        };
+        if let Event::DecisionMade { decision } = &event
             && let DecisionKind::Ruling { approve } = decision.kind
+            && (self.one_round() || active_review.is_some())
         {
-            if !approve {
+            if !approve && active_review.is_none_or(|r| !r.pre_worktree) {
                 out.extend(self.fresh_author(&decision.issue));
             }
             ruled = self.ruling_messages(decision);
@@ -1284,7 +1341,18 @@ impl World {
     /// under the rules before [`Event::LoopRulesChanged`]: when the round sends
     /// the issue back to its author ([`Self::fresh_author`]).
     fn renewal(&self, issue: &IssueId, round: u8) -> Option<Event> {
-        if self.one_round() || u64::from(round) >= self.old_review_rounds(issue) {
+        let cap = if let Some(review) = self.issues.get(issue)?.active_review() {
+            let flow = self.project_flow(&issue.project);
+            if flow.revise_target(&review.stage)? != flow.stage_of(Step::Author)? {
+                return None;
+            }
+            u64::from(flow.stage_by_name(&review.stage)?.review_rounds())
+        } else if self.one_round() {
+            1
+        } else {
+            self.old_review_rounds(issue)
+        };
+        if u64::from(round) >= cap {
             return None;
         }
         self.fresh_author(issue)
@@ -1300,8 +1368,19 @@ impl World {
         let count = self
             .issues
             .get(issue)
-            .and_then(|i| i.reviews.iter().rev().find(|r| r.blocks()))
-            .map_or(0, |r| r.points.len());
+            .and_then(|i| {
+                i.active_review()
+                    .map(|r| r.block_points.len())
+                    .filter(|&n| n > 0)
+                    .or_else(|| {
+                        i.reviews
+                            .iter()
+                            .rev()
+                            .find(|r| r.blocks())
+                            .map(|r| r.points.len())
+                    })
+            })
+            .unwrap_or(0);
         for (n, r) in (1..).zip(rulings) {
             if r.point != n {
                 return Err(format!(
@@ -1326,12 +1405,31 @@ impl World {
     fn ruling_messages(&self, decision: &Decision) -> Vec<Event> {
         let issue = &decision.issue;
         let first = u32::try_from(self.messages_on(issue).len()).unwrap_or(u32::MAX - 8) + 1;
-        let verdict = match decision.kind {
-            DecisionKind::Ruling { approve: true } => "it merges",
-            _ => "the author fixes the upheld points, then it merges once CI passes",
+        let review = self
+            .issues
+            .get(issue)
+            .and_then(crate::model::Issue::active_review);
+        let target = review.and_then(|r| {
+            let flow = self.project_flow(&issue.project);
+            flow.revise_target(&r.stage)
+                .map(|s| (s.name.clone(), s.is_worktree()))
+        });
+        let approves = matches!(decision.kind, DecisionKind::Ruling { approve: true });
+        let verdict = match (approves, &target) {
+            (true, Some(_)) => "it moves to the next stage".to_owned(),
+            (true, None) => "it merges".to_owned(),
+            (false, Some((stage, _))) => format!("{stage} takes the upheld points"),
+            (false, None) => {
+                "the author fixes the upheld points, then it merges once CI passes".to_owned()
+            }
         };
         [Role::Refiner, Role::Author, Role::Reviewer]
             .into_iter()
+            .filter(|role| {
+                review.is_none()
+                    || (*role == Role::Author
+                        && (approves || target.as_ref().is_some_and(|(_, author)| *author)))
+            })
             .filter(|role| self.running(issue, *role).is_some())
             .zip(first..)
             .map(|(to, n)| Event::MessageSent {
@@ -1625,6 +1723,15 @@ impl World {
         if agent.role == role && agent.works_on(issue) {
             if let Some(why) = self.moved_past(agent, step) {
                 return Err(why);
+            }
+            if let Some(i) = self.issues.get(issue)
+                && !self.agent_is_active_for_stage(agent, i)
+            {
+                return Err(format!(
+                    "{step} for {issue} is no longer {}'s: {issue} moved to another stage \
+                     execution",
+                    agent.id
+                ));
             }
             if self.escalated_past(agent) {
                 return Err(format!(
@@ -2508,14 +2615,6 @@ impl World {
                 let Stage::InReview { round } = at(issue)? else {
                     return refuse(issue, at(issue)?, "in review");
                 };
-                let heard = self
-                    .issues
-                    .get(issue)
-                    .is_some_and(|i| i.told && i.to_tell() == Some(Role::Reviewer));
-                let revised = self
-                    .issues
-                    .get(issue)
-                    .filter(|i| !i.revised_from.is_empty());
                 if let Some(a) = by
                     .and_then(|by| self.agents.get(by))
                     .filter(|a| a.awaits_brief())
@@ -2526,24 +2625,76 @@ impl World {
                         a.id
                     ));
                 }
-                if by.is_some() && !heard {
-                    return Err(match revised {
-                        Some(i) if i.fixing_in_review() => format!(
-                            "CI failed on the commit pushed to {issue} during review round \
-                             {round}, and its author is fixing it; you are told once a head's \
-                             checks pass, and judge that head then"
-                        ),
-                        Some(_) => format!(
-                            "a commit was pushed to {issue} during review round {round}, after \
-                             you were last told of its head; you are told once its checks pass, \
-                             and judge what changed then"
-                        ),
-                        None => format!(
-                            "review round {round} of {issue} started after your review began; \
-                             review the whole change again once its message reaches you"
-                        ),
-                    });
-                }
+                let review = self.issues[issue].active_review();
+                let seat = if let Some(rev) = review {
+                    if self.issues[issue].review_ok || rev.arbitrating {
+                        return Err(format!("{} of {issue} already has a verdict", rev.stage));
+                    }
+                    let seat = match by {
+                        Some(agent_id) => self
+                            .agents
+                            .get(agent_id)
+                            .and_then(|a| a.seat.clone())
+                            .filter(|s| rev.seats.contains(s))
+                            .ok_or_else(|| {
+                                format!(
+                                    "{agent_id} is not assigned to an active reviewer seat for {} \
+                                     of {issue}",
+                                    rev.stage
+                                )
+                            })?,
+                        None => rev
+                            .seats
+                            .iter()
+                            .find(|s| !rev.seat_done(s))
+                            .cloned()
+                            .ok_or_else(|| {
+                                format!("{} of {issue} has no undecided reviewer seat", rev.stage)
+                            })?,
+                    };
+                    if rev.seat_done(&seat) {
+                        return Err(format!(
+                            "reviewer seat {seat} already submitted a verdict for {} round {} of \
+                             {issue}",
+                            rev.stage, rev.round
+                        ));
+                    }
+                    if by.is_some() && !rev.seat_told(&seat) {
+                        return Err(format!(
+                            "{} round {} of {issue} has not reached seat {seat} yet",
+                            rev.stage, rev.round
+                        ));
+                    }
+                    Some(seat)
+                } else {
+                    let heard = self
+                        .issues
+                        .get(issue)
+                        .is_some_and(|i| i.told && i.to_tell() == Some(Role::Reviewer));
+                    let revised = self
+                        .issues
+                        .get(issue)
+                        .filter(|i| !i.revised_from.is_empty());
+                    if by.is_some() && !heard {
+                        return Err(match revised {
+                            Some(i) if i.fixing_in_review() => format!(
+                                "CI failed on the commit pushed to {issue} during review round \
+                                 {round}, and its author is fixing it; you are told once a head's \
+                                 checks pass, and judge that head then"
+                            ),
+                            Some(_) => format!(
+                                "a commit was pushed to {issue} during review round {round}, after \
+                                 you were last told of its head; you are told once its checks pass, \
+                                 and judge what changed then"
+                            ),
+                            None => format!(
+                                "review round {round} of {issue} started after your review began; \
+                                 review the whole change again once its message reaches you"
+                            ),
+                        });
+                    }
+                    None
+                };
                 let Judged { failed, open, kept } =
                     self.judged(issue, round, verdict, failed, open)?;
                 let verdict = match verdict {
@@ -2560,16 +2711,16 @@ impl World {
                         if points.is_empty() {
                             return Err(
                                 "a block needs at least one point to fix, or a point of the \
-                                 round before kept open with --open"
+                                     round before kept open with --open"
                                     .into(),
                             );
                         }
                         if points.len() > MOST_POINTS {
                             return Err(format!(
                                 "a block takes at most {MOST_POINTS} points, new and kept open \
-                                 together, so that the author's brief can list one reply for \
-                                 each; this one has {} ({new} new, {} kept open): put related \
-                                 points together in one",
+                                     together, so that the author's brief can list one reply for \
+                                     each; this one has {} ({new} new, {} kept open): put related \
+                                     points together in one",
                                 points.len(),
                                 points.len() - new
                             ));
@@ -2577,20 +2728,42 @@ impl World {
                         Verdict::Block { points }
                     }
                 };
-                Event::ReviewFinished {
-                    issue: issue.clone(),
-                    round,
-                    verdict,
-                    failed: Some(failed),
-                    open: Some(open),
-                    size: self
-                        .issues
-                        .get(issue)
-                        .and_then(|i| i.tests.as_ref())
-                        .filter(|t| t.round == round)
-                        .and_then(|t| t.size.clone()),
-                    opened: None,
-                    took_ms: None,
+                let size = self.issues[issue]
+                    .tests
+                    .as_ref()
+                    .filter(|t| t.round == round)
+                    .and_then(|t| t.size.clone());
+                if let (Some(rev), Some(seat)) = (review, seat) {
+                    Event::SeatReviewRecorded {
+                        issue: issue.clone(),
+                        stage: rev.stage.clone(),
+                        generation: rev.generation,
+                        round: rev.round,
+                        seat,
+                        agent: by.cloned(),
+                        verdict,
+                        failed,
+                        open,
+                        dispute: rev.disputed,
+                        report: (!rev.pre_worktree && rev.seats.len() == 1).then_some(
+                            crate::event::ReviewReport {
+                                size,
+                                opened: None,
+                                took_ms: None,
+                            },
+                        ),
+                    }
+                } else {
+                    Event::ReviewFinished {
+                        issue: issue.clone(),
+                        round,
+                        verdict,
+                        failed: Some(failed),
+                        open: Some(open),
+                        size,
+                        opened: None,
+                        took_ms: None,
+                    }
                 }
             }
             Command::Settings { target, .. } => {
@@ -2965,8 +3138,10 @@ impl World {
                 if reason.trim().is_empty() {
                     return Err("a ruling needs a reason".into());
                 }
+                let active_rev = self.issues.get(issue).and_then(|i| i.active_review());
+                let waive_rules = self.one_round() || active_rev.is_some();
                 let rulings = crate::model::point_rulings(&reason);
-                let approve = &if self.one_round() && !rulings.is_empty() {
+                let approve = &if waive_rules && !rulings.is_empty() {
                     self.check_rulings(issue, &rulings)?;
                     !rulings.iter().any(|r| r.upheld)
                 } else {
@@ -2974,14 +3149,27 @@ impl World {
                 };
                 let id = self.next_decision();
                 let (cost, point) = Decision::ruling_cost(*approve);
+                let (question, options) = match active_rev.filter(|r| r.pre_worktree) {
+                    Some(rev) => (
+                        format!(
+                            "Does {issue}'s {} pass after {round} review rounds?",
+                            rev.stage
+                        ),
+                        vec!["pass".into(), "fix first".into()],
+                    ),
+                    None => (
+                        format!("Does {issue} merge after {round} review rounds?"),
+                        vec!["merge".into(), "fix first".into()],
+                    ),
+                };
                 Event::DecisionMade {
                     decision: Decision {
                         id: DecisionId(id),
                         issue: issue.clone(),
                         by: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
                         kind: DecisionKind::Ruling { approve: *approve },
-                        question: format!("Does {issue} merge after {round} review rounds?"),
-                        options: vec!["merge".into(), "fix first".into()],
+                        question,
+                        options,
                         chosen: usize::from(!approve),
                         reason,
                         overturned_to: None,
