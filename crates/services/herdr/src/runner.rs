@@ -441,9 +441,9 @@ struct Shared {
     quiet: bool,
     /// What the reader calls once it has taken something in.
     wake: Wake,
-    /// Signalled, with this lock held, each time the reader has taken in an
-    /// event or a list, and when the subscription ends: what [`Herdr::stop`]
-    /// waits on for the end of the terminal it killed.
+    /// Signalled under this lock on a terminal update, a list or the end
+    /// of the subscription. [`Herdr::stop`] waits here for the end of the
+    /// terminal it killed.
     changed: Arc<std::sync::Condvar>,
 }
 
@@ -2102,15 +2102,18 @@ mod tests {
             [&Status::Working],
             "taken in before the wake, and the heartbeat took nothing in"
         );
-        writeln!(
-            core,
-            "{}",
-            json!({"jsonrpc": "2.0", "method": "missed", "params": {"terminals": []}})
-        )
-        .expect("write");
-        assert!(wait().is_ok(), "woken by the list");
-        assert_eq!(events.listed().map(|l| l.len()), Some(0));
-        assert!(events.following());
+        let list = json!({"jsonrpc": "2.0", "method": "missed", "params": {"terminals": []}});
+        for expected in [vec![Status::Gone], vec![]] {
+            writeln!(core, "{list}").expect("write");
+            assert!(
+                wait().is_ok(),
+                "woken by the list with updates {expected:?}"
+            );
+            assert_eq!(events.listed().map(|l| l.len()), Some(0));
+            let statuses: Vec<_> = events.updates().into_iter().map(|u| u.status).collect();
+            assert_eq!(statuses, expected);
+            assert!(events.following());
+        }
 
         drop(core);
         assert!(wait().is_ok(), "woken when the subscription ends");
