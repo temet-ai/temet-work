@@ -82,9 +82,11 @@ pub struct Stage {
     pub effort: Option<String>,
     /// The command and machine of a run stage.
     pub run: Option<Run>,
+    /// The command to check the change before merging.
+    pub check: Option<Run>,
 }
 
-/// A command run after a merge.
+/// A stage command and its execution settings.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Run {
     /// The shell command.
@@ -214,7 +216,36 @@ pub struct Flow {
     pub stages: Vec<Stage>,
     /// The project's facts.
     pub facts: Facts,
+    /// Stage names and keys neither workflow driver reads.
+    pub unread: Vec<(String, String)>,
 }
+
+const STAGE_KEYS: &[&str] = &[
+    "name",
+    "reviewers",
+    "merge",
+    "run",
+    "check",
+    "on",
+    "timeout_minutes",
+    "brief",
+    "arbiter",
+    "checkout",
+    "model",
+    "effort",
+    "on_revise",
+    "rounds",
+    "reviewer_models",
+    "program",
+    "after",
+    "agent",
+    "after_fix",
+    "color",
+    "mcp",
+    "plugins",
+    "skills",
+    "kits",
+];
 
 /// Reads a stage file's text.
 pub fn parse(text: &str) -> Result<Flow, String> {
@@ -240,6 +271,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         Some(_) => return Err("[project] must be a table".into()),
     };
     let mut stages = Vec::new();
+    let mut unread = Vec::new();
     let listed = match table.get("stage") {
         None => &Vec::new(),
         Some(toml::Value::Array(a)) => a,
@@ -250,6 +282,9 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             .as_table()
             .ok_or_else(|| format!("stage {} is not a table", n + 1))?;
         let name = word(s, "name")?.ok_or_else(|| format!("stage {} has no name", n + 1))?;
+        for key in s.keys().filter(|k| !STAGE_KEYS.contains(&k.as_str())) {
+            unread.push((name.clone(), key.clone()));
+        }
         let reviewers: Vec<String> = match s.get("reviewers") {
             None => Vec::new(),
             Some(toml::Value::Array(a)) => a
@@ -268,11 +303,13 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         } else {
             Kind::Session
         };
-        let run = if kind == Kind::Run {
-            let command = word(s, "run")?.ok_or_else(|| format!("{name}: run needs a command"))?;
-            let on = word(s, "on")?.ok_or_else(|| format!("{name}: run requires on"))?;
+        let command = |key: &str, default: Option<&str>| -> Result<Run, String> {
+            let command = word(s, key)?.ok_or_else(|| format!("{name}: {key} needs a command"))?;
+            let on = word(s, "on")?
+                .or_else(|| default.map(str::to_owned))
+                .ok_or_else(|| format!("{name}: {key} requires on"))?;
             if command.trim().is_empty() || on.trim().is_empty() {
-                return Err(format!("{name}: run and on must not be empty"));
+                return Err(format!("{name}: {key} and on must not be empty"));
             }
             let timeout_minutes = match s.get("timeout_minutes") {
                 None => 60,
@@ -283,18 +320,21 @@ pub fn parse(text: &str) -> Result<Flow, String> {
                     ));
                 }
             };
-            Some(Run {
+            Ok(Run {
                 command,
                 on: crate::ids::MachineId::new(on),
                 timeout_minutes,
             })
-        } else {
-            None
         };
         stages.push(Stage {
             name: name.clone(),
             kind,
-            run,
+            run: (kind == Kind::Run)
+                .then(|| command("run", None))
+                .transpose()?,
+            check: (kind == Kind::Merge && s.contains_key("check"))
+                .then(|| command("check", Some(crate::world::LOCAL)))
+                .transpose()?,
             brief: word(s, "brief")?,
             reviewers,
             arbiter: word(s, "arbiter")?,
@@ -303,7 +343,11 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             effort: word(s, "effort").map_err(|why| format!("{name}: {why}"))?,
         });
     }
-    Ok(Flow { stages, facts })
+    Ok(Flow {
+        stages,
+        facts,
+        unread,
+    })
 }
 
 /// A role file's text after its `---` header, trimmed.
@@ -359,6 +403,15 @@ impl Flow {
             }
         }
         problems
+    }
+
+    /// The check on the first merge stage.
+    pub fn merge_check(&self) -> Option<Run> {
+        self.stages
+            .iter()
+            .find(|s| s.kind == Kind::Merge)?
+            .check
+            .clone()
     }
 
     /// The command stages following the merge, in file order.

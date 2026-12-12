@@ -1559,6 +1559,7 @@ fn work_read(world: &World, read: WorkRead) -> Outcome {
 /// change adds, edits or removes under `.temet-work/` and the commit at its
 /// head they were read at.
 struct Touched {
+    main: String,
     project: ProjectId,
     name: String,
     number: String,
@@ -1667,9 +1668,14 @@ fn touched_by(
         number: number.clone(),
         head: route.0.pull_ref(&number),
     };
-    let read::TouchedAt { head, base, files } =
-        read::touched(Arc::clone(copies), pull, CONFIG_FOLDER)?;
+    let read::TouchedAt {
+        head,
+        main,
+        base,
+        files,
+    } = read::touched(Arc::clone(copies), pull, CONFIG_FOLDER)?;
     Ok(Touched {
+        main,
         project,
         name,
         number,
@@ -1885,6 +1891,7 @@ struct Merge {
     how: String,
     route: Route,
     judged: Option<String>,
+    checked_main: Option<String>,
     read_commit: bool,
 }
 
@@ -1917,34 +1924,15 @@ impl Merge {
     /// Asks the code host to merge the pull request once its state allows
     /// ([`try_merge`]), only at the head `checked` read, when it was read.
     fn start(self, checked: Option<Result<Touched, String>>) -> Outcome {
-        let Self {
-            issue,
-            repo,
-            number,
-            how,
-            route: (host, _, name),
-            judged,
-            read_commit,
-        } = self;
-        let lost = (issue.clone(), repo.clone(), number.clone());
-        let blocks = host.blocks();
+        let lost = (self.issue.clone(), self.repo.clone(), self.number.clone());
         Outcome::later(work(
-            blocks,
+            self.route.0.blocks(),
             async move {
-                let tried = try_merge(
-                    host.as_ref(),
-                    &name,
-                    &number,
-                    &how,
-                    checked,
-                    judged.as_deref(),
-                    read_commit,
-                )
-                .await;
+                let tried = try_merge(&self, checked).await;
                 MergeTried {
-                    issue,
-                    repo,
-                    number,
+                    issue: self.issue,
+                    repo: self.repo,
+                    number: self.number,
                     tried,
                 }
             },
@@ -2015,6 +2003,7 @@ enum Tried {
     /// Its head is this commit, not the one review judged: nothing merged,
     /// and the loop hears of the new head ([`Event::PullHead`]).
     Moved(String),
+    MainMoved(String),
     /// A person closed it without merging.
     Closed,
     /// The code host would not merge it, for this reason.
@@ -2041,14 +2030,12 @@ fn millis(d: Duration) -> u64 {
 /// refusing a change under `.temet-work/` in `checked`. A head other than `judged` gives
 /// [`Tried::Moved`]; a head that moved after `checked` was read is an error, and it is read again.
 async fn try_merge(
-    host: &dyn CodeHost,
-    name: &str,
-    number: &str,
-    how: &str,
+    merge: &Merge,
     checked: Option<Result<Touched, String>>,
-    judged: Option<&str>,
-    read_commit: bool,
 ) -> Result<Tried, String> {
+    let (host, _, name) = &merge.route;
+    let number = &merge.number;
+    let judged = merge.judged.as_deref();
     let mut read_at = None;
     let pull = host
         .pull(name, number, false)
@@ -2059,6 +2046,15 @@ async fn try_merge(
         && judged.is_some_and(|j| j != pull.head)
     {
         return Ok(Tried::Moved(pull.head));
+    }
+    if pull.state == PullState::Open
+        && let Some(Ok(touched)) = &checked
+        && merge
+            .checked_main
+            .as_ref()
+            .is_some_and(|m| m != &touched.main)
+    {
+        return Ok(Tried::MainMoved(touched.main.clone()));
     }
     if pull.state == PullState::Open
         && !pull.conflicting
@@ -2092,7 +2088,7 @@ async fn try_merge(
              `gh pr ready {number} -R {name}`"
         )),
         PullState::Open => match host
-            .merge(name, number, how, read_at.as_deref().or(judged))
+            .merge(name, number, &merge.how, read_at.as_deref().or(judged))
             .await
         {
             Ok(()) => Tried::Merged(None),
@@ -2106,7 +2102,7 @@ async fn try_merge(
             Err(e) => return Err(e.to_string()),
         },
     };
-    if matches!(tried, Tried::Merged(_)) && read_commit {
+    if matches!(tried, Tried::Merged(_)) && merge.read_commit {
         let merged = host
             .merged_pull(name, number)
             .await
@@ -3058,6 +3054,9 @@ impl CodeHosts {
                 effects: Vec::new(),
             };
         };
+        if !matches!(world.merge_action(i), Some(Effect::Merge { .. })) {
+            return Outcome::done();
+        }
         let repo = repos[at].clone();
         let Some(number) = i.pulls.get(&repo).cloned() else {
             return Outcome::Failed(format!("{issue} has no pull request on record for {repo}"));
@@ -3087,7 +3086,13 @@ impl CodeHosts {
         };
         self.merging.insert(issue.clone());
         let judged = i.heads.get(&repo).cloned();
+        let checked_main = world
+            .projects
+            .get(&repo)
+            .and_then(|p| p.merge_check.as_ref())
+            .and_then(|check| check.main.clone());
         let merge = Merge {
+            checked_main,
             issue: issue.clone(),
             repo,
             number,
@@ -3119,6 +3124,13 @@ impl CodeHosts {
                         issue,
                         repo: Some(repo),
                     }],
+                    effects: Vec::new(),
+                }
+            }
+            Ok(Tried::MainMoved(main)) => {
+                self.merge_failed.remove(&issue);
+                Outcome::Done {
+                    events: vec![Event::MainMovedBeforeMerge { issue, repo, main }],
                     effects: Vec::new(),
                 }
             }
@@ -4134,10 +4146,15 @@ impl Part for CodeHosts {
         let note = match note.downcast::<MergeChecked>() {
             Ok(checked) => {
                 let MergeChecked { merge, found } = *checked;
-                let still = world
-                    .issues
-                    .get(&merge.issue)
-                    .is_some_and(|i| i.stage == Stage::Merging && !world.paused(i));
+                let still = world.issues.get(&merge.issue).is_some_and(|i| {
+                    i.stage == Stage::Merging
+                        && !world.paused(i)
+                        && !world.person_merges(&i.id)
+                        && matches!(world.merge_action(i), Some(Effect::Merge { .. }))
+                        && i.heads.get(&merge.repo) == merge.judged.as_ref()
+                        && i.pulls.get(&merge.repo) == Some(&merge.number)
+                        && !i.merged.contains(&merge.repo)
+                });
                 if !still {
                     self.merging.remove(&merge.issue);
                     return Outcome::done();

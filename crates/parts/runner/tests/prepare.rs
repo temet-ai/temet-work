@@ -1670,3 +1670,78 @@ fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
     assert_eq!(git(&r.watch, &["rev-parse", "HEAD"]), commit);
     assert_eq!(git(&r.watch, &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn merge_check_runs_on_main_with_the_reviewed_head_and_reports_failure_and_conflict() {
+    let r = repos("merge-check");
+    let base = r.origin_main();
+    let mut w = worktree_world(&r, 1, LOCAL, None);
+    set_stage_file(
+        &mut w,
+        r#"[[stage]]
+name = "land"
+merge = true
+check = '''
+echo ran >> "$PWD/../checks"
+test "$(git rev-parse HEAD^1)" = "$2" && test "$(git rev-parse HEAD^2)" = "$1" &&
+grep -q 'City Watch' README && grep -q fixed src/watch.txt || exit 1
+echo "checked $1 on $2"
+if test -f midnight; then
+    echo first
+    seq 1 30
+    echo 'the clock stopped' >&2
+    exit 42
+fi
+'''
+"#,
+    );
+    let project = issue().project;
+    let effect = Effect::RunMergeCheck {
+        issue: issue(),
+        repo: project.clone(),
+    };
+    let run = |w: &mut World, head: &str| {
+        let i = w.issues.get_mut(&issue()).unwrap();
+        i.stage = temet_work_core::model::Stage::Merging;
+        i.pulls.insert(project.clone(), "57".into());
+        i.heads.insert(project.clone(), head.into());
+        w.apply(&Event::Resumed);
+        carry_out_here(&mut part(Local::new(&r.root)), &effect, w, 0)
+    };
+    git(&r.seed, &["switch", "-c", "issue-12"]);
+    put(&r.seed, "src/watch.txt", "fixed\n");
+    git(&r.seed, &["commit", "-am", "Fix the watch"]);
+    git(&r.seed, &["push", "../origin.git", "issue-12"]);
+    let head = git(&r.seed, &["rev-parse", "HEAD"]);
+    git(&r.seed, &["switch", "main"]);
+    let main = r.push_to_origin("The City Watch\n");
+    let first = run(&mut w, &head);
+    assert!(
+        matches!(&first, Outcome::Done { events, .. } if matches!(events.as_slice(),
+        [Event::MergeCheckRan { passed: true, main: at, tail, .. }] if at == &main && tail == &format!("checked {head} on {main}"))),
+        "{first:?}"
+    );
+    assert_eq!(run(&mut w, &head), first);
+    let calls = || read(&r.watch, ".claude/worktrees/checks").unwrap();
+    assert_eq!(calls(), "ran\n");
+    put(&r.seed, "midnight", "");
+    git(&r.seed, &["add", "midnight"]);
+    let later = r.push_to_origin("The City Watch at midnight\n");
+    let failed = run(&mut w, &head);
+    assert!(
+        matches!(&failed, Outcome::Done { events, .. } if matches!(events.as_slice(),
+        [Event::MergeCheckRan { passed: false, main: at, tail, .. }] if at == &later && tail.lines().count() == 30 && tail.starts_with("2\n") && tail.ends_with("the clock stopped"))),
+        "{failed:?}"
+    );
+    put(&r.seed, "src/watch.txt", "late\n");
+    r.push_to_origin("The City Watch at one\n");
+    let conflict = run(&mut w, &head);
+    assert!(
+        matches!(&conflict, Outcome::Done { events, .. } if matches!(events.as_slice(),
+        [Event::MergeCheckRan { passed: false, tail, .. }] if tail.contains("CONFLICT") && tail.contains("src/watch.txt"))),
+        "{conflict:?}"
+    );
+    assert_eq!(calls(), "ran\nran\n");
+    assert_eq!(git(&r.watch, &["rev-parse", "HEAD"]), base);
+    assert_eq!(git(&r.watch, &["status", "--porcelain"]), "");
+}

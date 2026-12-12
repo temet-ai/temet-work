@@ -90,6 +90,10 @@ stage file runs on the default set in `stages/default/` (`docs/architecture.md`,
 stage's instructions come from"). The files under `[briefs]` still parse, but only the
 investigator's is added to a brief.
 
+If neither temet-work nor TemeT's workflow driver reads a key in a `[[stage]]` table,
+`temet-work status` lists the stage name and key under Problems. The other keys still
+apply. For example, correct `chek` to `check` on a merge stage to enable its check.
+
 On the machine that works on it, four authors work at once, each in a worktree of the
 checkout. One group refines, authors, reviews and arbitrates the issues in milestone `Next`,
 and runs no investigator. Its refiners run Claude's `opus` and its other roles `sonnet`:
@@ -1178,9 +1182,9 @@ its replays may spend (`docs/settings.md`).
 
 ## CI and merging
 
-temet-work runs no check of its own. While `[checks] ci` is true, it reads the result of the
-project's own CI from the code host, and a pull request merges once its review approved and
-its CI passed, in the way `[merge] how` says. Each review round's reviewer starts once CI has
+With `[checks] ci` set to true, temet-work reads the project's CI results from the code host.
+After CI and review pass, the daemon runs the merge stage's `check` if configured, then
+merges the pull request as `[merge] how` specifies. Each review round's reviewer starts once CI has
 passed on that round's change; red CI sends the issue back to its author in the same round, and
 no reviewer sees that change. With `ci = false` the project has no CI, its reviewer starts once
 the daemon has read the pull request from the code host, and the reviewer runs the plan's checks.
@@ -1200,6 +1204,42 @@ the project file or at any level `docs/settings.md` lists; an agent that sets it
 After the merge the issue closes when its project's after-merge commands pass. With no
 `run` stage, it closes immediately. Its author worktree is released at the merge; a main
 folder is switched back to its default branch once its agents have stopped.
+
+### The merge stage's check
+
+Set `check` on the first merge stage in `.temet/flow.toml` to test the change together with
+the latest default branch. A `check` in `[project]` gives agents a command in their briefs.
+Only the stage's `check` runs automatically before a daemon merge, even with `ci = false`.
+The daemon skips it when `[merge] by = "person"`.
+
+```toml
+[[stage]]
+name = "merge"
+merge = true
+check = "make check"
+on = "morpork"
+timeout_minutes = 60
+```
+
+`on` names a machine with a checkout of the project and defaults to the daemon's machine.
+The runner fetches the default branch, checks out its current head in a detached worktree
+called `merge-check` under the project's worktrees folder, and merges the reviewed pull
+request head into it. Keep this worktree for the daemon. The shell receives the pull
+request commit as `$1` and the default branch commit as `$2`. The command runs at nice 19
+and, where available, under `ionice -c 3`. Set `timeout_minutes` to a positive integer.
+It defaults to 60.
+
+One issue at a time checks and merges in a project. The next waits until that merge
+finishes or the issue leaves merging. A restart reuses a completed check for the same
+issue and pair of commits. Before asking the code host to merge, the daemon fetches the
+default branch again in its shared copy. If the branch moved, the same issue checks
+again on the new head. This comparison requires the shared copy and cannot cover a push
+between that last fetch and the code host accepting the merge.
+
+A merge conflict, a nonzero exit or a timeout stops the merge. The issue goes back to
+its author with a fix point and a result note containing the last 30 lines of output,
+up to 4 KiB. If the runner cannot prepare the worktree, the daemon reports the problem
+and retries.
 
 ### Commands after a merge
 

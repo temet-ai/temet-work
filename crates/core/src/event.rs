@@ -763,6 +763,30 @@ pub enum Event {
         #[serde(default)]
         repo: Option<ProjectId>,
     },
+    /// The result of checking a pull request merged onto the default branch.
+    MergeCheckRan {
+        /// The issue.
+        issue: IssueId,
+        /// The repository checked.
+        repo: ProjectId,
+        /// The pull request head.
+        head: String,
+        /// The default branch head used for the merge.
+        main: String,
+        /// Whether the merge and command succeeded.
+        passed: bool,
+        /// The last output lines.
+        tail: String,
+    },
+    /// The default branch moved after the merge check passed.
+    MainMovedBeforeMerge {
+        /// The issue.
+        issue: IssueId,
+        /// The repository about to merge.
+        repo: ProjectId,
+        /// The new default branch head.
+        main: String,
+    },
     /// A project's command after a merge finished.
     AfterMergeRan {
         /// The project.
@@ -1481,6 +1505,8 @@ kinds!(
     ExperimentAssigned,
     ExperimentEnded,
     Merged,
+    MergeCheckRan,
+    MainMovedBeforeMerge,
     AfterMergeRan,
     Deployed,
     Verified,

@@ -1476,6 +1476,7 @@ impl crate::world::World {
                 );
             }
         }
+        self.index_merge_command(project);
         self.follow_project_tracker(project);
     }
 
@@ -1534,7 +1535,7 @@ impl crate::world::World {
             let why = match crate::flow::parse(text) {
                 Err(why) => format!("{why}; it runs on the default stages until the file reads"),
                 Ok(flow) => {
-                    let problems: Vec<String> = self
+                    let mut problems: Vec<String> = self
                         .groups
                         .values()
                         .filter(|g| {
@@ -1547,6 +1548,11 @@ impl crate::world::World {
                         })
                         .flat_map(|g| flow.problems(g, self.catalog.get("runtime")))
                         .collect();
+                    problems.extend(flow.unread.iter().map(|(stage, key)| {
+                        format!(
+                            "stage {stage} has an unknown key {key}. Correct its name or remove it"
+                        )
+                    }));
                     if problems.is_empty() {
                         return None;
                     }

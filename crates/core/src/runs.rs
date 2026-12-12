@@ -390,6 +390,10 @@ impl Fold {
                     self.ruled(at, &decision.by, approve);
                 }
             }
+            Event::MergeCheckRan { passed: false, .. } if self.stage() == Stage::Merging => {
+                self.leave_merging(at);
+                self.fixing(at, self.round.max(1));
+            }
             Event::Merged { .. } if self.stage() == Stage::Merging => {
                 self.leave_merging(at);
                 self.set(Stage::Done);

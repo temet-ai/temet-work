@@ -128,39 +128,50 @@ impl World {
                 i.closed_by_loop = false;
                 out.push(Effect::Reopen { issue: id.clone() });
             }
-            let hash = Sha256::digest(format!("after-merge:{project}:{commit}:{id}").as_bytes())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            let key = format!(
-                "{}-{}-{}-{}-{}",
-                &hash[..8],
-                &hash[8..12],
-                &hash[12..16],
-                &hash[16..20],
-                &hash[20..32]
-            );
             let outcome = if passed { "passed" } else { "failed" };
             let text = format!(
                 "After-merge commands {outcome} in {project} at {commit}; this run covers {id}:\n{tail}"
             );
-            self.notes.entry(key.clone()).or_insert(Note {
-                id: key,
-                issue: id.clone(),
-                kind: NoteKind::Result,
-                by: None,
-                stage: None,
-                round: None,
-                step: None,
-                session: None,
-                heads: BTreeMap::from([(project.clone(), commit.into())]),
-                replaces: None,
-                at: self.applied,
-                at_ms: self.activity.as_of_ms().unwrap_or_default(),
-                text,
-            });
+            self.command_result(&id, project, commit, "after-merge", text);
         }
         out
+    }
+
+    pub(crate) fn command_result(
+        &mut self,
+        id: &IssueId,
+        project: &ProjectId,
+        commit: &str,
+        kind: &str,
+        text: String,
+    ) {
+        let hash = Sha256::digest(format!("{kind}:{project}:{commit}:{id}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let key = format!(
+            "{}-{}-{}-{}-{}",
+            &hash[..8],
+            &hash[8..12],
+            &hash[12..16],
+            &hash[16..20],
+            &hash[20..32]
+        );
+        self.notes.entry(key.clone()).or_insert(Note {
+            id: key,
+            issue: id.clone(),
+            kind: NoteKind::Result,
+            by: None,
+            stage: None,
+            round: None,
+            step: None,
+            session: None,
+            heads: BTreeMap::from([(project.clone(), commit.into())]),
+            replaces: None,
+            at: self.applied,
+            at_ms: self.activity.as_of_ms().unwrap_or_default(),
+            text,
+        });
     }
 
     /// The current after-merge failures, for the problem and notify channels.

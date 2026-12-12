@@ -32,6 +32,7 @@ pub mod deliver;
 pub mod disk;
 pub mod errored;
 pub mod fake;
+mod merge_check;
 pub mod prepare;
 pub mod wire;
 
@@ -555,6 +556,10 @@ enum Sending {
 
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
+    MergeCheck {
+        key: merge_check::CheckKey,
+        result: Result<String, RunnerError>,
+    },
     AfterMerge {
         project: ProjectId,
         commit: String,
@@ -910,6 +915,8 @@ pub struct Runners {
     /// time, however often the loop asks.
     bug_tests: BTreeSet<(IssueId, u8)>,
     after_merges: BTreeSet<(ProjectId, String)>,
+    merge_checks: BTreeSet<ProjectId>,
+    merge_check_failures: BTreeMap<merge_check::CheckKey, Failure>,
     /// How long one run of a bug test or a case's tests may take;
     /// [`bug_test::LIMIT`] when not set.
     bug_test_limit: Option<Duration>,
@@ -4274,6 +4281,20 @@ impl Part for Runners {
         for at in self.send_failures.values().filter_map(|f| f.again) {
             next.at(at);
         }
+        self.merge_check_failures
+            .retain(|(issue, repo, head), fail| {
+                if world
+                    .projects
+                    .get(repo)
+                    .and_then(|p| p.merge_check.as_ref())
+                    .is_some_and(|c| c.issue == *issue && c.head == *head && c.main.is_none())
+                {
+                    next.at(fail.next(PREPARE_AGAIN_MS));
+                    true
+                } else {
+                    false
+                }
+            });
         self.unprepared.retain(|(f, i), fail| {
             now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world
@@ -4329,6 +4350,7 @@ impl Part for Runners {
             return Outcome::done();
         };
         match *called {
+            Called::MergeCheck { key, result } => self.merge_check_ran(world, key, result, now_ms),
             Called::AfterMerge {
                 project,
                 commit,
@@ -4793,6 +4815,9 @@ impl Part for Runners {
                 }
             }
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
+            Effect::RunMergeCheck { issue, repo } => {
+                self.run_merge_check(world, issue, repo, now_ms)
+            }
             Effect::RunAfterMerge { project } => self.run_after_merge(world, project),
             Effect::RunBugTest { issue, round } => self.run_bug_test(world, issue, *round),
             Effect::RunCase { project, key } => self.run_case(world, project, key),
