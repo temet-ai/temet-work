@@ -357,13 +357,17 @@ pub fn run_limited(
 
 /// Stops `child`'s process group: SIGTERM, then SIGKILL when it has not gone in 5 s.
 pub fn stop_group(child: &mut std::process::Child) {
+    stop_group_with_grace(child, Duration::from_secs(5));
+}
+
+pub(super) fn stop_group_with_grace(child: &mut std::process::Child, grace: Duration) {
     use rustix::process::{Pid, Signal, kill_process_group};
     let Some(pid) = Pid::from_raw(child.id() as i32) else {
         return;
     };
     let _ = kill_process_group(pid, Signal::TERM);
     let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(5) {
+    while began.elapsed() < grace {
         if matches!(child.try_wait(), Ok(Some(_))) {
             let _ = kill_process_group(pid, Signal::KILL);
             return;
