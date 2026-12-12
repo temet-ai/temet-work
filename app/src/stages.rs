@@ -123,7 +123,7 @@ impl CardIssue {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Read {
     Workflow {
-        workflow: IssueWorkflow,
+        workflow: Box<IssueWorkflow>,
         steps: Vec<IssueStep>,
     },
     Loop(Vec<StageRuns>),

@@ -143,7 +143,10 @@ pub enum Effect {
         round: u8,
     },
     /// Run a flow command at the checkout held by this step.
-    RunStage { issue: IssueId, step: u32 },
+    RunStage {
+        issue: IssueId,
+        step: u32,
+    },
     /// Run the plan's bug test of the issue at the merge base and at the head
     /// of review round `round`'s change, in the issue's first work folder, and
     /// report it with [`crate::Event::BugTestRan`].
@@ -296,6 +299,7 @@ pub enum Effect {
         /// The beginning of this reviewer's round in Unix milliseconds.
         since_ms: Option<u64>,
     },
+    CheckWorkflow(Box<crate::workflow::RoleRead>),
     /// Check what an author named ready before it counts: a pull request whose
     /// change touches a file under `.temet-work/` is refused. The part reports
     /// `event`, a [`crate::Event::PullRequestReady`], when none does.
@@ -534,6 +538,7 @@ impl Effect {
             Self::ReadOpened { issue, .. } => {
                 format!("read the files {issue}'s reviewer opened")
             }
+            Self::CheckWorkflow(read) => format!("read workflow agents for {}", read.issue),
             Self::CheckReady { event } => match event.as_ref() {
                 crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
                 _ => "check a pull request is ready".to_string(),

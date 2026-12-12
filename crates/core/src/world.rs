@@ -396,6 +396,8 @@ pub struct World {
     pub falls: BTreeMap<String, crate::offering::Fall>,
     /// The latest trend read.
     pub trends: Option<crate::trend::TrendsRead>,
+    /// Runtimes that accept a named agent directly.
+    pub native_agents: std::collections::BTreeSet<String>,
     /// Each runtime's instruction paths, from the parts at start; not stored.
     pub instruction_rules: BTreeMap<String, crate::offering::InstructionRules>,
     /// The runtimes that report a running cost, from the parts at start; not

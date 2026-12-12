@@ -966,6 +966,8 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
     let own = vec![serde_json::json!({"name": "only"})];
     run.apply(Event::WorkflowSet {
         workflow: crate::model::IssueWorkflow {
+            agents: Default::default(),
+            agents_commit: None,
             issue: v[1].clone(),
             stages: Some(crate::model::WorkflowStages::from_values(own.clone())),
             planned: true,

@@ -1060,3 +1060,39 @@ pub fn ci(what: &str, number: &str, merged: bool, runs: &[CheckRun]) -> String {
     }
     out
 }
+
+pub(crate) fn workflow_agents(
+    copies: Arc<Copies>,
+    repo: Repo,
+    read: &temet_work_core::workflow::RoleRead,
+) -> Result<BTreeMap<String, String>, String> {
+    use temet_work_core::workflow::{ROLE_BYTES, ROLES_BYTES};
+    repo.with(&copies, |copy| {
+        let commit = copy.resolve(&Point::Commit(read.commit.clone()), &repo.what())?;
+        let mut remaining = ROLES_BYTES;
+        let mut texts = BTreeMap::new();
+        for (name, file) in &read.files {
+            let label = format!("{}: agent {name} at {}", file.stage, file.path);
+            let object = format!("{commit}:{}", file.path);
+            let size = copy
+                .read(&["cat-file", "-s", &object])
+                .map_err(|e| format!("{label}: {e}"))?;
+            let size = text(size)
+                .trim()
+                .parse::<usize>()
+                .map_err(|e| format!("{label}: {e}"))?;
+            if size > ROLE_BYTES || size > remaining {
+                return Err(format!("{label} exceeds the workflow role file size limit"));
+            }
+            remaining -= size;
+            let bytes = copy
+                .read(&["cat-file", "blob", &object])
+                .map_err(|e| format!("{label}: {e}"))?;
+            texts.insert(
+                name.clone(),
+                String::from_utf8(bytes).map_err(|e| format!("{label}: {e}"))?,
+            );
+        }
+        Ok(texts)
+    })
+}

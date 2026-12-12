@@ -161,7 +161,7 @@ impl Project {
         let expect = queued.map_or(expected, |edit| edit.expect.clone());
         let workflow = queued.map_or_else(
             || match &state.read {
-                Some(Read::Workflow { workflow, .. }) => Some(workflow.clone()),
+                Some(Read::Workflow { workflow, .. }) => Some(workflow.as_ref().clone()),
                 _ => None,
             },
             |edit| edit.workflow.clone(),
@@ -361,7 +361,7 @@ impl Project {
             };
             for queued in state.edits.pending.values_mut() {
                 if queued.workflow.as_ref().map(|base| base.at_ms) == *expect {
-                    queued.workflow = Some(workflow.clone());
+                    queued.workflow = Some(workflow.as_ref().clone());
                 }
             }
             return;

@@ -32,7 +32,7 @@ pub(super) struct CardState {
     /// The issue's `updated_ms` when the card last looked.
     seen: Option<Option<u64>>,
     /// The workflow as it was before the switch's change, until the daemon answers it.
-    pub(super) switching: Option<IssueWorkflow>,
+    pub(super) switching: Option<Box<IssueWorkflow>>,
 }
 
 /// What the pane's card draws: its facts, its view and the stage open.
@@ -242,7 +242,7 @@ impl Project {
                     match (then.await, kept) {
                         (Err(why), _) => Err(why),
                         (Ok(Reply::Steps { steps }), Some(workflow)) => Ok(Read::Workflow {
-                            workflow,
+                            workflow: Box::new(workflow),
                             steps: steps.into_iter().filter(|s| s.issue == issue).collect(),
                         }),
                         (Ok(Reply::Runs { issue: of, stages }), None) if of == issue => {
@@ -309,7 +309,7 @@ impl Project {
         };
         let command = stages::switch_command(workflow, stages::at_stop(workflow, steps), now);
         state.switching = Some(workflow.clone());
-        *workflow = stages::switched(workflow, &command);
+        **workflow = stages::switched(workflow, &command);
         self.dirty = true;
         let Some(sender) = self.sender.clone() else {
             self.workflow_answered(&key, Err(SAMPLE_DATA.into()));

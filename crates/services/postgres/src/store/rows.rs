@@ -707,6 +707,8 @@ mod tests {
             (
                 ObjectKey::Workflow(twelve.clone()),
                 Object::Workflow(IssueWorkflow {
+                    agents: Default::default(),
+                    agents_commit: None,
                     issue: twelve.clone(),
                     stages: Some(WorkflowStages::Legacy(
                         json!([{"key": "plan", "prompt": "Ring the bell"}]),

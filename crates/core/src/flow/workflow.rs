@@ -34,6 +34,10 @@ pub(super) struct StageForm {
 }
 
 impl Stage {
+    pub(crate) fn agent(&self) -> Option<&str> {
+        self.form.agent.as_deref()
+    }
+
     pub(crate) fn to_value(&self) -> Value {
         let f = &self.form;
         let mut value = json!({

@@ -278,6 +278,11 @@ pub trait Part: Send {
         std::collections::BTreeMap::new()
     }
 
+    /// Runtimes that accept a named agent directly.
+    fn native_agents(&self) -> std::collections::BTreeSet<String> {
+        Default::default()
+    }
+
     /// The runtimes this part makes programs for whose reading carries a running cost,
     /// the only ones an analyst starts on. The host puts them in the world once
     /// ([`World::cost_runtimes`]).

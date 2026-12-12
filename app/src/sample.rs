@@ -306,6 +306,8 @@ pub fn stages_workflow() -> IssueWorkflow {
         })
         .to_vec();
     IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: IssueId::new("watch", "14"),
         stages: Some(temet_work_core::model::WorkflowStages::from_values(stages)),
         planned: true,

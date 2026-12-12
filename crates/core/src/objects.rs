@@ -588,6 +588,7 @@ impl World {
             trends: _,
             instruction_rules: _,
             cost_runtimes: _,
+            native_agents: _,
             takes_lessons: _,
             takes_replays: _,
             takes_stage_checks: _,

@@ -145,7 +145,7 @@ impl World {
             .first()
             .cloned()
             .unwrap_or_else(|| issue.project.clone());
-        let (flow, agents, _) = self.flow_of(&home);
+        let (flow, agents, _) = self.issue_instructions(&issue, &home);
         let group = self
             .stage_group(i, Step::Author)
             .or_else(|| self.stage_group(i, Step::Review));

@@ -338,6 +338,8 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
             );
     }
     let workflow = model::IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: watch_12(),
         stages: Some(model::WorkflowStages::Legacy(serde_json::json!([
             {"key":"implement", "unknown":{"keep":true}}
