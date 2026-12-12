@@ -1438,7 +1438,6 @@ fn launch_safety_round_trips(db: &Db) {
 }
 
 fn write_order_after_upgrade(db: &Db) {
-    use postgres::store::migrate::migrate;
     use store::core::Host;
     use store::core::write::Write;
 
@@ -1469,10 +1468,11 @@ fn write_order_after_upgrade(db: &Db) {
     assert_eq!(pruned.writes, 1);
     db.run(
         "UPDATE temet_work.facts SET body = body - 'writes' WHERE kind = 'counters';
-         UPDATE temet_work.writes SET body = body - 'accepted';
-         DELETE FROM public.temet_work_migrations WHERE version = '20261212235500'",
+         UPDATE temet_work.writes SET body = body - 'accepted';",
     );
-    db.rt.block_on(migrate(&db.options())).unwrap();
+    db.run(include_str!(
+        "../migrations/20261212235500_write_acceptance.sql"
+    ));
     let world = loaded(&store).unwrap();
     assert_eq!(world.writes.len(), 1);
     assert_eq!(world.writes["day"].accepted, 2);
