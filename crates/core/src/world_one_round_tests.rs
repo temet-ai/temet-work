@@ -82,6 +82,7 @@ fn after_a_fix_ruling_the_next_head_merges_with_no_reviewer_and_nothing_waits_on
     an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue();
     a_fix_ruling_waives_the_review_and_leaves_nothing_waiting_on_a_person();
     distinct_stage_caps_code_review_rewind_and_compatibility();
+    consecutive_code_reviews_keep_their_own_verdicts();
 }
 
 fn a_block_whose_points_name_no_done_when_is_taken_as_an_approve() {
@@ -899,7 +900,11 @@ merge = "squash"
         let block_cmd = Command::Review {
             issue: watch_12(),
             verdict: Verdict::Block {
-                points: vec![LAMP.into()],
+                points: if rewinds_to_plan {
+                    vec![LAMP.into(), BELL.into()]
+                } else {
+                    vec![LAMP.into()]
+                },
             },
             failed: vec![1],
             open: Vec::new(),
@@ -1051,8 +1056,29 @@ merge = "squash"
                     on_main: Vec::new(),
                 },
             );
-            let (cr2, _) = start_role(&mut w, &mut log, Role::Reviewer, None);
-            let r2_effects = run_cmd(&mut w, &mut log, &cr2, &block_cmd);
+            let (cr2, launch) = start_role(&mut w, &mut log, Role::Reviewer, None);
+            assert!(
+                launch.brief.task.contains(LAMP),
+                "previous code point missing"
+            );
+            let r2_effects = run_cmd(
+                &mut w,
+                &mut log,
+                &cr2,
+                &Command::Review {
+                    issue: watch_12(),
+                    verdict: Verdict::Block { points: vec![] },
+                    failed: vec![1],
+                    open: vec![1],
+                },
+            );
+            let records = &w.issues[&watch_12()].reviews;
+            assert_eq!(records.last().unwrap().points, [LAMP]);
+            assert!(records[records.len() - 2].states.is_empty());
+            assert_eq!(
+                records[records.len() - 3].states,
+                [PointState::Open, PointState::Resolved]
+            );
             assert_eq!(w.issues[&watch_12()].stage, Stage::Arbitration { round: 2 });
             assert_eq!(
                 r2_effects
@@ -1145,7 +1171,14 @@ merge = "squash"
                     on_main: Vec::new(),
                 },
             );
-            assert!(merged.contains(&Effect::Merge { issue: watch_12() }));
+            assert_eq!(
+                merged
+                    .iter()
+                    .filter(|e| matches!(e, Effect::Merge { .. }))
+                    .count(),
+                1
+            );
+            assert!(!w.missing().start.iter().any(starts_a_reviewer));
             assert!(!merged.iter().any(starts_a_reviewer));
         } else {
             let ready_effects = run_cmd(
@@ -1162,6 +1195,31 @@ merge = "squash"
             assert!(!ready_effects.iter().any(starts_a_reviewer), "{name}");
             assert!(!w.missing().start.iter().any(starts_a_reviewer), "{name}");
             assert_ne!(w.issues[&watch_12()].stage, Stage::Merging, "waits for CI");
+            let red = push_event(
+                &mut w,
+                &mut log,
+                Event::ChecksFinished {
+                    issue: watch_12(),
+                    passed: false,
+                    failing: vec!["clock".into()],
+                    on_main: vec![],
+                },
+            );
+            assert!(!red.iter().any(starts_a_reviewer));
+            w = World::from_loaded(w.objects(), w.catalog.clone());
+            let repaired = run_cmd(
+                &mut w,
+                &mut log,
+                &author1,
+                &Command::Ready {
+                    issue: watch_12(),
+                    pull: Some("42".into()),
+                    pulls: Default::default(),
+                    replies: vec![],
+                },
+            );
+            assert!(!repaired.iter().any(starts_a_reviewer));
+            assert!(!w.missing().start.iter().any(starts_a_reviewer));
             let merged = push_event(
                 &mut w,
                 &mut log,
@@ -1172,7 +1230,14 @@ merge = "squash"
                     on_main: Vec::new(),
                 },
             );
-            assert!(merged.contains(&Effect::Merge { issue: watch_12() }));
+            assert_eq!(
+                merged
+                    .iter()
+                    .filter(|e| matches!(e, Effect::Merge { .. }))
+                    .count(),
+                1
+            );
+            assert!(!w.missing().start.iter().any(starts_a_reviewer));
             assert!(!merged.iter().any(starts_a_reviewer));
         }
     }
@@ -1260,4 +1325,224 @@ merge = "squash"
         "retained earlier plan result note: {}",
         pr_again.brief.task
     );
+}
+
+fn consecutive_code_reviews_keep_their_own_verdicts() {
+    let flow = r#"
+[[stage]]
+name = "plan"
+[[stage]]
+name = "implement"
+checkout = "worktree"
+[[stage]]
+name = "design"
+reviewers = ["vimes"]
+[[stage]]
+name = "checks"
+reviewers = ["vetinari"]
+rounds = 2
+on_revise = "design"
+[[stage]]
+name = "merge"
+merge = "squash"
+"#;
+    let id = watch_12();
+    let approve = Command::Review {
+        issue: id.clone(),
+        verdict: Verdict::Approve,
+        failed: vec![],
+        open: vec![],
+    };
+    let head = |value: &str| Event::PullHead {
+        issue: id.clone(),
+        repo: id.project.clone(),
+        number: "42".into(),
+        head: value.into(),
+    };
+    let green = Event::ChecksFinished {
+        issue: id.clone(),
+        passed: true,
+        failing: vec![],
+        on_main: vec![],
+    };
+    let (mut w, mut log) = flow_world(flow);
+    push_event(
+        &mut w,
+        &mut log,
+        Event::SettingSet {
+            scope: Scope::Task(id.clone()),
+            role: None,
+            key: "merged_by".into(),
+            value: Value::Text("person".into()),
+            by: "person".into(),
+        },
+    );
+    let (refiner, _) = start_role(&mut w, &mut log, Role::Refiner, None);
+    write_plan_with_result(
+        &mut w,
+        &mut log,
+        &refiner,
+        "01950000-0000-7000-8000-000000000341",
+        "Test the clock",
+    );
+    let (author, _) = start_role(&mut w, &mut log, Role::Author, Some("f1"));
+    run_cmd(
+        &mut w,
+        &mut log,
+        &author,
+        &Command::Ready {
+            issue: id.clone(),
+            pull: Some("42".into()),
+            pulls: Default::default(),
+            replies: vec![],
+        },
+    );
+    push_event(&mut w, &mut log, head("abc"));
+    push_event(&mut w, &mut log, green.clone());
+    let (design, _) = start_role(&mut w, &mut log, Role::Reviewer, None);
+    let mut repair = w.clone();
+    let mut repairs = log.clone();
+    run_cmd(
+        &mut repair,
+        &mut repairs,
+        &design,
+        &Command::Review {
+            issue: id.clone(),
+            verdict: Verdict::Block {
+                points: vec![LAMP.into()],
+            },
+            failed: vec![1],
+            open: vec![],
+        },
+    );
+    let (arb, _) = start_role(&mut repair, &mut repairs, Role::Arbiter, None);
+    run_cmd(
+        &mut repair,
+        &mut repairs,
+        &arb,
+        &Command::Rule {
+            issue: id.clone(),
+            approve: false,
+            reason: "1 upheld: fix lamp".into(),
+            question: None,
+        },
+    );
+    for passed in [false, true] {
+        run_cmd(
+            &mut repair,
+            &mut repairs,
+            &author,
+            &Command::Ready {
+                issue: id.clone(),
+                pull: None,
+                pulls: Default::default(),
+                replies: if passed {
+                    vec![]
+                } else {
+                    vec!["fixed lamp".into()]
+                },
+            },
+        );
+        let effects = push_event(
+            &mut repair,
+            &mut repairs,
+            Event::ChecksFinished {
+                issue: id.clone(),
+                passed,
+                failing: if passed { vec![] } else { vec!["clock".into()] },
+                on_main: vec![],
+            },
+        );
+        assert_eq!(
+            effects.iter().filter(|e| starts_a_reviewer(e)).count(),
+            usize::from(passed)
+        );
+    }
+    let (_, remaining) = start_role(&mut repair, &mut repairs, Role::Reviewer, None);
+    assert!(
+        remaining.brief.task.contains("You are Vetinari"),
+        "only checks should run"
+    );
+    let first = w.events(Some(&design), &approve).unwrap();
+    for event in &first {
+        push_event(&mut w, &mut log, event.clone());
+    }
+    let before = w.issues[&id].clone();
+    for event in &first {
+        assert!(
+            !push_event(&mut w, &mut log, event.clone())
+                .iter()
+                .any(starts_a_reviewer)
+        );
+    }
+    assert_eq!(w.issues[&id], before);
+    assert_eq!(w.issues[&id].stage, Stage::InReview { round: 1 });
+    let (checks, _) = start_role(&mut w, &mut log, Role::Reviewer, None);
+    let mut branch = w.clone();
+    let mut history = log.clone();
+    let block = Command::Review {
+        issue: id.clone(),
+        verdict: Verdict::Block {
+            points: vec![LAMP.into(), BELL.into()],
+        },
+        failed: vec![1],
+        open: vec![],
+    };
+    let mut reviewer = checks.clone();
+    for ruled in [false, true] {
+        let effects = run_cmd(&mut branch, &mut history, &reviewer, &block);
+        if ruled {
+            assert!(!effects.iter().any(starts_a_reviewer));
+            let (arb, _) = start_role(&mut branch, &mut history, Role::Arbiter, None);
+            run_cmd(
+                &mut branch,
+                &mut history,
+                &arb,
+                &Command::Rule {
+                    issue: id.clone(),
+                    approve: false,
+                    reason: "1 upheld: fix the lamp\n2 rejected: outside scope".into(),
+                    question: None,
+                },
+            );
+        }
+        let (target, launch) = start_role(&mut branch, &mut history, Role::Reviewer, None);
+        assert!(launch.brief.task.contains(LAMP), "{ruled}");
+        assert_eq!(launch.brief.task.contains(BELL), !ruled);
+        let result = run_cmd(&mut branch, &mut history, &target, &approve);
+        assert_eq!(
+            result.iter().filter(|e| starts_a_reviewer(e)).count(),
+            usize::from(!ruled)
+        );
+        if !ruled {
+            reviewer = start_role(&mut branch, &mut history, Role::Reviewer, None).0;
+        }
+    }
+    run_cmd(&mut w, &mut log, &checks, &approve);
+    assert_eq!(w.issues[&id].stage, Stage::Merging);
+    assert!(
+        !push_event(&mut w, &mut log, head("def"))
+            .iter()
+            .any(starts_a_reviewer)
+    );
+    assert_eq!(w.issues[&id].stage, Stage::InReview { round: 2 });
+    assert!(!w.missing().start.iter().any(starts_a_reviewer));
+    let starts = push_event(&mut w, &mut log, green);
+    assert_eq!(starts.iter().filter(|e| starts_a_reviewer(e)).count(), 1);
+    w = World::from_loaded(w.objects(), w.catalog.clone());
+    assert_eq!(
+        w.missing()
+            .start
+            .iter()
+            .filter(|e| starts_a_reviewer(e))
+            .count(),
+        1
+    );
+    assert!(w.events(Some(&checks), &approve).is_err());
+    for _ in 0..2 {
+        let (seat, _) = start_role(&mut w, &mut log, Role::Reviewer, None);
+        run_cmd(&mut w, &mut log, &seat, &approve);
+    }
+    assert_eq!(w.issues[&id].stage, Stage::Merging);
+    assert_eq!(World::replay(&log).0.issues[&id], w.issues[&id]);
 }

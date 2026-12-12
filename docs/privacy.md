@@ -189,7 +189,10 @@ temet-work (`stages/default/`).
 
 The event log and stored issues keep the stage name and execution, review
 rounds, reviewer seats, their agents, starts and verdicts, and the arbiter's
-ruling, including points to fix and which review the fix will pass. A stage
+ruling, including points to fix and which review the fix will pass. Each review
+stage references its last verdict so later rounds can address open points.
+A single code reviewer's verdict can include change size, files opened and
+elapsed review time. A stage
 result references the producing agent's result note. Reviewer and arbiter
 briefs can include that note's text, the stage and role instructions and review
 points. The configured runtimes and their model providers receive this text

@@ -1253,12 +1253,20 @@ impl World {
                     Role::Refiner,
                     state.map(|f| f.generation),
                 );
-                if state.is_some_and(|f| f.revised_by.is_some()) && note.is_none() {
+                let current = self.one_round() || !is_default || state.is_some() || note.is_some();
+                let reviews_plan = flow_def
+                    .executed_review_stages()
+                    .iter()
+                    .any(|r| flow_def.is_pre_worktree(&r.name));
+                if current
+                    && note.is_none()
+                    && (reviews_plan || state.is_some_and(|f| f.revised_by.is_some()))
+                {
                     return Err(format!(
                         "record your updated plan as a result note first: temet-work note {issue} --kind result -"
                     ));
                 }
-                if !is_default || note.is_some() || state.is_some() {
+                if current {
                     out.push(Event::StageEntered {
                         issue: issue.clone(),
                         stage: state.map_or_else(|| producer.name.clone(), |f| f.stage.clone()),
@@ -2717,9 +2725,12 @@ impl World {
                         Verdict::Block { points }
                     }
                 };
-                if let (Some(rev), Some(seat)) = (review, seat)
-                    && (rev.pre_worktree || rev.seats.len() > 1)
-                {
+                let size = self.issues[issue]
+                    .tests
+                    .as_ref()
+                    .filter(|t| t.round == round)
+                    .and_then(|t| t.size.clone());
+                if let (Some(rev), Some(seat)) = (review, seat) {
                     Event::SeatReviewRecorded {
                         issue: issue.clone(),
                         stage: rev.stage.clone(),
@@ -2731,6 +2742,13 @@ impl World {
                         failed,
                         open,
                         dispute: rev.disputed,
+                        report: (!rev.pre_worktree && rev.seats.len() == 1).then_some(
+                            crate::event::ReviewReport {
+                                size,
+                                opened: None,
+                                took_ms: None,
+                            },
+                        ),
                     }
                 } else {
                     Event::ReviewFinished {
@@ -2739,12 +2757,7 @@ impl World {
                         verdict,
                         failed: Some(failed),
                         open: Some(open),
-                        size: self
-                            .issues
-                            .get(issue)
-                            .and_then(|i| i.tests.as_ref())
-                            .filter(|t| t.round == round)
-                            .and_then(|t| t.size.clone()),
+                        size,
                         opened: None,
                         took_ms: None,
                     }

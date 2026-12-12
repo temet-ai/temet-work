@@ -1326,6 +1326,7 @@ impl World {
                 failed,
                 open,
                 dispute,
+                report,
             } => {
                 self.apply_seat_review(
                     issue,
@@ -1338,6 +1339,7 @@ impl World {
                     failed,
                     open,
                     *dispute,
+                    report.as_ref(),
                     &mut out,
                 );
             }
@@ -1772,7 +1774,13 @@ impl World {
                         .into_iter()
                         .chain(pulls.iter().map(|(r, n)| (r.clone(), n.clone())))
                     {
-                        if i.pulls.insert(repo.clone(), number.clone()) != Some(number) {
+                        let previous = i.pulls.insert(repo.clone(), number.clone());
+                        if previous.as_ref() != Some(&number) {
+                            if previous.is_some()
+                                && let Some(flow) = &mut i.flow
+                            {
+                                flow.waived_reviews.clear();
+                            }
                             i.merged.remove(&repo);
                             i.branches.remove(&repo);
                             i.heads.remove(&repo);
@@ -1787,8 +1795,8 @@ impl World {
                                 .executed_review_stages()
                                 .into_iter()
                                 .filter(|s| !flow_def.is_pre_worktree(&s.name))
-                                .find(|s| !flow.waived_reviews.remove(&s.name));
-                            if let Some(cr) = next {
+                                .find(|s| !flow.waived_reviews.contains(&s.name));
+                            if let Some(cr) = next.filter(|_| !i.review_waived) {
                                 i.review_waived = false;
                                 round = flow
                                     .review_budgets
@@ -1799,7 +1807,8 @@ impl World {
                                 let source = flow
                                     .stage_results
                                     .get(&flow.stage)
-                                    .map(|r| r.note_id.clone());
+                                    .map(|r| r.note_id.clone())
+                                    .or_else(|| flow.review.as_ref()?.source_note.clone());
                                 flow.enter_review(cr, false, source, round);
                             } else {
                                 i.review_waived = reviewed;
@@ -1881,42 +1890,7 @@ impl World {
                 opened,
                 took_ms,
             } => {
-                if let Some(review) = self.issues.get(issue).and_then(Issue::active_review) {
-                    if !review.pre_worktree && review.seats.len() == 1 {
-                        let (stage, generation, seat, dispute) = (
-                            review.stage.clone(),
-                            review.generation,
-                            review.seats[0].clone(),
-                            review.disputed,
-                        );
-                        let agent = self
-                            .running_for(issue, Role::Reviewer, Some(&stage), Some(&seat))
-                            .map(|a| a.id.clone());
-                        let before = self.issues[issue].reviews.len();
-                        self.apply_seat_review(
-                            issue,
-                            &stage,
-                            generation,
-                            *round,
-                            &seat,
-                            agent.as_ref(),
-                            verdict,
-                            failed.as_deref().unwrap_or_default(),
-                            open.as_deref().unwrap_or_default(),
-                            dispute,
-                            &mut out,
-                        );
-                        if let Some(record) = self
-                            .issues
-                            .get_mut(issue)
-                            .and_then(|i| i.reviews.get_mut(before))
-                        {
-                            record.size.clone_from(size);
-                            record.opened.clone_from(opened);
-                            record.took_ms = *took_ms;
-                        }
-                    }
-                } else {
+                if self.issues.get(issue).is_some_and(|i| i.flow.is_none()) {
                     let person = self.person_merges(issue);
                     let one_round = self.one_round();
                     let old_rounds = self.old_review_rounds(issue);
@@ -2033,6 +2007,11 @@ impl World {
                         Stage::InReview { .. } | Stage::Arbitration { .. } => {
                             i.checks_ok = Some(*passed);
                             if *passed {
+                                if i.review_waived
+                                    && let Some(flow) = &mut i.flow
+                                {
+                                    flow.waived_reviews.clear();
+                                }
                                 Self::try_merge(i, person, &mut out);
                                 if let Stage::InReview { round } = i.stage
                                     && !i.review_ok
@@ -2528,6 +2507,20 @@ impl World {
                 head,
             } => {
                 let person = self.person_merges(issue);
+                let reopen = self
+                    .issues
+                    .get(issue)
+                    .filter(|i| {
+                        person
+                            && i.stage == Stage::Merging
+                            && i.flow.is_some()
+                            && i.heads.get(repo).is_some_and(|h| h != head)
+                    })
+                    .and_then(|_| {
+                        self.project_flow(&issue.project)
+                            .stage_of(Step::Review)
+                            .cloned()
+                    });
                 let first = self
                     .issues
                     .get(issue)
@@ -2553,6 +2546,11 @@ impl World {
                     }
                     if person && i.stage == Stage::Merging && before.is_some_and(|b| b != *head) {
                         let round = i.round.max(1).saturating_add(1);
+                        if let (Some(flow), Some(stage)) = (&mut i.flow, reopen) {
+                            flow.waived_reviews.clear();
+                            let source = flow.review.as_ref().and_then(|r| r.source_note.clone());
+                            flow.enter_review(&stage, false, source, round);
+                        }
                         i.stage = Stage::InReview { round };
                         i.round = round;
                         i.review_ok = false;
@@ -4362,6 +4360,7 @@ impl World {
         failed: &[usize],
         open: &[usize],
         dispute: bool,
+        report: Option<&crate::event::ReviewReport>,
         out: &mut Vec<Effect>,
     ) {
         let one_round = self.one_round();
@@ -4410,9 +4409,9 @@ impl World {
             let single = rev.seats.len() == 1;
             let record_points = if single { points } else { block_points.clone() };
             let record = Review {
-                size: None,
-                opened: None,
-                took_ms: None,
+                size: report.and_then(|r| r.size.clone()),
+                opened: report.and_then(|r| r.opened.clone()),
+                took_ms: report.and_then(|r| r.took_ms),
                 round,
                 reviewer: agent.filter(|_| single).cloned(),
                 approve: block_points.is_empty(),
@@ -4463,6 +4462,9 @@ impl World {
             if !pre_worktree {
                 Self::judge(i, round, Some(&failures), Some(&kept));
             }
+            if let Some(flow) = &mut i.flow {
+                flow.last_review.insert(stage.to_string(), i.reviews.len());
+            }
             i.reviews.push(record);
         }
         if passed {
@@ -4495,6 +4497,8 @@ impl World {
         let Some(index) = def.stage_index(stage) else {
             return;
         };
+        flow.waived_reviews
+            .retain(|name| def.stage_index(name).is_some_and(|n| n > index));
         for next in &def.stages[index + 1..] {
             if next.kind == crate::flow::Kind::Run || flow.waived_reviews.remove(&next.name) {
                 continue;
@@ -4825,8 +4829,8 @@ impl World {
             }
         }
         if let Some(open) = open
-            && i.round_before(round).is_some()
-            && let Some(before) = i.reviews.last_mut()
+            && let Some(index) = i.previous_review_index(round)
+            && let Some(before) = i.reviews.get_mut(index)
         {
             before.states = (1..=before.points.len())
                 .map(|n| {

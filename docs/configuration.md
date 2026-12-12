@@ -988,8 +988,9 @@ rounds = 2
 on_revise = "plan"
 ```
 
-The two reviewers start together in the readers folder. Each reads its own
-instructions and the plan's result note. Both must approve. Dependencies can
+The refiner must record the plan as a result note before submitting it for
+review. The two reviewers start together in the readers folder. Each reads
+its own instructions and that plan's result note. Both must approve. Dependencies can
 stay open through planning, review and arbitration. They must close before the
 daemon prepares the author's folder or starts the author, including after a
 revision. Omit the stage to go straight from planning to implementation.
@@ -1004,7 +1005,9 @@ unambiguous earlier stage, including another review. An invalid limit or
 target produces a flow diagnostic in Problems. Returning to an earlier stage
 invalidates its result and all later results and approvals. A final FIX sends
 only the upheld points to that target. Once the fix is complete, the ruling
-stands without another round of that review. Code still has to pass CI.
+stands without another round of that review, including through CI repairs on
+the same pull request. Other review stages still run. If the head changes
+while a person is waiting to merge, the new head needs fresh approvals after CI.
 
 A stage in `.temet/flow.toml` can set `model` and `effort` for its agents:
 

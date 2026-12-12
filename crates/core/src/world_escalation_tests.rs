@@ -358,8 +358,20 @@ fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_the
         value: Value::Text(crate::flow::DEFAULT_FLOW.replace("rounds = 1", "rounds = 3")),
         by: "person".into(),
     });
+    run.command(
+        "refiner-1",
+        &Command::Note {
+            issue: watch44(),
+            id: "01950000-0000-7000-8000-000000000821".into(),
+            kind: "result".into(),
+            text: "Check the clock at midnight.".into(),
+            replaces: None,
+            step: None,
+        },
+    )
+    .unwrap();
     run.command("refiner-1", &plan(&[])).unwrap();
-    for name in ["reviewer-1", "reviewer-2"] {
+    let start_reviewer = |run: &mut Run, name: &str| {
         let mut start = run
             .log
             .iter()
@@ -379,6 +391,9 @@ fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_the
             *role = Role::Reviewer;
         }
         run.apply(start);
+    };
+    for name in ["reviewer-1", "reviewer-2"] {
+        start_reviewer(&mut run, name);
         run.command(
             name,
             &Command::Review {
@@ -392,9 +407,36 @@ fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_the
     }
     assert_eq!(run.w.issues[&watch44()].send_backs, 0);
     run.start_author();
-    run.block();
-    assert!(run.w.issues[&watch44()].escalations.is_empty());
-    run.block();
+    for (n, name) in ["reviewer-3", "reviewer-4"].into_iter().enumerate() {
+        assert_eq!(run.w.issues[&watch44()].send_backs, n as u8);
+        assert!(run.w.issues[&watch44()].escalations.is_empty());
+        run.apply(Event::PullRequestReady {
+            issue: watch44(),
+            pull: Some("7".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        });
+        run.apply(Event::ChecksFinished {
+            issue: watch44(),
+            passed: true,
+            failing: vec![],
+            on_main: vec![],
+        });
+        start_reviewer(&mut run, name);
+        run.command(
+            name,
+            &Command::Review {
+                issue: watch44(),
+                verdict: Verdict::Block {
+                    points: vec!["the clock still strikes twelve".into()],
+                },
+                failed: vec![1],
+                open: vec![],
+            },
+        )
+        .unwrap();
+    }
     assert_eq!(run.w.issues[&watch44()].escalations.len(), 1);
 }
 

@@ -512,6 +512,35 @@ fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_fo
         issue_text: None,
     });
 
+    let plan_cmd = Command::Plan {
+        issue: twelve.clone(),
+        plan: Plan {
+            checks: vec![Check {
+                done_when: "the brass lantern lights at dusk".into(),
+                proven_by: "cargo test lantern_dusk".into(),
+                state: None,
+            }],
+            bug_test: Some("cargo test lantern_dusk".into()),
+            ..Plan::default()
+        },
+    };
+    for explicit in [false, true] {
+        let mut missing = w.clone();
+        if explicit {
+            missing.apply(&read(&[(FILE.into(), DEFAULT_FLOW.into())]));
+        }
+        let why = missing.events(Some(&refiner), &plan_cmd).unwrap_err();
+        assert!(why.contains("result note"), "{explicit}: {why}");
+        assert_eq!(missing.issues[&twelve].stage, IssueStage::Refining);
+        assert!(!missing.missing().start.iter().any(|e| matches!(
+            e,
+            Effect::Prepare { .. }
+                | Effect::StartAgent {
+                    role: Role::Author,
+                    ..
+                }
+        )));
+    }
     let result_id = "01950000-0000-7000-8000-000000000012";
     let note_cmd = Command::Note {
         issue: twelve.clone(),
@@ -525,18 +554,6 @@ fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_fo
         w.apply(&e);
     }
 
-    let plan_cmd = Command::Plan {
-        issue: twelve.clone(),
-        plan: Plan {
-            checks: vec![Check {
-                done_when: "the brass lantern lights at dusk".into(),
-                proven_by: "cargo test lantern_dusk".into(),
-                state: None,
-            }],
-            bug_test: Some("cargo test lantern_dusk".into()),
-            ..Plan::default()
-        },
-    };
     let plan_events = w.events(Some(&refiner), &plan_cmd).expect("plan accepted");
     let plan_effects: Vec<Effect> = plan_events.iter().flat_map(|e| w.apply(e)).collect();
 

@@ -1240,6 +1240,38 @@ fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_r
 const ONE_CHECK: &str =
     "checks:\n  - done_when: the clock strikes on time\n    proven_by: listening at noon\n";
 
+fn code_review_only(host: &mut Host, rounds: u8) {
+    host.handle(
+        0,
+        temet_work_core::Event::ProjectFileRead {
+            project: temet_work_core::ids::ProjectId::new("ankh"),
+            commit: "c0ffee".into(),
+            text: None,
+            briefs: [(
+                temet_work_core::flow::FILE.into(),
+                format!(
+                    r#"
+[[stage]]
+name = "plan"
+[[stage]]
+name = "implement"
+checkout = "worktree"
+[[stage]]
+name = "review"
+reviewers = ["vimes"]
+rounds = {rounds}
+[[stage]]
+name = "merge"
+merge = "squash"
+"#
+                ),
+            )]
+            .into(),
+        },
+    )
+    .expect("review the code");
+}
+
 /// Sends [`ONE_CHECK`] for ankh#1 as its refiner.
 fn plan_one_check(host: &mut Host, starts: &Starts) {
     use temet_work::socket::{self, Reply};
@@ -3056,6 +3088,7 @@ agent = "clerk"
         host.advance(0).expect("sync");
         host.handle(0, temet_work_core::Event::LoopRulesChanged)
             .expect("the rules");
+        code_review_only(&mut host, 1);
         let client = std::thread::spawn({
             let sock = sock.clone();
             move || {

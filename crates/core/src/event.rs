@@ -20,6 +20,44 @@ pub enum Verdict {
     },
 }
 
+/// Measurements recorded with a code review verdict.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReviewReport {
+    /// Each repository's change size.
+    pub size: Option<Vec<crate::tests_changed::ChangeSize>>,
+    /// Files opened by the reviewer.
+    pub opened: Option<Vec<String>>,
+    /// Milliseconds since the reviewer started the round.
+    pub took_ms: Option<u64>,
+}
+
+impl Event {
+    /// The issue for a verdict that records the files its reviewer opened.
+    pub fn measured_review(&self) -> Option<&IssueId> {
+        match self {
+            Self::ReviewFinished { issue, .. }
+            | Self::SeatReviewRecorded {
+                issue,
+                report: Some(_),
+                ..
+            } => Some(issue),
+            _ => None,
+        }
+    }
+
+    /// Records the elapsed review time before the opened-file read.
+    pub fn set_review_time(&mut self, elapsed: Option<u64>) {
+        match self {
+            Self::ReviewFinished { took_ms, .. }
+            | Self::SeatReviewRecorded {
+                report: Some(ReviewReport { took_ms, .. }),
+                ..
+            } => *took_ms = elapsed,
+            _ => {}
+        }
+    }
+}
+
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
@@ -388,6 +426,9 @@ pub enum Event {
         /// Whether arbitration was explicitly disputed.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dispute: bool,
+        /// Measurements for a single code reviewer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<ReviewReport>,
     },
     /// A running seat or stage agent heard its current stage message.
     StageTold {

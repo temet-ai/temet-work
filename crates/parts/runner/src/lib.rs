@@ -4513,41 +4513,60 @@ impl Part for Runners {
                 heads,
                 result,
             } => {
-                let Some(Event::ReviewFinished {
-                    issue,
+                let Some(event) = events.iter().find(|e| e.measured_review().is_some()) else {
+                    return Outcome::done();
+                };
+                let (issue, verdict, failed, open, elapsed) = match event {
+                    Event::ReviewFinished {
+                        issue,
+                        verdict,
+                        failed,
+                        open,
+                        took_ms,
+                        ..
+                    } => (
+                        issue,
+                        verdict,
+                        failed.clone().unwrap_or_default(),
+                        open.clone().unwrap_or_default(),
+                        *took_ms,
+                    ),
+                    Event::SeatReviewRecorded {
+                        issue,
+                        verdict,
+                        failed,
+                        open,
+                        report: Some(report),
+                        ..
+                    } => (issue, verdict, failed.clone(), open.clone(), report.took_ms),
+                    _ => return Outcome::done(),
+                };
+                let mut verdict = verdict.clone();
+                if let temet_work_core::Verdict::Block { points } = &mut verdict {
+                    points.truncate(points.len().saturating_sub(open.len()));
+                }
+                let command = temet_work_core::Command::Review {
+                    issue: issue.clone(),
                     verdict,
                     failed,
                     open,
-                    took_ms,
-                    ..
-                }) = events
-                    .iter()
-                    .find(|e| matches!(e, Event::ReviewFinished { .. }))
-                else {
-                    return Outcome::done();
-                };
-                let command = temet_work_core::Command::Review {
-                    issue: issue.clone(),
-                    verdict: verdict.clone(),
-                    failed: failed.clone().unwrap_or_default(),
-                    open: open.clone().unwrap_or_default(),
                 };
                 let Ok(mut current) = world.events(Some(&reviewer), &command) else {
                     return Outcome::done();
                 };
                 for e in &mut current {
-                    if let Event::ReviewFinished {
-                        took_ms: elapsed, ..
-                    } = e
-                    {
-                        *elapsed = *took_ms;
-                    }
+                    e.set_review_time(elapsed);
                 }
                 if current != events || world.issues.get(issue).is_none_or(|i| i.heads != heads) {
                     return Outcome::done();
                 }
                 for event in &mut events {
-                    if let Event::ReviewFinished { opened, .. } = event {
+                    if let Event::ReviewFinished { opened, .. }
+                    | Event::SeatReviewRecorded {
+                        report: Some(temet_work_core::event::ReviewReport { opened, .. }),
+                        ..
+                    } = event
+                    {
                         *opened = result
                             .as_ref()
                             .ok()

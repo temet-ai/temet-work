@@ -302,6 +302,9 @@ pub struct FlowState {
     /// Review rounds already spent in each review stage for the current revision cycle.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub review_budgets: std::collections::BTreeMap<String, u8>,
+    /// Index of each stage's latest completed round in the issue's review history.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub last_review: std::collections::BTreeMap<String, usize>,
     /// Latest producing-stage result note reference, keyed by stage name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stage_results: std::collections::BTreeMap<String, StageResult>,
@@ -753,11 +756,19 @@ impl Issue {
         }
     }
 
-    /// The review round whose points the verdict on round `round` judges: the
-    /// latest one finished, when `round` is after the first. Round 1 judges
-    /// none.
+    /// The previous verdict of the stage now reviewing this issue.
     pub fn round_before(&self, round: u8) -> Option<&Review> {
-        self.reviews.last().filter(|_| round > 1)
+        self.reviews.get(self.previous_review_index(round)?)
+    }
+
+    pub(crate) fn previous_review_index(&self, round: u8) -> Option<usize> {
+        if round <= 1 {
+            return None;
+        }
+        match &self.flow {
+            Some(flow) => flow.last_review.get(&flow.stage).copied(),
+            None => self.reviews.len().checked_sub(1),
+        }
     }
 
     /// Forgets what CI reported on the pull requests, and with it any hold by

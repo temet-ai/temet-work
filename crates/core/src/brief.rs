@@ -2038,6 +2038,12 @@ fn to_judge(issue: &Issue, round: u8, pointer: &str) -> Vec<Part> {
         Part::Whole("The plan's checks, numbered as --failed takes them:\n".into()),
         checks(issue, true, pointer),
     ];
+    if issue.active_review().is_some() && !issue.fix.is_empty() {
+        parts.push(Part::Whole(
+            "Points sent back to this review stage:\n".into(),
+        ));
+        parts.push(list(&issue.id, &issue.fix, false, TO_FIX, pointer));
+    }
     let Some(before) = issue.round_before(round).filter(|r| r.blocks()) else {
         parts.extend(tests_changed(issue, round));
         return parts;
