@@ -1570,6 +1570,13 @@ pub fn answer_or_defer(
     }
     let answer = match &request.command {
         temet_work_core::Command::Screen { agent } => host.screen(agent),
+        temet_work_core::Command::ProjectOf { machine, path } => {
+            match host.world().project_at(machine, path) {
+                Ok(Some(project)) => Ok(temet_work_core::Answer::Now(format!("{project}\n"))),
+                Ok(None) => host.read(&request.command),
+                Err(why) => return refused(why),
+            }
+        }
         command => host.read(command),
     };
     let repo = matches!(request.command, temet_work_core::Command::Repo { .. });
@@ -4157,6 +4164,66 @@ mod tests {
             seen.lock().expect("reads").push(command);
             Some(Ok(temet_work_core::Answer::Now("read".into())))
         }
+    }
+
+    #[test]
+    fn project_of_cli_and_mcp_share_the_daemon_read() {
+        use temet_work_core::ids::{FolderId, MachineId, ProjectId};
+        use temet_work_core::{Command, Event, World};
+        let mut world = World::default();
+        let machine = MachineId::new("pseudopolis");
+        let path = "/srv/ankh-morpork/watch/.claude/worktrees/issue-12";
+        world.apply(&Event::FolderAdded {
+            folder: FolderId::new("f1"),
+            project: ProjectId::new("watch"),
+            machine: machine.clone(),
+            path: "/srv/ankh-morpork/watch".into(),
+            kind: temet_work_core::model::FolderKind::Main,
+        });
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut host = Host::new(world, vec![Box::new(Reads(seen.clone()))]);
+        let words = ["project-of", "pseudopolis", path].map(str::to_owned);
+        let request =
+            crate::cli::request(&words, None, |_| panic!("no local reads")).expect("command");
+        assert_eq!(
+            request.command,
+            Command::ProjectOf {
+                machine: machine.clone(),
+                path: path.into()
+            }
+        );
+        let answer = answer_or_defer(&mut host, 1, &request, &Peer::Person).expect("answer");
+        assert!(matches!(answer, Answered::Now(_)));
+        assert_eq!(
+            answer.wait(),
+            Reply::Done {
+                text: "watch\n".into()
+            }
+        );
+        let call = serde_json::json!({"id":1,"method":"tools/call","params":{"name":"project_of","arguments":{"machine":"pseudopolis","path":path}}});
+        let mut sent = false;
+        let response =
+            crate::mcp::handle(&call, crate::mcp::Level::Read, None, None, None, &mut |r| {
+                sent = true;
+                assert_eq!(r.command, request.command);
+                super::answer(&mut host, 2, r, &Peer::Person)
+            })
+            .expect("response");
+        assert!(sent && response.to_string().contains("watch"), "{response}");
+        assert!(seen.lock().unwrap().is_empty());
+        let mut miss = request.clone();
+        miss.command = Command::ProjectOf {
+            machine,
+            path: "/srv/ankh-morpork/watch men".into(),
+        };
+        assert_eq!(
+            super::answer(&mut host, 3, &miss, &Peer::Person),
+            Ok(Reply::Done {
+                text: "read".into()
+            })
+        );
+        assert_eq!(seen.lock().unwrap().as_slice(), &[miss.command]);
+        assert!(crate::cli::request(&words[..2], None, |_| panic!()).is_err());
     }
 
     #[test]

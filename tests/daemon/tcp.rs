@@ -555,11 +555,12 @@ fn variant(command: &Command) -> usize {
         Command::Runs { .. } => 83,
         Command::ResumeAgent { .. } => 84,
         Command::Code { .. } => 85,
+        Command::ProjectOf { .. } => 86,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 86;
+const VARIANTS: usize = 87;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -999,6 +1000,10 @@ fn one_of_each() -> Vec<Command> {
             callers: true,
             at: Some("beef".into()),
             hide: Vec::new(),
+        },
+        Command::ProjectOf {
+            machine: temet_work_core::ids::MachineId::new("pseudopolis"),
+            path: "/srv/watch".into(),
         },
     ];
     assert_eq!(

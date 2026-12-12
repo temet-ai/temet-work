@@ -235,6 +235,7 @@ impl Command {
                 milestone: milestone.clone(),
             }),
             Self::ReadRepo { .. }
+            | Self::ProjectOf { .. }
             | Self::AddProject { .. }
             | Self::Machine { .. }
             | Self::Status

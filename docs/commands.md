@@ -40,6 +40,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work resume-agent AGENT` | a person only: resume an ended agent on its original machine through its harness and runner; a failed session check starts nothing | refused for a live agent, unsupported runtime, stopped issue or unavailable machine/folder |
 | `temet-work screen AGENT` | anyone: what the agent's terminal shows now | any |
 | `temet-work change ISSUE [PROJECT] [--by-commit]` | anyone: each open pull request of the issue whole, read from the code host without a checkout (see "Reading code and CI") | any |
+| `temet-work project-of MACHINE PATH` | anyone can look up the project of an absolute folder path on one machine | any |
 | `temet-work show PROJECT PATH [--at ISSUE\|COMMIT]` | anyone: a file of the project's repository, or a folder's entries, at the default branch's head, at the issue's pull request head, or at a commit | any |
 | `temet-work search PROJECT PATTERN [--at ISSUE\|COMMIT]` | anyone: each line of the repository's files at that point that matches PATTERN, as `path:line:text` | any |
 | `temet-work code PROJECT NAME\|FILE:LINE [--callers] [--at COMMIT]` | Anyone can read a Rust or JavaScript function or find calls to it. | any |
@@ -517,6 +518,18 @@ cost as `low`, `medium` or `high`, and the point as `merge` with whether the iss
 it. It gives the point no time, since nothing in temet-work knows when a merge will
 happen. Only a ruling recorded before rulings kept them has neither, and `status` prints
 none for it.
+
+## Finding the project of a folder
+
+`temet-work project-of pseudopolis /srv/ankh-morpork/watch` prints a project id
+or `none`. The MCP tool `project_of` takes `machine` and `path`. Both use the
+deepest configured checkout or active work folder containing the path on that
+machine. The folder can be offline.
+
+For other paths, the daemon asks the machine once for the folder's Git origin.
+It compares the host and repository path with the active projects' clone
+addresses. It returns `none` for a folder outside Git, a missing origin or an
+unknown repository. It refuses a failed probe or a match to multiple projects.
 
 ## Reading code and CI
 

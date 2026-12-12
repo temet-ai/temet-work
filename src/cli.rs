@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use temet_work_core::command::body_filed_by;
-use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
+use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, MachineId, ProjectId, RuleId};
 use temet_work_core::machine::MachineChange;
 use temet_work_core::model::{Plan, Role};
 use temet_work_core::settings::Target;
@@ -53,6 +53,7 @@ temet-work change ISSUE [PROJECT] [--by-commit|--json]
                                             each open pull request of the issue whole, from
                                             where its branch left the default branch; with
                                             --by-commit each commit with its id, message and diff
+temet-work project-of MACHINE PATH
 temet-work show PROJECT PATH [--at ISSUE|COMMIT]
                                             a file of the repository, or a folder's entries, at
                                             the default branch's head, the issue's pull request
@@ -662,7 +663,10 @@ fn choose(args: &[String]) -> Result<Command, String> {
 /// Reads the command line for a code-host read, or returns `None` for another command.
 fn reads_code(args: &[String]) -> Option<Result<Command, String>> {
     let name = args.first()?.as_str();
-    if !matches!(name, "change" | "ci" | "show" | "search" | "code") {
+    if !matches!(
+        name,
+        "change" | "ci" | "show" | "search" | "code" | "project-of"
+    ) {
         return None;
     }
     Some(read_code(name, args))
@@ -685,6 +689,13 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
         .collect();
     let rest = filtered.get(1..).unwrap_or_default();
     match name {
+        "project-of" => match rest {
+            [machine, path] => Ok(Command::ProjectOf {
+                machine: MachineId::new(machine.as_str()),
+                path: path.clone(),
+            }),
+            _ => Err(format!("project-of takes MACHINE PATH\n\n{USAGE}")),
+        },
         "change" => {
             let by_commit = rest.iter().any(|a| a == "--by-commit");
             if json && by_commit {

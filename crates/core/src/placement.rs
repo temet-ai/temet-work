@@ -695,3 +695,130 @@ impl World {
         })
     }
 }
+
+/// Local paths are compared lexically, without requiring the machine to be online.
+fn absolute(path: &str) -> Option<PathBuf> {
+    use std::path::{Component, Path};
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut clean = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                clean.pop();
+            }
+            Component::CurDir => {}
+            _ => clean.push(c.as_os_str()),
+        }
+    }
+    Some(clean)
+}
+
+fn unique(projects: BTreeSet<ProjectId>) -> Result<Option<ProjectId>, String> {
+    if projects.len() > 1 {
+        let ids = projects.into_iter().map(|p| p.0).collect::<Vec<_>>();
+        return Err(format!(
+            "more than one project matches this folder: {}",
+            ids.join(", ")
+        ));
+    }
+    Ok(projects.into_iter().next())
+}
+
+impl World {
+    /// The deepest configured checkout or work folder containing this path.
+    pub fn project_at(&self, machine: &MachineId, path: &str) -> Result<Option<ProjectId>, String> {
+        let path = absolute(path).ok_or("project-of needs an absolute path")?;
+        let mut depth = 0;
+        let mut found = BTreeSet::new();
+        for f in self.folders.values().filter(|f| {
+            &f.machine == machine
+                && !f.leaving
+                && f.removing.is_none()
+                && self.projects.get(&f.project).is_none_or(|p| !p.leaving)
+        }) {
+            let checkout = match &f.kind {
+                FolderKind::Worktree { checkout } => Some(checkout.as_str()),
+                FolderKind::Main => Some(f.path.as_str()),
+                FolderKind::Clone => None,
+            };
+            for root in checkout
+                .into_iter()
+                .chain(std::iter::once(f.work_path()))
+                .filter_map(absolute)
+            {
+                if path.starts_with(&root) {
+                    let n = root.components().count();
+                    if n > depth {
+                        found.clear();
+                        depth = n;
+                    }
+                    if n == depth {
+                        found.insert(f.project.clone());
+                    }
+                }
+            }
+        }
+        unique(found)
+    }
+}
+
+#[test]
+fn project_of_matches_configured_paths_on_one_machine() {
+    use crate::Event;
+    let mut w = World::default();
+    let on = MachineId::new("pseudopolis");
+    let watch = ProjectId::new("watch");
+    let guild = ProjectId::new("guild");
+    for (k, id, path, kind) in [
+        (
+            "f1",
+            watch.clone(),
+            "/srv/slots/watch",
+            FolderKind::Worktree {
+                checkout: "/srv/ankh-morpork/watch".into(),
+            },
+        ),
+        (
+            "f2",
+            guild.clone(),
+            "/srv/ankh-morpork/watch/guild",
+            FolderKind::Main,
+        ),
+        ("f3", watch.clone(), "/srv/shared", FolderKind::Clone),
+    ] {
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new(k),
+            project: id,
+            machine: on.clone(),
+            path: path.into(),
+            kind,
+        });
+    }
+    let slot = FolderId::new("f1");
+    w.folders.get_mut(&slot).expect("slot").work = Some("/srv/slots/issue-12".into());
+    for (path, project) in [
+        ("/srv/ankh-morpork/watch", Some(&watch)),
+        (
+            "/srv/ankh-morpork/watch/.work/worktrees/issue-12",
+            Some(&watch),
+        ),
+        ("/srv//ankh-morpork/watch/./guild/records", Some(&guild)),
+        ("/srv/ankh-morpork/watch/guild/../clocks", Some(&watch)),
+        ("/srv/ankh-morpork/watchmakers", None),
+        ("/srv/slots/issue-12/src", Some(&watch)),
+        ("/srv/shared", Some(&watch)),
+    ] {
+        assert_eq!(
+            w.project_at(&on, path).expect("path").as_ref(),
+            project,
+            "{path}"
+        );
+        assert_eq!(w.project_at(&MachineId::new("ankh"), path), Ok(None));
+    }
+    w.folders.get_mut(&slot).expect("slot").leaving = true;
+    assert_eq!(w.project_at(&on, "/srv/ankh-morpork/watch"), Ok(None));
+    assert!(w.project_at(&on, "watch").is_err());
+}

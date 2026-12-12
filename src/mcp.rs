@@ -3,7 +3,7 @@
 //! the commands that change things; a tool above its level is unlisted and refused.
 
 use serde_json::{Value, json};
-use temet_work_core::ids::{AgentId, DecisionId, IssueId, ProjectId, RuleId};
+use temet_work_core::ids::{AgentId, DecisionId, IssueId, MachineId, ProjectId, RuleId};
 use temet_work_core::model::{Check, Plan, Role};
 use temet_work_core::settings::{Target, Value as Setting};
 use temet_work_core::{At, Command, Request, Verdict};
@@ -287,6 +287,12 @@ fn tools() -> Vec<Tool> {
                 "project": {"type": "string", "description": "One repository of the issue's, by project id; every one when left out."},
                 "by_commit": {"type": "boolean", "description": "Each commit with its id, message and diff, instead of the whole diff."}
             }, "required": ["issue"]}),
+        },
+        Tool {
+            name: "project_of",
+            description: "The project id for an absolute folder path on a machine, or none. Outside configured folders the daemon checks the Git origin once on that machine.",
+            acts: false,
+            schema: json!({"type":"object","properties":{"machine":{"type":"string"},"path":{"type":"string"}},"required":["machine","path"]}),
         },
         Tool {
             name: "show",
@@ -791,6 +797,10 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 .map(ProjectId::new),
             by_commit: args.get("by_commit").and_then(Value::as_bool) == Some(true),
             hide: Vec::new(),
+        },
+        "project_of" => Command::ProjectOf {
+            machine: MachineId::new(text(args, "machine")?),
+            path: text(args, "path")?,
         },
         "show" => Command::Show {
             project: ProjectId::new(text(args, "project")?),
@@ -1388,6 +1398,7 @@ mod tests {
                 "issue",
                 "notes",
                 "offerings",
+                "project_of",
                 "runs",
                 "scores",
                 "screen",
@@ -1401,7 +1412,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 55);
+        assert_eq!(names(Level::Act).len(), 56);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 

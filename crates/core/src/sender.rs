@@ -179,6 +179,7 @@ impl Command {
             Self::Closed { .. } => "closed",
             Self::Screen { .. } => "screen",
             Self::Change { .. } => "change",
+            Self::ProjectOf { .. } => "project-of",
             Self::Show { .. } => "show",
             Self::Search { .. } => "search",
             Self::Code { .. } => "code",
@@ -270,6 +271,7 @@ impl Command {
                 | Self::Closed { .. }
                 | Self::Screen { .. }
                 | Self::Change { .. }
+                | Self::ProjectOf { .. }
                 | Self::Show { .. }
                 | Self::Search { .. }
                 | Self::Code { .. }
@@ -313,11 +315,14 @@ impl Command {
         )
     }
 
-    /// Whether a part answers the command away from the loop
-    /// ([`crate::Part::read`]): a read of code, or `repo` and `pull`, a
-    /// repository's state and a pull request's page for an outside client.
+    /// Whether a part answers the command away from the loop for code,
+    /// a folder, a repository or a pull request.
     pub fn read_by_a_part(&self) -> bool {
-        self.reads_code() || matches!(self, Self::Repo { .. } | Self::Pull { .. })
+        self.reads_code()
+            || matches!(
+                self,
+                Self::Repo { .. } | Self::Pull { .. } | Self::ProjectOf { .. }
+            )
     }
 }
 
