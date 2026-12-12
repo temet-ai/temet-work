@@ -4845,8 +4845,13 @@ mod tests {
         let mut polling = CodeHosts::default();
         polling.add(Box::new(host));
         let due = due_here(&mut polling, &w, 0);
-        assert!(matches!(due.events.as_slice(), [Event::PullBranch { .. }]));
-        w.apply(&due.events[0]);
+        assert!(matches!(
+            due.events.as_slice(),
+            [Event::PullBranch { .. }, Event::RepositoryObserved { project, .. }] if project == &repo
+        ));
+        for event in &due.events {
+            w.apply(event);
+        }
         assert_eq!(reads_of(&reads), asked(&[("57", true)]));
         let mut failed = w.clone();
         failed.apply(&Event::ReviewWorkFinished {
