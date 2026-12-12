@@ -552,6 +552,7 @@ impl Host {
         let mut programs = BTreeMap::new();
         let mut readings = BTreeMap::new();
         let mut disks = BTreeMap::new();
+        let mut trees = BTreeMap::new();
         let mut sign_ins = BTreeMap::new();
         for part in &self.parts {
             for (account, program) in part.sign_in_programs(&self.world) {
@@ -573,6 +574,11 @@ impl Host {
             for (agent, reading) in part.readings() {
                 readings.entry(agent).or_insert(reading);
             }
+            for (folder, sample) in part.tree_sizes() {
+                if self.world.held_tree(&folder).as_ref() == Some(&sample.tree) {
+                    trees.entry(folder).or_insert(sample);
+                }
+            }
             for (machine, reading) in part.disk_free() {
                 disks.entry(machine).or_insert(reading);
             }
@@ -584,6 +590,7 @@ impl Host {
         self.world.usage_programs = programs;
         self.world.readings = readings;
         self.world.disk_free = disks;
+        self.world.tree_sizes = trees;
         self.world.sign_in_programs = sign_ins;
     }
 

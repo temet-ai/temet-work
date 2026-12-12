@@ -28,7 +28,7 @@ pub use temet_work_core::launch::{
 
 pub mod input;
 pub use temet_work_core::launch::SignIn;
-pub use temet_work_core::model::{Account, AgentAccount, Reading, Role};
+pub use temet_work_core::model::{Account, AgentAccount, Reading, Role, SessionRequests};
 pub use temet_work_core::settings::Takes;
 
 /// An agent's session, as a reader of its runtime's own files finds it

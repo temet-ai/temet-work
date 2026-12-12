@@ -54,13 +54,20 @@ pub(crate) fn at_end(world: &World, event: &Event) -> Option<Event> {
         agent: agent.clone(),
         tokens: reading.total_tokens,
         cost_cents: reading.cost_cents,
+        requests: reading.requests,
     })
 }
 
 /// Keeps `tokens` and `cost_cents` as what `agent` used, replacing any figure it had. An agent
 /// that carried on a lost agent's session keeps its reading less its predecessor's, never below
 /// zero and the cost only when both are known; with no predecessor reading, the whole counts.
-pub(crate) fn record(world: &mut World, agent: &AgentId, tokens: u64, cost_cents: Option<u64>) {
+pub(crate) fn record(
+    world: &mut World,
+    agent: &AgentId,
+    tokens: u64,
+    cost_cents: Option<u64>,
+    requests: Option<crate::model::SessionRequests>,
+) {
     let Some(from) = world.agents.get(agent).map(|a| a.resumed_from.clone()) else {
         return;
     };
@@ -81,6 +88,7 @@ pub(crate) fn record(world: &mut World, agent: &AgentId, tokens: u64, cost_cents
             cost_cents,
             added_tokens,
             added_cents,
+            requests,
         });
     }
 }

@@ -74,6 +74,13 @@ pub fn read_file(file: &Path) -> Option<Reading> {
 /// usage. A line that is not JSON, as a last line still being written, is
 /// skipped.
 pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading> {
+    let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).ok()?;
+    at(lines, now_ms)
+}
+
+fn at(lines: impl IntoIterator<Item = impl AsRef<str>>, now_ms: u64) -> Option<Reading> {
+    let mut requests = Some(::harness::SessionRequests::new(now_ms));
+    let mut ids = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut total: u64 = 0;
     let mut last: Option<(u64, Option<String>)> = None;
@@ -96,6 +103,20 @@ pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading>
         if model == Some(SYNTHETIC) {
             continue;
         }
+        if v["isApiErrorMessage"] != true
+            && let Some(count) = &mut requests
+        {
+            match v["requestId"].as_str().filter(|id| !id.is_empty()) {
+                Some(id) if ids.insert(id.to_owned()) => count.observe(
+                    v["timestamp"]
+                        .as_str()
+                        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                        .and_then(|t| u64::try_from(t.as_millisecond()).ok()),
+                ),
+                Some(_) => {}
+                None => requests = None,
+            }
+        }
         let tokens: u64 = [
             "input_tokens",
             "cache_creation_input_tokens",
@@ -116,6 +137,7 @@ pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading>
     }
     let (context_tokens, model) = last?;
     Some(Reading {
+        requests,
         context_tokens,
         context_window: model.and_then(|m| window(&m)),
         total_tokens: total,
@@ -316,10 +338,34 @@ mod tests {
 
     #[test]
     fn a_calls_usage_repeated_on_two_lines_is_counted_once() {
+        let now = "2026-12-10T11:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond() as u64;
+        let line = |id: &str, when: &str, model: &str, error: bool| {
+            serde_json::json!({
+                "timestamp":when,"type":"assistant","requestId":id,"isApiErrorMessage":error,
+                "message":{"id":id,"model":model,"usage":{"output_tokens":1}}
+            })
+            .to_string()
+        };
+        let end = "2026-12-10T11:00:00Z";
+        let old = line("one", "2026-12-10T10:00:00Z", "watch", false);
+        let repeat = line("one", end, "watch", false);
+        let last = line("two", end, "watch", false);
+        let failed = line("three", end, "watch", true);
+        let synthetic = line("four", end, SYNTHETIC, false);
+        let calls = |lines: &[&str]| at(lines, now).unwrap().requests.unwrap();
+        let r = calls(&[&old, &repeat, &failed, &synthetic, &last, &last]);
+        assert_eq!((r.total, r.hour, r.at_ms), (2, Some(1), now));
+        assert_eq!(calls(&[&failed]).total, 0);
+        let missing = line("five", "", "watch", false);
+        assert_eq!(calls(&[&missing]).hour, None);
         let reading = read(TRANSCRIPT.lines()).expect("a reading");
         assert_eq!(
             reading,
             Reading {
+                requests: None,
                 context_tokens: 16_450,
                 context_window: Some(1_000_000),
                 total_tokens: 16_103 + 16_450,

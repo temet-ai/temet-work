@@ -297,6 +297,8 @@ pub struct World {
     /// work folders, put in by the host after each batch and not logged. Below its
     /// limit a machine starts no new agent (`World::waits_for_disk`).
     pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
+    /// Spaces occupied by held worktrees, kept only in memory.
+    pub tree_sizes: BTreeMap<FolderId, crate::work_health::TreeSample>,
     /// Account turn failures and recovery attempts, rebuilt from events and stored.
     pub health: BTreeMap<crate::model::Account, crate::outage::Health>,
     /// Recent launch attempts and unresolved external starts, by work item and role.
@@ -1673,6 +1675,7 @@ impl World {
             Event::AgentUsed {
                 agent,
                 tokens,
+                requests,
                 cost_cents,
             } => {
                 let added = |w: &Self| {
@@ -1683,7 +1686,7 @@ impl World {
                         .map_or(0, i128::from)
                 };
                 let before = added(self);
-                crate::used::record(self, agent, *tokens, *cost_cents);
+                crate::used::record(self, agent, *tokens, *cost_cents, *requests);
                 let issue = self.agents.get(agent).and_then(|a| a.issue.clone());
                 if let Some(issue) = issue {
                     let change = added(self) - before;

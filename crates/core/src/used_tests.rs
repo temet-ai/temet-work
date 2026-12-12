@@ -26,6 +26,7 @@ fn reading(total_tokens: u64, cost_cents: Option<u64>) -> Reading {
         context_window: Some(200_000),
         total_tokens,
         cost_cents,
+        requests: None,
     }
 }
 
@@ -89,6 +90,7 @@ fn used(id: &str, tokens: u64, cost_cents: Option<u64>) -> Event {
         agent: agent(id),
         tokens,
         cost_cents,
+        requests: None,
     }
 }
 
@@ -153,6 +155,127 @@ fn position(events: &[Event], wanted: &Event) -> usize {
         .iter()
         .position(|e| e == wanted)
         .unwrap_or_else(|| panic!("{wanted:?} is not in {events:?}"))
+}
+
+#[test]
+fn work_health_reports_and_clears_overages() {
+    let mut w = World::default();
+    for e in setup() {
+        w.apply(&e);
+    }
+    let who = agent("author-1");
+    w.apply(&started("author-1", Role::Author, "vimes", "watch"));
+    let sample = |n| Reading {
+        requests: Some(crate::model::SessionRequests {
+            total: 255,
+            hour: Some(n),
+            at_ms: 5000,
+        }),
+        ..reading(120_000, None)
+    };
+    w.readings.insert(who.clone(), sample(201));
+    let problems = w.work_problems(5100);
+    assert_eq!(problems.len(), 1);
+    let line = problems.values().next().unwrap();
+    assert!(
+        line.contains("ankh#1")
+            && line.contains("author-1")
+            && line.contains("201")
+            && line.contains("200"),
+        "{line}"
+    );
+    assert!(
+        w.work_problems(425_000)
+            .values()
+            .next()
+            .unwrap()
+            .contains("7 minutes ago")
+    );
+    w.claims = Some(crate::Claims::default());
+    assert!(w.work_problems(5100).is_empty());
+    w.claims = None;
+    w.readings.insert(who.clone(), sample(200));
+    assert!(w.work_problems(5100).is_empty());
+    let view = crate::View::new(&w, &BTreeMap::new());
+    let item = view.issues[0].work_health.as_ref().unwrap();
+    assert_eq!(item.sessions[0].requests.hour, Some(200));
+    let snap = crate::follow::Snapshot::of(&view, 1);
+    assert_eq!(snap.view().issues[0].work_health.as_ref(), Some(item));
+    w.readings.insert(who.clone(), sample(255));
+    let end = ended("author-1", false);
+    let last = at_end(&w, &end).unwrap();
+    let encoded = serde_json::to_string(&last).unwrap();
+    w.apply(&serde_json::from_str(&encoded).unwrap());
+    w.apply(&end);
+    assert_eq!(w.agents[&who].used.unwrap().requests, sample(255).requests);
+    assert!(!w.work_health()[&ankh("1")].sessions[0].live);
+    assert!(w.work_problems(5200).is_empty());
+    let old = used("author-1", 10, None);
+    let json = serde_json::to_string(&old).unwrap();
+    assert!(!json.contains("requests"));
+    assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), old);
+    let issue = ankh("1");
+    let folder = crate::ids::FolderId::new("watch/1");
+    w.apply(&Event::FolderAdded {
+        folder: folder.clone(),
+        project: issue.project.clone(),
+        machine: MachineId::new("morpork"),
+        path: "/srv/watch".into(),
+        kind: crate::model::FolderKind::Worktree {
+            checkout: "/srv/watch".into(),
+        },
+    });
+    let f = w.folders.get_mut(&folder).unwrap();
+    f.holder = Some(issue.clone());
+    f.prepared = Some(issue.clone());
+    f.work = Some("/srv/worktrees/watch/1".into());
+    let i = w.issues.get_mut(&issue).unwrap();
+    i.folder = Some(folder.clone());
+    i.reviews = [1, 2, 2, 3, 4]
+        .map(|round| crate::model::Review {
+            round,
+            size: None,
+            opened: None,
+            took_ms: None,
+            reviewer: None,
+            approve: true,
+            points: Vec::new(),
+            replies: Vec::new(),
+            states: Vec::new(),
+            outcome: None,
+            ran_as: None,
+            tests: None,
+        })
+        .into();
+    assert_eq!(w.work_health()[&issue].rounds["review"], 4);
+    assert_eq!(w.work_problems(5200).len(), 1, "no disk reading yet");
+    w.tree_sizes.insert(
+        folder.clone(),
+        crate::work_health::TreeSample {
+            tree: w.held_tree(&folder).unwrap(),
+            bytes: Some(50_000_000_001),
+            at_ms: 5200,
+        },
+    );
+    let problems = w.work_problems(5200);
+    assert_eq!(problems.len(), 2);
+    assert!(
+        problems
+            .values()
+            .any(|line| line.contains("ankh#1 review has 4 review rounds"))
+    );
+    assert!(
+        problems
+            .values()
+            .any(|line| line.contains("ankh#1 worktree watch/1 on morpork"))
+    );
+    w.tree_sizes.get_mut(&folder).unwrap().bytes = Some(50_000_000_000);
+    assert_eq!(w.work_problems(5200).len(), 1);
+    w.tree_sizes.get_mut(&folder).unwrap().bytes = Some(50_000_000_001);
+    w.folders.get_mut(&folder).unwrap().holder = None;
+    assert_eq!(w.work_problems(5200).len(), 1);
+    w.issues.get_mut(&issue).unwrap().stage = Stage::Done;
+    assert!(w.work_problems(5200).is_empty());
 }
 
 #[test]

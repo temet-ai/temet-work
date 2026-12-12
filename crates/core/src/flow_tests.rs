@@ -313,6 +313,55 @@ fn stage_agents_use_valid_stage_values_below_issue_choices_and_escalation() {
 }
 
 #[test]
+fn flow_health_limits_are_project_facts() {
+    use crate::work_health::Limits;
+    let mut limits = watch(None);
+    assert_eq!(limits.work_limits(&ankh()), (Limits::default(), vec![]));
+    let file = |values: &str| {
+        read(&[(
+            FILE.into(),
+            format!("[project]\n{values}\n[[stage]]\nname='land'\nmerge=true\n"),
+        )])
+    };
+    limits.apply(&file(
+        "session_requests_per_hour=0\nreview_rounds='many'\nworktree_gb=-1",
+    ));
+    assert_eq!(
+        limits.work_limits(&ankh()),
+        (
+            Limits {
+                requests: 0,
+                rounds: 3,
+                gb: 50
+            },
+            vec!["review_rounds", "worktree_gb"]
+        )
+    );
+    assert_eq!(limits.work_problems(0).len(), 2);
+    let stages = limits.project_flow(&ankh()).stages;
+    limits.apply(&file(
+        "session_requests_per_hour=1\nreview_rounds=0\nworktree_gb=9",
+    ));
+    assert_eq!(limits.project_flow(&ankh()).stages, stages);
+    assert_eq!(
+        limits.work_limits(&ankh()),
+        (
+            Limits {
+                requests: 1,
+                rounds: 0,
+                gb: 9
+            },
+            vec![]
+        )
+    );
+    assert_eq!(
+        limits.work_limits(&ProjectId::new("guild")),
+        (Limits::default(), vec![])
+    );
+    assert!(limits.work_problems(0).is_empty());
+}
+
+#[test]
 fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_set() {
     let default = parse(DEFAULT_FLOW).unwrap();
     assert!(default.unread.is_empty());

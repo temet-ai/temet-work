@@ -238,6 +238,148 @@ struct Track {
     pulls: BTreeSet<(ProjectId, String)>,
 }
 
+/// Each step's result note, by issue and step: its note, or the newest
+/// note that replaces it.
+fn texts(world: &World) -> BTreeMap<(IssueId, u32), &Note> {
+    let mut newest: BTreeMap<&str, &crate::model::Note> = BTreeMap::new();
+    for n in world.notes.values() {
+        if let Some(old) = n.replaces.as_deref() {
+            let e = newest.entry(old).or_insert(n);
+            if n.at > e.at {
+                *e = n;
+            }
+        }
+    }
+    let resolve = |id: &str| {
+        let mut id = id;
+        let mut hops = 0;
+        while let Some(n) = newest.get(id)
+            && hops < 64
+        {
+            id = n.id.as_str();
+            hops += 1;
+        }
+        world.notes.get(id)
+    };
+    world
+        .steps
+        .iter()
+        .filter(|(_, s)| s.by_loop.is_none())
+        .filter_map(|(k, s)| match &s.result {
+            Some(StepResult::Note(id)) => resolve(id).map(|t| (k.clone(), t)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The stages, by project, any of whose steps' notes open with a verdict.
+fn verdict_stages(
+    world: &World,
+    texts: &BTreeMap<(IssueId, u32), &Note>,
+) -> BTreeSet<(ProjectId, String)> {
+    world
+        .steps
+        .iter()
+        .filter(|(k, _)| texts.get(k).is_some_and(|n| verdict_of(&n.text).is_some()))
+        .map(|((i, _), s)| (i.project.clone(), s.stage.clone()))
+        .collect()
+}
+
+struct Read<'a> {
+    s: &'a IssueStep,
+    kind: Kind,
+    verdict: Option<bool>,
+    ruling: Option<bool>,
+}
+fn read_steps<'a>(
+    steps: &[&'a IssueStep],
+    texts: &BTreeMap<(IssueId, u32), &Note>,
+    verdict_stages: &BTreeSet<(ProjectId, String)>,
+) -> Vec<Read<'a>> {
+    steps
+        .iter()
+        .map(|s| {
+            let text = texts
+                .get(&(s.issue.clone(), s.step))
+                .map(|n| n.text.as_str());
+            let verdict = text.and_then(verdict_of);
+            let ruling = text.and_then(ruling_of);
+            let kind = if s.kind == StepKind::Command {
+                Kind::Command
+            } else if verdict.is_some() {
+                Kind::Review
+            } else if ruling.is_some() {
+                Kind::Arbiter
+            } else if text.is_none()
+                && verdict_stages.contains(&(s.issue.project.clone(), s.stage.clone()))
+            {
+                Kind::Review
+            } else {
+                Kind::Work
+            };
+            Read {
+                s,
+                kind,
+                verdict,
+                ruling,
+            }
+        })
+        .collect()
+}
+
+fn completed_work(read: &[Read<'_>]) -> BTreeSet<(u64, u32)> {
+    read.iter()
+        .filter(|r| r.kind == Kind::Work && matches!(r.s.result, Some(StepResult::Note(_))))
+        .filter_map(|r| Some((r.s.ended_ms?, r.s.step)))
+        .collect()
+}
+
+fn judged_by(work: &BTreeSet<(u64, u32)>, r: &Read<'_>) -> Option<u32> {
+    work.range(..=(r.s.started_ms, u32::MAX))
+        .next_back()
+        .map(|&(_, step)| step)
+}
+
+/// Completed client review rounds, counting seats judging the same step once.
+pub(crate) fn client_rounds(world: &World) -> BTreeMap<IssueId, BTreeMap<String, u64>> {
+    let mut steps = BTreeMap::<_, Vec<_>>::new();
+    for s in world.steps.values().filter(|s| {
+        s.by_loop.is_none()
+            && world
+                .issues
+                .get(&s.issue)
+                .is_some_and(|i| i.stage != crate::model::Stage::Done)
+    }) {
+        steps.entry(&s.issue).or_default().push(s);
+    }
+    if steps.is_empty() {
+        return BTreeMap::new();
+    }
+    let texts = texts(world);
+    let stages = verdict_stages(world, &texts);
+    let mut by_issue = BTreeMap::new();
+    for (issue, steps) in steps {
+        let read = read_steps(&steps, &texts, &stages);
+        let work = completed_work(&read);
+        let mut rounds = BTreeSet::new();
+        for r in &read {
+            if r.verdict.is_some()
+                && let Some(w) = judged_by(&work, r)
+            {
+                rounds.insert((&r.s.stage, w));
+            }
+        }
+        let mut counts = BTreeMap::new();
+        for (stage, _) in rounds {
+            *counts.entry(stage.clone()).or_default() += 1;
+        }
+        if !counts.is_empty() {
+            by_issue.insert(issue.clone(), counts);
+        }
+    }
+    by_issue
+}
+
 /// The fold of the log into scores.
 #[derive(Clone, Debug)]
 pub struct Scorer {
@@ -415,8 +557,8 @@ impl Scorer {
 
     /// Both, worked out once.
     pub fn score(&self) -> (Vec<IssueScore>, Vec<StepScore>) {
-        let texts = self.texts();
-        let verdict_stages = self.verdict_stages(&texts);
+        let texts = texts(&self.world);
+        let verdict_stages = verdict_stages(&self.world, &texts);
         let mut issues = Vec::new();
         let mut steps = Vec::new();
         for (id, t) in &self.tracks {
@@ -426,53 +568,6 @@ impl Scorer {
             steps.append(&mut s);
         }
         (issues, steps)
-    }
-
-    /// Each step's result note, by issue and step: its note, or the newest
-    /// note that replaces it.
-    fn texts(&self) -> BTreeMap<(IssueId, u32), &Note> {
-        let mut newest: BTreeMap<&str, &crate::model::Note> = BTreeMap::new();
-        for n in self.world.notes.values() {
-            if let Some(old) = n.replaces.as_deref() {
-                let e = newest.entry(old).or_insert(n);
-                if n.at > e.at {
-                    *e = n;
-                }
-            }
-        }
-        let resolve = |id: &str| {
-            let mut id = id;
-            let mut hops = 0;
-            while let Some(n) = newest.get(id)
-                && hops < 64
-            {
-                id = n.id.as_str();
-                hops += 1;
-            }
-            self.world.notes.get(id)
-        };
-        self.world
-            .steps
-            .iter()
-            .filter(|(_, s)| s.by_loop.is_none())
-            .filter_map(|(k, s)| match &s.result {
-                Some(StepResult::Note(id)) => resolve(id).map(|t| (k.clone(), t)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The stages, by project, any of whose steps' notes open with a verdict.
-    fn verdict_stages(
-        &self,
-        texts: &BTreeMap<(IssueId, u32), &Note>,
-    ) -> BTreeSet<(ProjectId, String)> {
-        self.world
-            .steps
-            .iter()
-            .filter(|(k, _)| texts.get(k).is_some_and(|n| verdict_of(&n.text).is_some()))
-            .map(|((i, _), s)| (i.project.clone(), s.stage.clone()))
-            .collect()
     }
 
     /// Whether `id` merged and whether its merge was reverted, each none when
@@ -625,41 +720,7 @@ impl Scorer {
         verdict_stages: &BTreeSet<(ProjectId, String)>,
         workflow: &str,
     ) -> Vec<StepScore> {
-        struct Read<'a> {
-            s: &'a IssueStep,
-            kind: Kind,
-            verdict: Option<bool>,
-            ruling: Option<bool>,
-        }
-        let read: Vec<Read> = steps
-            .iter()
-            .map(|s| {
-                let text = texts
-                    .get(&(s.issue.clone(), s.step))
-                    .map(|n| n.text.as_str());
-                let verdict = text.and_then(verdict_of);
-                let ruling = text.and_then(ruling_of);
-                let kind = if s.kind == StepKind::Command {
-                    Kind::Command
-                } else if verdict.is_some() {
-                    Kind::Review
-                } else if ruling.is_some() {
-                    Kind::Arbiter
-                } else if text.is_none()
-                    && verdict_stages.contains(&(s.issue.project.clone(), s.stage.clone()))
-                {
-                    Kind::Review
-                } else {
-                    Kind::Work
-                };
-                Read {
-                    s,
-                    kind,
-                    verdict,
-                    ruling,
-                }
-            })
-            .collect();
+        let read = read_steps(steps, texts, verdict_stages);
         for r in &read {
             *issue.steps.entry(r.s.stage.clone()).or_insert(0) += 1;
             if unfinished(r.s) {
@@ -669,16 +730,8 @@ impl Scorer {
                 issue.again += 1;
             }
         }
-        let judged = |r: &Read| -> Option<u32> {
-            read.iter()
-                .filter(|w| {
-                    w.kind == Kind::Work
-                        && matches!(w.s.result, Some(StepResult::Note(_)))
-                        && w.s.ended_ms.is_some_and(|e| e <= r.s.started_ms)
-                })
-                .max_by_key(|w| (w.s.ended_ms, w.s.step))
-                .map(|w| w.s.step)
-        };
+        let work = completed_work(&read);
+        let judged = |r: &Read| judged_by(&work, r);
         struct Round {
             stage: String,
             judged: u32,

@@ -1962,6 +1962,7 @@ fn costing(cents: u64) -> crate::model::Reading {
         context_window: None,
         total_tokens: 1,
         cost_cents: Some(cents),
+        requests: None,
     }
 }
 

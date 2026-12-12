@@ -235,6 +235,7 @@ impl Log {
                 agent: AgentId::new(id),
                 tokens,
                 cost_cents: Some(cents),
+                requests: None,
             });
         }
         self.log(Event::AgentChanged {
@@ -674,7 +675,18 @@ fn first_ms(log: &Log, issue: &IssueId) -> u64 {
 #[test]
 fn three_issues_score_as_their_history_says() {
     let log = three_issues();
-    let (issues, steps) = log.scorer().score();
+    let mut scored = log.scorer();
+    let (issues, steps) = scored.score();
+    let world = &mut scored.world;
+    for id in [a(), b()] {
+        world.issues.get_mut(&id).unwrap().stage = Stage::Ready;
+    }
+    let counts = client_rounds(world);
+    assert_eq!(
+        counts[&b()],
+        [("plan-review".into(), 2), ("review".into(), 3)].into()
+    );
+    assert_eq!(world.work_health()[&b()].rounds, counts[&b()]);
 
     let ia = issue_of(&issues, &a());
     let a_done = log

@@ -193,7 +193,11 @@ fn health(args: &[String]) -> ExitCode {
         }
     };
     let answered = match ask(temet_work_core::Command::Health) {
-        Ok(Reply::Health { readings, problems }) => Ok(Some((readings, problems))),
+        Ok(Reply::Health {
+            readings,
+            problems,
+            work,
+        }) => Ok(Some((readings, problems, work))),
         Ok(Reply::Refused { .. }) | Ok(_) => match ask(temet_work_core::Command::Status) {
             Ok(Reply::Refused { why, .. }) => Err(format!("it refused: {why}")),
             Ok(_) => Ok(None),
@@ -209,7 +213,7 @@ fn health(args: &[String]) -> ExitCode {
         Ok(None) => {
             lines.push("ok    temet-workd answers; its build has no health readings".to_string())
         }
-        Ok(Some((readings, problems))) => {
+        Ok(Some((readings, problems, work))) => {
             lines.push("ok    temet-workd answers".to_string());
             over |= readings.iter().any(|r| r.over);
             lines.push(
@@ -217,6 +221,9 @@ fn health(args: &[String]) -> ExitCode {
                     .trim_end()
                     .to_string(),
             );
+            for (id, item) in work {
+                lines.extend(item.lines(id, temet_work::daemon::now_ms()));
+            }
             for (key, line) in problems.iter().filter(|(k, _)| {
                 k.starts_with(temet_work_core::health::CLIENT_KEY)
                     || k.starts_with(temet_work_core::health::KEY)

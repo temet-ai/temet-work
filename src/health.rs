@@ -79,6 +79,12 @@ impl Watch {
         match command {
             Command::Health => Some(Reply::Health {
                 readings: self.health.readings(now_ms),
+                work: host
+                    .world()
+                    .work_health()
+                    .into_iter()
+                    .map(|(id, item)| (id.to_string(), item))
+                    .collect(),
                 problems: host.problems().clone(),
             }),
             Command::ReportProblem {
@@ -128,6 +134,25 @@ impl Watch {
         if !self.dirty && self.last_minute == Some(minute) {
             return;
         }
+        if self.last_minute != Some(minute) {
+            let current = host.world().work_problems(now_ms);
+            let gone = host
+                .problems()
+                .keys()
+                .filter(|k| {
+                    k.starts_with(temet_work_core::work_health::KEY) && !current.contains_key(*k)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            for key in gone {
+                host.set_problem(&key, None);
+            }
+            for (key, line) in current {
+                if host.problems().get(&key) != Some(&line) {
+                    host.set_problem(&key, Some(line));
+                }
+            }
+        }
         self.last_minute = Some(minute);
         self.dirty = false;
         self.computed += 1;
@@ -171,6 +196,7 @@ mod tests {
             a_report_with_a_bad_key_is_refused,
             the_restarts_at_start_are_listed_after_the_first_batch_so_they_are_told,
             health_answers_with_the_readings_and_the_hosts_problems,
+            work_limits_change_once_per_minute_even_when_a_client_reports,
         ];
     }
 
@@ -248,11 +274,151 @@ mod tests {
         assert!(host.problems().contains_key("health: daemon starts"));
     }
 
+    fn work_limits_change_once_per_minute_even_when_a_client_reports() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
+        use temet_work_core::model::{Reading, Role, SessionRequests};
+        use temet_work_core::{Effect, Event, Outcome, Part, World};
+
+        #[derive(Clone, Default)]
+        struct Meter {
+            reading: Arc<Mutex<Option<SessionRequests>>>,
+            notices: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl Part for Meter {
+            fn id(&self) -> &'static str {
+                "meter"
+            }
+
+            fn readings(&self) -> BTreeMap<AgentId, Reading> {
+                [(
+                    AgentId::new("carrot"),
+                    Reading {
+                        context_tokens: 1,
+                        context_window: None,
+                        total_tokens: 1,
+                        cost_cents: None,
+                        requests: *self.reading.lock().unwrap(),
+                    },
+                )]
+                .into()
+            }
+
+            fn delivers_notices(&self) -> bool {
+                true
+            }
+
+            fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+                use temet_work_core::notice::Notice;
+                let Effect::Notify {
+                    notice: Notice::Problem { key, .. },
+                } = effect
+                else {
+                    return Outcome::NotMine;
+                };
+                if key.starts_with(temet_work_core::work_health::KEY) {
+                    self.notices.lock().unwrap().push(key.clone());
+                }
+                Outcome::done()
+            }
+        }
+
+        let project = ProjectId::new("watch");
+        let issue = IssueId::new("watch", "1");
+        let world = World::replay(&[
+            Event::IssueSynced {
+                issue: issue.clone(),
+                title: "Light the lamps".into(),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: 1,
+                from_outside: false,
+                closed: false,
+            },
+            Event::AgentStarted {
+                agent: AgentId::new("carrot"),
+                group: GroupId::new("watch"),
+                role: Role::Author,
+                issue: Some(issue),
+                machine: MachineId::new("lancre"),
+                folder: None,
+                fresh: None,
+                secret_digest: None,
+                runtime: None,
+                model: None,
+                session_id: None,
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+            },
+        ])
+        .0;
+        let meter = Meter::default();
+        let mut host = Host::new(world, vec![Box::new(meter.clone())]);
+        let mut watch = Watch::new(Budgets::default());
+        let problems = |host: &Host| {
+            host.problems()
+                .keys()
+                .filter(|k| k.starts_with(temet_work_core::work_health::KEY))
+                .count()
+        };
+        let count = || meter.notices.lock().unwrap().len();
+        let sample = |hour, at_ms| {
+            *meter.reading.lock().unwrap() = Some(SessionRequests {
+                total: 201,
+                hour: Some(hour),
+                at_ms,
+            });
+        };
+        host.advance(0).unwrap();
+        watch.update(0, &mut host);
+        sample(201, 60_000);
+        host.advance(60_000).unwrap();
+        watch.update(60_000, &mut host);
+        assert_eq!(problems(&host), 1);
+        host.advance(60_001).unwrap();
+        watch.update(60_001, &mut host);
+        assert_eq!(count(), 1);
+        assert_eq!(watch.computed(), 2);
+
+        sample(200, 60_002);
+        host.advance(60_002).unwrap();
+        let report = Command::ReportProblem {
+            project,
+            key: "storage".into(),
+            problem: Some("full".into()),
+        };
+        watch.answer(60_002, &host, &report).unwrap();
+        watch.update(60_002, &mut host);
+        assert!(host.problems().contains_key("client: watch storage"));
+        assert_eq!(problems(&host), 1);
+        watch.update(119_999, &mut host);
+        assert_eq!(watch.computed(), 3);
+        watch.update(120_000, &mut host);
+        assert_eq!(problems(&host), 0);
+        host.advance(120_001).unwrap();
+        assert_eq!(count(), 1);
+
+        let old = Reply::Health {
+            readings: Vec::new(),
+            problems: Default::default(),
+            work: Default::default(),
+        };
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("\"work\""));
+        assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), old);
+    }
+
     fn health_answers_with_the_readings_and_the_hosts_problems() {
         let mut host = Host::new(Default::default(), Vec::new());
         host.set_problem("disk on mac", Some("2.0 GB free".into()));
         let mut watch = Watch::new(Budgets::default());
-        let Some(Reply::Health { readings, problems }) = watch.answer(1, &host, &Command::Health)
+        let Some(Reply::Health {
+            readings, problems, ..
+        }) = watch.answer(1, &host, &Command::Health)
         else {
             panic!("a health reply");
         };

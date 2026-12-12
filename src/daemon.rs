@@ -207,6 +207,7 @@ type Viewed = (
     BTreeMap<String, String>,
     BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::model::Addresses>,
     BTreeMap<temet_work_core::ids::AgentId, temet_work_core::model::Reading>,
+    BTreeMap<temet_work_core::ids::FolderId, temet_work_core::work_health::TreeSample>,
 );
 
 /// The loop, with its host and inbox.
@@ -941,6 +942,7 @@ impl Daemon {
             }
             let next_ms = if self.reads_only() {
                 self.load.skipped += 1;
+                self.health.update((self.clock)(), &mut self.host);
                 let view = self.view_line();
                 self.send(
                     to_writer,
@@ -949,7 +951,6 @@ impl Daemon {
                     Vec::new(),
                     view,
                 );
-                self.health.update((self.clock)(), &mut self.host);
                 self.print_problems();
                 self.report_load();
                 self.due_ms
@@ -969,9 +970,9 @@ impl Daemon {
                     shared.stamp(&mut batch.facts);
                 }
                 self.health.events((self.clock)(), &batch.events);
+                self.health.update((self.clock)(), &mut self.host);
                 let view = self.view_line();
                 self.send(to_writer, batch, replies, jobs, view);
-                self.health.update((self.clock)(), &mut self.host);
                 self.print_problems();
                 self.report_load();
                 self.score_experiments((self.clock)());
@@ -1686,11 +1687,12 @@ impl Daemon {
     /// Whether `last` is what the view would be built from now, compared in place.
     fn current(&self, last: Option<&Viewed>) -> bool {
         let world = self.host.world();
-        last.is_some_and(|(shown, problems, addresses, readings)| {
+        last.is_some_and(|(shown, problems, addresses, readings, trees)| {
             *shown == self.host.shown()
                 && problems == self.host.problems()
                 && addresses == &world.addresses
                 && readings == &world.readings
+                && trees == &world.tree_sizes
         })
     }
 
@@ -1702,6 +1704,7 @@ impl Daemon {
             self.host.problems().clone(),
             world.addresses.clone(),
             world.readings.clone(),
+            world.tree_sizes.clone(),
         )
     }
 

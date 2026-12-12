@@ -17,6 +17,7 @@ use temet_work_core::records::TEXT_BYTES;
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::tests_changed::BugRun;
+use temet_work_core::work_health::{TreeSample, Worktree};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
@@ -631,6 +632,7 @@ enum Called {
     /// `read_ms`, or why it could not run.
     Disk {
         machine: MachineId,
+        trees: Vec<Worktree>,
         read_ms: u64,
         result: Result<String, RunnerError>,
     },
@@ -898,6 +900,8 @@ pub struct Runners {
     /// The latest reading of the free space on each machine's work disk. A
     /// read that fails keeps the last one. Not logged.
     disks: BTreeMap<MachineId, DiskReading>,
+    trees: BTreeMap<FolderId, TreeSample>,
+    free_only: BTreeSet<MachineId>,
     /// When each machine's disk was last asked to be read, with the limit it
     /// had then: the next read is asked [`READ_DISK_EVERY_MS`] later, or at
     /// once when its limit changed.
@@ -2086,6 +2090,10 @@ impl Runners {
     fn read_disk(&mut self, world: &World, now_ms: u64, next: &mut Next) -> Vec<Work> {
         let machines = world.disk_machines();
         self.disks.retain(|m, _| machines.contains(m));
+        self.free_only.retain(|m| machines.contains(m));
+        self.trees.retain(|id, s| {
+            machines.contains(&s.tree.machine) && world.held_tree(id).as_ref() == Some(&s.tree)
+        });
         self.disk_asked.retain(|m, _| machines.contains(m));
         self.disk_failed.retain(|m, _| machines.contains(m));
         let mut work = Vec::new();
@@ -2121,18 +2129,31 @@ impl Runners {
             self.disk_asked.insert(machine.clone(), (now_ms, limit));
             next.at(now_ms.saturating_add(READ_DISK_EVERY_MS));
             self.disk_reads.insert(machine.clone());
-            let program = disk::program(&paths);
+            let trees = if self.free_only.contains(&machine) {
+                Vec::new()
+            } else {
+                world
+                    .folders
+                    .values()
+                    .filter(|f| f.machine == machine)
+                    .filter_map(|f| world.held_tree(&f.id))
+                    .collect()
+            };
+            let program = disk::program(&paths, &trees);
+            let on_failure = trees.clone();
             let (m, lost) = (machine.clone(), machine.clone());
             work.push(self.git_work(
                 runner,
                 &machine,
                 None,
                 move |held, on| Called::Disk {
+                    trees,
                     machine: m,
                     read_ms: now_ms,
                     result: held.exec_within(on, &program, disk::WITHIN),
                 },
                 move |e| Called::Disk {
+                    trees: on_failure,
                     machine: lost,
                     read_ms: now_ms,
                     result: Err(e),
@@ -4814,6 +4835,7 @@ impl Part for Runners {
             }
             Called::Disk {
                 machine,
+                trees,
                 read_ms,
                 result,
             } => {
@@ -4824,13 +4846,30 @@ impl Part for Runners {
                 let out = match result {
                     Ok(out) => {
                         self.disk_failed.remove(&machine);
+                        self.free_only.remove(&machine);
                         out
                     }
                     Err(e) => {
+                        if !trees.is_empty() {
+                            self.free_only.insert(machine.clone());
+                        }
                         remember_failure(&mut self.disk_failed, machine, now_ms, &e.to_string());
                         return Outcome::done();
                     }
                 };
+                let sizes = disk::sizes(&out, trees.len());
+                for (tree, bytes) in trees.into_iter().zip(sizes) {
+                    if world.held_tree(&tree.folder).as_ref() == Some(&tree) {
+                        self.trees.insert(
+                            tree.folder.clone(),
+                            TreeSample {
+                                tree,
+                                bytes,
+                                at_ms: read_ms,
+                            },
+                        );
+                    }
+                }
                 if let Some(free_bytes) = disk::free_bytes(&out).ok()
                     && world.disk_machines().contains(&machine)
                 {
@@ -4913,6 +4952,10 @@ impl Part for Runners {
             .iter()
             .map(|(a, r)| (AgentId::new(a.clone()), *r))
             .collect()
+    }
+
+    fn tree_sizes(&self) -> BTreeMap<FolderId, TreeSample> {
+        self.trees.clone()
     }
 
     fn disk_free(&self) -> BTreeMap<MachineId, DiskReading> {
@@ -8046,6 +8089,7 @@ mod tests {
     #[test]
     fn every_machine_is_read_once_a_minute_at_once_when_its_limit_changes_and_kept_until_it_leaves()
     {
+        reads_only_held_worktrees_on_the_disk_cadence();
         assert_eq!(READ_DISK_EVERY_MS, 60_000);
         let fake = FakeRunner::default().prints("-c", DF);
         let calls = fake.calls();
@@ -8102,6 +8146,102 @@ mod tests {
     /// What `temet-work agent-usage` prints for Sam Vimes's session.
     const READING: &str =
         "{\"context_tokens\":84000,\"context_window\":200000,\"total_tokens\":1250000}\n";
+
+    fn reads_only_held_worktrees_on_the_disk_cadence() {
+        let mut w = two_machines();
+        let folder = FolderId::new("f1");
+        let issue = IssueId::new("ankh", "1");
+        let path = "/srv/work/night watch; date";
+        w.issues.get_mut(&issue).unwrap().folder = Some(folder.clone());
+        let f = w.folders.get_mut(&folder).unwrap();
+        f.holder = Some(issue.clone());
+        f.prepared = Some(issue);
+        f.work = Some(path.into());
+        assert!(w.held_tree(&folder).is_none());
+        w.folders.get_mut(&folder).unwrap().kind = FolderKind::Worktree {
+            checkout: "/srv/watch".into(),
+        };
+        let tree = w.held_tree(&folder).unwrap();
+        let program = disk::program(&["/srv/watch".into()], std::slice::from_ref(&tree));
+        assert!(!program.argv[2].contains(path));
+        assert_eq!(program.argv.last().unwrap(), path);
+        let fake = FakeRunner::default().prints("-c", &format!("{DF}tree-size 0 123\n"));
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake.clone()));
+        for minute in 0..60 {
+            let t = 1000 + 60_000 * minute;
+            due_here(&mut part, &w, t);
+            due_here(&mut part, &w, t + 59_999);
+        }
+        let reads = disk_reads(&calls);
+        assert_eq!(reads.len(), 120);
+        for (machine, has_tree) in [("here", true), ("mac", false)] {
+            let reads: Vec<_> = reads
+                .iter()
+                .filter(|r| r.starts_with(&format!("exec on {machine}:")))
+                .collect();
+            assert_eq!(reads.len(), 60, "{machine}");
+            assert!(
+                reads
+                    .iter()
+                    .all(|r| r.contains("df -Pk") && r.contains("du -skx") == has_tree),
+                "{machine}"
+            );
+        }
+        assert_eq!(part.tree_sizes()[&folder].bytes, Some(123 * 1024));
+        assert_eq!(part.tree_sizes()[&folder].at_ms, 3_541_000);
+        let fake = fake.exec_fails(RunnerError::Other("deadline expired".into()));
+        due_here(&mut part, &w, 3_601_000);
+        let _ = fake
+            .exec_works()
+            .prints("-c", &format!("{DF}tree-size 0 -\n"));
+        assert_eq!(part.tree_sizes()[&folder].bytes, Some(123 * 1024));
+        due_here(&mut part, &w, 3_661_000);
+        let reads = disk_reads(&calls);
+        assert!(
+            !reads
+                .iter()
+                .rfind(|r| r.starts_with("exec on here:"))
+                .unwrap()
+                .contains("du -skx")
+        );
+        assert_eq!(part.disk_free()[&tree.machine].read_ms, 3_661_000);
+        due_here(&mut part, &w, 3_721_000);
+        assert_eq!(part.tree_sizes()[&folder].bytes, None);
+        assert_eq!(part.disk_free()[&tree.machine].read_ms, 3_721_000);
+        w.tree_sizes = part.tree_sizes();
+        assert_eq!(w.work_problems(3_721_000).len(), 1);
+        for (n, over) in [(0, false), (50_000_000_000, false), (50_000_000_001, true)] {
+            w.tree_sizes.get_mut(&folder).unwrap().bytes = Some(n);
+            let problems = w.work_problems(3_721_000);
+            assert_eq!(!problems.is_empty(), over);
+            if over {
+                let line = problems.values().next().unwrap();
+                assert!(
+                    line.contains("ankh#1") && line.contains(LOCAL) && line.contains("50 GB"),
+                    "{line}"
+                );
+            }
+        }
+        w.claims = Some(temet_work_core::Claims::default());
+        assert!(w.held_tree(&folder).is_none());
+        assert!(w.work_problems(3_721_000).is_empty());
+        w.claims = None;
+        let mut next = Next::after(3_781_000);
+        let jobs = part.read_disk(&w, 3_781_000, &mut next);
+        assert_eq!(jobs.len(), 2);
+        w.folders.get_mut(&folder).unwrap().work = Some("/srv/work/other".into());
+        assert_ne!(w.held_tree(&folder).unwrap(), tree);
+        assert!(w.work_problems(3_781_000).is_empty());
+        for job in jobs {
+            part.settled(job.wait(), &w, 3_781_001);
+        }
+        assert_eq!(part.tree_sizes()[&folder].at_ms, 3_721_000);
+        due_here(&mut part, &w, 3_781_005);
+        assert!(part.tree_sizes().is_empty());
+        assert_eq!(disk_reads(&calls).len(), 128);
+    }
 
     /// The program that reads `agent`'s session, as the harness part gives it.
     fn usage_program(agent: &str) -> Program {
@@ -8234,6 +8374,7 @@ mod tests {
                 context_window: Some(200_000),
                 total_tokens: 1_250_000,
                 cost_cents: None,
+                requests: None,
             }
         );
         for now in [1_001, 30_000, 60_999] {

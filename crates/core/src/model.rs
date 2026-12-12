@@ -1240,6 +1240,9 @@ pub struct Used {
     /// both are known, and `cost_cents` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_cents: Option<u64>,
+    /// The session's request counts at the last observation, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<SessionRequests>,
 }
 
 /// A message one agent of an issue sent the agent of another role on the same
@@ -1362,6 +1365,42 @@ pub struct Clock {
     pub offset_s: i32,
 }
 
+/// The model requests observed in one session at the time of a usage read.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct SessionRequests {
+    /// Requests since the session started, including those before a resume.
+    pub total: u64,
+    /// Requests in the preceding hour when each request has a known time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u64>,
+    /// The time of this reading in milliseconds since the epoch.
+    pub at_ms: u64,
+}
+
+impl SessionRequests {
+    /// A new count for a read taken at the given time.
+    pub fn new(at_ms: u64) -> Self {
+        Self {
+            total: 0,
+            hour: Some(0),
+            at_ms,
+        }
+    }
+    /// Adds a distinct request, keeping its time only as part of the count.
+    pub fn observe(&mut self, time: Option<u64>) {
+        self.total = self.total.saturating_add(1);
+        match time {
+            Some(t) if t <= self.at_ms && self.at_ms - t < 3_600_000 => {
+                self.hour = self.hour.map(|n| n.saturating_add(1));
+            }
+            None => self.hour = None,
+            _ => {}
+        }
+    }
+}
+
 /// The latest reading of an agent's session from its runtime's file on the agent's
 /// machine: how full its context is and what it has used, kept in [`crate::World::readings`].
 /// A live agent's is not logged; an ended agent's last is, as [`crate::Event::AgentUsed`].
@@ -1382,6 +1421,9 @@ pub struct Reading {
     /// reports a cost while the session runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_cents: Option<u64>,
+    /// The session's request counts at the last observation, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<SessionRequests>,
 }
 
 /// Reads an errored state's `limit`: a flag, or an older log's reset time,

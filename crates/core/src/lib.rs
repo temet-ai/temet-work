@@ -80,6 +80,7 @@ pub mod view;
 mod waits;
 pub mod wire;
 pub mod work;
+pub mod work_health;
 pub mod workflow;
 pub mod world;
 pub mod write;
@@ -309,6 +310,11 @@ pub trait Part: Send {
     /// machine's work folders ([`World::disk_machines`]), as this part has
     /// taken them in ([`World::disk_free`]); none is logged.
     fn disk_free(&self) -> std::collections::BTreeMap<ids::MachineId, model::DiskReading> {
+        std::collections::BTreeMap::new()
+    }
+
+    /// The latest sizes of the issue worktrees this part measured.
+    fn tree_sizes(&self) -> std::collections::BTreeMap<ids::FolderId, work_health::TreeSample> {
         std::collections::BTreeMap::new()
     }
 

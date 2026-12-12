@@ -216,6 +216,9 @@ pub struct IssueDetail {
     /// Its open dependencies and their stages, nearest first.
     #[serde(default)]
     pub dependency_chain: Vec<crate::view::Dependency>,
+    /// Session requests, completed review rounds and allocated worktree space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_health: Option<crate::work_health::WorkHealth>,
     /// The effective settings for its stage roles.
     #[serde(default)]
     pub choices: Vec<crate::role_choice::RoleChoice>,
@@ -363,6 +366,7 @@ impl Snapshot {
                 notes: issue.notes.clone(),
                 steps: issue.steps.clone(),
                 messages: issue.messages.clone(),
+                work_health: issue.work_health.clone(),
                 reviews: issue.reviews.clone(),
                 checks: issue.checks.clone(),
                 person_checks: issue.person_checks.clone(),
@@ -380,6 +384,7 @@ impl Snapshot {
                     notes: Vec::new(),
                     steps: Vec::new(),
                     messages: Vec::new(),
+                    work_health: None,
                     reviews: Vec::new(),
                     checks: Vec::new(),
                     person_checks: Vec::new(),
@@ -508,6 +513,7 @@ impl Snapshot {
                         issue.notes = d.notes.clone();
                         issue.steps = d.steps.clone();
                         issue.messages = d.messages.clone();
+                        issue.work_health = d.work_health.clone();
                         issue.reviews = d.reviews.clone();
                         issue.checks = d.checks.clone();
                         issue.person_checks = d.person_checks.clone();
@@ -572,6 +578,7 @@ fn thin(at: &AtWork) -> Issue {
         updated_ms: None,
         checks: Vec::new(),
         person_checks: Vec::new(),
+        work_health: None,
         reviews: Vec::new(),
         moves: Vec::new(),
         stopped: at.stopped.clone(),
