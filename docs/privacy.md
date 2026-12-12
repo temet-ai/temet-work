@@ -736,6 +736,15 @@ project prefix. File contents are not kept by this read. With no reviewer sessio
 opened paths and elapsed time are unread. These facts appear in the reviewer brief,
 issue status and thread, and follow the existing retention of review events and rounds.
 
+## Checking an author's work before a stop
+
+The runner sends the worktree paths and any known pull request branch names to
+the author's machine. The check uses local Git data and returns the current
+commit ID, counts of uncommitted files and unpushed commits, and whether a merge
+or rebase is in progress. The daemon keeps the pending stop in memory. The
+request to commit and push names the issue, the affected projects, what remains
+to be done and the time allowed. It includes no file names or contents.
+
 ## Preparing a branch for review
 
 A ready event records the planned commands, stage names, timeouts, repositories

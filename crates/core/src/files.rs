@@ -227,6 +227,13 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "unpushed_wait",
+        "unpushed_wait",
+        "minutes to give an author to commit and push before an automatic stop",
+    ),
+    setting(
+        Machine,
+        "settings",
         "starts",
         "starts",
         "agents of one role that may end on one issue before the loop gives up on it",

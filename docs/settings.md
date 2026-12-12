@@ -75,6 +75,7 @@ which is the one in effect.
 | `merge` | the project file, `[merge] how` | no | every level | `squash` (or `merge`, `rebase`) | the code host's merge |
 | `merged_by` | the project file, `[merge] by` | no | every level | `daemon` (or `person`) | the loop, which merges the pull request itself under `daemon` and, under `person`, waits in merging for a person to merge it on the code host |
 | `remind_after`, `reminders` | the machine file, `[settings]` | yes | every level | 10 minutes, 2. An idle agent that has never reported working or a finished turn is held as starting for three times `remind_after` (30 minutes), then listed under Problems, and is not reminded or stopped | the runner part, per agent's issue and role |
+| `unpushed_wait` | the machine file, `[settings]` | no | every level | 30 minutes, 0 stops immediately | the runner part, before an automatic stop of an author |
 | `starts` | the machine file, `[settings] starts` | yes | every level | 3 agents of one role that ended while one issue waited on them. Ends whose program was lost, as on a reboot, count separately, up to three times `starts`, and give up with a problem line of their own | the loop, per issue and role |
 | `sync_every` | the machine file, `[settings] sync_every` | no | project, area, global | 60 s | the tracker part for each project or area |
 | `ci_every` | the machine file, `[settings] ci_every` | no | every level | 30 s | the code-host part for each issue |
@@ -653,7 +654,13 @@ build with no default runtime or runner, and no global value for it, does not st
 
 Milestones are written `project:Milestone name` or `area:Milestone name`, in the commands
 and in the listing; in the machine file, `of` and `name`, and in the project file, `name`. An
-issue is matched to its milestone through the tracker's milestone field. Units:
+issue is matched to its milestone through the tracker's milestone field.
+
+Before an automatic stop, the runner asks an author with uncommitted files or
+unpushed commits to commit and push once. It stops the session when the branch
+has the commits or `unpushed_wait` minutes have passed, whichever comes first.
+A person's `temet-work stop` skips this wait.
+
 `remind_after` is in minutes, `sync_every` and `ci_every` in seconds. An account outage
 also waits `remind_after` between recovery attempts, using the value for the agent whose
 failed turn started that wait.

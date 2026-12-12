@@ -739,7 +739,7 @@ fn every_key_a_file_writes_carries_the_tables_comment() {
 
 fn the_files_settings_are_this_machines_and_an_old_files_model_is_unset() {
     let text = format!(
-        "{ROTA}\n[settings]\nremind_after = 5\n\n[settings.reviewer]\npermission = \"plan\"\n"
+        "{ROTA}\n[settings]\nremind_after = 5\nunpushed_wait = 7\n\n[settings.reviewer]\npermission = \"plan\"\n"
     );
     let config = Config::parse(&text).expect("parse");
     let old = Event::SettingSet {
@@ -758,6 +758,11 @@ fn the_files_settings_are_this_machines_and_an_old_files_model_is_unset() {
         by: FILE.into(),
     }));
     let (w, _) = before.replay_onto(&events);
+    assert_eq!(
+        w.settings[&(Scope::Global, None, "unpushed_wait".into())].value,
+        Value::Number(7)
+    );
+    assert!(Config::parse(&format!("{ROTA}\n[settings.author]\nunpushed_wait = 1\n")).is_err());
     assert_eq!(
         w.settings[&(Scope::Global, None, "remind_after".into())].value,
         Value::Number(5)

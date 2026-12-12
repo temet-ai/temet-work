@@ -300,7 +300,17 @@ that need, and an issue closed or moved by a person still stops its earlier agen
 The daemon also asks again for a merge that was lost; the code-host part does not repeat a merge
 already done or running. An agent its
 issue waits on that sits idle is reminded after ten minutes and again after twenty, and its session
-is stopped after thirty so a fresh one takes over. An agent counts as idle for these reminders and
+is due to stop after thirty so a fresh one can take over.
+
+Before an automatic stop, the runner checks the author's work folders together on the
+author's machine. It uses local Git data, including the remote-tracking branch for the
+pull request. If files need committing, a merge or rebase is unfinished, or commits
+need pushing, the runner asks the author once to commit and push. It waits up to
+`unpushed_wait` minutes (30 by default). A matching pull request head can confirm the
+push for a clean checkout. Otherwise the runner checks again only when the author
+finishes a turn. A person's `temet-work stop` skips the check and any remaining wait.
+
+An agent counts as idle for these reminders and
 the stop only once it is past starting: its terminal has reported working or an error, or its
 runner reports a finished turn (herdr-core's `turn` of one or more, which outlives a daemon
 restart). herdr-core can report a working session idle at turn 0 and never report it working
@@ -448,7 +458,7 @@ agent on an issue that is done, or back to new or ready after a reopen in the tr
 person's move; any agent started before a person last moved its
 issue (`temet-work move`, `docs/commands.md`) or sent it to a refiner (`temet-work refine
 --send`, kept as a move to refining), whatever stage the issue has reached since, so a fresh
-agent takes its role and the runner part types nothing more into it; any but the refiner
+agent takes its role and the runner part sends only the request to commit and push; any but the refiner
 on an issue being refined; a refiner whose
 issue's plan is in; an author whose issue holds other folders than the ones it held, as after a
 reopen in the tracker while that author's stop kept failing; and an investigator whose

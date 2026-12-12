@@ -1986,6 +1986,7 @@ radar#44, author
   merged_by      daemon  built in
   remind_after   10      built in
   reminders      2       built in
+  unpushed_wait  30      built in
   starts         3       built in
   sync_every     60      built in
   ci_every       30      built in

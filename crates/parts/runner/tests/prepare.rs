@@ -1989,3 +1989,90 @@ reviewers=["vimes"]
         [None, None, Some("morpork".into()), Some("morpork".into())]
     );
 }
+
+mod unpushed {
+    use super::*;
+
+    #[test]
+    fn tests_each_checkout_against_the_pull_branch_without_fetching() {
+        use runner::unpushed::{Target, check};
+        let r = repos("unpushed");
+        let watch = r.root.join("night watch; true");
+        std::fs::rename(&r.watch, &watch).expect("move checkout");
+        let local = Local::new(&r.root);
+        let inspect = |branch: Option<&str>, expected: &str| {
+            let mut program = check(&[
+                Target {
+                    project: ProjectId::new("guild"),
+                    path: r.seed.display().to_string(),
+                    branch: None,
+                },
+                Target {
+                    project: ProjectId::new("watch"),
+                    path: watch.display().to_string(),
+                    branch: branch.map(String::from),
+                },
+                Target {
+                    project: ProjectId::new("river"),
+                    path: r.root.display().to_string(),
+                    branch: None,
+                },
+            ]);
+            let trace = r.root.join("trace");
+            std::fs::write(&trace, "").unwrap();
+            program
+                .env
+                .push(("GIT_TRACE2_EVENT".into(), trace.display().to_string()));
+            let out = local.exec(None, &program).expect("read worktrees");
+            let events = std::fs::read_to_string(trace).unwrap();
+            let calls = |name: &str| {
+                events
+                    .lines()
+                    .filter(|line| {
+                        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                        event["event"] == "cmd_name" && event["name"] == name
+                    })
+                    .count()
+            };
+            assert_eq!(calls("status"), 2, "one per checkout");
+            assert_eq!(calls("rev-list"), 1, "only the clone has an origin");
+            assert_eq!(calls("fetch"), 0);
+            let lines = out.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(
+                lines,
+                format!(
+                    "unpushed 0 0 0 0 {} unpushed 1 {expected} {}",
+                    git(&r.seed, &["rev-parse", "HEAD"]).trim(),
+                    git(&watch, &["rev-parse", "HEAD"]).trim()
+                ),
+                "{branch:?}"
+            );
+        };
+        inspect(None, "0 0 0");
+        git(&watch, &["switch", "-qc", "lanterns"]);
+        put(&watch, "README", "New lanterns\n");
+        put(&watch, "street notes", "Treacle Mine Road\n");
+        inspect(None, "2 0 0");
+        git(&watch, &["add", "."]);
+        git(&watch, &["commit", "-qm", "Fix the lanterns"]);
+        inspect(None, "0 1 0");
+        inspect(Some("main"), "0 1 0");
+        git(&watch, &["push", "-q", "origin", "lanterns"]);
+        inspect(None, "0 0 0");
+        inspect(Some("main"), "0 1 0");
+        inspect(Some("lanterns"), "0 0 0");
+        inspect(Some("missing; false"), "0 0 0");
+        put(&watch, "README", "More lanterns\n");
+        git(&watch, &["commit", "-qam", "Light the bridge"]);
+        inspect(Some("lanterns"), "0 1 0");
+        git(&watch, &["push", "-q", "origin", "lanterns"]);
+        git(&watch, &["switch", "--detach", "-q"]);
+        inspect(None, "0 0 0");
+        let meta = watch.join(".git");
+        std::fs::create_dir(meta.join("rebase-merge")).expect("rebase");
+        inspect(None, "0 0 1");
+        std::fs::remove_dir(meta.join("rebase-merge")).expect("finish rebase");
+        put(&watch, ".git/MERGE_HEAD", r.origin_main());
+        inspect(None, "0 0 1");
+    }
+}
