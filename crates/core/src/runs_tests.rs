@@ -65,9 +65,6 @@ fn reviewed(round: u8, verdict: Verdict) -> Event {
         issue: watch_12(),
         round,
         verdict,
-        size: None,
-        opened: None,
-        took_ms: None,
         failed: None,
         open: None,
     }

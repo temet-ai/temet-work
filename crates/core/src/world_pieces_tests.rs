@@ -43,6 +43,7 @@ fn a_split_waits_for_its_pieces_and_closes_once_after_the_plan_and_last_piece() 
             let event = if merge {
                 w.issues.get_mut(&issue(key)).unwrap().stage = Stage::Merging;
                 Event::Merged {
+                    commit: None,
                     issue: issue(key),
                     repo: None,
                 }
