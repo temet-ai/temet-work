@@ -1002,7 +1002,7 @@ fn with_no_daemon_the_page_is_blank_and_says_why_with_the_socket() {
 }
 
 #[test]
-fn a_stale_view_stays_on_the_page_with_a_notice_and_the_choices_stay() {
+fn a_stale_view_keeps_the_choices_and_only_a_missing_view_has_a_failure_notice() {
     let path = Path::new("/run/user/1000/temet-work.sock");
     let view = parse(CURRENT);
     let mut page = Project::blank(None);
@@ -1018,9 +1018,12 @@ fn a_stale_view_stays_on_the_page_with_a_notice_and_the_choices_stay() {
     show(&mut page, Some(&view), Some(&problem), path, NOW);
     assert!(!page.is_blank());
     assert_eq!(page.view().project.as_ref(), "unseen");
-    let notice = page.notice().expect("a notice");
-    assert_eq!(notice.intent, Intent::Warning);
-    assert_eq!(notice.lines[0].as_ref(), "no answer within 5 s");
+    assert!(page.notice().is_none());
+    assert!(notice(Some(&view), Some(&problem), path).is_none());
+    assert_eq!(
+        notice(None, Some(&problem), path).unwrap().title.as_ref(),
+        "No view from the daemon"
+    );
     assert_eq!(page.selected().map(|k| k.as_ref()), Some("unseen#1"));
     assert_eq!(page.grouping(), Grouping::Stage);
 

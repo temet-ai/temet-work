@@ -31,7 +31,26 @@ macro_rules! font {
     };
 }
 
-/// Every embedded file, by its path.
+const STATUS: &[(&str, &[u8])] = &[
+    (
+        "icons/status/rack.svg",
+        include_bytes!("../assets/icons/status/rack.svg"),
+    ),
+    (
+        "icons/status/tracker.svg",
+        include_bytes!("../assets/icons/status/tracker.svg"),
+    ),
+    (
+        "icons/status/account.svg",
+        include_bytes!("../assets/icons/status/account.svg"),
+    ),
+    (
+        "icons/status/machine.svg",
+        include_bytes!("../assets/icons/status/machine.svg"),
+    ),
+];
+
+/// The paired Blueprint icons by path.
 pub const FILES: &[(&str, &[u8])] = icons![
     "filter",
     "filter-keep",
@@ -92,6 +111,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         Ok(FILES
             .iter()
+            .chain(STATUS)
             .find(|(p, _)| *p == path)
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
@@ -99,6 +119,7 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(FILES
             .iter()
+            .chain(STATUS)
             .filter(|(p, _)| p.starts_with(path))
             .map(|(p, _)| SharedString::from(*p))
             .collect())

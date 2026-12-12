@@ -207,6 +207,14 @@ fn repeated_sync_errors_back_off_and_success_or_delivery_can_resume_them() {
     {
         assert!(synced(&mut part, &mut w, at));
         assert_eq!(part.retries[&ankh()], ((n + 1) as u32, at + delay));
+        assert_eq!(
+            part.tracker_reads(&w)[&ankh()]
+                .failed
+                .as_ref()
+                .unwrap()
+                .since_ms,
+            0
+        );
         assert!(!synced(&mut part, &mut w, at + delay - 1));
         if n > 0 {
             assert!(
@@ -234,6 +242,9 @@ fn repeated_sync_errors_back_off_and_success_or_delivery_can_resume_them() {
         at,
     );
     assert!(part.retries.is_empty());
+    let state = &part.tracker_reads(&w)[&ankh()];
+    assert!(state.failed.is_none());
+    assert_eq!(state.read_ms, Some(at));
     assert!(part.problem().is_none());
     assert!(
         !synced(&mut part, &mut w, at + 120_000),

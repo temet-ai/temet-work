@@ -704,6 +704,15 @@ fn a_rate_limit_holds_every_request_until_its_reset() {
     let first = wait(api.get("/repos/ankh-morpork/watch/issues")).expect_err("limited");
     assert_eq!(first.kind, Kind::RateLimit);
 
+    let api = Arc::new(api);
+    #[cfg(feature = "tracker")]
+    let tracker = crate::tracker::GitHub::on(Ok(api.clone()), None);
+    #[cfg(feature = "tracker")]
+    assert_eq!(
+        ::tracker::Tracker::held_until_ms(&tracker),
+        Some(T + 120_000)
+    );
+    assert_eq!(api.held_until_ms(), Some(T + 120_000));
     set(&clock, T + 60_000);
     let held = wait(api.get("/repos/ankh-morpork/watch/pulls")).expect_err("held");
     assert_eq!(held.kind, Kind::RateLimit);
@@ -713,6 +722,9 @@ fn a_rate_limit_holds_every_request_until_its_reset() {
     assert_eq!(fake.seen().len(), 1);
 
     set(&clock, T + 121_000);
+    assert_eq!(api.held_until_ms(), None);
+    #[cfg(feature = "tracker")]
+    assert_eq!(::tracker::Tracker::held_until_ms(&tracker), None);
     fake.json("/repos/ankh-morpork/watch/pulls", json!([]));
     assert_eq!(
         wait(api.get("/repos/ankh-morpork/watch/pulls")),

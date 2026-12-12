@@ -12,7 +12,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use futures_channel::{mpsc, oneshot};
-use gpui::{BackgroundExecutor, Context, EventEmitter, FutureExt, Task, Timeout};
+use gpui::{
+    AppContext, BackgroundExecutor, Context, Entity, EventEmitter, FutureExt, Task, Timeout,
+};
 use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
@@ -97,10 +99,18 @@ pub enum DaemonEvent {
     Reconnected,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Watch {
+    pub reading: bool,
+    pub last_read_ms: Option<u64>,
+    pub failed_ms: Option<u64>,
+}
+
 /// The daemon's state as the app last read it: what its summary and what the window follows
 /// say. Observers are notified only when what it holds changes, so a change sent again does not
 /// redraw the window.
 pub struct Daemon {
+    pub watch: Entity<Watch>,
     path: PathBuf,
     mirror: Mirror,
     view: Option<View>,
@@ -202,6 +212,10 @@ impl Daemon {
         });
         Self {
             path,
+            watch: cx.new(|_| Watch {
+                reading: true,
+                ..Watch::default()
+            }),
             mirror: Mirror::default(),
             view: None,
             problem: None,
@@ -244,7 +258,7 @@ impl Daemon {
 
     /// Asks the daemon to send `what` too (`on`), or no more of it, as soon as the connection
     /// is answered and on each new one. Asking for what is followed already asks nothing.
-    pub fn follow(&mut self, what: Followed, on: bool) {
+    pub fn follow(&mut self, what: Followed, on: bool, cx: &mut Context<Self>) {
         let changed = if on {
             self.wants.insert(what.clone())
         } else {
@@ -252,6 +266,10 @@ impl Daemon {
         };
         if changed {
             self.say(&what, on);
+            self.watch.update(cx, |watch, cx| {
+                watch.reading = true;
+                cx.notify();
+            });
         }
     }
 
@@ -312,6 +330,17 @@ impl Daemon {
                 (changed, Vec::new())
             }
         };
+        let now = crate::components::motion::clock::epoch_ms(cx);
+        self.watch.update(cx, |watch, cx| {
+            watch.reading = false;
+            if self.problem.is_some() {
+                watch.failed_ms = Some(now);
+            } else {
+                watch.failed_ms = None;
+                watch.last_read_ms = Some(now);
+            }
+            cx.notify();
+        });
         if !touched.is_empty() {
             cx.emit(DaemonEvent::Touched(touched));
         }

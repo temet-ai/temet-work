@@ -33,6 +33,9 @@ pub enum Key {
     Problems,
     /// What the machine file lists.
     Machine,
+    Machines,
+    Accounts,
+    Tracker(ProjectId),
     /// One project's summary.
     Project(ProjectId),
     /// One group.
@@ -259,6 +262,9 @@ pub enum Item {
     Problems(BTreeMap<String, String>),
     /// At [`Key::Machine`].
     Machine(Box<crate::machine::MachineView>),
+    Machines(Vec<crate::view::MachineLine>),
+    Accounts(Vec<crate::view::AccountLine>),
+    Tracker(ProjectId, crate::view::TrackerState),
     /// At [`Key::Project`].
     Project(Box<ProjectSummary>),
     /// At [`Key::Group`].
@@ -278,6 +284,9 @@ impl Item {
             Self::Daemon(_) => Key::Daemon,
             Self::Problems(_) => Key::Problems,
             Self::Machine(_) => Key::Machine,
+            Self::Machines(_) => Key::Machines,
+            Self::Accounts(_) => Key::Accounts,
+            Self::Tracker(id, _) => Key::Tracker(id.clone()),
             Self::Project(p) => Key::Project(p.project.id.clone()),
             Self::Group(g) => Key::Group(g.id.clone()),
             Self::Agent(a) => Key::Agent(a.id.clone()),
@@ -341,7 +350,12 @@ impl Snapshot {
         }));
         put(Item::Problems(view.problems.clone()));
         put(Item::Machine(view.machine.clone()));
+        put(Item::Machines(view.machines.clone()));
+        put(Item::Accounts(view.accounts.clone()));
         for project in &view.projects {
+            if let Some(state) = &project.tracker {
+                put(Item::Tracker(project.id.clone(), state.clone()));
+            }
             put(Item::Project(Box::new(summary(view, project))));
         }
         for group in &view.groups {
@@ -459,6 +473,8 @@ impl Snapshot {
     /// work, as the summary names them, and no decision but those that wait on a person.
     pub fn view(&self) -> View {
         let mut view = View {
+            machines: Vec::new(),
+            accounts: Vec::new(),
             projects: Vec::new(),
             milestones: Vec::new(),
             groups: Vec::new(),
@@ -492,9 +508,18 @@ impl Snapshot {
                     view.judged.outcomes = d.outcomes.clone();
                 }
                 Item::Problems(problems) => view.problems = problems.clone(),
+                Item::Machines(lines) => view.machines = lines.clone(),
+                Item::Accounts(lines) => view.accounts = lines.clone(),
+                Item::Tracker(..) => {}
                 Item::Machine(machine) => view.machine = machine.clone(),
                 Item::Project(p) => {
-                    view.projects.push(p.project.clone());
+                    let mut project = p.project.clone();
+                    if let Some(Item::Tracker(_, state)) =
+                        self.items.get(&Key::Tracker(project.id.clone()))
+                    {
+                        project.tracker = Some(state.clone());
+                    }
+                    view.projects.push(project);
                     view.milestones.extend(p.milestones.iter().cloned());
                     for d in &p.waiting {
                         decisions.insert(d.id, d.clone());
@@ -641,7 +666,10 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
         .cloned()
         .collect();
     ProjectSummary {
-        project: project.clone(),
+        project: Project {
+            tracker: None,
+            ..project.clone()
+        },
         stages,
         milestones: view
             .milestones
@@ -689,10 +717,13 @@ impl Following {
         match key {
             Key::Daemon
             | Key::Problems
+            | Key::Machines
+            | Key::Accounts
             | Key::Machine
             | Key::Project(_)
             | Key::Group(_)
             | Key::Agent(_) => true,
+            Key::Tracker(id) => self.follows_project(id),
             Key::Issue(id) => self.projects.iter().any(|p| p.0 == project_of(id)),
             Key::Detail(id) => self.issues.contains(id),
         }

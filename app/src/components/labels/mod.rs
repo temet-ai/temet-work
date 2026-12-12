@@ -11,6 +11,7 @@ pub mod spans;
 pub mod stage_square;
 pub mod stage_tag;
 pub mod state_mark;
+pub mod status_icon;
 pub mod status_tag;
 pub mod tag;
 pub mod text;

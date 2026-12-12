@@ -111,7 +111,7 @@ fn main() {
                     page.update(cx, |page, _| {
                         page.set_follow(move |what, on, cx| {
                             if let Some(daemon) = followed.upgrade() {
-                                daemon.update(cx, |d, _| d.follow(what, on));
+                                daemon.update(cx, |d, cx| d.follow(what, on, cx));
                             }
                         })
                     });

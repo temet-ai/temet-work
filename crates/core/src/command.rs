@@ -917,6 +917,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         send: bool,
     },
+    /// A person asks for the project's tracker to be read now.
+    ReadTracker { project: ProjectId },
     /// A person holds the daemon: nothing new starts, and agents at work finish
     /// their turn ([`World::held`]).
     Hold,
@@ -1256,6 +1258,7 @@ impl Command {
             | Self::Offerings
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
+            | Self::ReadTracker { .. }
             | Self::Hold
             | Self::Changes { .. }
             | Self::Emit { .. }
@@ -3160,6 +3163,22 @@ impl World {
                     role: at,
                     key: bound,
                     by: who,
+                }
+            }
+            Command::ReadTracker { project } => {
+                if let Some(by) = by {
+                    return Err(format!("read-tracker is a person's: {by} is an agent"));
+                }
+                let p = self
+                    .projects
+                    .get(project)
+                    .filter(|p| !p.leaving)
+                    .ok_or_else(|| format!("unknown project {project}"))?;
+                if p.tracker.is_empty() {
+                    return Err(format!("{project} has no tracker"));
+                }
+                Event::TrackerReadAsked {
+                    project: project.clone(),
                 }
             }
             Command::Hold => {
@@ -5921,6 +5940,34 @@ mod plan_settings {
                     .is_err_and(|e| e.contains("nothing to unset"))
             );
         }
+    }
+
+    #[test]
+    fn a_person_can_ask_for_a_configured_projects_tracker() {
+        let mut w = refining();
+        let project = ProjectId::new("ankh");
+        let ask = Command::ReadTracker {
+            project: project.clone(),
+        };
+        assert_eq!(
+            w.events(None, &ask),
+            Ok(vec![Event::TrackerReadAsked {
+                project: project.clone()
+            }])
+        );
+        assert!(
+            w.events(Some(&AgentId::new("vimes")), &ask)
+                .unwrap_err()
+                .contains("vimes is an agent")
+        );
+        w.projects.get_mut(&project).unwrap().tracker.clear();
+        assert!(w.events(None, &ask).unwrap_err().contains("no tracker"));
+        w.projects.clear();
+        assert!(
+            w.events(None, &ask)
+                .unwrap_err()
+                .contains("unknown project")
+        );
     }
 
     #[test]

@@ -443,6 +443,12 @@ fn tools() -> Vec<Tool> {
             }, "required": ["issue"]}),
         },
         Tool {
+            name: "read_tracker",
+            description: "Ask for the project's tracker to be read now. Refused from an agent.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": {"type": "string"}}, "required": ["project"]}),
+        },
+        Tool {
             name: "hold",
             description: "A person's: hold the daemon. No issue is taken for refining and no investigation starts. An issue with nothing merged gets no new agent, fix, review round or merge, and its agents are not reminded; agents at work finish their turn. An issue with a pull request merged still finishes: it merges the rest and is closed. The hold is in the event log, so it outlasts a restart. Refused from an agent.",
             acts: true,
@@ -1143,6 +1149,9 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 .transpose()?,
             send: args.get("send").and_then(Value::as_bool).unwrap_or(false),
         },
+        "read_tracker" => Command::ReadTracker {
+            project: ProjectId::new(text(args, "project")?),
+        },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
         "project" | "group" | "agent" => machine(name, args)?,
@@ -1428,7 +1437,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 57);
+        assert_eq!(names(Level::Act).len(), 58);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1891,7 +1900,19 @@ mod tests {
         call(Level::Act, "resume", json!({}), &mut sent);
         let commands: Vec<_> = sent.iter().map(|r| r.command.clone()).collect();
         assert_eq!(commands, [Command::Hold, Command::Resume]);
-        for name in ["hold", "resume"] {
+        call(
+            Level::Act,
+            "read_tracker",
+            json!({"project":"watch"}),
+            &mut sent,
+        );
+        assert_eq!(
+            sent[2].command,
+            Command::ReadTracker {
+                project: ProjectId::new("watch")
+            }
+        );
+        for name in ["hold", "resume", "read_tracker"] {
             assert!(names(Level::Act).contains(&name.to_string()));
             assert!(!names(Level::Read).contains(&name.to_string()));
         }

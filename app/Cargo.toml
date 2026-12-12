@@ -69,6 +69,10 @@ required-features = ["shots"]
 name = "parts"
 required-features = ["shots"]
 
+[[test]]
+name = "status"
+required-features = ["shots"]
+
 [dev-dependencies]
 # gpui's fake clock and test app (`TestAppContext`), so the tests wait no real second and
 # open no window.

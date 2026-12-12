@@ -59,6 +59,18 @@ before launch accounting began. The migration keeps that number in the
 `launch_safety` record of `kept store`, or a null value if it cannot establish
 the boundary. The record stays in the database and contains no session text.
 
+The daemon records a request to read a tracker with its project id. A request can
+bring the next sync forward. The view includes the last successful read time, any
+current failure and when it began, whether a read is running and when a rate limit
+lifts. A window follows these details for the selected project.
+
+The view also sends machine names, build slots and the issue ids holding them,
+disk limits, free bytes and the time of the last disk reading. The window shows
+a machine as reached for three minutes after that answer. Account entries include
+the runtime, machine, configured account name, failure line and retry time, and
+how many agents are waiting on a limit with their next recovery time. The daemon
+keeps the tracker and disk readings in memory.
+
 ## Credential markers in agent text
 
 Before the daemon logs an agent's words, it replaces recognized GitHub tokens,

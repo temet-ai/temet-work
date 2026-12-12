@@ -34,6 +34,7 @@ struct TipState {
 pub struct Tooltip {
     id: ElementId,
     content: SharedString,
+    detail: Option<SharedString>,
     placement: Placement,
     compact: bool,
     is_open: Option<bool>,
@@ -47,11 +48,18 @@ impl Tooltip {
         Self {
             id: id.into(),
             content: content.into(),
+            detail: None,
             placement: Placement::Top,
             compact: false,
             is_open: None,
             child: None,
         }
+    }
+
+    /// A second line in the code face, aligned above the trigger's right edge.
+    pub fn detail(mut self, text: impl Into<SharedString>) -> Self {
+        self.detail = Some(text.into());
+        self
     }
 
     /// The side of the trigger it opens on; top when left out.
@@ -236,12 +244,36 @@ impl RenderOnce for Tooltip {
                         point(gap, Pixels::ZERO),
                     ),
                 };
-                let tip = bubble(self.content, self.placement, self.compact, window, cx);
+                let (tip, anchor, corner) = if let Some(detail) = self.detail {
+                    let tip = overlay_edge(div(), cx)
+                        .flex()
+                        .flex_col()
+                        .bg(colour::raised(cx))
+                        .rounded(shape::radius(cx))
+                        .p(space::s4(cx))
+                        .text_size(crate::theme::text::small(cx))
+                        .text_color(colour::text(cx))
+                        .whitespace_nowrap()
+                        .child(self.content)
+                        .child(
+                            crate::components::look::code(div(), cx)
+                                .text_color(colour::muted(cx))
+                                .child(detail),
+                        );
+                    (tip, gpui::Anchor::BottomRight, gpui::Anchor::TopRight)
+                } else {
+                    (
+                        bubble(self.content, self.placement, self.compact, window, cx),
+                        anchor,
+                        corner,
+                    )
+                };
                 Some(deferred(
                     anchored()
                         .attach(bounds, corner)
                         .anchor(anchor)
                         .offset(offset)
+                        .snap_to_window()
                         .child(tip),
                 ))
             }

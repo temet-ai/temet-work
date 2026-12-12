@@ -393,6 +393,21 @@ pub mod colour {
 
     use super::{Active, Intent, active, c, is_light, mixed};
 
+    pub fn status(cx: &App, lamp: crate::components::motion::lights::Colour) -> Hsla {
+        use crate::components::motion::lights::Colour::*;
+        let t = active(cx);
+        c(match lamp {
+            Green => t.status_green,
+            Blue => t.status_blue,
+            Red => t.status_red,
+            Amber => t.status_amber,
+            Body => t.status_body,
+            Off => t.status_off,
+            Cut => t.status_cut,
+            Unlit => t.status_unlit,
+        })
+    }
+
     /// A stage's colour token, in the theme in force.
     pub fn hue(cx: &App, hue: super::Hue) -> Hsla {
         use super::Hue;

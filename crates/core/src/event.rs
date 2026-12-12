@@ -555,9 +555,13 @@ pub enum Event {
         probe: Option<crate::outage::Probe>,
     },
     /// A terminal start reserved before its external work begins.
-    LaunchPending { agent: AgentId },
+    LaunchPending {
+        agent: AgentId,
+    },
     /// A terminal start or cancellation has a definite outcome.
-    LaunchSettled { agent: AgentId },
+    LaunchSettled {
+        agent: AgentId,
+    },
     /// The one start admitted to test a failing account after its cooldown.
     AccountProbe {
         /// The failing account.
@@ -576,7 +580,9 @@ pub enum Event {
         window: serde_json::Value,
     },
     /// A person asks to start an ended agent's session again.
-    AgentResumeAsked { agent: AgentId },
+    AgentResumeAsked {
+        agent: AgentId,
+    },
     /// An agent is resumed at a person's request and stays under their control.
     AgentByPerson {
         /// The agent resumed at a person's request.
@@ -982,6 +988,9 @@ pub enum Event {
     Retried {
         /// The issue.
         issue: IssueId,
+    },
+    TrackerReadAsked {
+        project: ProjectId,
     },
     /// A person held the daemon, with `temet-work hold` or by starting it with
     /// `temet-workd --hold`: nothing new starts until a person resumes it
@@ -1691,6 +1700,7 @@ kinds!(
     Deployed,
     Verified,
     Retried,
+    TrackerReadAsked,
     Held,
     Resumed,
     MilestoneRunSet,

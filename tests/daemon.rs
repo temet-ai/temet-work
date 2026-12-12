@@ -2295,10 +2295,8 @@ fn status_json_prints_the_view() {
     let out = client.join().expect("client");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let view: temet_work_core::View = serde_json::from_slice(&out.stdout).expect("a view");
-    assert_eq!(
-        view,
-        temet_work_core::View::new(host.world(), host.problems())
-    );
+    assert_eq!(view, host.view());
+    assert_eq!(view.projects[0].tracker.as_ref().unwrap().read_ms, Some(0));
     assert_eq!(view.issues[0].id, "ankh#1");
 }
 
@@ -2365,8 +2363,8 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
     };
     assert_eq!(
         changes.len(),
-        23,
-        "daemon, problems, machine and a line per project"
+        25,
+        "daemon, problems, machine file, machines, accounts and a line per project"
     );
 }
 

@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::components::look::{box_of, type_of};
 use crate::theme::look::{self, State};
-use crate::theme::{size, space};
+use crate::theme::space;
 
 #[derive(IntoElement, Default)]
 pub struct StatusBar {
@@ -42,10 +42,8 @@ impl RenderOnce for StatusBar {
         let side = |items: Vec<AnyElement>| {
             div()
                 .flex()
-                .flex_wrap()
                 .items_center()
-                .gap_x(space::s6(cx))
-                .gap_y(space::s1(cx))
+                .gap(space::s1(cx))
                 .min_w_0()
                 .children(
                     items
@@ -59,9 +57,9 @@ impl RenderOnce for StatusBar {
             .flex_none()
             .items_center()
             .justify_between()
-            .gap(space::s6(cx))
+            .gap(space::s1(cx))
             .w_full()
-            .min_h(size::row_side(cx))
+            .h(bar.height)
             .child(side(self.start))
             .child(side(self.end))
     }

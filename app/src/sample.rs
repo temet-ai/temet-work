@@ -23,7 +23,53 @@ pub const NOW_MS: u64 = 1_795_872_600_000;
 pub fn view() -> View {
     let mut view: View = serde_json::from_str(SAMPLE_VIEW).expect("the sample view parses");
     view.machine = Box::new(machine());
+    status(&mut view, NOW_MS, false);
     view
+}
+
+pub fn status(view: &mut View, now: u64, full: bool) {
+    use temet_work_core::view::{AccountLine, MachineLine, TrackerState};
+    view.as_of_ms = Some(now - 60_000);
+    view.problems.remove("tracker");
+    let ankh = MachineId::new("ankh");
+    view.machines = vec![
+        MachineLine {
+            name: ankh.clone(),
+            slots: Some(if full { 2 } else { 4 }),
+            holders: vec![
+                "ankh-morpork/watch#12".into(),
+                "ankh-morpork/watch#14".into(),
+            ],
+            disk_limit_gb: Some(20),
+            disk_free_bytes: Some(32_000_000_000),
+            answered_ms: Some(now - 15_000),
+            reached: true,
+        },
+        MachineLine {
+            name: MachineId::new("morpork"),
+            slots: Some(2),
+            holders: vec![],
+            disk_limit_gb: Some(20),
+            disk_free_bytes: Some(14_500_000_000),
+            answered_ms: Some(now - if full { 300_000 } else { 30_000 }),
+            reached: !full,
+        },
+    ];
+    view.accounts = vec![AccountLine {
+        account: temet_work_core::model::Account::of("hex", ankh),
+        failing: None,
+        waiting: 0,
+        next_continue_ms: None,
+        recovering: false,
+    }];
+    for project in &mut view.projects {
+        if project.tracker_name.is_some() {
+            project.tracker = Some(TrackerState {
+                read_ms: Some(now - 60_000),
+                ..Default::default()
+            });
+        }
+    }
 }
 
 /// What the sample's machine file lists: three projects, two groups and three agents, one of

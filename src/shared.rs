@@ -338,7 +338,8 @@ impl Shared {
                 ));
             }
         }
-        if let Command::BuildCases { project }
+        if let Command::ReadTracker { project }
+        | Command::BuildCases { project }
         | Command::Emit { project, .. }
         | Command::RunMilestone { project, .. }
         | Command::PauseMilestone { project, .. }

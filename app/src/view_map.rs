@@ -1230,7 +1230,21 @@ pub fn project_view_with(
         groups: agent_groups(view, id, now_ms),
         milestones,
         details,
-        daemon: daemon(view, now_ms),
+        daemon: DaemonView {
+            status: crate::composites::daemon::status_items::StatusData {
+                accounts: view.accounts.clone(),
+                machines: view.machines.clone(),
+                tracker: shown
+                    .tracker
+                    .clone()
+                    .map(|t| (shown.id.clone(), t, shown.channel)),
+                watch: crate::daemon::Watch {
+                    last_read_ms: view.as_of_ms,
+                    ..Default::default()
+                },
+            },
+            ..daemon(view, now_ms)
+        },
         machine: (*view.machine).clone(),
     })
 }
@@ -1262,6 +1276,7 @@ pub fn clock(at_ms: u64) -> SharedString {
 fn daemon(view: &View, now_ms: u64) -> DaemonView {
     let agents: Vec<&Agent> = running(view).filter(|a| !a.stopped_by_person).collect();
     DaemonView {
+        status: Default::default(),
         answering: true,
         held: view.held,
         held_since: view.held.then_some(view.held_since).flatten().map(clock),
@@ -1278,9 +1293,7 @@ fn daemon(view: &View, now_ms: u64) -> DaemonView {
     }
 }
 
-/// What to tell the person about the daemon's last answer, or `None` when the view is current:
-/// with no view, the problem's text and the socket's path, or that the daemon has not answered
-/// yet; with a view and a problem, that the view is stale, with the problem's text.
+/// The notice when no view or no project is available.
 pub fn notice(view: Option<&View>, problem: Option<&DaemonProblem>, path: &Path) -> Option<Notice> {
     let socket = s(format!("Socket: {}", path.display()));
     match (view, problem) {
@@ -1289,12 +1302,7 @@ pub fn notice(view: Option<&View>, problem: Option<&DaemonProblem>, path: &Path)
             title: s("The daemon has no projects"),
             lines: vec![socket],
         }),
-        (Some(_), None) => None,
-        (Some(_), Some(problem)) => Some(Notice {
-            intent: Intent::Warning,
-            title: s("This view is out of date"),
-            lines: vec![s(problem.to_string()), socket],
-        }),
+        (Some(_), _) => None,
         (None, Some(problem)) => Some(Notice {
             intent: Intent::Danger,
             title: s("No view from the daemon"),
@@ -1338,6 +1346,9 @@ pub fn show_with(
             let chosen = chosen.map(|id| ProjectId::new(id.to_string()));
             project_view_with(view, chosen.as_ref(), now_ms, &counts).map(|mut mapped| {
                 mapped.daemon.answering = answering;
+                if !answering {
+                    mapped.daemon.status.watch.failed_ms = Some(now_ms);
+                }
                 mapped
             })
         }
@@ -1353,6 +1364,7 @@ pub fn show_with(
 
 /// [`show_with`] for the daemon entity's current state, at the clock's time.
 pub fn sync(page: &mut Project, daemon: &Daemon) {
+    page.set_watch(daemon.watch.clone());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));

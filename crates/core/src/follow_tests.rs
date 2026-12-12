@@ -204,6 +204,58 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
     );
 }
 
+#[test]
+fn a_tracker_read_changes_one_item_only_for_the_followed_project() {
+    use crate::view::{ReadFailure, TrackerState};
+    let (w, _) = World::replay(&events());
+    let id = ProjectId::new("watch");
+    let read = TrackerState {
+        read_ms: Some(500),
+        failed: Some(ReadFailure {
+            why: "clacks down".into(),
+            since_ms: 600,
+        }),
+        held_until_ms: Some(900),
+        reading: false,
+    };
+    let snapshot = |state| {
+        let reads = [(id.clone(), state)].into();
+        Snapshot::of(&View::with_tracker_reads(&w, &BTreeMap::new(), &reads), 1)
+    };
+    let before = snapshot(read.clone());
+    let mut following = Following::default();
+    following.follow(&Followed::Project(ProjectId::new("guild")));
+    let after = snapshot(TrackerState {
+        read_ms: Some(901),
+        ..Default::default()
+    });
+    assert!(
+        before
+            .heard_by(&following)
+            .diff(&after.heard_by(&following))
+            .is_empty()
+    );
+    following.follow(&Followed::Project(id.clone()));
+    let sent = before.heard_by(&following);
+    assert_eq!(
+        sent.view()
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .tracker
+            .as_ref(),
+        Some(&read)
+    );
+    assert_eq!(
+        sent.diff(&after.heard_by(&following))
+            .iter()
+            .map(Change::key)
+            .collect::<Vec<_>>(),
+        [Key::Tracker(id)]
+    );
+}
+
 fn view_after_vimes_is_blocked() -> View {
     view(&[blocked()])
 }
