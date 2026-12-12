@@ -290,13 +290,16 @@ rows in the database or event log. Its payloads omit the sender's credentials, c
 arguments, record values, message text and raw service errors. The command's existing
 direct reply and mirror status remain available through their usual request paths.
 
-An issue's workflow (`set_workflow`, `docs/commands.md`) is stored in the database, one row per
-issue in `temet_work.workflows`, as a person or an outside client last set it: its stages as
-the client sent them, at most 64 KiB of JSON, whatever they hold (a stage's prompt text among
-it); whether the planner wrote them; whether the workflow runs; the name of the stage it stops
-after, when the client gave one; and when the client made the change. Each set is also an event
-in the event log, with the same record. The core reads none of the stages. A later set replaces
-the row, and nothing deletes it. Every daemon on the database loads every issue's workflow,
+The daemon keeps one row per issue in `temet_work.workflows` for each workflow set
+through `set_workflow`. The row holds the checked stage list (at most 64 KiB of JSON)
+or `null`, whether the planner wrote it, whether it runs, its optional stop and the
+time of the change. Stages can contain stable keys, briefs, reviewer and model
+settings, tool names, machine names and commands to run or check. The daemon
+updates references to renamed stages and drops `renamed_from` before storage.
+A later set replaces the row. Older rows can contain unchecked JSON, including
+prompt text, which stays readable until the list is replaced or cleared. Each
+accepted set also writes the whole record to the event log. Replacing or clearing
+the list leaves those events intact. Every daemon on the database loads every issue's workflow,
 done or open, and keeps it in memory. It goes to whoever sends `workflow` on the daemon's
 socket, through `temet-work relay` or over TCP with the token, and to every client that follows
 the view (`watch`) when it is set. An experiment's stages variant is given in the answer to

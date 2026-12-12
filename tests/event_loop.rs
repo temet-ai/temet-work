@@ -871,7 +871,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
     let mut follower = watch(&at);
     let stages = || {
         Some(vec![
-            serde_json::json!({"key": "plan", "prompt": "Sam Vimes plans"}),
+            serde_json::json!({"name": "plan", "brief": "Sam Vimes plans"}),
         ])
     };
     let set = |runs: bool, at_ms: u64| Command::SetWorkflow {
@@ -894,7 +894,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
     );
     let kept = IssueWorkflow {
         issue: six.clone(),
-        stages: stages(),
+        stages: stages().map(temet_work_core::model::WorkflowStages::from_values),
         planned: true,
         runs: true,
         until: None,

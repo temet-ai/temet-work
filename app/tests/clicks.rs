@@ -2957,7 +2957,7 @@ fn stages_switch_sends_set_workflow_turned_over_and_a_refusal_puts_it_back() {
             },
         ] => {
             assert_eq!(issue, &kept.issue);
-            assert_eq!(stages, &kept.stages);
+            assert_eq!(stages, &kept.stages.as_ref().map(|s| s.to_values()));
             assert!(!runs && until.is_none(), "runs turned over");
             assert_eq!(*expect, Some(kept.at_ms), "expect is the at_ms read");
             assert!(*at_ms > kept.at_ms);
@@ -3082,7 +3082,7 @@ fn stage_editor_keeps_workflow_fields_debounces_typing_and_serializes_writes() {
     );
     let first = answer(vcx, &held, Ok("kept"));
     let kept = sample::stages_workflow();
-    let mut wanted = kept.stages.clone().expect("stages");
+    let mut wanted = kept.stages.as_ref().expect("stages").to_values();
     wanted[2]["model"] = serde_json::json!("opus");
     let at = match first {
         Command::SetWorkflow {
@@ -3130,7 +3130,7 @@ fn stage_editor_keeps_workflow_fields_debounces_typing_and_serializes_writes() {
     );
     change(vcx, "model", "opus", false);
     let after_refusal = answer(vcx, &held, Ok("kept"));
-    let mut reread = kept.stages.clone().expect("stages");
+    let mut reread = kept.stages.as_ref().expect("stages").to_values();
     reread[2]["model"] = serde_json::json!("opus");
     assert!(
         matches!(after_refusal,

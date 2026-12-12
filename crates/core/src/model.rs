@@ -2267,16 +2267,81 @@ impl Note {
     }
 }
 
-/// An issue's workflow, as a person or an outside client set it last
-/// (`set_workflow`): its stages, and whether it runs. The core keeps the stages
-/// as they came and reads none of them.
+/// Validated issue stages or the original value from a historical record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkflowStages {
+    Checked(Vec<crate::flow::Stage>),
+    Legacy(serde_json::Value),
+}
+
+impl WorkflowStages {
+    pub fn checked(&self) -> Option<&[crate::flow::Stage]> {
+        match self {
+            Self::Checked(stages) => Some(stages),
+            Self::Legacy(_) => None,
+        }
+    }
+
+    pub fn legacy(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Legacy(raw) => Some(raw),
+            Self::Checked(_) => None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Checked(stages) => stages.is_empty(),
+            Self::Legacy(raw) => raw.as_array().is_none_or(Vec::is_empty),
+        }
+    }
+
+    pub fn to_values(&self) -> Vec<serde_json::Value> {
+        match self {
+            Self::Checked(stages) => stages.iter().map(crate::flow::Stage::to_value).collect(),
+            Self::Legacy(raw) => raw.as_array().cloned().unwrap_or_default(),
+        }
+    }
+
+    pub fn from_values(values: Vec<serde_json::Value>) -> Self {
+        use crate::flow::workflow::{check_workflow, decode_workflow_input};
+        if let Ok(inputs) = decode_workflow_input(&values, false) {
+            let mut stages: Vec<_> = inputs.into_iter().map(|i| i.stage).collect();
+            if check_workflow(&mut stages).is_ok() {
+                return Self::Checked(stages);
+            }
+        }
+        Self::Legacy(serde_json::Value::Array(values))
+    }
+}
+
+impl serde::Serialize for WorkflowStages {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Checked(stages) => {
+                serializer.collect_seq(stages.iter().map(crate::flow::Stage::to_value))
+            }
+            Self::Legacy(raw) => raw.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for WorkflowStages {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Array(values) => Self::from_values(values),
+            raw => Self::Legacy(raw),
+        })
+    }
+}
+
+/// An issue's stages, run settings and version.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IssueWorkflow {
     /// The issue.
     pub issue: IssueId,
-    /// The workflow's stages, a JSON list as the client sent it; none when
-    /// the issue follows its project's workflow.
-    pub stages: Option<Vec<serde_json::Value>>,
+    /// The issue's own stages, if set.
+    pub stages: Option<WorkflowStages>,
     /// Whether the planner wrote them.
     #[serde(default)]
     pub planned: bool,

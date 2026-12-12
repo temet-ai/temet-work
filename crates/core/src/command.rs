@@ -395,8 +395,7 @@ pub enum Command {
     SetWorkflow {
         /// The issue.
         issue: IssueId,
-        /// The workflow's stages, a JSON list the core keeps as it came; none
-        /// when the issue follows its project's workflow.
+        /// The submitted stage list, or none to clear the issue's stages.
         stages: Option<Vec<serde_json::Value>>,
         /// Whether the planner wrote them.
         #[serde(default)]

@@ -339,9 +339,9 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
     }
     let workflow = model::IssueWorkflow {
         issue: watch_12(),
-        stages: Some(vec![
-            serde_json::json!({"key":"implement", "unknown":{"keep":true}}),
-        ]),
+        stages: Some(model::WorkflowStages::Legacy(serde_json::json!([
+            {"key":"implement", "unknown":{"keep":true}}
+        ]))),
         planned: true,
         runs: true,
         until: Some("implement".into()),
@@ -453,7 +453,10 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
     let workflow_set = |expect| Command::SetWorkflow {
         force: false,
         issue: watch_12(),
-        stages: workflow.stages.clone(),
+        stages: workflow
+            .stages
+            .as_ref()
+            .map(model::WorkflowStages::to_values),
         planned: true,
         runs: true,
         until: workflow.until.clone(),

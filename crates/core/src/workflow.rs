@@ -1,11 +1,11 @@
-//! An issue's workflow, kept by the daemon as one copy: its stages, whether it
-//! runs and the stage it stops after (`until`). A person or an outside client
-//! sets it; the core keeps the stages as they came and reads none of them.
+//! Reading and validating issue workflows.
 
 use crate::command::Command;
+use crate::flow::workflow::{Input, check_workflow, decode_workflow_input};
 use crate::ids::{IssueId, ProjectId};
-use crate::model::{IssueWorkflow, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS};
+use crate::model::{IssueWorkflow, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS, WorkflowStages};
 use crate::world::World;
+use std::collections::BTreeMap;
 
 /// Why a `workflow` read naming `issue` or `project` is refused: it names
 /// both or neither.
@@ -17,7 +17,147 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
     }
 }
 
+fn check_size(stages: &impl serde::Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec(stages).map_err(|e| e.to_string())?.len();
+    if bytes > WORKFLOW_BYTES {
+        return Err(format!(
+            "an issue's workflow stages take at most {WORKFLOW_BYTES} bytes as JSON, \
+             and these take {bytes}"
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Baseline {
+    names: BTreeMap<String, Vec<usize>>,
+    keys: BTreeMap<String, Vec<usize>>,
+    stages: Vec<String>,
+}
+
+impl Baseline {
+    fn add(&mut self, name: &str, key: Option<&str>) {
+        let index = self.stages.len();
+        self.names.entry(name.into()).or_default().push(index);
+        self.keys
+            .entry(key.unwrap_or(name).into())
+            .or_default()
+            .push(index);
+        self.stages.push(name.into());
+    }
+
+    fn from_saved(saved: &WorkflowStages) -> Self {
+        let mut baseline = Self::default();
+        match saved {
+            WorkflowStages::Checked(stages) => {
+                for stage in stages {
+                    baseline.add(&stage.name, stage.key.as_deref());
+                }
+            }
+            WorkflowStages::Legacy(raw) => {
+                for item in raw.as_array().into_iter().flatten() {
+                    let text = |k: &str| {
+                        item.get(k)
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                    };
+                    let key = text("key");
+                    if let Some(name) = text("name").or(key) {
+                        baseline.add(name, key);
+                    }
+                }
+            }
+        }
+        baseline
+    }
+
+    fn renames(&self, inputs: &[Input]) -> Result<BTreeMap<String, String>, String> {
+        let mut claimed = BTreeMap::new();
+        let mut renames = BTreeMap::new();
+        for input in inputs {
+            let name = &input.stage.name;
+            let unique =
+                |entries: Option<&Vec<usize>>, field: &str| match entries.map(Vec::as_slice) {
+                    Some([i]) => Ok(Some(*i)),
+                    None => Ok(None),
+                    _ => Err(format!("{name}: ambiguous {field}")),
+                };
+            let key = input.stage.key.as_ref();
+            let keyed = unique(key.and_then(|k| self.keys.get(k)), "key")?;
+            if let (Some(key), Some(i)) = (key, keyed)
+                && self
+                    .names
+                    .get(key)
+                    .is_some_and(|indices| indices.as_slice() != [i])
+            {
+                return Err(format!("{name}: ambiguous key {key:?}"));
+            }
+            let (index, field) = if let Some(old) = &input.renamed_from {
+                let i = unique(self.names.get(old), "renamed_from")?
+                    .ok_or_else(|| format!("{name}: renamed_from names unknown stage {old:?}"))?;
+                if keyed.is_some_and(|k| k != i) {
+                    return Err(format!(
+                        "{name}: key and renamed_from name different stages"
+                    ));
+                }
+                (i, "renamed_from")
+            } else if let Some(i) = keyed {
+                (i, "key")
+            } else if let Some(i) = unique(self.names.get(name), "name")? {
+                (i, "name")
+            } else {
+                continue;
+            };
+            let old = &self.stages[index];
+            if let Some((other, previous)) = claimed.insert(old, (name, field)) {
+                return Err(format!(
+                    "{name} ({field}) and {other} ({previous}) both match stage {old:?}"
+                ));
+            }
+            if old != name {
+                if self.names[old].len() != 1 {
+                    return Err(format!(
+                        "{name}: {field} matches ambiguous prior name {old:?}"
+                    ));
+                }
+                renames.insert(old.clone(), name.clone());
+            }
+        }
+        Ok(renames)
+    }
+}
+
 impl World {
+    fn workflow_stages(
+        &self,
+        issue: &IssueId,
+        raw: &[serde_json::Value],
+    ) -> Result<WorkflowStages, String> {
+        let inputs = decode_workflow_input(raw, true)?;
+        let baseline = match self.workflows.get(issue).and_then(|w| w.stages.as_ref()) {
+            Some(saved) => Baseline::from_saved(saved),
+            None => {
+                let mut baseline = Baseline::default();
+                for stage in self.project_flow(&issue.project).stages {
+                    baseline.add(&stage.name, stage.key.as_deref());
+                }
+                baseline
+            }
+        };
+        let renames = baseline.renames(&inputs)?;
+        let mut stages: Vec<_> = inputs.into_iter().map(|i| i.stage).collect();
+        if !renames.is_empty() {
+            let mut remaining = WORKFLOW_BYTES;
+            for stage in &mut stages {
+                stage.rename_targets(&renames, &mut remaining)?;
+            }
+        }
+        check_workflow(&mut stages)?;
+        let checked = WorkflowStages::Checked(stages);
+        check_size(&checked)?;
+        Ok(checked)
+    }
+
     /// Builds the next workflow after the command's version is checked.
     pub(crate) fn checked_workflow(&self, command: &Command) -> Result<IssueWorkflow, String> {
         let Command::SetWorkflow {
@@ -33,24 +173,6 @@ impl World {
         else {
             return Err(format!("{} is not set_workflow", command.name()));
         };
-        if let Some(stages) = stages {
-            let bytes = serde_json::to_string(stages).map_or(0, |s| s.len());
-            if bytes > WORKFLOW_BYTES {
-                return Err(format!(
-                    "an issue's workflow stages take at most {WORKFLOW_BYTES} bytes as JSON, \
-                     and these take {bytes}"
-                ));
-            }
-        }
-        if let Some(until) = until {
-            let chars = until.chars().count();
-            if chars == 0 || chars > WORKFLOW_UNTIL_CHARS {
-                return Err(format!(
-                    "an issue's workflow stops after a stage named in 1 to \
-                     {WORKFLOW_UNTIL_CHARS} characters, and the until of {issue} has {chars}"
-                ));
-            }
-        }
         if *at_ms == 0 {
             return Err(format!(
                 "a workflow is set at a time after 1970: the set of {issue} says at_ms 0"
@@ -66,9 +188,24 @@ impl World {
         } else {
             *at_ms
         };
+        if let Some(raw) = stages {
+            check_size(raw)?;
+        }
+        if let Some(until) = until {
+            let chars = until.chars().count();
+            if chars == 0 || chars > WORKFLOW_UNTIL_CHARS {
+                return Err(format!(
+                    "an issue's workflow stops after a stage named in 1 to \
+                     {WORKFLOW_UNTIL_CHARS} characters, and the until of {issue} has {chars}"
+                ));
+            }
+        }
         Ok(IssueWorkflow {
             issue: issue.clone(),
-            stages: stages.clone(),
+            stages: stages
+                .as_deref()
+                .map(|raw| self.workflow_stages(issue, raw))
+                .transpose()?,
             planned: *planned,
             runs: *runs,
             until: until.clone(),
@@ -94,7 +231,10 @@ impl World {
             .map(|w| {
                 let mut w = w.clone();
                 if w.stages.is_none() {
-                    w.stages = self.experiment_stages(&w.issue).cloned();
+                    w.stages = self
+                        .experiment_stages(&w.issue)
+                        .cloned()
+                        .map(WorkflowStages::from_values);
                 }
                 (w.issue.clone(), w)
             })
@@ -109,7 +249,7 @@ impl World {
                         id.clone(),
                         IssueWorkflow {
                             issue: id.clone(),
-                            stages: Some(stages.clone()),
+                            stages: Some(WorkflowStages::from_values(stages.clone())),
                             planned: false,
                             runs: false,
                             until: None,
