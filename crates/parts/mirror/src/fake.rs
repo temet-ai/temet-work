@@ -133,6 +133,28 @@ impl FakeMirror {
             .insert(repo.to_lowercase(), result);
     }
 
+    /// Supplies pull candidates with their merge and closure times in milliseconds.
+    pub fn set_dated_pulls(
+        &self,
+        repo: &str,
+        now_ms: u64,
+        candidates: Vec<(PullRow, Option<u64>, Option<u64>)>,
+    ) {
+        let cutoff = now_ms.saturating_sub(7 * 86_400_000);
+        let rows = candidates
+            .into_iter()
+            .filter_map(|(row, merged, closed)| {
+                let at = if row.state == "merged" {
+                    merged
+                } else {
+                    closed
+                };
+                (row.state == "open" || at.is_some_and(|time| time >= cutoff)).then_some(row)
+            })
+            .collect();
+        self.set_recent_pulls(repo, Ok(rows));
+    }
+
     /// Supplies a custom pull request page and hints for `repo` and `number`.
     pub fn set_pull_page(&self, repo: &str, number: u64, result: Result<PullPage, Failure>) {
         self.state()

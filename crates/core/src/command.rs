@@ -94,10 +94,15 @@ pub enum Command {
         /// The repository (`OWNER/NAME`).
         repo: String,
     },
+    /// Open and recently closed pull requests with their linked issues.
+    Pulls { project: ProjectId },
     /// One pull request's page at one head commit, as the part that holds
     /// repositories reads it once per head: its files, commits, reviews,
     /// comments, how far it is behind its base, and its failed checks' lines.
     Pull {
+        /// The project whose tracker supplies inferred issue links.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
         /// The repository (`OWNER/NAME`).
         repo: String,
         /// The pull request's number.
@@ -1221,6 +1226,7 @@ impl Command {
             | Self::ReportProblem { .. }
             | Self::List { .. }
             | Self::Repo { .. }
+            | Self::Pulls { .. }
             | Self::Pull { .. }
             | Self::Write { .. }
             | Self::ReadRepo { .. }
@@ -2719,7 +2725,8 @@ impl World {
                 }
                 return Ok(None);
             }
-            Command::Show { project, .. }
+            Command::Pulls { project }
+            | Command::Show { project, .. }
             | Command::Offers { project, .. }
             | Command::Search { project, .. }
             | Command::Code { project, .. } => {
@@ -3570,6 +3577,7 @@ mod tests {
     fn a_pull_request_page_needs_a_repository_and_a_commit() {
         let world = World::default();
         let pull = |repo: &str, sha: &str| Command::Pull {
+            project: None,
             repo: repo.into(),
             number: 12,
             sha: sha.into(),

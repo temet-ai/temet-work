@@ -59,6 +59,7 @@ temet-work change ISSUE [PROJECT] [--by-commit|--json]
                                             where its branch left the default branch; with
                                             --by-commit each commit with its id, message and diff
 temet-work project-of MACHINE PATH
+temet-work pulls PROJECT                    open pulls and those merged or closed in the last seven days, as JSON
 temet-work offers PROJECT                   models, efforts and agent paths at the default head
 temet-work show PROJECT PATH [--at ISSUE|COMMIT]
                                             a file of the repository, or a folder's entries, at
@@ -673,7 +674,7 @@ fn reads_code(args: &[String]) -> Option<Result<Command, String>> {
     let name = args.first()?.as_str();
     if !matches!(
         name,
-        "change" | "ci" | "show" | "search" | "code" | "project-of" | "offers"
+        "change" | "ci" | "show" | "search" | "code" | "project-of" | "offers" | "pulls"
     ) {
         return None;
     }
@@ -704,16 +705,21 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
             }),
             _ => Err(format!("project-of takes MACHINE PATH\n\n{USAGE}")),
         },
-        "offers" => {
+        "offers" | "pulls" => {
             let [project] = rest else {
-                return Err(format!("offers takes one PROJECT\n\n{USAGE}"));
+                return Err(format!("{name} takes one PROJECT\n\n{USAGE}"));
             };
             if project.trim().is_empty() {
-                return Err("offers needs a project".into());
+                return Err(format!("{name} needs a project"));
             }
-            Ok(Command::Offers {
-                project: ProjectId::new(project.as_str()),
-                hide: Vec::new(),
+            let project = ProjectId::new(project.as_str());
+            Ok(if name == "pulls" {
+                Command::Pulls { project }
+            } else {
+                Command::Offers {
+                    project,
+                    hide: Vec::new(),
+                }
             })
         }
         "change" => {
@@ -1642,7 +1648,21 @@ pub(crate) mod tests {
         assert!(
             matches!(parse("changes watch --after d-1 --kind labelled"), Ok(Command::Changes{after:Some(id),kind:Some(Kind::Labelled),..}) if id == "d-1")
         );
+        let pulls = request(&args("pulls watch"), None, no_files).unwrap();
+        let line = serde_json::to_string(&pulls).unwrap();
+        assert_eq!(
+            line,
+            r#"{"by":null,"command":{"command":"pulls","project":"watch"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(&line).unwrap().command,
+            pulls.command
+        );
+        assert!(USAGE.contains("pulls PROJECT"));
         for bad in [
+            "pulls",
+            "pulls ",
+            "pulls watch guild",
             "emit watch opened",
             "emit watch opened number=1 number=2",
             "emit watch opened number=1 body=unwanted",

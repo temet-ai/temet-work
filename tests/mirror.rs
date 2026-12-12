@@ -7,8 +7,12 @@ mod each;
 use std::sync::Arc;
 
 use mirror::fake::FakeMirror;
-use mirror::{After, Failure, Mirror, Mirrors};
+use mirror::{
+    After, CompactIssue, Failure, Mirror, Mirrors, PullLinkHints, PullPage, PullRow, RowLabel,
+};
+use serde_json::Value;
 use temet_work::socket;
+use temet_work_core::ids::ProjectId;
 use temet_work_core::write::{
     ImageContent, LabelAction, MAX_IMAGE_BYTES, Progress, Write, Written,
 };
@@ -17,10 +21,14 @@ use temet_work_core::{Command, Host, Peer, Reply, Request, World};
 const REPO: &str = "ankh-morpork/watch";
 
 fn host() -> (Host, Arc<FakeMirror>) {
-    let fake = Arc::new(FakeMirror::default());
+    host_with(World::default(), "fake")
+}
+
+fn host_with(world: World, service: &'static str) -> (Host, Arc<FakeMirror>) {
+    let fake = Arc::new(FakeMirror::with_id(service));
     let mut part = Mirrors::default();
     part.add(fake.clone() as Arc<dyn Mirror>);
-    let host = Host::new(World::default(), vec![Box::new(part)]);
+    let host = Host::new(world, vec![Box::new(part)]);
     (host, fake)
 }
 
@@ -187,6 +195,8 @@ fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
     let Reply::Repo { state } = ask(&mut host, 2_005, Command::Repo { repo: REPO.into() }) else {
         panic!("no state");
     };
+    assert_eq!(state["repo"], REPO);
+    assert!(state["pulls"].is_array());
     assert_eq!(state["issues"][0]["number"], 1);
     assert_eq!(state["pending"][0]["state"], "done");
     assert_eq!(state["pending"][0]["issue"], 1);
@@ -571,9 +581,143 @@ fn a_bad_repository_or_id_is_refused() {
     assert!(matches!(ask(&mut host, 2, bad), Reply::Refused { .. }));
 }
 
+fn project_pulls_and_pages_match_the_examples() {
+    let mut world = World::default();
+    for (project, host) in [("watch", "github"), ("guild", "forge")] {
+        world.apply(&temet_work_core::Event::ProjectAdded {
+            project: ProjectId::new(project),
+            tracker: "github".into(),
+            name: REPO.into(),
+            code_host: Some(host.into()),
+            repo: Some(REPO.into()),
+        });
+    }
+    let (mut host, fake) = host_with(world, "github");
+    let example = |prefix: &str| {
+        include_str!("../docs/commands.md")
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(prefix))
+            .expect("documented JSON")
+    };
+    let read = |host: &mut Host, project: &str| {
+        let request =
+            temet_work::cli::request(&["pulls".into(), project.into()], None, |_| panic!())
+                .unwrap();
+        let json = serde_json::to_string(&request).unwrap();
+        if project == "watch" {
+            assert_eq!(json, example(r#"{"by":null,"command":{"command":"pulls""#));
+        }
+        let request: Request = serde_json::from_str(&json).unwrap();
+        assert!(!request.command.changes() && request.command.read_by_a_part());
+        let reply = socket::answer(host, 1, &request, &Peer::NONE).unwrap();
+        let wire = serde_json::to_string(&reply).unwrap();
+        serde_json::from_str::<Reply>(&wire).unwrap()
+    };
+    for (project, reason) in [
+        ("klatch", "there is no project klatch"),
+        (
+            "guild",
+            "no service in this build holds forge:ankh-morpork/watch",
+        ),
+    ] {
+        let reply = read(&mut host, project);
+        assert!(
+            matches!(reply, Reply::Refused { ref why, .. } if why.contains(reason)),
+            "{reply:?}"
+        );
+    }
+    assert_eq!(fake.pull_collection_reads(), 0);
+    assert_eq!(read(&mut host, "watch"), Reply::Done { text: "[]".into() });
+
+    let hints = PullLinkHints {
+        body_issue: Some(1),
+        branch: "misc".into(),
+        ..Default::default()
+    };
+    fake.set_recent_pulls(
+        REPO,
+        Ok(vec![PullRow {
+            number: 12,
+            title: "Mend the boots".into(),
+            state: "open".into(),
+            sha: "c0ffee1".into(),
+            branch: "misc".into(),
+            draft: true,
+            checks: "running".into(),
+            hints: hints.clone(),
+        }]),
+    );
+    fake.set_compact_issue(
+        REPO,
+        "1",
+        Some(CompactIssue {
+            number: 1,
+            title: "Sam Vimes's boots let the rain in".into(),
+            milestone: Some(1),
+            labels: vec![RowLabel {
+                name: "area: boots".into(),
+                color: "#d94fb0".into(),
+            }],
+            state: "open".into(),
+            updated_at: Some("2026-12-11T00:00:00Z".into()),
+            closed_at: None,
+        }),
+    );
+    let Reply::Done { text } = read(&mut host, "watch") else {
+        panic!("no list")
+    };
+    let rows: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        rows,
+        serde_json::from_str::<Value>(example(r#"[{"number":12,"title":"Mend the boots""#))
+            .unwrap()
+    );
+    assert_eq!(
+        (fake.pull_collection_reads(), fake.pulls(), fake.reads()),
+        (2, 0, 0)
+    );
+    assert!(host.logged().is_empty());
+    fake.set_pull_page(
+        REPO,
+        12,
+        Ok(PullPage {
+            hints,
+            page: serde_json::json!({
+                "repo":REPO,"number":12,"sha":"c0ffee1","state":"open","branch":"misc","files":[],
+                "commits":[],"reviews":[],"review_comments":[],"comments":[],"failed":[],
+                "compare":{"ahead_by":1,"behind_by":0,"status":"ahead"}
+            }),
+        }),
+    );
+    let request: Request =
+        serde_json::from_str(example(r#"{"by":null,"command":{"command":"pull""#)).unwrap();
+    let reply = ask(&mut host, 2, request.command);
+    assert_eq!(
+        reply,
+        serde_json::from_str::<Reply>(example(r#"{"reply":"pull","pull":{"repo""#)).unwrap()
+    );
+    let Reply::Pull { pull } = reply else {
+        panic!("no page")
+    };
+    assert_eq!(rows[0]["issue_key"], pull["issue_key"]);
+    assert_eq!(rows[0]["issue"], pull["issue"]);
+    assert_eq!((fake.pull_collection_reads(), fake.pulls()), (2, 1));
+
+    fake.set_recent_pulls(
+        REPO,
+        Err(Failure::new(After::Unknown, "pull list incomplete", None)),
+    );
+    assert!(
+        matches!(read(&mut host, "watch"), Reply::Refused { why, .. } if why == "pull list incomplete")
+    );
+    assert_eq!(fake.pull_collection_reads(), 3);
+}
+
 fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() {
     let (mut host, fake) = host();
     let pull = |sha: &str| Command::Pull {
+        project: None,
         repo: REPO.into(),
         number: 12,
         sha: sha.into(),
@@ -592,6 +736,7 @@ fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() 
         Reply::Refused { .. }
     ));
     let elsewhere = Command::Pull {
+        project: None,
         repo: "watch".into(),
         number: 12,
         sha: "c0ffee1".into(),
@@ -601,6 +746,12 @@ fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() 
         Reply::Refused { .. }
     ));
     assert_eq!(fake.pulls(), 1, "a refused ask reaches no service");
+    let reason = "the head of #12 is now deadbeef, not c0ffee1";
+    fake.set_pull_page(REPO, 12, Err(Failure::new(After::Refused, reason, None)));
+    assert!(
+        matches!(ask(&mut host, 4, pull("c0ffee1")), Reply::Refused { why, .. } if why == reason)
+    );
+    assert_eq!(fake.pulls(), 2);
 }
 
 fn closed_milestone_reads_through_mirror_once_and_keeps_closed_group_unchanged() {
@@ -960,6 +1111,7 @@ fn the_mirror_part_writes_and_reads_through_its_service() {
         a_completion_lost_on_commit_is_recovered_in_the_same_host,
         a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes,
         a_bad_repository_or_id_is_refused,
+        project_pulls_and_pages_match_the_examples,
         a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused,
         closed_milestone_reads_through_mirror_once_and_keeps_closed_group_unchanged,
         #[cfg(all(feature = "codehost", feature = "mirror-github"))]

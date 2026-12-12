@@ -956,6 +956,7 @@ impl Host {
                     }
                     crate::Command::List { .. }
                     | crate::Command::Repo { .. }
+                    | crate::Command::Pulls { .. }
                     | crate::Command::Pull { .. }
                     | crate::Command::ClosedMilestone { .. } => format!(
                         "no part in this build answers {}: it holds repositories through the \

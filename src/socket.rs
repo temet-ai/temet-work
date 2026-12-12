@@ -4834,6 +4834,16 @@ mod tests {
             from_outside: false,
             closed: false,
         });
+        let pulls = Request::new(
+            None,
+            Command::Pulls {
+                project: project.clone(),
+            },
+        );
+        let mut bare = Host::new(world.clone(), Vec::new());
+        let refused = super::answer(&mut bare, 0, &pulls, &Peer::Person).unwrap();
+        assert!(matches!(refused, Reply::Refused { why, .. }
+            if why.contains("pulls") && why.contains("mirror part")));
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut host = Host::new(world, vec![Box::new(Reads(seen.clone()))]);
         let status = Request::new(None, Command::Status);

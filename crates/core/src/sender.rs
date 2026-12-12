@@ -177,6 +177,7 @@ impl Command {
             Self::ReportProblem { .. } => "report_problem",
             Self::List { .. } => "list",
             Self::Repo { .. } => "repo",
+            Self::Pulls { .. } => "pulls",
             Self::Pull { .. } => "pull",
             Self::Write { .. } => "write",
             Self::Issue { .. } => "issue",
@@ -274,6 +275,7 @@ impl Command {
                 | Self::Health
                 | Self::List { .. }
                 | Self::Repo { .. }
+                | Self::Pulls { .. }
                 | Self::Pull { .. }
                 | Self::ReadRepo { .. }
                 | Self::Issue { .. }
@@ -338,6 +340,7 @@ impl Command {
                 self,
                 Self::List { .. }
                     | Self::Repo { .. }
+                    | Self::Pulls { .. }
                     | Self::Pull { .. }
                     | Self::ClosedMilestone { .. }
                     | Self::ProjectOf { .. }

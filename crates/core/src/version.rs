@@ -248,6 +248,7 @@ impl Command {
             | Self::Unfollow { .. }
             | Self::List { .. }
             | Self::Repo { .. }
+            | Self::Pulls { .. }
             | Self::Pull { .. }
             | Self::Write { .. }
             | Self::Issue { .. }
