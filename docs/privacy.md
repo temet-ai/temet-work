@@ -26,6 +26,10 @@ failing account and its last error line in `status` and the view sent to clients
 
 ## Where it sends data
 
+The Codex launch command selects three fields for the terminal title. The terminal and
+subscribers to its title events can see the thread title, project name and run state.
+The Herdr runner discards title events.
+
 A stage file's `model` and `effort` can supply the values sent to an agent's runtime and
 kept in its `AgentStarted` event. The stage file remains in the project's existing `flow`
 setting. Rejected values appear in Problems with the stage, role, group and runtime.

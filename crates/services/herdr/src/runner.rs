@@ -652,7 +652,8 @@ fn take_event(p: &Value, s: &mut Shared) {
 }
 
 /// Reads the event subscription on `conn` until it ends, taking each event and list
-/// into `shared`, and calls the wake after each and once more when it ends.
+/// into `shared`. Wake the runner for an update, a full list (even an empty
+/// one), or a disconnect. Title changes have no work for it.
 fn read_events(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
     let mut buf = String::new();
     loop {
@@ -667,11 +668,18 @@ fn read_events(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
         let wake = {
             let Ok(mut s) = shared.lock() else { break };
             match msg.get("method").and_then(Value::as_str) {
-                Some("event") => take_event(&msg["params"], &mut s),
-                Some("missed") => {
-                    if let Some(terminals) = msg.pointer("/params/terminals") {
-                        take_snapshot(terminals, &mut s, List::Missed);
+                Some("event") => {
+                    let before = s.updates.len();
+                    take_event(&msg["params"], &mut s);
+                    if s.updates.len() == before {
+                        continue;
                     }
+                }
+                Some("missed") => {
+                    let Some(terminals) = msg.pointer("/params/terminals") else {
+                        continue;
+                    };
+                    take_snapshot(terminals, &mut s, List::Missed);
                 }
                 _ => continue,
             }
@@ -2061,6 +2069,22 @@ mod tests {
         let reader = std::thread::spawn(move || read_events(conn, shared));
         let wait = || woken.recv_timeout(Duration::from_secs(5));
 
+        for title in 0..64 {
+            writeln!(
+                core,
+                "{}",
+                json!({"method": "event", "params": {"type": "title",
+                       "terminal": "t7", "data": {"title": title.to_string()}}})
+            )
+            .expect("write");
+        }
+        writeln!(
+            core,
+            "{}",
+            json!({"method": "event", "params": {"type": "labels",
+                   "terminal": "t7", "data": {"labels": {"agent": "reviewer"}}}})
+        )
+        .expect("write");
         writeln!(core, "{}", json!({"jsonrpc": "2.0", "method": "heartbeat"})).expect("write");
         writeln!(
             core,
@@ -2070,12 +2094,11 @@ mod tests {
         )
         .expect("write");
         assert!(wait().is_ok(), "woken by the event");
+        let updates = events.updates();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].labels["agent"], "reviewer");
         assert_eq!(
-            events
-                .updates()
-                .iter()
-                .map(|u| &u.status)
-                .collect::<Vec<_>>(),
+            updates.iter().map(|u| &u.status).collect::<Vec<_>>(),
             [&Status::Working],
             "taken in before the wake, and the heartbeat took nothing in"
         );
@@ -2092,6 +2115,10 @@ mod tests {
         drop(core);
         assert!(wait().is_ok(), "woken when the subscription ends");
         reader.join().expect("the reader ends");
+        assert!(
+            woken.try_recv().is_err(),
+            "only an update, list or end wakes the loop"
+        );
         assert!(!events.following(), "so the part opens it again");
     }
 
