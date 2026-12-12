@@ -75,6 +75,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
+| `temet-work order PROJECT [--issue N] --milestone M [--before K \| --after K]` | A person moves a milestone or an issue in its saved list (see “Moving an issue or milestone in its saved list”) | On the project owner |
 | `temet-work milestone run\|pause\|resume\|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` | a person only: runs, pauses, resumes or stops one milestone of a project or area (see "Running a milestone"). `--until` goes with `run` and names the last flow stage to run. `--at` sets the action for a time instead of doing it now | no issue: while the milestone's run allows it; a refusal says why |
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is the project's planning or author stage (`plan` or `implement` by default). The words `new` and `ready` still work (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
@@ -1359,6 +1360,58 @@ lifts it; `status --json` gives `held`, true or false, and `held_since`, the tim
 or `null`. A `hold` while the daemon is held, and a `resume` while it is not, are refused
 with the reason. On `resume` the loop takes issues and places authors at once, and the
 next round starts what each issue's stage needs.
+
+## Moving an issue or milestone in its saved list
+
+Run these commands as a person on the daemon that holds the project's claim.
+
+```sh
+temet-work order watch --issue 12 --milestone 2 --before 9
+temet-work order watch --milestone 2 --after 5
+```
+
+The first command moves issue 12 before issue 9 in milestone 2. It edits the `order`
+record at `issues/2`. The second moves milestone 2 after milestone 5 in the `milestones`
+record of the same kind. In either form use one of `--before N` and `--after N`, or
+omit both to move the item to the end. Use positive numbers. A title that reads “2”
+does not identify milestone 2.
+
+The client reads the selected key's version once (zero for a missing key). The same
+answer names the configured tracker repository, which can differ from the project ID
+and the code host. A single `repo` read supplies numbered milestones, open issues and
+any recently closed issues. The moved item and its anchor must both be in the selected
+list in that snapshot. A missing member, repeated flag, self anchor, unsupported
+snapshot or failed read stops the command before any write.
+
+The client sends a single `order` command with the read version in `expect`. The
+owner checks the version before editing. It keeps the first occurrence of each saved
+ID, including entries absent from the snapshot. It appends missing members in snapshot
+order, open issues before closed, then places the moved item once. Decimal strings
+and numbers with the same value become one JSON number. The milestone list keeps
+other nonempty strings, including titles and the desktop's `none` card. Issue lists
+require numbers or their decimal strings. A malformed list stays untouched.
+
+If the project has no saved records yet and milestone 2 contains just issues 9 and 12,
+the first command returns a record like this.
+
+```json
+{"reply":"records","records":[{"project":"watch","kind":"order","key":"issues/2","version":1,"at_ms":1764770000000,"body":[12,9]}],"next":null}
+```
+
+If another window edits that list first, the CLI reports
+`refused: changed (current version 4): the record changed since it was read` for
+version 4. Inspect the list before trying again. There is no automatic retry or force
+option. An edit sent without `expect` gets `order needs the list version it read`.
+A daemon refusal exits 1. A transport error or invalid client input reports
+the reason and exits 2. An agent, a missing person token, a non-owner daemon and a
+daemon without a store cannot save the move.
+
+Followers see the usual command progress from pending to done or refused. A successful
+commit publishes the same record as `set_record` once. The same digest rule applies
+to identical edits. If a commit fails, the caller sees the store error and followers
+see `the store did not keep the command`. The previous list stays in place.
+No tracker membership changes. Saved milestone order affects display. The scheduler
+still follows group priorities and dependencies when it uses an issue list.
 
 ## Running a milestone
 
@@ -2682,14 +2735,15 @@ A record is a small JSON body an outside client such as TemeT keeps on the daemo
 project, a kind and a key; a text is a long text it keeps under a project and a key. Records
 hold what a client must share across machines, such as the order of its milestones; texts hold
 what a step was given and wrote, such as a prompt's context and a command's log. The daemon
-keeps each one as the client sent it and reads none of it. Only `text` is on the command line,
+keeps each one as the client sent it. The `order` command edits the saved lists above.
+The command line also offers `text`,
 as `temet-work text PROJECT KEY`, for an analyst's read of a step's corpus (see "The analyst and
 its offerings"); none is in `temet-work mcp`. A client sends them on the socket, through
 `temet-work relay`, or over TCP with the token. Times are in milliseconds since 1970.
 
 ```
-{"by":null,"command":{"command":"set_record","project":"ankh","kind":"order","key":"milestones","body":{"milestones":["Hogswatch"]},"version":0}}
-{"reply":"records","records":[{"project":"ankh","kind":"order","key":"milestones","version":1,"at_ms":1764770000000,"body":{"milestones":["Hogswatch"]}}],"next":null}
+{"by":null,"command":{"command":"set_record","project":"ankh","kind":"order","key":"milestones","body":["Hogswatch"],"version":0}}
+{"reply":"records","records":[{"project":"ankh","kind":"order","key":"milestones","version":1,"at_ms":1764770000000,"body":["Hogswatch"]}],"next":null}
 {"by":null,"command":{"command":"remove_record","project":"ankh","kind":"order","key":"milestones","version":1}}
 {"by":null,"command":{"command":"records","project":"ankh","kind":"order","prefix":"issues/","after":null}}
 {"by":null,"command":{"command":"keep_text","project":"ankh","key":"step/6/1/gathered","text":"…","version":0}}
@@ -2700,7 +2754,7 @@ its offerings"); none is in `temet-work mcp`. A client sends them on the socket,
 `project` is a project the daemon has, or `""` for the machine's own records and texts. `kind`
 and `key` are each 1 to 100 characters of `A-Z`, `a-z`, `0-9` and `._/@:-`.
 
-Every write carries `version`: the version of the record or text the client read, or `0` when
+Each `set_record`, `remove_record` and `keep_text` carries `version`, the version of the record or text the client read, or `0` when
 it read none. When that is no longer so, nothing changes and the write is refused with what
 changed:
 

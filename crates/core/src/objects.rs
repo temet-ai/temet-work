@@ -547,6 +547,7 @@ impl World {
             schedule_queues: _,
             schedule_plans: _,
             schedule_zones: _,
+            order_bodies: _,
             order_lists: _,
             person_stops: _,
             stopped_issues: _,
@@ -765,9 +766,16 @@ impl World {
             (ObjectKey::Step(i.clone(), *n), Object::Step(v.clone()))
         });
         each(&self.records, &mut o, |(p, k, key), v| {
+            let mut record = v.clone();
+            if k == crate::records::ORDER_KIND
+                && let Some((version, body)) = self.order_bodies.get(&(p.clone(), key.clone()))
+                && *version == record.version
+            {
+                record.body = Some(body.clone());
+            }
             (
                 ObjectKey::Record(p.clone(), k.clone(), key.clone()),
-                Object::Record(v.clone()),
+                Object::Record(record),
             )
         });
         each(&self.record_tops, &mut o, |p, v| {

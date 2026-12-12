@@ -678,6 +678,7 @@ fn an_analysts_store_reads_leave_out_the_holdouts_notes_and_a_cases_hidden_test(
 fn the_writer_commits_in_batches_and_answers_after_the_commit() {
     each::cases!(
         a_reply_waits_for_its_commit,
+        ordering_waits_for_the_commit_and_does_not_lose_a_winning_move,
         the_loop_applies_while_a_commit_is_out,
         queued_batches_go_in_one_commit,
         a_failed_commit_answers_why_and_reloads,
@@ -768,4 +769,86 @@ fn only_a_committed_schedule_starts() {
     assert_eq!(requests, [started]);
     done(&daemon.send(Command::Status));
     assert!(daemon.scheduled.try_recv().is_err());
+}
+
+fn ordering_waits_for_the_commit_and_does_not_lose_a_winning_move() {
+    use store::Store;
+    use temet_work_core::follow::CommandState;
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::records::{Order, Position};
+    use temet_work_core::version::Version;
+    let project = ProjectId::new("watch");
+    let fake = Fake::default();
+    let (initial, world) = store::tests::made(vec![vec![Event::ProjectAdded {
+        project: project.clone(),
+        tracker: "fake".into(),
+        name: "city/watch".into(),
+        code_host: Some("other".into()),
+        repo: Some("city/code".into()),
+    }]]);
+    store::block_on(fake.commit(initial)).unwrap();
+    let mut daemon = Running::on(&fake, world);
+    let movement = |position, version| Command::Order {
+        project: project.clone(),
+        edit: Order {
+            milestone: 2,
+            issue: Some(12),
+            position,
+            members: vec![9, 12],
+        },
+        expect: Some(version),
+    };
+    let first = movement(Position::Before(9), 0);
+    let read = Command::Version {
+        target: first.version_target().unwrap(),
+    };
+    let version = |daemon: &Running| match daemon.send(read.clone()).recv_timeout(AT_ONCE).unwrap()
+    {
+        Reply::Version {
+            version: Version::Order { revision, repo },
+        } => {
+            assert_eq!(repo, "fake:city/watch");
+            revision
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(version(&daemon), 0);
+    fake.hold();
+    let reply = daemon.send(first);
+    called(&fake, 2);
+    assert_eq!(daemon.transition("order"), CommandState::Pending);
+    assert!(daemon.progress.try_recv().is_err());
+    assert!(reply.try_recv().is_err());
+    fake.release();
+    assert!(
+        matches!(reply.recv_timeout(AT_ONCE).unwrap(),Reply::Records{records,..} if records[0].body==Some(serde_json::json!([12,9])))
+    );
+    assert_eq!(daemon.transition("order"), CommandState::Done);
+    let stale = daemon.send(movement(Position::End, 0));
+    assert!(
+        matches!(stale.recv_timeout(AT_ONCE).unwrap(),Reply::Refused{conflict:Some(c),..} if c.current==Version::Revision(1))
+    );
+    assert_eq!(daemon.transition("order"), CommandState::Pending);
+    assert!(
+        matches!(daemon.transition("order"),CommandState::Refused{conflict:Some(c),..} if c.current==Version::Revision(1))
+    );
+    fake.hold();
+    let failed = daemon.send(movement(Position::End, 1));
+    called(&fake, 3);
+    assert_eq!(daemon.transition("order"), CommandState::Pending);
+    fake.fail_next("no space for order");
+    fake.release();
+    assert!(refused(&failed).contains("no space for order"));
+    assert!(matches!(
+        daemon.transition("order"),
+        CommandState::Refused { why, conflict: None } if why == "the store did not keep the command"
+    ));
+    assert_eq!(version(&daemon), 1);
+    assert_eq!(
+        fake.events()
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::RecordSet { .. }))
+            .count(),
+        1
+    );
 }

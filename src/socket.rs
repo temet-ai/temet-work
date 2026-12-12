@@ -1296,6 +1296,23 @@ pub fn send_prepared(
             refused @ Reply::Refused { .. } => return Ok(refused),
             _ => return Err("the daemon did not give the record's version".into()),
         };
+        let version = if let temet_work_core::Command::Order { edit, .. } = &mut request.command {
+            use temet_work_core::version::Version;
+            let Version::Order { revision, repo } = version else {
+                return Err("order needs the tracker repository with the list version".into());
+            };
+            match send(&Request {
+                command: temet_work_core::Command::Repo { repo: repo.clone() },
+                ..read
+            })? {
+                Reply::Repo { state } => edit.observe(&repo, &state)?,
+                refused @ Reply::Refused { .. } => return Ok(refused),
+                _ => return Err("the daemon did not give the repository snapshot".into()),
+            }
+            Version::Revision(revision)
+        } else {
+            version
+        };
         request.command.set_guard(Guard {
             expect: Some(version),
             force: false,

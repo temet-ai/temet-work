@@ -149,6 +149,10 @@ temet-work agent set ID [runtime=R] [model=M] [effort=E]
                                             A list is comma-separated and an empty one (milestones=)
                                             is none; an agent a group still names is refused for
                                             removal; project add is temet-work add
+temet-work order PROJECT --milestone M [--before N | --after N]
+temet-work order PROJECT --issue N --milestone M [--before K | --after K]
+                                            a person moves a numbered item in a saved list
+                                            on the project owner, to the end without an anchor
 temet-work milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--at TIME]
                                             a person's: run a milestone (--until STAGE names the
                                             last flow stage to run), pause it
@@ -422,6 +426,48 @@ pub(crate) fn offer(
             "the offer is JSON with project, role, pattern, change, expects_fix and \
              expects_break: {e}"
         )
+    })
+}
+
+fn order(args: &[String]) -> Result<Command, String> {
+    use temet_work_core::records::{Order, Position};
+    let [project, flags @ ..] = args else {
+        return Err("order needs a project".into());
+    };
+    if project.trim().is_empty() || project.starts_with('-') {
+        return Err("order needs a named project".into());
+    }
+    let mut milestone = None;
+    let mut issue = None;
+    let mut position = Position::End;
+    for pair in flags.chunks(2) {
+        let [flag, value] = pair else {
+            return Err(format!("{} needs a number", pair[0]));
+        };
+        let number = value
+            .parse::<u64>()
+            .ok()
+            .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(|| format!("{flag} needs a positive number"))?;
+        match flag.as_str() {
+            "--milestone" if milestone.is_none() => milestone = Some(number),
+            "--issue" if issue.is_none() => issue = Some(number),
+            "--before" if position == Position::End => position = Position::Before(number),
+            "--after" if position == Position::End => position = Position::After(number),
+            _ => return Err(format!("unexpected or repeated order option {flag}")),
+        }
+    }
+    let edit = Order {
+        milestone: milestone.ok_or("order needs --milestone M")?,
+        issue,
+        position,
+        members: Vec::new(),
+    };
+    edit.validate()?;
+    Ok(Command::Order {
+        project: ProjectId::new(project.as_str()),
+        edit,
+        expect: None,
     })
 }
 
@@ -1020,6 +1066,9 @@ pub fn request_in_session(
             )),
             _ => Err(format!("list takes PROJECT\n\n{USAGE}")),
         };
+    }
+    if args.first().is_some_and(|a| a == "order") {
+        return Ok(Request::new(by, order(&args[1..])?));
     }
     if args.first().is_some_and(|a| a == "choose") {
         if has_json(args) {
@@ -1743,6 +1792,8 @@ pub(crate) mod tests {
             hold_and_resume_are_read_with_no_arguments,
             the_machine_commands_are_read_into_a_change_and_bad_words_are_refused,
             a_milestone_command_reads_its_project_milestone_stage_and_time,
+            order_needs_exactly_one_numbered_move_and_at_most_one_anchor,
+            order_reads_the_list_and_one_tracker_snapshot_then_sends_the_intent_once,
             stop_and_start_each_take_exactly_one_argument_and_are_in_the_usage,
             assign_and_unassign_read_an_issue_and_an_agent,
             ready_reads_a_bare_number_or_repo_number_pairs,
@@ -2189,6 +2240,189 @@ pub(crate) mod tests {
             );
         }
         assert!(USAGE.contains("temet-work refine ISSUE [--title TEXT]"));
+    }
+
+    fn order_reads_the_list_and_one_tracker_snapshot_then_sends_the_intent_once() {
+        use crate::socket::send_prepared;
+        use serde_json::json;
+        use temet_work_core::version::{Refusal, Target as VersionTarget, Version};
+        use temet_work_core::{Command, Reply, Request};
+        let snapshot = json!({
+            "repo":"city/tracker",
+            "milestones":[{"number":2,"title":"Hogswatch"},{"number":5,"title":"2"}],
+            "issues":[{"number":9,"milestone":2},{"number":8,"milestone":5},
+                      {"number":4,"milestone":null},{"number":12,"milestone":2}],
+            "closed":[{"number":16,"milestone":2}]
+        });
+        let parse = |line: &str| {
+            let args = line
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let mut req = request(&args, None, |_| unreachable!()).unwrap();
+            req.person = Some("vimes".into());
+            req.secret = Some("badge".into());
+            req.relayed = true;
+            req
+        };
+        let issue = parse("order watch --issue 12 --milestone 2 --before 9");
+        let milestones = parse("order watch --milestone 2 --after 5");
+        let read_version = || Reply::Version {
+            version: Version::Order {
+                revision: 3,
+                repo: "fake:city/tracker".into(),
+            },
+        };
+        for (intent, list, members) in [
+            (&issue, Some(2), vec![9, 12, 16]),
+            (&milestones, None, vec![2, 5]),
+        ] {
+            let mut sent: Vec<Request> = Vec::new();
+            let stale = Reply::version_refused(Refusal {
+                why: "changed".into(),
+                current: Some(Version::Revision(4)),
+            });
+            let reply = send_prepared(intent, |r| {
+                assert_eq!(
+                    (&r.person, &r.secret, r.relayed, &r.by),
+                    (&intent.person, &intent.secret, true, &intent.by)
+                );
+                sent.push(r.clone());
+                Ok(match &r.command {
+                    Command::Version {
+                        target: VersionTarget::Order { project, milestone },
+                    } => {
+                        assert_eq!(project.0, "watch");
+                        assert_eq!(*milestone, list);
+                        assert!(r.client_id.is_none());
+                        read_version()
+                    }
+                    Command::Repo { repo } => {
+                        assert_eq!(repo, "fake:city/tracker");
+                        assert!(r.client_id.is_none());
+                        Reply::Repo {
+                            state: snapshot.clone(),
+                        }
+                    }
+                    Command::Order { edit, expect, .. } => {
+                        assert!(r.client_id.is_some());
+                        assert_eq!(*expect, Some(3));
+                        assert_eq!(edit.members, members);
+                        stale.clone()
+                    }
+                    c => panic!("{c:?}"),
+                })
+            })
+            .unwrap();
+            assert_eq!(reply, stale);
+            assert_eq!(
+                sent.iter().map(|r| r.command.name()).collect::<Vec<_>>(),
+                ["version", "repo", "order"]
+            );
+        }
+        for fail_at in 1..=2 {
+            for refused in [false, true] {
+                let mut calls = 0;
+                let result = send_prepared(&issue, |_| {
+                    calls += 1;
+                    if calls != fail_at {
+                        return Ok(read_version());
+                    }
+                    if refused {
+                        Ok(Reply::Refused {
+                            why: "offline".into(),
+                            conflict: None,
+                        })
+                    } else {
+                        Err("offline".into())
+                    }
+                });
+                assert_eq!(calls, fail_at);
+                assert!(matches!(result, Err(_) | Ok(Reply::Refused { .. })));
+            }
+        }
+        for invalid in [
+            json!({}),
+            json!({"milestones":[{"number":5,"title":"2"}],"issues":[]}),
+            json!({"milestones":[{"number":2}],"issues":[{"number":9,"milestone":2}]}),
+            json!({"milestones":[{"number":2}],"issues":[{"number":12,"milestone":2}]}),
+            json!({"milestones":[{"number":2}],"issues":[{"number":12,"milestone":"Hogswatch"}]}),
+            json!({"repo":"city/code","milestones":[{"number":2}],"issues":[]}),
+        ] {
+            let mut calls = 0;
+            assert!(
+                send_prepared(&issue, |_| {
+                    calls += 1;
+                    if calls == 1 {
+                        Ok(read_version())
+                    } else {
+                        Ok(Reply::Repo {
+                            state: invalid.clone(),
+                        })
+                    }
+                })
+                .is_err()
+            );
+            assert_eq!(calls, 2);
+        }
+    }
+
+    fn order_needs_exactly_one_numbered_move_and_at_most_one_anchor() {
+        use temet_work_core::records::Position;
+        let parse = |line: &str| request(&args(line), None, |_| unreachable!());
+        for (text, issue, position) in [
+            ("order watch --milestone 2", None, Position::End),
+            (
+                "order watch --milestone 2 --after 6",
+                None,
+                Position::After(6),
+            ),
+            (
+                "order watch --issue 12 --milestone 2 --before 9",
+                Some(12),
+                Position::Before(9),
+            ),
+        ] {
+            let req = parse(text).unwrap();
+            let Command::Order {
+                project,
+                edit,
+                expect,
+            } = &req.command
+            else {
+                panic!()
+            };
+            assert_eq!(project.0, "watch");
+            assert_eq!(
+                (edit.milestone, edit.issue, edit.position),
+                (2, issue, position)
+            );
+            assert_eq!(*expect, None);
+            assert!(edit.members.is_empty());
+            let wire = serde_json::to_string(&req.command).unwrap();
+            assert_eq!(serde_json::from_str::<Command>(&wire).unwrap(), req.command);
+        }
+        for words in [
+            "--milestone 2",
+            "watch",
+            "watch --milestone",
+            "watch --issue 1",
+            "watch --milestone 0",
+            "watch --milestone Hogswatch",
+            "watch --milestone 2 --issue 0",
+            "watch --milestone 2 --after 2",
+            "watch --milestone 2 --issue 9 --before 9",
+            "watch --milestone 2 --after 1 --before 3",
+            "watch --milestone 2 --milestone 2",
+            "watch --milestone 2 --issue 3 --issue 4",
+            "watch --milestone 2 --after 3 --after 4",
+            "watch --milestone 2 --before -1",
+            "watch --milestone 2 --force",
+            "watch --milestone 2 --expect 1",
+            "watch --milestone 2 trailing",
+        ] {
+            assert!(parse(&format!("order {words}")).is_err(), "{words}");
+        }
     }
 
     fn a_milestone_command_reads_its_project_milestone_stage_and_time() {

@@ -609,6 +609,16 @@ pub enum Command {
         /// Its steps, each with its number there.
         steps: Vec<crate::model::ImportedStep>,
     },
+    /// Moves one numbered milestone or issue within a project's saved display order.
+    Order {
+        /// The project whose tracker supplied the members.
+        project: ProjectId,
+        /// The movement and its snapshot.
+        #[serde(flatten)]
+        edit: crate::records::Order,
+        /// The selected list's version, or zero for a new list.
+        expect: Option<u64>,
+    },
     /// Sets a client's record ([`crate::records::Record`]): a JSON body under
     /// a project (`""` for the machine's own), a kind and a key.
     SetRecord {
@@ -1279,6 +1289,7 @@ impl Command {
             | Self::Heard { .. }
             | Self::Resume
             | Self::RenewSteps { .. }
+            | Self::Order { .. }
             | Self::SetRecord { .. }
             | Self::RemoveRecord { .. }
             | Self::Records { .. }
@@ -2699,7 +2710,10 @@ impl World {
                 crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);
             }
-            Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. } => {
+            Command::Order { .. }
+            | Command::SetRecord { .. }
+            | Command::RemoveRecord { .. }
+            | Command::KeepText { .. } => {
                 return Err(format!(
                     "{} is kept by the daemon's host, which holds what it writes: send it to \
                      the daemon",

@@ -421,6 +421,7 @@ fn index(c: &Command) -> usize {
         Command::ReadTracker { .. } => 94,
         Command::Pulls { .. } => 95,
         Command::PlanStages { .. } => 96,
+        Command::Order { .. } => 97,
     }
 }
 
@@ -902,6 +903,16 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             plan: Default::default(),
             stages: vec![serde_json::json!({"name":"implement"})],
+            expect: Some(0),
+        },
+        Command::Order {
+            project: watch(),
+            edit: temet_work_core::records::Order {
+                milestone: 2,
+                issue: None,
+                position: temet_work_core::records::Position::End,
+                members: vec![2],
+            },
             expect: Some(0),
         },
     ]

@@ -535,7 +535,8 @@ fn reading(measure: Measure, source: &str, value: u64, budget: u64) -> Reading {
 /// The project `command` names, when it names one.
 fn project_of(command: &Command) -> Option<String> {
     match command {
-        Command::SetRecord { project, .. }
+        Command::Order { project, .. }
+        | Command::SetRecord { project, .. }
         | Command::RemoveRecord { project, .. }
         | Command::Records { project, .. }
         | Command::KeepText { project, .. }

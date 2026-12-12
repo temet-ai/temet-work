@@ -1526,7 +1526,10 @@ impl Daemon {
         let read = matches!(command, Command::Records { .. } | Command::Text { .. });
         let write = matches!(
             command,
-            Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. }
+            Command::Order { .. }
+                | Command::SetRecord { .. }
+                | Command::RemoveRecord { .. }
+                | Command::KeepText { .. }
         );
         if !(read || (write && !self.keep.has_store())) {
             return None;
