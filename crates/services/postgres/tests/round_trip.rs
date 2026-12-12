@@ -1324,6 +1324,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     let (legacy, _) = made(vec![vec![
         synced("ankh", "12"),
         started("refiner-1", Role::Refiner),
+        Event::AgentByPerson { agent: id.clone() },
         limited(&id),
         Event::Continued {
             agent: id.clone(),
@@ -1376,13 +1377,13 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
         let result = check();
         assert!(result.agrees(), "{result:?}");
     }
+    let [probe]: [Event; 1] = w
+        .quota_events(due)
+        .try_into()
+        .expect("the remaining limited session gets the recovery turn");
     let mut h = Host::new(w, Vec::new());
     for event in [
-        Event::QuotaProbe {
-            account: account.clone(),
-            retry_ms: due,
-            probe: Some(store::core::outage::Probe::Agent { agent: id.clone() }),
-        },
+        probe,
         Event::Continued {
             agent: id.clone(),
             due_ms: due,
