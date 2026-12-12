@@ -210,6 +210,7 @@ impl Sessions for LiveSessions {
             session_id: Some(session_id.clone()),
             compact_at: None,
             subagent_model: None,
+            sandbox: None,
         };
         let mut program = match &launch.setup.agent {
             Some(agent) => self.harnesses.program_as(runtime, &brief, agent)?,

@@ -66,6 +66,17 @@
             "null"
           ]
         },
+        "sandbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sandbox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The sandbox requested for this role's shell commands."
+        },
         "session_id": {
           "default": null,
           "description": "The id its runtime is to give its session, for a runtime that takes one,\nso the session's own file is found again; the harness part sets it, and\nthe agent's start logs it.",
@@ -905,6 +916,30 @@
         }
       ]
     },
+    "Sandbox": {
+      "description": "Access requested for sandboxed commands.",
+      "properties": {
+        "hosts": {
+          "description": "Hosts the commands may reach.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "write": {
+          "description": "Folders the commands may write to.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "write",
+        "hosts"
+      ],
+      "type": "object"
+    },
     "Session": {
       "description": "An agent's session, as a reader of its runtime's own files finds it\n([`Harness::usage`]).",
       "properties": {
@@ -1056,5 +1091,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.8"
+  "version": "1.9"
 }

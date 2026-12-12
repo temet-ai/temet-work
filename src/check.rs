@@ -8,8 +8,8 @@ use std::process::Command;
 use temet_work_core::World;
 use temet_work_core::files::{self, Authors};
 use temet_work_core::launch::{Brief, Program};
-use temet_work_core::model::{Role, Step};
-use temet_work_core::settings::Value;
+use temet_work_core::model::{Group, Role, Step};
+use temet_work_core::settings::{Level, Scope, Value};
 
 use crate::config::{self, AgentConf, Config};
 
@@ -20,6 +20,10 @@ pub trait Here {
     fn origin(&self, path: &Path) -> Result<String, String>;
     /// Whether `program` runs here: it answers `--version`.
     fn runs(&self, program: &str) -> Result<(), String>;
+    /// The programs this platform needs for sandboxed commands.
+    fn sandbox_needs(&self) -> &'static [&'static str];
+    /// Whether an executable named `program` is on the search path.
+    fn found(&self, program: &str) -> bool;
     /// The commit at the head of the default branch of the checkout at `path`,
     /// after a fetch, and its `.temet-work/config.toml` there, none when it has
     /// none; with the text of each file `paths` names at that commit.
@@ -52,6 +56,25 @@ fn git(path: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 impl Here for Local {
+    fn sandbox_needs(&self) -> &'static [&'static str] {
+        if cfg!(target_os = "linux") {
+            &["bwrap", "socat"]
+        } else {
+            &[]
+        }
+    }
+
+    fn found(&self, program: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                dir.join(program)
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+        })
+    }
+
     fn exists(&self, path: &Path) -> bool {
         path.exists() || path.is_symlink()
     }
@@ -141,6 +164,7 @@ fn sample(a: &AgentConf, permission: &str) -> Brief {
         session_id: None,
         compact_at: None,
         subagent_model: None,
+        sandbox: None,
     }
 }
 
@@ -172,6 +196,92 @@ pub fn checks_here() -> bool {
 /// Set, the daemon holds its file to this machine under the sandbox too: a
 /// test of the refusal at start sets it.
 pub const CHECK_HERE: &str = "TEMET_WORK_CHECK_HERE";
+
+fn sandboxed(world: &World, group: &Group, role: Role) -> bool {
+    let enabled = |scope: &Scope| {
+        world
+            .resolve(scope, Some(role), "sandbox")
+            .is_some_and(|s| s.value == Value::Flag(true))
+    };
+    if matches!(role, Role::Investigator | Role::Analyst) {
+        return enabled(&world.agent_scope(&group.id, None));
+    }
+    let repos = world.group_repos(group);
+    let sources = world.group_sources(group);
+    if group.milestones.is_empty() {
+        return repos.into_iter().any(|p| enabled(&Scope::Project(p)))
+            || world.settings.keys().any(|(scope, _, key)| {
+                key == "sandbox"
+                    && matches!(scope, Scope::Milestone { of, .. } if sources.contains(of))
+                    && enabled(scope)
+            });
+    }
+    group.milestones.iter().any(|m| {
+        sources.iter().any(|source| {
+            let milestone = Scope::Milestone {
+                of: source.clone(),
+                name: m.0.clone(),
+            };
+            let Some(setting) = world.resolve(&milestone, Some(role), "sandbox") else {
+                return false;
+            };
+            if setting.level != Level::Milestone
+                && let Some(area) = world.areas.get(source)
+            {
+                return area
+                    .projects
+                    .iter()
+                    .any(|p| repos.contains(p) && enabled(&Scope::Project(p.clone())));
+            }
+            setting.value == Value::Flag(true)
+        })
+    })
+}
+
+fn sandbox_missing(config: &Config, here: &dyn Here) -> Vec<String> {
+    let needs = here.sandbox_needs();
+    if needs.is_empty() || !config.agents.iter().any(|a| a.runtime == "claude") {
+        return Vec::new();
+    }
+    let events = config.events(&World::default());
+    if !events.iter().any(|e| {
+        matches!(
+            e,
+            temet_work_core::Event::SettingSet { key, value: Value::Flag(true), .. }
+                if key == "sandbox"
+        )
+    }) {
+        return Vec::new();
+    }
+    let (world, _) = World::replay(&events);
+    let groups: Vec<_> = world
+        .groups
+        .values()
+        .filter(|g| {
+            g.agents.iter().any(|(&role, agent)| {
+                let mut ladder = std::iter::successors(agent.escalate_to.as_deref(), |a| {
+                    a.escalate_to.as_deref()
+                });
+                let claude = agent.runtime == "claude"
+                    || (role == Role::Author && ladder.any(|a| a.runtime == "claude"));
+                claude && sandboxed(&world, g, role)
+            })
+        })
+        .collect();
+    let mut out = Vec::new();
+    if groups.is_empty() {
+        return out;
+    }
+    for program in needs.iter().filter(|p| !here.found(p)) {
+        for group in &groups {
+            out.push(format!(
+                "group {} runs claude agents with the sandbox on, but {program} is missing from PATH. Install bubblewrap and socat",
+                group.id
+            ));
+        }
+    }
+    out
+}
 
 /// Each value of `config` that is not true of this machine: a checkout that is
 /// missing or not the project's repository, or an agent whose program does not
@@ -222,6 +332,7 @@ pub fn untrue(
             }
         }
     }
+    out.extend(sandbox_missing(config, here));
     out
 }
 
@@ -415,9 +526,18 @@ mod tests {
         checkouts: BTreeMap<&'static str, &'static str>,
         programs: Vec<&'static str>,
         file: Option<&'static str>,
+        lookups: std::cell::RefCell<Vec<String>>,
     }
 
     impl Here for Fake {
+        fn sandbox_needs(&self) -> &'static [&'static str] {
+            &["bwrap", "socat"]
+        }
+        fn found(&self, program: &str) -> bool {
+            self.lookups.borrow_mut().push(program.into());
+            self.programs.contains(&program)
+        }
+
         fn exists(&self, path: &Path) -> bool {
             self.checkouts
                 .contains_key(path.to_str().unwrap_or_default())
@@ -494,18 +614,102 @@ agents = { reviewer = "wide" }
             a_clone_address_is_matched_to_the_repository_in_any_form,
             names_every_effort_and_permission_a_runtime_does_not_take_in_one_run,
             names_every_path_refused_in_one_run,
+            requires_sandbox_programs_only_for_sandboxed_claude_agents,
         ];
+    }
+
+    fn watch() -> Fake {
+        Fake {
+            checkouts: [(
+                "/home/vimes/src/rota",
+                "git@example.com:ankh-morpork/rota.git",
+            )]
+            .into(),
+            programs: vec!["claude", "gemini"],
+            file: None,
+            lookups: Default::default(),
+        }
+    }
+
+    fn requires_sandbox_programs_only_for_sandboxed_claude_agents() {
+        let on = format!("{FILE}\n[settings]\nsandbox = true");
+        let rota = FILE.replace(
+            "authors = 3",
+            "authors = 3\n[project.settings.author]\nsandbox = true",
+        );
+        let with_city = format!(
+            r#"{rota}
+areas = ["city"]
+
+[[milestone]]
+of = "rota"
+name = "Next"
+[milestone.settings.author]
+sandbox = false
+
+[[area]]
+id = "city"
+projects = ["clacks"]
+tracker = "github"
+tracker_project = "ankh-morpork/city"
+
+[[project]]
+id = "clacks"
+repo = "github:ankh-morpork/clacks"
+path = "/home/vimes/src/clacks"
+"#
+        );
+        let mut here = watch();
+        here.checkouts.insert(
+            "/home/vimes/src/clacks",
+            "git@example.com:ankh-morpork/clacks.git",
+        );
+        for file in [
+            format!("{FILE}\n[settings]\nsandbox = false"),
+            format!("{FILE}\n[settings.reviewer]\nsandbox = true"),
+            with_city.clone(),
+            format!(
+                "{on}\n[[milestone]]\nof = \"rota\"\nname = \"Next\"\n[milestone.settings]\nsandbox = false"
+            ),
+            on.replace("agent = \"deep\"", "agent = \"wide\""),
+        ] {
+            let report = check(&file, &world(), &here, &program);
+            assert!(report.untrue.is_empty(), "{file}: {:?}", report.untrue);
+            assert!(here.lookups.take().is_empty(), "{file}");
+        }
+        let report = check(&on, &world(), &here, &program);
+        assert_eq!(here.lookups.take(), ["bwrap", "socat"]);
+        assert_eq!(report.untrue.len(), 2, "{:?}", report.untrue);
+        for (line, name) in report.untrue.iter().zip(["bwrap", "socat"]) {
+            assert!(
+                line.contains("group watch") && line.contains(name),
+                "{line}"
+            );
+        }
+        here.programs.push("socat");
+        for file in [
+            format!("{FILE}\n[settings.author]\nsandbox = true"),
+            format!(
+                "{FILE}\n[[milestone]]\nof = \"rota\"\nname = \"Next\"\n[milestone.settings.author]\nsandbox = true"
+            ),
+            rota,
+            format!("{with_city}\n[project.settings.author]\nsandbox = true"),
+        ] {
+            let report = check(&file, &world(), &here, &program);
+            assert_eq!(here.lookups.take(), ["bwrap", "socat"], "{file}");
+            assert_eq!(report.untrue.len(), 1, "{file}: {:?}", report.untrue);
+            assert!(report.untrue[0].contains("bwrap"), "{}", report.text);
+        }
+        here.programs.push("bwrap");
+        let report = check(&on, &world(), &here, &program);
+        assert_eq!(here.lookups.take(), ["bwrap", "socat"]);
+        assert!(report.untrue.is_empty(), "{:?}", report.untrue);
     }
 
     fn prints_each_project_agent_and_group_and_names_nothing_when_all_is_true() {
         let here = Fake {
-            checkouts: [(
-                "/home/vimes/src/rota",
-                "git@github.com:ankh-morpork/rota.git",
-            )]
-            .into(),
-            programs: vec!["claude", "gemini"],
             file: Some("[checkout]\nsetup = \"uv sync\"\n"),
+            ..watch()
         };
         let r = check(FILE, &world(), &here, &program);
         assert!(r.untrue.is_empty(), "{:?}", r.untrue);
@@ -530,15 +734,7 @@ agents = { reviewer = "wide" }
             "authors = 3\n",
             "authors = 3\n\n[[project.checkout]]\nmachine = \"lancre\"\npath = \"/srv/rota\"\n",
         );
-        let here = Fake {
-            checkouts: [(
-                "/home/vimes/src/rota",
-                "git@github.com:ankh-morpork/rota.git",
-            )]
-            .into(),
-            programs: vec!["claude", "gemini"],
-            file: None,
-        };
+        let here = watch();
         let r = check(&file, &world(), &here, &program);
         assert!(
             r.text.contains(
@@ -563,6 +759,7 @@ agents = { reviewer = "wide" }
             checkouts: [("/home/vimes/src/rota", "https://github.com/klatch/rota")].into(),
             programs: vec!["claude"],
             file: Some("[checks]\nretries = 2\n"),
+            ..watch()
         };
         let r = check(FILE, &world(), &here, &program);
         for said in [
@@ -579,8 +776,7 @@ agents = { reviewer = "wide" }
         assert!(r.text.contains("Not true of this machine:"), "{}", r.text);
         let gone = Fake {
             checkouts: BTreeMap::new(),
-            programs: vec!["claude", "gemini"],
-            file: None,
+            ..watch()
         };
         let r = check(FILE, &world(), &gone, &program);
         assert_eq!(
@@ -596,8 +792,8 @@ agents = { reviewer = "wide" }
         );
         let gone = Fake {
             checkouts: BTreeMap::new(),
-            programs: vec!["claude", "gemini"],
             file: Some("[checks]\nretries = 2\n"),
+            ..watch()
         };
         let r = check(&file, &world(), &gone, &program);
         assert!(r.untrue.is_empty(), "{:?}", r.untrue);
@@ -612,8 +808,7 @@ agents = { reviewer = "wide" }
         );
         let other = Fake {
             checkouts: [("/home/vimes/src/rota", "https://github.com/klatch/rota")].into(),
-            programs: vec!["claude", "gemini"],
-            file: None,
+            ..watch()
         };
         let r = check(&file, &world(), &other, &program);
         assert_eq!(
@@ -671,15 +866,7 @@ agents = { reviewer = "wide" }
                 "model = \"gemini-2.5-pro\"\neffort = \"high\"",
             )
             + "\n[settings]\npermission = \"bypassPermissions\"\n";
-        let here = Fake {
-            checkouts: [(
-                "/home/vimes/src/rota",
-                "git@github.com:ankh-morpork/rota.git",
-            )]
-            .into(),
-            programs: vec!["claude", "gemini"],
-            file: None,
-        };
+        let here = watch();
         let r = check(&file, &w, &here, &program);
         for said in [
             "agent deep: turbo is not an effort claude takes; it takes low, high",
@@ -700,15 +887,7 @@ agents = { reviewer = "wide" }
             "{FILE}\n[[project]]\nid = \"klatch\"\nrepo = \"github:klatch/klatch\"\npath = \"/home/vimes/src/rota\"\n\n\
              [[project]]\nid = \"ephebe\"\nrepo = \"github:ephebe/ephebe\"\npath = \"/srv/worktrees/ephebe\"\n"
         );
-        let here = Fake {
-            checkouts: [(
-                "/home/vimes/src/rota",
-                "git@github.com:ankh-morpork/rota.git",
-            )]
-            .into(),
-            programs: vec!["claude", "gemini"],
-            file: None,
-        };
+        let here = watch();
         let r = check(&file, &world(), &here, &program);
         for said in [
             "project rota and project klatch share the path /home/vimes/src/rota",

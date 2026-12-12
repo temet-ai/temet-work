@@ -23,7 +23,7 @@ pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 pub use temet_work_core::corpus::{Ask, Dir, Rule, Spec, Subject};
 pub use temet_work_core::ids::{AgentId, IssueId, MachineId, ProjectId};
 pub use temet_work_core::launch::{
-    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun,
+    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun, Sandbox,
 };
 
 pub mod input;
@@ -2419,6 +2419,7 @@ mod tests {
             session_id: None,
             compact_at: None,
             subagent_model: None,
+            sandbox: None,
         };
         assert_eq!(
             part.program("fake", &brief).map(|p| p.argv),

@@ -715,7 +715,8 @@ and by every digest; one that changed starts fresh. `temet-work check` names eac
 
 `[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
 `permission`, `machine`, `account`, `variant`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
-`effort_cap`, `compact_at`, `subagent_model`, `fresh_at`, `trial_issues`, `analyse_every`,
+`effort_cap`, `compact_at`, `subagent_model`, [`sandbox` and `sandbox_hosts`](settings.md#claude-code-sandbox),
+`fresh_at`, `trial_issues`, `analyse_every`,
 `analyst_budget`, `eval_main_score` and `eval_cost_ratio`.
 A table named for a role, such as `[settings.reviewer]`, holds that role's values.
 `[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s

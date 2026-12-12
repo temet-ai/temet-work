@@ -2,10 +2,12 @@
 //! start, and the brief an agent starts with. Runtimes make a [`Program`] from a
 //! [`Brief`]; runners start it. Neither names the other.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::ids::IssueId;
-use crate::model::Role;
+use crate::World;
+use crate::ids::{IssueId, ProjectId};
+use crate::model::{Folder, FolderKind, Role};
+use crate::settings::{Scope, Value};
 
 /// The environment variable that names the agent sending a command. Every
 /// agent is started with it, so the commands it runs are recorded as its own.
@@ -109,6 +111,85 @@ pub struct Brief {
     /// The model its subagents run (`subagent_model`); none for its own model.
     #[serde(default)]
     pub subagent_model: Option<String>,
+    /// The sandbox requested for this role's shell commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<Sandbox>,
+}
+
+/// Access requested for sandboxed commands.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Sandbox {
+    /// Folders the commands may write to.
+    pub write: Vec<String>,
+    /// Hosts the commands may reach.
+    pub hosts: Vec<String>,
+}
+
+fn clone_host(address: &str) -> Option<&str> {
+    let authority = match address.split_once("://") {
+        Some(("file", _)) => return None,
+        Some((_, rest)) => rest.split(['/', '?', '#']).next()?,
+        None => address.split_once(':')?.0,
+    };
+    let server = authority.rsplit('@').next()?;
+    let host = server.split(':').next()?;
+    (!host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+    .then_some(host)
+}
+
+impl World {
+    pub(crate) fn sandbox_at(
+        &self,
+        scope: &Scope,
+        role: Role,
+        folder: Option<&Path>,
+        repos: &[ProjectId],
+    ) -> Option<Sandbox> {
+        if self.resolve(scope, Some(role), "sandbox")?.value != Value::Flag(true) {
+            return None;
+        }
+        let mut hosts = Vec::new();
+        let mut add = |host: &str| {
+            if !host.is_empty() && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(host)) {
+                hosts.push(host.to_string());
+            }
+        };
+        for host in repos
+            .iter()
+            .filter_map(|repo| clone_host(self.clone_addresses.get(repo)?))
+        {
+            add(host);
+            add(&format!("*.{host}"));
+        }
+        if let Some(extra) = self.text_at(scope, Some(role), "sandbox_hosts") {
+            for host in extra.split(|c: char| c == ',' || c.is_whitespace()) {
+                add(host);
+            }
+        }
+        let write = folder
+            .into_iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        Some(Sandbox { write, hosts })
+    }
+}
+
+impl Sandbox {
+    pub(crate) fn allow_work(&mut self, folder: &Folder) {
+        let path = folder.work_path();
+        if !self.write.iter().any(|p| p == path) {
+            self.write.push(path.to_string());
+        }
+        if let FolderKind::Worktree { checkout } = &folder.kind {
+            self.write
+                .push(Path::new(checkout).join(".git").display().to_string());
+        }
+    }
 }
 
 /// One line the program that checks an account's sign-in prints

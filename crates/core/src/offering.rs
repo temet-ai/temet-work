@@ -1273,6 +1273,7 @@ impl World {
         let analysis = self.analysing(group)?;
         let scope = self.agent_scope(group, None);
         let (machine, folder) = self.analyst_place(g);
+        let repos = self.group_repos(g);
         let chosen = self.chosen(group, Role::Analyst, None);
         let account = self.start_account(&scope, Role::Analyst, &chosen, &machine);
         let trend = self
@@ -1303,13 +1304,14 @@ impl World {
                     .unwrap_or_default(),
                 compact_at: self.count_at(&scope, Some(Role::Analyst), "compact_at"),
                 subagent_model: self.text_at(&scope, Some(Role::Analyst), "subagent_model"),
+                sandbox: self.sandbox_at(&scope, Role::Analyst, folder.as_deref(), &repos),
                 ..crate::brief::analyse(
                     &crate::brief::Analysing {
                         group: g,
                         analysis,
                         trend,
                         measure: self.main_score(&scope),
-                        projects: self.group_repos(g),
+                        projects: repos.clone(),
                         budget: self.analyst_budget(group),
                     },
                     crate::brief::Workplace {
@@ -1317,7 +1319,7 @@ impl World {
                         shared: false,
                         reads: crate::placement::ReadersFolder::Empty,
                         held: Vec::new(),
-                        notes: self.brief_notes(&self.group_repos(g), Role::Analyst),
+                        notes: self.brief_notes(&repos, Role::Analyst),
                         issue_notes: Vec::new(),
                         passages: Default::default(),
                         handover: None,

@@ -111,6 +111,7 @@ mod tests {
             session_id: None,
             compact_at: None,
             subagent_model: None,
+            sandbox: None,
         }
     }
 

@@ -703,6 +703,7 @@ pub fn written(
         session_id: None,
         compact_at: None,
         subagent_model: None,
+        sandbox: None,
     };
     (brief, spans)
 }
@@ -1725,6 +1726,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
         session_id: None,
         compact_at: None,
         subagent_model: None,
+        sandbox: None,
     }
 }
 
@@ -1847,6 +1849,7 @@ pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
         session_id: None,
         compact_at: None,
         subagent_model: None,
+        sandbox: None,
     }
 }
 

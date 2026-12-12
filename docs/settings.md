@@ -71,6 +71,8 @@ which is the one in effect.
 | `variant` | the machine file, `[settings] variant`, the id of a `[[variant]]` | yes | every level | none: the corpus is as it is | the loop, when an agent starts: the brief's passages the variant changes, and the config folder the harness part builds for its session ("Variants", below) |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
+| `sandbox` | the machine file, `[settings] sandbox` | yes | every level | `false` | the `claude` runtime enables its shell sandbox on start and resume when set to `true` |
+| `sandbox_hosts` | the machine file, `[settings] sandbox_hosts` | yes | every level | no extra hosts | the `claude` runtime adds these hosts to the sandbox's defaults |
 | `ci` | the project file, `[checks] ci` | no | every level | true | the code-host part, per issue |
 | `merge` | the project file, `[merge] how` | no | every level | `squash` (or `merge`, `rebase`) | the code host's merge |
 | `merged_by` | the project file, `[merge] by` | no | every level | `daemon` (or `person`) | the loop, which merges the pull request itself under `daemon` and, under `person`, waits in merging for a person to merge it on the code host |
@@ -208,6 +210,38 @@ How each `permission` value reaches each runtime:
 - A `permission` a runtime does not take is refused: the daemon refuses the machine file at
   start and on each save, and `temet-work check` names it, with the permissions that runtime
   takes.
+
+## Claude Code sandbox
+
+To sandbox shell commands for authors, put this in the machine file.
+
+```toml
+[settings.author]
+sandbox = true
+sandbox_hosts = "crates.io, *.crates.io"
+```
+
+Use `[settings]` for every role or `[project.settings.author]` for one project's authors.
+Only a person can set either key. With `sandbox` off, temet-work leaves the sandbox out
+of `--settings`, so Claude Code's own settings still apply. Other runtimes keep their
+usual behavior.
+
+The default hosts are each repository's clone host and its subdomains, plus
+`api.anthropic.com`. For example, a clone on `example.com` adds both `example.com` and
+`*.example.com`. Separate extra hosts with spaces or commas. The first `sandbox_hosts`
+value in the settings chain adds to those defaults. Use HTTPS for Git remotes.
+Plain SSH cannot reach the remote through the sandbox proxy.
+
+Sandboxed commands can write in the agent's work folder. An author can write in each
+assigned worktree and its checkout's `.git` so it can commit. Claude Code merges sandbox
+lists across settings files. A Rust project that needs a writable Cargo cache can add
+`~/.cargo` to `sandbox.filesystem.allowWrite` in `.claude/settings.json`.
+See [the security policy](../SECURITY.md#claude-code-sandbox) for the limits.
+
+On Linux, install bubblewrap and socat on each machine that runs sandboxed agents.
+`temet-work check` looks for `bwrap` and `socat` on the machine where you run it when
+the machine file enables the sandbox for a Claude role. The daemon checks the same
+requirements at startup and when you save the file. macOS uses Seatbelt.
 
 ## Runtime, model and effort
 
@@ -605,6 +639,7 @@ not recorded:
 | `runtime` | each runtime maps `permission` to flags of its own, and one it does not take starts it as its `default` row ("What each runtime takes"), so the runtime decides what an agent may do without asking |
 | `runner` | it follows from the person's machines, not from the issue, and a value for one issue replaces the one a person chose for a role |
 | `permission` | it decides what every later agent on the issue may do without asking |
+| `sandbox`, `sandbox_hosts` | they control where later agents' commands can write and which hosts they can reach |
 | `ci` | `false` takes the CI gate off the code the issue's own author writes, in every repository the issue changes |
 | `merged_by` | `person` puts a human approver between an agent's change and the default branch, and `daemon` takes that approver away, in every repository the issue changes |
 | `effort_cap` | it decides how hard, and so how dearly, every later author on the issue may be made to think |

@@ -4389,23 +4389,30 @@ impl World {
         } else {
             crate::placement::ReadersFolder::Empty
         };
-        let held: Vec<brief::Held> = if role == Role::Author {
-            i.folder
-                .iter()
+        let repos = self.repos_of(i);
+        let mut sandbox =
+            self.sandbox_at(&Scope::Task(issue.clone()), role, path.as_deref(), &repos);
+        let mut held = Vec::new();
+        if role == Role::Author {
+            for f in folder
+                .or(i.folder.as_ref())
+                .into_iter()
                 .chain(&i.other_folders)
                 .filter_map(|id| self.folders.get(id))
-                .map(|f| brief::Held {
+            {
+                if let Some(sandbox) = &mut sandbox {
+                    sandbox.allow_work(f);
+                }
+                held.push(brief::Held {
                     project: f.project.clone(),
                     repo: self
                         .projects
                         .get(&f.project)
                         .map_or_else(String::new, |p| p.repo.clone()),
                     path: f.work_path().to_string(),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                });
+            }
+        }
         let chosen = self.chosen_for(
             group,
             role,
@@ -4449,7 +4456,7 @@ impl World {
                 held,
                 notes: self.brief_notes_for_stage(
                     issue,
-                    &self.repos_of(i),
+                    &repos,
                     role,
                     stage_name.as_deref(),
                     seat_name.as_deref(),
@@ -4491,6 +4498,7 @@ impl World {
                     .unwrap_or_default(),
                 compact_at: self.setting_count(issue, Some(role), "compact_at"),
                 subagent_model: self.setting_text(issue, Some(role), "subagent_model"),
+                sandbox,
                 ..written
             },
             spans,

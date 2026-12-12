@@ -314,12 +314,12 @@ impl World {
         let sources = self.group_sources(g);
         let covered = sources.iter().map(|source| self.covered(source)).collect();
         let closed = self.closed_by_persons(g);
-        let notes = self
-            .group_repos(g)
-            .into_iter()
+        let repos = self.group_repos(g);
+        let notes = repos
+            .iter()
             .filter_map(|p| {
                 let text = self.text_at(&Scope::Project(p.clone()), None, "investigate")?;
-                Some((p, text))
+                Some((p.clone(), text))
             })
             .collect();
         let chosen = self.chosen(group, Role::Investigator, None);
@@ -353,6 +353,7 @@ impl World {
                     .unwrap_or_default(),
                 compact_at: self.count_at(&scope, Some(Role::Investigator), "compact_at"),
                 subagent_model: self.text_at(&scope, Some(Role::Investigator), "subagent_model"),
+                sandbox: self.sandbox_at(&scope, Role::Investigator, folder.as_deref(), &repos),
                 ..brief::investigate(
                     &brief::Investigating {
                         group: g,
@@ -366,7 +367,7 @@ impl World {
                         shared: false,
                         reads: self.investigator_reads(g),
                         held: Vec::new(),
-                        notes: self.brief_notes(&self.group_repos(g), Role::Investigator),
+                        notes: self.brief_notes(&repos, Role::Investigator),
                         issue_notes: Vec::new(),
                         passages,
                         handover: None,

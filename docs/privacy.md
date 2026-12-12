@@ -232,6 +232,12 @@ verdict with `temet-work review`. The timeline records when it was queued.
 If the daemon stops before delivery, it leaves the request recorded and does
 not send it again. The budget check uses the same session read.
 
+When [`sandbox`](settings.md#claude-code-sandbox) is on, the agent's brief carries writable
+folder paths and the clone and configured host names to its runtime. Claude Code receives
+these lists and the provider host in `--settings` on the agent's machine at start and
+resume. The clone address contributes only its host, without login details or repository
+path. The daemon records `sandbox` and `sandbox_hosts` like other settings.
+
 Each Claude Code agent starts with `--settings` naming `temet-work statusline claude` as its
 status line, run by the path in `TEMET_WORK_BIN`, which the daemon sets to its own
 `temet-work` for an agent on its machine. Claude Code runs that command with JSON on standard
