@@ -11,8 +11,8 @@ use temet_work_core::{Command, Event, Outcome, Part, World};
 use crate::contract::{self, Harness};
 use crate::fake::FakeMirror;
 use crate::{
-    After, CompactIssue, Failure, IssueKey, IssueRow, IssueSource, LinkedBranchHint, Mirrors,
-    PullLinkHints, PullPage, PullRow, RETRY_MS, RowLabel, WriteContext,
+    After, CompactIssue, Failure, IssueKey, IssueRow, LinkedBranchHint, Mirrors, PullLinkHints,
+    PullPage, PullRow, RETRY_MS, RowLabel, WriteContext,
 };
 
 const REPO: &str = "ankh-morpork/watch";
@@ -272,6 +272,7 @@ fn a_pull_request_page_is_asked_of_the_service_that_holds_the_repository() {
         part.read(
             &world,
             &Command::Pull {
+                project: None,
                 repo: repo.into(),
                 number: 12,
                 sha: "c0ffee1".into(),
@@ -707,6 +708,19 @@ fn associate_pull(
     }
 }
 
+fn list(part: &mut Mirrors, world: &World, project: &str) -> Result<Vec<Value>, String> {
+    let raw = part
+        .read(
+            world,
+            &Command::Pulls {
+                project: ProjectId::new(project),
+            },
+        )
+        .expect("answers pulls")?
+        .wait()?;
+    Ok(serde_json::from_str(&raw).expect("JSON array"))
+}
+
 #[test]
 fn collection_and_pull_page_resolve_identical_issues_and_reflect_issue_changes() {
     let (mut part, fake) = part();
@@ -841,56 +855,59 @@ fn collection_and_pull_page_resolve_identical_issues_and_reflect_issue_changes()
         branch: "unlinked".into(),
     };
 
-    fake.set_recent_pulls(
+    let mut draft = pull_row(11, "issue-1-fix", hints_11.clone());
+    draft.draft = true;
+    draft.checks = "running".into();
+    let closed = |number, state: &str| PullRow {
+        state: state.into(),
+        ..pull_row(number, "closed-pr", hints_15.clone())
+    };
+    let cutoff = 1_000_000_000;
+    fake.set_dated_pulls(
         REPO,
-        Ok(vec![
-            pull_row(10, "issue-1", hints_10.clone()),
-            pull_row(11, "issue-1-fix", hints_11.clone()),
-            pull_row(12, "misc", hints_12.clone()),
-            pull_row(13, "misc", hints_13.clone()),
-            pull_row(14, "missing-issue", hints_14.clone()),
-            pull_row(15, "closed-pr", hints_15.clone()),
-            pull_row(16, "unlinked", hints_16.clone()),
-        ]),
+        cutoff + 604_800_000,
+        vec![
+            (pull_row(10, "issue-1", hints_10.clone()), None, None),
+            (draft, None, None),
+            (pull_row(12, "misc", hints_12.clone()), None, None),
+            (pull_row(13, "misc", hints_13.clone()), None, None),
+            (pull_row(14, "missing-issue", hints_14.clone()), None, None),
+            (closed(15, "merged"), Some(cutoff), Some(cutoff - 1)),
+            (pull_row(16, "unlinked", hints_16.clone()), None, None),
+            (closed(17, "closed"), None, Some(cutoff)),
+            (closed(18, "merged"), Some(cutoff - 1), Some(cutoff)),
+            (closed(19, "closed"), None, Some(cutoff - 1)),
+            (closed(20, "closed"), None, None),
+        ],
     );
-
-    fake.set_pull_page(
-        REPO,
-        10,
-        Ok(PullPage {
-            page: pull_page_value(REPO, 10, "sha0010", "issue-1", "Closes #2"),
-            hints: hints_10,
-        }),
-    );
-    fake.set_pull_page(
-        REPO,
-        13,
-        Ok(PullPage {
-            page: pull_page_value(REPO, 13, "sha0013", "misc", ""),
-            hints: PullLinkHints {
-                branch_issue: None,
-                body_issue: None,
+    for (number, hints, body) in [
+        (10, hints_10, "Closes #2"),
+        (11, hints_11, "Closes #2"),
+        (12, hints_12, "Closes #2"),
+        (
+            13,
+            PullLinkHints {
                 linked_branch: LinkedBranchHint::Unchecked,
-                branch: "misc".into(),
+                ..hints_13
             },
-        }),
-    );
-    fake.set_pull_page(
-        REPO,
-        14,
-        Ok(PullPage {
-            page: pull_page_value(REPO, 14, "sha0014", "missing-issue", "Closes #404"),
-            hints: hints_14,
-        }),
-    );
-    fake.set_pull_page(
-        REPO,
-        16,
-        Ok(PullPage {
-            page: pull_page_value(REPO, 16, "sha0016", "unlinked", ""),
-            hints: hints_16,
-        }),
-    );
+            "",
+        ),
+        (14, hints_14, "Closes #404"),
+        (15, hints_15, ""),
+        (16, hints_16, ""),
+    ] {
+        let mut page = pull_page_value(
+            REPO,
+            number,
+            &format!("sha{number:04}"),
+            &hints.branch,
+            body,
+        );
+        if number == 15 {
+            page["state"] = json!("merged");
+        }
+        fake.set_pull_page(REPO, number, Ok(PullPage { page, hints }));
+    }
 
     let due = part.due(&world, 1_000);
     assert!(due.work.is_empty());
@@ -898,45 +915,61 @@ fn collection_and_pull_page_resolve_identical_issues_and_reflect_issue_changes()
     assert_eq!(fake.pulls(), 0);
     assert_eq!(fake.reads(), 0);
     assert_eq!(fake.issue_row_reads(), 0);
+    assert_eq!(fake.linked_branch_reads(), 0);
 
-    let rows = block_on(part.pulls(&world, REPO, None).expect("pulls")).expect("resolved");
+    let rows = list(&mut part, &world, "watch").expect("resolved");
     assert_eq!(fake.pull_collection_reads(), 1);
     assert_eq!(fake.pulls(), 0);
     assert_eq!(fake.reads(), 0);
     assert_eq!(fake.issue_row_reads(), 1);
-
-    let by_num = |n: u64| rows.iter().find(|r| r.number == n).expect("row");
+    assert_eq!(fake.linked_branch_reads(), 0);
     assert_eq!(
-        by_num(10).issue_key,
-        Some(IssueKey::new("fake", REPO, "7")),
-        "explicit association beats branch/body/linked-branch"
+        rows.iter()
+            .map(|r| r["number"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [10, 11, 12, 13, 14, 15, 16, 17]
     );
+    let by_num = |n: u64| rows.iter().find(|r| r["number"] == n).expect("row");
+    assert_eq!(by_num(10)["issue"]["title"], "Explicit issue 7 v1");
     assert_eq!(
-        by_num(10).issue.as_ref().map(|i| i.title.as_str()),
-        Some("Explicit issue 7 v1")
+        *by_num(11),
+        json!({
+            "number":11, "title":"PR #11", "state":"open", "sha":"sha0011",
+            "branch":"issue-1-fix", "draft":true, "checks":"running",
+            "issue_key":{"service":"fake","source":REPO,"key":"1"},
+            "issue":{"number":1,"title":"Watch issue 1","milestone":1,
+                     "labels":[{"name":"watch","color":"#112233"}],"state":"open",
+                     "updated_at":"2026-12-10T00:00:00Z","closed_at":null}
+        })
     );
-    assert_eq!(by_num(11).issue_key, Some(IssueKey::new("fake", REPO, "1")));
-    assert_eq!(by_num(12).issue_key, Some(IssueKey::new("fake", REPO, "2")));
-    assert_eq!(by_num(13).issue_key, Some(IssueKey::new("fake", REPO, "3")));
-    assert_eq!(
-        by_num(14).issue_key,
-        Some(IssueKey::new("fake", REPO, "404")),
-        "missing issue keeps its key"
-    );
-    assert_eq!(by_num(14).issue, None);
-    assert_eq!(
-        by_num(15).issue_key,
-        Some(IssueKey::new("fake", REPO, "8")),
-        "closed World association resolves"
-    );
-    assert_eq!(by_num(16).issue_key, None);
-    assert_eq!(by_num(16).issue, None);
+    for (number, key) in [
+        (10, "7"),
+        (11, "1"),
+        (12, "2"),
+        (13, "3"),
+        (14, "404"),
+        (15, "8"),
+    ] {
+        assert_eq!(
+            by_num(number)["issue_key"],
+            IssueKey::new("fake", REPO, key).to_json(),
+            "PR #{number}"
+        );
+    }
+    assert_eq!(by_num(14)["issue"], Value::Null);
+    assert_eq!(by_num(15)["state"], "merged");
+    assert_eq!(by_num(17)["state"], "closed");
+    for number in [16, 17] {
+        assert_eq!(by_num(number)["issue_key"], Value::Null, "PR #{number}");
+        assert_eq!(by_num(number)["issue"], Value::Null, "PR #{number}");
+    }
 
     let read_page = |part: &mut Mirrors, world: &World, number: u64, sha: &str| -> Value {
         let raw = part
             .read(
                 world,
                 &Command::Pull {
+                    project: None,
                     repo: REPO.into(),
                     number,
                     sha: sha.into(),
@@ -948,17 +981,14 @@ fn collection_and_pull_page_resolve_identical_issues_and_reflect_issue_changes()
         serde_json::from_str(&raw).expect("JSON")
     };
 
-    for (num, sha) in [
-        (10, "sha0010"),
-        (13, "sha0013"),
-        (14, "sha0014"),
-        (16, "sha0016"),
-    ] {
-        let page = read_page(&mut part, &world, num, sha);
-        let row_json = by_num(num).to_json();
-        assert_eq!(page["issue_key"], row_json["issue_key"], "PR #{num}");
-        assert_eq!(page["issue"], row_json["issue"], "PR #{num}");
+    for num in 10..=16 {
+        let row = by_num(num);
+        let page = read_page(&mut part, &world, num, row["sha"].as_str().unwrap());
+        assert_eq!(page["issue_key"], row["issue_key"], "PR #{num}");
+        assert_eq!(page["issue"], row["issue"], "PR #{num}");
     }
+    assert_eq!(fake.pulls(), 7);
+    assert_eq!(fake.pull_collection_reads(), 1);
     assert_eq!(
         fake.reads(),
         0,
@@ -975,9 +1005,11 @@ fn collection_and_pull_page_resolve_identical_issues_and_reflect_issue_changes()
         "7",
         Some(compact_issue(7, "Explicit issue 7 v2", "closed")),
     );
-    let rows_v2 = block_on(part.pulls(&world, REPO, None).expect("pulls")).expect("resolved");
+    let rows_v2 = list(&mut part, &world, "watch").expect("resolved");
+    assert_eq!(fake.pull_collection_reads(), 2);
+    assert_eq!(fake.pulls(), 7);
     let page_v2 = read_page(&mut part, &world, 10, "sha0010");
-    let row_10_v2 = rows_v2.iter().find(|r| r.number == 10).unwrap().to_json();
+    let row_10_v2 = rows_v2.iter().find(|r| r["number"] == 10).unwrap();
     assert_eq!(row_10_v2["issue"]["title"], "Explicit issue 7 v2");
     assert_eq!(row_10_v2["issue"]["state"], "closed");
     assert_eq!(page_v2["issue"], row_10_v2["issue"]);
@@ -987,18 +1019,21 @@ fn collection_and_pull_page_resolve_identical_issues_and_reflect_issue_changes()
 
 #[test]
 fn separate_issue_source_unsupported_tracker_dedup_and_service_errors() {
-    let (mut part, fake) = part();
+    let (mut part, tracker) = part();
+    let fake = Arc::new(FakeMirror::with_id("forge"));
+    part.add(fake.clone());
     let mut world = World::default();
-    add_project(&mut world, "watch", "jira", "ENG", "fake", REPO);
-    associate_pull(&mut world, "watch", "ENG-7", "20", false);
-
+    let source = "ankh-morpork/tracker";
+    add_project(&mut world, "watch", "fake", source, "forge", REPO);
+    add_project(&mut world, "guild", "ledger", "GUILD", "forge", REPO);
+    associate_pull(&mut world, "guild", "GUILD-7", "20", false);
     fake.set_compact_issue(
         REPO,
         "5",
         Some(compact_issue(5, "Code-host issue 5", "open")),
     );
-    fake.set_compact_issue(
-        "ankh-morpork/tracker",
+    tracker.set_compact_issue(
+        source,
         "5",
         Some(compact_issue(5, "Tracker issue 5", "open")),
     );
@@ -1039,45 +1074,74 @@ fn separate_issue_source_unsupported_tracker_dedup_and_service_errors() {
         ]),
     );
 
-    let tracker_source = IssueSource::new("fake", "ankh-morpork/tracker");
-    let rows = block_on(
-        part.pulls(&world, REPO, Some(tracker_source.clone()))
-            .expect("pulls"),
-    )
-    .expect("resolved");
+    let rows = list(&mut part, &world, "watch").expect("resolved");
+    assert_eq!(fake.pull_collection_reads(), 1);
+    assert_eq!(tracker.pull_collection_reads(), 0);
+    assert_eq!(fake.pulls(), 0);
+    assert_eq!(fake.issue_row_reads(), 0);
     assert_eq!(
-        rows[0].issue_key,
-        Some(IssueKey::new("jira", "ENG", "ENG-7"))
+        rows[0]["issue_key"],
+        IssueKey::new("ledger", "GUILD", "GUILD-7").to_json()
     );
-    assert_eq!(rows[0].issue, None);
+    assert_eq!(rows[0]["issue"], Value::Null);
     assert_eq!(
-        rows[1].issue_key,
-        Some(IssueKey::new("fake", "ankh-morpork/tracker", "5"))
+        rows[1]["issue_key"],
+        IssueKey::new("fake", source, "5").to_json()
     );
+    assert_eq!(rows[1]["issue"]["title"], "Tracker issue 5");
+    assert_eq!(rows[1]["issue"], rows[2]["issue"]);
     assert_eq!(
-        rows[1].issue.as_ref().map(|i| i.title.as_str()),
-        Some("Tracker issue 5")
-    );
-    assert_eq!(rows[1].issue, rows[2].issue);
-    assert_eq!(
-        fake.issue_row_batches(),
-        vec![("ankh-morpork/tracker".into(), vec!["5".into()])]
+        tracker.issue_row_batches(),
+        vec![(source.into(), vec!["5".into()])]
     );
 
-    fake.fail_issue_rows(
-        "ankh-morpork/tracker",
+    let page = |part: &mut Mirrors, world: &World, project: Option<&str>, repo: &str, number| {
+        let raw = part
+            .read(
+                world,
+                &Command::Pull {
+                    project: project.map(ProjectId::new),
+                    repo: repo.into(),
+                    number,
+                    sha: "c0ffee1".into(),
+                },
+            )
+            .unwrap()?
+            .wait()?;
+        Ok::<Value, String>(serde_json::from_str(&raw).unwrap())
+    };
+    for (number, row) in [(20, &rows[0]), (21, &rows[1])] {
+        let value = pull_page_value(REPO, number, "c0ffee1", "issue-5", "");
+        fake.set_pull_page(
+            REPO,
+            number,
+            Ok(PullPage {
+                hints: crate::hints_from_page(&value),
+                page: value,
+            }),
+        );
+        let opened = page(&mut part, &world, Some("watch"), REPO, number).unwrap();
+        assert_eq!(opened["issue_key"], row["issue_key"], "PR #{number}");
+        assert_eq!(opened["issue"], row["issue"], "PR #{number}");
+    }
+    assert!(page(&mut part, &world, Some("watch"), "klatch/watch", 21).is_err());
+    assert_eq!(fake.pulls(), 2);
+    assert_eq!(tracker.pulls(), 0);
+    world.projects.remove(&ProjectId::new("guild"));
+    let opened = page(&mut part, &world, None, "forge:ankh-morpork/watch", 21).unwrap();
+    assert_eq!(opened["issue"], rows[1]["issue"]);
+    assert_eq!(opened["issue_key"], rows[1]["issue_key"]);
+
+    tracker.fail_issue_rows(
+        source,
         Some(Failure::new(
             After::Refused,
             "GraphQL token lacks repo scope",
             Some(403),
         )),
     );
-    let err = block_on(
-        part.pulls(&world, REPO, Some(tracker_source.clone()))
-            .expect("pulls"),
-    )
-    .expect_err("refused");
-    assert!(err.contains("GraphQL token lacks repo scope"), "{err}");
+    let err = list(&mut part, &world, "watch").expect_err("refused");
+    assert_eq!(err, "GraphQL token lacks repo scope");
 
     fake.set_recent_pulls(
         REPO,
@@ -1087,12 +1151,10 @@ fn separate_issue_source_unsupported_tracker_dedup_and_service_errors() {
             None,
         )),
     );
-    let err = block_on(
-        part.pulls(&world, REPO, Some(tracker_source))
-            .expect("pulls"),
-    )
-    .expect_err("truncated");
-    assert!(err.contains("pull list truncated at 2000 items"), "{err}");
+    let err = list(&mut part, &world, "watch").expect_err("truncated");
+    assert_eq!(err, "pull list truncated at 2000 items");
+    assert_eq!(fake.pull_collection_reads(), 3);
+    assert_eq!(fake.pulls(), 3);
 
     fake.set_pull_page(
         REPO,
@@ -1107,6 +1169,7 @@ fn separate_issue_source_unsupported_tracker_dedup_and_service_errors() {
         .read(
             &world,
             &Command::Pull {
+                project: Some(ProjectId::new("watch")),
                 repo: REPO.into(),
                 number: 20,
                 sha: "c0ffee1".into(),
@@ -1183,10 +1246,17 @@ fn unsupported_defaults_for_compact_pulls_and_issue_lookups_and_pull_only_servic
 
     let mut part = Mirrors::default();
     part.add(Arc::new(PullOnly));
+    let mut world = World::default();
+    add_project(&mut world, "watch", "only", REPO, "only", REPO);
+    assert_eq!(
+        list(&mut part, &world, "watch").unwrap_err(),
+        refused_pulls.why
+    );
     let raw = part
         .read(
             &World::default(),
             &Command::Pull {
+                project: None,
                 repo: REPO.into(),
                 number: 12,
                 sha: "abc1234".into(),

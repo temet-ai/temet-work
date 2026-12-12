@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use temet_work_core::ids::{IssueId, ProjectId};
+use temet_work_core::ids::ProjectId;
 pub use temet_work_core::links::closes_in;
 pub use temet_work_core::settings::DEFAULT_IMAGE_BRANCH;
 use temet_work_core::settings::Scope;
@@ -976,37 +976,44 @@ pub fn pending(world: &World, repo: &str, now_ms: u64) -> Value {
     )
 }
 
-fn issue_source_of(world: &World, issue_id: &IssueId) -> Option<IssueSource> {
-    if let Some(project) = world.projects.get(&issue_id.project) {
-        let service = if !project.tracker.is_empty() {
-            project.tracker.clone()
-        } else {
-            world
-                .areas
-                .values()
-                .find(|a| a.projects.contains(&project.id) && !a.tracker.is_empty())
-                .map(|a| a.tracker.clone())
-                .unwrap_or_else(|| project.code_host.clone())
-        };
-        let source = world
-            .source_name(issue_id)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&project.repo)
-            .to_string();
-        if !service.is_empty() && !source.is_empty() {
-            return Some(IssueSource { service, source });
-        }
+fn list_answer(call: PullsCall) -> Answer {
+    Answer::Future(Box::pin(async move {
+        let rows = call.await?;
+        let list = rows.iter().map(ResolvedPull::to_json).collect();
+        Ok(Value::Array(list).to_string())
+    }))
+}
+
+fn issue_source_of(world: &World, id: &ProjectId) -> Option<IssueSource> {
+    let project = world.projects.get(id);
+    if let Some(p) = project.filter(|p| !p.tracker.is_empty()) {
+        return Some(IssueSource::new(
+            &p.tracker,
+            if p.name.is_empty() { &p.repo } else { &p.name },
+        ));
     }
-    if let Some(area) = world.areas.get(&issue_id.project)
-        && !area.tracker.is_empty()
-        && !area.tracker_name.is_empty()
+    if let Some(area) = world.areas.values().find(|a| {
+        (&a.id == id || a.projects.contains(id))
+            && !a.tracker.is_empty()
+            && !a.tracker_name.is_empty()
+    }) {
+        return Some(IssueSource::new(&area.tracker, &area.tracker_name));
+    }
+    project.map(|p| IssueSource::new(&p.code_host, &p.repo))
+}
+
+fn page_source(world: &World, host: &str, repo: &str) -> IssueSource {
+    let mut sources = world
+        .projects
+        .values()
+        .filter(|p| p.code_host.eq_ignore_ascii_case(host) && p.repo.eq_ignore_ascii_case(repo))
+        .filter_map(|p| issue_source_of(world, &p.id));
+    if let Some(first) = sources.next()
+        && sources.all(|source| source == first)
     {
-        return Some(IssueSource {
-            service: area.tracker.clone(),
-            source: area.tracker_name.clone(),
-        });
+        return first;
     }
-    None
+    IssueSource::new(host, repo)
 }
 
 fn snapshot_explicit(
@@ -1023,7 +1030,7 @@ fn snapshot_explicit(
     let mut active = BTreeMap::new();
     let mut closed = BTreeMap::new();
     for issue in world.issues.values() {
-        let Some(source) = issue_source_of(world, &issue.id) else {
+        let Some(source) = issue_source_of(world, &issue.id.project) else {
             continue;
         };
         let key = IssueKey::new(source.service, source.source, issue.id.key.clone());
@@ -1473,8 +1480,29 @@ impl Part for Mirrors {
                 serde_json::to_string(&selected).map_err(|e| e.to_string())
             }))));
         }
-        let repo = match command {
-            Command::Repo { repo } | Command::Pull { repo, .. } => repo,
+        let qualified;
+        let (repo, source) = match command {
+            Command::Pulls { project }
+            | Command::Pull {
+                project: Some(project),
+                ..
+            } => {
+                let Some(p) = world.projects.get(project) else {
+                    return Some(Err(format!("there is no project {project}")));
+                };
+                qualified = format!("{}:{}", p.code_host, p.repo);
+                let source = issue_source_of(world, project);
+                let Command::Pull { repo, .. } = command else {
+                    return Some(self.pulls(world, &qualified, source).map(list_answer));
+                };
+                if !repo.eq_ignore_ascii_case(&p.repo) && !repo.eq_ignore_ascii_case(&qualified) {
+                    return Some(Err(format!(
+                        "{repo} is not the repository of {project} ({qualified})"
+                    )));
+                }
+                (&qualified, source)
+            }
+            Command::Repo { repo } | Command::Pull { repo, .. } => (repo, None),
             _ => return None,
         };
         let Some((i, name)) = self.service(repo) else {
@@ -1484,7 +1512,7 @@ impl Part for Mirrors {
         if let Command::Pull { number, sha, .. } = command {
             let (number, sha) = (*number, sha.clone());
             let explicit = snapshot_explicit(world, service.id(), &name);
-            let default_source = IssueSource::new(service.id(), name.clone());
+            let default_source = source.unwrap_or_else(|| page_source(world, service.id(), &name));
             let services = self.services.clone();
             let recent_all = snapshot_recent_writes(world, self.now_ms);
             return Some(Ok(Answer::Future(Box::pin(async move {

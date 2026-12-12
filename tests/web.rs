@@ -418,6 +418,7 @@ fn index(c: &Command) -> usize {
         Command::Offers { .. } => 91,
         Command::List { .. } => 92,
         Command::ClosedMilestone { .. } => 93,
+        Command::Pulls { .. } => 94,
     }
 }
 
@@ -466,6 +467,9 @@ fn commands() -> Vec<Command> {
         Command::Offers {
             project: ProjectId::new("watch"),
             hide: Vec::new(),
+        },
+        Command::Pulls {
+            project: ProjectId::new("watch"),
         },
         Command::Show {
             project: watch(),
@@ -811,6 +815,7 @@ fn commands() -> Vec<Command> {
             reason: "the replay ran on the wrong clock".into(),
         },
         Command::Pull {
+            project: None,
             repo: "ankh-morpork/watch".into(),
             number: 12,
             sha: "c0ffee1".into(),

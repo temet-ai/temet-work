@@ -827,15 +827,14 @@ newer listing can also be refused.
 
 ## Repositories for other clients
 
-`repo`, `pull` and `write` let a client that would otherwise read GitHub itself, such as
-TemeT on herdr, read a repository's state and a pull request's page from the daemon and
-send it the changes it makes. There is then one reader per machine, however many of the
-client's processes are open, and a change sent twice is made once. The mirror part answers
-all three (`crates/parts/mirror`), on GitHub's service (`github::mirror`). None needs the
-repository to be a project: the daemon holds any repository a client asks for.
+The mirror part (`crates/parts/mirror`) serves GitHub repositories to clients such as
+TemeT on herdr. The daemon shares repository reads across clients and makes each write
+once. `repo`, `pull` and `write` accept a repository even when no project names it.
+`pulls` takes a configured project id.
 
 ```json
 {"by":null,"command":{"command":"repo","repo":"ankh-morpork/watch"}}
+{"by":null,"command":{"command":"pulls","project":"watch"}}
 {"by":null,"command":{"command":"pull","repo":"ankh-morpork/watch","number":12,"sha":"c0ffee1"}}
 {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-1796201000000-4211","write":{"kind":"issue","title":"The Watch needs a new kettle","body":"","labels":["area: watch"],"milestone":3}}}
 ```
@@ -855,6 +854,26 @@ repository to be a project: the daemon holds any repository a client asks for.
   `name`, `status`, `conclusion`, `started_at`, `completed_at` and `html_url`),
   `read_at_ms` (when the daemon last read GitHub for it), `following` (whether its webhook
   channel is connected) and `pending`.
+- `temet-work pulls PROJECT` prints a JSON array. On the socket the array is the
+  `text` string of a `{"reply":"done","text":"..."}` reply. For example, when
+  `watch` uses `ankh-morpork/watch` on GitHub for both code and issues,
+  `temet-work pulls watch` might print
+
+  ```json
+  [{"number":12,"title":"Mend the boots","state":"open","sha":"c0ffee1","branch":"misc","draft":true,"checks":"running","issue_key":{"service":"github","source":"ankh-morpork/watch","key":"1"},"issue":{"number":1,"title":"Sam Vimes's boots let the rain in","milestone":1,"labels":[{"name":"area: boots","color":"#d94fb0"}],"state":"open","updated_at":"2026-12-11T00:00:00Z","closed_at":null}}]
+  ```
+
+  Every open pull is included, even a draft or one without a linked issue. A merged
+  pull stays through seven rolling days after `merged_at`, a closed unmerged one
+  through seven days after `closed_at`. The cutoff is inclusive and checked at each
+  read, including cache hits. A missing or invalid closure time excludes that pull.
+  `sha` is the head commit. `checks` is `passed`, `running`, `failed` or `unknown`.
+  The fields above are the whole row. An empty list is `[]`.
+
+  The receiving daemon asks the project's code host for one collection, sharing
+  the refresh and cache with `repo`. It reads a page only on `pull`. There is no
+  background list read or automatic retry. An unknown project, missing mirror part,
+  unavailable code host or failed read returns a refusal with the reason.
 - `pull` answers `{"reply":"pull","pull":{...}}`, one pull request at the head commit
   `sha` (7 to 64 hex digits, the whole commit or its start): `repo`, `number`, `sha` (the
   whole commit), `state`, `base`, `title`, `url`, `draft`, `branch`, `author`,
@@ -880,7 +899,14 @@ repository to be a project: the daemon holds any repository a client asks for.
   explicit workflow association matching the code host, repository and pull number first
   (keeping the issue's actual tracker source), then an `issue-N` branch name, closing
   text in the description, and finally the same-repository linked-branch map for open
-  pulls (defaulting inferred links to `repo`). An unlinked pull returns `null` for both
+  pulls. Both commands resolve inferred links against the project's issue tracker,
+  which can differ from its code host. To open a row, send its `number` and `sha`
+  with the project's `repo` and optionally its `project` id, for example
+  `{"command":"pull","project":"watch","repo":"ankh-morpork/watch","number":12,"sha":"c0ffee1"}`.
+  A supplied project must own the requested repository and selects its code host.
+  Without `project`, `pull` uses the tracker common to projects matching the code
+  host and repository, falling back to the repository itself when there is no
+  match or the trackers differ. An unlinked pull returns `null` for both
   fields. A linked issue missing from local data and the on-demand lookup, or held by an
   unsupported tracker service, keeps `issue_key` and returns `issue: null`. A failed
   issue or linked-branch lookup returns the service error reason to the caller. An ask
@@ -898,7 +924,7 @@ repository to be a project: the daemon holds any repository a client asks for.
   needs the same-repository linked-branch fallback and no fresh branch map is held, it
   reads linked branches alone without forcing a repository refresh. Missing GitHub issues
   are fetched by key through read-only GraphQL in batches of up to 100 distinct keys and
-  and reused while fresh (60 s, or 10 min on a quiet connected webhook channel, invalidated
+  reused while fresh (60 s, or 10 min on a quiet connected webhook channel, invalidated
   on delivery, reconnect or write). At most 64 open pull pages and 64 MB are kept in memory
   (oldest dropped first, none for closed or merged pulls), and a page is dropped when a
   `repo` read finds it closed or at another head.

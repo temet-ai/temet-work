@@ -562,11 +562,12 @@ fn variant(command: &Command) -> usize {
         Command::Offers { .. } => 90,
         Command::List { .. } => 91,
         Command::ClosedMilestone { .. } => 92,
+        Command::Pulls { .. } => 93,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 93;
+const VARIANTS: usize = 94;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -936,6 +937,7 @@ fn one_of_each() -> Vec<Command> {
             reason: "the replay ran on the wrong clock".into(),
         },
         Command::Pull {
+            project: None,
             repo: "ankh-morpork/watch".into(),
             number: 12,
             sha: "c0ffee1".into(),
@@ -1041,6 +1043,9 @@ fn one_of_each() -> Vec<Command> {
             project: ankh,
             milestone: 2,
             days: temet_work_core::closed::DEFAULT_DAYS,
+        },
+        Command::Pulls {
+            project: ProjectId::new("watch"),
         },
     ];
     assert_eq!(

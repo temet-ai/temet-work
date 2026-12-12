@@ -57,6 +57,7 @@ fn an_existing_pull_page_carries_its_linked_issue() {
         .read(
             &world,
             &Command::Pull {
+                project: None,
                 repo: REPO.into(),
                 number: 12,
                 sha: "c0ffee1".into(),
