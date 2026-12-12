@@ -4287,11 +4287,15 @@ mod tests {
         };
         let _ = std::fs::remove_dir_all(&dir);
         let origin = watch_origin(&dir);
-        let mut fake = codehost::FakeCodeHost::default();
-        fake.clones
-            .insert("ankh-morpork/watch".into(), origin.display().to_string());
-        let mut part = codehost::CodeHosts::default().copies(dir.join("copies"));
-        part.add(Box::new(fake));
+        let code_host = |case: &str| {
+            let mut fake = codehost::FakeCodeHost::default();
+            fake.clones
+                .insert("ankh-morpork/watch".into(), origin.display().to_string());
+            let mut part = codehost::CodeHosts::default().copies(dir.join(case));
+            part.add(Box::new(fake));
+            part
+        };
+        let part = code_host("ready");
         let mut host = Host::new(working(), vec![Box::new(part)]).defer();
         assert_eq!(
             as_the_daemon(&mut host, &ready_of("57")),
@@ -4311,12 +4315,17 @@ mod tests {
                 text: "watch#12 is in review, round 1".into()
             }
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        workflow_jobs_recheck_the_issue_and_project_before_writing(&origin, code_host("roles"));
+        #[cfg(feature = "harness")]
+        offers_cli_and_mcp_share_the_daemon_read(&origin, code_host("offers"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
     #[cfg(feature = "codehost")]
-    fn workflow_jobs_recheck_the_issue_and_project_before_writing() {
+    fn workflow_jobs_recheck_the_issue_and_project_before_writing(
+        origin: &Path,
+        part: codehost::CodeHosts,
+    ) {
         use temet_work_core::{Command as Write, Effect, Event, Note, Outcome, Part, World};
         struct Roles(codehost::CodeHosts);
         impl Part for Roles {
@@ -4333,10 +4342,6 @@ mod tests {
                 self.0.settled(note, w, now)
             }
         }
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/tmp/roles-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let origin = watch_origin(&dir);
         let commit = std::fs::read_to_string(origin.join(".git/refs/heads/main")).unwrap();
         let project = |commit: &str| Event::ProjectFileRead {
             project: watch_12().project,
@@ -4352,11 +4357,6 @@ mod tests {
             ]
             .into(),
         };
-        let mut fake = codehost::FakeCodeHost::default();
-        fake.clones
-            .insert("ankh-morpork/watch".into(), origin.display().to_string());
-        let mut part = codehost::CodeHosts::default().copies(dir.join("copies"));
-        part.add(Box::new(fake));
         let copies = part.copies_kept().unwrap();
         let mut w = working();
         w.apply(&project(&commit));
@@ -4460,7 +4460,6 @@ mod tests {
             Reply::Applied { .. }
         ));
         assert_eq!(copies.ran.lock().unwrap().len(), reads);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4627,8 +4626,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "harness", feature = "codehost"))]
-    #[test]
-    fn offers_cli_and_mcp_share_the_daemon_read() {
+    fn offers_cli_and_mcp_share_the_daemon_read(origin: &Path, code: codehost::CodeHosts) {
         use serde_json::json;
         use temet_work_core::{
             Command, Event,
@@ -4650,9 +4648,6 @@ mod tests {
                 }
             }
         }
-        let dir = std::env::temp_dir().join(format!("temet-work-offers-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let origin = watch_origin(&dir);
         let folder = origin.join(".temet/watch");
         std::fs::create_dir_all(&folder).unwrap();
         let flow = "[project]\nagents='./.temet//watch/'\n[[stage]]\nname='implement'\n[[stage]]\nname='review'\nreviewers=['vimes']\narbiter='vetinari'\non_revise='implement'\n";
@@ -4660,13 +4655,8 @@ mod tests {
         for name in ["vimes.md", "carrot.md"] {
             std::fs::write(folder.join(name), "Watch secrets").unwrap();
         }
-        git(&origin, &["add", "-f", ".temet"]);
-        git(&origin, &["commit", "-qm", "Share the watch roles"]);
-        let mut fake = codehost::FakeCodeHost::default();
-        fake.clones
-            .insert("ankh-morpork/watch".into(), origin.display().to_string());
-        let mut code = codehost::CodeHosts::default().copies(dir.join("copies"));
-        code.add(Box::new(fake));
+        git(origin, &["add", "-f", ".temet"]);
+        git(origin, &["commit", "-qm", "Share the watch roles"]);
         let mut harnesses = harness::Harnesses::default();
         harnesses.add(Box::new(harness::FakeHarness));
         harnesses.add(Box::new(Octavo));
@@ -4780,7 +4770,6 @@ mod tests {
             )
             .is_err()
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A part that answers every code read and keeps each command it was asked.
