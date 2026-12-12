@@ -2,13 +2,12 @@ name: CI
 
 # Every pull request and push to main, Linux only: the full platform matrix runs
 # on release tags (release.yml), so a PR push costs minutes, not hours. A change to
-# .md files or docs/ alone runs nothing. Otherwise the changes job picks what to
+# .md files or docs/ alone skips rust on pull requests. Otherwise the changes job picks what to
 # check from the files that changed (scripts/check-changed): the crates touched and
 # the crates that depend on them, the root package when it or the core changed, the
 # whole workspace when a shared file changed.
 on:
   pull_request:
-    paths-ignore: ['**.md', 'docs/**']
   push:
     branches: [main]
     paths-ignore: ['**.md', 'docs/**']

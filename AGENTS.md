@@ -27,7 +27,8 @@ it or the core changed, and on main after every change that lands. The whole wor
 `--locked`, so commit a `Cargo.lock` that changed.
 
 A change to `.md` files or `docs/` alone needs no pull request: commit it to main and
-push. CI does not run for it.
+push, using the admin bypass when the prepared main ruleset is active. CI does not
+run for that push; a docs-only pull request reports the `rust` job as skipped.
 
 ## Rules
 
