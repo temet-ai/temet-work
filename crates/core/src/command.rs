@@ -169,6 +169,22 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hide: Vec<String>,
     },
+    /// A Rust or JavaScript function, or the places that call it.
+    Code {
+        /// The repository's project.
+        project: ProjectId,
+        /// A leaf name, qualified name or file and line.
+        query: String,
+        /// Whether to list calls instead of the definition.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        callers: bool,
+        /// A hexadecimal commit id or prefix, otherwise the default head.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        /// Paths excluded for the admitted sender, set by the daemon.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hide: Vec<String>,
+    },
     /// Each check of an issue's pull requests with its state, and the output of
     /// each failing one. It changes nothing.
     Ci {
@@ -974,6 +990,11 @@ pub enum At {
 }
 
 impl At {
+    /// Whether a commit id is a hexadecimal object name or a usable prefix.
+    pub fn commit_id(id: &str) -> bool {
+        (4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
     /// `ISSUE` or `COMMIT` as the command line takes it after `--at`: one that
     /// reads as `project#key` is an issue, anything else a commit.
     pub fn parse(s: &str) -> Self {
@@ -1071,6 +1092,36 @@ pub fn body_filed_by(body: &str, session: Option<&str>) -> Result<String, String
 }
 
 impl Command {
+    /// A function read with a name or source location and an optional commit.
+    pub fn code(
+        project: ProjectId,
+        query: String,
+        callers: bool,
+        at: Option<String>,
+    ) -> Result<Self, String> {
+        if query.trim().is_empty() {
+            return Err("code needs a function name or FILE:LINE".into());
+        }
+        if let Some((file, line)) = query.rsplit_once(':')
+            && !file.ends_with(':')
+            && (file.is_empty() || !matches!(line.parse::<usize>(), Ok(1..)))
+        {
+            return Err("code needs FILE:LINE with a positive line number".into());
+        }
+        if let Some(id) = &at
+            && !At::commit_id(id)
+        {
+            return Err("code --at needs a hexadecimal commit id of 4 to 64 characters".into());
+        }
+        Ok(Self::Code {
+            project,
+            query,
+            callers,
+            at,
+            hide: Vec::new(),
+        })
+    }
+
     /// The issue the command is about; `None` for `Status`.
     pub fn issue(&self) -> Option<&IssueId> {
         match self {
@@ -1092,6 +1143,7 @@ impl Command {
             | Self::Screen { .. }
             | Self::Show { .. }
             | Self::Search { .. }
+            | Self::Code { .. }
             | Self::Set { .. }
             | Self::Unset { .. }
             | Self::Version { .. }
@@ -2529,12 +2581,9 @@ impl World {
                 None => return Ok(None),
             },
             Command::Leases { .. } => return Ok(None),
-            Command::Show {
-                project, at: point, ..
-            }
-            | Command::Search {
-                project, at: point, ..
-            } => {
+            Command::Show { project, .. }
+            | Command::Search { project, .. }
+            | Command::Code { project, .. } => {
                 if !self.projects.contains_key(project) {
                     let mut known: Vec<String> =
                         self.projects.keys().map(ToString::to_string).collect();
@@ -2548,7 +2597,15 @@ impl World {
                         }
                     ));
                 }
-                if let Some(At::Issue(issue)) = point {
+                if let Command::Show {
+                    at: Some(At::Issue(issue)),
+                    ..
+                }
+                | Command::Search {
+                    at: Some(At::Issue(issue)),
+                    ..
+                } = command
+                {
                     at(issue)?;
                 }
                 return Ok(None);

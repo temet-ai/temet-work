@@ -1,4 +1,4 @@
-//! What `temet-work change`, `show`, `search` and `ci` print, a project's own
+//! What `temet-work change`, `show`, `search`, `code` and `ci` print, a project's own
 //! file at its default branch's head, and the files a pull request changes
 //! under a folder, read from the shared copy ([`crate::copy`]) except for `ci`.
 
@@ -12,6 +12,10 @@ use temet_work_core::records::TEXT_BYTES;
 
 use crate::copy::{Copies, Copy, Point};
 use crate::{CheckRun, RunState};
+
+mod function_reads;
+use function_reads::comparison;
+pub use function_reads::{FunctionChange, FunctionHead, TouchedFunctions, code, touched_functions};
 
 /// The most lines a search prints; a line after them counts the rest.
 pub const MOST_LINES: usize = 1000;
@@ -86,22 +90,14 @@ pub fn change(
     for (i, pull) in pulls.iter().enumerate() {
         let what = pull.repo.what();
         let part = pull.repo.with(&copies, |copy| {
-            let head = copy.resolve(
-                &Point::Pull {
+            let (base, head) = comparison(
+                copy,
+                &what,
+                &FunctionHead::Pull {
                     number: pull.number.clone(),
                     head: pull.head.clone(),
                 },
-                &what,
             )?;
-            let main = copy.resolve(&Point::Default, &what)?;
-            let base = text(copy.read(&["merge-base", &main, &head]).map_err(|e| {
-                format!(
-                    "pull request {} of {what} shares no history with its default branch: {e}",
-                    pull.number
-                )
-            })?)
-            .trim()
-            .to_string();
             let range = format!("{base}..{head}");
             let commits = text(copy.read(&["rev-list", "--count", &range])?)
                 .trim()

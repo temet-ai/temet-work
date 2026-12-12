@@ -252,6 +252,7 @@ impl Command {
             | Self::Change { .. }
             | Self::Show { .. }
             | Self::Search { .. }
+            | Self::Code { .. }
             | Self::Ci { .. }
             | Self::Plan { .. }
             | Self::Ready { .. }

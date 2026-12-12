@@ -410,6 +410,7 @@ fn index(c: &Command) -> usize {
         Command::Runs { .. } => 83,
         Command::ResumeAgent { .. } => 84,
         Command::Version { .. } => 85,
+        Command::Code { .. } => 86,
     }
 }
 
@@ -455,6 +456,13 @@ fn commands() -> Vec<Command> {
             project: watch(),
             pattern: "clock".into(),
             at: None,
+            hide: Vec::new(),
+        },
+        Command::Code {
+            project: watch(),
+            query: "ring".into(),
+            callers: true,
+            at: Some("beef".into()),
             hide: Vec::new(),
         },
         Command::Ci {

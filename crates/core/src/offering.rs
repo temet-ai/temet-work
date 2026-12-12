@@ -1486,13 +1486,14 @@ impl World {
         }
     }
 
-    /// `command` as it is answered for the sender `by`: an analyst's search and change
+    /// `command` as it is answered for the sender `by`: an analyst's code reads
     /// leave out the hidden paths, and whatever a client sent in `hide` is replaced for
     /// every sender.
     pub fn narrowed(&self, by: Option<&AgentId>, mut command: crate::Command) -> crate::Command {
         let analyst = self.analyst_agent(by).is_some();
         match &mut command {
-            crate::Command::Search { project, hide, .. } => {
+            crate::Command::Search { project, hide, .. }
+            | crate::Command::Code { project, hide, .. } => {
                 *hide = if analyst {
                     self.hidden_paths(project)
                 } else {
