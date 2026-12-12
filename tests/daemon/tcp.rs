@@ -558,11 +558,12 @@ fn variant(command: &Command) -> usize {
         Command::ProjectOf { .. } => 86,
         Command::Changes { .. } => 87,
         Command::Emit { .. } => 88,
+        Command::SearchIssues { .. } => 89,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 89;
+const VARIANTS: usize = 90;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1020,6 +1021,11 @@ fn one_of_each() -> Vec<Command> {
                 &["number=12".into()],
             )
             .unwrap(),
+        },
+        Command::SearchIssues {
+            project: ProjectId::new("watch"),
+            words: "lamp".into(),
+            hide: Default::default(),
         },
     ];
     assert_eq!(
