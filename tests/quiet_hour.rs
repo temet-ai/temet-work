@@ -462,12 +462,31 @@ impl Rig {
     /// Both parts at `at` ms, with what they report applied.
     fn due(&mut self, at: u64) {
         self.now.store(at, Ordering::SeqCst);
-        for part in [&mut self.trackers as &mut dyn Part, &mut self.code_hosts] {
-            for event in due_here(part, &self.w, at).events {
-                if let temet_work_core::Event::RepositoryChanged { change } = &event {
-                    self.changes.push((**change).clone());
+        let mut apply = |world: &mut World, events: Vec<Event>| {
+            for event in events {
+                world.apply(&event);
+                if let Event::RepositoryChanged { change } = event {
+                    self.changes.push(*change);
                 }
-                self.w.apply(&event);
+            }
+        };
+        for part in [&mut self.trackers as &mut dyn Part, &mut self.code_hosts] {
+            let due = part.due(&self.w, at);
+            apply(&mut self.w, due.events);
+            for mut work in due.work {
+                loop {
+                    match part.settled(work.wait(), &self.w, at) {
+                        temet_work_core::Outcome::Done { events, .. } => {
+                            apply(&mut self.w, events);
+                            break;
+                        }
+                        temet_work_core::Outcome::Later { events, work: next } => {
+                            apply(&mut self.w, events);
+                            work = next;
+                        }
+                        other => panic!("unexpected settlement at {at}: {other:?}"),
+                    }
+                }
             }
         }
     }
