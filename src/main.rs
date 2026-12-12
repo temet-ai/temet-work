@@ -9,10 +9,7 @@ use temet_work::socket::{self, Reply};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some("help" | "-h" | "--help" | "mcp" | "parts" | "--version") =
-        args.first().map(String::as_str)
-        && args.iter().any(|a| a == cli::JSON)
-    {
+    if cli::refuses_json(&args) {
         eprintln!("{}", cli::json_refused());
         return ExitCode::from(2);
     }

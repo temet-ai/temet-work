@@ -1064,8 +1064,8 @@ fn shell_word(text: &str) -> String {
 
 /// This machine's name, as `uname -n` says it on Linux and macOS.
 fn machine_name() -> Option<String> {
-    let out = Command::new("uname").arg("-n").output().ok()?;
-    let name = String::from_utf8(out.stdout).ok()?;
+    let system = rustix::system::uname();
+    let name = system.nodename().to_str().ok()?;
     Some(shell_word(name.trim())).filter(|n| !n.is_empty())
 }
 
@@ -1489,6 +1489,15 @@ fn write_reply(host: &Host, id: &str) -> Reply {
     }
 }
 
+/// The first reply to a client watching the summary.
+pub fn initial_summary(view: &temet_work_core::View) -> Reply {
+    let first = Snapshot::of(view, 0).heard_by(&Following::default());
+    Reply::Changed {
+        version: 0,
+        changes: first.puts(),
+    }
+}
+
 /// The refusal of a client's record and text commands by a daemon with no
 /// store, which keeps no body or text to read back.
 pub(crate) const NO_RECORD_STORE: &str =
@@ -1540,12 +1549,7 @@ fn answer_here(
                 view: temet_work_core::View::new(host.world(), host.problems()),
             },
             temet_work_core::Command::WatchSummary => {
-                let view = temet_work_core::View::new(host.world(), host.problems());
-                let first = Snapshot::of(&view, 0).heard_by(&Following::default());
-                Reply::Changed {
-                    version: 0,
-                    changes: first.puts(),
-                }
+                initial_summary(&temet_work_core::View::new(host.world(), host.problems()))
             }
             temet_work_core::Command::Follow { what } => {
                 let view = temet_work_core::View::new(host.world(), host.problems());
@@ -2591,7 +2595,7 @@ mod tests {
             a_hop_that_never_answers_is_killed_at_the_deadline,
             a_chatty_hop_that_answers_in_time_returns_the_reply,
             a_reply_counts_when_a_process_left_behind_holds_the_pipe_open,
-            an_unreachable_host_says_it_could_not_connect,
+            a_failed_ssh_hop_says_which_step_failed,
         ];
     }
 
@@ -2910,7 +2914,10 @@ mod tests {
         remove(&script);
         assert_eq!(reply, all_quiet());
         let build = shell_word(crate::BUILD);
-        let name = machine_name().expect("this machine's name");
+        let uname = Command::new("uname").arg("-n").output().expect("uname");
+        assert!(uname.status.success());
+        let name = String::from_utf8(uname.stdout).expect("this machine's name");
+        let name = shell_word(name.trim());
         assert_eq!(
             args.lines().collect::<Vec<_>>(),
             [
@@ -3262,17 +3269,38 @@ mod tests {
         assert_eq!(reply, all_quiet());
     }
 
-    fn an_unreachable_host_says_it_could_not_connect() {
-        let (ssh, script) = fake_ssh(
-            "unreachable",
-            "echo 'ssh: Could not resolve hostname unseen-university.invalid' >&2\nexit 255",
-        );
-        let reply = ssh.send(&status(None));
-        remove(&script);
-        assert_eq!(
-            reply,
-            Err("ssh unseen-university.invalid: could not connect: ssh: Could not resolve hostname unseen-university.invalid".to_string())
-        );
+    fn a_failed_ssh_hop_says_which_step_failed() {
+        for (exit, stderr, why) in [
+            (
+                255,
+                "ssh: Could not resolve hostname unseen-university.invalid",
+                "could not connect: ssh: Could not resolve hostname unseen-university.invalid",
+            ),
+            (
+                255,
+                "ssh: connect to host unseen-university.invalid port 22: Connection refused",
+                "could not connect: ssh: connect to host unseen-university.invalid port 22: Connection refused",
+            ),
+            (
+                127,
+                "sh: temet-work: not found",
+                "temet-work is not on the other machine's PATH: install it there, on the PATH a non-interactive ssh gets",
+            ),
+            (
+                4,
+                "no temet-work daemon answers at /nobody.sock",
+                "no temet-work daemon answers at /nobody.sock",
+            ),
+        ] {
+            let (ssh, script) = fake_ssh("failed", &format!("echo '{stderr}' >&2\nexit {exit}"));
+            let reply = ssh.send(&status(None));
+            remove(&script);
+            assert_eq!(
+                reply,
+                Err(format!("ssh unseen-university.invalid: {why}")),
+                "exit {exit}: {stderr}"
+            );
+        }
     }
 
     fn tcp_takes_a_host_and_a_port_and_an_ipv6_address_in_brackets() {
