@@ -180,6 +180,7 @@ impl Command {
             Self::Write { .. } => "write",
             Self::Issue { .. } => "issue",
             Self::Closed { .. } => "closed",
+            Self::ClosedMilestone { .. } => "closed_milestone",
             Self::Screen { .. } => "screen",
             Self::Change { .. } => "change",
             Self::ProjectOf { .. } => "project-of",
@@ -275,6 +276,7 @@ impl Command {
                 | Self::ReadRepo { .. }
                 | Self::Issue { .. }
                 | Self::Closed { .. }
+                | Self::ClosedMilestone { .. }
                 | Self::Screen { .. }
                 | Self::Change { .. }
                 | Self::ProjectOf { .. }
@@ -334,6 +336,7 @@ impl Command {
                 self,
                 Self::Repo { .. }
                     | Self::Pull { .. }
+                    | Self::ClosedMilestone { .. }
                     | Self::ProjectOf { .. }
                     | Self::SearchIssues { .. }
             )
@@ -481,6 +484,11 @@ mod tests {
             },
             Command::Closed {
                 group: GroupId::new("watch"),
+            },
+            Command::ClosedMilestone {
+                project: crate::ids::ProjectId::new("ankh"),
+                milestone: 2,
+                days: crate::closed::DEFAULT_DAYS,
             },
             Command::Screen {
                 agent: AgentId::new("author-1"),

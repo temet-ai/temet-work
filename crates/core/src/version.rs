@@ -251,6 +251,7 @@ impl Command {
             | Self::Write { .. }
             | Self::Issue { .. }
             | Self::Closed { .. }
+            | Self::ClosedMilestone { .. }
             | Self::Screen { .. }
             | Self::Change { .. }
             | Self::Show { .. }

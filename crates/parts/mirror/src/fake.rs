@@ -59,6 +59,7 @@ struct State {
     closed: BTreeMap<(String, u64, u64), Result<Vec<IssueRow>, Failure>>,
     open_reads: usize,
     closed_reads: usize,
+    closed_calls: Vec<(String, u64, u64)>,
     issues: BTreeMap<String, BTreeMap<u64, FakeIssue>>,
     labels: BTreeMap<String, Vec<FakeLabel>>,
     milestones: BTreeMap<String, BTreeMap<u64, FakeMilestone>>,
@@ -235,6 +236,11 @@ impl FakeMirror {
         (state.open_reads, state.closed_reads)
     }
 
+    /// Every `(repo, milestone, cutoff_ms)` passed to [`Mirror::closed_rows`], in order.
+    pub fn closed_calls(&self) -> Vec<(String, u64, u64)> {
+        self.state().closed_calls.clone()
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -364,6 +370,9 @@ impl Mirror for FakeMirror {
         Box::pin(async move {
             let mut state = self.state();
             state.closed_reads += 1;
+            state
+                .closed_calls
+                .push((repo.to_string(), milestone, cutoff_ms));
             state
                 .closed
                 .get(&(repo.to_lowercase(), milestone, cutoff_ms))

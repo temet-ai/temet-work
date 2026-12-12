@@ -485,6 +485,341 @@ fn a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused() 
     assert_eq!(fake.pulls(), 1, "a refused ask reaches no service");
 }
 
+fn closed_milestone_reads_through_mirror_once_and_keeps_closed_group_unchanged() {
+    use mirror::{IssueRow, RowLabel};
+    use temet_work::cli;
+    use temet_work_core::closed::{DAY_MS, DEFAULT_DAYS, parse_rfc3339_ms};
+    use temet_work_core::event::Event;
+    use temet_work_core::follow::Followed;
+    use temet_work_core::ids::{GroupId, IssueId, ProjectId};
+
+    let now_ms = parse_rfc3339_ms("2026-12-12T12:00:00Z").expect("fixed clock");
+    let cutoff_7 = now_ms - DEFAULT_DAYS * DAY_MS;
+    let cutoff_10 = now_ms - 10 * DAY_MS;
+
+    let watch = ProjectId::new("watch");
+    let guild = ProjectId::new("guild");
+    let ledger = ProjectId::new("ledger");
+    let city = ProjectId::new("city");
+    let group = GroupId::new("watch");
+    let (mut world, _) = World::replay(&[
+        Event::ProjectAdded {
+            project: watch.clone(),
+            tracker: "fake".into(),
+            name: REPO.into(),
+            code_host: Some("fake".into()),
+            repo: Some(REPO.into()),
+        },
+        Event::ProjectAdded {
+            project: guild.clone(),
+            tracker: String::new(),
+            name: String::new(),
+            code_host: Some("fake".into()),
+            repo: Some("ankh-morpork/guild".into()),
+        },
+        Event::AreaDefined {
+            area: city.clone(),
+            name: "City".into(),
+            projects: vec![guild.clone()],
+            tracker: "fake".into(),
+            tracker_name: REPO.into(),
+        },
+        Event::ProjectAdded {
+            project: ledger.clone(),
+            tracker: "jira".into(),
+            name: "WATCH".into(),
+            code_host: Some("fake".into()),
+            repo: Some("ankh-morpork/ledger".into()),
+        },
+        Event::GroupCreated {
+            group: group.clone(),
+            name: "Watch".into(),
+            projects: vec![watch.clone()],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        Event::IssueSynced {
+            issue: IssueId::new("watch", "3"),
+            title: "Wind the watch house clock".into(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 3,
+            from_outside: false,
+            closed: false,
+        },
+        Event::IssueSynced {
+            issue: IssueId::new("watch", "3"),
+            title: "Wind the watch house clock".into(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 3,
+            from_outside: false,
+            closed: true,
+        },
+    ]);
+    world.clock.now_ms = now_ms;
+
+    let fake = Arc::new(FakeMirror::default());
+    let mut part = Mirrors::default();
+    part.add(fake.clone() as Arc<dyn Mirror>);
+    let mut host = Host::new(world, vec![Box::new(part)]);
+
+    let parse = |line: &str| {
+        let argv: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        cli::request(&argv, None, |_| Err("no file".into())).expect(line)
+    };
+    let send = |host: &mut Host, req: &Request| {
+        socket::answer(host, now_ms, req, &Peer::NONE).expect("answer")
+    };
+
+    host.advance(now_ms).expect("idle advance");
+    for cmd in [
+        Command::Status,
+        Command::View,
+        Command::WatchSummary,
+        Command::Follow {
+            what: Followed::Project(watch.clone()),
+        },
+    ] {
+        let _ = send(&mut host, &Request::new(None, cmd));
+    }
+
+    let group_req = parse("closed watch");
+    assert_eq!(
+        serde_json::to_string(&group_req.command).expect("group wire"),
+        r#"{"command":"closed","group":"watch"}"#
+    );
+    assert_eq!(
+        send(&mut host, &group_req),
+        Reply::Done {
+            text: "watch#3 Wind the watch house clock\n".into()
+        }
+    );
+
+    for invalid in [
+        Command::ClosedMilestone {
+            project: watch.clone(),
+            milestone: 0,
+            days: 7,
+        },
+        Command::ClosedMilestone {
+            project: watch.clone(),
+            milestone: 2,
+            days: 0,
+        },
+        Command::ClosedMilestone {
+            project: watch.clone(),
+            milestone: 2,
+            days: u64::MAX,
+        },
+        Command::ClosedMilestone {
+            project: watch.clone(),
+            milestone: 2,
+            days: 100_000,
+        },
+        Command::ClosedMilestone {
+            project: ProjectId::new("klatch"),
+            milestone: 2,
+            days: 7,
+        },
+        Command::ClosedMilestone {
+            project: ledger,
+            milestone: 2,
+            days: 7,
+        },
+    ] {
+        assert!(
+            matches!(
+                send(&mut host, &Request::new(None, invalid.clone())),
+                Reply::Refused { why, .. } if !why.is_empty()
+            ),
+            "{invalid:?}"
+        );
+    }
+    assert_eq!(fake.row_reads(), (0, 0));
+    assert_eq!(fake.reads(), 0);
+    assert_eq!(fake.pulls(), 0);
+
+    let row =
+        |number, title: &str, milestone, state: &str, closed_at: Option<&str>, updated_at: &str| {
+            IssueRow {
+                number,
+                title: title.into(),
+                milestone,
+                labels: vec![RowLabel {
+                    name: "watch".into(),
+                    color: "#112233".into(),
+                }],
+                state: state.into(),
+                updated_at: Some(updated_at.into()),
+                closed_at: closed_at.map(str::to_string),
+                mark: format!("mark-{number}"),
+            }
+        };
+    fake.set_closed_rows(
+        REPO,
+        2,
+        cutoff_7,
+        Ok(vec![
+            row(
+                12,
+                "Exact seven-day boundary",
+                Some(2),
+                "closed",
+                Some("2026-12-05T12:00:00Z"),
+                "2026-12-05T12:00:00Z",
+            ),
+            row(
+                13,
+                "Just outside seven-day boundary",
+                Some(2),
+                "closed",
+                Some("2026-12-05T11:59:59Z"),
+                "2026-12-12T10:00:00Z",
+            ),
+            row(
+                14,
+                "Closed today",
+                Some(2),
+                "closed",
+                Some("2026-12-12T09:00:00Z"),
+                "2026-12-12T09:00:00Z",
+            ),
+            row(
+                15,
+                "Other milestone",
+                Some(3),
+                "closed",
+                Some("2026-12-12T09:00:00Z"),
+                "2026-12-12T09:00:00Z",
+            ),
+            row(
+                16,
+                "Reopened issue",
+                Some(2),
+                "open",
+                Some("2026-12-12T09:00:00Z"),
+                "2026-12-12T10:00:00Z",
+            ),
+            row(
+                17,
+                "Missing closure time",
+                Some(2),
+                "closed",
+                None,
+                "2026-12-12T09:00:00Z",
+            ),
+            row(
+                18,
+                "Old closure edited today",
+                Some(2),
+                "closed",
+                Some("2026-11-01T00:00:00Z"),
+                "2026-12-12T11:00:00Z",
+            ),
+        ]),
+    );
+
+    let default_req = parse("closed watch --milestone 2");
+    assert_eq!(
+        serde_json::from_str::<Command>(
+            r#"{"command":"closed_milestone","project":"watch","milestone":2}"#
+        )
+        .expect("default days wire"),
+        default_req.command
+    );
+    let Reply::Done { text } = send(&mut host, &default_req) else {
+        panic!("expected Reply::Done");
+    };
+    assert_eq!(
+        text,
+        r#"[{"number":12,"title":"Exact seven-day boundary","milestone":2,"closed_at":"2026-12-05T12:00:00Z"},{"number":14,"title":"Closed today","milestone":2,"closed_at":"2026-12-12T09:00:00Z"}]"#
+    );
+    assert_eq!(fake.row_reads(), (0, 1));
+    assert_eq!(fake.closed_calls(), vec![(REPO.into(), 2, cutoff_7)]);
+    assert_eq!(fake.reads(), 0);
+    assert_eq!(fake.pulls(), 0);
+
+    fake.set_closed_rows(
+        REPO,
+        2,
+        cutoff_10,
+        Ok(vec![
+            row(
+                11,
+                "Closed nine days ago",
+                Some(2),
+                "closed",
+                Some("2026-12-03T12:00:00Z"),
+                "2026-12-03T12:00:00Z",
+            ),
+            row(
+                14,
+                "Closed today",
+                Some(2),
+                "closed",
+                Some("2026-12-12T09:00:00Z"),
+                "2026-12-12T09:00:00Z",
+            ),
+        ]),
+    );
+    let ten_req = parse("closed watch --milestone 2 --days 10");
+    let Reply::Done { text: ten_text } = send(&mut host, &ten_req) else {
+        panic!("expected Reply::Done");
+    };
+    assert_eq!(
+        ten_text,
+        r#"[{"number":11,"title":"Closed nine days ago","milestone":2,"closed_at":"2026-12-03T12:00:00Z"},{"number":14,"title":"Closed today","milestone":2,"closed_at":"2026-12-12T09:00:00Z"}]"#
+    );
+    assert_eq!(fake.row_reads(), (0, 2));
+    assert_eq!(
+        fake.closed_calls(),
+        vec![(REPO.into(), 2, cutoff_7), (REPO.into(), 2, cutoff_10)]
+    );
+
+    let area_req = parse("closed guild --milestone 2");
+    assert_eq!(send(&mut host, &area_req), Reply::Done { text });
+    assert_eq!(fake.row_reads(), (0, 3));
+
+    fake.set_closed_rows(
+        REPO,
+        2,
+        cutoff_7,
+        Err(Failure::new(After::Refused, "Forbidden", Some(403))),
+    );
+    assert_eq!(
+        send(&mut host, &default_req),
+        Reply::Refused {
+            conflict: None,
+            why: "Forbidden".into()
+        }
+    );
+    assert_eq!(fake.row_reads(), (0, 4));
+
+    fake.set_closed_rows(
+        REPO,
+        2,
+        cutoff_7,
+        Err(Failure::new(After::Unknown, "lost the last page", None)),
+    );
+    assert_eq!(
+        send(&mut host, &default_req),
+        Reply::Refused {
+            conflict: None,
+            why: "lost the last page".into()
+        }
+    );
+    assert_eq!(fake.row_reads(), (0, 5));
+    assert_eq!(fake.reads(), 0);
+    assert_eq!(fake.pulls(), 0);
+}
+
 /// With every part of the build, `repo` reaches the mirror part, not a part
 /// that reads code; in the sandbox GitHub's service calls nothing and says so.
 #[cfg(all(feature = "codehost", feature = "mirror-github"))]
@@ -507,6 +842,7 @@ fn the_mirror_part_writes_and_reads_through_its_service() {
         a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes,
         a_bad_repository_or_id_is_refused,
         a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused,
+        closed_milestone_reads_through_mirror_once_and_keeps_closed_group_unchanged,
         #[cfg(all(feature = "codehost", feature = "mirror-github"))]
         with_every_part_repo_reaches_the_mirror,
     );

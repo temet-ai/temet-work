@@ -416,6 +416,7 @@ fn index(c: &Command) -> usize {
         Command::Emit { .. } => 89,
         Command::SearchIssues { .. } => 90,
         Command::Offers { .. } => 91,
+        Command::ClosedMilestone { .. } => 92,
     }
 }
 
@@ -881,6 +882,11 @@ fn commands() -> Vec<Command> {
                 role: None,
                 key: "sync_every".into(),
             },
+        },
+        Command::ClosedMilestone {
+            project: watch(),
+            milestone: 2,
+            days: temet_work_core::closed::DEFAULT_DAYS,
         },
     ]
 }

@@ -954,7 +954,9 @@ impl Host {
                     crate::Command::SearchIssues { .. } => {
                         "no tracker part in this build searches open issues".into()
                     }
-                    crate::Command::Repo { .. } | crate::Command::Pull { .. } => format!(
+                    crate::Command::Repo { .. }
+                    | crate::Command::Pull { .. }
+                    | crate::Command::ClosedMilestone { .. } => format!(
                         "no part in this build answers {}: it holds repositories through the \
                          mirror part",
                         command.name()

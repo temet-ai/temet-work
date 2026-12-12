@@ -1642,6 +1642,7 @@ pub fn answer_or_defer(
         Ok(request) => request,
         Err(why) => return refused(why),
     };
+    host.set_clock(now_ms);
     if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
         return refused(why);
     }
