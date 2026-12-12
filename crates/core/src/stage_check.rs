@@ -473,13 +473,13 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ids::{AgentId, FolderId, GroupId, MachineId};
     use crate::model::{AgentState, FlowState};
     use crate::{Command, Event};
 
-    fn watch(session: &str, review: &str, rebase: bool) -> (World, IssueId) {
+    pub(crate) fn watch(session: &str, review: &str, rebase: bool) -> (World, IssueId) {
         let id = IssueId::new("watch", "12");
         let mut w = World::default();
         let project = id.project.clone();
@@ -529,7 +529,7 @@ mod tests {
         (w, id)
     }
 
-    fn submit(w: &mut World, id: &IssueId) -> Vec<Effect> {
+    pub(crate) fn submit(w: &mut World, id: &IssueId) -> Vec<Effect> {
         let mut tests = w.before_review(id, true);
         if let Some(t) = tests.as_mut() {
             t.head = "cafe".into();
@@ -543,7 +543,7 @@ mod tests {
         })
     }
 
-    fn finish(w: &mut World, id: &IssueId, result: ResultOf) -> Vec<Effect> {
+    pub(crate) fn finish(w: &mut World, id: &IssueId, result: ResultOf) -> Vec<Effect> {
         w.apply(&Event::ReviewWorkFinished {
             issue: id.clone(),
             repo: id.project.clone(),
@@ -552,7 +552,7 @@ mod tests {
         })
     }
 
-    fn check(commit: &str, passed: bool) -> ResultOf {
+    pub(crate) fn check(commit: &str, passed: bool) -> ResultOf {
         ResultOf::Checked {
             commit: commit.into(),
             passed,

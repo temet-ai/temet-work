@@ -137,6 +137,9 @@ fn check_kind(stage: &Stage, s: &toml::Table) -> Result<(), String> {
             return Err(format!("{name}: kind {why}"));
         }
     }
+    if stage.kind == Kind::Run && !has("on") {
+        return Err(format!("{name}: run requires on"));
+    }
     if has("agent") && stage.kind != Kind::Session {
         return Err(format!("{name}: agent is only valid on a session"));
     }

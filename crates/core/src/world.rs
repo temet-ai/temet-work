@@ -538,6 +538,9 @@ fn mark(i: &Issue) -> u64 {
         .hash(&mut h);
     let replies: usize = i.reviews.iter().map(|r| r.replies.len()).sum();
     i.preparation.sequence.hash(&mut h);
+    i.pending_command()
+        .map(|c| (&c.stage, c.step, &c.head, c.problem.is_some()))
+        .hash(&mut h);
     (i.has_merged, i.review_waived, i.reviews.len(), replies).hash(&mut h);
     for c in i.plan.iter().flat_map(|p| &p.checks) {
         c.state.hash(&mut h);
@@ -627,6 +630,7 @@ impl World {
         if matches!(
             event,
             Event::AfterMergeRan { .. }
+                | Event::StageRunFinished { .. }
                 | Event::ReviewWorkFinished { .. }
                 | Event::MergeCheckRan { passed: false, .. }
         ) {
@@ -1852,8 +1856,9 @@ impl World {
                         i.closed.remove(&repo);
                     }
                     if matches!(i.stage, Stage::Working | Stage::Fixing { .. }) {
-                        if let Some(submitted) =
-                            tests.as_ref().filter(|t| !t.preparation.is_empty())
+                        if let Some(submitted) = tests
+                            .as_ref()
+                            .filter(|t| !t.preparation.is_empty() || flow_def.has_commands())
                         {
                             for job in &submitted.preparation {
                                 if !job.head.is_empty() {
@@ -1879,6 +1884,11 @@ impl World {
                 sequence,
                 result,
             } => self.finish_stage_job(issue, repo, *sequence, result, &mut out),
+            Event::StageRunFinished {
+                issue,
+                step,
+                result,
+            } => self.finish_command(issue, *step, result, at, &mut out),
             Event::BugTestRan { issue, round, run } => {
                 let due = self.issues.get(issue).and_then(|i| self.bug_test_due(i));
                 if due == Some(*round)
@@ -2008,6 +2018,7 @@ impl World {
             Event::ChecksFinished { issue, .. }
                 if self.issues.get(issue).is_some_and(|i| {
                     i.in_pre_worktree_review()
+                        || i.pending_command().is_some_and(|job| job.pre)
                         || i.preparing().is_some()
                         || i.preparation.awaiting_push()
                 }) => {}
@@ -2035,6 +2046,9 @@ impl World {
                         Stage::InReview { .. } | Stage::Arbitration { .. } => {
                             i.checks_ok = Some(*passed);
                             if *passed {
+                                if i.pending_command().is_some() && i.active_review().is_none() {
+                                    break 'checks;
+                                }
                                 Self::try_merge(i, person, &mut out);
                                 if let Stage::InReview { round } = i.stage
                                     && !i.review_ok
@@ -2516,6 +2530,15 @@ impl World {
                 head,
             } => {
                 let person = self.person_merges(issue);
+                if self.issues.get(issue).is_some_and(|i| {
+                    i.pending_command().is_some_and(|j| !j.pre)
+                        && i.pulls.get(repo) == Some(number)
+                        && !i.preparation.pending()
+                        && !i.preparation.stale(repo, head)
+                        && i.heads.get(repo).is_some_and(|h| h != head)
+                }) {
+                    self.cancel_command(issue, at);
+                }
                 let reopen = self
                     .issues
                     .get(issue)
@@ -2539,11 +2562,14 @@ impl World {
                         (i.stage, moved)
                     {
                         if let (Some(flow), Some(def)) = (&mut i.flow, &reopen)
-                            && (flow.reviews().any(|r| {
-                                !r.pre_worktree && (r.arbitrating || def.has_parallel_stages())
-                            }) || def.executed_review_stages().iter().any(|s| {
-                                !def.is_pre_worktree(&s.name) && flow.completed.contains(&s.name)
-                            }))
+                            && (def.has_commands()
+                                || flow.reviews().any(|r| {
+                                    !r.pre_worktree && (r.arbitrating || def.has_parallel_stages())
+                                })
+                                || def.executed_review_stages().iter().any(|s| {
+                                    !def.is_pre_worktree(&s.name)
+                                        && flow.completed.contains(&s.name)
+                                }))
                         {
                             def.restart_reviews(flow);
                             i.review_waived = false;
@@ -2839,7 +2865,10 @@ impl World {
                     };
                 }
             }
-            Event::Moved { issue, stage } => self.apply_move(issue, *stage, &mut out),
+            Event::Moved { issue, stage } => {
+                self.cancel_command(issue, at);
+                self.apply_move(issue, *stage, &mut out);
+            }
             Event::Resumed => {
                 self.held = false;
                 self.held_since = None;
@@ -3006,7 +3035,15 @@ impl World {
         }
         self.settle_case_slots();
         self.loop_steps(at, event, stage);
-        out.retain(|e| self.acts_on(e));
+        self.run_commands(at, &mut out);
+        out.retain(|e| {
+            self.acts_on(e)
+                && !self.command_blocks(e)
+                && (!matches!(e, Effect::RunStage { .. })
+                    || (!self.waits_for_disk(e)
+                        && !self.waits_for_slot(e)
+                        && !self.waits_for_outage(e)))
+        });
         out
     }
 
@@ -3732,6 +3769,16 @@ impl World {
             if let Some(prepare) = i.prepare_effect() {
                 out.start.push(prepare);
                 continue;
+            }
+            if i.pending_command().is_some() {
+                if !self.stopped_issues.contains_key(&i.id)
+                    && let Some(e) = i.command_effect()
+                {
+                    out.start.push(e);
+                }
+                if i.active_review().is_none() && !i.fixing_in_review() {
+                    continue;
+                }
             }
             if let Some(round) = self.bug_test_due(i)
                 && !self.stopped_issues.contains_key(&i.id)
@@ -4487,7 +4534,7 @@ impl World {
             let mut round = i.next_round();
             if let Some(author) = flow_def.stage_of(Step::Author)
                 && !i.review_waived
-                && (i.flow.is_some() || flow_def.has_parallel_stages())
+                && (i.flow.is_some() || flow_def.has_parallel_stages() || flow_def.has_commands())
             {
                 let flow = i.flow.get_or_insert_with(Default::default);
                 if flow.stage != author.name {
@@ -4511,6 +4558,7 @@ impl World {
                     round = r.round;
                 } else {
                     i.review_waived = reviewed
+                        && flow.command.is_none()
                         && flow_def
                             .merge_stage()
                             .is_none_or(|s| s.after.iter().all(|p| flow.completed.contains(p)));
@@ -4518,7 +4566,8 @@ impl World {
             }
             i.stage = Stage::InReview { round };
             i.round = round;
-            i.review_ok = i.review_waived || !reviewed && i.active_review().is_none();
+            i.review_ok = i.pending_command().is_none()
+                && (i.review_waived || !reviewed && i.active_review().is_none());
             if let Some(flow) = &i.flow
                 && let Some(merge) = flow_def.merge_stage()
                 && !merge.after.iter().all(|s| flow.completed.contains(s))
@@ -4763,7 +4812,7 @@ impl World {
             .collect()
     }
 
-    fn advance_stage(&mut self, id: &IssueId, stage: &str, out: &mut Vec<Effect>) {
+    pub(crate) fn advance_stage(&mut self, id: &IssueId, stage: &str, out: &mut Vec<Effect>) {
         let def = self.project_flow(&id.project);
         let person = self.person_merges(id);
         out.extend(self.stop_reviews(id, |name| name == stage));
@@ -4771,8 +4820,16 @@ impl World {
             return;
         };
         let alongside_session = i.in_session() && i.review_for(Some(stage)).is_some();
+        let fixing = i.fixing_in_review();
         let Some(flow) = i.flow.as_mut() else { return };
         flow.completed.insert(stage.to_owned());
+        if fixing
+            && def
+                .stage_by_name(stage)
+                .is_some_and(|s| s.kind == crate::flow::Kind::Run)
+        {
+            return;
+        }
         flow.retain_reviews(|r| r.stage != stage);
         flow.review_budgets.remove(stage);
         let previous = flow.generation;
@@ -4788,6 +4845,10 @@ impl World {
                     folder: None,
                 }));
             }
+        }
+        if flow.command.is_some() {
+            i.review_ok = false;
+            return;
         }
         if alongside_session {
             return;
@@ -4881,6 +4942,13 @@ impl World {
         i.settle_approvals(Outcome::SentBack);
         let Some(flow) = i.flow.as_mut() else { return };
         flow.retain_reviews(|r| r.stage != target.name && !descendants.contains(r.stage.as_str()));
+        if flow
+            .command
+            .as_ref()
+            .is_some_and(|c| c.step.is_none() && descendants.contains(c.stage.as_str()))
+        {
+            flow.command = None;
+        }
         if target.kind != crate::flow::Kind::Review {
             flow.enter(&target.name);
         }
@@ -4959,7 +5027,18 @@ impl World {
                     }
                 }
             }
-            crate::flow::Kind::Run => self.advance_stage(issue_id, &target.name, out),
+            crate::flow::Kind::Run => {
+                flow.passed_commands.remove(&target.name);
+                flow_def.queue_command(flow, &target);
+                i.review_ok = false;
+                i.stage = if target_pre {
+                    Stage::Refining
+                } else {
+                    Stage::InReview {
+                        round: review_round,
+                    }
+                };
+            }
             crate::flow::Kind::Merge => {
                 i.review_ok = true;
                 Self::try_merge(i, person, out);
@@ -5131,7 +5210,7 @@ impl World {
     /// Merges when the review and the checks have both passed, unless a person
     /// merges the issue (`person`): then it only waits in merging.
     fn try_merge(issue: &mut Issue, person: bool, out: &mut Vec<Effect>) {
-        if issue.review_ok && issue.checks_ok == Some(true) {
+        if issue.review_ok && issue.checks_ok == Some(true) && issue.pending_command().is_none() {
             if let Some(flow) = &mut issue.flow {
                 flow.waived_reviews.clear();
             }
@@ -5309,6 +5388,7 @@ impl World {
             Effect::StartAgent { issue, .. }
             | Effect::RequestFix { issue, .. }
             | Effect::StartReview { issue, .. }
+            | Effect::RunStage { issue, .. }
             | Effect::RunBugTest { issue, .. }
             | Effect::PrepareReview { issue, .. }
             | Effect::RunMergeCheck { issue, .. }
@@ -5625,6 +5705,9 @@ impl World {
                 if let Some(i) = self.issues.get_mut(&id) {
                     i.group = Some(group.id.clone());
                     i.stage = Stage::Refining;
+                    if self.initial_command(&id) {
+                        continue;
+                    }
                     out.push(Effect::StartAgent {
                         group: group.id.clone(),
                         role: Role::Refiner,
@@ -5648,6 +5731,7 @@ impl World {
                 .values()
                 .filter(|i| {
                     i.stage == Stage::Ready
+                        && i.pending_command().is_none()
                         && i.pieces.is_empty()
                         && self.stage_group(i, Step::Author).as_ref() == Some(&group.id)
                         && !self.stopped_issues.contains_key(&i.id)

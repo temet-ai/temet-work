@@ -148,8 +148,11 @@ pub struct Run {
     pub command: String,
     /// The machine on which it runs.
     pub on: crate::ids::MachineId,
-    /// Its time limit in minutes.
+    /// Its time limit in minutes, applied separately to each command.
     pub timeout_minutes: u64,
+    /// A second command in the same worktree after a successful run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 /// A project's facts, from its stage file's `[project]` table; each is none
@@ -457,11 +460,12 @@ fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<S
         Kind::Session
     };
     let text = |key: &str| word(s, key).map_err(|why| format!("{name}: {why}"));
-    let command = |key: &str, default: Option<&str>| -> Result<Run, String> {
+    if kind == Kind::Run && s.contains_key("machine") {
+        return Err(format!("{name}: use on instead of machine"));
+    }
+    let command = |key: &str| -> Result<Run, String> {
         let command = text(key)?.ok_or_else(|| format!("{name}: {key} needs a command"))?;
-        let on = text("on")?
-            .or_else(|| default.map(str::to_owned))
-            .ok_or_else(|| format!("{name}: {key} requires on"))?;
+        let on = text("on")?.unwrap_or_else(|| crate::world::LOCAL.to_owned());
         if command.trim().is_empty() || on.trim().is_empty() {
             return Err(format!("{name}: {key} and on must not be empty"));
         }
@@ -478,6 +482,7 @@ fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<S
             command,
             on: crate::ids::MachineId::new(on),
             timeout_minutes,
+            check: if key == "run" { text("check")? } else { None },
         })
     };
     let rounds = match s.get("rounds") {
@@ -509,11 +514,10 @@ fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<S
         after,
         column: 0,
         color: text("color")?,
-        run: (kind == Kind::Run)
-            .then(|| command("run", None))
-            .transpose()?,
-        check: (kind != Kind::Run && s.contains_key("check"))
-            .then(|| command("check", Some(crate::world::LOCAL)))
+        run: (kind == Kind::Run).then(|| command("run")).transpose()?,
+        check: s
+            .contains_key("check")
+            .then(|| command("check"))
             .transpose()?,
         brief: text("brief")?,
         reviewers,
@@ -891,7 +895,9 @@ impl Flow {
             {
                 continue;
             }
-            if stage.kind == Kind::Run || state.waived_reviews.contains(&stage.name) {
+            if stage.kind == Kind::Run {
+                self.queue_command(state, stage);
+            } else if state.waived_reviews.contains(&stage.name) {
                 state.completed.insert(stage.name.clone());
             } else if stage.kind == Kind::Review {
                 let round = state
@@ -997,6 +1003,22 @@ impl Flow {
         if matches!(issue.stage, LoopStage::New | LoopStage::Done) {
             return None;
         }
+        if let Some(job) = issue.pending_command() {
+            let round = issue
+                .flow
+                .as_ref()?
+                .stage_rounds
+                .get(&job.stage)
+                .copied()
+                .unwrap_or(1);
+            return Some(Place {
+                stage: job.stage.clone(),
+                kind: Kind::Run,
+                round,
+                waiting: job.step.is_none() || job.problem.is_some(),
+                with_arbiter: false,
+            });
+        }
         if let Some(flow_state) = &issue.flow
             && issue.stage != LoopStage::Merging
             && !flow_state.stage.is_empty()
@@ -1031,7 +1053,7 @@ impl Flow {
     }
 
     /// The stages temet-workd runs, in dependency order, each with its step;
-    /// a merge stage has none.
+    /// commands and a merge stage have none.
     pub fn runs(&self) -> Vec<(&str, Option<Step>)> {
         let author = self.author_index();
         let refine = self.stages[..author.unwrap_or(self.stages.len())]
@@ -1041,7 +1063,7 @@ impl Flow {
             .iter()
             .enumerate()
             .filter_map(|(idx, s)| {
-                if s.kind == Kind::Merge {
+                if s.kind == Kind::Merge || s.kind == Kind::Run && self.before_merge(&s.name) {
                     return Some((s.name.as_str(), None));
                 }
                 if Some(idx) == refine {
@@ -1313,7 +1335,7 @@ impl World {
     /// so a ready goes straight to the merge.
     pub fn skips_review(&self, project: &ProjectId) -> bool {
         let flow = self.flow_of(project).0;
-        flow.has(Step::Author) && !flow.has(Step::Review)
+        flow.has(Step::Author) && !flow.has(Step::Review) && !flow.has_commands()
     }
 
     /// What a session of `role` on `issue` is told by `project`'s stage file,

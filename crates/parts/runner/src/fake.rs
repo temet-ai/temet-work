@@ -70,6 +70,8 @@ struct Fake {
     pending: Vec<Update>,
     starts: Starts,
     calls: Calls,
+    #[cfg(test)]
+    limits: Vec<std::time::Duration>,
     exec_error: Option<RunnerError>,
     /// What an `exec` prints, by the program's second argument (its command).
     prints: BTreeMap<String, String>,
@@ -176,6 +178,8 @@ impl FakeRunner {
                 pending: Vec::new(),
                 starts: Starts::default(),
                 calls: Calls::default(),
+                #[cfg(test)]
+                limits: Vec::new(),
                 exec_error: None,
                 prints: BTreeMap::new(),
                 stop_errors: std::collections::VecDeque::new(),
@@ -203,6 +207,11 @@ impl FakeRunner {
     /// The `exec`, `start` and `stop` calls this runner is given, in order.
     pub fn calls(&self) -> Calls {
         self.fake().calls.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limits(&self) -> Vec<std::time::Duration> {
+        self.fake().limits.clone()
     }
 
     /// Makes every `exec` fail with `error`, as a program that exits nonzero
@@ -684,6 +693,17 @@ impl Runner for FakeRunner {
     /// otherwise it answers with what [`FakeRunner::prints`] set.
     fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         self.fake().exec(machine, program)
+    }
+
+    #[cfg(test)]
+    fn exec_within(
+        &self,
+        machine: Option<&str>,
+        program: &Program,
+        limit: std::time::Duration,
+    ) -> Result<String, RunnerError> {
+        self.fake().limits.push(limit);
+        self.exec(machine, program)
     }
 
     fn send(

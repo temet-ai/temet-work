@@ -1351,8 +1351,8 @@ stage name in its own flow file.
 Both commands run in the issue's worktree on its machine with the commit as
 `$1`. Each has a 60-minute timeout unless its stage sets a positive
 `timeout_minutes`. A pass is reused for the same repository, command and
-commit, even across stages. A stage without an issue worktree, such as plan
-review, reports its `check` in Problems and skips it. The merge stage has its
+commit, even across stages. A session or review without an issue worktree,
+such as plan review, reports its `check` in Problems and skips it. The merge stage has its
 own check below.
 
 ### The merge stage's check
@@ -1391,6 +1391,54 @@ its author with a fix point and a result note containing the last 30 lines of ou
 up to 4 KiB. If the runner cannot prepare the worktree, the daemon reports the problem
 and retries.
 
+### Commands before a merge
+
+A `run` stage can start a flow, follow a session or review, or lead into a merge.
+For example, run the integration suite after implementation and verify its
+report before sending the change to review.
+
+```toml
+[[stage]]
+name = "implement"
+checkout = "worktree"
+
+[[stage]]
+name = "integration"
+run = 'make integration'
+check = 'test -s report.txt'
+timeout_minutes = 90
+on_revise = "implement"
+
+[[stage]]
+name = "review"
+reviewers = ["vimes"]
+```
+
+Omit `on` to run on the daemon's machine. To use a configured checkout on
+another machine, set `on` to its name. The runner uses a dedicated, detached
+`run-<stage>` worktree under the project's worktrees folder. Issues using the
+same stage in a project take turns in the group's issue order. The optional
+`check` runs immediately after a successful `run`, with its files still in
+place. Both commands run under `nice -n 19` and, where available, `ionice -c 3`.
+Each has its own time limit, by default 60 minutes. The runner allows another
+600 seconds for setup, so herdr runs the script in a terminal.
+
+Before the first worktree session, the runner checks out `origin/<default>`.
+After implementation, it waits for submission checks and any rebase, then
+checks out the pull request head. A passing stage is reused at the same
+head. A new head needs a new pass. A restart resumes the command step and
+reuses its saved result if it finished.
+
+Both shells get the commit as `$1` and `TEMET_WORK_COMMIT`. The runner also
+sets `TEMET_WORK_PROJECT`, `TEMET_WORK_ISSUE` and `TEMET_WORK_STAGE`.
+
+The result note includes `Exit: N` and the last 40 lines, up to 16 KiB.
+A timeout reports exit 124. If either command fails, the issue goes back
+to the nearest preceding session with those lines. This counts as a send-back.
+Use `on_revise` to name a different ancestor. With no revision target the
+issue stays at that stage and the daemon lists the failure in Problems.
+A runner setup failure retries with backoff.
+
 ### Commands after a merge
 
 A project's `.temet/flow.toml` can put a `run` stage after its merge stage:
@@ -1407,8 +1455,9 @@ on = "morpork"
 timeout_minutes = 60
 ```
 
-`run` is a shell command. `on` is required and names a machine with a configured checkout
-of this project. `timeout_minutes` is a positive integer and defaults to 60. Multiple
+`run` is a shell command. `on` defaults to the daemon's machine. A named machine needs
+a configured checkout of this project. A successful `run` can be followed by a `check`
+in the same worktree. `timeout_minutes` is a positive integer and defaults to 60. Multiple
 run stages downstream of the merge execute one at a time in dependency order,
 each on its named machine. File order breaks ties between ready commands. A stage written with
 `machine` must change that key to `on`.

@@ -7,7 +7,8 @@ use temet_work_core::model::Role;
 use temet_work_core::settings::Scope;
 use temet_work_core::{Event, Outcome, World};
 
-pub(crate) const COMMAND: &str = r#"begin_command() {
+pub(crate) const COMMAND: &str = r#"check=
+begin_command() {
     kind=$1
     key=$2
     result=$gitdir/$kind-result
@@ -40,19 +41,24 @@ save_result() {
     fi
     {
         printf '%s\n' "$key"
-        tail -n 30 "$log" | tail -c 4096
+        if [ "$kind" = stage-run ]; then
+            tail -n 40 "$log" | tail -c 16384
+            printf '\n@@stage-run-head %s\n@@stage-run-step %s' "$commit" "$step"
+        else
+            tail -n 30 "$log" | tail -c 4096
+        fi
         printf '\n@@%s-exit %s\n' "$kind" "$code"
     } >"$result.tmp"
     mv "$result.tmp" "$result" || fail 'cannot save the command result'
     tail -n +2 "$result"
 }
-run_command() {
+run_one() {
     late=$gitdir/$kind-timeout
-    rm -f "$late"
+    rm -f "$late" "$lock/done" "$lock/sleep"
     if command -v ionice >/dev/null 2>&1; then
-        nice -n 19 ionice -c 3 sh -c "$command" sh "$commit" "$@" >"$log" 2>&1 </dev/null &
+        nice -n 19 ionice -c 3 sh -c "$command" sh "$commit" "$@" >>"$log" 2>&1 </dev/null &
     else
-        nice -n 19 sh -c "$command" sh "$commit" "$@" >"$log" 2>&1 </dev/null &
+        nice -n 19 sh -c "$command" sh "$commit" "$@" >>"$log" 2>&1 </dev/null &
     fi
     pid=$!
     (
@@ -72,9 +78,20 @@ run_command() {
     sleeper=$(cat "$lock/sleep" 2>/dev/null || true)
     [ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null || true
     kill "$watch" 2>/dev/null || true
+    wait "$watch" 2>/dev/null || true
     if [ -f "$late" ]; then
         printf '\ncommand timed out after %s seconds\n' "$limit" >>"$log"
         code=124
+    fi
+}
+run_command() {
+    step=run
+    : >"$log" || fail 'cannot write the command output'
+    run_one "$@"
+    if [ "$code" = 0 ] && [ -n "$check" ]; then
+        step=check
+        command=$check
+        run_one "$@"
     fi
     save_result
 }
@@ -85,6 +102,7 @@ path=$2
 commit=$3
 command=$4
 limit=$5
+check=$6
 [ -n "$commit" ] || fail 'the merge commit is unknown'
 exclude_worktrees "$checkout" "$(dirname "$path")"
 run 'fetch the merged commit' git -C "$checkout" fetch --quiet origin
@@ -105,8 +123,7 @@ fn program(
     checkout: &str,
     path: &str,
     commit: &str,
-    command: &str,
-    minutes: u64,
+    run: &temet_work_core::flow::Run,
 ) -> Program {
     let mut program = crate::prepare::script(
         &format!("{COMMAND}{SCRIPT}"),
@@ -114,8 +131,9 @@ fn program(
             checkout,
             path,
             commit,
-            command,
-            &minutes.saturating_mul(60).to_string(),
+            &run.command,
+            &run.timeout_minutes.saturating_mul(60).to_string(),
+            run.check.as_deref().unwrap_or_default(),
         ],
         true,
     );
@@ -140,6 +158,14 @@ pub(crate) fn result(result: Result<String, RunnerError>) -> (bool, String) {
             temet_work_core::tests_changed::tail(&error.to_string()),
         ),
     }
+}
+
+pub(crate) fn limit(run: &temet_work_core::flow::Run) -> Duration {
+    Duration::from_secs(
+        run.timeout_minutes
+            .saturating_mul(if run.check.is_some() { 120 } else { 60 })
+            .saturating_add(600),
+    )
 }
 
 impl Runners {
@@ -184,15 +210,9 @@ impl Runners {
                     &checkout.path,
                     &path,
                     &run.commit,
-                    &command.command,
-                    command.timeout_minutes,
+                    command,
                 ),
-                Duration::from_secs(
-                    command
-                        .timeout_minutes
-                        .saturating_mul(60)
-                        .saturating_add(600),
-                ),
+                limit(command),
             ));
         }
         self.after_merges.insert(key);
@@ -261,6 +281,7 @@ mod tests {
                     command: "make deploy".into(),
                     on: MachineId::new("morpork"),
                     timeout_minutes: 1,
+                    check: None,
                 }],
             });
         (w, p)
@@ -310,16 +331,37 @@ mod tests {
         assert!(
             matches!(part.settled(result, &w, 0), Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: true, .. }]))
         );
-        w.projects
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new("watch-local"),
+            project: p.clone(),
+            machine: MachineId::new(temet_work_core::world::LOCAL),
+            path: "/watch".into(),
+            kind: FolderKind::Main,
+        });
+        let flow = temet_work_core::flow::parse(
+            "[[stage]]\nname='merge'\nmerge=true\n[[stage]]\nname='deploy'\nrun='make deploy'\ncheck='make verify'\ntimeout_minutes=1",
+        ).unwrap();
+        let run = w
+            .projects
             .get_mut(&p)
-            .expect("project")
+            .unwrap()
             .after_merge
             .running
             .as_mut()
-            .expect("run")
-            .commit = "decaf".into();
+            .unwrap();
+        run.commit = "decaf".into();
+        run.commands = flow.after_merge();
         let next = work(part.carry_out(&effect, &w, 0)).wait();
-        assert_eq!(calls.lock().expect("calls").len(), 2);
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            let Call::Exec { machine, program } = &calls[1] else {
+                panic!("exec")
+            };
+            assert_eq!(machine, &None);
+            assert_eq!(program.argv.last().unwrap(), "make verify");
+            assert_eq!(fake.limits()[1].as_secs(), 720);
+        }
         part.settled(next, &w, 0);
         for why in ["command timed out", "machine was lost"] {
             let _ = fake.clone().exec_fails(RunnerError::Other(why.into()));

@@ -375,6 +375,7 @@ fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_s
             command: "make check".into(),
             on: MachineId::new(crate::world::LOCAL),
             timeout_minutes: 60,
+            check: None,
         })
     );
     let custom = parse(&format!("{file}on = 'morpork'\ntimeout_minutes = 7")).unwrap();
@@ -1171,7 +1172,7 @@ fn worktree_and_branch_come_from_the_facts_and_an_author_in_no_worktree_keeps_it
 }
 
 #[test]
-fn after_merge_run_keys_require_a_machine_and_a_positive_timeout() {
+fn run_stage_keys_default_machine_to_local_and_parse_check_and_on_revise() {
     let file = "[[stage]]\nname = 'merge'\nmerge = true\n[[stage]]\nname = 'deploy'\nrun = 'make deploy'\non = 'morpork'\n";
     let flow = parse(file).expect("flow");
     assert_eq!(
@@ -1179,7 +1180,8 @@ fn after_merge_run_keys_require_a_machine_and_a_positive_timeout() {
         vec![Run {
             command: "make deploy".into(),
             on: MachineId::new("morpork"),
-            timeout_minutes: 60
+            timeout_minutes: 60,
+            check: None,
         }]
     );
     assert_eq!(
@@ -1189,11 +1191,27 @@ fn after_merge_run_keys_require_a_machine_and_a_positive_timeout() {
             .timeout_minutes,
         7
     );
-    assert!(
-        parse(&file.replace("on = 'morpork'", ""))
-            .expect_err("requires on")
-            .contains("on")
+    let local = parse(&file.replace("on = 'morpork'", "check = 'make verify'")).unwrap();
+    let command = &local.after_merge()[0];
+    assert_eq!(command.on, MachineId::new(crate::world::LOCAL));
+    assert_eq!(command.check.as_deref(), Some("make verify"));
+    let definition = "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'integration'\nrun = 'make'\ncheck = 'make test'\non_revise = 'plan'\n";
+    let graph = parse(&format!("{definition}{file}")).unwrap();
+    assert!(graph.unread.is_empty(), "{:?}", graph.unread);
+    assert_eq!(graph.after_merge(), flow.after_merge());
+    assert_eq!(graph.revise_target("integration").unwrap().name, "plan");
+    assert_eq!(
+        graph
+            .stage_by_name("integration")
+            .unwrap()
+            .check
+            .as_ref()
+            .unwrap()
+            .command,
+        "make test"
     );
+    assert!(parse(&definition.replace("make test", " ")).is_err());
+    assert!(parse(&definition.replace("on_revise = 'plan'", "on_revise = 'missing'")).is_err());
     assert!(parse(&file.replace("on = 'morpork'", "on = ''")).is_err());
     let deploy = r#"[[stage]]
 name = "merge"
@@ -1203,7 +1221,11 @@ name = "deploy"
 run = 'scripts/deploy-everywhere "$1"'
 machine = "morpork"
 "#;
-    assert!(parse(deploy).expect_err("on is required").contains("on"));
+    assert!(
+        parse(deploy)
+            .expect_err("legacy machine key")
+            .contains("on")
+    );
     let migrated = parse(&deploy.replace("machine =", "on =")).expect("deploy stage");
     assert_eq!(
         migrated.after_merge()[0].command,

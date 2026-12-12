@@ -298,6 +298,11 @@ pub struct Issue {
 /// Active execution state of an issue moving through its project's flow stages.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FlowState {
+    /// The current command, including the exact definition to resume after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<crate::stage_run::Pending>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub passed_commands: std::collections::BTreeMap<String, String>,
     /// Current flow stage name.
     pub stage: String,
     /// Monotonic execution counter on this issue across stage entries and rewinds.
