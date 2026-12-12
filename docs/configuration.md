@@ -975,6 +975,47 @@ An issue whose next stage no group does waits, and `temet-work status` and `teme
 issue` say so, such as `no group authors rota's Next issues`, or `no group refines rota's
 issues with no milestone` for an issue with no milestone.
 
+### Stage dependencies
+
+In `.temet/flow.toml`, a stage without `after` follows the previous stage in the file.
+The first stage has no predecessor. Set `after = []` to start another root, or name
+one predecessor with a string and several with a list. Names can refer to stages
+declared later in the file.
+
+For example, put these stages after the worktree session named `implement`.
+
+```toml
+[[stage]]
+name = "security"
+after = "implement"
+reviewers = ["security-reviewer"]
+rounds = 2
+on_revise = "implement"
+
+[[stage]]
+name = "review"
+after = "implement"
+reviewers = ["code-reviewer"]
+
+[[stage]]
+name = "merge"
+after = ["security", "review"]
+merge = "squash"
+```
+
+Once implementation and its checks pass, both reviews start together. Merge
+waits for both approvals. Each stage counts only steps started after the latest
+steps of its ancestors. A restart or arbitration in one review leaves the
+other review's round alone.
+
+If `security` asks for a revision in its first round, `implement` starts a new
+round immediately. The daemon stops any reviewers still working on that change
+and discards both approvals. Both reviews run again after the fix passes CI.
+
+An unknown predecessor, a cycle (including one through an omitted `after`),
+a duplicate stage name or a malformed value such as `after = ""` appears in
+Problems. The project runs on the default stages until the file is corrected.
+
 ### Review stages
 
 Put a review between the plan and the first session with `checkout = "worktree"`
@@ -1000,10 +1041,10 @@ defaults to 1. In the example the first REVISE returns to `plan`. A block in
 the second round or a dispute in either round starts the arbiter. Without an
 `arbiter` name the arbiter gets the default instructions.
 
-By default `on_revise` selects the preceding session. It can name any
-unambiguous earlier stage, including another review. An invalid limit or
+By default `on_revise` selects the last session among the review's ancestors
+in dependency order. It can name any ancestor, including another review. An invalid limit or
 target produces a flow diagnostic in Problems. Returning to an earlier stage
-invalidates its result and all later results and approvals. A final FIX sends
+invalidates its result and those of all its descendants. A final FIX sends
 only the upheld points to that target. Once the fix is complete, the ruling
 stands without another round of that review, including through CI repairs on
 the same pull request. Other review stages still run. If the head changes
@@ -1293,7 +1334,8 @@ timeout_minutes = 60
 
 `run` is a shell command. `on` is required and names a machine with a configured checkout
 of this project. `timeout_minutes` is a positive integer and defaults to 60. Multiple
-run stages execute in their file order, each on its named machine. A stage written with
+run stages downstream of the merge execute one at a time in dependency order,
+each on its named machine. File order breaks ties between ready commands. A stage written with
 `machine` must change that key to `on`.
 
 The run shell receives the exact merge commit as `$1`. Forward it explicitly when the

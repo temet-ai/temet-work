@@ -282,6 +282,15 @@ pub(crate) fn stage_line(world: &World, issue: &Issue, flow: &Flow) -> (String, 
             if place.with_arbiter {
                 at.push_str(", with the arbiter");
             }
+            if let Some(state) = &issue.flow {
+                for rev in &state.siblings {
+                    let round = state.stage_rounds.get(&rev.stage).copied().unwrap_or(1);
+                    let _ = write!(at, " / {}, round {round}", rev.stage);
+                    if rev.arbitrating {
+                        at.push_str(", with the arbiter");
+                    }
+                }
+            }
             (place.stage, at)
         }
         None => {

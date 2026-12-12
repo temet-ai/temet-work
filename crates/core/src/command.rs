@@ -1299,10 +1299,9 @@ impl World {
         }
         let mut ruled = Vec::new();
         let active_review = match &event {
-            Event::DecisionMade { decision } => self
-                .issues
-                .get(&decision.issue)
-                .and_then(|i| i.active_review()),
+            Event::DecisionMade { decision } => {
+                self.ruling_review(&decision.issue, Some(&decision.by))
+            }
             _ => None,
         };
         if let Event::DecisionMade { decision } = &event
@@ -1358,18 +1357,34 @@ impl World {
         self.fresh_author(issue)
     }
 
+    pub(crate) fn ruling_review(
+        &self,
+        issue: &IssueId,
+        by: Option<&AgentId>,
+    ) -> Option<&crate::model::ReviewState> {
+        let i = self.issues.get(issue)?;
+        let agent = by.and_then(|id| self.agents.get(id));
+        i.active_reviews().find(|r| {
+            r.arbitrating
+                && agent.is_none_or(|a| {
+                    a.stage.as_ref() == Some(&r.stage) && a.execution == Some(r.generation)
+                })
+        })
+    }
+
     /// Refuses `rulings` of `issue`'s disputed points unless they rule each
     /// point of its last block once.
     fn check_rulings(
         &self,
         issue: &IssueId,
+        review: Option<&crate::model::ReviewState>,
         rulings: &[crate::model::PointRuling],
     ) -> Result<(), String> {
         let count = self
             .issues
             .get(issue)
             .and_then(|i| {
-                i.active_review()
+                review
                     .map(|r| r.block_points.len())
                     .filter(|&n| n > 0)
                     .or_else(|| {
@@ -1405,10 +1420,7 @@ impl World {
     fn ruling_messages(&self, decision: &Decision) -> Vec<Event> {
         let issue = &decision.issue;
         let first = u32::try_from(self.messages_on(issue).len()).unwrap_or(u32::MAX - 8) + 1;
-        let review = self
-            .issues
-            .get(issue)
-            .and_then(crate::model::Issue::active_review);
+        let review = self.ruling_review(issue, Some(&decision.by));
         let target = review.and_then(|r| {
             let flow = self.project_flow(&issue.project);
             flow.revise_target(&r.stage)
@@ -1597,6 +1609,7 @@ impl World {
     fn judged(
         &self,
         issue: &IssueId,
+        stage: Option<&str>,
         round: u8,
         verdict: &Verdict,
         failed: &[usize],
@@ -1635,7 +1648,7 @@ impl World {
                 _ => format!("{issue}'s plan has checks 1 to {checks}, not {n}"),
             });
         }
-        let before = i.and_then(|i| i.round_before(round));
+        let before = i.and_then(|i| i.reviews.get(i.previous_review_for(stage, round)?));
         let kept = match (open.first(), before) {
             (None, _) => Vec::new(),
             (Some(_), _) if round <= 1 => {
@@ -2612,8 +2625,18 @@ impl World {
                 open,
             } => {
                 self.may_step(by, "review", Role::Reviewer, issue)?;
-                let Stage::InReview { round } = at(issue)? else {
-                    return refuse(issue, at(issue)?, "in review");
+                let stage = by.and_then(|id| self.agents.get(id)?.stage.as_deref());
+                let current = at(issue)?;
+                let item = &self.issues[issue];
+                let review = item.review_for(stage);
+                let round = match (current, review) {
+                    (_, Some(r))
+                        if item.accepts_reviews() && (!item.in_session() || r.pre_worktree) =>
+                    {
+                        r.round
+                    }
+                    (Stage::InReview { round }, None) => round,
+                    (other, _) => return refuse(issue, other, "in review"),
                 };
                 if let Some(a) = by
                     .and_then(|by| self.agents.get(by))
@@ -2625,7 +2648,6 @@ impl World {
                         a.id
                     ));
                 }
-                let review = self.issues[issue].active_review();
                 let seat = if let Some(rev) = review {
                     if self.issues[issue].review_ok || rev.arbitrating {
                         return Err(format!("{} of {issue} already has a verdict", rev.stage));
@@ -2696,7 +2718,7 @@ impl World {
                     None
                 };
                 let Judged { failed, open, kept } =
-                    self.judged(issue, round, verdict, failed, open)?;
+                    self.judged(issue, stage, round, verdict, failed, open)?;
                 let verdict = match verdict {
                     Verdict::Approve => Verdict::Approve,
                     Verdict::Block { points } => {
@@ -3131,18 +3153,23 @@ impl World {
                 question: None,
             } => {
                 self.may_step(by, "rule", Role::Arbiter, issue)?;
-                let Stage::Arbitration { round } = at(issue)? else {
-                    return refuse(issue, at(issue)?, "with the arbiter");
+                let active_rev = self.ruling_review(issue, by);
+                let round = match (at(issue)?, active_rev) {
+                    (_, Some(rev)) if self.issues[issue].accepts_reviews() => rev.round,
+                    (Stage::Arbitration { round }, None) => round,
+                    (other, _) => return refuse(issue, other, "with the arbiter"),
                 };
                 let reason = clean(reason);
                 if reason.trim().is_empty() {
                     return Err("a ruling needs a reason".into());
                 }
-                let active_rev = self.issues.get(issue).and_then(|i| i.active_review());
+                if self.issues[issue].active_review().is_some() && active_rev.is_none() {
+                    return Err(format!("no active arbitration for this stage of {issue}"));
+                }
                 let waive_rules = self.one_round() || active_rev.is_some();
                 let rulings = crate::model::point_rulings(&reason);
                 let approve = &if waive_rules && !rulings.is_empty() {
-                    self.check_rulings(issue, &rulings)?;
+                    self.check_rulings(issue, active_rev, &rulings)?;
                     !rulings.iter().any(|r| r.upheld)
                 } else {
                     *approve

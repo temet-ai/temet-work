@@ -1207,26 +1207,19 @@ impl Part for Harnesses {
         };
         let launch = manual.clone().or_else(|| match issue {
             Some(issue) if role == Role::Reviewer => {
-                if let Some(rev) = world.issues.get(issue).and_then(|i| i.active_review()) {
-                    let in_flight: Vec<&str> = self
-                        .starting
-                        .iter()
-                        .filter_map(|(key, generation)| match key {
-                            temet_work_core::admission::Key::Seat {
-                                issue: id,
-                                role: Role::Reviewer,
-                                stage,
-                                seat,
-                            } if id == issue
-                                && stage == &rev.stage
-                                && *generation == Some(rev.generation) =>
-                            {
-                                seat.as_deref()
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    let (stage, _, seat) = world.next_unstarted_seat(issue, &in_flight)?;
+                if world.issues.get(issue)?.active_review().is_some() {
+                    let (stage, _, seat) =
+                        world.next_seat_where(issue, |stage, generation, seat| {
+                            !self.starting.contains(&(
+                                temet_work_core::admission::Key::Seat {
+                                    issue: issue.clone(),
+                                    role,
+                                    stage: stage.to_owned(),
+                                    seat: Some(seat.to_owned()),
+                                },
+                                Some(generation),
+                            ))
+                        })?;
                     let extra = self
                         .starting
                         .iter()
@@ -1256,12 +1249,50 @@ impl Part for Harnesses {
                     world.launch(&group, role, issue, folder)
                 }
             }
+            Some(issue)
+                if role == Role::Arbiter
+                    && world
+                        .issues
+                        .get(issue)?
+                        .active_reviews()
+                        .any(|r| r.arbitrating) =>
+            {
+                let rev = world.issues[issue].active_reviews().find(|r| {
+                    r.arbitrating
+                        && world
+                            .running_for(issue, role, Some(&r.stage), None)
+                            .is_none()
+                        && !self.starting.contains(&(
+                            temet_work_core::admission::Key::Seat {
+                                issue: issue.clone(),
+                                role,
+                                stage: r.stage.clone(),
+                                seat: None,
+                            },
+                            Some(r.generation),
+                        ))
+                })?;
+                let extra = self
+                    .starting
+                    .iter()
+                    .filter(|(key, _)| {
+                        matches!(
+                            key,
+                            temet_work_core::admission::Key::Seat {
+                                role: Role::Arbiter,
+                                ..
+                            }
+                        )
+                    })
+                    .count() as u64;
+                world.launch_for(&group, role, issue, folder, Some(&rev.stage), None, extra)
+            }
             Some(issue) => world.launch(&group, role, issue, folder),
             None if role == Role::Analyst => world.launch_analyst(&group),
             None => world.launch_investigator(&group),
         });
         let Some(launch) = launch else {
-            if role == Role::Reviewer
+            if matches!(role, Role::Reviewer | Role::Arbiter)
                 && let Some(issue) = issue
                 && world
                     .issues
@@ -3005,6 +3036,40 @@ mod tests {
         assert_eq!(l1.stage.as_deref(), Some("plan-review"));
         assert_eq!(l2.stage.as_deref(), Some("plan-review"));
         assert_ne!(l1.seat, l2.seat);
+
+        let mut parallel = staged.clone();
+        let item = parallel.issues.get_mut(&IssueId::new("ankh", "1")).unwrap();
+        let flow = item.flow.as_mut().unwrap();
+        flow.stage = "security".into();
+        let r = flow.review.as_mut().unwrap();
+        r.stage.clone_from(&flow.stage);
+        r.seats = vec!["vimes".into()];
+        r.pre_worktree = false;
+        flow.siblings.push(ReviewState {
+            stage: "review".into(),
+            generation: 3,
+            ..r.clone()
+        });
+        flow.generation = 3;
+        item.checks_ok = Some(true);
+        let (mut part, builds) = away(false);
+        let mut jobs = Vec::new();
+        for _ in 0..4 {
+            match part.carry_out(&start(Role::Reviewer, "1"), &parallel, 0) {
+                Outcome::Later { work, .. } => jobs.push(work),
+                other => assert_eq!(other, Outcome::done()),
+            }
+        }
+        assert_eq!(jobs.len(), 2);
+        for (work, stage) in jobs.into_iter().zip(["security", "review"]) {
+            let Outcome::Done { effects, .. } = part.settled(work.wait(), &parallel, 0) else {
+                panic!("program")
+            };
+            assert!(
+                matches!(&effects[..], [Effect::Run { launch, .. }] if launch.stage.as_deref() == Some(stage) && launch.seat.as_deref() == Some("vimes"))
+            );
+        }
+        assert_eq!(asked(&builds), 2);
 
         let (mut fail_part, _) = away(true);
         let Outcome::Later { work: wf, .. } =

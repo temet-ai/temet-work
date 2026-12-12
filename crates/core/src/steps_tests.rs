@@ -6,8 +6,8 @@ use crate::event::Event;
 use crate::host::Host;
 use crate::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
 use crate::model::{
-    ImportedStep, IssueStep, Role, STEP_BODY_BYTES, STEP_LEASE_MS, StepKind, StepRef, StepResult,
-    WasStep,
+    ImportedStep, IssueStep, Role, STEP_BODY_BYTES, STEP_LEASE_MS, Stage, StepKind, StepRef,
+    StepResult, WasStep,
 };
 use crate::reply::{Reply, news};
 use crate::sender::{Peer, Sender};
@@ -1979,8 +1979,52 @@ fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
     assert_eq!(run(2), (1, true));
     assert_eq!(run(6), (2, true));
     assert_eq!(run(9), (3, false));
-    assert_eq!(run(7), (3, false));
-    assert_eq!(run(0), (1, true));
+    assert_eq!(run(7), (1, false));
+    assert_eq!(run(0), (1, false));
+    w.apply(&Event::SettingSet {
+        scope: crate::settings::Scope::Project(seven.project.clone()),
+        role: None,
+        key: crate::flow::FLOW_SETTING.into(),
+        value: crate::settings::Value::Text(crate::flow::tests::PARALLEL.into()),
+        by: "person".into(),
+    });
+    let mut parallel = Vec::new();
+    for (n, stage) in [
+        "implement",
+        "security",
+        "review",
+        "security",
+        "review",
+        "implement",
+        "security",
+        "review",
+        "merge",
+        "security",
+        "implement",
+        "review",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if n == 10 {
+            w.issues.get_mut(&seven).unwrap().stage = Stage::Working;
+            w.apply(&Event::Moved {
+                issue: seven.clone(),
+                stage: Stage::Ready,
+            });
+        }
+        w.clock.now_ms += 60_000;
+        let step = started(&mut w, &start(&seven, stage, "morpork", true));
+        ended(&mut w, &seven, step.step, StepResult::Done(()));
+        parallel.push(step);
+    }
+    assert_eq!(
+        parallel
+            .iter()
+            .map(|s| w.step_outcome(s).stage_round)
+            .collect::<Vec<_>>(),
+        [1, 1, 1, 1, 1, 1, 2, 2, 1, 2, 2, 3]
+    );
 }
 
 /// A start of a session step of `stage` on `on`, in the session `session`.
@@ -2135,6 +2179,13 @@ fn a_steps_outcome_counts_its_issues_steps() {
     {
         w.clock.now_ms = T0 + n as u64 * 60_000;
         let number = u32::try_from(n + 1).expect("small");
+        if n == 2 {
+            w.issues.get_mut(&seven).unwrap().stage = Stage::Refining;
+            w.apply(&Event::Moved {
+                issue: seven.clone(),
+                stage: Stage::New,
+            });
+        }
         started(
             &mut w,
             &session_start(&seven, stage, &format!("a1b2c3d{n}")),

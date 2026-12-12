@@ -1735,9 +1735,14 @@ impl Runners {
         let mut keep = Vec::new();
         let mut work = Vec::new();
         self.outbox.retain(|m| {
-            world
-                .person_stopped(&AgentId::new(m.agent.clone()))
-                .is_none()
+            let id = AgentId::new(m.agent.clone());
+            world.person_stopped(&id).is_none()
+                && !(m.tells
+                    && m.issue
+                        .as_ref()
+                        .and_then(|issue| world.issues.get(issue))
+                        .zip(world.agents.get(&id))
+                        .is_some_and(|(i, a)| !world.agent_is_active_for_stage(a, i)))
         });
         for mut m in std::mem::take(&mut self.outbox) {
             if m.sending || only.is_some_and(|a| a != m.agent) {
@@ -2870,8 +2875,16 @@ impl Runners {
                                 {
                                     events.push(Event::StageTold {
                                         issue,
-                                        stage: flow.stage.clone(),
-                                        generation: flow.generation,
+                                        stage: if a.role == Role::Reviewer {
+                                            a.stage.clone().unwrap_or_else(|| flow.stage.clone())
+                                        } else {
+                                            flow.stage.clone()
+                                        },
+                                        generation: if a.role == Role::Reviewer {
+                                            a.execution.unwrap_or(flow.generation)
+                                        } else {
+                                            flow.generation
+                                        },
                                         seat: a.seat.clone(),
                                         upto: m.upto,
                                     });
@@ -5063,25 +5076,33 @@ impl Part for Runners {
                 let Some(i) = world.issues.get(issue) else {
                     return Outcome::NotMine;
                 };
-                let reviewer = if let Some(rev) = i.active_review() {
-                    if rev.round != *round
-                        || rev.arbitrating
-                        || i.review_ok
-                        || (!rev.pre_worktree && i.checks_ok != Some(true))
-                    {
+                let reviewer = if i.active_review().is_some() {
+                    if i.review_ok {
                         return Outcome::done();
                     }
-                    rev.seats
-                        .iter()
-                        .filter(|s| !rev.seat_done(s) && !rev.seat_told(s))
-                        .filter_map(|s| {
-                            world.running_for(issue, Role::Reviewer, Some(&rev.stage), Some(s))
+                    i.active_reviews()
+                        .filter(|rev| {
+                            rev.round == *round
+                                && !rev.arbitrating
+                                && (rev.pre_worktree || i.checks_ok == Some(true))
                         })
-                        .find(|a| {
-                            !self
-                                .outbox
+                        .find_map(|rev| {
+                            rev.seats
                                 .iter()
-                                .any(|m| m.agent == a.id.0 && m.tells && m.upto >= i.tells_from)
+                                .filter(|s| !rev.seat_done(s) && !rev.seat_told(s))
+                                .filter_map(|s| {
+                                    world.running_for(
+                                        issue,
+                                        Role::Reviewer,
+                                        Some(&rev.stage),
+                                        Some(s),
+                                    )
+                                })
+                                .find(|a| {
+                                    !self.outbox.iter().any(|m| {
+                                        m.agent == a.id.0 && m.tells && m.upto >= i.tells_from
+                                    })
+                                })
                         })
                 } else if i.flow.is_none() {
                     world.running(issue, Role::Reviewer)
@@ -5113,7 +5134,7 @@ impl Part for Runners {
                     .cloned()
                     .collect();
                 let text = brief::review_hearing(
-                    i,
+                    &i.for_review(reviewer.stage.as_deref()),
                     *round,
                     &world.pulled(i),
                     &notes,
@@ -6868,6 +6889,127 @@ mod tests {
             }),
             "approved seat 1 is not stopped: {at_30m:?}"
         );
+    }
+
+    #[test]
+    fn parallel_reviews_deliver_once_and_stop_invalidated_seats() {
+        use temet_work_core::{Command, Verdict};
+        let id = IssueId::new("ankh", "1");
+        for passed in [true, false] {
+            let mut w = world();
+            let mut part = runners();
+            w.apply(&Event::ProjectAdded {
+                project: id.project.clone(),
+                tracker: "fake".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            });
+            let file = "[[stage]]\nname='implement'\ncheckout='worktree'\n\
+                [[stage]]\nname='security'\nreviewers=['vimes']\nbrief='Test the lock.'\nrounds=2\n\
+                [[stage]]\nname='review'\nreviewers=['vimes']\nbrief='Test the lamp.'\nafter='implement'\n\
+                [[stage]]\nname='merge'\nmerge=true\nafter=['security','review']";
+            w.apply(&Event::ProjectFileRead {
+                project: id.project.clone(),
+                commit: "c0".into(),
+                text: None,
+                briefs: [(temet_work_core::flow::FILE.into(), file.into())].into(),
+            });
+            w.issues.get_mut(&id).unwrap().stage = temet_work_core::model::Stage::Working;
+            w.apply(&Event::StageEntered {
+                issue: id.clone(),
+                stage: "implement".into(),
+                source_note: None,
+            });
+            w.apply(&pull_ready("7"));
+            for _ in 0..2 {
+                run_as(&mut part, &mut w, Role::Reviewer, &["cat"]);
+            }
+            w.issues.get_mut(&id).unwrap().checks_ok = Some(true);
+            let next = Effect::StartReview {
+                issue: id.clone(),
+                round: 1,
+            };
+            let mut agents = Vec::new();
+            for stage in ["security", "review"] {
+                let agent = w
+                    .running_for(&id, Role::Reviewer, Some(stage), Some("vimes"))
+                    .unwrap()
+                    .id
+                    .clone();
+                let Outcome::Done { events, .. } = carry(&mut part, &next, &w) else {
+                    panic!("delivery")
+                };
+                assert!(
+                    matches!(&events[..], [Event::StageTold { stage: name, .. }] if name == stage),
+                    "{events:?}"
+                );
+                apply(&mut w, &events);
+                assert_eq!(
+                    part.screen(&agent.0)
+                        .unwrap()
+                        .matches("this is review round 1")
+                        .count(),
+                    1,
+                    "{stage}"
+                );
+                agents.push(agent);
+            }
+            assert_eq!(carry(&mut part, &next, &w), Outcome::done());
+            let verdict = |approve| Command::Review {
+                issue: id.clone(),
+                verdict: if approve {
+                    Verdict::Approve
+                } else {
+                    Verdict::Block {
+                        points: vec!["Oil the lock.".into()],
+                    }
+                },
+                failed: vec![],
+                open: vec![],
+            };
+            if passed {
+                let events = w.events(Some(&agents[1]), &verdict(true)).unwrap();
+                apply(&mut w, &events);
+                for at in [0, 600_000] {
+                    let events = due_here(&mut part, &w, at).events;
+                    apply(&mut w, &events);
+                }
+                for (n, agent) in agents.iter().enumerate() {
+                    assert_eq!(
+                        part.screen(&agent.0)
+                            .unwrap()
+                            .matches("is still waiting on you")
+                            .count(),
+                        usize::from(n == 0)
+                    );
+                }
+            } else {
+                let effects: Vec<_> = w
+                    .events(Some(&agents[0]), &verdict(false))
+                    .unwrap()
+                    .iter()
+                    .flat_map(|e| w.apply(e))
+                    .collect();
+                for agent in agents {
+                    let stop = Effect::StopAgent {
+                        agent: agent.clone(),
+                    };
+                    assert_eq!(effects.iter().filter(|e| **e == stop).count(), 1);
+                    let Outcome::Later { work, .. } = part.carry_out(&stop, &w, 0) else {
+                        panic!("stop")
+                    };
+                    assert_eq!(part.carry_out(&stop, &w, 0), Outcome::done());
+                    let Outcome::Done { events, .. } = part.settled(work.wait(), &w, 0) else {
+                        panic!("stopped")
+                    };
+                    assert!(
+                        matches!(&events[..], [Event::AgentChanged { agent: a, state: AgentState::Ended, .. }] if a == &agent)
+                    );
+                    apply(&mut w, &events);
+                }
+            }
+        }
     }
 
     #[test]

@@ -203,6 +203,8 @@ impl World {
         );
         self.settle_taken_back(issue);
         let at = self.applied;
+        let def = self.project_flow(&issue.project);
+        self.record_step_rewind(issue, def.stage_name(to.into()));
         let Some(i) = self.issues.get_mut(issue) else {
             return;
         };
@@ -221,7 +223,24 @@ impl World {
         i.reviews.clear();
         i.send_backs = 0;
         i.escalations.clear();
-        i.flow = None;
+        if let Some(flow) = &mut i.flow
+            && let Some(target) = def.stage_at(to.into())
+        {
+            flow.retain_reviews(|_| false);
+            flow.enter(&target.name);
+            flow.review_budgets.clear();
+            flow.last_review.clear();
+            flow.waived_reviews.clear();
+            flow.revised_by = None;
+            flow.completed = def
+                .ancestors(&target.name)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            flow.stage_results.retain(|s, _| flow.completed.contains(s));
+        } else {
+            i.flow = None;
+        }
         i.moved = Some(Moved { at, to });
         self.release(folders, out);
     }
