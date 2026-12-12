@@ -1883,59 +1883,60 @@ fn status_json_prints_the_view() {
 }
 
 fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
-    use temet_work::socket;
-    use temet_work_core::Event;
-    use temet_work_core::Reply;
+    use temet_work_core::follow::{Following, Snapshot};
     use temet_work_core::ids::ProjectId;
+    use temet_work_core::{Event, Reply, View};
 
-    let mut loaded = temet_work_core::objects::Loaded::default();
-    let mut applied = 0;
+    let mut world = World::default();
+    world.apply(&Event::ProjectAdded {
+        project: ProjectId::new("district-00"),
+        tracker: "fake".into(),
+        name: "ankh-morpork/district-00".into(),
+        code_host: None,
+        repo: None,
+    });
+    world.apply(&Event::IssueSynced {
+        issue: IssueId::new("district-00", "1"),
+        title: "Count the lamps of district-00 lane 1".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    });
+    let mut view = View::new(&world, &Default::default());
+    let project = view.projects.remove(0);
+    let machine = view.machine.projects.remove(0);
+    let issue = view.issues.remove(0);
     for district in 0..20 {
-        let mut world = World::default();
-        let project = format!("district-{district:02}");
-        world.apply(&Event::ProjectAdded {
-            project: ProjectId::new(&project),
-            tracker: "fake".into(),
-            name: format!("ankh-morpork/{project}"),
-            code_host: None,
-            repo: None,
-        });
-        let first = IssueId::new(&project, "1");
-        world.apply(&Event::IssueSynced {
-            issue: first.clone(),
-            title: format!("Count the lamps of {project} lane 1"),
-            milestone: None,
-            depends_on: Vec::new(),
-            order: 1,
-            closed: false,
-        });
-        let template = world.issues[&first].clone();
-        for key in 2..=50 {
-            let mut issue = template.clone();
-            issue.id = IssueId::new(&project, key.to_string());
-            issue.title = format!("Count the lamps of {project} lane {key}");
-            issue.order = key;
-            world.issues.insert(issue.id.clone(), issue);
+        let id = format!("district-{district:02}");
+        let mut project = project.clone();
+        project.id = ProjectId::new(&id);
+        project.tracker_name = Some(format!("ankh-morpork/{id}"));
+        view.projects.push(project);
+        let mut machine = machine.clone();
+        machine.id = id.clone();
+        view.machine.projects.push(machine);
+        for key in 1..=50 {
+            let mut issue = issue.clone();
+            issue.id = format!("{id}#{key}");
+            issue.title = format!("Count the lamps of {id} lane {key}");
+            issue.waits = issue.waits.map(|why| why.replace("district-00", &id));
+            view.issues.push(issue);
         }
-        world.applied = 51;
-        applied += world.applied;
-        loaded.objects.extend(world.objects().objects);
     }
-    loaded.objects.insert(
-        temet_work_core::objects::ObjectKey::Applied,
-        temet_work_core::objects::Object::Applied(applied),
-    );
-    let world = World::from_loaded(loaded, Default::default());
-    assert_eq!(world.projects.len(), 20);
-    assert_eq!(world.issues.len(), 1_000);
-    let mut host = Host::new(world, Vec::new());
-    let mut answer = |command| {
-        socket::answer(&mut host, 1, &Request::new(None, command), &Peer::Person).expect("answer")
+    view.issues.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(view.projects.len(), 20);
+    assert_eq!(view.issues.len(), 1_000);
+    let changes = Snapshot::of(&view, 0)
+        .heard_by(&Following::default())
+        .puts();
+    let reply = Reply::Changed {
+        version: 0,
+        changes,
     };
-    let whole = serde_json::to_string(&answer(Command::View))
+    let whole = serde_json::to_string(&Reply::View { view })
         .expect("json")
         .len();
-    let reply = answer(Command::WatchSummary);
     let summary = serde_json::to_string(&reply).expect("json").len();
     eprintln!("summary {summary} bytes, whole view {whole} bytes");
     assert!(
