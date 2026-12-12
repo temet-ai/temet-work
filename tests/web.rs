@@ -515,6 +515,7 @@ fn commands() -> Vec<Command> {
             keep: true,
         },
         Command::File {
+            part_of: None,
             project: watch(),
             title: "Oil the gate".into(),
             body: String::new(),

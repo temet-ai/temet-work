@@ -633,6 +633,8 @@ pub struct FakeTracker {
     pub milestones: Vec<(String, TrackedMilestone)>,
     /// Comments added, as (project, key, text).
     pub comments: Vec<(String, String, String)>,
+    /// Close calls, as (project, key).
+    pub closes: Vec<(String, String)>,
     /// Open issues its list of a project leaves out, as (project, key), as
     /// GitHub's leaves out an open pull request; asked about, each is open.
     pub unlisted: Vec<(String, String)>,
@@ -671,6 +673,7 @@ impl FakeTracker {
             issues: Vec::new(),
             milestones: Vec::new(),
             comments: Vec::new(),
+            closes: Vec::new(),
             unlisted: Vec::new(),
             stale_titles: Vec::new(),
             channel: None,
@@ -790,6 +793,7 @@ impl BlockingTracker for FakeTracker {
     }
 
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
+        self.closes.push((project.into(), key.into()));
         if let Some(why) = &self.refuse_close {
             return Err(TrackerError::Other(why.clone()));
         }
@@ -946,6 +950,7 @@ pub struct Trackers {
     /// not yet hold as done.
     closing: BTreeSet<IssueId>,
     reopening: BTreeSet<IssueId>,
+    commented_closes: BTreeSet<IssueId>,
     /// The cases whose issue text is being read, by project and key.
     reading_cases: BTreeSet<(ProjectId, String)>,
 }
@@ -1068,6 +1073,7 @@ enum Called {
         name: String,
         group: temet_work_core::ids::GroupId,
         agent: temet_work_core::ids::AgentId,
+        part_of: Option<IssueId>,
         created: Result<TrackedIssue, TrackerError>,
         /// The issues it was linked as blocked by, each with the tracker's key.
         linked: Vec<(IssueId, String)>,
@@ -1087,6 +1093,7 @@ enum Called {
     },
     Closed {
         issue: IssueId,
+        commented: bool,
         result: Result<(), TrackerError>,
     },
     IssueRead {
@@ -1928,6 +1935,7 @@ impl Part for Trackers {
                 body,
                 milestone,
                 depends_on,
+                part_of,
             } => {
                 let mut links: Vec<(IssueId, String)> = depends_on
                     .into_iter()
@@ -1947,6 +1955,7 @@ impl Part for Trackers {
                         format!("{}\n\n{line}", body.trim_end())
                     }
                 };
+                let lost_parent = part_of.clone();
                 work(
                     blocks,
                     async move {
@@ -1972,6 +1981,7 @@ impl Part for Trackers {
                             name,
                             group,
                             agent,
+                            part_of,
                             created,
                             linked,
                             unlinked,
@@ -1984,6 +1994,7 @@ impl Part for Trackers {
                             name,
                             group,
                             agent,
+                            part_of: lost_parent,
                             created: Err(TrackerError::Other(why)),
                             linked: Vec::new(),
                             unlinked: Vec::new(),
@@ -2033,9 +2044,35 @@ impl Part for Trackers {
             Effect::Close { issue } => {
                 self.closing.insert(issue.clone());
                 let lost = issue.clone();
+                let comment = world
+                    .issues
+                    .get(&issue)
+                    .filter(|i| !i.pieces.is_empty() && !self.commented_closes.contains(&issue))
+                    .map(|i| {
+                        format!(
+                            "Completed in pieces: {}.",
+                            i.pieces
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    });
                 work(
                     blocks,
                     async move {
+                        let commented = if let Some(text) = comment {
+                            if let Err(e) = tracker.comment(&name, &issue.key, &text).await {
+                                return Called::Closed {
+                                    issue,
+                                    commented: false,
+                                    result: Err(e),
+                                };
+                            }
+                            true
+                        } else {
+                            false
+                        };
                         let result = match tracker.close(&name, &issue.key).await {
                             Ok(()) => Ok(()),
                             Err(e) => match tracker.closed(&name, &issue.key).await {
@@ -2043,10 +2080,15 @@ impl Part for Trackers {
                                 _ => Err(e),
                             },
                         };
-                        Called::Closed { issue, result }
+                        Called::Closed {
+                            issue,
+                            commented,
+                            result,
+                        }
                     },
                     move |why| Called::Closed {
                         issue: lost,
+                        commented: false,
                         result: Err(TrackerError::Other(why)),
                     },
                 )
@@ -2364,6 +2406,7 @@ impl Trackers {
                 name,
                 group,
                 agent,
+                part_of,
                 created,
                 linked,
                 unlinked,
@@ -2387,16 +2430,24 @@ impl Trackers {
                             .or_default()
                             .insert(issue.clone());
                     }
-                    let mut events = vec![synced];
-                    events.extend(made);
-                    events.push(Event::IssueFiled {
+                    let mut events = Vec::new();
+                    let filed = Event::IssueFiled {
                         group,
                         agent,
-                        issue,
+                        issue: issue.clone(),
                         title: created.title,
                         milestone: created.milestone.map(MilestoneId::new),
+                        part_of: part_of.clone(),
                         unlinked,
-                    });
+                    };
+                    if part_of.is_some() {
+                        events.push(filed.clone());
+                    }
+                    events.push(synced);
+                    events.extend(made);
+                    if part_of.is_none() {
+                        events.push(filed);
+                    }
                     Outcome::Done {
                         events,
                         effects: Vec::new(),
@@ -2411,17 +2462,26 @@ impl Trackers {
                     Err(e) => Outcome::Failed(e.to_string()),
                 }
             }
-            Called::Closed { issue, result } => match result {
-                Ok(()) => {
-                    self.failed_closes.remove(&issue);
-                    Outcome::done()
+            Called::Closed {
+                issue,
+                commented,
+                result,
+            } => {
+                if commented {
+                    self.commented_closes.insert(issue.clone());
                 }
-                Err(e) => {
-                    self.closing.remove(&issue);
-                    self.failed_closes.insert(issue);
-                    Outcome::Failed(e.to_string())
+                match result {
+                    Ok(()) => {
+                        self.failed_closes.remove(&issue);
+                        Outcome::done()
+                    }
+                    Err(e) => {
+                        self.closing.remove(&issue);
+                        self.failed_closes.insert(issue);
+                        Outcome::Failed(e.to_string())
+                    }
                 }
-            },
+            }
             Called::IssueRead { issue, result } => match result {
                 Ok(Some(t)) if !world.issues.contains_key(&issue) => {
                     let mut event = synced(world, &issue.project, &t);
@@ -3218,6 +3278,58 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_split_comments_its_pieces_once_before_closing() {
+        for fails in [false, true] {
+            let mut w = configured();
+            let shared = Shared(Arc::new(std::sync::Mutex::new(fake())));
+            let mut part = Trackers::default();
+            part.add(Box::new(shared.clone()));
+            let events = due_here(&mut part, &w, 0).events;
+            apply(&mut w, &events);
+            let parent = IssueId::new("ankh", "2");
+            let i = w.issues.get_mut(&parent).unwrap();
+            i.pieces = vec![IssueId::new("ankh", "12"), IssueId::new("ankh", "13")];
+            i.stage = Stage::Done;
+            i.closed_by_loop = true;
+            if fails {
+                shared.fake().refuse_close = Some("locked".into());
+            }
+            let close = Effect::Close {
+                issue: parent.clone(),
+            };
+            let result = carry_out_here(&mut part, &close, &w, 1);
+            assert_eq!(
+                shared.fake().comments,
+                [(
+                    "ankh/morpork".into(),
+                    "2".into(),
+                    "Completed in pieces: ankh#12, ankh#13.".into()
+                )]
+            );
+            assert_eq!(shared.fake().closes.len(), 1);
+            if fails {
+                assert!(matches!(result, Outcome::Failed(_)));
+                shared.fake().refuse_close = None;
+                assert_eq!(carry_out_here(&mut part, &close, &w, 2), Outcome::done());
+            } else {
+                assert_eq!(result, Outcome::done());
+            }
+            assert!(due_here(&mut part, &w, 3).events.is_empty());
+            assert_eq!(shared.fake().comments.len(), 1);
+            assert_eq!(shared.fake().closes.len(), if fails { 2 } else { 1 });
+            let plain = Effect::Close {
+                issue: IssueId::new("ankh", "1"),
+            };
+            assert_eq!(carry_out_here(&mut part, &plain, &w, 4), Outcome::done());
+            assert_eq!(
+                shared.fake().comments.len(),
+                1,
+                "no comment for an unsplit issue"
+            );
+        }
+    }
+
+    #[test]
     fn a_close_running_or_done_is_not_sent_again_until_the_issue_is_done() {
         let mut w = configured();
         let mut part = Trackers::default();
@@ -3476,6 +3588,7 @@ mod tests {
         let read: Vec<_> = due.work.into_iter().map(Work::wait).collect();
         assert_eq!(read.len(), 1);
         let file = Effect::File {
+            part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             source: ProjectId::new("ankh"),
@@ -3527,6 +3640,7 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let file = Effect::File {
+            part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             source: ProjectId::new("ankh"),
@@ -3557,6 +3671,7 @@ mod tests {
                     at_ms: 0,
                 },
                 Event::IssueFiled {
+                    part_of: None,
                     group: GroupId::new("watch"),
                     agent: AgentId::new("investigator-1"),
                     issue,
@@ -3573,6 +3688,7 @@ mod tests {
             "the next sync changes nothing"
         );
         let elsewhere = Effect::File {
+            part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             source: ProjectId::new("klatch"),
@@ -3595,6 +3711,7 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let file = Effect::File {
+            part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             source: ProjectId::new("ankh"),
@@ -3631,6 +3748,7 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let file = Effect::File {
+            part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             source: ProjectId::new("ankh"),

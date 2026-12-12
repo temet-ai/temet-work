@@ -324,16 +324,9 @@ fn ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_curren
 #[test]
 fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_project_for_it() {
     let out = ext_test_with(
-        &[
-            "--project",
-            "night-watch",
-            "--writable",
-            "2",
-            "--secret",
-            "env:CARGO_PKG_NAME",
-        ],
+        &["--project", "night-watch", "--writable", "2"],
         "tracker/clacks",
-        &["--secret", env!("CARGO_PKG_NAME")],
+        &[],
     );
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
@@ -341,6 +334,13 @@ fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_proje
         said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.2"),
         "{said}"
     );
+    let out = ext_test_with(
+        &["--project", "night-watch", "--secret", "env:CARGO_PKG_NAME"],
+        "tracker/clacks",
+        &["--secret", env!("CARGO_PKG_NAME")],
+    );
+    assert!(out.status.success(), "{out:?}");
+
     let out = ext_test_with(
         &["--project", "night-watch"],
         "tracker/clacks",

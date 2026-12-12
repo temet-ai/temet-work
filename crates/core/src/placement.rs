@@ -534,7 +534,7 @@ impl World {
         let mut seen = BTreeSet::from([&issue.id]);
         let mut next = VecDeque::from([(issue, Vec::new())]);
         while let Some((from, through)) = next.pop_front() {
-            for id in &from.depends_on {
+            for id in from.depends_on.iter().chain(&from.pieces) {
                 if !seen.insert(id) {
                     continue;
                 }
@@ -631,7 +631,7 @@ impl World {
         let mut seen = BTreeSet::from([&issue.id]);
         let mut todo = vec![issue];
         while let Some(from) = todo.pop() {
-            for id in &from.depends_on {
+            for id in from.depends_on.iter().chain(&from.pieces) {
                 match self.step(group, id) {
                     Step::Done => {}
                     Step::Holds(_) => return None,

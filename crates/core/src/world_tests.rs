@@ -3888,3 +3888,6 @@ mod assign;
 
 #[path = "world_person_merge_tests.rs"]
 mod person_merge;
+
+#[path = "world_pieces_tests.rs"]
+mod pieces;

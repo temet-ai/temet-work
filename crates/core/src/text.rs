@@ -1171,6 +1171,10 @@ pub fn issue(
             .collect();
         let _ = writeln!(out, "Depends on: {}", deps.join(", "));
     }
+    if !i.pieces.is_empty() {
+        let pieces: Vec<String> = i.pieces.iter().map(ToString::to_string).collect();
+        let _ = writeln!(out, "Pieces: {}", pieces.join(", "));
+    }
     let folders: Vec<String> = i
         .folder
         .iter()
@@ -2426,6 +2430,7 @@ Problems
                 ]
             };
             let filed = |key: &str| Event::IssueFiled {
+                part_of: None,
                 group: GroupId::new("guard"),
                 agent: AgentId::new("investigator-1"),
                 issue: IssueId::new("radar", key),

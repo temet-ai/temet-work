@@ -2465,13 +2465,14 @@ fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
         Ok(events) => events,
         Err(why) => return Reply::Refused { why },
     };
-    let Some((issue, milestone, unlinked)) = events.iter().find_map(|e| match e {
+    let Some((issue, milestone, unlinked, part_of)) = events.iter().find_map(|e| match e {
         temet_work_core::Event::IssueFiled {
             issue,
             milestone,
             unlinked,
+            part_of,
             ..
-        } => Some((issue, milestone, unlinked)),
+        } => Some((issue, milestone, unlinked, part_of)),
         _ => None,
     }) else {
         return Reply::Refused {
@@ -2510,9 +2511,12 @@ fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
             each.join("; ")
         )
     };
+    let piece = part_of
+        .as_ref()
+        .map_or_else(String::new, |parent| format!(", part of {parent}"));
     Reply::Done {
         text: format!(
-            "filed {issue}{milestone}{waits}{unlinked}; an issue that waits for it is filed with \
+            "filed {issue}{milestone}{piece}{waits}{unlinked}; an issue that waits for it is filed with \
              --depends-on {issue}"
         ),
     }

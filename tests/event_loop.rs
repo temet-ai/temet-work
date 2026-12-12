@@ -98,13 +98,17 @@ fn start_every(
         daemon.views(),
         &person_file(at),
     ));
+    let (started, ready) = std::sync::mpsc::sync_channel(0);
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_time()
             .build()
             .expect("runtime");
+        started.send(()).expect("runtime started");
         let _ = runtime.block_on(daemon.run());
     });
+    ready.recv().expect("runtime ready");
 }
 
 fn request(command: Command) -> Request {
