@@ -81,6 +81,7 @@ fn refiner(id: &str, key: &str) -> Event {
         issue: Some(issue(key)),
         machine: MachineId::new("morpork"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,
@@ -604,6 +605,7 @@ fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
         issue: Some(three.clone()),
         machine: MachineId::new("morpork"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,
@@ -784,9 +786,10 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         issue_text: None,
         corpus: None,
         feedback: None,
+        by_loop: None,
         outcome_sent: None,
         issue: three.clone(),
-        step: 1,
+        step: 4,
         stage: "plan".into(),
         seat: None,
         kind: StepKind::Session,
@@ -832,7 +835,11 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         "the set waits for the rows"
     );
     assert!(
-        carrot.host.world().steps_on(&three).next().is_none(),
+        carrot
+            .host
+            .world()
+            .steps_on(&three)
+            .all(|s| s.by_loop.is_some()),
         "the step waits for the rows"
     );
     assert_eq!(
@@ -852,7 +859,7 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
     carrot.read_rows();
     assert_eq!(carrot.host.world().workflows.get(&three), Some(&workflow));
     assert_eq!(
-        carrot.host.world().steps.get(&(three.clone(), 1)),
+        carrot.host.world().steps.get(&(three.clone(), step.step)),
         Some(&step)
     );
 }

@@ -119,6 +119,7 @@ fn started(agent: &str, role: Role) -> Event {
         issue: Some(IssueId::new("ankh", "12")),
         machine: MachineId::new("local"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: Some("hex".into()),
         model: None,
@@ -140,6 +141,7 @@ fn step(issue: IssueId, n: u32, stage: &str) -> IssueStep {
         issue_text: None,
         corpus: None,
         feedback: None,
+        by_loop: None,
         outcome_sent: None,
         issue,
         step: n,
@@ -750,7 +752,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
     let store = db.store("vimes");
     let mut events = batches();
     let open = |project: &str, key: &str, n: u32, stage: &str| IssueStep {
-        seat: (n == 2).then(|| "reviewer-2".to_string()),
+        seat: (n == 6).then(|| "reviewer-2".to_string()),
         started_ms: 1_764_770_000_000 + u64::from(n),
         until_ms: Some(1_764_770_180_000 + u64::from(n)),
         body: serde_json::json!({"prompt": "Sam Vimes walks the beat"})
@@ -759,7 +761,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
             .unwrap_or_default(),
         ..step(IssueId::new(project, key), n, stage)
     };
-    let mut ended = open("ankh", "12", 1, "plan");
+    let mut ended = open("ankh", "12", 5, "plan");
     ended.ended_ms = Some(1_764_770_060_000);
     ended.result = Some(StepResult::Note(
         "0193a0c4-5b6e-7f00-8000-000000000001".into(),
@@ -773,10 +775,10 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
         synced("ankh", "13"),
         synced("quirm", "1"),
         Event::StepStarted {
-            step: open("ankh", "12", 1, "plan"),
+            step: open("ankh", "12", 5, "plan"),
         },
         Event::StepStarted {
-            step: open("ankh", "12", 2, "build"),
+            step: open("ankh", "12", 6, "build"),
         },
         Event::StepStarted {
             step: open("ankh", "13", 1, "plan"),
@@ -794,7 +796,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
     events.push(vec![
         Event::StepFeedback {
             issue: twelve.clone(),
-            step: 1,
+            step: 5,
             feedback: store::core::model::SessionFeedback {
                 read_ms: 1_764_772_460_000,
                 judged: true,
@@ -816,7 +818,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
         },
         Event::StepOutcomeSent {
             issue: twelve.clone(),
-            step: 1,
+            step: 5,
             sent: store::core::model::OutcomeSent {
                 at_ms: 1_764_772_460_001,
                 failed: None,
@@ -824,7 +826,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
         },
     ]);
     let (made, world) = made(events);
-    assert_eq!(world.steps.len(), 4, "{:?}", world.steps);
+    assert_eq!(world.steps.len(), 8, "{:?}", world.steps);
     block_on(store.commit(made)).expect("a commit");
     drop(store);
 
@@ -836,7 +838,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
     assert_eq!(n, 1, "the load sent {n} statements");
     let mut conn = db.conn();
     assert_eq!(kept.steps, world.steps);
-    let read = &kept.steps[&(twelve, 1)];
+    let read = &kept.steps[&(twelve, 5)];
     assert!(
         read.feedback.is_some() && read.outcome_sent.is_some(),
         "{read:?}"
@@ -846,7 +848,11 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
         open.iter()
             .map(|s| (s.issue.to_string(), s.step))
             .collect::<Vec<_>>(),
-        vec![("ankh#12".to_string(), 2), ("ankh#13".to_string(), 1)]
+        vec![
+            ("ankh#12".to_string(), 4),
+            ("ankh#12".to_string(), 6),
+            ("ankh#13".to_string(), 1)
+        ]
     );
     let rows: Vec<(String, i64, String)> = db
         .rt
@@ -864,7 +870,8 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
     assert_eq!(
         rows,
         vec![
-            ("ankh#12".to_string(), 2, "build".to_string()),
+            ("ankh#12".to_string(), 4, "implement".to_string()),
+            ("ankh#12".to_string(), 6, "build".to_string()),
             ("ankh#13".to_string(), 1, "plan".to_string())
         ]
     );
@@ -1020,14 +1027,14 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
         session: Some("vimes-1".into()),
         base: Some("c0ffee0000000000000000000000000000000000".into()),
         issue_text: Some(format!("sha256:{}", hash_of(b"Find who rang the bell"))),
-        ..step(twelve.clone(), 1, "plan")
+        ..step(twelve.clone(), 5, "plan")
     };
     events.push(vec![
         Event::StepStarted { step: set_up },
         Event::CorpusRead {
             subject: Subject::Step {
                 issue: twelve.clone(),
-                step: 1,
+                step: 5,
             },
             side: Side::Config,
             half: half.clone(),
@@ -1049,7 +1056,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
     let author = &world.agents[&AgentId::new("author-1")];
     assert_eq!(author.effort.as_deref(), Some("high"));
     assert!(author.corpus.is_some());
-    assert!(world.steps[&(twelve.clone(), 1)].corpus.is_some());
+    assert!(world.steps[&(twelve.clone(), 5)].corpus.is_some());
     assert_eq!(
         world.folders[&FolderId::new("f1")]
             .prepared_commit
@@ -1091,7 +1098,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
             .expect("the row is made old");
     }
     let old = loaded(&store).expect("a load");
-    let step = &old.steps[&(twelve, 1)];
+    let step = &old.steps[&(twelve, 5)];
     assert_eq!(
         (
             &step.brief,

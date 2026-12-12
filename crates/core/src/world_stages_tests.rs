@@ -191,6 +191,7 @@ impl Run {
             issue: issue.cloned(),
             folder,
             machine: MachineId::new("morpork"),
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,

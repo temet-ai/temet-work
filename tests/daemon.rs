@@ -1317,6 +1317,7 @@ fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
     assert!(!shown.contains("Text of"), "{shown}");
 }
 
+#[test]
 fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Verdict;
@@ -1443,6 +1444,89 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     assert_eq!(folder.holder, None, "the folder is free for the next issue");
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     assert_eq!(&replayed(&host), host.world());
+
+    let read = |host: &mut Host, command| {
+        answer(host, 4, &Request::new(None, command), &Peer::Person).expect("reply")
+    };
+    let Reply::Steps { steps } = read(
+        &mut host,
+        Command::Steps {
+            issue: Some(issue.clone()),
+            project: None,
+            before: None,
+            open: false,
+        },
+    ) else {
+        panic!("steps")
+    };
+    let runs = Command::Runs {
+        issue: issue.clone(),
+    };
+    let Reply::Runs { stages, .. } = read(&mut host, runs.clone()) else {
+        panic!("runs")
+    };
+    let mut from_runs: Vec<_> = stages
+        .iter()
+        .flat_map(|s| &s.runs)
+        .map(|r| {
+            (
+                r.step.expect("number"),
+                &r.agent,
+                r.started_ms,
+                r.ended_ms,
+                r.verdict,
+                r.start.as_ref(),
+            )
+        })
+        .collect();
+    from_runs.sort_by_key(|row| row.0);
+    assert_eq!(steps.len(), 6);
+    let from_steps: Vec<_> = steps
+        .iter()
+        .map(|s| {
+            let l = s.by_loop.as_ref().expect("loop");
+            (
+                s.step,
+                &l.agent,
+                s.started_ms,
+                s.ended_ms,
+                l.verdict,
+                Some(&l.start),
+            )
+        })
+        .collect();
+    assert_eq!(from_runs, from_steps);
+    for index in [3, 4] {
+        assert_eq!(
+            steps[index].by_loop.as_ref().unwrap().start,
+            temet_work_core::model::StepStart::Continued
+        );
+    }
+
+    #[cfg(feature = "store")]
+    {
+        use temet_work_core::ObjectKey;
+        let mut old = host.take_batch();
+        old.changes
+            .put
+            .retain(|k, _| !matches!(k, ObjectKey::Step(..)));
+        let fake = store::Fake::default();
+        let keep = temet_work::writer::Keep::store(std::sync::Arc::new(fake.clone()));
+        store::block_on(keep.commit(vec![old])).expect("old store");
+        let start = || {
+            temet_work::start_on(&keep, std::path::Path::new("watch"), Vec::new()).expect("load")
+        };
+        let mut restored = start();
+        assert_eq!(fake.runs_reads(), 1);
+        let expected = Reply::Runs { issue, stages };
+        assert_eq!(read(&mut restored, runs.clone()), expected);
+        store::block_on(keep.commit(vec![restored.take_batch()])).expect("keep steps");
+        let before = fake.runs_reads();
+        let mut restarted = start();
+        assert_eq!(read(&mut restarted, runs), expected);
+        assert_eq!(fake.runs_reads() - before, 0);
+        assert_eq!(fake.runs_reads(), 1);
+    }
 }
 
 mod settings_commands {
@@ -3133,6 +3217,7 @@ agent = "clerk"
                 issue: Some(IssueId::new("ankh", "1")),
                 machine: MachineId::new("local"),
                 folder: None,
+                fresh: None,
                 secret_digest: Some(temet_work::token::digest(secret)),
                 runtime: None,
                 model: None,
@@ -5353,8 +5438,8 @@ mod setup {
             kind: StepKind::Session,
             machine: MachineId::new("morpork"),
             body: Default::default(),
-            again: false,
-            expect: None,
+            again: true,
+            expect: Some(1),
             brief: Some("Walk the beat".into()),
             runtime: Some("claude".into()),
             model: Some("opus".into()),
@@ -5441,7 +5526,7 @@ mod setup {
         let shown = issue_view(&mut host);
         for line in [
             "\nSteps:\n",
-            "1 plan on morpork: runs",
+            "2 plan on morpork: runs",
             "runs claude opus high; session vimes-1; base ",
             &format!("base {READ_HEAD}"),
             &format!("brief {}", text_key("Walk the beat")),
@@ -5526,7 +5611,6 @@ fn issues_move_through_plan_review_choices_and_refines() {
     checks![
         the_issue_command_shows_the_text_the_last_sync_read_above_the_plan,
         the_issue_command_before_the_first_sync_says_the_text_was_not_read,
-        an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer,
         an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief,
         an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log,
         a_person_overturns_an_agents_recorded_choice_through_the_daemon,

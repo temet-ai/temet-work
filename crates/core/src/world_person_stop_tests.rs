@@ -323,6 +323,7 @@ fn a_person_stop_outlasts_a_replay_until_a_start_and_of_an_investigator_ends_its
         issue: None,
         machine: MachineId::new("morpork"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,

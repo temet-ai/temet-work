@@ -493,6 +493,7 @@ fn a_trend_read_folds_the_log_as_scores_does() {
             issue: Some(issue),
             machine: MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: Some("fake".into()),
             model: Some("hex".into()),
@@ -630,9 +631,9 @@ fn the_writer_commits_in_batches_and_answers_after_the_commit() {
     );
 }
 
-fn runs_are_read_from_the_store_then_from_the_cache_and_an_unknown_issue_is_refused() {
-    use store::Store;
-    use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
+#[test]
+fn runs_use_the_issues_steps_and_refuse_an_unknown_issue() {
+    use temet_work_core::ids::IssueId;
     let fake = Fake::default();
     let keep = Keep::store(Arc::new(fake.clone()));
     let (batches, world) = store::tests::made(store::tests::batches());
@@ -647,37 +648,11 @@ fn runs_are_read_from_the_store_then_from_the_cache_and_an_unknown_issue_is_refu
     };
     assert_eq!(fake.runs_reads(), 0);
     let (issue, first) = stages(&daemon.send(runs("12")));
-    assert_eq!(fake.runs_reads(), 1);
     assert_eq!(issue, IssueId::new("ankh", "12"));
     assert_eq!(first.len(), 4, "{first:?}");
-    let (behind, _) = store::tests::made(vec![vec![Event::AgentStarted {
-        agent: AgentId::new("reviewer-2"),
-        group: GroupId::new("watch"),
-        role: temet_work_core::model::Role::Reviewer,
-        issue: Some(IssueId::new("ankh", "12")),
-        machine: MachineId::new("local"),
-        folder: None,
-        secret_digest: None,
-        runtime: None,
-        model: None,
-        session_id: None,
-        effort: None,
-        brief: None,
-        base: None,
-        issue_text: None,
-    }]]);
-    store::block_on(fake.commit(behind)).expect("kept");
-    let (_, again) = stages(&daemon.send(runs("12")));
-    assert_eq!(again, first, "the second read came from the cache");
-    assert_eq!(fake.runs_reads(), 1, "the cache made no store read");
     let why = refused(&daemon.send(runs("99")));
     assert!(why.contains("ankh#99"), "{why}");
-    assert_eq!(fake.runs_reads(), 1, "unknown issues never reach the store");
-}
-
-#[test]
-fn the_writer_reads_an_issues_runs() {
-    each::cases!(runs_are_read_from_the_store_then_from_the_cache_and_an_unknown_issue_is_refused);
+    assert_eq!(fake.runs_reads(), 0);
 }
 
 #[test]

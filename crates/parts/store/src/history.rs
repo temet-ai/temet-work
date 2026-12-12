@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use temet_work_core::ids::{AgentId, IssueId};
-use temet_work_core::model::Stage;
+use temet_work_core::model::{AgentState, Stage};
 use temet_work_core::settings::Choice;
 use temet_work_core::{Batch, Event, Object, ObjectKey, World};
 
@@ -53,8 +53,7 @@ pub struct Verified {
     /// retention explains: none for a store in order.
     pub differs: Vec<String>,
     /// Each object that differs because retention deleted the events behind
-    /// it: an agent of a done issue none of whose state changes are kept, and
-    /// the counts of events applied.
+    /// it, including a done issue's agents and their step ends.
     pub retained: Vec<String>,
 }
 
@@ -125,6 +124,31 @@ pub async fn verify(
                 Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
         })
     };
+    let pruned_end = |key: &ObjectKey| {
+        let (Some(Object::Step(stored)), Some(Object::Step(open))) =
+            (kept.get(key), replayed.get(key))
+        else {
+            return false;
+        };
+        let Some(id) = stored.by_loop.as_ref().and_then(|l| l.agent.as_ref()) else {
+            return false;
+        };
+        if !pruned_agents.contains(id)
+            || !matches!(kept.get(&ObjectKey::Agent(id.clone())),
+                Some(Object::Agent(a)) if a.state == AgentState::Ended && a.issue.as_ref() == Some(&stored.issue))
+            || stored.is_open()
+            || stored.ended_ms.is_none()
+            || !open.is_open()
+            || open.ended_ms.is_some()
+        {
+            return false;
+        }
+        let mut ended = open.clone();
+        ended.ended_ms = stored.ended_ms;
+        ended.result.clone_from(&stored.result);
+        ended.version += 1;
+        &ended == stored
+    };
     let pruned_write = |k: &ObjectKey| {
         !kept.contains_key(k)
             && matches!(replayed.get(k), Some(Object::Write(w)) if w.finished_ms.is_some())
@@ -143,6 +167,7 @@ pub async fn verify(
         let by_retention = match key {
             ObjectKey::Agent(a) | ObjectKey::Activity(a) => pruned_agents.contains(a),
             ObjectKey::Issue(i) => pruned_issue(i),
+            ObjectKey::Step(..) => pruned_end(key),
             ObjectKey::Write(_) => pruned_write(key),
             _ => false,
         };

@@ -329,6 +329,7 @@ mod tests {
             issue: Some(temet_work_core::ids::IssueId::new("ankh", "7")),
             machine: temet_work_core::ids::MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: Some("clacks".into()),
             model: Some("sonnet".into()),

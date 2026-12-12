@@ -80,6 +80,7 @@ pub fn batches() -> Vec<Vec<Event>> {
         issue: Some(twelve()),
         machine: MachineId::new("local"),
         folder: folder.map(FolderId::new),
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,
@@ -1222,8 +1223,15 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
         .map_err(|e| format!("a verify failed: {e}"))?;
+    let retained_steps: Vec<_> = checked
+        .retained
+        .iter()
+        .filter(|s| s.starts_with("Step("))
+        .cloned()
+        .collect();
     ensure(
-        checked.agrees() && !checked.retained.is_empty(),
+        checked.agrees()
+            && retained_steps == [1, 4].map(|n| format!("{:?}", ObjectKey::Step(twelve(), n))),
         &format!("verify after a prune found {checked:?}"),
     )?;
     Ok(())

@@ -632,7 +632,8 @@ fn step_end_word(result: &Option<StepResult>) -> Option<SharedString> {
         Some(StepResult::Stopped(())) => Some(s("stopped by you")),
         Some(StepResult::Failed(why)) => Some(s(format!("failed, {why}"))),
         Some(StepResult::Lost(())) => Some(s("lost")),
-        Some(StepResult::Note(_)) | None => None,
+        Some(StepResult::Replaced(by)) => Some(s(format!("replaced by {by}"))),
+        Some(StepResult::Done(()) | StepResult::Note(_)) | None => None,
     }
 }
 

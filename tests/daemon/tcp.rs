@@ -787,6 +787,7 @@ fn one_of_each() -> Vec<Command> {
             steps: Vec::new(),
         },
         Command::Steps {
+            before: None,
             issue: None,
             project: Some(ProjectId::new("ankh")),
             open: true,

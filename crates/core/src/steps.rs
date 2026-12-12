@@ -192,6 +192,12 @@ fn same_but_version(a: &IssueStep, b: &IssueStep) -> bool {
 /// Why a change or an end with `expect` is refused: the step is no longer
 /// at the version the client read.
 fn version_refusal(kept: &IssueStep, expect: Option<u64>) -> Result<(), String> {
+    if kept.by_loop.is_some() {
+        return Err(format!(
+            "step {} on {} belongs to the loop and ends with its agent or merge",
+            kept.step, kept.issue
+        ));
+    }
     match expect {
         Some(expect) if expect != kept.version => Err(format!(
             "step {} of {} is at version {}, not {expect}",
@@ -501,7 +507,7 @@ impl World {
         }
         Ok(IssueStep {
             issue: issue.clone(),
-            step: self.steps_on(issue).map(|s| s.step).max().unwrap_or(0) + 1,
+            step: self.next_step_number(issue),
             stage: stage.clone(),
             seat: seat.clone(),
             kind: *kind,
@@ -525,6 +531,7 @@ impl World {
             issue_text: None,
             corpus: None,
             feedback: None,
+            by_loop: None,
             outcome_sent: None,
         })
     }
@@ -657,6 +664,7 @@ impl World {
             issue_text: None,
             corpus: None,
             feedback: None,
+            by_loop: None,
             outcome_sent: None,
             agent: None,
             base_given: false,
@@ -722,6 +730,12 @@ impl World {
             }
             match self.steps.get(&key) {
                 None => not.push(format!("there is no step {} on {}", r.step, r.issue)),
+                Some(s) if s.by_loop.is_some() => {
+                    not.push(format!(
+                        "step {} on {} belongs to the loop",
+                        r.step, r.issue
+                    ));
+                }
                 Some(s) if !s.is_open() => {
                     not.push(format!("step {} on {} has ended", r.step, r.issue));
                 }
@@ -750,8 +764,39 @@ impl World {
         Ok(text)
     }
 
+    pub(crate) fn next_step_number(&self, issue: &IssueId) -> u32 {
+        self.steps_on(issue).next_back().map_or(1, |s| s.step + 1)
+    }
+
+    pub(crate) fn recent_steps(
+        &self,
+        issue: &IssueId,
+        before: Option<u32>,
+        open: bool,
+    ) -> Vec<IssueStep> {
+        let mut page: Vec<_> = self
+            .steps
+            .range(
+                (issue.clone(), 0)
+                    ..=(
+                        issue.clone(),
+                        before.map_or(u32::MAX, |n| n.saturating_sub(1)),
+                    ),
+            )
+            .rev()
+            .filter(|(_, s)| !open || s.is_open())
+            .take(20)
+            .map(|(_, s)| self.held(s))
+            .collect();
+        page.reverse();
+        page
+    }
+
     /// The steps of `issue`, in order.
-    pub fn steps_on<'a>(&'a self, issue: &'a IssueId) -> impl Iterator<Item = &'a IssueStep> + 'a {
+    pub fn steps_on<'a>(
+        &'a self,
+        issue: &'a IssueId,
+    ) -> impl DoubleEndedIterator<Item = &'a IssueStep> + 'a {
         self.steps
             .range((issue.clone(), 0)..=(issue.clone(), u32::MAX))
             .map(|(_, s)| s)
@@ -801,14 +846,17 @@ impl World {
     fn ended_sessions(&self) -> impl Iterator<Item = &IssueStep> + '_ {
         self.steps
             .values()
-            .filter(|s| s.session.is_some() && !s.is_open())
+            .filter(|s| s.by_loop.is_none() && s.session.is_some() && !s.is_open())
     }
 
     /// What came of `step`, from what the world holds of its issue: which run of
     /// its stage it was in, whether the stage ran again, how many steps each stage ran, a person
     /// ran again, or ended lost, stopped or failed, and the loop's own counts for a loop agent.
     pub fn step_outcome(&self, step: &IssueStep) -> crate::model::StepOutcome {
-        let mut all: Vec<&IssueStep> = self.steps_on(&step.issue).collect();
+        let mut all: Vec<&IssueStep> = self
+            .steps_on(&step.issue)
+            .filter(|s| s.by_loop.is_none())
+            .collect();
         all.sort_by_key(|s| (s.started_ms, s.step));
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let mut runs = 0u32;
@@ -970,6 +1018,9 @@ impl World {
         let key = (step.issue.clone(), step.step);
         let mut step = step.clone();
         if let Some(kept) = self.steps.get(&key) {
+            if kept.by_loop.is_some() {
+                return;
+            }
             if step.feedback.is_none() {
                 step.feedback.clone_from(&kept.feedback);
             }
@@ -1043,14 +1094,23 @@ impl crate::Host {
             Command::Steps {
                 issue,
                 project,
+                before,
                 open,
             } => {
                 return Some(Ok(match read_refusal(issue.as_ref(), project.as_ref()) {
                     Err(why) => Reply::Refused { why },
-                    Ok(()) => Reply::Steps {
-                        steps: self
-                            .world()
-                            .steps_of(issue.as_ref(), project.as_ref(), *open),
+                    Ok(()) => match (issue, before) {
+                        (Some(i), Some(_)) => Reply::Steps {
+                            steps: self.world().recent_steps(i, *before, *open),
+                        },
+                        (None, Some(_)) => Reply::Refused {
+                            why: "before needs one issue".into(),
+                        },
+                        (_, None) => Reply::Steps {
+                            steps: self
+                                .world()
+                                .steps_of(issue.as_ref(), project.as_ref(), *open),
+                        },
                     },
                 }));
             }

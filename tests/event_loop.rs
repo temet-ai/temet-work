@@ -569,6 +569,7 @@ fn a_changed_reading_sends_a_new_view_with_no_event() {
             issue: None,
             machine: MachineId::new("lancre"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: Some("claude".into()),
             model: None,

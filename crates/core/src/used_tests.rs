@@ -67,6 +67,7 @@ fn started(id: &str, role: Role, runtime: &str, model: &str) -> Event {
         issue: Some(ankh("1")),
         machine: MachineId::new("morpork"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: Some(runtime.into()),
         model: Some(model.into()),

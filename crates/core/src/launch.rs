@@ -143,6 +143,29 @@ impl SignIn {
     }
 }
 
+/// Why the loop chose a fresh session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fresh {
+    FirstOfRole,
+    NotStarted,
+    Unassigned,
+    BeforeMove,
+    StoppedByPerson,
+    StoppedIdle,
+    Renewed,
+    NotWaitedOn,
+    MovedUnbriefed,
+    NoSession,
+    RuntimeChanged,
+    ModelChanged,
+    MachineChanged,
+    FolderChanged,
+    OtherVariant,
+    LostSoonAfterResume,
+    UnknownDuration,
+}
+
 /// An agent about to start: who it is, where it runs, and its brief. The loop
 /// makes one from its decision to start an agent ([`crate::World::launch`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -166,6 +189,9 @@ pub struct Launch {
     /// resume requires that session and never starts fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// Why the agent starts fresh when the loop chose no session to resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<Fresh>,
     /// The account it starts under, with the folder its runtime keeps that
     /// sign-in in ([`crate::accounts`]); none for the daemon's own sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]

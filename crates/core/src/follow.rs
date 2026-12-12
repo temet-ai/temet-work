@@ -126,6 +126,9 @@ pub struct IssueDetail {
     pub id: String,
     /// Its notes, oldest first.
     pub notes: Vec<NoteLine>,
+    /// The issue's latest twenty steps, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::model::IssueStep>,
     /// Its messages, oldest first.
     pub messages: Vec<MessageLine>,
     /// Its review rounds.
@@ -252,6 +255,7 @@ impl Snapshot {
                 choices: issue.choices.clone(),
                 offers: issue.offers.clone(),
                 notes: issue.notes.clone(),
+                steps: issue.steps.clone(),
                 messages: issue.messages.clone(),
                 reviews: issue.reviews.clone(),
                 checks: issue.checks.clone(),
@@ -266,6 +270,7 @@ impl Snapshot {
                     choices: Vec::new(),
                     offers: Vec::new(),
                     notes: Vec::new(),
+                    steps: Vec::new(),
                     messages: Vec::new(),
                     reviews: Vec::new(),
                     checks: Vec::new(),
@@ -391,6 +396,7 @@ impl Snapshot {
                     let mut issue = line.issue.clone();
                     if let Some(Item::Detail(d)) = self.items.get(&Key::Detail(issue.id.clone())) {
                         issue.notes = d.notes.clone();
+                        issue.steps = d.steps.clone();
                         issue.messages = d.messages.clone();
                         issue.reviews = d.reviews.clone();
                         issue.checks = d.checks.clone();
@@ -457,6 +463,7 @@ fn thin(at: &AtWork) -> Issue {
         assignable: Vec::new(),
         waits: None,
         notes: Vec::new(),
+        steps: Vec::new(),
         used: Vec::new(),
         messages: Vec::new(),
     }

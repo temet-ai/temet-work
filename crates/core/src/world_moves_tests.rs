@@ -115,6 +115,7 @@ fn started(id: &str, role: Role, issue: IssueId, folder: Option<&str>) -> Event 
         issue: Some(issue),
         machine: MachineId::new("morpork"),
         folder: folder.map(FolderId::new),
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,

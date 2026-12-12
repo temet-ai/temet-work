@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::World;
 use crate::event::{Event, Verdict};
-use crate::ids::{AgentId, MachineId, ProjectId};
+use crate::ids::{AgentId, IssueId, MachineId, ProjectId};
 use crate::model::{AgentState, DecisionKind, Role, Stage};
+use crate::model::{IssueStep, LoopStep, NoteKind, StepResult, StepStart};
 
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +48,16 @@ pub enum RunVerdict {
 /// One run: an agent's work in one stage, or the loop's merge.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
+    /// Its number in the issue's steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    /// How the session started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<StepStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// The agent; none for the merge.
     pub agent: Option<AgentId>,
     /// Its role; none for the merge.
@@ -83,6 +95,10 @@ pub struct StageRuns {
 pub const KINDS: &[&str] = &[
     "AgentStarted",
     "AgentChanged",
+    "SessionResumed",
+    "SessionNotResumed",
+    "SessionFound",
+    "NoteWritten",
     "AgentNotStarted",
     "AgentStoppedByPerson",
     "PlanWritten",
@@ -136,6 +152,7 @@ fn ordinal(stage: Stage) -> u8 {
 
 #[derive(Clone)]
 struct Start {
+    session: Option<String>,
     role: Role,
     machine: MachineId,
     runtime: Option<String>,
@@ -157,6 +174,7 @@ pub struct Fold {
     starts: BTreeMap<AgentId, Start>,
     errors: BTreeMap<AgentId, String>,
     stopped: BTreeSet<AgentId>,
+    lost: BTreeSet<AgentId>,
     runs: Vec<(Stage, Run)>,
     pending_fix: Option<usize>,
 }
@@ -175,6 +193,14 @@ impl Fold {
     fn open(&mut self, stage: Stage, at: u64, agent: Option<&AgentId>, round: u8) -> usize {
         let start = agent.and_then(|a| self.starts.get(a));
         let run = Run {
+            step: None,
+            start: Some(if agent.is_none() {
+                StepStart::Merge
+            } else {
+                StepStart::Continued
+            }),
+            session: start.and_then(|s| s.session.clone()),
+            note: None,
             agent: agent.cloned(),
             role: start.map(|s| s.role),
             machine: start.map(|s| s.machine.clone()),
@@ -248,11 +274,14 @@ impl Fold {
                 runtime,
                 model,
                 effort,
+                session_id,
+                fresh,
                 ..
             } => {
                 self.starts.insert(
                     agent.clone(),
                     Start {
+                        session: session_id.clone(),
                         role: *role,
                         machine: machine.clone(),
                         runtime: runtime.clone(),
@@ -261,6 +290,50 @@ impl Fold {
                     },
                 );
                 self.started(at, agent, *role);
+                if let Some(run) = self.last(agent) {
+                    run.start = Some(fresh.map_or(StepStart::Unknown, StepStart::Fresh));
+                }
+            }
+            Event::SessionResumed {
+                agent,
+                from,
+                session_id,
+            } => {
+                if let Some(s) = self.starts.get_mut(agent) {
+                    s.session = Some(session_id.clone());
+                }
+                if let Some(run) = self.last(agent) {
+                    run.session = Some(session_id.clone());
+                    run.start = Some(StepStart::Resumed {
+                        from: from.clone(),
+                        session: session_id.clone(),
+                    });
+                }
+            }
+            Event::SessionNotResumed { agent, from, why } => {
+                if let Some(run) = self.last(agent) {
+                    run.start = Some(StepStart::NotResumed {
+                        from: from.clone(),
+                        why: why.clone(),
+                    });
+                }
+            }
+            Event::SessionFound { agent, session_id } => {
+                if let Some(s) = self.starts.get_mut(agent) {
+                    s.session.get_or_insert_with(|| session_id.clone());
+                }
+                for (_, run) in &mut self.runs {
+                    if run.agent.as_ref() == Some(agent) {
+                        run.session.get_or_insert_with(|| session_id.clone());
+                    }
+                }
+            }
+            Event::NoteWritten { note } if note.kind == NoteKind::Result => {
+                if let Some(run) = note.by.as_ref().and_then(|a| self.last(a))
+                    && run.end == RunEnd::Running
+                {
+                    run.note = Some(note.id.clone());
+                }
             }
             Event::AgentChanged { agent, state, lost } => match state {
                 AgentState::Errored { line, .. } => {
@@ -270,6 +343,7 @@ impl Fold {
                     let end = if self.stopped.contains(agent) {
                         RunEnd::Stopped
                     } else if *lost {
+                        self.lost.insert(agent.clone());
                         RunEnd::Failed {
                             why: "its program was lost".into(),
                         }
@@ -332,6 +406,14 @@ impl Fold {
             }
             _ => {}
         }
+    }
+
+    fn last(&mut self, agent: &AgentId) -> Option<&mut Run> {
+        self.runs
+            .iter_mut()
+            .rev()
+            .find(|(_, r)| r.agent.as_ref() == Some(agent))
+            .map(|(_, r)| r)
     }
 
     fn started(&mut self, at: u64, agent: &AgentId, role: Role) {
@@ -482,26 +564,119 @@ impl Fold {
     /// The runs read, by stage from refining to merging, oldest first within
     /// a stage.
     pub fn finish(self) -> Vec<StageRuns> {
-        let mut runs = self.runs;
-        runs.sort_by_key(|(stage, run)| (ordinal(*stage), run.started_ms));
-        let mut out: Vec<StageRuns> = Vec::new();
-        for (stage, run) in runs {
-            match out.last_mut() {
-                Some(last) if ordinal(last.stage) == ordinal(stage) => {
-                    last.stage = stage;
-                    last.runs.push(run);
+        grouped(self.runs)
+    }
+
+    /// The steps recovered from one issue's earlier log in start order.
+    pub fn steps(self, issue: &IssueId, flow: &crate::flow::Flow) -> Vec<IssueStep> {
+        self.runs
+            .into_iter()
+            .enumerate()
+            .map(|(index, (phase, run))| {
+                let lost = run.agent.as_ref().is_some_and(|a| self.lost.contains(a));
+                let record = LoopStep {
+                    agent: run.agent,
+                    role: run.role,
+                    phase,
+                    round: run.round,
+                    verdict: run.verdict,
+                    note: run.note,
+                    start: run.start.unwrap_or(StepStart::Unknown),
+                    not_started: matches!(run.end, RunEnd::NotStarted { .. }),
+                };
+                let mut step = record.step(issue, flow, index as u32 + 1, run.started_ms);
+                if let Some(machine) = run.machine {
+                    step.machine = machine;
                 }
-                _ => out.push(StageRuns {
-                    stage,
-                    runs: vec![run],
-                }),
-            }
-        }
-        out
+                step.runtime = run.runtime;
+                step.model = run.model;
+                step.effort = run.effort;
+                step.session = run.session;
+                if let Some(at) = run.ended_ms {
+                    step.finish_loop(
+                        at,
+                        match run.end {
+                            RunEnd::Stopped => Some(StepResult::Stopped(())),
+                            RunEnd::Failed { .. } if lost => Some(StepResult::Lost(())),
+                            RunEnd::Failed { why } | RunEnd::NotStarted { why } => {
+                                Some(StepResult::Failed(why))
+                            }
+                            _ => None,
+                        },
+                    );
+                }
+                step
+            })
+            .collect()
     }
 }
 
-fn round_of(stage: Stage) -> u8 {
+impl World {
+    /// The loop's steps grouped by their phase in the work loop.
+    pub fn runs_of(&self, issue: &IssueId) -> Vec<StageRuns> {
+        grouped(
+            self.steps_on(issue)
+                .filter_map(|s| {
+                    let l = s.by_loop.as_ref()?;
+                    let end = match &s.result {
+                        None => RunEnd::Running,
+                        Some(StepResult::Stopped(())) => RunEnd::Stopped,
+                        Some(StepResult::Lost(())) => RunEnd::Failed {
+                            why: "its program was lost".into(),
+                        },
+                        Some(StepResult::Failed(why)) if l.not_started => {
+                            RunEnd::NotStarted { why: why.clone() }
+                        }
+                        Some(StepResult::Failed(why)) => RunEnd::Failed { why: why.clone() },
+                        Some(
+                            StepResult::Done(()) | StepResult::Replaced(_) | StepResult::Note(_),
+                        ) => RunEnd::Finished,
+                    };
+                    Some((
+                        l.phase,
+                        Run {
+                            step: Some(s.step),
+                            start: Some(l.start.clone()),
+                            note: l.note.clone(),
+                            session: s.session.clone(),
+                            agent: l.agent.clone(),
+                            role: l.role,
+                            machine: l.agent.as_ref().map(|_| s.machine.clone()),
+                            runtime: s.runtime.clone(),
+                            model: s.model.clone(),
+                            effort: s.effort.clone(),
+                            started_ms: s.started_ms,
+                            ended_ms: s.ended_ms,
+                            round: l.round,
+                            end,
+                            verdict: l.verdict,
+                        },
+                    ))
+                })
+                .collect(),
+        )
+    }
+}
+
+fn grouped(mut runs: Vec<(Stage, Run)>) -> Vec<StageRuns> {
+    runs.sort_by_key(|(stage, run)| (ordinal(*stage), run.started_ms));
+    let mut out: Vec<StageRuns> = Vec::new();
+    for (stage, run) in runs {
+        match out.last_mut() {
+            Some(last) if ordinal(last.stage) == ordinal(stage) => {
+                last.stage = stage;
+                last.runs.push(run);
+            }
+            _ => out.push(StageRuns {
+                stage,
+                runs: vec![run],
+            }),
+        }
+    }
+    out
+}
+
+pub(crate) fn round_of(stage: Stage) -> u8 {
     match stage {
         Stage::InReview { round } | Stage::Fixing { round } | Stage::Arbitration { round } => round,
         _ => 0,

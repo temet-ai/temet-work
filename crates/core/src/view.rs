@@ -266,6 +266,9 @@ pub struct Issue {
     /// has no notes.
     #[serde(default)]
     pub notes: Vec<NoteLine>,
+    /// The issue's latest twenty steps, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::model::IssueStep>,
     /// What its ended agents used, by role, then runtime and model (the last
     /// reading each logged, [`crate::Event::AgentUsed`]); empty while none has
     /// ended with a reading, and in a view from a daemon that does not send it.
@@ -1019,6 +1022,7 @@ fn issue(world: &World, i: &model::Issue) -> Issue {
             .and_then(|a| world.person_stopped(a))
             .flatten(),
         waits: world.waits(i),
+        steps: world.recent_steps(&i.id, None, false),
         notes: world
             .notes_on(&i.id)
             .into_iter()
@@ -1369,6 +1373,7 @@ mod tests {
                 issue: Some(watch(key)),
                 machine: MachineId::new("pseudopolis"),
                 folder: (role == Role::Author).then(|| FolderId::new("yard-1")),
+                fresh: None,
                 secret_digest: Some(digest(n)),
                 runtime: runtime.map(String::from),
                 model: model.map(String::from),
@@ -1783,6 +1788,7 @@ mod tests {
                 issue: Some(IssueId::new("watch", key)),
                 machine: MachineId::new("pseudopolis"),
                 folder: None,
+                fresh: None,
                 secret_digest: None,
                 runtime: Some(RUNTIME.into()),
                 model: None,
@@ -1923,6 +1929,7 @@ mod tests {
                     issue: Some(IssueId::new("watch", "4")),
                     machine: MachineId::new("pseudopolis"),
                     folder: None,
+                    fresh: None,
                     secret_digest: None,
                     runtime: None,
                     model: None,
@@ -1987,6 +1994,7 @@ mod tests {
                 issue: Some(IssueId::new("watch", "3")),
                 machine: MachineId::new("pseudopolis"),
                 folder: None,
+                fresh: None,
                 secret_digest: None,
                 runtime: Some(RUNTIME.into()),
                 model: None,
@@ -2142,6 +2150,7 @@ mod tests {
                     issue: Some(IssueId::new("watch", "1")),
                     machine: MachineId::new("pseudopolis"),
                     folder: None,
+                    fresh: None,
                     secret_digest: None,
                     runtime: Some(RUNTIME.into()),
                     model: None,
@@ -2371,6 +2380,7 @@ mod tests {
             issue: Some(watch4.clone()),
             machine: MachineId::new("pseudopolis"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,

@@ -73,6 +73,7 @@ impl Part for Starter {
                     issue: launch.brief.issue.clone(),
                     machine: launch.machine.clone(),
                     folder: launch.folder.clone(),
+                    fresh: None,
                     secret_digest: None,
                     runtime: Some("night".into()),
                     model: None,

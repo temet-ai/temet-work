@@ -528,7 +528,7 @@ impl World {
     pub fn apply(&mut self, event: &Event) -> Vec<Effect> {
         self.record_outage(None, event);
         let before = self.on_limit_before(event);
-        let out = self.change(event);
+        let out = self.change(0, event);
         self.note_limit(before, None);
         self.updated.note(&self.issues, None);
         self.note_activity(event, None);
@@ -547,7 +547,7 @@ impl World {
         };
         self.record_outage(Some(at_ms), event);
         let before = self.on_limit_before(event);
-        let mut out = self.change(event);
+        let mut out = self.change(at_ms, event);
         self.note_limit(before, Some(at_ms));
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
@@ -695,7 +695,8 @@ impl World {
     }
 
     /// Changes the state for one event and returns what the daemon must do.
-    fn change(&mut self, event: &Event) -> Vec<Effect> {
+    fn change(&mut self, at: u64, event: &Event) -> Vec<Effect> {
+        let stage = self.stage_before(event);
         self.applied += 1;
         let due_before = self.switch_backs_due();
         let done_before = self.done_in_case_projects();
@@ -1083,6 +1084,7 @@ impl World {
                 machine,
                 folder,
                 secret_digest,
+                fresh: _,
                 runtime,
                 model,
                 session_id,
@@ -1228,7 +1230,9 @@ impl World {
             | Event::StepChanged { step }
             | Event::StepEnded { step }
             | Event::StepLost { step } => self.keep_step(step),
-            Event::StepsImported { issue, steps } => self.keep_imported(issue, steps),
+            Event::StepsFolded { issue, steps } | Event::StepsImported { issue, steps } => {
+                self.keep_imported(issue, steps)
+            }
             Event::StepFeedback {
                 issue,
                 step,
@@ -1339,6 +1343,9 @@ impl World {
                 }
             }
             Event::AgentChanged { agent, state, lost } => {
+                if *state == AgentState::Ended {
+                    self.end_agent_step(agent, *lost, at);
+                }
                 let waited_on = self.agents.get(agent).is_some_and(|a| {
                     self.waiting_on(a)
                         && !self
@@ -2590,6 +2597,7 @@ impl World {
             }
         }
         self.settle_case_slots();
+        self.loop_steps(at, event, stage);
         out
     }
 
@@ -3433,7 +3441,10 @@ impl World {
             Vec::new()
         };
         let chosen = self.chosen(group, role, Some(issue));
-        let resume = self.start_resume(issue, role, &machine, folder, &chosen);
+        let (resume, fresh) = match self.start_resume(issue, role, &machine, folder, &chosen) {
+            Ok(resume) => (Some(resume), None),
+            Err(why) => (None, Some(why)),
+        };
         let account = match &resume {
             Some(r) => self.agents.get(&r.from).and_then(|a| a.account.clone()),
             None => self.start_account(&Scope::Task(issue.clone()), role, &chosen, &machine),
@@ -3477,6 +3488,7 @@ impl World {
             machine,
             folder: folder.cloned(),
             resume,
+            fresh,
             account,
             variant,
             variant_folder,
@@ -3505,14 +3517,13 @@ impl World {
         machine: &MachineId,
         folder: Option<&FolderId>,
         chosen: &crate::stages::Chosen,
-    ) -> Option<crate::launch::Resume> {
+    ) -> Result<crate::launch::Resume, crate::launch::Fresh> {
         self.call_resume(issue, role, machine, folder)
-            .or_else(|| self.resume_of(issue, role, machine, folder, chosen))
+            .map_or_else(|| self.resume_of(issue, role, machine, folder, chosen), Ok)
     }
 
-    /// The session the next agent of `role` on `issue` is to carry on: the role's last agent's, when it was lost,
-    /// or for a fix or round ended other than by a person, a last reminder or a renewal, and ran on `machine` in
-    /// `folder` with `chosen`. `None` (fresh) after a failed resume or one lost within [`RESUME_LOST_WITHIN_MS`].
+    /// The last session to resume for an interruption, fix or review round,
+    /// or why the next agent starts fresh.
     pub fn resume_of(
         &self,
         issue: &IssueId,
@@ -3520,7 +3531,8 @@ impl World {
         machine: &MachineId,
         folder: Option<&FolderId>,
         chosen: &crate::stages::Chosen,
-    ) -> Option<crate::launch::Resume> {
+    ) -> Result<crate::launch::Resume, crate::launch::Fresh> {
+        use crate::launch::Fresh;
         let mut of_role: Vec<&Agent> = self
             .agents
             .values()
@@ -3530,17 +3542,27 @@ impl World {
         let last = of_role
             .into_iter()
             .rev()
-            .find(|a| !a.not_started || a.resumed_from.is_some())?;
-        if last.not_started
-            || last.unassigned
-            || self.before_move(last)
-            || self.person_stops.contains_key(&last.id)
-            || last.stopped_idle
-            || self.renewed_past(last)
-        {
-            return None;
+            .find(|a| !a.not_started || a.resumed_from.is_some())
+            .ok_or(Fresh::FirstOfRole)?;
+        if last.not_started {
+            return Err(Fresh::NotStarted);
         }
-        let i = self.issues.get(issue)?;
+        if last.unassigned {
+            return Err(Fresh::Unassigned);
+        }
+        if self.before_move(last) {
+            return Err(Fresh::BeforeMove);
+        }
+        if self.person_stops.contains_key(&last.id) {
+            return Err(Fresh::StoppedByPerson);
+        }
+        if last.stopped_idle {
+            return Err(Fresh::StoppedIdle);
+        }
+        if self.renewed_past(last) {
+            return Err(Fresh::Renewed);
+        }
+        let i = self.issues.get(issue).ok_or(Fresh::NotWaitedOn)?;
         let round = match (i.to_tell(), i.stage) {
             (Some(Role::Author), _) if role == Role::Author => Some(None),
             (Some(Role::Reviewer), Stage::InReview { round }) if role == Role::Reviewer => {
@@ -3548,38 +3570,44 @@ impl World {
             }
             _ => None,
         };
-        let ended_between = round.is_some()
-            && last.state == AgentState::Ended
-            && !self.person_stops.contains_key(&last.id)
-            && !last.stopped_idle
-            && !self.renewed_past(last);
+        let ended_between = round.is_some() && last.state == AgentState::Ended;
         if !last.lost_waited_on && !ended_between {
-            return None;
+            return Err(Fresh::NotWaitedOn);
         }
         if last.moved_from.is_some() && !last.briefed {
-            return None;
+            return Err(Fresh::MovedUnbriefed);
         }
-        let session_id = last.session_id.clone()?;
-        let same_runtime = chosen.runtime.is_none() || chosen.runtime == last.runtime;
-        if !same_runtime
-            || chosen.model != last.model
-            || &last.machine != machine
-            || last.folder.as_ref() != folder
-        {
-            return None;
+        let session_id = last.session_id.clone().ok_or(Fresh::NoSession)?;
+        if chosen.runtime.is_some() && chosen.runtime != last.runtime {
+            return Err(Fresh::RuntimeChanged);
+        }
+        if chosen.model != last.model {
+            return Err(Fresh::ModelChanged);
+        }
+        if &last.machine != machine {
+            return Err(Fresh::MachineChanged);
+        }
+        if last.folder.as_ref() != folder {
+            return Err(Fresh::FolderChanged);
         }
         let scope = Scope::Task(issue.clone());
         if !Self::same_variant(
             last.variant.as_ref(),
             self.variant_of(&scope, role).as_ref(),
         ) {
-            return None;
+            return Err(Fresh::OtherVariant);
         }
         if last.resumed_from.is_some() {
-            let started = self.activity.started_ms(&last.id)?;
-            let ended = self.activity.since_ms(&last.id)?;
+            let started = self
+                .activity
+                .started_ms(&last.id)
+                .ok_or(Fresh::UnknownDuration)?;
+            let ended = self
+                .activity
+                .since_ms(&last.id)
+                .ok_or(Fresh::UnknownDuration)?;
             if ended.saturating_sub(started) < RESUME_LOST_WITHIN_MS {
-                return None;
+                return Err(Fresh::LostSoonAfterResume);
             }
         }
         let heard = || -> Vec<crate::model::Note> {
@@ -3602,7 +3630,7 @@ impl World {
             Some(handover) => format!("{message}\n\n{handover}"),
             None => message,
         };
-        Some(crate::launch::Resume {
+        Ok(crate::launch::Resume {
             by_person: false,
             from: last.id.clone(),
             session_id,

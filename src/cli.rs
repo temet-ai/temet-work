@@ -182,7 +182,7 @@ temet-work offerings                        the changes the analyst offered, wit
 temet-work offering overturn ID GATE REASON
                                             a person's: overturn an offering's step at GATE (offer,
                                             working or holdout); at offer, a withdrawal
-temet-work steps ISSUE                      the issue's steps, as JSON
+temet-work steps ISSUE [--before N]         the issue's steps as JSON, or the last 20 below N
 temet-work steps --project PROJECT [--open] every step of the project's issues, with --open only
                                             those that still run
 temet-work text PROJECT KEY                 the text kept under KEY in PROJECT, as JSON
@@ -1293,6 +1293,16 @@ pub fn request_in_session(
         },
         "steps" => {
             let (rest, project) = take(args, "--project")?;
+            let (rest, before) = take(&rest, "--before")?;
+            let before = before
+                .map(|n| {
+                    n.parse::<u32>()
+                        .map_err(|_| format!("--before needs a step number, got {n}"))
+                })
+                .transpose()?;
+            if project.is_some() && before.is_some() {
+                return Err("--before needs one issue".into());
+            }
             let open = rest.iter().any(|a| a == "--open");
             let rest: Vec<&String> = rest.iter().filter(|a| *a != "--open").collect();
             let issue = rest.get(1).map(|s| parsed_issue(s)).transpose()?;
@@ -1301,11 +1311,13 @@ pub fn request_in_session(
             }
             match (issue, project) {
                 (Some(issue), None) => Command::Steps {
+                    before,
                     issue: Some(issue),
                     project: None,
                     open,
                 },
                 (None, Some(p)) => Command::Steps {
+                    before: None,
                     issue: None,
                     project: Some(ProjectId::new(p)),
                     open,
@@ -2320,6 +2332,7 @@ pub(crate) mod tests {
         assert_eq!(
             request(&args("steps ankh#7"), None, no_files).map(|r| r.command),
             Ok(Command::Steps {
+                before: None,
                 issue: Some(IssueId::new("ankh", "7")),
                 project: None,
                 open: false,
@@ -2328,12 +2341,28 @@ pub(crate) mod tests {
         assert_eq!(
             request(&args("steps --project ankh --open"), None, no_files).map(|r| r.command),
             Ok(Command::Steps {
+                before: None,
                 issue: None,
                 project: Some(ProjectId::new("ankh")),
                 open: true,
             })
         );
-        for refused in ["steps", "steps ankh#7 --project ankh", "steps ankh"] {
+        assert_eq!(
+            request(&args("steps ankh#7 --before 35"), None, no_files).map(|r| r.command),
+            Ok(Command::Steps {
+                issue: Some(IssueId::new("ankh", "7")),
+                project: None,
+                before: Some(35),
+                open: false,
+            })
+        );
+        for refused in [
+            "steps",
+            "steps ankh#7 --project ankh",
+            "steps ankh",
+            "steps --project ankh --before 2",
+            "steps ankh#7 --before x",
+        ] {
             assert!(
                 request(&args(refused), None, no_files).is_err(),
                 "{refused}"

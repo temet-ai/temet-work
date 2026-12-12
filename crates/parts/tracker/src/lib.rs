@@ -4214,6 +4214,7 @@ mod tests {
                     issue: Some(ankh_1.clone()),
                     machine: MachineId::new("morpork"),
                     folder: Some(FolderId::new("ankh-1")),
+                    fresh: None,
                     secret_digest: None,
                     runtime: None,
                     model: None,

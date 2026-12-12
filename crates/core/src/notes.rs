@@ -47,7 +47,16 @@ impl World {
             if known.issue == *issue
                 && known.kind == kind
                 && known.text == text
-                && known.step == *step
+                && (known.step == *step
+                    || (step.is_none()
+                        && by.is_some()
+                        && known.by.as_ref() == by
+                        && known
+                            .step
+                            .and_then(|n| self.steps.get(&(issue.clone(), n)))
+                            .and_then(|s| s.by_loop.as_ref())
+                            .and_then(|l| l.agent.as_ref())
+                            == by))
             {
                 return Ok(None);
             }
@@ -137,7 +146,7 @@ impl World {
             by: by.cloned(),
             stage,
             round: (i.round > 0).then_some(i.round),
-            step: *step,
+            step: step.or_else(|| by.and_then(|a| self.agent_step(issue, a))),
             session,
             heads: i.heads.clone(),
             replaces: replaces.clone(),

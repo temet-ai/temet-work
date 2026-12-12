@@ -122,6 +122,7 @@ fn started(at: u64, agent: &str, account: Option<&str>) -> Vec<(u64, Event)> {
         issue: Some(ankh("1")),
         machine: MachineId::new(LOCAL),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: Some("hex".into()),
         model: None,

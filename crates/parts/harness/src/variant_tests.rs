@@ -170,6 +170,7 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
         issue: Some(IssueId::new("ankh", "1")),
         machine: MachineId::new(LOCAL),
         folder: Some(FolderId::new("f1")),
+        fresh: None,
         secret_digest: None,
         runtime: Some("hex".into()),
         model: None,

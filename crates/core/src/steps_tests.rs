@@ -24,7 +24,7 @@ fn machine(name: &str) -> MachineId {
     MachineId::new(name)
 }
 
-/// Issues 6 and 7 of ankh and 1 of quirm, synced, with author-1 on ankh#6,
+/// Issues 6 and 7 of ankh and 1 of quirm, synced,
 /// and the clock at `T0`.
 fn world() -> World {
     let mut events = Vec::new();
@@ -38,22 +38,6 @@ fn world() -> World {
             closed: false,
         });
     }
-    events.push(Event::AgentStarted {
-        effort: None,
-        brief: None,
-        base: None,
-        issue_text: None,
-        agent: AgentId::new("author-1"),
-        group: GroupId::new("watch"),
-        role: Role::Author,
-        issue: Some(issue("ankh", "6")),
-        machine: machine("morpork"),
-        folder: None,
-        secret_digest: None,
-        runtime: None,
-        model: None,
-        session_id: None,
-    });
     let mut w = World::replay(&events).0;
     w.clock.now_ms = T0;
     w
@@ -433,9 +417,31 @@ fn a_start_is_refused_for_an_agent_an_unheld_issue_a_bad_seat_or_a_field_over_it
     a_brief_or_setup_field_over_its_limit_is_refused();
 }
 
+fn author(w: &mut World) {
+    w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: AgentId::new("author-1"),
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: Some(issue("ankh", "6")),
+        machine: machine("morpork"),
+        folder: None,
+        fresh: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    });
+}
+
 fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap() {
     let mut w = world();
     let six = issue("ankh", "6");
+    author(&mut w);
+    let before = w.steps.clone();
     let why = w
         .check(
             Some(&AgentId::new("author-1")),
@@ -453,6 +459,7 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
             .is_err()
     );
     let read = Command::Steps {
+        before: None,
         issue: Some(six.clone()),
         project: None,
         open: false,
@@ -486,7 +493,7 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
     let bytes = STEP_BODY_BYTES + r#"{"prompt":""}"#.len();
     let why = run(&mut w, &big).expect_err("refused");
     assert!(why.contains(&bytes.to_string()), "{why}");
-    assert!(w.steps.is_empty(), "nothing kept");
+    assert_eq!(w.steps, before, "nothing kept");
 }
 
 fn a_step_keeps_a_body_as_large_as_a_stages_gathered_context() {
@@ -545,6 +552,7 @@ fn a_projects_open_steps_are_read_in_one_answer() {
         2
     );
     let both = Command::Steps {
+        before: None,
         issue: Some(issue("ankh", "6")),
         project: Some(ProjectId::new("ankh")),
         open: false,
@@ -608,6 +616,7 @@ fn the_wire_forms_are_the_contracts() {
         issue_text: None,
         corpus: None,
         feedback: None,
+        by_loop: None,
         outcome_sent: None,
         agent: None,
         base_given: false,
@@ -2145,12 +2154,13 @@ fn a_steps_outcome_counts_its_issues_steps() {
     assert_eq!(first.loop_counts, None);
     let third = w.step_outcome(&steps[2]);
     assert_eq!((third.stage_round, third.stage_ran_again), (2, false));
+    author(&mut w);
     started(
         &mut w,
         &session_start(&issue("ankh", "6"), "plan", "b1b2c3d4"),
     );
     let six: Vec<IssueStep> = w.steps_on(&issue("ankh", "6")).cloned().collect();
-    let counts = w.step_outcome(&six[0]).loop_counts.expect("the loop's");
+    let counts = w.step_outcome(&six[1]).loop_counts.expect("the loop's");
     assert_eq!(
         (counts.merged, counts.review_rounds, counts.send_backs),
         (false, 0, 0)

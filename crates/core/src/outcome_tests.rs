@@ -133,6 +133,7 @@ impl Run {
             issue: Some(watch44()),
             machine: MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: Some("alpha".into()),
             model: model.map(Into::into),

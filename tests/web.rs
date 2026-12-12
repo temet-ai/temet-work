@@ -639,6 +639,7 @@ fn commands() -> Vec<Command> {
             steps: Vec::new(),
         },
         Command::Steps {
+            before: None,
             issue: None,
             project: Some(watch()),
             open: true,
@@ -1247,6 +1248,7 @@ fn private_world() -> World {
             issue: Some(IssueId::new("watch", "2")),
             machine: MachineId::new(format!("{MARK}-machine")),
             folder: Some(FolderId::new("yard-1")),
+            fresh: None,
             secret_digest: None,
             runtime: Some(format!("{MARK}-runtime")),
             model: Some(format!("{MARK}-model")),

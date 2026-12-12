@@ -77,6 +77,7 @@ fn author(id: &str, model: Option<&str>, session: Option<&str>) -> Event {
         issue: Some(rota12()),
         machine: MachineId::new("pseudopolis"),
         folder: Some(FolderId::new("w1")),
+        fresh: None,
         secret_digest: None,
         runtime: Some("alpha".into()),
         model: model.map(String::from),
@@ -204,8 +205,20 @@ fn an_author_starts_fresh_when_its_lost_session_cannot_be_carried_on() {
             w
         }),
     ];
-    for (case, world) in cases {
-        assert_eq!(next_author(&world()).resume, None, "{case}");
+    use crate::launch::Fresh;
+    let reasons = [
+        Fresh::NoSession,
+        Fresh::NotWaitedOn,
+        Fresh::ModelChanged,
+        Fresh::MovedUnbriefed,
+        Fresh::LostSoonAfterResume,
+        Fresh::UnknownDuration,
+        Fresh::NotStarted,
+    ];
+    for ((case, world), why) in cases.into_iter().zip(reasons) {
+        let launch = next_author(&world());
+        assert_eq!(launch.resume, None, "{case}");
+        assert_eq!(launch.fresh, Some(why), "{case}");
     }
 }
 
@@ -323,6 +336,11 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
         author("author-2", None, Some("f-2")),
         resumed("author-2", "author-1"),
         author("author-3", None, None),
+        Event::SessionNotResumed {
+            agent: agent("author-3"),
+            from: agent("author-2"),
+            why: "the session was missing".into(),
+        },
         Event::SessionFound {
             agent: agent("author-3"),
             session_id: "019ad3c2-5b3c-7d10-9a1e-3f0c2b7a6d55".into(),
@@ -345,6 +363,25 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
         again.apply(&serde_json::from_str::<Event>(line).expect("read"));
     }
     assert_eq!(again.agents, w.agents);
+    assert_eq!(again.steps, w.steps);
+    let steps = again.steps_of(Some(&rota12()), None, false);
+    assert_eq!(steps[0].result, Some(crate::model::StepResult::Lost(())));
+    assert_eq!(
+        steps[1].result,
+        Some(crate::model::StepResult::Replaced(agent("author-3")))
+    );
+    assert_eq!(steps[1].session.as_deref(), Some(SESSION));
+    assert_eq!(
+        steps[2].session,
+        again.agents[&agent("author-3")].session_id
+    );
+    assert_eq!(
+        steps[2].by_loop.as_ref().unwrap().start,
+        crate::model::StepStart::NotResumed {
+            from: agent("author-2"),
+            why: "the session was missing".into(),
+        }
+    );
     let a2 = &again.agents[&agent("author-2")];
     assert_eq!(a2.resumed_from, Some(agent("author-1")));
     assert_eq!(a2.session_id.as_deref(), Some(SESSION));

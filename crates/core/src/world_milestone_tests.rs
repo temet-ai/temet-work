@@ -53,6 +53,7 @@ fn wstarted(agent: &str, role: Role, key: &str) -> Event {
         issue: Some(wi(key)),
         machine: MachineId::new("morpork"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,

@@ -19,6 +19,7 @@ fn start(id: &str, role: Role, machine: &str, model: &str) -> Event {
         issue: Some(watch_12()),
         machine: MachineId::new(machine),
         folder: (role == Role::Author).then(|| FolderId::new("w1")),
+        fresh: Some(crate::launch::Fresh::FirstOfRole),
         secret_digest: None,
         runtime: Some("golem".into()),
         model: Some(model.into()),
@@ -70,9 +71,8 @@ fn reviewed(round: u8, verdict: Verdict) -> Event {
     }
 }
 
-fn world() -> World {
-    let mut w = World::default();
-    for e in [
+fn setup() -> [Event; 4] {
+    [
         Event::ProjectAdded {
             project: crate::ids::ProjectId::new("watch"),
             tracker: "fake".into(),
@@ -108,11 +108,15 @@ fn world() -> World {
             order: 1,
             closed: false,
         },
-    ] {
-        w.apply(&e);
-    }
-    w
+    ]
 }
+
+fn world() -> World {
+    World::replay(&setup()).0
+}
+
+#[path = "loop_steps_tests.rs"]
+mod loop_steps;
 
 fn rows() -> Vec<(u64, Event)> {
     vec![
@@ -309,7 +313,10 @@ fn the_events_runs_reads_are_the_kinds_it_names_and_an_agent_change_only_where_i
     assert!(KINDS.iter().all(|k| Event::KINDS.contains(k)));
     let reply = crate::Reply::Runs {
         issue: watch_12(),
-        stages: runs(&rows()[..3]),
+        stages: world()
+            .replay_at(rows()[..3].iter().map(|(at, e)| (*at, e)))
+            .0
+            .runs_of(&watch_12()),
     };
     let line = serde_json::to_string(&reply).expect("json");
     let documented = include_str!("../../../docs/commands.md")
