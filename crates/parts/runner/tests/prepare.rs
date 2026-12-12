@@ -1753,3 +1753,97 @@ fi
     assert_eq!(git(&r.watch, &["rev-parse", "HEAD"]), base);
     assert_eq!(git(&r.watch, &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn rebase_before_review_script_rebases_pushes_and_aborts_on_conflict() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos("review-prep");
+    let wt = add_worktree(&r, 1);
+    let path = wt.to_str().unwrap();
+    let local = Local::new(&r.root);
+    git(&wt, &["checkout", "-qb", "issue-12"]);
+    let commit = |file: &str, text: &str| {
+        put(&wt, file, text);
+        git(&wt, &["commit", "-qam", "Repair watch"]);
+        git(&wt, &["push", "-q", "origin", "issue-12"]);
+        git(&wt, &["rev-parse", "HEAD"])
+    };
+    let first = commit("src/watch.txt", "Fixed\n");
+    let base = r.push_to_origin("New watch rota\n");
+    let remote = || git(&r.origin, &["rev-parse", "issue-12"]);
+    let run = |head: &str| {
+        let program = runner::rebase::program(path, "issue-12", head);
+        assert!(program.argv[2].contains("--force-with-lease="));
+        local.exec(None, &program).unwrap()
+    };
+    put(&wt, "loose", "Uncommitted\n");
+    assert!(run(&first).starts_with("@@dirty "));
+    assert_eq!(remote(), first);
+    std::fs::remove_file(wt.join("loose")).unwrap();
+    let report = run(&first);
+    let next = remote();
+    assert_ne!(next, first, "{report}");
+    assert!(
+        report.starts_with(&format!("@@rebased {base} {first} {next} 1")),
+        "{report}"
+    );
+    assert!(report.contains("New watch rota | README"), "{report}");
+    assert_eq!(git(&wt, &["rev-parse", "HEAD^"]), base);
+    assert!(run(&next).starts_with("@@current "));
+    let check = runner::stage_check::program(
+        path,
+        "echo ran >> ../count; test \"$1\" = \"$(git rev-parse HEAD)\"",
+        60,
+        &next,
+    );
+    for _ in 0..2 {
+        let output = local.exec(None, &check).unwrap();
+        assert!(output.ends_with("@@stage-check-exit 0\n"), "{output}");
+    }
+    assert_eq!(read(&wt, "../count").as_deref(), Some("ran\n"));
+    let stale = runner::stage_check::program(path, "echo stale >> ../count", 60, &first);
+    assert!(local.exec(None, &stale).unwrap().contains("@@dirty "));
+    assert_eq!(read(&wt, "../count").as_deref(), Some("ran\n"));
+    let changed = runner::stage_check::program(path, "echo edits >> README", 60, &next);
+    assert!(local.exec(None, &changed).unwrap().contains("@@dirty "));
+    assert!(run(&next).starts_with("@@dirty "));
+    git(&wt, &["restore", "README"]);
+    let other = r.push_to_origin("The day watch\n");
+    let hooks = r.root.join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    put(
+        &hooks,
+        "pre-rebase",
+        format!(
+            "#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\ngit --git-dir='{}' update-ref refs/heads/issue-12 {other}\n",
+            r.origin.display()
+        ),
+    );
+    std::fs::set_permissions(
+        hooks.join("pre-rebase"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    git(&wt, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    let stale = run(&next);
+    assert!(
+        stale.contains("cannot push issue-12 with a lease"),
+        "{stale}"
+    );
+    assert_eq!(remote(), other);
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), next);
+    git(&wt, &["config", "--unset", "core.hooksPath"]);
+    git(
+        &r.origin,
+        &["update-ref", "refs/heads/issue-12", &next, &other],
+    );
+    let conflict = commit("README", "The night watch\n");
+    let report = run(&conflict);
+    assert!(
+        report.starts_with("@@conflict issue-12 main README"),
+        "{report}"
+    );
+    assert_eq!(remote(), conflict);
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), conflict);
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+}

@@ -180,6 +180,7 @@ impl World {
         let Some(i) = self.issues.get_mut(issue) else {
             return;
         };
+        i.preparation.cancel();
         i.stage = stage;
         if stage == Stage::New {
             i.group = None;

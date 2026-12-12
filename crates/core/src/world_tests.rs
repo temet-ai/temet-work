@@ -534,7 +534,7 @@ merge = "squash"
     let auth1 = start_role(&mut w, Role::Author, Some("f1"));
     w.apply(&sync("8", "m1", 3, &[]));
     w.apply(&sync("12", "m1", 2, &["7", "8"]));
-    run(
+    let ready = run(
         &mut w,
         &auth1,
         &Command::Ready {
@@ -544,6 +544,28 @@ merge = "squash"
             replies: Vec::new(),
         },
     );
+    let [
+        Effect::PrepareReview {
+            issue: id,
+            repo,
+            sequence,
+        },
+    ] = ready.as_slice()
+    else {
+        panic!("expected branch preparation, got {ready:?}")
+    };
+    w.apply(&Event::ReviewWorkFinished {
+        issue: id.clone(),
+        repo: repo.clone(),
+        sequence: *sequence,
+        result: Box::new(crate::stage_check::ResultOf::Updated(
+            crate::stage_check::Update {
+                head: "cafe".into(),
+                base: "beef".into(),
+                ..Default::default()
+            },
+        )),
+    });
     w.apply(&Event::ChecksFinished {
         issue: issue("12"),
         passed: true,

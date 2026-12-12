@@ -11,7 +11,7 @@ pub(crate) const COMMAND: &str = r#"begin_command() {
     kind=$1
     key=$2
     result=$gitdir/$kind-result
-    if [ "$kind" = merge-check ]; then result=$result-$key; fi
+    if [ "$kind" = merge-check ] || [ "$kind" = stage-check ]; then result=$result-$key; fi
     if [ -f "$result" ] && [ "$(head -n 1 "$result")" = "$key" ]; then
         tail -n +2 "$result"
         exit 0
@@ -34,6 +34,10 @@ pub(crate) const COMMAND: &str = r#"begin_command() {
     log=$gitdir/$kind-output
 }
 save_result() {
+    if [ "$kind" = stage-check ] && { [ "$(git rev-parse HEAD)" != "$commit" ] || ! git diff --quiet HEAD --; }; then
+        printf '@@dirty The worktree changed during the check. Commit and push the intended changes.\n'
+        return
+    fi
     {
         printf '%s\n' "$key"
         tail -n 30 "$log" | tail -c 4096

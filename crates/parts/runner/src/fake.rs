@@ -534,7 +534,17 @@ impl Fake {
             return Err(RunnerError::Other(format!("{FAIL_PROGRAM} exited 1")));
         }
         let command = program.argv.get(1).map_or("", String::as_str);
-        Ok(self.prints.get(command).cloned().unwrap_or_default())
+        let output = self.prints.get(command).cloned().unwrap_or_default();
+        if output.trim() == "done"
+            && program
+                .argv
+                .get(2)
+                .is_some_and(|script| script.ends_with(crate::rebase::SCRIPT))
+        {
+            let head = program.argv.last().cloned().unwrap_or_default();
+            return Ok(format!("@@current same {head}\n"));
+        }
+        Ok(output)
     }
 
     fn send(

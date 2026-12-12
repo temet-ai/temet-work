@@ -885,6 +885,13 @@ pub enum Event {
         #[serde(default)]
         repo: Option<ProjectId>,
     },
+    /// A command in an issue worktree finished before review.
+    ReviewWorkFinished {
+        issue: IssueId,
+        repo: ProjectId,
+        sequence: u64,
+        result: Box<crate::stage_check::ResultOf>,
+    },
     /// The result of checking a pull request merged onto the default branch.
     MergeCheckRan {
         /// The issue.
@@ -1634,6 +1641,7 @@ kinds!(
     ExperimentAssigned,
     ExperimentEnded,
     Merged,
+    ReviewWorkFinished,
     MergeCheckRan,
     MainMovedBeforeMerge,
     AfterMergeRan,

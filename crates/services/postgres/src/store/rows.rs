@@ -563,6 +563,7 @@ mod tests {
             was_open: true,
             has_merged: false,
             review_waived: false,
+            preparation: Default::default(),
             reviews: vec![],
             person_checks: vec![],
             moved: None,

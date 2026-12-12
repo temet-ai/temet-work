@@ -535,6 +535,7 @@ fn mark(i: &Issue) -> u64 {
     )
         .hash(&mut h);
     let replies: usize = i.reviews.iter().map(|r| r.replies.len()).sum();
+    i.preparation.sequence.hash(&mut h);
     (i.has_merged, i.review_waived, i.reviews.len(), replies).hash(&mut h);
     for c in i.plan.iter().flat_map(|p| &p.checks) {
         c.state.hash(&mut h);
@@ -623,7 +624,9 @@ impl World {
         self.note_activity(event, Some(at_ms));
         if matches!(
             event,
-            Event::AfterMergeRan { .. } | Event::MergeCheckRan { passed: false, .. }
+            Event::AfterMergeRan { .. }
+                | Event::ReviewWorkFinished { .. }
+                | Event::MergeCheckRan { passed: false, .. }
         ) {
             for note in self.notes.values_mut().filter(|n| n.at == self.applied) {
                 note.at_ms = at_ms;
@@ -1079,6 +1082,7 @@ impl World {
                     was_open: false,
                     has_merged: false,
                     review_waived: false,
+                    preparation: Default::default(),
                     reviews: Vec::new(),
                     moved: None,
                     person_checks: Vec::new(),
@@ -1815,7 +1819,9 @@ impl World {
                     .issues
                     .get(issue)
                     .and_then(|i| self.repos_of(i).into_iter().next());
-                if let Some(i) = self.issues.get_mut(issue) {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && !i.preparation.pending()
+                {
                     if i.block_to_answer().is_some()
                         && let Some(r) = i
                             .block_to_answer_index()
@@ -1823,7 +1829,7 @@ impl World {
                     {
                         r.replies.extend(replies.iter().cloned());
                     }
-                    let old = pull.clone().zip(first).map(|(n, repo)| (repo, n));
+                    let old = pull.clone().zip(first.clone()).map(|(n, repo)| (repo, n));
                     for (repo, number) in old
                         .into_iter()
                         .chain(pulls.iter().map(|(r, n)| (r.clone(), n.clone())))
@@ -1843,83 +1849,33 @@ impl World {
                         i.closed.remove(&repo);
                     }
                     if matches!(i.stage, Stage::Working | Stage::Fixing { .. }) {
-                        let mut round = i.next_round();
-                        if let Some(author) = flow_def.stage_of(Step::Author)
-                            && !i.review_waived
-                            && (i.flow.is_some() || flow_def.has_parallel_stages())
+                        if let Some(submitted) =
+                            tests.as_ref().filter(|t| !t.preparation.is_empty())
                         {
-                            let flow = i.flow.get_or_insert_with(Default::default);
-                            if flow.stage != author.name {
-                                flow.enter(&author.name);
+                            for job in &submitted.preparation {
+                                if !job.head.is_empty() {
+                                    i.heads.insert(job.repo.clone(), job.head.clone());
+                                }
                             }
-                            let downstream = flow_def.descendants(&author.name);
-                            flow.completed
-                                .retain(|name| !downstream.contains(name.as_str()));
-                            flow.retain_reviews(|r| !downstream.contains(r.stage.as_str()));
-                            flow.completed.extend(
-                                flow_def
-                                    .ancestors(&author.name)
-                                    .into_iter()
-                                    .map(str::to_owned),
-                            );
-                            flow.completed.insert(author.name.clone());
-                            flow.revised_by = None;
-                            flow_def.activate_reviews(flow, true);
-                            if let Some(r) = &flow.review {
-                                flow.stage.clone_from(&r.stage);
-                                round = r.round;
-                            } else {
-                                i.review_waived = reviewed
-                                    && flow_def.merge_stage().is_none_or(|s| {
-                                        s.after.iter().all(|p| flow.completed.contains(p))
-                                    });
+                            if let Some(repo) = &first
+                                && !submitted.head.is_empty()
+                            {
+                                i.heads.insert(repo.clone(), submitted.head.clone());
                             }
                         }
-                        i.stage = Stage::InReview { round };
-                        i.round = round;
-                        i.review_ok = i.review_waived || !reviewed && i.active_review().is_none();
-                        if let Some(flow) = &i.flow
-                            && let Some(merge) = flow_def.merge_stage()
-                            && !merge.after.iter().all(|s| flow.completed.contains(s))
-                            && !i.review_waived
-                        {
-                            i.review_ok = false;
+                        if !i.preparation.begin(tests, first.as_ref()) {
+                            Self::enter_ready(i, issue, &flow_def, reviewed, tests, &mut out);
                         }
-                        i.forget_checks();
-                        i.fix.clear();
-                        i.told = false;
-                        i.fix_keeps_round = false;
-                        i.revised_from.clear();
-                        if !i.review_waived {
-                            i.tests = Some(TestReport {
-                                round,
-                                size: tests
-                                    .as_ref()
-                                    .map(|t| t.size.clone())
-                                    .filter(|s| !s.is_empty()),
-                                started_ms: None,
-                                changes: tests.as_ref().map(|t| t.changes.clone()),
-                                base: tests
-                                    .as_ref()
-                                    .map(|t| t.base.clone())
-                                    .filter(|c| !c.is_empty()),
-                                head: tests
-                                    .as_ref()
-                                    .map(|t| t.head.clone())
-                                    .filter(|c| !c.is_empty()),
-                                bug: None,
-                            });
-                            i.set_checks(CheckState::Running);
-                            if i.plan.as_ref().is_some_and(|p| p.bug_test.is_some()) {
-                                out.push(Effect::RunBugTest {
-                                    issue: issue.clone(),
-                                    round,
-                                });
-                            }
-                        }
+                        self.next_stage_job(issue, &mut out);
                     }
                 }
             }
+            Event::ReviewWorkFinished {
+                issue,
+                repo,
+                sequence,
+                result,
+            } => self.finish_stage_job(issue, repo, *sequence, result, &mut out),
             Event::BugTestRan { issue, round, run } => {
                 let due = self.issues.get(issue).and_then(|i| self.bug_test_due(i));
                 if due == Some(*round)
@@ -1954,7 +1910,11 @@ impl World {
                 opened,
                 took_ms,
             } => {
-                if self.issues.get(issue).is_some_and(|i| i.flow.is_none()) {
+                if self
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.flow.is_none() && !i.preparation.pending())
+                {
                     let person = self.person_merges(issue);
                     let one_round = self.one_round();
                     let old_rounds = self.old_review_rounds(issue);
@@ -2043,10 +2003,11 @@ impl World {
                 }
             }
             Event::ChecksFinished { issue, .. }
-                if self
-                    .issues
-                    .get(issue)
-                    .is_some_and(Issue::in_pre_worktree_review) => {}
+                if self.issues.get(issue).is_some_and(|i| {
+                    i.in_pre_worktree_review()
+                        || i.preparing().is_some()
+                        || i.preparation.awaiting_push()
+                }) => {}
             Event::ChecksFinished {
                 issue,
                 passed,
@@ -2565,7 +2526,10 @@ impl World {
                 if let Some(i) = self.issues.get_mut(issue)
                     && !i.in_pre_worktree_review()
                     && i.pulls.get(repo) == Some(number)
+                    && !i.preparation.pending()
+                    && !i.preparation.stale(repo, head)
                 {
+                    i.preparation.saw_head(repo);
                     let before = i.heads.insert(repo.clone(), head.clone());
                     let moved = before.as_ref().filter(|b| *b != head);
                     if let (Stage::InReview { .. } | Stage::Arbitration { .. }, Some(before)) =
@@ -2598,7 +2562,7 @@ impl World {
                         }
                         Self::revised(i, repo, before, at);
                     }
-                    if person && i.stage == Stage::Merging && before.is_some_and(|b| b != *head) {
+                    if person && i.stage == Stage::Merging && moved.is_some() {
                         let round = i.round.max(1).saturating_add(1);
                         if let (Some(flow), Some(def)) = (&mut i.flow, &reopen) {
                             def.restart_reviews(flow);
@@ -2633,6 +2597,9 @@ impl World {
                             });
                         }
                     }
+                    if moved.is_some() {
+                        self.check_pushed_head(issue, repo, head, &mut out);
+                    }
                 }
             }
             Event::PullClosed {
@@ -2640,6 +2607,11 @@ impl World {
                 repo,
                 number,
             } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && i.pulls.get(repo) == Some(number)
+                {
+                    i.preparation.cancel();
+                }
                 let repos = self
                     .issues
                     .get(issue)
@@ -2999,6 +2971,7 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
+                && !self.waits_for_preparation(e)
                 && !self.waits_for_bug_test(e)
         });
         let mut out = self.retarget(out);
@@ -3482,6 +3455,9 @@ impl World {
         let Some(i) = agent.issue.as_ref().and_then(|id| self.issues.get(id)) else {
             return false;
         };
+        if i.preparing().is_some() && agent.role == Role::Author {
+            return false;
+        }
         if self.over_for_good(agent) {
             return false;
         }
@@ -3750,6 +3726,10 @@ impl World {
         out.start.extend(self.after_merge_again());
         out.start.extend(self.missing_cases());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
+            if let Some(prepare) = i.prepare_effect() {
+                out.start.push(prepare);
+                continue;
+            }
             if let Some(round) = self.bug_test_due(i)
                 && !self.stopped_issues.contains_key(&i.id)
             {
@@ -3983,6 +3963,7 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
+                && !self.waits_for_preparation(e)
                 && !self.waits_for_bug_test(e)
         });
         out.start = self.retarget(std::mem::take(&mut out.start));
@@ -4032,7 +4013,9 @@ impl World {
                     .is_some_and(|a| a.by_person && !a.unassigned)
                     && !self.person_stops.contains_key(agent)
             }
-            Effect::StartAgent { issue, .. } => self.stopped_issues.contains_key(issue),
+            Effect::PrepareReview { issue, .. } | Effect::StartAgent { issue, .. } => {
+                self.stopped_issues.contains_key(issue)
+            }
             Effect::StartReview { issue, .. } => stopped(issue, Role::Reviewer),
             Effect::Tell { agent, .. } => self.person_stops.contains_key(agent),
             Effect::RequestFix { issue, .. } => {
@@ -4488,9 +4471,96 @@ impl World {
             .collect()
     }
 
+    /// Enters the reviews of the submitted work once the session check passes.
+    pub(crate) fn enter_ready(
+        i: &mut Issue,
+        issue: &IssueId,
+        flow_def: &crate::flow::Flow,
+        reviewed: bool,
+        tests: &Option<crate::tests_changed::ReadyTests>,
+        out: &mut Vec<Effect>,
+    ) {
+        if matches!(i.stage, Stage::Working | Stage::Fixing { .. }) {
+            let mut round = i.next_round();
+            if let Some(author) = flow_def.stage_of(Step::Author)
+                && !i.review_waived
+                && (i.flow.is_some() || flow_def.has_parallel_stages())
+            {
+                let flow = i.flow.get_or_insert_with(Default::default);
+                if flow.stage != author.name {
+                    flow.enter(&author.name);
+                }
+                let downstream = flow_def.descendants(&author.name);
+                flow.completed
+                    .retain(|name| !downstream.contains(name.as_str()));
+                flow.retain_reviews(|r| !downstream.contains(r.stage.as_str()));
+                flow.completed.extend(
+                    flow_def
+                        .ancestors(&author.name)
+                        .into_iter()
+                        .map(str::to_owned),
+                );
+                flow.completed.insert(author.name.clone());
+                flow.revised_by = None;
+                flow_def.activate_reviews(flow, true);
+                if let Some(r) = &flow.review {
+                    flow.stage.clone_from(&r.stage);
+                    round = r.round;
+                } else {
+                    i.review_waived = reviewed
+                        && flow_def
+                            .merge_stage()
+                            .is_none_or(|s| s.after.iter().all(|p| flow.completed.contains(p)));
+                }
+            }
+            i.stage = Stage::InReview { round };
+            i.round = round;
+            i.review_ok = i.review_waived || !reviewed && i.active_review().is_none();
+            if let Some(flow) = &i.flow
+                && let Some(merge) = flow_def.merge_stage()
+                && !merge.after.iter().all(|s| flow.completed.contains(s))
+                && !i.review_waived
+            {
+                i.review_ok = false;
+            }
+            i.forget_checks();
+            i.fix.clear();
+            i.told = false;
+            i.fix_keeps_round = false;
+            i.revised_from.clear();
+            if !i.review_waived {
+                i.tests = Some(TestReport {
+                    round,
+                    size: tests
+                        .as_ref()
+                        .map(|t| t.size.clone())
+                        .filter(|s| !s.is_empty()),
+                    started_ms: None,
+                    changes: tests.as_ref().map(|t| t.changes.clone()),
+                    base: tests
+                        .as_ref()
+                        .map(|t| t.base.clone())
+                        .filter(|c| !c.is_empty()),
+                    head: tests
+                        .as_ref()
+                        .map(|t| t.head.clone())
+                        .filter(|c| !c.is_empty()),
+                    bug: None,
+                });
+                i.set_checks(CheckState::Running);
+                if i.plan.as_ref().is_some_and(|p| p.bug_test.is_some()) {
+                    out.push(Effect::RunBugTest {
+                        issue: issue.clone(),
+                        round,
+                    });
+                }
+            }
+        }
+    }
+
     /// Sends an issue back to its author with what to fix, and stops its running
     /// arbiters (`arbiters`, from [`Self::stop`]).
-    fn send_back(
+    pub(crate) fn send_back(
         i: &mut Issue,
         round: u8,
         points: Vec<String>,
@@ -4541,7 +4611,7 @@ impl World {
             && !i.review_ok
             && let Some(flow) = i.flow.as_mut()
             && let Some(rev) = flow.review_mut(stage)
-            && (!in_session || rev.pre_worktree)
+            && ((!in_session && !i.preparation.pending()) || rev.pre_worktree)
             && rev.generation == generation
             && rev.round == round
             && !rev.arbitrating
@@ -4751,7 +4821,7 @@ impl World {
         Self::try_merge(i, person, out);
     }
 
-    fn rewind_to_target(
+    pub(crate) fn rewind_to_target(
         &mut self,
         issue_id: &IssueId,
         from_review_stage: &str,
@@ -4894,7 +4964,7 @@ impl World {
         }
     }
 
-    fn check_failed(
+    pub(crate) fn check_failed(
         &mut self,
         issue: &IssueId,
         points: Vec<String>,
@@ -4978,7 +5048,7 @@ impl World {
     /// The step up the escalation ladder ([`World::escalation`]) a send-back the
     /// change earned leads to, with the author running now. None when no step is
     /// due.
-    fn failed_again(
+    pub(crate) fn failed_again(
         &self,
         issue: &IssueId,
         round: u8,
@@ -4993,7 +5063,11 @@ impl World {
     /// Counts a send-back the change earned, after [`Self::send_back`], and takes
     /// the step up the ladder that was due ([`Self::failed_again`]). A running
     /// author is stopped instead of told the fix.
-    fn step_up(i: &mut Issue, step: Option<(Escalation, Option<AgentId>)>, out: &mut [Effect]) {
+    pub(crate) fn step_up(
+        i: &mut Issue,
+        step: Option<(Escalation, Option<AgentId>)>,
+        out: &mut [Effect],
+    ) {
         i.send_backs = i.send_backs.saturating_add(1);
         let Some((step, author)) = step else {
             return;
@@ -5233,6 +5307,7 @@ impl World {
             | Effect::RequestFix { issue, .. }
             | Effect::StartReview { issue, .. }
             | Effect::RunBugTest { issue, .. }
+            | Effect::PrepareReview { issue, .. }
             | Effect::RunMergeCheck { issue, .. }
             | Effect::Merge { issue } => self.issues.get(issue).is_some_and(|i| self.paused(i)),
             _ => false,

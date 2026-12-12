@@ -1576,6 +1576,7 @@ struct Touched {
 /// What reading the change of each pull request an author named ready found,
 /// with the event the ready leads to.
 struct ReadyChecked {
+    submission: (Stage, u64),
     event: Event,
     found: Result<Vec<Touched>, String>,
 }
@@ -1693,7 +1694,7 @@ type Followed = (String, String, String);
 
 /// An issue in review as a read started, its round and its pull requests, and
 /// whether its CI had been reported at the last `due`.
-type Reviewed = (u8, BTreeMap<ProjectId, String>, bool);
+type Reviewed = (u8, BTreeMap<ProjectId, String>, bool, bool);
 
 /// The `ci` calls in flight, by code host, the code host's name for the
 /// repository, and pull request.
@@ -2626,6 +2627,22 @@ impl CodeHosts {
             }
             let number = &number;
             let mut pull = pull?;
+            if !pull.branch.is_empty() && issue.branches.get(&repo) != Some(&pull.branch) {
+                events.push(Event::PullBranch {
+                    issue: issue.id.clone(),
+                    repo: repo.clone(),
+                    number: number.clone(),
+                    branch: pull.branch.clone(),
+                });
+            }
+            if pull.state == PullState::Open
+                && (issue.preparing().is_some()
+                    || issue.preparation.stale(&repo, &pull.head)
+                    || (pull.head.is_empty() && issue.preparation.awaiting_head(&repo)))
+            {
+                pending = true;
+                continue;
+            }
             let at = (repo.clone(), number.clone());
             match pull.runs.take() {
                 Some(runs) => {
@@ -2643,17 +2660,10 @@ impl CodeHosts {
                 }
                 None => {}
             }
-            if !pull.branch.is_empty() && issue.branches.get(&repo) != Some(&pull.branch) {
-                events.push(Event::PullBranch {
-                    issue: issue.id.clone(),
-                    repo: repo.clone(),
-                    number: number.clone(),
-                    branch: pull.branch.clone(),
-                });
-            }
             if pull.state == PullState::Open
                 && !pull.head.is_empty()
-                && issue.heads.get(&repo) != Some(&pull.head)
+                && (issue.heads.get(&repo) != Some(&pull.head)
+                    || issue.preparation.awaiting_head(&repo))
             {
                 events.push(Event::PullHead {
                     issue: issue.id.clone(),
@@ -3440,12 +3450,18 @@ impl CodeHosts {
             }
         }
         let (event, lost) = (event.clone(), event.clone());
+        let submission = (i.stage, i.preparation.sequence);
         Outcome::later(Work::blocking_or(
             move || {
                 let found = read_touched(&copies, wanted);
-                ReadyChecked { event, found }
+                ReadyChecked {
+                    submission,
+                    event,
+                    found,
+                }
             },
             move |why| ReadyChecked {
+                submission,
                 event: lost,
                 found: Err(why),
             },
@@ -3705,7 +3721,11 @@ impl CodeHosts {
 /// to, when none changes a file under `.temet-work/` and the issue is still
 /// being worked on; else why it is refused.
 fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
-    let ReadyChecked { event, found } = checked;
+    let ReadyChecked {
+        submission,
+        event,
+        found,
+    } = checked;
     let Event::PullRequestReady { issue, .. } = &event else {
         return Outcome::done();
     };
@@ -3722,6 +3742,13 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
     let touching: Vec<&Touched> = found.iter().filter(|t| !t.files.is_empty()).collect();
     if !touching.is_empty() {
         return Outcome::Failed(config_refusal(&touching));
+    }
+    if let Some(i) = world.issues.get(&issue)
+        && (i.preparation.pending() || (i.stage, i.preparation.sequence) != submission)
+    {
+        return Outcome::Failed(format!(
+            "{issue} changed while checking ready. Check its current stage before submitting again"
+        ));
     }
     let event = with_tests(world, event, &found);
     match world.issues.get(&issue).map(|i| i.stage) {
@@ -3767,7 +3794,17 @@ fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
     let first = ordered
         .first()
         .filter(|t| repos.first() == Some(&t.project));
+    let mut preparation = world
+        .before_review(&issue, !found.is_empty())
+        .map(|t| t.preparation)
+        .unwrap_or_default();
+    for job in &mut preparation {
+        if let Some(pull) = found.iter().find(|t| t.project == job.repo) {
+            job.head.clone_from(&pull.head);
+        }
+    }
     let tests = ReadyTests {
+        preparation,
         size: ordered.iter().filter_map(|t| t.size.clone()).collect(),
         changes: ordered
             .iter()
@@ -3832,13 +3869,17 @@ impl Part for CodeHosts {
                 && i.pulls
                     .keys()
                     .filter(|repo| !i.merged.contains(*repo))
-                    .all(|repo| self.connected.contains(repo));
+                    .all(|repo| {
+                        self.connected.contains(repo) && !i.preparation.awaiting_head(repo)
+                    });
+            let preparing = i.preparing().is_some();
             let reported = i.checks_ok.is_some();
             let changed = match self.reviewed.get_mut(&issue) {
                 None => true,
-                Some((round, pulls, was)) => {
-                    let again = *was && !reported;
+                Some((round, pulls, was, preparing_before)) => {
+                    let again = (*was && !reported) || (*preparing_before && !preparing);
                     *was = reported;
+                    *preparing_before = preparing;
                     *round != i.round || *pulls != i.pulls || again
                 }
             };
@@ -3867,8 +3908,10 @@ impl Part for CodeHosts {
                     continue;
                 }
             }
-            self.reviewed
-                .insert(issue.clone(), (i.round, i.pulls.clone(), reported));
+            self.reviewed.insert(
+                issue.clone(),
+                (i.round, i.pulls.clone(), reported, preparing),
+            );
             self.pending.remove(&issue);
             self.read_at.insert(issue.clone(), now_ms);
             let next = (now_ms + every).max(now_ms + 1);
@@ -4524,6 +4567,106 @@ mod tests {
             part.merge_failed.get(&issue).map(|(_, at, _)| *at),
             Some(9_000)
         );
+    }
+
+    #[test]
+    fn rebased_from_head_cannot_release_the_review() {
+        use temet_work_core::stage_check::{Action, Job, ResultOf, Update};
+        let mut w = in_review();
+        let id = IssueId::new("ankh", "1");
+        let repo = id.project.clone();
+        w.issues.retain(|key, _| key == &id);
+        w.issues.get_mut(&id).unwrap().stage = Stage::Working;
+        let ready = Event::PullRequestReady {
+            issue: id.clone(),
+            pull: Some("57".into()),
+            pulls: Default::default(),
+            replies: vec![],
+            tests: Some(ReadyTests {
+                preparation: vec![Job {
+                    head: "cafe".into(),
+                    repo: repo.clone(),
+                    action: Action::Rebase {
+                        branch: "issue-1".into(),
+                    },
+                }],
+                changes: vec![],
+                size: vec![],
+                base: "abcd".into(),
+                head: "cafe".into(),
+            }),
+        };
+        w.apply(&ready);
+        let mut host = fake();
+        host.pulls[0].1.head = "cafe".into();
+        host.pulls[0].1.branch = "issue-1".into();
+        let reads = Arc::clone(&host.reads);
+        let mut polling = CodeHosts::default();
+        polling.add(Box::new(host));
+        let due = due_here(&mut polling, &w, 0);
+        assert!(matches!(due.events.as_slice(), [Event::PullBranch { .. }]));
+        w.apply(&due.events[0]);
+        assert_eq!(reads_of(&reads), asked(&[("57", true)]));
+        let mut failed = w.clone();
+        failed.apply(&Event::ReviewWorkFinished {
+            issue: id.clone(),
+            repo: repo.clone(),
+            sequence: failed.issues[&id].preparation.sequence,
+            result: Box::new(ResultOf::Dirty {
+                reason: "commit your changes".into(),
+            }),
+        });
+        assert!(matches!(
+            ready_checked(
+                &failed,
+                ReadyChecked {
+                    event: ready,
+                    submission: (Stage::Working, 0),
+                    found: Ok(vec![]),
+                }
+            ),
+            Outcome::Failed(_)
+        ));
+        w.apply(&Event::ReviewWorkFinished {
+            issue: id.clone(),
+            repo: repo.clone(),
+            sequence: w.issues[&id].preparation.sequence,
+            result: Box::new(ResultOf::Updated(Update {
+                head: "feed".into(),
+                previous: "cafe".into(),
+                base: "face".into(),
+                ..Default::default()
+            })),
+        });
+        assert!(due_here(&mut polling, &w, 1).events.is_empty());
+        assert_eq!(reads_of(&reads), asked(&[("57", true)]));
+        assert!(due_here(&mut polling, &w, 2).events.is_empty());
+        assert!(reads_of(&reads).is_empty());
+        let mut part = CodeHosts::default();
+        let mut read = |w: &World, head: &str| {
+            let mut p = pull("57", Checks::Passed);
+            p.head = head.into();
+            part.found(
+                w,
+                &w.issues[&id],
+                vec![(repo.clone(), "57".into(), Ok(p))],
+                &BTreeMap::new(),
+            )
+            .unwrap()
+        };
+        assert!(read(&w, "cafe").is_empty());
+        let events = read(&w, "feed");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ChecksFinished { passed: true, .. })),
+            "{events:?}"
+        );
+        for e in &events {
+            w.apply(e);
+        }
+        assert!(!w.issues[&id].preparation.awaiting_head(&repo));
+        assert!(read(&w, "feed").is_empty());
     }
 
     #[test]
@@ -5780,6 +5923,64 @@ mod tests {
             Checks::Failed {
                 failing: vec![name.into()],
             }
+        }
+
+        #[test]
+        fn stage_checks_use_each_submitted_head_in_merge_order() {
+            let mut w = world(Stage::Working);
+            for repo in ["ui", "svc"] {
+                let flow = format!(
+                    "[[stage]]\nname='implement'\ncheckout='worktree'\ncheck='make {repo}'\n[[stage]]\nname='review'\nreviewers=['vimes']\ncheck='make {repo}'"
+                );
+                w.apply(&Event::ProjectFileRead {
+                    project: pid(repo),
+                    commit: "face".into(),
+                    text: None,
+                    briefs: [(temet_work_core::flow::FILE.into(), flow)].into(),
+                });
+            }
+            let found =
+                [("svc", "2", "beef"), ("ui", "1", "cafe")].map(|(repo, number, head)| Touched {
+                    project: pid(repo),
+                    number: number.into(),
+                    head: head.into(),
+                    main: "main".into(),
+                    name: repo.into(),
+                    base: "face".into(),
+                    files: vec![],
+                    tests: vec![],
+                    size: None,
+                });
+            let ready = with_tests(
+                &w,
+                Event::PullRequestReady {
+                    issue: gld(),
+                    pull: None,
+                    pulls: Default::default(),
+                    replies: vec![],
+                    tests: None,
+                },
+                &found,
+            );
+            w.apply(&ready);
+            for (repo, head) in [("ui", "cafe"), ("svc", "beef")] {
+                let i = &w.issues[&gld()];
+                let job = i.preparing().unwrap();
+                assert_eq!((&job.repo, job.head.as_str()), (&pid(repo), head));
+                w.apply(&Event::ReviewWorkFinished {
+                    issue: gld(),
+                    repo: pid(repo),
+                    sequence: i.preparation.sequence,
+                    result: Box::new(temet_work_core::stage_check::ResultOf::Checked {
+                        commit: head.into(),
+                        passed: true,
+                        tail: String::new(),
+                    }),
+                });
+            }
+            let i = &w.issues[&gld()];
+            assert!(!i.preparation.pending());
+            assert_eq!(i.heads[&pid("svc")], "beef");
         }
 
         #[test]

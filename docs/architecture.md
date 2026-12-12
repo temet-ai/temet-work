@@ -167,6 +167,19 @@ Events and stored issues retain the execution, seats, verdicts and result note
 references. Replay of older logs follows the rules in force in the log, including
 the switch at `LoopRulesChanged`.
 
+When an author submits a worktree, the ready event carries the ordered jobs
+for that submission. The issue claim owns the jobs. The runner executes one
+at a time on the worktree machine, under the issue's build slot. A session
+check precedes review entry. Each repository has its own submitted head.
+One rebase pins all sibling review checks to the same commit before the bug
+test and reviewer starts. A later push invalidates the check results for
+that repository until the new commit passes. The code host keeps reading the pull requests.
+It ignores a pre-rebase head while waiting for the pushed commit. The job's
+sequence number prevents an earlier completion from releasing a later
+review. A command failure counts towards escalation. A conflict keeps the
+round and sends a single point to the author. An older ready event carries
+no jobs, so replay cannot introduce a rebase on a historical submission.
+
 A machine's build slots (`slots` in the machine file's `[[machine]]`) cap how many issues
 have an author or a code reviewer building there at once. They are in the log
 (`Event::MachineSet`), because a slot decides which issue is placed. An issue holds one slot,

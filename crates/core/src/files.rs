@@ -1559,6 +1559,7 @@ impl crate::world::World {
                         })
                         .flat_map(|g| flow.problems(g, self.catalog.get("runtime")))
                         .collect();
+                    problems.extend(flow.check_problems());
                     let mut seen = std::collections::BTreeSet::new();
                     problems.retain(|p| seen.insert(p.clone()));
                     problems.extend(flow.unread.iter().map(|(stage, key)| {

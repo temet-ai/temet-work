@@ -1191,6 +1191,7 @@ impl Host {
                     e,
                     Effect::SwitchBack { .. }
                         | Effect::RemoveWorktree { .. }
+                        | Effect::PrepareReview { .. }
                         | Effect::RunMergeCheck { .. }
                 )
             })

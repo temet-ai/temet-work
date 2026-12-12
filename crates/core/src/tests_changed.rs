@@ -131,6 +131,9 @@ pub struct ChangeSize {
 /// [`crate::Event::PullRequestReady`] it gives.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReadyTests {
+    /// What the author submitted for checking, in execution order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preparation: Vec<crate::stage_check::Job>,
     /// Each repository's change size, when read.
     #[serde(default)]
     pub size: Vec<ChangeSize>,
@@ -225,7 +228,11 @@ impl World {
         let Stage::InReview { round } = issue.stage else {
             return None;
         };
-        if issue.review_ok || issue.review_waived || issue.in_pre_worktree_review() {
+        if issue.preparing().is_some()
+            || issue.review_ok
+            || issue.review_waived
+            || issue.in_pre_worktree_review()
+        {
             return None;
         }
         issue.plan.as_ref()?.bug_test.as_ref()?;

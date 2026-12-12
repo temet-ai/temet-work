@@ -2619,6 +2619,13 @@ impl World {
                 replies,
             } => {
                 self.may_step(by, "ready", Role::Author, issue)?;
+                if self
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.preparation.pending())
+                {
+                    return Err(format!("{issue} is already being prepared for review"));
+                }
                 match at(issue)? {
                     Stage::Working | Stage::Fixing { .. } => {
                         let replies = self.replies(issue, replies)?;
@@ -2671,7 +2678,7 @@ impl World {
                             pull: None,
                             pulls: named,
                             replies,
-                            tests: None,
+                            tests: self.before_review(issue, false),
                         }
                     }
                     now @ Stage::InReview { .. } => {
@@ -2697,6 +2704,9 @@ impl World {
                 let current = at(issue)?;
                 let item = &self.issues[issue];
                 let review = item.review_for(stage);
+                if item.preparing().is_some() && review.is_none_or(|r| !r.pre_worktree) {
+                    return Err(format!("{issue} is still being prepared for review"));
+                }
                 let round = match (current, review) {
                     (_, Some(r))
                         if item.accepts_reviews() && (!item.in_session() || r.pre_worktree) =>
