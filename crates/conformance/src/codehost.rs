@@ -25,6 +25,11 @@ pub trait Harness {
     /// The number of a pull request in it.
     fn pull(&self) -> String;
 
+    /// Exact normalized outcomes in a fixed fixture. A live read is unconstrained.
+    fn expected_checks(&self) -> Option<Vec<::codehost::ObservedRun>> {
+        None
+    }
+
     /// An open pull request the contract may merge, when the harness allows
     /// writes. A live code host's harness answers `None`: the contract never
     /// changes a real repository.
@@ -86,6 +91,22 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
                 },
             )?;
         }
+    }
+    if let Some(expected) = harness.expected_checks() {
+        let mut observed = read.checks;
+        for wanted in expected {
+            let Some(index) = observed.iter().position(|run| run == &wanted) else {
+                return Err(format!(
+                    "a pull read missed expected run {}",
+                    wanted.check.run
+                ));
+            };
+            observed.swap_remove(index);
+        }
+        ensure(
+            observed.is_empty(),
+            "a pull read reported unexpected checks",
+        )?;
     }
     let pull = read.value;
     ensure(

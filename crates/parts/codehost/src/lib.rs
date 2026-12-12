@@ -424,6 +424,16 @@ pub trait BlockingCodeHost: Send {
     /// See [`CodeHost::pull`].
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError>;
 
+    /// The pull and the check observations from that same read.
+    fn pull_observed(
+        &mut self,
+        repo: &str,
+        number: &str,
+        ci: bool,
+    ) -> Result<Observed<Pull>, CodeHostError> {
+        self.pull(repo, number, ci).map(Observed::from)
+    }
+
     /// See [`CodeHost::merge`].
     fn merge(
         &mut self,
@@ -530,6 +540,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
     }
+    fn pull_observed(
+        &mut self,
+        repo: &str,
+        number: &str,
+        ci: bool,
+    ) -> Result<Observed<Pull>, CodeHostError> {
+        (**self).pull_observed(repo, number, ci)
+    }
     fn merge(
         &mut self,
         repo: &str,
@@ -613,6 +631,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
+    }
+    fn pull_observed(
+        &mut self,
+        repo: &str,
+        number: &str,
+        ci: bool,
+    ) -> Result<Observed<Pull>, CodeHostError> {
+        (**self).pull_observed(repo, number, ci)
     }
     fn merge(
         &mut self,
@@ -727,6 +753,14 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
 
     fn pull<'a>(&'a self, repo: &'a str, number: &'a str, ci: bool) -> Call<'a, Pull> {
         Box::pin(async move { self.now(|h| h.pull(repo, number, ci)) })
+    }
+    fn pull_observed<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        ci: bool,
+    ) -> Call<'a, Observed<Pull>> {
+        Box::pin(async move { self.now(|h| h.pull_observed(repo, number, ci)) })
     }
 
     fn merge<'a>(
@@ -848,6 +882,8 @@ pub struct FakeCodeHost {
     /// The checks of each pull request, as (repo, number, checks); one not
     /// named here has none.
     pub runs: Vec<(String, String, Vec<CheckRun>)>,
+    /// The stable ids alongside each pull's runs, in the same order.
+    pub run_ids: BTreeMap<(String, String), Vec<String>>,
     /// Each read of a pull request, as (repo, number, whether its CI was asked
     /// for), in order.
     pub reads: Reads,
@@ -964,6 +1000,7 @@ impl FakeCodeHost {
             merged_at: Default::default(),
             clones: BTreeMap::new(),
             runs: Vec::new(),
+            run_ids: BTreeMap::new(),
             reads: Arc::default(),
             compared: Arc::default(),
             range: None,
@@ -1018,6 +1055,47 @@ impl BlockingCodeHost for FakeCodeHost {
 
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         self.channel.clone().map(|c| c as Arc<dyn Channel>)
+    }
+
+    fn pull_observed(
+        &mut self,
+        repo: &str,
+        number: &str,
+        ci: bool,
+    ) -> Result<Observed<Pull>, CodeHostError> {
+        let value = self.pull(repo, number, ci)?;
+        if !ci {
+            return Ok(value.into());
+        }
+        let Some(ids) = self.run_ids.get(&(repo.into(), number.into())) else {
+            return Ok(value.into());
+        };
+        let checks = self
+            .runs
+            .iter()
+            .find(|(r, n, _)| r == repo && n == number)
+            .into_iter()
+            .flat_map(|(_, _, runs)| runs)
+            .zip(ids)
+            .filter_map(|(run, id)| {
+                let passed = match run.state {
+                    RunState::Passed => Some(true),
+                    RunState::Failed => Some(false),
+                    RunState::Running | RunState::Waiting => None,
+                    RunState::Skipped | RunState::Cancelled => return None,
+                };
+                Some(ObservedRun {
+                    check: feed::Check {
+                        branch: value.branch.clone(),
+                        head: value.head.clone(),
+                        name: run.name.clone(),
+                        run: id.clone(),
+                    },
+                    passed,
+                })
+            })
+            .collect();
+        Ok(Observed { value, checks })
     }
 
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {

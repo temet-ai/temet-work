@@ -2,10 +2,10 @@
 //! fake, with the code hosts it must reject, GitHub on its fake REST API, and
 //! GitLab on recorded `glab` output.
 
-use ::codehost::feed;
 use ::codehost::{
     CheckRun, Checks, Closer, FakeCodeHost, MergedPull, Pull, PullOfCommit, PullState, RunState,
 };
+use ::codehost::{ObservedRun, feed};
 use github::fixture::{Pulls, WATCH, WATCH_CLOSERS, WATCH_UNMERGED};
 use gitlab::codehost::GitLab;
 use gitlab::fixture::{REPO, Recorded};
@@ -13,7 +13,20 @@ use temet_work_conformance::codehost::{Closed, Harness, NO_COMMIT, check, check_
 
 /// A repository, a pull request to read, one the contract may merge, and the
 /// commit the first one's merge made.
+fn outcome(branch: &str, head: &str, run: &str, name: &str, passed: bool) -> ObservedRun {
+    ObservedRun {
+        check: feed::Check {
+            branch: branch.into(),
+            head: head.into(),
+            run: run.into(),
+            name: name.into(),
+        },
+        passed: Some(passed),
+    }
+}
+
 struct On {
+    expected: fn() -> Vec<ObservedRun>,
     repo: &'static str,
     pull: &'static str,
     mergeable: Option<&'static str>,
@@ -21,6 +34,9 @@ struct On {
 }
 
 impl Harness for On {
+    fn expected_checks(&self) -> Option<Vec<ObservedRun>> {
+        Some((self.expected)())
+    }
     fn repo(&self) -> String {
         self.repo.into()
     }
@@ -36,6 +52,7 @@ impl Harness for On {
 }
 
 const WRITABLE: On = On {
+    expected: Vec::new,
     repo: "city/ankh",
     pull: "58",
     mergeable: Some("57"),
@@ -114,7 +131,26 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
             },
         ],
     ));
-    assert_eq!(check_blocking(&mut host, &WRITABLE), Ok(()));
+    host.pulls[1].1.head = "b".repeat(40);
+    let key = ("city/ankh".to_string(), "58".to_string());
+    let ids = host.run_ids.entry(key.clone()).or_default();
+    ids.extend(["vimes-81".to_string(), "vimes-82".to_string()]);
+    let observed = On {
+        expected: || {
+            vec![
+                outcome("ankh-58", &"b".repeat(40), "vimes-81", "rust", false),
+                outcome("ankh-58", &"b".repeat(40), "vimes-82", "docs", true),
+            ]
+        },
+        ..WRITABLE
+    };
+    assert_eq!(check_blocking(&mut host, &observed), Ok(()));
+    host.run_ids.get_mut(&key).unwrap().pop();
+    assert_eq!(
+        check_blocking(&mut host, &observed),
+        Err("a pull read missed expected run vimes-82".into())
+    );
+    host.run_ids.get_mut(&key).unwrap().push("vimes-82".into());
     assert_eq!(
         check_blocking(&mut fake(), &WRITABLE),
         Err("a pull request reports its branch".into())
@@ -130,7 +166,7 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
     let merged = On {
         mergeable: None,
         merge_commit: Some("c0ffee"),
-        ..WRITABLE
+        ..observed
     };
     let made_by = |number: &str| {
         Ok(Some(PullOfCommit {
@@ -156,13 +192,13 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
         .expect("commit pulls")
         .insert(NO_COMMIT.into(), made_by("57"));
     assert_eq!(
-        check_blocking(&mut host, &WRITABLE),
+        check_blocking(&mut host, &observed),
         Err("a commit no pull request made gives none".into())
     );
     host.commit_pulls.lock().expect("commit pulls").clear();
     host.runs[0].2[0].log = None;
     assert_eq!(
-        check_blocking(&mut host, &WRITABLE),
+        check_blocking(&mut host, &observed),
         Err("a failing check gives its log, or else its summary or web address".into())
     );
 }
@@ -171,6 +207,9 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
 struct WithClosed(On, Closed);
 
 impl Harness for WithClosed {
+    fn expected_checks(&self) -> Option<Vec<ObservedRun>> {
+        self.0.expected_checks()
+    }
     fn repo(&self) -> String {
         self.0.repo()
     }
@@ -213,6 +252,26 @@ fn github_passes_the_code_host_contract_on_recorded_answers() {
         Ok(())
     );
     let radar = On {
+        expected: || {
+            [
+                ("119754241871", "secrets"),
+                ("119754241863", "docs"),
+                ("119754241848", "ink"),
+                ("119754241644", "sidecar"),
+                ("119754241492", "rust"),
+            ]
+            .into_iter()
+            .map(|(id, name)| {
+                outcome(
+                    "docs/installation-and-guide-audit",
+                    "52a2b12dd7f459d74062dfec6011b22a1f4515e9",
+                    id,
+                    name,
+                    true,
+                )
+            })
+            .collect()
+        },
         repo: "temet-ai/radar",
         pull: "46",
         mergeable: None,
@@ -221,6 +280,21 @@ fn github_passes_the_code_host_contract_on_recorded_answers() {
     assert_eq!(check(&gh, &radar), Ok(()));
     let with_closed = WithClosed(radar, closed(WATCH, &WATCH_CLOSERS, WATCH_UNMERGED));
     assert_eq!(check(&gh, &with_closed), Ok(()));
+    use ::codehost::CodeHost;
+    let both =
+        temet_work_core::work::block_on(gh.pull_observed("temet-ai/ask-kit", "20", true)).unwrap();
+    let branch = "fix/imagegen-gallery-release";
+    let head = "33329a7eac055c08d2cb90abeb2a9cac80c85587";
+    let name = "test (macos-latest, 22.x)";
+    assert!(
+        both.checks
+            .contains(&outcome(branch, head, "137710480946", name, true))
+    );
+    assert!(
+        both.checks
+            .contains(&outcome(branch, head, "137710259021", name, false))
+    );
+    assert_eq!(both.checks.len(), 8);
 }
 
 #[test]
@@ -286,6 +360,7 @@ fn gitlab_passes_the_code_host_contract_on_recorded_output() {
         Ok(())
     );
     let project = On {
+        expected: Vec::new,
         repo: REPO,
         pull: "7",
         mergeable: None,
@@ -328,6 +403,7 @@ fn local_passes_the_code_host_contract_and_counts_the_merge_it_refuses() {
         Ok(())
     );
     let reads = On {
+        expected: Vec::new,
         repo: local::fixture::PROJECT,
         pull: local::fixture::PULL,
         mergeable: None,
