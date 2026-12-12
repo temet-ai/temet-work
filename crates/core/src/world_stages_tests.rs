@@ -828,9 +828,13 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
         "pass",
         "passed sibling",
         "new head",
+        "new head while running",
         "running sibling",
         "final fix",
         "interleaved",
+        "alongside author",
+        "approve during fix",
+        "approve after fix",
     ] {
         let mut file = crate::flow::tests::PARALLEL.to_owned();
         if case == "final fix" {
@@ -840,6 +844,36 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
             file = file
                 .replace("[\"vimes\"]", "[\"vimes\", \"angua\"]")
                 .replace("[\"carrot\"]", "[\"carrot\", \"angua\"]");
+        }
+        let independent = matches!(case, "approve during fix" | "approve after fix");
+        if independent {
+            file = file.replace(
+                "name = \"review\"\nafter = \"implement\"",
+                "name = \"review\"\nafter = \"plan\"",
+            );
+        }
+        if case == "alongside author" {
+            file = r#"
+[[stage]]
+name = "plan"
+[[stage]]
+name = "security"
+after = "plan"
+reviewers = ["vimes"]
+[[stage]]
+name = "implement"
+after = "plan"
+checkout = "worktree"
+[[stage]]
+name = "review"
+after = "plan"
+reviewers = ["carrot"]
+[[stage]]
+name = "merge"
+after = ["security", "implement", "review"]
+merge = "squash"
+"#
+            .to_owned();
         }
         let mut run = Run::new(&[
             Event::LoopRulesChanged,
@@ -876,6 +910,52 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
                 },
             },
         ]);
+        if independent || case == "alongside author" {
+            assert_eq!(run.w.issues[&id].stage, Stage::Working, "{case}");
+            assert_eq!(
+                run.started
+                    .iter()
+                    .filter(|(_, r)| *r == Role::Author)
+                    .count(),
+                1,
+                "{case}"
+            );
+            assert_eq!(
+                launch_count(&run.log),
+                if independent { 1 } else { 2 },
+                "{case}"
+            );
+            assert_eq!(launch_count(&run.w.missing().start), 0, "{case}");
+            assert!(
+                run.w.waiting_on(&run.w.agents[&reviewer(&run, "review")]),
+                "{case}"
+            );
+        }
+        if case == "alongside author" {
+            assert_eq!(
+                run.w
+                    .active_stages(&id)
+                    .iter()
+                    .map(|p| p.stage.as_str())
+                    .collect::<Vec<_>>(),
+                ["security", "implement", "review"]
+            );
+            for name in ["security", "review"] {
+                let agent = reviewer(&run, name);
+                let effects = submit(&mut run, &agent, &approve);
+                assert_eq!(
+                    (merge_count(&effects), launch_count(&effects)),
+                    (0, 0),
+                    "{name}"
+                );
+                assert_eq!(run.w.issues[&id].stage, Stage::Working);
+            }
+            assert_eq!(launch_count(&run.apply(ready.clone())), 0);
+            assert_eq!(merge_count(&run.apply(pass_ci.clone())), 1);
+            replay(&run);
+            continue;
+        }
+        let original = independent.then(|| reviewer(&run, "review"));
         assert_eq!(launch_count(&run.apply(ready.clone())), 0, "{case}");
         assert_eq!(launch_count(&run.w.missing().start), 0, "{case}");
         for (stage, seat, model, effort, brief, role) in [
@@ -923,7 +1003,13 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
         let effects = run.apply(pass_ci.clone());
         assert_eq!(
             launch_count(&effects),
-            if case == "interleaved" { 4 } else { 2 },
+            if independent {
+                1
+            } else if case == "interleaved" {
+                4
+            } else {
+                2
+            },
             "{case}"
         );
         assert_eq!(merge_count(&effects), 0);
@@ -933,6 +1019,70 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
         assert_eq!(run.w.active_stages(&id).len(), 2);
         let security = reviewer(&run, "security");
         let review = reviewer(&run, "review");
+        if let Some(original) = original {
+            assert_eq!(review, original, "{case}");
+            let execution = run.w.agents[&review].execution.unwrap();
+            let mut effects = submit(&mut run, &security, &revise);
+            assert!(
+                matches!(run.w.issues[&id].stage, Stage::Fixing { .. }),
+                "{case}"
+            );
+            assert_eq!(
+                run.w.issues[&id]
+                    .review_for(Some("review"))
+                    .unwrap()
+                    .generation,
+                execution
+            );
+            effects.extend(run.w.missing().start);
+            if case == "approve during fix" {
+                let approval = submit(&mut run, &review, &approve);
+                assert_eq!((launch_count(&approval), merge_count(&approval)), (0, 0));
+                let item = &run.w.issues[&id];
+                assert!(matches!(item.stage, Stage::Fixing { .. }));
+                assert_eq!(item.fix, ["The lock sticks."]);
+                assert!(item.block_to_answer().is_some());
+                assert!(item.flow.as_ref().unwrap().completed.contains("review"));
+            }
+            replay(&run);
+            effects.extend(run.apply(ready.clone()));
+            effects.extend(run.w.missing().start);
+            assert_eq!(launch_count(&effects), 0, "{case}");
+            assert_eq!(
+                effects
+                    .iter()
+                    .filter(|e| matches!(e, Effect::StopAgent { agent } if agent == &review))
+                    .count(),
+                0,
+                "{case}"
+            );
+            if case == "approve after fix" {
+                assert_eq!(reviewer(&run, "review"), original);
+                assert_eq!(
+                    run.w.issues[&id]
+                        .review_for(Some("review"))
+                        .unwrap()
+                        .generation,
+                    execution
+                );
+                let approval = submit(&mut run, &review, &approve);
+                assert_eq!((launch_count(&approval), merge_count(&approval)), (0, 0));
+            }
+            let starts = run.apply(pass_ci.clone());
+            assert_eq!(
+                (launch_count(&starts), merge_count(&starts)),
+                (1, 0),
+                "{case}"
+            );
+            let security = reviewer(&run, "security");
+            assert_eq!(
+                merge_count(&submit(&mut run, &security, &approve)),
+                1,
+                "{case}"
+            );
+            replay(&run);
+            continue;
+        }
         if case == "interleaved" {
             run.apply(Event::AgentChanged {
                 agent: security,
@@ -964,7 +1114,7 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
             replay(&run);
             continue;
         }
-        if case != "running sibling" {
+        if !matches!(case, "running sibling" | "new head while running") {
             let effects = submit(&mut run, &review, &approve);
             assert_eq!(
                 (merge_count(&effects), launch_count(&effects)),
@@ -973,7 +1123,7 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
             );
             assert_eq!(reviewer(&run, "security"), security);
         }
-        if case == "new head" {
+        if matches!(case, "new head" | "new head while running") {
             for head in ["abc123", "def456"] {
                 run.apply(Event::PullHead {
                     issue: id.clone(),
@@ -984,6 +1134,15 @@ fn parallel_stages_follow_after_and_rewind_descendants() {
             }
             assert!(run.w.events(Some(&security), &approve).is_err());
             assert_eq!(launch_count(&run.apply(pass_ci.clone())), 2);
+            let stages = run.w.active_stages(&id);
+            assert_eq!(stages.iter().map(|p| p.round).collect::<Vec<_>>(), [1, 1]);
+            for (stage, old) in [("security", security), ("review", review)] {
+                let fresh = reviewer(&run, stage);
+                assert_ne!(
+                    run.w.agents[&fresh].execution, run.w.agents[&old].execution,
+                    "{stage}"
+                );
+            }
             replay(&run);
             continue;
         }

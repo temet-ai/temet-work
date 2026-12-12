@@ -1056,7 +1056,7 @@ fn role_parts(
             parts
         }
         Role::Reviewer => {
-            if issue.in_pre_worktree_review() {
+            if issue.active_review().is_some_and(|rev| rev.pre_worktree) {
                 let stage_name = issue
                     .active_review()
                     .map_or("plan-review", |r| r.stage.as_str());
@@ -1143,7 +1143,7 @@ fn role_parts(
         Role::Arbiter => {
             let review = matches!(issue.stage, crate::model::Stage::Arbitration { .. })
                 || issue.open_question().is_none();
-            if review && issue.in_pre_worktree_review() {
+            if review && issue.active_review().is_some_and(|rev| rev.pre_worktree) {
                 let stage_name = issue
                     .active_review()
                     .map_or("plan-review", |r| r.stage.as_str());
@@ -2259,7 +2259,7 @@ pub fn next_round_hearing(
     reads: &ReadersFolder,
 ) -> String {
     let id = &issue.id;
-    if issue.in_pre_worktree_review() {
+    if issue.active_review().is_some_and(|rev| rev.pre_worktree) {
         let stage_name = issue
             .active_review()
             .map_or("plan-review", |r| r.stage.as_str());

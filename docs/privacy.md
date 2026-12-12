@@ -21,7 +21,9 @@ of allowed moves includes the `flow:` prefix where needed to distinguish a stage
 from a loop word. The view also carries the loop state as `loop_word`. A move or milestone
 run accepts a stage name and records the resolved loop state in the event log.
 The stored issue keeps completed stage names and each concurrent review's execution,
-seats, verdicts and result note reference. The view sends each stage's column number
+seats, verdicts and result note reference. When a rewind or move follows a client
+step, the issue also keeps the step number and target stage name to count rounds.
+The view sends each stage's column number
 and direct predecessor names on the project and issue rows. It also sends the
 ordered stage names, kinds and colors from the flow file and each
 open issue's status and board column. Its stage rows include round, look, state, the

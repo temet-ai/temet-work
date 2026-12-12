@@ -299,6 +299,9 @@ pub struct FlowState {
     /// Execution round of each stage (from 1), incremented on rewind or new downstream visit.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stage_rounds: std::collections::BTreeMap<String, u8>,
+    /// Rewind and move targets by the last client step preceding the change.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub step_rewinds: std::collections::BTreeMap<u32, std::collections::BTreeSet<String>>,
     /// Review rounds already spent in each review stage for the current revision cycle.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub review_budgets: std::collections::BTreeMap<String, u8>,
@@ -428,9 +431,6 @@ impl FlowState {
         if self.review.as_ref().is_some_and(|r| !keep(r)) {
             self.review = (!self.siblings.is_empty()).then(|| self.siblings.remove(0));
         }
-        if let Some(r) = &self.review {
-            self.stage.clone_from(&r.stage);
-        }
     }
 
     pub(crate) fn enter(&mut self, name: &str) {
@@ -438,8 +438,6 @@ impl FlowState {
         self.generation = self.generation.saturating_add(1);
         let round = self.stage_rounds.entry(self.stage.clone()).or_default();
         *round = round.saturating_add(1);
-        self.review = None;
-        self.siblings.clear();
     }
 
     pub(crate) fn enter_review(
@@ -448,10 +446,13 @@ impl FlowState {
         pre_worktree: bool,
         source_note: Option<String>,
         round: u8,
+        new_round: bool,
     ) {
         self.generation = self.generation.saturating_add(1);
         let visits = self.stage_rounds.entry(stage.name.clone()).or_default();
-        *visits = visits.saturating_add(1);
+        if new_round || *visits == 0 {
+            *visits = visits.saturating_add(1);
+        }
         let review = ReviewState {
             stage: stage.name.clone(),
             generation: self.generation,
@@ -466,7 +467,6 @@ impl FlowState {
 
     pub(crate) fn push_review(&mut self, review: ReviewState) {
         if self.review.is_none() {
-            self.stage.clone_from(&review.stage);
             self.review = Some(review);
         } else {
             self.siblings.push(review);
@@ -480,7 +480,7 @@ impl FlowState {
 
     /// Whether the active review execution runs before the first worktree stage.
     pub fn in_pre_worktree_review(&self) -> bool {
-        self.review.as_ref().is_some_and(|r| r.pre_worktree)
+        self.review.is_some() && self.reviews().all(|r| r.pre_worktree)
     }
 }
 
@@ -771,8 +771,15 @@ impl Issue {
             return None;
         }
         self.reviews
-            .last()
+            .get(self.block_to_answer_index()?)
             .filter(|r| r.blocks() && r.replies.is_empty())
+    }
+
+    pub(crate) fn block_to_answer_index(&self) -> Option<usize> {
+        self.flow
+            .as_ref()
+            .and_then(|f| f.last_review.get(f.revised_by.as_ref()?).copied())
+            .or_else(|| self.reviews.len().checked_sub(1))
     }
 
     /// Whether CI failed on a commit pushed to its pull request during its
@@ -782,11 +789,28 @@ impl Issue {
         matches!(self.stage, Stage::InReview { .. }) && self.checks_ok == Some(false)
     }
 
+    pub(crate) fn in_session(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Refining | Stage::Ready | Stage::Working | Stage::Fixing { .. }
+        )
+    }
+
+    pub(crate) fn accepts_reviews(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::InReview { .. } | Stage::Arbitration { .. }
+        ) || self.in_session() && self.active_review().is_some()
+    }
+
     /// Whether the issue is currently in a pre-worktree review or its arbitration.
     pub fn in_pre_worktree_review(&self) -> bool {
-        self.flow
-            .as_ref()
-            .is_some_and(FlowState::in_pre_worktree_review)
+        !self.in_session()
+            && self.pulls.is_empty()
+            && self
+                .flow
+                .as_ref()
+                .is_some_and(FlowState::in_pre_worktree_review)
     }
 
     /// The active review state, when the issue is in a tracked flow review stage.
@@ -810,7 +834,7 @@ impl Issue {
         let Some(review) = self.review_for(stage) else {
             return std::borrow::Cow::Borrowed(self);
         };
-        if self.flow.as_ref().is_none_or(|f| f.siblings.is_empty()) {
+        if !self.in_session() && self.flow.as_ref().is_none_or(|f| f.siblings.is_empty()) {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut issue = self.clone();
@@ -819,15 +843,25 @@ impl Issue {
             .as_mut()
             .unwrap()
             .retain_reviews(|r| r.stage == review.stage);
-        issue.sync_review();
+        if issue.in_session() {
+            issue.fix.clear();
+        }
+        issue.focus_review();
         std::borrow::Cow::Owned(issue)
     }
 
     pub(crate) fn sync_review(&mut self) {
-        let Some(flow) = &self.flow else { return };
+        if !self.in_session() {
+            self.focus_review();
+        }
+    }
+
+    pub(crate) fn focus_review(&mut self) {
+        let Some(flow) = &mut self.flow else { return };
         let Some(review) = flow.review.as_ref() else {
             return;
         };
+        flow.stage.clone_from(&review.stage);
         let round = review.round;
         self.round = round;
         self.stage = if let Some(r) = flow.reviews().find(|r| r.arbitrating) {

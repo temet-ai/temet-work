@@ -2627,11 +2627,16 @@ impl World {
                 self.may_step(by, "review", Role::Reviewer, issue)?;
                 let stage = by.and_then(|id| self.agents.get(id)?.stage.as_deref());
                 let current = at(issue)?;
-                let review = self.issues[issue].review_for(stage);
-                let round = match current {
-                    Stage::InReview { round } => review.map_or(round, |r| r.round),
-                    Stage::Arbitration { .. } if review.is_some() => review.unwrap().round,
-                    other => return refuse(issue, other, "in review"),
+                let item = &self.issues[issue];
+                let review = item.review_for(stage);
+                let round = match (current, review) {
+                    (_, Some(r))
+                        if item.accepts_reviews() && (!item.in_session() || r.pre_worktree) =>
+                    {
+                        r.round
+                    }
+                    (Stage::InReview { round }, None) => round,
+                    (other, _) => return refuse(issue, other, "in review"),
                 };
                 if let Some(a) = by
                     .and_then(|by| self.agents.get(by))
@@ -3148,18 +3153,19 @@ impl World {
                 question: None,
             } => {
                 self.may_step(by, "rule", Role::Arbiter, issue)?;
-                let Stage::Arbitration { round } = at(issue)? else {
-                    return refuse(issue, at(issue)?, "with the arbiter");
+                let active_rev = self.ruling_review(issue, by);
+                let round = match (at(issue)?, active_rev) {
+                    (_, Some(rev)) if self.issues[issue].accepts_reviews() => rev.round,
+                    (Stage::Arbitration { round }, None) => round,
+                    (other, _) => return refuse(issue, other, "with the arbiter"),
                 };
                 let reason = clean(reason);
                 if reason.trim().is_empty() {
                     return Err("a ruling needs a reason".into());
                 }
-                let active_rev = self.ruling_review(issue, by);
                 if self.issues[issue].active_review().is_some() && active_rev.is_none() {
                     return Err(format!("no active arbitration for this stage of {issue}"));
                 }
-                let round = active_rev.map_or(round, |r| r.round);
                 let waive_rules = self.one_round() || active_rev.is_some();
                 let rulings = crate::model::point_rulings(&reason);
                 let approve = &if waive_rules && !rulings.is_empty() {

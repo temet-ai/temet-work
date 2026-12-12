@@ -849,6 +849,24 @@ impl World {
             .filter(|s| s.by_loop.is_none() && s.session.is_some() && !s.is_open())
     }
 
+    pub(crate) fn record_step_rewind(&mut self, issue: &IssueId, stage: &str) {
+        let previous = self
+            .steps_on(issue)
+            .rev()
+            .find(|s| s.by_loop.is_none())
+            .map(|s| s.step);
+        if let Some(previous) = previous
+            && let Some(item) = self.issues.get_mut(issue)
+        {
+            item.flow
+                .get_or_insert_with(Default::default)
+                .step_rewinds
+                .entry(previous)
+                .or_default()
+                .insert(stage.to_owned());
+        }
+    }
+
     /// What came of `step`, from what the world holds of its issue: which run of
     /// its stage it was in, whether the stage ran again, how many steps each stage ran, a person
     /// ran again, or ended lost, stopped or failed, and the loop's own counts for a loop agent.
@@ -864,7 +882,8 @@ impl World {
         let mut later_run = false;
         let flow = self.project_flow(&step.issue.project);
         let ancestors = flow.ancestors(&step.stage);
-        let descendants = flow.descendants(&step.stage);
+        let issue = self.issues.get(&step.issue);
+        let rewinds = issue.and_then(|i| i.flow.as_ref()).map(|f| &f.step_rewinds);
         let mut new_visit = true;
         for s in &all {
             if s.stage == step.stage {
@@ -873,9 +892,13 @@ impl World {
                     later_run |= this_run != 0;
                 }
                 new_visit = false;
-            } else if ancestors.contains(s.stage.as_str())
-                || descendants.contains(s.stage.as_str())
-                || flow.stage_by_name(&step.stage).is_none()
+            } else if ancestors.contains(s.stage.as_str()) {
+                new_visit = true;
+            }
+            if let Some(targets) = rewinds.and_then(|r| r.get(&s.step))
+                && targets
+                    .iter()
+                    .any(|target| target == &step.stage || ancestors.contains(target.as_str()))
             {
                 new_visit = true;
             }
@@ -887,7 +910,6 @@ impl World {
         for s in &all {
             *stages.entry(s.stage.clone()).or_insert(0u32) += 1;
         }
-        let issue = self.issues.get(&step.issue);
         crate::model::StepOutcome {
             issue: step.issue.clone(),
             step: step.step,

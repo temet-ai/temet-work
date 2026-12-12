@@ -570,10 +570,11 @@ impl Flow {
         self.stages.iter().find(|s| s.name == name)
     }
 
-    /// Whether `stage_name` appears before the first worktree session stage.
+    /// Whether the stage can run without the worktree session's result.
     pub fn is_pre_worktree(&self, stage_name: &str) -> bool {
-        self.author_index()
-            .is_some_and(|a| self.stage_index(stage_name).is_some_and(|i| i < a))
+        self.stage_of(Step::Author).is_some_and(|author| {
+            author.name != stage_name && !self.ancestors(stage_name).contains(author.name.as_str())
+        })
     }
 
     /// Every review stage executed by this flow, before or after the worktree stage.
@@ -659,13 +660,12 @@ impl Flow {
         state
             .completed
             .retain(|name| !downstream.contains(name.as_str()));
-        state.retain_reviews(|_| false);
+        state.retain_reviews(|r| !downstream.contains(r.stage.as_str()));
         state.waived_reviews.clear();
         self.activate_reviews(state, false);
     }
 
-    pub(crate) fn activate_reviews(&self, state: &mut crate::model::FlowState, pre: bool) {
-        let author = self.author_index().unwrap_or(self.stages.len());
+    pub(crate) fn activate_reviews(&self, state: &mut crate::model::FlowState, new_round: bool) {
         let mut active: BTreeMap<_, _> = state
             .review
             .take()
@@ -673,13 +673,12 @@ impl Flow {
             .chain(state.siblings.drain(..))
             .map(|r| (r.stage.clone(), r))
             .collect();
-        for (index, stage) in self.stages.iter().enumerate() {
+        for stage in &self.stages {
             if let Some(review) = active.remove(&stage.name) {
                 state.push_review(review);
                 continue;
             }
-            if (index < author) != pre
-                || state.completed.contains(&stage.name)
+            if state.completed.contains(&stage.name)
                 || !stage.after.iter().all(|p| state.completed.contains(p))
             {
                 continue;
@@ -693,7 +692,13 @@ impl Flow {
                     .copied()
                     .unwrap_or(0)
                     .saturating_add(1);
-                state.enter_review(stage, pre, self.source_note(state, &stage.name), round);
+                state.enter_review(
+                    stage,
+                    self.is_pre_worktree(&stage.name),
+                    self.source_note(state, &stage.name),
+                    round,
+                    new_round,
+                );
             }
         }
     }
@@ -994,25 +999,27 @@ impl World {
         let Some(i) = self.issues.get(id) else {
             return Vec::new();
         };
+        let mut places: Vec<_> = self.place(i).into_iter().collect();
         if let Some(flow) = &i.flow
+            && i.accepts_reviews()
             && flow.review.is_some()
-            && matches!(
-                i.stage,
-                LoopStage::InReview { .. } | LoopStage::Arbitration { .. }
-            )
         {
-            return flow
-                .reviews()
-                .map(|rev| Place {
-                    stage: rev.stage.clone(),
-                    kind: Kind::Review,
-                    round: flow.stage_rounds.get(&rev.stage).copied().unwrap_or(1),
-                    waiting: false,
-                    with_arbiter: rev.arbitrating,
-                })
-                .collect();
+            if !i.in_session() {
+                places.clear();
+            }
+            places.extend(flow.reviews().map(|rev| Place {
+                stage: rev.stage.clone(),
+                kind: Kind::Review,
+                round: flow.stage_rounds.get(&rev.stage).copied().unwrap_or(1),
+                waiting: false,
+                with_arbiter: rev.arbitrating,
+            }));
+            if i.in_session() {
+                let def = self.project_flow(&id.project);
+                places.sort_by_key(|p| def.stage_index(&p.stage));
+            }
         }
-        self.place(i).into_iter().collect()
+        places
     }
 
     fn own_flow(&self, project: &ProjectId) -> Option<Flow> {

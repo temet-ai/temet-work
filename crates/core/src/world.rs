@@ -1243,14 +1243,15 @@ impl World {
                 {
                     if *role == Role::Reviewer {
                         i.revised_from.clear();
-                        let ready = i.in_pre_worktree_review() || i.checks_ok == Some(true);
+                        let ready = i.checks_ok == Some(true);
                         if let Some(rev) = i
                             .flow
                             .as_mut()
                             .and_then(|f| f.review_mut(stage_name.as_deref()?))
                             && let Some(seat_name) = seat.as_ref()
                         {
-                            rev.seat_state.entry(seat_name.clone()).or_default().told = ready;
+                            rev.seat_state.entry(seat_name.clone()).or_default().told =
+                                rev.pre_worktree || ready;
                             i.sync_review();
                         } else {
                             i.told = ready;
@@ -1774,7 +1775,9 @@ impl World {
                     .and_then(|i| self.repos_of(i).into_iter().next());
                 if let Some(i) = self.issues.get_mut(issue) {
                     if i.block_to_answer().is_some()
-                        && let Some(r) = i.reviews.last_mut()
+                        && let Some(r) = i
+                            .block_to_answer_index()
+                            .and_then(|index| i.reviews.get_mut(index))
                     {
                         r.replies.extend(replies.iter().cloned());
                     }
@@ -1810,7 +1813,7 @@ impl World {
                             let downstream = flow_def.descendants(&author.name);
                             flow.completed
                                 .retain(|name| !downstream.contains(name.as_str()));
-                            flow.retain_reviews(|_| false);
+                            flow.retain_reviews(|r| !downstream.contains(r.stage.as_str()));
                             flow.completed.extend(
                                 flow_def
                                     .ancestors(&author.name)
@@ -1819,8 +1822,9 @@ impl World {
                             );
                             flow.completed.insert(author.name.clone());
                             flow.revised_by = None;
-                            flow_def.activate_reviews(flow, false);
+                            flow_def.activate_reviews(flow, true);
                             if let Some(r) = &flow.review {
+                                flow.stage.clone_from(&r.stage);
                                 round = r.round;
                             } else {
                                 i.review_waived = reviewed
@@ -1831,7 +1835,7 @@ impl World {
                         }
                         i.stage = Stage::InReview { round };
                         i.round = round;
-                        i.review_ok = i.review_waived || !reviewed;
+                        i.review_ok = i.review_waived || !reviewed && i.active_review().is_none();
                         if let Some(flow) = &i.flow
                             && let Some(merge) = flow_def.merge_stage()
                             && !merge.after.iter().all(|s| flow.completed.contains(s))
@@ -2075,7 +2079,7 @@ impl World {
                 }
                 if let DecisionKind::Ruling { approve } = decision.kind
                     && let Some(i) = self.issues.get(&decision.issue)
-                    && matches!(i.stage, Stage::Arbitration { .. })
+                    && i.accepts_reviews()
                     && let Some(rev) = self.ruling_review(&decision.issue, Some(&decision.by))
                 {
                     let round = rev.round;
@@ -2526,11 +2530,11 @@ impl World {
                         (i.stage, moved)
                     {
                         if let (Some(flow), Some(def)) = (&mut i.flow, &reopen)
-                            && (flow.reviews().any(|r| r.arbitrating)
-                                || def.executed_review_stages().iter().any(|s| {
-                                    !def.is_pre_worktree(&s.name)
-                                        && flow.completed.contains(&s.name)
-                                }))
+                            && (flow.reviews().any(|r| {
+                                !r.pre_worktree && (r.arbitrating || def.has_parallel_stages())
+                            }) || def.executed_review_stages().iter().any(|s| {
+                                !def.is_pre_worktree(&s.name) && flow.completed.contains(&s.name)
+                            }))
                         {
                             def.restart_reviews(flow);
                             i.review_waived = false;
@@ -2556,6 +2560,9 @@ impl World {
                         let round = i.round.max(1).saturating_add(1);
                         if let (Some(flow), Some(def)) = (&mut i.flow, &reopen) {
                             def.restart_reviews(flow);
+                            if let Some(first) = &flow.review {
+                                flow.stage.clone_from(&first.stage);
+                            }
                             for rev in flow.reviews_mut() {
                                 rev.round = round;
                             }
@@ -3434,7 +3441,7 @@ impl World {
             (Stage::InReview { .. }, Role::Author) if i.fixing_in_review() => {
                 i.told || !self.paused(i)
             }
-            (Stage::Arbitration { .. }, Role::Arbiter) => {
+            (_, Role::Arbiter) if i.accepts_reviews() => {
                 !i.review_ok
                     && !self.decisions.values().any(|d| {
                         d.issue == i.id
@@ -3442,14 +3449,14 @@ impl World {
                             && matches!(d.kind, DecisionKind::Ruling { .. })
                     })
             }
-            (Stage::InReview { .. } | Stage::Arbitration { .. }, Role::Reviewer) => {
+            (_, Role::Reviewer) if i.accepts_reviews() => {
                 if let Some(rev) = i.review_for(agent.stage.as_deref()) {
                     let seat = agent.seat.as_deref();
                     if seat.is_some_and(|s| rev.seat_done(s)) || rev.arbitrating {
                         return false;
                     }
                     let told = seat.map_or(i.told, |s| rev.seat_told(s));
-                    return !i.fixing_in_review() && told && !i.review_ok;
+                    return (rev.pre_worktree || !i.fixing_in_review()) && told && !i.review_ok;
                 }
                 i.to_tell() == Some(Role::Reviewer) && i.told && !i.review_ok
             }
@@ -3482,7 +3489,7 @@ impl World {
                         .is_some_and(|s| rev.seats.iter().any(|r| r == s))
             }),
             Role::Arbiter => {
-                matches!(i.stage, Stage::Arbitration { .. })
+                i.accepts_reviews()
                     && i.review_for(agent.stage.as_deref()).is_some_and(|rev| {
                         rev.arbitrating
                             && rev.generation == exec
@@ -3491,7 +3498,7 @@ impl World {
             }
             Role::Refiner => i.stage == Stage::Refining && flow.generation == exec,
             Role::Author => {
-                !flow.in_pre_worktree_review()
+                !i.in_pre_worktree_review()
                     && i.stage != Stage::Refining
                     && agent
                         .held
@@ -3563,10 +3570,10 @@ impl World {
         issue: &IssueId,
         available: impl Fn(&str, u32, &str) -> bool,
     ) -> Option<(String, u32, String)> {
-        self.issues
-            .get(issue)?
-            .active_reviews()
-            .filter(|r| !r.arbitrating)
+        let i = self.issues.get(issue)?;
+        let plan_only = i.checks_ok != Some(true) && i.active_reviews().any(|r| r.pre_worktree);
+        i.active_reviews()
+            .filter(|r| !r.arbitrating && (!plan_only || r.pre_worktree))
             .find_map(|rev| {
                 rev.seats
                     .iter()
@@ -3715,9 +3722,8 @@ impl World {
             let Some(group) = i.group.clone() else {
                 continue;
             };
-            if matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
+            if i.accepts_reviews()
                 && !i.review_ok
-                && !i.fixing_in_review()
                 && i.open_question().is_none()
                 && i.active_review().is_some()
             {
@@ -3799,7 +3805,9 @@ impl World {
                         }
                     }
                 }
-                continue;
+                if !i.in_session() && !i.fixing_in_review() {
+                    continue;
+                }
             }
             let (role, effect) = match i.stage {
                 stage
@@ -4460,13 +4468,15 @@ impl World {
         let arbiter_running = self
             .running_for(issue_id, Role::Arbiter, Some(stage), None)
             .is_some();
+        let in_session = self.issues.get(issue_id).is_some_and(Issue::in_session);
         let mut passed = false;
         let mut rewind_args: Option<(String, u8, Vec<String>)> = None;
         if let Some(i) = self.issues.get_mut(issue_id)
-            && matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
+            && i.accepts_reviews()
             && !i.review_ok
             && let Some(flow) = i.flow.as_mut()
             && let Some(rev) = flow.review_mut(stage)
+            && (!in_session || rev.pre_worktree)
             && rev.generation == generation
             && rev.round == round
             && !rev.arbitrating
@@ -4534,7 +4544,9 @@ impl World {
                 if disputed || round >= cap {
                     if let Some(group) = i.group.clone() {
                         rev.arbitrating = true;
-                        i.stage = Stage::Arbitration { round };
+                        if !in_session {
+                            i.stage = Stage::Arbitration { round };
+                        }
                         if !arbiter_running {
                             out.push(Effect::StartAgent {
                                 group,
@@ -4620,31 +4632,30 @@ impl World {
         let Some(i) = self.issues.get_mut(id) else {
             return;
         };
+        let alongside_session = i.in_session() && i.review_for(Some(stage)).is_some();
         let Some(flow) = i.flow.as_mut() else { return };
         flow.completed.insert(stage.to_owned());
         flow.retain_reviews(|r| r.stage != stage);
         flow.review_budgets.remove(stage);
-        flow.revised_by = None;
-        i.fix.clear();
-        let pre = def.is_pre_worktree(stage);
         let previous = flow.generation;
-        def.activate_reviews(flow, pre);
-        if flow.review.is_some() {
-            if (pre || i.checks_ok == Some(true))
-                && let Some(group) = &i.group
-            {
-                for rev in flow.reviews().filter(|r| r.generation > previous) {
-                    out.extend(rev.seats.iter().map(|_| Effect::StartAgent {
-                        group: group.clone(),
-                        role: Role::Reviewer,
-                        issue: id.clone(),
-                        folder: None,
-                    }));
-                }
+        def.activate_reviews(flow, true);
+        if let Some(group) = &i.group {
+            for rev in flow.reviews().filter(|r| {
+                r.generation > previous && (r.pre_worktree || i.checks_ok == Some(true))
+            }) {
+                out.extend(rev.seats.iter().map(|_| Effect::StartAgent {
+                    group: group.clone(),
+                    role: Role::Reviewer,
+                    issue: id.clone(),
+                    folder: None,
+                }));
             }
-            i.sync_review();
+        }
+        if alongside_session {
             return;
         }
+        flow.revised_by = None;
+        i.fix.clear();
         i.told = false;
         if let Some(next) = def.stages.iter().find(|s| {
             s.kind == crate::flow::Kind::Session
@@ -4658,6 +4669,10 @@ impl World {
             } else {
                 Stage::Refining
             };
+            return;
+        }
+        if flow.review.is_some() {
+            i.focus_review();
             return;
         }
         if def
@@ -4684,6 +4699,7 @@ impl World {
         let Some(target) = flow_def.revise_target(from_review_stage).cloned() else {
             return;
         };
+        self.record_step_rewind(issue_id, &target.name);
         let descendants = flow_def.descendants(&target.name);
         let person = self.person_merges(issue_id);
         let target_pre = flow_def.is_pre_worktree(&target.name);
@@ -4749,7 +4765,6 @@ impl World {
 
         match target.kind {
             crate::flow::Kind::Session if target_pre => {
-                flow.review = None;
                 i.stage = Stage::Refining;
                 i.review_ok = false;
                 i.review_waived = false;
@@ -4780,7 +4795,8 @@ impl World {
                 let source_note = flow_def.source_note(flow, &target.name);
                 let rev_round = 1;
                 flow.review_budgets.remove(&target.name);
-                flow.enter_review(&target, target_pre, source_note, rev_round);
+                flow.enter_review(&target, target_pre, source_note, rev_round, true);
+                flow.stage.clone_from(&target.name);
                 i.stage = Stage::InReview { round: rev_round };
                 i.round = rev_round;
                 i.review_ok = false;
@@ -5005,6 +5021,7 @@ impl World {
             .flow
             .iter_mut()
             .flat_map(crate::model::FlowState::reviews_mut)
+            .filter(|rev| !rev.pre_worktree)
         {
             rev.seat_state.clear();
             rev.block_points.clear();

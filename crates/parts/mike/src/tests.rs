@@ -295,14 +295,13 @@ fn at_most_four_reads_run_at_once() {
     assert_eq!(fake.requests(), 15);
 }
 
-/// plan, plan-review, plan, plan-review and implement on ankh#1, each a
-/// minute apart and ended; the plans in sessions.
+/// Runs each plan review in its own session, with a new plan between them.
 fn plan_twice(host: &mut Host) {
     let stages = [
-        ("plan", Some(SESSION)),
-        ("plan-review", None),
-        ("plan", Some(OTHER)),
-        ("plan-review", None),
+        ("plan", None),
+        ("plan-review", Some(SESSION)),
+        ("plan", None),
+        ("plan-review", Some(OTHER)),
         ("implement", None),
     ];
     for (n, (stage, session)) in (1..).zip(stages) {
@@ -324,8 +323,8 @@ fn a_step_outcome_is_posted_under_its_session_when_its_issue_is_done() {
     let posted = fake.posted();
     let sessions: Vec<&str> = posted.iter().map(|(s, _)| s.as_str()).collect();
     assert_eq!(sessions, [SESSION, OTHER]);
-    let (first, third) = (&posted[0].1, &posted[1].1);
-    assert_eq!((first.step, first.stage_round), (1, 1));
+    let (first, second) = (&posted[0].1, &posted[1].1);
+    assert_eq!((first.step, first.stage_round), (2, 1));
     assert!(first.stage_ran_again);
     assert_eq!(
         first.stages,
@@ -334,14 +333,14 @@ fn a_step_outcome_is_posted_under_its_session_when_its_issue_is_done() {
             .into()
     );
     assert_eq!(first.loop_counts, None);
-    assert_eq!((third.step, third.stage_round), (3, 2));
-    assert!(!third.stage_ran_again);
-    assert_eq!(third.loop_counts, None);
-    for n in [1, 3] {
+    assert_eq!((second.step, second.stage_round), (4, 2));
+    assert!(!second.stage_ran_again);
+    assert_eq!(second.loop_counts, None);
+    for n in [2, 4] {
         let sent = kept(&host, n).outcome_sent.expect("sent");
         assert_eq!((sent.at_ms, sent.failed), (open + 1, None));
     }
-    assert_eq!(kept(&host, 2).outcome_sent, None);
+    assert_eq!(kept(&host, 1).outcome_sent, None);
 
     host.advance(open + 2).expect("advanced");
     assert_eq!(fake.posted().len(), 2);

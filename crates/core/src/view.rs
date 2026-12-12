@@ -1330,9 +1330,7 @@ fn stage_rows(
         .enumerate()
         .map(|(n, stage)| {
             let review_state = i.review_for(Some(&stage.name));
-            let active = at == Some(n)
-                || (review_state.is_some()
-                    && matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. }));
+            let active = at == Some(n) || (review_state.is_some() && i.accepts_reviews());
             let done = i.stage == Stage::Done
                 || i.flow.as_ref().map_or_else(
                     || at.is_some_and(|at| n < at),
