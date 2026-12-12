@@ -215,7 +215,9 @@ A resumed session that ends again within five minutes of starting is not resumed
 program, as always, and, when the runtime resumes sessions, the program that resumes it and the
 check that must pass first (`ResumeRun::Try`): `claude --resume ID --permission-mode P [--model
 M] [--effort E] MESSAGE`, or `codex resume <permission flags> [--model M] [-c
-model_reasoning_effort=E] ID MESSAGE`. Gemini CLI and opencode resume nothing by id, and their
+model_reasoning_effort=E] -c tui.terminal_title=… ID MESSAGE`. New and resumed Codex sessions
+show the thread title, project name and run state in the terminal title. The title stays
+still while the agent works. Gemini CLI and opencode resume nothing by id, and their
 agents start fresh (`ResumeRun::Skipped`). The runner part runs the check, `temet-work
 has-session RUNTIME FOLDER ID`, on the agent's machine after the trust step, and starts the
 resumed program when it passes and the fresh one when it does not, in the same piece of work; it
@@ -606,7 +608,9 @@ I/O elsewhere. Everything reaches it through one bounded inbox:
 - a request from the socket, from a thread per connection;
 - the work a part asked for, coming back;
 - a wake from a part's service that has news, such as herdr-core reporting a terminal's new
-  state (`Wake`).
+  state (`Wake`). The Herdr runner wakes the loop for a terminal update, a replacement
+  list (including an empty one) or a disconnect. Title changes leave the loop asleep.
+  A label change updates the labels used by the next terminal update.
 - the configuration file's text, read by the thread that watches the file once its watch
   is in place and again each time the file is saved (`Config`); the loop applies only what
   differs from the text it last applied (`config::prepare`).

@@ -1,6 +1,6 @@
-//! Codex sessions: `codex --approve-for-me [--model M] [-c
-//! model_reasoning_effort=E] TASK` starts an interactive session with the task as
-//! its first prompt, and [`Codex::usage`] reads its context and usage ([`usage`]).
+//! Codex sessions start with the task as their first prompt and a terminal title
+//! showing the thread, project and run state. [`Codex::usage`] reads their
+//! context and usage ([`usage`]).
 
 use std::path::Path;
 
@@ -77,6 +77,8 @@ impl Codex {
             argv.push("-c".into());
             argv.push(format!("model_reasoning_effort={effort}"));
         }
+        argv.push("-c".into());
+        argv.push(r#"tui.terminal_title=["thread-title","project-name","run-state"]"#.into());
         argv.push(brief.task.clone());
         argv
     }
@@ -134,9 +136,8 @@ impl Harness for Codex {
         usage::session_id(&usage::find(&usage::home()?, session)?)
     }
 
-    /// `codex resume <permission flags> [--model M] [-c
-    /// model_reasoning_effort=E] ID MESSAGE`: the lost agent's session, carried
-    /// on with the message as its next prompt.
+    /// The lost agent's session with the same launch options and the
+    /// message as its next prompt.
     fn resume_program(&self, brief: &Brief, resume: &::harness::Resume) -> Option<Program> {
         let mut argv = Self::argv(&Brief {
             task: resume.message.clone(),
@@ -477,6 +478,8 @@ mod tests {
     use super::*;
     use ::harness::{IssueId, Role, passed_on_from};
 
+    const TITLE: &str = r#"tui.terminal_title=["thread-title","project-name","run-state"]"#;
+
     fn brief() -> Brief {
         Brief {
             role: Role::Author,
@@ -498,12 +501,20 @@ mod tests {
         let mut brief = brief();
         assert_eq!(
             Codex.program(&brief).argv,
-            ["codex", "--approve-for-me", "do it"]
+            ["codex", "--approve-for-me", "-c", TITLE, "do it"]
         );
         brief.model = Some("gpt-x".into());
         assert_eq!(
             Codex.program(&brief).argv,
-            ["codex", "--approve-for-me", "--model", "gpt-x", "do it"]
+            [
+                "codex",
+                "--approve-for-me",
+                "--model",
+                "gpt-x",
+                "-c",
+                TITLE,
+                "do it"
+            ]
         );
     }
 
@@ -523,6 +534,8 @@ mod tests {
                 "gpt-5-codex",
                 "-c",
                 "model_reasoning_effort=minimal",
+                "-c",
+                TITLE,
                 "do it"
             ]
         );
@@ -547,7 +560,7 @@ mod tests {
                 })
                 .argv
         };
-        assert_eq!(argv("default"), ["codex", "do it"]);
+        assert_eq!(argv("default"), ["codex", "-c", TITLE, "do it"]);
         assert_eq!(
             argv("acceptEdits"),
             [
@@ -556,6 +569,8 @@ mod tests {
                 "workspace-write",
                 "--ask-for-approval",
                 "on-request",
+                "-c",
+                TITLE,
                 "do it"
             ]
         );
@@ -567,10 +582,15 @@ mod tests {
                 "read-only",
                 "--ask-for-approval",
                 "never",
+                "-c",
+                TITLE,
                 "do it"
             ]
         );
-        assert_eq!(argv("auto"), ["codex", "--approve-for-me", "do it"]);
+        assert_eq!(
+            argv("auto"),
+            ["codex", "--approve-for-me", "-c", TITLE, "do it"]
+        );
         assert_eq!(
             argv("dontAsk"),
             [
@@ -579,6 +599,8 @@ mod tests {
                 "workspace-write",
                 "--ask-for-approval",
                 "never",
+                "-c",
+                TITLE,
                 "do it"
             ]
         );
@@ -587,6 +609,8 @@ mod tests {
             [
                 "codex",
                 "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+                TITLE,
                 "do it"
             ]
         );
@@ -648,6 +672,8 @@ mod tests {
                 "gpt-5-codex",
                 "-c",
                 "model_reasoning_effort=high",
+                "-c",
+                TITLE,
                 SESSION,
                 "carry on"
             ]
