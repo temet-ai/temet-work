@@ -2329,7 +2329,9 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
             let mut issue = issue.clone();
             issue.id = format!("{id}#{key}");
             issue.title = format!("Count the lamps of {id} lane {key}");
-            issue.waits = issue.waits.map(|why| why.replace("district-00", &id));
+            for wait in &mut issue.waits {
+                wait.words = wait.words.replace("district-00", &id);
+            }
             view.issues.push(issue);
         }
     }

@@ -196,7 +196,7 @@ impl CommandProgress {
 }
 
 /// An open issue as a followed project sends it: the view's issue with its notes, messages,
-/// reviews, checks, person checks and use left out.
+/// reviews, checks, dependency chain, person checks and use left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueLine {
     /// The issue, those fields empty.
@@ -213,6 +213,9 @@ pub struct IssueDetail {
     /// The revision of the issue shown here.
     #[serde(default)]
     pub version: u64,
+    /// Its open dependencies and their stages, nearest first.
+    #[serde(default)]
+    pub dependency_chain: Vec<crate::view::Dependency>,
     /// The effective settings for its stage roles.
     #[serde(default)]
     pub choices: Vec<crate::role_choice::RoleChoice>,
@@ -352,6 +355,7 @@ impl Snapshot {
                 .collect();
             put(Item::Detail(Box::new(IssueDetail {
                 version: issue.version,
+                dependency_chain: issue.dependency_chain.clone(),
                 id: issue.id.clone(),
                 stages: issue.stages.clone(),
                 choices: issue.choices.clone(),
@@ -370,6 +374,7 @@ impl Snapshot {
                 open: own.iter().filter(|d| open(d)).count(),
                 issue: Issue {
                     stages: Vec::new(),
+                    dependency_chain: Vec::new(),
                     choices: Vec::new(),
                     offers: Vec::new(),
                     notes: Vec::new(),
@@ -499,6 +504,7 @@ impl Snapshot {
                     let mut issue = line.issue.clone();
                     if let Some(Item::Detail(d)) = self.items.get(&Key::Detail(issue.id.clone())) {
                         issue.stages = d.stages.clone();
+                        issue.dependency_chain = d.dependency_chain.clone();
                         issue.notes = d.notes.clone();
                         issue.steps = d.steps.clone();
                         issue.messages = d.messages.clone();
@@ -571,7 +577,9 @@ fn thin(at: &AtWork) -> Issue {
         stopped: at.stopped.clone(),
         stopped_since: None,
         assignable: Vec::new(),
-        waits: None,
+        waits: Vec::new(),
+        open_blockers: Vec::new(),
+        dependency_chain: Vec::new(),
         notes: Vec::new(),
         steps: Vec::new(),
         used: Vec::new(),

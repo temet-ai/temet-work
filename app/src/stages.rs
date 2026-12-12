@@ -87,7 +87,14 @@ impl CardIssue {
             stages: issue.stages.clone(),
             round: issue.round,
             updated_ms: issue.updated_ms,
-            waits: issue.waits.clone(),
+            waits: (!issue.waits.is_empty()).then(|| {
+                issue
+                    .waits
+                    .iter()
+                    .map(|wait| wait.words.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }),
             reviews: issue.reviews.clone(),
             notes: issue.notes.clone(),
             pull: issue.pulls.last().map(|p| CardPull {

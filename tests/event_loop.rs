@@ -654,8 +654,10 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
         panic!("{line}")
     };
     assert!(
-        matches!(changes.as_slice(), [Change::Put(Item::Daemon(d))] if d.held),
-        "only the hold changed: {changes:?}"
+        matches!(changes.as_slice(), [Change::Put(Item::Daemon(d)), Change::Put(Item::Issue(row))]
+            if d.held && row.issue.id == "ankh#12"
+                && row.issue.waits.iter().any(|w| w.kind == temet_work_core::view::WaitKind::Held)),
+        "the hold changed the daemon and the followed issue's waits: {changes:?}"
     );
     assert_eq!(line_within(&mut follower, QUIET), None);
     assert_eq!(line_within(&mut whole, QUIET), None);

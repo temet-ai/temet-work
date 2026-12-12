@@ -921,27 +921,35 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
     }
 }
 
+pub(crate) fn unlisted_reason(group: &GroupId, unlisted: &Unlisted) -> String {
+    match unlisted {
+        Unlisted::Project(p) => format!("{p} is not a project of {group}"),
+        Unlisted::Area(a) => format!("{a} is not an area of {group}"),
+        Unlisted::Milestone(m) => format!("{m} is not a milestone of {group}"),
+        Unlisted::NoMilestone => "it has no milestone".to_string(),
+    }
+}
+
+fn through_issues(through: &[IssueId]) -> String {
+    let through: Vec<String> = through.iter().map(ToString::to_string).collect();
+    match through.split_last() {
+        None => String::new(),
+        Some((only, [])) => format!(" through {only}"),
+        Some((last, rest)) => format!(" through {} and {last}", rest.join(", ")),
+    }
+}
+
 /// Why a ready issue waits, after its key: `waiting on klatch#5, never synced`.
-fn start_wait(w: &StartWait) -> String {
+pub(crate) fn start_wait(w: &StartWait) -> String {
     let group = &w.group;
     let (on, through, hold) = match &w.why {
         Why::OutOfScope(unlisted) => {
-            let what = match unlisted {
-                Unlisted::Project(p) => format!("{p} is not a project of {group}"),
-                Unlisted::Area(a) => format!("{a} is not an area of {group}"),
-                Unlisted::Milestone(m) => format!("{m} is not a milestone of {group}"),
-                Unlisted::NoMilestone => "it has no milestone".to_string(),
-            };
+            let what = unlisted_reason(group, unlisted);
             return format!("waiting, out of scope ({what})");
         }
         Why::On { on, through, hold } => (on, through, hold),
     };
-    let through: Vec<String> = through.iter().map(ToString::to_string).collect();
-    let through = match through.split_last() {
-        None => String::new(),
-        Some((only, [])) => format!(" through {only}"),
-        Some((last, rest)) => format!(" through {} and {last}", rest.join(", ")),
-    };
+    let through = through_issues(through);
     let why = match hold {
         Hold::NeverSynced => "never synced".to_string(),
         Hold::OutOfScope(None) => "out of scope (no group covers it)".to_string(),

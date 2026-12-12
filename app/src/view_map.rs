@@ -707,7 +707,7 @@ pub fn issue_status(view: &View, issue: &Issue) -> IssueStatus {
     status_of(StatusFacts {
         needs_you: blocked,
         agent: running_on(view, &issue.id).next().is_some(),
-        waits: issue.waits.is_some()
+        waits: !issue.waits.is_empty()
             || issue
                 .depends_on
                 .iter()
