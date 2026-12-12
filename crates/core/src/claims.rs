@@ -197,18 +197,25 @@ impl World {
     /// daemon now holds: an issue's agents once that issue's claim moved, and
     /// those on no issue once the global claim did.
     pub fn let_go(&self) -> Vec<Effect> {
-        let Some(claims) = &self.claims else {
+        if self.claims.is_none() {
             return Vec::new();
-        };
+        }
         self.agents
             .values()
-            .filter(|a| a.state != crate::model::AgentState::Ended)
-            .filter(|a| claims.others.contains_key(&self.agent_stream(&a.id)))
-            .filter(|a| Self::started_by(claims, a))
+            .filter(|a| self.must_let_go(a))
             .map(|a| Effect::StopAgent {
                 agent: a.id.clone(),
             })
             .collect()
+    }
+
+    /// Whether this daemon must stop its own live agent after another daemon took the stream.
+    pub fn must_let_go(&self, agent: &crate::model::Agent) -> bool {
+        agent.state != crate::model::AgentState::Ended
+            && self.claims.as_ref().is_some_and(|claims| {
+                claims.others.contains_key(&self.agent_stream(&agent.id))
+                    && Self::started_by(claims, agent)
+            })
     }
 
     /// Whether the daemon of `claims` gave `agent` its id

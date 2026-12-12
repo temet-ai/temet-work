@@ -719,6 +719,7 @@ fn with_no_settings_every_value_is_the_one_the_code_had() {
         w.setting_count(&issue, Some(Role::Reviewer), "review_requests"),
         None
     );
+    assert_eq!(number("unpushed_wait"), 30);
     assert_eq!(number("sync_every"), 60);
     assert_eq!(number("ci_every"), 30);
     assert!(w.setting_flag(&issue, None, "ci"));
@@ -741,6 +742,14 @@ fn with_no_settings_every_value_is_the_one_the_code_had() {
         (None, "auto")
     );
     let mut w = w;
+    for (scope, minutes) in [
+        (Scope::Global, 5),
+        (Scope::Project(ProjectId::new("ankh")), 10),
+        (Scope::Task(issue.clone()), 0),
+    ] {
+        set(&mut w, scope, None, "unpushed_wait", Value::Number(minutes));
+        assert_eq!(w.setting_number(&issue, None, "unpushed_wait"), minutes);
+    }
     for round in 1..3 {
         let sent = blocked(&mut w, &issue, round);
         assert!(sent.iter().any(|e| matches!(e, Effect::RequestFix { .. })));

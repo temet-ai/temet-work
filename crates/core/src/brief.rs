@@ -63,6 +63,14 @@ fn marked(text: impl std::fmt::Display) -> String {
     format!("{MARKER} {text}")
 }
 
+/// The one request to preserve local work before an automatic stop.
+pub fn before_author_stop(issue: &IssueId, reason: &str, minutes: u64) -> String {
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    marked(format!(
+        "Your work on {issue} still has {reason}. Commit and push your changes now so the next author can continue. This session will stop once the work is pushed or in {minutes} {unit}."
+    ))
+}
+
 /// [`fit::laid_out_spans`] with [`MARKER`] first, counted in the limit.
 fn laid_out_spans(mut parts: Vec<Part>) -> (String, Vec<crate::variants::Span>) {
     parts.insert(0, Part::Whole(format!("{MARKER} ")));

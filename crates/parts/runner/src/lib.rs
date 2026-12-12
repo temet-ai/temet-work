@@ -39,6 +39,7 @@ pub mod prepare;
 pub mod rebase;
 pub mod stage_check;
 mod stage_run;
+pub mod unpushed;
 pub mod wire;
 
 /// What the daemon types into an agent whose turn ended on a usage limit, once
@@ -452,6 +453,7 @@ struct Count {
     /// When the stop after the last reminder last failed. It is tried again
     /// after a growing delay beginning at [`STOP_AGAIN_MS`].
     last_try_ms: Option<u64>,
+    checked_checkout: bool,
     stop_failures: u32,
     /// Why that try failed.
     refusal: Option<RunnerError>,
@@ -569,6 +571,10 @@ enum Called {
     },
     StageWork {
         key: stage_check::Key,
+        result: Result<String, RunnerError>,
+    },
+    Unpushed {
+        agent: AgentId,
         result: Result<String, RunnerError>,
     },
     MergeCheck {
@@ -839,6 +845,8 @@ pub struct Runners {
     started_here: BTreeSet<String>,
     /// The reminder count of each idle or errored agent its issue waits on.
     counts: BTreeMap<String, Count>,
+    unpushed: BTreeMap<String, unpushed::Wait>,
+    turns: BTreeMap<String, u64>,
     /// What each agent's issue had moved to when the agent was last reminded.
     reminded: BTreeMap<String, Reminded>,
     /// Whether each agent whose terminal has reported to this daemon is past
@@ -1300,6 +1308,18 @@ impl Runners {
     ) -> Option<Work> {
         let issue = a.issue.as_ref();
         let agent = &a.id.0;
+        if self.unpushed.contains_key(agent) || self.stopping.contains(agent) {
+            if let Some(count) = before {
+                self.counts.insert(agent.clone(), count);
+            }
+            return None;
+        }
+        if before
+            .as_ref()
+            .is_some_and(|c| c.checked_checkout && c.last_try_ms.is_some())
+        {
+            return self.stop_reminded(world, a, before?, now_ms, next);
+        }
         let read = self.reading.contains_key(agent);
         let errored = AgentState::Errored {
             line: String::new(),
@@ -1342,6 +1362,7 @@ impl Runners {
                 starting,
                 never_worked: false,
                 last_try_ms: None,
+                checked_checkout: false,
                 stop_failures: 0,
                 refusal: None,
                 may_have_stopped: false,
@@ -1403,10 +1424,18 @@ impl Runners {
             });
             return None;
         }
-        if self.stopping.contains(agent) {
-            self.counts.insert(agent.clone(), count);
-            return None;
-        }
+        self.stop_reminded(world, a, count, now_ms, next)
+    }
+
+    fn stop_reminded(
+        &mut self,
+        world: &World,
+        a: &temet_work_core::model::Agent,
+        count: Count,
+        now_ms: u64,
+        next: &mut Next,
+    ) -> Option<Work> {
+        let agent = &a.id.0;
         let again = count
             .last_try_ms
             .map(|at| at.saturating_add(retry_delay(STOP_AGAIN_MS, count.stop_failures)));
@@ -1421,15 +1450,20 @@ impl Runners {
         let spared = !count.may_have_stopped;
         let lost_before = spared && self.adapters[i].feed.latest(&terminal) == Some(Status::Lost);
         self.counts.insert(agent.clone(), count);
-        Some(self.stop_work(
-            agent,
-            i,
-            terminal,
-            Stop::Reminded {
-                lost_before,
-                spared,
-            },
-        ))
+        let stop = Stop::Reminded {
+            lost_before,
+            spared,
+        };
+        if again.is_none()
+            && !lost_before
+            && let Some(work) = self.before_stop(world, a, stop, now_ms)
+        {
+            if let Some(count) = self.counts.get_mut(agent) {
+                count.checked_checkout = true;
+            }
+            return Some(work);
+        }
+        Some(self.stop_work(agent, i, terminal, stop))
     }
 
     /// The read of the terminal of an agent reminded again with nothing of its issue moved since
@@ -1663,6 +1697,8 @@ impl Runners {
     /// it was gone or unknown, with its queued messages; the caller reports the
     /// agent ended.
     fn end_session(&mut self, agent: &str) {
+        self.forget_wait(agent);
+        self.turns.remove(agent);
         self.terminals.remove(agent);
         self.send_failures.remove(agent);
         self.outbox.retain(|m| m.agent != agent);
@@ -1788,6 +1824,11 @@ impl Runners {
                     continue;
                 }
             }
+            let preserve = self.unpushed.get(&m.agent).is_some_and(|w| w.message(m.id));
+            if !preserve && self.unpushed.contains_key(&m.agent) {
+                keep.push(m);
+                continue;
+            }
             if let (Some(n), Some(issue)) = (m.hears, &m.issue)
                 && world
                     .message(issue, n)
@@ -1795,10 +1836,11 @@ impl Runners {
             {
                 continue;
             }
-            if world
-                .agents
-                .get(&AgentId::new(m.agent.clone()))
-                .is_some_and(|a| world.before_move(a))
+            if !preserve
+                && world
+                    .agents
+                    .get(&AgentId::new(m.agent.clone()))
+                    .is_some_and(|a| world.before_move(a))
             {
                 continue;
             }
@@ -1806,7 +1848,8 @@ impl Runners {
                 keep.push(m);
                 continue;
             };
-            if let Some(issue) = &m.issue
+            if !preserve
+                && let Some(issue) = &m.issue
                 && let Some(a) = world.agents.get(&AgentId::new(m.agent.clone()))
                 && (!a.works_on(issue)
                     || ((m.tells || m.hears.is_some() || m.briefs)
@@ -1817,10 +1860,11 @@ impl Runners {
             {
                 continue;
             }
-            if m.issue
-                .as_ref()
-                .and_then(|i| world.issues.get(i))
-                .is_some_and(|i| world.paused(i))
+            if !preserve
+                && m.issue
+                    .as_ref()
+                    .and_then(|i| world.issues.get(i))
+                    .is_some_and(|i| world.paused(i))
             {
                 keep.push(m);
                 continue;
@@ -1845,6 +1889,9 @@ impl Runners {
             if self.cannot_send(&m.agent, now_ms) {
                 keep.push(m);
                 continue;
+            }
+            if let Some(wait) = self.unpushed.get_mut(&m.agent) {
+                wait.sending(self.turns.get(&m.agent).copied());
             }
             m.sending = true;
             let text = m.text.clone();
@@ -2611,7 +2658,7 @@ impl Runners {
 
     /// Stops `agent`'s terminal for the loop ([`Effect::StopAgent`]). One whose
     /// terminal is still starting keeps its slot until that terminal is stopped.
-    fn stop_asked(&mut self, agent: &AgentId) -> Outcome {
+    fn stop_asked(&mut self, world: &World, agent: &AgentId, now_ms: u64) -> Outcome {
         if self.starting.contains_key(&agent.0) {
             self.cancelled_starts.insert(agent.0.clone());
             return Outcome::done();
@@ -2626,14 +2673,25 @@ impl Runners {
         if self.stopping.contains(&agent.0) {
             return refusal.map_or_else(Outcome::done, |(_, why)| Outcome::Failed(why));
         }
-        if let Some((at, why)) = refusal
-            && self.due_ms < at
+        if let Some((at, why)) = &refusal
+            && self.due_ms < *at
         {
-            return Outcome::Failed(why);
+            return Outcome::Failed(why.clone());
         }
         let Some((i, terminal)) = self.terminals.get(&agent.0).cloned() else {
             return Outcome::Failed(format!("no terminal is known for {agent}"));
         };
+        if world.person_stopped(agent).is_some() {
+            self.forget_wait(&agent.0);
+        } else if let Some(wait) = self.unpushed.get_mut(&agent.0) {
+            wait.ask();
+            return Outcome::done();
+        } else if refusal.is_none()
+            && let Some(a) = world.agents.get(agent)
+            && let Some(read) = self.before_stop(world, a, Stop::Asked, now_ms)
+        {
+            return Outcome::later(read);
+        }
         Outcome::later(self.stop_work(&agent.0, i, terminal, Stop::Asked))
     }
 
@@ -2934,6 +2992,9 @@ impl Runners {
                 let mut events = Vec::new();
                 if let Some(at) = queued {
                     let m = self.outbox.remove(at);
+                    if let Some(wait) = self.unpushed.get_mut(&agent) {
+                        wait.sent(m.id);
+                    }
                     if !ended {
                         if m.tells {
                             if let Some(issue) = m.issue {
@@ -4318,6 +4379,12 @@ impl Part for Runners {
                 {
                     events.push(Event::LaunchSettled { agent: id.clone() });
                 }
+                if let Some(n) = u.turns {
+                    self.turns.insert(agent.clone(), n);
+                }
+                if let Some(wait) = self.unpushed.get_mut(&agent) {
+                    wait.observe(&u.status, u.turns);
+                }
                 let past = matches!(u.status, Status::Working | Status::Error { .. })
                     || u.turns.is_some_and(|n| n > 0);
                 *self.begun.entry(agent.clone()).or_default() |= past;
@@ -4486,6 +4553,7 @@ impl Part for Runners {
         work.extend(self.stop_again(now_ms, &mut next));
         work.extend(self.stop_refused_again(world, &seen, now_ms, &mut next));
         work.extend(self.continue_after_wait(world, &seen, now_ms, &mut next));
+        work.extend(self.pending_stops(world, &seen, now_ms, &mut next));
         work.extend(self.remind(world, &seen, now_ms, &mut next));
         self.unreadable = self.unreadable_problems(world, &seen, now_ms, &mut next);
         work.extend(self.deliver(world, &seen, None, now_ms));
@@ -4569,6 +4637,7 @@ impl Part for Runners {
                     .get(&id)
                     .is_some_and(|a| a.state != AgentState::Ended)
         };
+        self.turns.retain(|agent, _| live(agent));
         self.begun.retain(|agent, _| live(agent));
         self.resumed.retain(|agent| live(agent));
         self.heard.retain(|agent, _| live(agent));
@@ -4591,6 +4660,9 @@ impl Part for Runners {
         match *called {
             Called::StageRun { key, result } => self.stage_ran(world, key, result, now_ms),
             Called::StageWork { key, result } => self.stage_work_ran(world, key, result, now_ms),
+            Called::Unpushed { agent, result } => {
+                self.checked_author(world, &agent, result, now_ms)
+            }
             Called::MergeCheck { key, result } => self.merge_check_ran(world, key, result, now_ms),
             Called::AfterMerge {
                 project,
@@ -5334,7 +5406,7 @@ impl Part for Runners {
                 });
                 self.deliver_to(world, &agent.0)
             }
-            Effect::StopAgent { agent } => self.stop_asked(agent),
+            Effect::StopAgent { agent } => self.stop_asked(world, agent, now_ms),
             Effect::ReadConfig {
                 subject,
                 project,
@@ -6145,6 +6217,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Shared {
         fake: std::sync::Arc<std::sync::Mutex<FakeRunner>>,
+        updates: Arc<Mutex<Vec<Update>>>,
         list: std::sync::Arc<std::sync::Mutex<Option<Vec<Update>>>>,
         problem: std::sync::Arc<std::sync::Mutex<Option<String>>>,
         /// A terminal whose program is lost to a shell once the next call to
@@ -6200,7 +6273,8 @@ mod tests {
     impl Feed for Shared {
         fn updates(&self) -> Vec<Update> {
             let mut fake = self.fake.lock().expect("fake");
-            let updates = fake.updates();
+            let mut updates = fake.updates();
+            updates.append(&mut self.updates.lock().expect("updates"));
             if let Some(t) = self.lose_after_read.lock().expect("lose").take() {
                 fake.lose_to_shell(&t);
             }
@@ -10350,6 +10424,301 @@ mod tests {
         assert_eq!(stops(&handle), 3);
     }
 
+    fn preservation_counts(handle: &Shared) -> (usize, usize, usize) {
+        let fake = handle.fake.lock().expect("fake").clone();
+        let reads = fake
+            .calls()
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|call| {
+                matches!(call, fake::Call::Exec { program, .. }
+                if program.argv.get(3).is_some_and(|s| s == unpushed::SCRIPT_NAME))
+            })
+            .count();
+        let tells = fake
+            .typed()
+            .lock()
+            .expect("typed")
+            .iter()
+            .filter(|key| {
+                matches!(key,
+                    fake::Keyed::Send(_,text) if text.contains("Commit and push your changes")
+                )
+            })
+            .count();
+        (reads, tells, stops(handle))
+    }
+
+    #[test]
+    fn unpushed_work_gets_one_tell_and_no_timer_reads_before_a_push_or_the_deadline() {
+        let minute = 60_000;
+        for case in [
+            "clean",
+            "pushed",
+            "timeout",
+            "dirty",
+            "early push",
+            "reminder lost claim",
+            "still dirty",
+            "person",
+            "failed stop",
+        ] {
+            let mut w = world();
+            at_stage(&mut w, temet_work_core::model::Stage::Working);
+            let (mut part, handle) = shared();
+            if case == "reminder lost claim" {
+                claim_issues(&mut w);
+            }
+            let author = run_and_remind_twice(&mut part, &mut w, 0);
+            let terminal = TerminalId("t1".into());
+            let report = match case {
+                "clean" => "unpushed 0 0 0 0 old",
+                "dirty" | "early push" | "still dirty" => "unpushed 0 2 0 1 old",
+                _ => "unpushed 0 0 1 0 head-2400000",
+            };
+            let mut fake = handle
+                .fake
+                .lock()
+                .expect("fake")
+                .clone()
+                .prints(unpushed::SCRIPT_NAME, report);
+            if matches!(case, "early push" | "reminder lost claim") {
+                let at = 30 * minute;
+                move_on(&mut w, at);
+                let due = part.due(&w, at);
+                apply(&mut w, &due.events);
+                let mut work = due.work.into_iter();
+                let read = work.next().expect("checkout read");
+                for other in work {
+                    let events = settle_all(&mut part, &w, at, other);
+                    apply(&mut w, &events);
+                }
+                if case == "reminder lost claim" {
+                    transfer_claim(&mut w);
+                    assert!(!w.let_go().is_empty());
+                    assert!(settle_all(&mut part, &w, at, read).is_empty());
+                    assert!(part.unpushed.is_empty());
+                    assert_eq!(preservation_counts(&handle), (1, 0, 0));
+                    continue;
+                }
+                let Outcome::Later { work, .. } = part.settled(read.wait(), &w, at) else {
+                    panic!("send the push request")
+                };
+                let sent = work.wait();
+                let _ = fake.prints(unpushed::SCRIPT_NAME, "unpushed 0 0 0 0 new");
+                let turn = still(&mut part, &mut w, at + 1);
+                assert!(turn.iter().any(|e| matches!(e, Event::AgentChanged {
+                    agent, state: AgentState::Idle, ..
+                } if agent == &author)));
+                assert_eq!(preservation_counts(&handle), (1, 1, 0));
+                assert_eq!(part.settled(sent, &w, at + 2), Outcome::done());
+                assert!(ended(&still(&mut part, &mut w, at + 3), &author));
+                assert_eq!(preservation_counts(&handle), (2, 1, 1));
+                continue;
+            }
+            fake.keep_working(&terminal);
+            let events = step(&mut part, &mut w, 30 * minute);
+            if case == "clean" {
+                assert!(ended(&events, &author));
+                assert_eq!(preservation_counts(&handle), (1, 0, 1), "{case}");
+                continue;
+            }
+            assert_eq!(preservation_counts(&handle), (1, 1, 0), "{case}");
+            assert!(screen_of(&handle.fake).contains("30 minutes"));
+            if case.starts_with("dirty") || case == "still dirty" {
+                assert!(screen_of(&handle.fake).contains("2 uncommitted files"));
+            }
+            for t in [31, 33, 37, 39] {
+                still(&mut part, &mut w, t * minute);
+                assert_eq!(preservation_counts(&handle), (1, 1, 0), "{case} at {t}");
+            }
+            let (events, counts) = match case {
+                "pushed" => (step(&mut part, &mut w, 40 * minute), (1, 1, 1)),
+                "person" => {
+                    let effects = w.apply(&Event::AgentStoppedByPerson {
+                        agent: author.clone(),
+                    });
+                    let Outcome::Done { events, .. } = carry(&mut part, &effects[0], &w) else {
+                        panic!("person's stop")
+                    };
+                    (events, (1, 1, 1))
+                }
+                "dirty" | "still dirty" => {
+                    if case == "dirty" {
+                        w.issues
+                            .get_mut(&IssueId::new("ankh", "1"))
+                            .unwrap()
+                            .branches
+                            .insert(ProjectId::new("ankh"), "lanterns".into());
+                        let _ = fake
+                            .clone()
+                            .prints(unpushed::SCRIPT_NAME, "unpushed 0 0 0 0 new");
+                    }
+                    fake.unblock(&terminal);
+                    if case == "still dirty" {
+                        let mut between = fake.updates().pop().expect("turn ended");
+                        assert_eq!(between.status, Status::Between);
+                        between.turns = Some(part.turns[&author.0]);
+                        handle.updates.lock().unwrap().push(between);
+                    }
+                    let turn = step(&mut part, &mut w, 40 * minute);
+                    if case == "dirty" {
+                        (turn, (2, 1, 1))
+                    } else {
+                        assert_eq!(preservation_counts(&handle), (2, 1, 0));
+                        fake.unblock(&terminal);
+                        still(&mut part, &mut w, 40 * minute + 1);
+                        assert_eq!(preservation_counts(&handle), (2, 1, 0));
+                        still(&mut part, &mut w, 60 * minute - 1);
+                        assert_eq!(preservation_counts(&handle), (2, 1, 0));
+                        (still(&mut part, &mut w, 60 * minute), (2, 1, 1))
+                    }
+                }
+                "failed stop" => {
+                    fake.fail_next_stop(RunnerError::Unreached("no clacks".into()));
+                    still(&mut part, &mut w, 60 * minute);
+                    assert_eq!(preservation_counts(&handle), (1, 1, 1));
+                    still(&mut part, &mut w, 61 * minute - 1);
+                    assert_eq!(preservation_counts(&handle), (1, 1, 1));
+                    (still(&mut part, &mut w, 61 * minute), (1, 1, 2))
+                }
+                _ => {
+                    still(&mut part, &mut w, 60 * minute - 1);
+                    assert_eq!(preservation_counts(&handle), (1, 1, 0));
+                    (still(&mut part, &mut w, 60 * minute), (1, 1, 1))
+                }
+            };
+            assert!(ended(&events, &author), "{case}: {events:?}");
+            assert_eq!(preservation_counts(&handle), counts, "{case}");
+            assert!(part.unpushed.is_empty());
+        }
+    }
+
+    fn claim_issues(w: &mut World) {
+        w.claims = Some(temet_work_core::Claims {
+            daemon: "lancre".into(),
+            issues: w.issues.keys().cloned().collect(),
+            ..Default::default()
+        });
+    }
+
+    fn transfer_claim(w: &mut World) {
+        let claims = w.claims.as_mut().unwrap();
+        let issue = claims.issues.pop_first().unwrap();
+        claims
+            .others
+            .insert(temet_work_core::Stream::Issue(issue), "ankh".into());
+    }
+
+    #[test]
+    fn unpushed_work_delays_loop_stops_but_a_person_or_zero_wait_skips_the_read() {
+        for case in [
+            "clean",
+            "person",
+            "disabled",
+            "waiting",
+            "interrupted",
+            "transfer clean",
+            "transfer dirty",
+        ] {
+            let mut w = world();
+            at_stage(&mut w, temet_work_core::model::Stage::Working);
+            let (mut part, handle) = shared();
+            let issue = IssueId::new("ankh", "1");
+            let transfer = case.starts_with("transfer");
+            if transfer {
+                claim_issues(&mut w);
+            }
+            let author = run(&mut part, &mut w, &["cat"]);
+            let stop = Effect::StopAgent {
+                agent: author.clone(),
+            };
+            let mut fake = handle.fake.lock().expect("fake").clone().prints(
+                unpushed::SCRIPT_NAME,
+                match case {
+                    "clean" | "transfer clean" => "unpushed 0 0 0 0 old",
+                    "transfer dirty" => "unpushed 0 1 0 0 old",
+                    _ => "unpushed 0 0 1 0 next",
+                },
+            );
+            w.apply(&Event::SettingSet {
+                scope: Scope::Task(issue),
+                role: None,
+                key: "unpushed_wait".into(),
+                value: temet_work_core::settings::Value::Number(if case == "disabled" {
+                    0
+                } else {
+                    1
+                }),
+                by: "person".into(),
+            });
+            if transfer {
+                transfer_claim(&mut w);
+                assert!(!w.looks_after(&author));
+                assert_eq!(w.let_go(), std::slice::from_ref(&stop));
+                fake.keep_working(&TerminalId("t1".into()));
+                let Outcome::Later { work, .. } = part.carry_out(&stop, &w, 0) else {
+                    panic!("initial read")
+                };
+                still(&mut part, &mut w, 10_000);
+                assert_eq!(carry(&mut part, &w.let_go()[0], &w), Outcome::done());
+                let events = settle_all(&mut part, &w, 10_000, work);
+                if case == "transfer clean" {
+                    assert!(ended(&events, &author));
+                    assert_eq!(preservation_counts(&handle), (1, 0, 1));
+                } else {
+                    assert!(!ended(&events, &author));
+                    for at in [20_000, 59_999] {
+                        still(&mut part, &mut w, at);
+                        assert_eq!(carry(&mut part, &w.let_go()[0], &w), Outcome::done());
+                        assert_eq!(preservation_counts(&handle), (1, 1, 0), "at {at}");
+                    }
+                    assert!(ended(&still(&mut part, &mut w, 60_000), &author));
+                    assert_eq!(preservation_counts(&handle), (1, 1, 1));
+                }
+                assert!(part.unpushed.is_empty());
+                continue;
+            }
+            if case == "waiting" {
+                moved_back(&mut w);
+                w.apply(&Event::Held);
+            }
+            let mut pending = None;
+            if case == "interrupted" {
+                let Outcome::Later { work, .. } = part.carry_out(&stop, &w, 0) else {
+                    panic!("read")
+                };
+                pending = Some(work);
+            }
+            if matches!(case, "person" | "interrupted") {
+                w.apply(&Event::AgentStoppedByPerson {
+                    agent: author.clone(),
+                });
+            }
+            let Outcome::Done { events, .. } = carry(&mut part, &stop, &w) else {
+                panic!("stop")
+            };
+            if case == "waiting" {
+                assert!(!ended(&events, &author));
+                assert!(screen_of(&handle.fake).contains("in 1 minute."));
+                assert!(matches!(carry(&mut part, &stop, &w), Outcome::Done { .. }));
+                assert_eq!(preservation_counts(&handle), (1, 1, 0));
+                let due = still(&mut part, &mut w, 60_000);
+                assert!(ended(&due, &author));
+                assert_eq!(preservation_counts(&handle), (1, 1, 1));
+            } else {
+                assert!(ended(&events, &author), "{case}: {events:?}");
+                if let Some(work) = pending {
+                    assert!(settle_all(&mut part, &w, 1, work).is_empty());
+                }
+                let reads = usize::from(matches!(case, "clean" | "interrupted"));
+                assert_eq!(preservation_counts(&handle), (reads, 0, 1), "{case}");
+            }
+            assert!(part.unpushed.is_empty());
+        }
+    }
+
     #[test]
     fn persons_stop_that_works_ends_the_agent_and_removes_its_terminal() {
         let mut w = world();
@@ -12608,7 +12977,10 @@ mod tests {
             &w,
             0,
         ) else {
-            panic!("the stop is work");
+            panic!("the check is work");
+        };
+        let Outcome::Later { work, .. } = part.settled(work.wait(), &w, 0) else {
+            panic!("the clean checkout can stop");
         };
         w.apply(&Event::AgentChanged {
             agent,

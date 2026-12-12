@@ -377,7 +377,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 36] = [
+pub const SPECS: [Spec; 37] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -503,6 +503,14 @@ pub const SPECS: [Spec; 36] = [
         about: "reminders before an idle agent is stopped",
         agents: Agents::May,
         per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "unpushed_wait",
+        kind: Kind::Count(0),
+        about: "minutes to give an author to commit and push before an automatic stop",
+        agents: Agents::May,
+        per_role: false,
         levels: EVERY_LEVEL,
     },
     Spec {
@@ -909,6 +917,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "merged_by" => Value::Text("daemon".into()),
         "remind_after" => Value::Number(10),
         "reminders" => Value::Number(2),
+        "unpushed_wait" => Value::Number(30),
         "starts" => Value::Number(3),
         "sync_every" => Value::Number(60),
         "ci_every" => Value::Number(30),
@@ -2031,6 +2040,7 @@ mod level {
                 "brief",
             ];
             let every = [
+                "unpushed_wait",
                 "ci",
                 "merge",
                 "merged_by",

@@ -229,8 +229,8 @@ impl FakeRunner {
         self
     }
 
-    /// Makes every `exec` whose second argument is `command`, as `agent-usage`
-    /// in `temet-work agent-usage ...`, print `output` and exit 0.
+    /// Makes the named command print `output` and exit 0. The name is the second
+    /// argument or the script name for the check before an automatic stop.
     #[must_use]
     pub fn prints(self, command: &str, output: &str) -> Self {
         self.fake().prints.insert(command.into(), output.into());
@@ -542,7 +542,10 @@ impl Fake {
         if program.argv.first().map(String::as_str) == Some(FAIL_PROGRAM) {
             return Err(RunnerError::Other(format!("{FAIL_PROGRAM} exited 1")));
         }
-        let command = program.argv.get(1).map_or("", String::as_str);
+        let command = match program.argv.get(3).map(String::as_str) {
+            Some(crate::unpushed::SCRIPT_NAME) => crate::unpushed::SCRIPT_NAME,
+            _ => program.argv.get(1).map_or("", String::as_str),
+        };
         let output = self.prints.get(command).cloned().unwrap_or_default();
         if output.trim() == "done"
             && program
