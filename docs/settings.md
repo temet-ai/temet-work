@@ -96,6 +96,7 @@ which is the one in effect.
 | `notify` | the machine file, `[[project]] notify` | no | project | none: the project sends no notices | the notify part, which posts one text for each of the project's stage changes and decisions, and for each problem line, to the address the variable (`env:NAME`) or file (`file:PATH`) holds, read at each post (`docs/configuration.md`, "Notices to a webhook") |
 | `keep_agent_changes` | the machine file, `[settings] keep_agent_changes` | no | global | 30 days | the daemon, which once a day deletes the state changes of agents whose issue was done and last changed longer ago than this; the agents themselves stay (`docs/privacy.md`) |
 | `keep_writes` | the machine file, `[settings] keep_writes` | no | global | 30 days | the daemon, which once a day deletes the writes an outside client asked for that finished longer ago than this; the events that asked for and finished them stay (`docs/privacy.md`) |
+| `image_branch` | the project file, `[mirror] image_branch` | no | project | `temet-images` | the daemon, when an outside client submits an `image` `write`: resolves the project's configured branch (refusing conflicting overrides across active projects for the same repository) and snapshots it on the accepted write record so later setting changes or claim takeovers keep the original destination |
 
 `temet-work settings` lists the same keys. A setting with no value and no built-in value,
 such as `setup`, is left out of the listing.
@@ -128,7 +129,9 @@ improve, so only a person sets them; a refiner's `set` of one is refused. Each i
 group at the level of its first project, else its first area, else the global level.
 `keep_agent_changes` and `keep_writes` say how long the database keeps what it may let go,
 for every project at once, so they are read at the global level alone, and only a person
-sets them: `temet-work set global keep_writes 90`.
+sets them: `temet-work set global keep_writes 90`. `image_branch` belongs to one repository,
+takes valid git branch syntax (including slash-separated names such as `assets/images`), is
+read at the project level alone, and only a person sets it.
 
 ## What each runtime takes
 

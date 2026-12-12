@@ -159,8 +159,11 @@ mod tests {
     use std::sync::Arc;
 
     use crate::fake::FakeMirror;
-    use crate::{Mirror, Write};
+    use crate::{Mirror, Write, WriteContext};
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::settings::{Scope, Value};
     use temet_work_core::work::block_on;
+    use temet_work_core::write::{ImageContent, Written};
     use temet_work_core::{Claims, Event};
 
     use super::*;
@@ -227,13 +230,105 @@ mod tests {
         assert!(due.work.is_empty() && due.events.is_empty());
         assert_eq!(due.next_ms, Some(1_000 + WRITE_TIMEOUT_MS));
         assert!(fake.made().is_empty(), "nothing sent before the timeout");
-        block_on(fake.write(REPO, &kettle())).expect("made");
+        block_on(fake.write(
+            REPO,
+            &kettle(),
+            &WriteContext {
+                id: "omit-9".into(),
+                image_branch: None,
+            },
+        ))
+        .expect("made");
         let events = round(&mut part, &mut world, 1_000 + WRITE_TIMEOUT_MS);
         assert!(
             matches!(&events[..], [Event::WriteDone { .. }]),
             "{events:?}"
         );
         assert_eq!(fake.made().len(), 1, "found, and not made again");
+
+        world.claims = Some(holding(false));
+        world.apply_at(
+            100_000,
+            &Event::ProjectAdded {
+                project: ProjectId::new("watch"),
+                tracker: "fake".into(),
+                name: REPO.into(),
+                code_host: Some("fake".into()),
+                repo: Some(REPO.into()),
+            },
+        );
+        world.apply_at(
+            100_000,
+            &Event::SettingSet {
+                scope: Scope::Project(ProjectId::new("watch")),
+                role: None,
+                key: "image_branch".into(),
+                value: Value::Text("assets/images".into()),
+                by: "person".into(),
+            },
+        );
+        let img = Write::Image {
+            content: ImageContent::new("AQID"),
+            extension: "png".into(),
+            alt: Some("boots".into()),
+        };
+        let asked_img = Command::Write {
+            repo: REPO.into(),
+            id: "omit-img-1".into(),
+            write: img.clone(),
+        };
+        for e in world.events(None, &asked_img).expect("asked image") {
+            world.apply_at(101_000, &e);
+        }
+        world.apply_at(
+            102_000,
+            &Event::SettingSet {
+                scope: Scope::Project(ProjectId::new("watch")),
+                role: None,
+                key: "image_branch".into(),
+                value: Value::Text("later/images".into()),
+                by: "person".into(),
+            },
+        );
+        assert_eq!(
+            round(&mut part, &mut world, 103_000),
+            [],
+            "follower sends nothing"
+        );
+        world.claims = Some(holding(true));
+        let due = part.due(&world, 120_000);
+        assert!(due.work.is_empty() && due.events.is_empty());
+        assert_eq!(due.next_ms, Some(101_000 + WRITE_TIMEOUT_MS));
+        let orig_ctx = WriteContext {
+            id: "omit-img-1".into(),
+            image_branch: Some("assets/images".into()),
+        };
+        block_on(fake.write(REPO, &img, &orig_ctx)).expect("old holder uploaded");
+        let made_before = fake.made().len();
+        let finds_before = fake.finds();
+        let events = round(&mut part, &mut world, 101_000 + WRITE_TIMEOUT_MS);
+        assert!(
+            matches!(
+                &events[..],
+                [Event::WriteDone {
+                    id,
+                    done: Written::Image { branch, .. },
+                    ..
+                }] if id == "omit-img-1" && branch == "assets/images"
+            ),
+            "{events:?}"
+        );
+        assert_eq!(fake.made().len(), made_before, "found, not uploaded again");
+        assert_eq!(fake.finds(), finds_before + 1, "one recovery lookup");
+        assert_eq!(
+            fake.contexts().last().map(|(_, c)| c),
+            Some(&orig_ctx),
+            "takeover kept the original snapshotted branch"
+        );
+        let idle = part.due(&world, 101_000 + WRITE_TIMEOUT_MS + 1_000);
+        assert!(idle.work.is_empty() && idle.events.is_empty());
+        assert_eq!(fake.made().len(), made_before);
+        assert_eq!(fake.finds(), finds_before + 1);
     }
 
     /// A write the last holder asked for that is followed only after the gain

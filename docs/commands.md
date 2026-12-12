@@ -596,36 +596,121 @@ repository to be a project: the daemon holds any repository a client asks for.
 - The daemon reads the repository again only when what it holds can have changed: after a
   minute, or, while the webhook channel a project's `webhook_channel` names for it is
   connected, when a delivery or a reconnect came, or ten minutes passed. Every read goes
-  with its ETag. A write it made marks the repository to be read again, and what GitHub's answer to the write says it made is in every state given after it: a new issue in `issues`, labels or a milestone on their issue, a merged pull request as `merged`. GitHub's lists can answer from a cache for about a minute after a write, so this stays until they show it, for at most ten minutes. A write that is `done` is in the lists.
+  with its ETag. A write it made — or a recent durable `WriteDone` outcome observed from the
+  shared database by a follower daemon — marks the repository to be read again once, and
+  what GitHub's answer to the write confirmed is laid over every state given after it: a new
+  issue in `issues`, labels or a milestone on their issue, a merged pull request as `merged`,
+  a created, renamed, recoloured or deleted repository label in `labels` and in issue label
+  references (without disturbing a different label id that later reuses a deleted name), an
+  edited milestone's confirmed fields kept in normal milestone sort order, and an edited open
+  or recently closed issue's confirmed title, body, body-derived `related` links and
+  `updated_at`. Superseded fields and label names are coalesced by identity so earlier writes
+  cannot resurrect older names or colours. GitHub's lists can answer from a cache for about a
+  minute after a write, so each overlay stays until the lists show it, for at most ten
+  minutes. Subsequent warm reads within the cache window make no GitHub calls. An image write
+  appears in `pending`, and the next repository read picks up its branch in `branches`.
 - `write` answers at once, before anything is sent: `{"reply":"write","id":ID,"state":"pending"}`.
-  The write is logged as `WriteAsked` first, so a restart carries it on. Its `kind` is
-  `issue` (`title`, `body`, `labels`, `milestone`), `labels` (`issue` and the whole set it
-  goes to), `move` (`issue` and `milestone`, `null` to take it out of its own) or `merge`
-  (`pull`, `method`: `squash`, the default, `merge` or `rebase`, and `sha`, the head the
-  client saw, so a push after it merges nothing).
+  The write is logged as `WriteAsked` first, so a restart or global-claim takeover carries it
+  on. Its `kind` is one of:
+  - `issue`: `title` (non-blank), `body`, `labels`, `milestone`.
+  - `labels`: `issue` and `labels` (the whole label set it goes to).
+  - `move`: `issue` and `milestone` (`null` to take it out of its milestone).
+  - `merge`: `pull`, `method` (`squash`, the default, `merge` or `rebase`), and `sha` (the
+    head the client saw, so a push after it merges nothing).
+  - `label`: repository label management, with explicit `action`:
+    - `make`: `name` (non-blank) and `color` (six hex digits with an optional leading `#`;
+      six hex digits are sent to GitHub).
+    - `rename`: current `name` (non-blank), positive numeric `label_id` (from `repo.labels`)
+      and `new_name` (non-blank).
+    - `recolour`: current `name` (non-blank), positive numeric `label_id` and `color` (six
+      hex digits with an optional `#`).
+    - `delete`: current `name` (non-blank) and positive numeric `label_id`. Uses GitHub's
+      repository-label deletion semantics, including when the label is attached to issues.
+  - `milestone_edit`: positive `milestone` number and at least one of `title` (non-blank when
+    supplied), `description` (empty string clears it) or `due_on` (ISO calendar date
+    `YYYY-MM-DD`, sent to GitHub as `YYYY-MM-DDT00:00:00Z`). Omitted fields stay as they are;
+    omitting `due_on` keeps the current due date.
+  - `issue_edit`: positive `issue` number and at least one of `title` (non-blank when
+    supplied) or `body` (empty string clears it). Omitted fields stay as they are. The daemon
+    checks that the target is an issue before patching and refuses pull request numbers.
+  - `image`: `content` (canonical standard padded base64 encoding 1 byte to 10 MiB decoded,
+    at most 13,981,016 base64 characters), `extension` (`png`, `jpg`, `jpeg`, `gif` or
+    `webp`, case-insensitive; `jpeg` is stored as `.jpg`) and optional `alt` text (defaults
+    to `"image"` when omitted or blank; escaped for Markdown). Uploads to the repository's
+    configured `[mirror] image_branch` setting (`temet-images` by default), snapshotted on
+    the accepted write record so setting changes or claim takeovers keep the original branch.
+    Conflicting `image_branch` overrides across active projects targeting the same repository
+    are refused before `WriteAsked`.
+
+  Examples of the new `write` requests and their terminal `done` replies:
+
+  ```json
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-1","write":{"kind":"label","action":"make","name":"area: boots","color":"#d94fb0"}}}
+  {"reply":"write","id":"omit-1","state":"done","kind":"label","action":"make","label_id":7,"name":"area: boots","color":"#d94fb0"}
+
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-2","write":{"kind":"label","action":"rename","name":"area: boots","label_id":7,"new_name":"area: soles"}}}
+  {"reply":"write","id":"omit-2","state":"done","kind":"label","action":"rename","label_id":7,"name":"area: soles","previous_name":"area: boots","color":"#d94fb0"}
+
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-3","write":{"kind":"label","action":"recolour","name":"area: soles","label_id":7,"color":"123456"}}}
+  {"reply":"write","id":"omit-3","state":"done","kind":"label","action":"recolour","label_id":7,"name":"area: soles","color":"#123456"}
+
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-4","write":{"kind":"label","action":"delete","name":"area: soles","label_id":7}}}
+  {"reply":"write","id":"omit-4","state":"done","kind":"label","action":"delete","label_id":7,"name":"area: soles"}
+
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-5","write":{"kind":"milestone_edit","milestone":1,"title":"Night Watch","due_on":"2026-12-31"}}}
+  {"reply":"write","id":"omit-5","state":"done","kind":"milestone_edit","milestone":1,"title":"Night Watch","due_on":"2026-12-31T00:00:00Z"}
+
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-6","write":{"kind":"issue_edit","issue":12,"title":"Dry boots","body":""}}}
+  {"reply":"write","id":"omit-6","state":"done","kind":"issue_edit","issue":12,"title":"Dry boots","body":"","updated_at":"2026-12-12T10:00:00Z"}
+
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-7","write":{"kind":"image","content":"AQIDBA==","extension":"png","alt":"boot sole"}}}
+  {"reply":"write","id":"omit-7","state":"done","kind":"image","branch":"temet-images","path":"images/<sha256>.png","url":"https://github.com/ankh-morpork/watch/blob/temet-images/images/<sha256>.png?raw=true","markdown":"![boot sole](https://github.com/ankh-morpork/watch/blob/temet-images/images/<sha256>.png?raw=true)"}
+  ```
+
+- Invalid writes (blank names or titles, missing required action fields, invalid colours,
+  zero ids or numbers, no-op patches, invalid `due_on`, unsupported image extensions,
+  malformed base64, empty or over-10-MiB images, or conflicting `image_branch` overrides) are
+  refused before `WriteAsked` is recorded and before GitHub is contacted.
 - `id` is 1 to 100 of `A-Za-z0-9._-`. The same id with the same write makes nothing, and
   the reply says where the first is: `pending`, `done` with what it made, or `failed` with
   `why` and `status`. The same id with another write is refused. An agent's `write` is
   refused: its issue's own commands change the tracker and the code host.
-- Each write reaches GitHub once. After a timeout, a dropped connection or a 5xx, and for
-  every write asked for before the daemon started, the daemon first looks for what the
-  earlier try made: an issue with the same title and body made by the token's user since
-  the write was asked for, or the pull request merged. It sends the write again only when
-  it finds nothing, at most three times, waiting 10 s, then 20 s. A label set or a
-  milestone is the same change when made twice. A rate limit waits a minute. A 4xx fails
-  the write.
-- A write ends as a line in `events.jsonl`, `WriteDone` with what it made or `WriteFailed`
-  with `why` and `status`:
+- Each write reaches GitHub once. After a timeout, a dropped connection, a 5xx or an image
+  PUT 409 conflict, and for every write asked for before the daemon started or before a
+  global-claim takeover, the daemon first looks for what the earlier try made before sending
+  it again (at most three tries, waiting 10 s, then 20 s): an issue with the same title and
+  body made by the token's user since the write was asked for; the pull request merged; a
+  repository label confirmed by target lookup (checking `label_id` and requested name or
+  colour, or bounded list lookup to confirm a deleted id is gone); a milestone or issue
+  whose supplied fields already match; or an image at the deterministic create-only path
+  `images/<sha256(id)>.<ext>` on the snapshotted branch, verified byte-for-byte with an
+  uncached raw Contents read (an unexpected occupant fails the write). If the image branch is
+  absent, the daemon creates an orphan branch whose first tree holds the image; if a
+  competing request creates the ref first, it confirms the ref and falls back to the
+  create-only Contents PUT without forcing any ref or overwriting an existing path. A label
+  set or a milestone move is the same change when made twice. A rate limit waits a minute.
+  Other 4xx answers fail the write.
+- A write ends as a `WriteDone` event with what it made or `WriteFailed` with `why` and
+  `status`:
 
   ```json
   {"seq":10143,"at_ms":1796201001410,"event":{"WriteDone":{"id":"omit-1796201000000-4211","repo":"ankh-morpork/watch","kind":"issue","issue":161,"url":"https://github.com/ankh-morpork/watch/issues/161"}}}
   ```
 
-  A `labels` write's line has `issue` and `labels`, a `move`'s `issue` and `milestone`, a
-  `merge`'s `pull` and `sha`, the merge commit.
+  A `labels` write carries `issue` and `labels`; `move` carries `issue` and `milestone`;
+  `merge` carries `pull` and `sha`; `label` carries `action`, `label_id`, `name` and, when
+  applicable, `previous_name` and `color`; `milestone_edit` carries `milestone` and the
+  confirmed edited fields; `issue_edit` carries `issue`, the confirmed edited fields and
+  `updated_at`; and `image` carries `branch`, `path`, `url` and `markdown` (never the
+  base64 `content`). Note that `WriteAsked` holds the submitted write, including the encoded
+  image bytes, in the durable event log (`docs/privacy.md`).
 - `pending` in the state holds the repository's writes that are not finished and those
   that finished in the last hour: `id`, `kind`, `state`, `sent_ms`, `done_ms`, `error`,
-  `issue` (for `issue`, its number once made, with `url`), and the write's own fields.
+  `issue` (for `issue`, its number once made, with `url`), and the write's own metadata
+  fields (`action`, `label_id`, `name`, `previous_name`, `color`, `milestone`, `title`,
+  `description`, `due_on`, `body`, `updated_at`, `branch`, `extension`, `alt`, `path`, `url`,
+  `markdown`). Encoded image `content` is never returned in `write` replies, `repo.pending`,
+  error messages or request log lines.
 
 ## Changing what the machine runs
 

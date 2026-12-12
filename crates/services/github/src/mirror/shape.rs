@@ -5,6 +5,23 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+/// Sorts shaped milestones: open ones first, by due date (none last), then by number.
+pub fn sort_milestones(out: &mut [Value]) {
+    out.sort_by(|a, b| {
+        let key = |m: &Value| {
+            (
+                m["state"] != "open",
+                m["due_on"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "~".into()),
+                m["number"].as_u64().unwrap_or(0),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
+}
+
 /// The milestones: open ones first, by due date (none last), then by number.
 pub fn milestones(items: &[Value]) -> Vec<Value> {
     let mut out: Vec<Value> = items
@@ -22,19 +39,7 @@ pub fn milestones(items: &[Value]) -> Vec<Value> {
             })
         })
         .collect();
-    out.sort_by(|a, b| {
-        let key = |m: &Value| {
-            (
-                m["state"] != "open",
-                m["due_on"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "~".into()),
-                m["number"].as_u64().unwrap_or(0),
-            )
-        };
-        key(a).cmp(&key(b))
-    });
+    sort_milestones(&mut out);
     out
 }
 
@@ -52,6 +57,11 @@ pub fn path_part(s: &str) -> String {
         .collect()
 }
 
+/// Sorts shaped repository labels by case-insensitive name.
+pub fn sort_repo_labels(out: &mut [Value]) {
+    out.sort_by_key(|l| l["name"].as_str().unwrap_or("").to_lowercase());
+}
+
 /// The repository's labels: name, colour, description and GitHub's id, by name.
 pub fn repo_labels(items: &[Value]) -> Vec<Value> {
     let mut out: Vec<Value> = items
@@ -65,7 +75,7 @@ pub fn repo_labels(items: &[Value]) -> Vec<Value> {
             })
         })
         .collect();
-    out.sort_by_key(|l| l["name"].as_str().unwrap_or("").to_lowercase());
+    sort_repo_labels(&mut out);
     out
 }
 

@@ -18,6 +18,9 @@ schemars.workspace = true
 # The SHA-256 key a text kept by its content is stored under (`records::text_key`):
 # pure computation, no I/O.
 sha2.workspace = true
+# Standard padded base64 validation for image writes (`write::ImageContent`):
+# pure computation, no I/O.
+base64 = "0.22"
 
 [lints]
 workspace = true

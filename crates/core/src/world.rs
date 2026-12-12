@@ -2478,11 +2478,16 @@ impl World {
             Event::Briefed { agent, issue } => self.briefed(agent, issue),
             Event::Held => self.held = true,
             Event::WriteAsked { id, repo, write } => {
+                let image_branch = matches!(write, crate::write::Write::Image { .. }).then(|| {
+                    self.image_branch_for(repo)
+                        .unwrap_or_else(|_| crate::settings::DEFAULT_IMAGE_BRANCH.into())
+                });
                 self.writes
                     .entry(id.clone())
                     .or_insert_with(|| crate::write::WriteRecord {
                         repo: repo.clone(),
                         write: write.clone(),
+                        image_branch,
                         progress: crate::write::Progress::Pending,
                         asked_ms: 0,
                         finished_ms: None,

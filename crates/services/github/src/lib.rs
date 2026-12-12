@@ -73,7 +73,7 @@ impl GitHub {
     /// The mirror service on this API and these channels.
     #[cfg(feature = "mirror")]
     pub fn mirror(&self) -> mirror::GitHub {
-        mirror::GitHub::on(self.api.clone(), self.channels.clone())
+        mirror::GitHub::on(self.api.clone(), self.channels.clone()).host(&self.host)
     }
 
     /// The code-host service on this API and these channels.

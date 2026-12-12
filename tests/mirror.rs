@@ -7,9 +7,11 @@ mod each;
 use std::sync::Arc;
 
 use mirror::fake::FakeMirror;
-use mirror::{Mirror, Mirrors};
+use mirror::{After, Failure, Mirror, Mirrors};
 use temet_work::socket;
-use temet_work_core::write::{Progress, Write, Written};
+use temet_work_core::write::{
+    ImageContent, LabelAction, MAX_IMAGE_BYTES, Progress, Write, Written,
+};
 use temet_work_core::{Command, Host, Peer, Reply, Request, World};
 
 const REPO: &str = "ankh-morpork/watch";
@@ -75,6 +77,197 @@ fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
             done: Written::Issue { issue: 1, .. }
         }
     ));
+}
+
+fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() {
+    let (mut host, fake) = host();
+    fake.add_milestone(REPO, 1, "Night Watch");
+    fake.open(REPO, 5, "Sam Vimes's boots");
+    host.advance(1_000).expect("first call");
+
+    let mut encoded = String::with_capacity(MAX_IMAGE_BYTES.div_ceil(3) * 4);
+    for _ in 0..(MAX_IMAGE_BYTES / 3) {
+        encoded.push_str("QUFB");
+    }
+    encoded.push_str("QQ==");
+    assert_eq!(encoded.len(), temet_work_core::write::MAX_IMAGE_ENCODED);
+
+    let dir = std::env::temp_dir().join(format!("temet-work-mirror-sock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let sock = dir.join("daemon.sock");
+    let person = dir.join("person-token");
+
+    let inbox = socket::listen(&sock, &person).expect("listen");
+    let img_req = Request::new(
+        None,
+        Command::Write {
+            repo: REPO.into(),
+            id: "omit-img-10mib".into(),
+            write: Write::Image {
+                content: ImageContent::new(encoded),
+                extension: "png".into(),
+                alt: Some("watch crest".into()),
+            },
+        },
+    );
+    let req_clone = img_req.clone();
+    let client = std::thread::spawn(move || socket::send(&sock, &req_clone));
+    let pending = inbox.recv().expect("received request");
+    let pending_reply =
+        socket::answer(&mut host, 2_000, &pending.request, &Peer::Person).expect("answered");
+    let log_line = socket::request_line(&pending.request, &pending_reply).expect("log line");
+    pending.answer(pending_reply.clone());
+    let wire_reply = client.join().expect("client").expect("socket reply");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(wire_reply, pending_reply);
+    let pending_json = serde_json::to_string(&wire_reply).expect("json");
+    assert_eq!(
+        pending_json,
+        r#"{"reply":"write","id":"omit-img-10mib","state":"pending"}"#
+    );
+    assert!(!log_line.contains("QUFB"), "log leaked bytes: {log_line}");
+
+    let Reply::Repo { state: before } = ask(&mut host, 2_001, Command::Repo { repo: REPO.into() })
+    else {
+        panic!("no state");
+    };
+    let before_json = before.to_string();
+    assert!(!before_json.contains("QUFB"), "pending repo leaked bytes");
+    assert_eq!(before["pending"][0]["kind"], "image");
+    assert_eq!(before["pending"][0]["state"], "pending");
+    assert_eq!(before["pending"][0]["branch"], "temet-images");
+
+    host.advance(2_002).expect("image runs");
+    let done_reply = ask(&mut host, 2_003, img_req.command);
+    let done_json = serde_json::to_string(&done_reply).expect("done json");
+    assert!(!done_json.contains("QUFB"), "done reply leaked bytes");
+    let Reply::Write {
+        progress:
+            Progress::Done {
+                done:
+                    Written::Image {
+                        branch,
+                        path,
+                        url,
+                        markdown,
+                    },
+            },
+        ..
+    } = done_reply
+    else {
+        panic!("expected done image: {done_json}");
+    };
+    assert_eq!(branch, "temet-images");
+    assert!(url.contains(&format!("/blob/temet-images/{path}?raw=true")));
+    assert_eq!(markdown, format!("![watch crest]({url})"));
+    assert_eq!(
+        fake.image_bytes(REPO, "temet-images", &path)
+            .map(|b| b.len()),
+        Some(MAX_IMAGE_BYTES)
+    );
+
+    let Reply::Repo { state: after } = ask(&mut host, 2_004, Command::Repo { repo: REPO.into() })
+    else {
+        panic!("no state");
+    };
+    let after_json = after.to_string();
+    assert!(!after_json.contains("QUFB"), "done repo leaked bytes");
+    assert_eq!(after["pending"][0]["state"], "done");
+    assert_eq!(after["pending"][0]["path"], path);
+    assert_eq!(after["pending"][0]["markdown"], markdown);
+
+    fake.fail(Failure::new(After::Refused, "Forbidden", Some(403)));
+    let fail_cmd = Command::Write {
+        repo: REPO.into(),
+        id: "omit-img-fail".into(),
+        write: Write::Image {
+            content: ImageContent::new("AQIDBA=="),
+            extension: "gif".into(),
+            alt: None,
+        },
+    };
+    let _ = ask(&mut host, 2_005, fail_cmd.clone());
+    host.advance(2_006).expect("failed write runs");
+    let failed_reply = ask(&mut host, 2_007, fail_cmd.clone());
+    let failed_json = serde_json::to_string(&failed_reply).expect("failed json");
+    assert_eq!(
+        failed_json,
+        r#"{"reply":"write","id":"omit-img-fail","state":"failed","kind":"image","why":"Forbidden","status":403}"#
+    );
+    assert!(!failed_json.contains("AQIDBA=="));
+    let fail_log = socket::request_line(&Request::new(None, fail_cmd), &failed_reply).expect("log");
+    assert!(!fail_log.contains("AQIDBA=="));
+    let Reply::Repo {
+        state: failed_state,
+    } = ask(&mut host, 2_008, Command::Repo { repo: REPO.into() })
+    else {
+        panic!("no state");
+    };
+    let failed_entry = failed_state["pending"]
+        .as_array()
+        .expect("pending")
+        .iter()
+        .find(|e| e["id"] == "omit-img-fail")
+        .expect("failed entry");
+    assert_eq!(failed_entry["state"], "failed");
+    assert_eq!(failed_entry["error"], "Forbidden");
+    assert!(!failed_state.to_string().contains("AQIDBA=="));
+
+    let label_cmd = Command::Write {
+        repo: REPO.into(),
+        id: "omit-lbl-1".into(),
+        write: Write::Label {
+            action: LabelAction::Make,
+            name: "area: boots".into(),
+            label_id: None,
+            new_name: None,
+            color: Some("#d94fb0".into()),
+        },
+    };
+    let _ = ask(&mut host, 2_010, label_cmd.clone());
+    host.advance(2_011).expect("label make runs");
+    let label_done = serde_json::to_string(&ask(&mut host, 2_012, label_cmd)).expect("json");
+    assert_eq!(
+        label_done,
+        r##"{"reply":"write","id":"omit-lbl-1","state":"done","kind":"label","action":"make","label_id":1,"name":"area: boots","color":"#d94fb0"}"##
+    );
+
+    let ms_cmd = Command::Write {
+        repo: REPO.into(),
+        id: "omit-ms-1".into(),
+        write: Write::MilestoneEdit {
+            milestone: 1,
+            title: Some("Day Watch".into()),
+            description: None,
+            due_on: Some("2026-12-31".into()),
+        },
+    };
+    let _ = ask(&mut host, 2_013, ms_cmd.clone());
+    host.advance(2_014).expect("milestone edit runs");
+    let ms_done = serde_json::to_string(&ask(&mut host, 2_015, ms_cmd)).expect("json");
+    assert_eq!(
+        ms_done,
+        r#"{"reply":"write","id":"omit-ms-1","state":"done","kind":"milestone_edit","milestone":1,"title":"Day Watch","due_on":"2026-12-31T00:00:00Z"}"#
+    );
+
+    let issue_cmd = Command::Write {
+        repo: REPO.into(),
+        id: "omit-issue-edit-1".into(),
+        write: Write::IssueEdit {
+            issue: 5,
+            title: Some("Dry boots".into()),
+            body: Some(String::new()),
+        },
+    };
+    let _ = ask(&mut host, 2_016, issue_cmd.clone());
+    host.advance(2_017).expect("issue edit runs");
+    let issue_done = serde_json::to_string(&ask(&mut host, 2_018, issue_cmd)).expect("json");
+    assert_eq!(
+        issue_done,
+        r#"{"reply":"write","id":"omit-issue-edit-1","state":"done","kind":"issue_edit","issue":5,"title":"Dry boots","body":"","updated_at":"2026-12-12T10:00:00Z"}"#
+    );
 }
 
 fn a_bad_repository_or_id_is_refused() {
@@ -148,6 +341,7 @@ fn with_every_part_repo_reaches_the_mirror() {
 fn the_mirror_part_writes_and_reads_through_its_service() {
     each::cases!(
         a_write_is_pending_at_once_then_done_once_and_the_state_holds_it,
+        a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes,
         a_bad_repository_or_id_is_refused,
         a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused,
         #[cfg(all(feature = "codehost", feature = "mirror-github"))]
