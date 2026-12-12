@@ -3001,6 +3001,12 @@ fn local_tracker_open_rows_satisfy_issue_lookup_with_zero_graphql_and_beat_cache
 #[test]
 fn failed_linked_branches_keeps_legacy_state_working_and_surfaces_on_compact_fallback() {
     let stand = Stand::new();
+    {
+        let mut s = stand.state.lock().unwrap();
+        let mut branch_linked = pull(14, "issue-1", "ddd", "open", false);
+        branch_linked["body"] = json!("");
+        s.pulls.push(branch_linked);
+    }
     let github = stand.github();
     stand.push_graphql_reply(
         200,
@@ -3016,9 +3022,62 @@ fn failed_linked_branches_keeps_legacy_state_working_and_surfaces_on_compact_fal
         "{:?}",
         pr12.hints.linked_branch
     );
+    let pr14 = rows.iter().find(|r| r.number == 14).expect("PR 14");
+    assert_eq!(pr14.hints.branch_issue, Some(1));
+
+    let partial_reply = |why: &str| {
+        json!({
+            "data": {"repository": {"issues": {
+                "pageInfo": {"hasNextPage": false, "endCursor": null},
+                "nodes": [
+                    {"number": 9, "linkedBranches": {"nodes": []}},
+                    null
+                ]
+            }}},
+            "errors": [{"type": "FORBIDDEN", "path": ["repository", "issues", "nodes", 1], "message": why}]
+        })
+    };
+
+    let partial_collection = stand.github();
+    stand.push_graphql_reply(
+        200,
+        partial_reply("partial linked-branch permission denied"),
+    );
+    let legacy = wait(partial_collection.state(REPO))
+        .expect("legacy state remains usable on partial linked-branch error");
+    assert!(legacy["pulls"].is_array());
+    let rows = wait(partial_collection.recent_pulls(REPO, &[]))
+        .expect("compact rows carry partial error hint");
+    let pr12 = rows.iter().find(|r| r.number == 12).expect("PR 12");
+    assert!(
+        matches!(&pr12.hints.linked_branch, LinkedBranchHint::Failed(why) if why.contains("partial linked-branch permission denied")),
+        "{:?}",
+        pr12.hints.linked_branch
+    );
+    let pr14 = rows.iter().find(|r| r.number == 14).expect("PR 14");
+    assert_eq!(pr14.hints.branch_issue, Some(1));
+    assert!(!wait(partial_collection.slot(REPO).lock()).linked_loaded);
 
     let fresh_github = stand.github();
     stand.push_graphql_reply(200, json!({"errors": [{"message": "GraphQL unavailable"}]}));
     let err = wait(fresh_github.linked_branch_issue(REPO, "misc")).expect_err("failed");
     assert!(err.why.contains("GraphQL unavailable"), "{}", err.why);
+
+    let partial_page = stand.github();
+    let page = wait(partial_page.pull_page(REPO, 12, "ccc")).expect("cold page");
+    assert_eq!(page.hints.linked_branch, LinkedBranchHint::Unchecked);
+    stand.push_graphql_reply(200, partial_reply("partial page linked-branch denied"));
+    let err = wait(partial_page.linked_branch_issue(REPO, "misc"))
+        .expect_err("partial linked-branch response must fail page fallback");
+    assert!(
+        err.why.contains("partial page linked-branch denied"),
+        "{}",
+        err.why
+    );
+    assert!(!wait(partial_page.slot(REPO).lock()).linked_loaded);
+    let before_retry = stand.graphql_queries().len();
+    let recovered = wait(partial_page.linked_branch_issue(REPO, "misc"))
+        .expect("uncached failure retries and resolves");
+    assert_eq!(recovered, Some(1));
+    assert_eq!(stand.graphql_queries().len(), before_retry + 1);
 }

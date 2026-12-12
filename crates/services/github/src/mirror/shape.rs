@@ -951,17 +951,33 @@ issues(states: OPEN, first: 100, after: $after) { pageInfo { hasNextPage endCurs
 nodes { number linkedBranches(first: 10) { nodes { ref { name repository { nameWithOwner } } } } } } } }";
 
 /// One answer to `LINKED_QUERY`: the branches on `repo` linked to each issue, by
-/// issue, and the cursor of the next page. An answer with errors and no data is an error.
+/// issue, and the cursor of the next page. Any GraphQL error or missing data is an error.
 pub fn linked_branches(answer: &Value, repo: &str) -> Result<(Linked, Option<String>), String> {
-    let issues = &answer["data"]["repository"]["issues"];
-    if issues.is_null() {
-        let why = answer["errors"][0]["message"]
-            .as_str()
-            .unwrap_or("GitHub's answer has no issues");
-        return Err(format!("the linked branches were not read: {why}"));
+    if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
+        let Some(list) = errors.as_array() else {
+            return Err(
+                "the linked branches were not read: GitHub returned malformed errors".into(),
+            );
+        };
+        if !list.is_empty() {
+            let why = list[0]["message"]
+                .as_str()
+                .unwrap_or("GitHub returned a GraphQL error");
+            return Err(format!("the linked branches were not read: {why}"));
+        }
     }
+    let issues = &answer["data"]["repository"]["issues"];
+    let Some(nodes) = issues["nodes"].as_array() else {
+        return Err("the linked branches were not read: GitHub's answer has no issues".into());
+    };
     let mut out = BTreeMap::new();
-    for issue in issues["nodes"].as_array().into_iter().flatten() {
+    for issue in nodes {
+        if issue.is_null() {
+            return Err(
+                "the linked branches were not read: GitHub returned an incomplete issue node"
+                    .into(),
+            );
+        }
         let Some(n) = issue["number"].as_u64() else {
             continue;
         };
@@ -980,9 +996,16 @@ pub fn linked_branches(answer: &Value, repo: &str) -> Result<(Linked, Option<Str
             out.insert(n, names);
         }
     }
-    let next = (issues["pageInfo"]["hasNextPage"] == true)
-        .then(|| issues["pageInfo"]["endCursor"].as_str().map(str::to_string))
-        .flatten();
+    let next = if issues["pageInfo"]["hasNextPage"] == true {
+        let Some(cursor) = issues["pageInfo"]["endCursor"].as_str() else {
+            return Err(
+                "the linked branches were not read: GitHub omitted the next page cursor".into(),
+            );
+        };
+        Some(cursor.to_string())
+    } else {
+        None
+    };
     Ok((out, next))
 }
 
@@ -1320,6 +1343,21 @@ mod tests {
         let refused = json!({"errors": [{"message": "Resource not accessible by integration"}]});
         assert!(
             linked_branches(&refused, "o/r")
+                .unwrap_err()
+                .contains("not accessible")
+        );
+        let partial = json!({
+            "data": {"repository": {"issues": {
+                "pageInfo": {"hasNextPage": false, "endCursor": null},
+                "nodes": [
+                    {"number": 8, "linkedBranches": {"nodes": [{"ref": {"name": "design-8", "repository": {"nameWithOwner": "o/r"}}}]}},
+                    null
+                ]
+            }}},
+            "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]
+        });
+        assert!(
+            linked_branches(&partial, "o/r")
                 .unwrap_err()
                 .contains("not accessible")
         );
