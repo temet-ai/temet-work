@@ -1136,7 +1136,7 @@ fn the_stages_card_maps_each_stage_and_run_and_reads_again_at_most_once_a_second
     );
 
     let read = Read::Workflow {
-        workflow: sample::stages_workflow(),
+        workflow: Box::new(sample::stages_workflow()),
         steps: sample::stages_steps(),
     };
     let flow = stages::card(&issue("watch#14"), Some(&read), Some("refused"), now);
