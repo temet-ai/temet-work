@@ -225,10 +225,15 @@ fn sandboxed(world: &World, group: &Group, role: Role) -> bool {
             let Some(setting) = world.resolve(&milestone, Some(role), "sandbox") else {
                 return false;
             };
-            if setting.level == Level::Milestone || !world.areas.contains_key(source) {
-                return setting.value == Value::Flag(true);
+            if setting.level != Level::Milestone
+                && let Some(area) = world.areas.get(source)
+            {
+                return area
+                    .projects
+                    .iter()
+                    .any(|p| repos.contains(p) && enabled(&Scope::Project(p.clone())));
             }
-            repos.iter().any(|p| enabled(&Scope::Project(p.clone())))
+            setting.value == Value::Flag(true)
         })
     })
 }
@@ -628,10 +633,41 @@ agents = { reviewer = "wide" }
 
     fn requires_sandbox_programs_only_for_sandboxed_claude_agents() {
         let on = format!("{FILE}\n[settings]\nsandbox = true");
+        let rota = FILE.replace(
+            "authors = 3",
+            "authors = 3\n[project.settings.author]\nsandbox = true",
+        );
+        let with_city = format!(
+            r#"{rota}
+areas = ["city"]
+
+[[milestone]]
+of = "rota"
+name = "Next"
+[milestone.settings.author]
+sandbox = false
+
+[[area]]
+id = "city"
+projects = ["clacks"]
+tracker = "github"
+tracker_project = "ankh-morpork/city"
+
+[[project]]
+id = "clacks"
+repo = "github:ankh-morpork/clacks"
+path = "/home/vimes/src/clacks"
+"#
+        );
         let mut here = watch();
+        here.checkouts.insert(
+            "/home/vimes/src/clacks",
+            "git@example.com:ankh-morpork/clacks.git",
+        );
         for file in [
             format!("{FILE}\n[settings]\nsandbox = false"),
             format!("{FILE}\n[settings.reviewer]\nsandbox = true"),
+            with_city.clone(),
             format!(
                 "{on}\n[[milestone]]\nof = \"rota\"\nname = \"Next\"\n[milestone.settings]\nsandbox = false"
             ),
@@ -656,10 +692,8 @@ agents = { reviewer = "wide" }
             format!(
                 "{FILE}\n[[milestone]]\nof = \"rota\"\nname = \"Next\"\n[milestone.settings.author]\nsandbox = true"
             ),
-            FILE.replace(
-                "authors = 3",
-                "authors = 3\n[project.settings.author]\nsandbox = true",
-            ),
+            rota,
+            format!("{with_city}\n[project.settings.author]\nsandbox = true"),
         ] {
             let report = check(&file, &world(), &here, &program);
             assert_eq!(here.lookups.take(), ["bwrap", "socat"], "{file}");
