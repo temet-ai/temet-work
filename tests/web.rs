@@ -420,6 +420,7 @@ fn index(c: &Command) -> usize {
         Command::ClosedMilestone { .. } => 93,
         Command::ReadTracker { .. } => 94,
         Command::Pulls { .. } => 95,
+        Command::PlanStages { .. } => 96,
     }
 }
 
@@ -896,6 +897,12 @@ fn commands() -> Vec<Command> {
             project: watch(),
             milestone: 2,
             days: temet_work_core::closed::DEFAULT_DAYS,
+        },
+        Command::PlanStages {
+            issue: issue(),
+            plan: Default::default(),
+            stages: vec![serde_json::json!({"name":"implement"})],
+            expect: Some(0),
         },
     ]
 }

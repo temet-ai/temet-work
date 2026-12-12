@@ -213,9 +213,11 @@ impl Command {
             Self::Move { issue, .. } => Some(Target::Issue {
                 issue: issue.clone(),
             }),
-            Self::SetWorkflow { issue, .. } => Some(Target::Workflow {
-                issue: issue.clone(),
-            }),
+            Self::SetWorkflow { issue, .. } | Self::PlanStages { issue, .. } => {
+                Some(Target::Workflow {
+                    issue: issue.clone(),
+                })
+            }
             Self::RunMilestone {
                 project, milestone, ..
             }
@@ -336,6 +338,10 @@ impl Command {
             | Self::StopMilestone { guard, .. }
             | Self::CancelMilestoneAt { guard, .. }
             | Self::Write { guard, .. } => guard.clone(),
+            Self::PlanStages { expect, .. } => Guard {
+                expect: expect.map(Version::Revision),
+                force: false,
+            },
             Self::SetWorkflow { expect, force, .. } => Guard {
                 expect: expect.map(Version::Revision),
                 force: *force,
@@ -357,6 +363,18 @@ impl Command {
             | Self::StopMilestone { guard, .. }
             | Self::CancelMilestoneAt { guard, .. }
             | Self::Write { guard, .. } => guard,
+            Self::PlanStages { expect, .. } => {
+                let (Some(Version::Revision(version)), false) =
+                    (replacement.expect, replacement.force)
+                else {
+                    return Err(
+                        "a plan with stages needs the workflow version and cannot force a write"
+                            .into(),
+                    );
+                };
+                *expect = Some(version);
+                return Ok(());
+            }
             Self::SetWorkflow { expect, force, .. } => {
                 *expect = match replacement.expect {
                     Some(Version::Revision(value)) => Some(value),
@@ -484,7 +502,15 @@ impl World {
         let Some(target) = command.version_target() else {
             return Ok(());
         };
-        if let Some(by) = by
+        if let Command::PlanStages { issue, expect, .. } = command {
+            self.may_step(by, "plan", Role::Refiner, issue)?;
+            if !self.decides(&crate::Stream::Issue(issue.clone())) {
+                return Err(format!("this daemon does not hold the claim for {issue}").into());
+            }
+            if expect.is_none() {
+                return Err("a plan with stages needs the workflow version it read".into());
+            }
+        } else if let Some(by) = by
             && !matches!(target, Target::Setting { .. })
         {
             let who = match target {

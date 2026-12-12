@@ -50,6 +50,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work search PROJECT WORDS --issues` | anyone, matching open issue numbers from the last successful tracker sync | any |
 | `temet-work ci ISSUE` | anyone: each check of the issue's pull requests with its state, and the output of each failing one | any |
 | `temet-work plan ISSUE FILE` | only the refiner working on ISSUE, with the plan as YAML; `-` reads it from standard input | refining |
+| `temet-work plan ISSUE --stages -` | the active refiner submits one YAML document containing the plan and the issue stages | refining |
 | `temet-work ready ISSUE PULL`, or `ready ISSUE REPO=PULL ...`, with `--reply TEXT` for each point of the block it answers | only the author working on ISSUE, once the pull requests are open and the plan's checks hold; `PULL` is a number, needed the first time, and again in a repository where a person closed the pull request on record without merging, since a read in review or the merge then drops it; an issue that changes several repositories names each as `REPO=PULL`. The first ready after a block (from the review, or from an arbiter's fix ruling, where the replies answer the reviewer's last block) carries one `--reply` for each of the block's points, in their order: what the author did about it, or why not. A ready without exactly one reply for each point is refused, and the refusal lists the points and the form to use; any other ready takes no `--reply`. Each reply is kept on its point and shown with it by `temet-work issue` and `status --json`. A ready that starts a review round sets each of the plan's checks to running, since the author reports that every check holds, and the round's reviewer starts once CI has passed on the change; after a person's overturn has waived the review, the checks keep their state. A ready naming a pull request not on record, as after one is closed, ends that waiver and asks for the review again. Before it counts, the daemon reads the change of each pull request the issue has open once it does (those it names, and those on record that have not merged) from the code host's copy, as `change` does, and refuses the ready when any adds, edits or removes a file under `.temet-work/`, naming each such file: only a person changes a project's configuration. The daemon answers other requests while it reads (`docs/configuration.md`, "The project file"). A ready while the issue is in review is refused with what to do instead: push the fix to the pull request and tell the reviewer, which judges the new head in the same round once its checks pass ("Messages between an issue's agents") | working, or fixing |
 | `temet-work review ISSUE approve` | only the reviewer working on ISSUE. Every check of the plan is marked passed, and every point of the round before resolved; `--failed` and `--open` are refused | in review |
 | `temet-work review ISSUE block POINT... [--failed N ...] [--open N ...]` | only the reviewer working on ISSUE, one argument per thing to fix. `--failed N`, once for each check that does not hold, counts from 1 in the plan's order; every check left unnamed is marked passed. A block that names no check with `--failed` is advice: it is recorded with its points and counts as an approve. A block that names one goes to the arbiter at once, with no next round. On a log from before that rule (`LoopRulesChanged`), after round 1, `--open N`, once for each point of the round before that is still not dealt with, counts from 1 in that round's order: the point stays open and joins this block's points, so the author fixes it again and the next round judges it again. Every point left unnamed is resolved, and a block may consist of kept points alone. A block takes at most 300 points, new and kept together: the author replies to each, and its brief lists one `--reply` for each. A block with more is refused. The reviewer's brief and each next-round message number the checks and the round before's points this way, each point with the author's reply. A number the plan or the round before does not have is refused, and so is `--open` in round 1. On an issue that changes several repositories, a point that starts with one of them and a colon, `api: the clock handler skips leap seconds`, is stored and told to the author as `api (group/api): the clock handler skips leap seconds`, the form the issue's list of pull requests uses; any other point, and every point on an issue of one repository, is kept as written | in review |
@@ -683,7 +684,7 @@ field beside `id` and `write`. Copy the JSON value as returned by the read.
 | `set`, `unset` | `version` for the exact setting scope, role and key, including keys with no local value. The settings text lists local versions for its displayed keys. A followed issue's `choices[].set[KEY].version` gives the local version of a stage-role setting. A plain `model` version is bound to the runtime that role runs. |
 | `move` | The issue’s `stage_version` in `list`, or its `version` in `view`, `issue` or a followed issue line or detail. |
 | `run_milestone`, `pause_milestone`, `resume_milestone`, `stop_milestone`, `cancel_milestone_at` | The milestone's `run.version` in `view` or the project summary. Setting a time, taking it back and running its scheduled action each advances it. |
-| `set_workflow` | The workflow's `at_ms`, or `0` when the read found none. |
+| `set_workflow`, `plan_stages` | The workflow's `at_ms`, or `0` when the read found none. |
 | `write` of kind `labels`, `move`, `issue_edit` | The matching issue's `version` in `list` or `repo`. |
 | `write` of kind `milestone_edit` | The milestone's `version` in `list` or `repo`. |
 | `write` of kind `label` with action `rename`, `recolour` or `delete` | The label's `version` in the `repo` answer, matched by numeric id. |
@@ -2326,6 +2327,37 @@ not overturned: withdraw the offering instead.
 
 ## An issue's workflow
 
+The refiner can propose an issue's stages with its checks in one document.
+
+```sh
+temet-work plan ankh#1 --stages - <<'PLAN'
+checks:
+  - done_when: the clock strikes on time
+    proven_by: listening at noon
+stages:
+  - name: plan
+  - name: implement
+    checkout: worktree
+    brief: Mend the clock at Pseudopolis Yard
+PLAN
+```
+
+The CLI reads the workflow version and sends one `plan_stages` request with that
+version in `expect`. It never forces or retries a write. If the workflow changed,
+the refusal reports the current version. Read the new stages before revising
+the plan. A missing or empty list, invalid
+stages or settings, a bad check, or a writer other than the current refiner leaves
+the plan, settings and workflow untouched. On success the daemon records any
+settings and the workflow before the plan advances. The plan keeps the existing
+run controls. A plain `temet-work plan ISSUE FILE` leaves the workflow as it is.
+
+A refiner may revise its own list. When a person changes the stages, the person
+takes ownership even if the request says `planned: true`. Changing only the run
+controls keeps ownership. To return to the project and allow the refiner to
+propose stages again, send `set_workflow` with `stages: null` and the run controls
+to keep. Until then, even a staged plan with the current version is refused.
+Submit a plain plan to keep the person's stages.
+
 An issue's workflow is its stages, whether it runs and the stage it stops after. An outside
 client such as a terminal front end keeps it in the daemon, so every machine that reaches the
 daemon reads one copy. A step is one run of a stage. Clients send these commands on the
@@ -2333,7 +2365,7 @@ socket, through `temet-work relay`, or over TCP with the token. The CLI and `tem
 do not expose them.
 
 ```
-{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["plan-specialist"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["plan-specialist"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
 {"by":null,"command":{"command":"workflow","issue":{"project":"ankh","key":"6"}}}
 {"by":null,"command":{"command":"workflow","project":"ankh"}}
 ```
@@ -2363,7 +2395,7 @@ Commands run in order, one job at a time in each repository. Consecutive waiting
 merges with identical commands, machines, checks and timeouts can share the newest
 commit. Only a passing run of the same list can clear an earlier failure.
 
-`planned` says whether the planner wrote the stages. `runs` is `true` while the workflow
+The daemon sets `planned` from who wrote the stages. `runs` is `true` while the workflow
 runs by itself, and `false` while it waits for a person to start each stage. `until`, which may
 be left out, is the name of the last stage that runs by itself, in 1 to 64 characters; without
 it the workflow runs to its end. The daemon does not check the name against the stages. `until`
@@ -2443,7 +2475,7 @@ Send `expect` with the workflow's `at_ms`, or `0` when the read found none. The 
 refuses a stale set with the current version.
 
 ```json
-{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":null,"planned":false,"runs":false,"at_ms":1764770000500,"expect":1764770000000}}
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":null,"runs":true,"until":"plan","at_ms":1764770000500,"expect":1764770000000}}
 {"reply":"refused","why":"the record changed since it was read","code":"changed","current":1764770000200}
 ```
 

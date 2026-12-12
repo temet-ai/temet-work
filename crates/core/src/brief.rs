@@ -1021,6 +1021,13 @@ fn role_parts(
                  temet-work plan {id} - <<'PLAN'\n\
                  checks:\n  - done_when: one outcome a person can observe\n    proven_by: the command, test or page that shows it\n\
                  PLAN\n\
+                 To propose stages with the plan, send one document like this instead.\n\
+                 temet-work plan {id} --stages - <<'PLAN'\n\
+                 checks:\n  - done_when: the clock strikes on time\n    proven_by: listening at noon\n\
+                 stages:\n  - name: plan\n  - name: implement\n    checkout: worktree\n    brief: Mend the clock at Pseudopolis Yard\n\
+                 PLAN\n\
+                 If the workflow changed, check the new stages before revising the plan. A person’s stages \
+                 stay in place until they clear them. Submit a plain plan to keep those stages.\n\
                  When the issue is a fix, add bug_test: beside checks:, the shell command that runs only the \
                  test that shows the bug, in the first repository's work folder, such as \
                  bug_test: cargo nextest run -p watch rota_rings_at_midnight. Before each review round the \
@@ -2517,6 +2524,17 @@ pub(crate) mod tests {
             &[],
             &[],
         );
+        let example = include_str!("../../../docs/commands.md")
+            .split_once("## An issue's workflow")
+            .unwrap()
+            .1
+            .split_once("```sh\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        assert!(brief.task.contains(example), "{}", brief.task);
         for line in [
             "A settings: map beside checks: sets the author's effort",
             "effort: low",

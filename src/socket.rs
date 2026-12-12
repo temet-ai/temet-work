@@ -1446,8 +1446,10 @@ fn answer_with_roles(
     request: &Request,
     peer: &Peer,
 ) -> Result<Answered, String> {
-    let temet_work_core::Command::SetWorkflow { issue, .. } = &request.command else {
-        return answer_here(host, now_ms, request, peer).map(Answered::now);
+    let issue = match &request.command {
+        temet_work_core::Command::SetWorkflow { issue, .. }
+        | temet_work_core::Command::PlanStages { issue, .. } => issue,
+        _ => return answer_here(host, now_ms, request, peer).map(Answered::now),
     };
     let refused = |why| {
         Answered::now(Reply::Refused {
@@ -1465,10 +1467,17 @@ fn answer_with_roles(
     {
         return Ok(Answered::now(Reply::version_refused(e)));
     }
-    let read = match host.world().workflow_read(&admitted.command) {
+    let read = match host
+        .world()
+        .workflow_read_for(admitted.by.as_ref(), &admitted.command)
+    {
         Ok(Some(read)) => read,
         Ok(None) => return answer_here(host, now_ms, request, peer).map(Answered::now),
         Err(why) => return Ok(refused(why)),
+    };
+    let expected = match &admitted.command {
+        temet_work_core::Command::PlanStages { expect, .. } => *expect,
+        _ => None,
     };
     let issue = issue.clone();
     let performed = host.perform(
@@ -1481,7 +1490,17 @@ fn answer_with_roles(
         performed,
         Box::new(move |host, _, result| {
             Ok(match result {
-                Err(why) => refused(why),
+                Err(why) => {
+                    let current = host.world().workflows.get(&issue).map_or(0, |w| w.at_ms);
+                    if expected.is_some_and(|version| version != current) {
+                        Answered::now(Reply::version_refused(temet_work_core::version::Refusal {
+                            why,
+                            current: Some(temet_work_core::version::Version::Revision(current)),
+                        }))
+                    } else {
+                        refused(why)
+                    }
+                }
                 Ok(_) => match host.world().workflows.get(&issue) {
                     Some(w) => Answered::now(Reply::Applied {
                         text: temet_work_core::workflow::kept(&issue),
@@ -1625,7 +1644,8 @@ pub fn answer_or_defer(
             Ok(request) => request,
             Err(why) => return refused(why),
         };
-        if let temet_work_core::Command::SetWorkflow { .. } = request.command
+        if let temet_work_core::Command::SetWorkflow { .. }
+        | temet_work_core::Command::PlanStages { .. } = request.command
             && let Err(refusal) = host
                 .world()
                 .check_version(request.by.as_ref(), &request.command)
@@ -2099,6 +2119,9 @@ fn answer_here(
                             None => format!("rule {} is on trial", rule.0),
                         },
                     });
+                }
+                temet_work_core::Command::PlanStages { .. } => {
+                    return Ok(applied(host, stage_reply(host.world(), &request.command)));
                 }
                 temet_work_core::Command::SetWorkflow { issue, .. } => {
                     return Ok(applied(host, temet_work_core::workflow::kept(issue)));
@@ -2883,8 +2906,66 @@ mod tests {
         transport_for(value, PathBuf::from("/s")).map(|t| t.describe())
     }
 
+    fn the_plan_writer_sends_the_version_it_read_or_stops_without_a_write() {
+        use temet_work_core::Command;
+        use temet_work_core::version::{Target, Version};
+        let args = "plan ankh#1 --stages -"
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let yaml = "checks:\n  - done_when: the clock strikes on time\n    proven_by: listening at noon\nstages:\n  - name: plan\n  - name: implement\n    checkout: worktree\n    brief: Mend the clock at Pseudopolis Yard\n";
+        let mut plan =
+            crate::cli::request(&args, Some("cheery".into()), |_| Ok(yaml.into())).unwrap();
+        plan.secret = Some("watch".into());
+        for version in [
+            None,
+            Some(Version::Token("wrong".into())),
+            Some(Version::Revision(42)),
+        ] {
+            let mut sent = Vec::new();
+            let reply = send_prepared(&plan, |r| {
+                assert_eq!((&r.by, &r.secret), (&plan.by, &plan.secret));
+                sent.push(r.command.clone());
+                match &r.command {
+                    Command::Version {
+                        target: Target::Workflow { issue },
+                    } if *issue == temet_work_core::ids::IssueId::new("ankh", "1") => version
+                        .clone()
+                        .map(|version| Reply::Version { version })
+                        .ok_or_else(|| "connection closed".to_string()),
+                    Command::PlanStages {
+                        expect: Some(42), ..
+                    } => Ok(Reply::version_refused(temet_work_core::version::Refusal {
+                        why: "changed".into(),
+                        current: Some(Version::Revision(43)),
+                    })),
+                    other => panic!("unexpected request {other:?}"),
+                }
+            });
+            if matches!(version, Some(Version::Revision(_))) {
+                assert!(matches!(
+                    reply,
+                    Ok(Reply::Refused {
+                        conflict: Some(_),
+                        ..
+                    })
+                ));
+                assert_eq!(sent.len(), 2);
+            } else {
+                assert!(reply.is_err());
+                assert_eq!(sent.len(), 1);
+            }
+        }
+        assert!(
+            plan.command
+                .set_guard(temet_work_core::version::Guard::FORCE)
+                .is_err()
+        );
+    }
+
     #[test]
     fn a_versioned_cli_request_reads_once_or_uses_the_supplied_guard() {
+        the_plan_writer_sends_the_version_it_read_or_stops_without_a_write();
         use temet_work_core::version::{Guard, Version};
         let seen = Version::Token("v1-watch".into());
         for (name, args, fail_read, refused, calls) in [
@@ -4206,11 +4287,15 @@ mod tests {
         };
         let _ = std::fs::remove_dir_all(&dir);
         let origin = watch_origin(&dir);
-        let mut fake = codehost::FakeCodeHost::default();
-        fake.clones
-            .insert("ankh-morpork/watch".into(), origin.display().to_string());
-        let mut part = codehost::CodeHosts::default().copies(dir.join("copies"));
-        part.add(Box::new(fake));
+        let code_host = |case: &str| {
+            let mut fake = codehost::FakeCodeHost::default();
+            fake.clones
+                .insert("ankh-morpork/watch".into(), origin.display().to_string());
+            let mut part = codehost::CodeHosts::default().copies(dir.join(case));
+            part.add(Box::new(fake));
+            part
+        };
+        let part = code_host("ready");
         let mut host = Host::new(working(), vec![Box::new(part)]).defer();
         assert_eq!(
             as_the_daemon(&mut host, &ready_of("57")),
@@ -4230,12 +4315,17 @@ mod tests {
                 text: "watch#12 is in review, round 1".into()
             }
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        workflow_jobs_recheck_the_issue_and_project_before_writing(&origin, code_host("roles"));
+        #[cfg(feature = "harness")]
+        offers_cli_and_mcp_share_the_daemon_read(&origin, code_host("offers"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
     #[cfg(feature = "codehost")]
-    fn workflow_jobs_recheck_the_issue_and_project_before_writing() {
+    fn workflow_jobs_recheck_the_issue_and_project_before_writing(
+        origin: &Path,
+        part: codehost::CodeHosts,
+    ) {
         use temet_work_core::{Command as Write, Effect, Event, Note, Outcome, Part, World};
         struct Roles(codehost::CodeHosts);
         impl Part for Roles {
@@ -4252,10 +4342,6 @@ mod tests {
                 self.0.settled(note, w, now)
             }
         }
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/tmp/roles-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let origin = watch_origin(&dir);
         let commit = std::fs::read_to_string(origin.join(".git/refs/heads/main")).unwrap();
         let project = |commit: &str| Event::ProjectFileRead {
             project: watch_12().project,
@@ -4271,11 +4357,6 @@ mod tests {
             ]
             .into(),
         };
-        let mut fake = codehost::FakeCodeHost::default();
-        fake.clones
-            .insert("ankh-morpork/watch".into(), origin.display().to_string());
-        let mut part = codehost::CodeHosts::default().copies(dir.join("copies"));
-        part.add(Box::new(fake));
         let copies = part.copies_kept().unwrap();
         let mut w = working();
         w.apply(&project(&commit));
@@ -4379,7 +4460,6 @@ mod tests {
             Reply::Applied { .. }
         ));
         assert_eq!(copies.ran.lock().unwrap().len(), reads);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4546,8 +4626,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "harness", feature = "codehost"))]
-    #[test]
-    fn offers_cli_and_mcp_share_the_daemon_read() {
+    fn offers_cli_and_mcp_share_the_daemon_read(origin: &Path, code: codehost::CodeHosts) {
         use serde_json::json;
         use temet_work_core::{
             Command, Event,
@@ -4569,9 +4648,6 @@ mod tests {
                 }
             }
         }
-        let dir = std::env::temp_dir().join(format!("temet-work-offers-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let origin = watch_origin(&dir);
         let folder = origin.join(".temet/watch");
         std::fs::create_dir_all(&folder).unwrap();
         let flow = "[project]\nagents='./.temet//watch/'\n[[stage]]\nname='implement'\n[[stage]]\nname='review'\nreviewers=['vimes']\narbiter='vetinari'\non_revise='implement'\n";
@@ -4579,13 +4655,8 @@ mod tests {
         for name in ["vimes.md", "carrot.md"] {
             std::fs::write(folder.join(name), "Watch secrets").unwrap();
         }
-        git(&origin, &["add", "-f", ".temet"]);
-        git(&origin, &["commit", "-qm", "Share the watch roles"]);
-        let mut fake = codehost::FakeCodeHost::default();
-        fake.clones
-            .insert("ankh-morpork/watch".into(), origin.display().to_string());
-        let mut code = codehost::CodeHosts::default().copies(dir.join("copies"));
-        code.add(Box::new(fake));
+        git(origin, &["add", "-f", ".temet"]);
+        git(origin, &["commit", "-qm", "Share the watch roles"]);
         let mut harnesses = harness::Harnesses::default();
         harnesses.add(Box::new(harness::FakeHarness));
         harnesses.add(Box::new(Octavo));
@@ -4699,7 +4770,6 @@ mod tests {
             )
             .is_err()
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A part that answers every code read and keeps each command it was asked.
