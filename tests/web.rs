@@ -416,7 +416,8 @@ fn index(c: &Command) -> usize {
         Command::Emit { .. } => 89,
         Command::SearchIssues { .. } => 90,
         Command::Offers { .. } => 91,
-        Command::ClosedMilestone { .. } => 92,
+        Command::List { .. } => 92,
+        Command::ClosedMilestone { .. } => 93,
     }
 }
 
@@ -581,6 +582,7 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             agent: AgentId::new("author-1"),
         },
+        Command::List { project: watch() },
         Command::Repo {
             repo: "ankh-morpork/watch".into(),
         },

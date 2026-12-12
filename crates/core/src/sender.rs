@@ -175,6 +175,7 @@ impl Command {
             Self::Unfollow { .. } => "unfollow",
             Self::Health => "health",
             Self::ReportProblem { .. } => "report_problem",
+            Self::List { .. } => "list",
             Self::Repo { .. } => "repo",
             Self::Pull { .. } => "pull",
             Self::Write { .. } => "write",
@@ -271,6 +272,7 @@ impl Command {
                 | Self::Follow { .. }
                 | Self::Unfollow { .. }
                 | Self::Health
+                | Self::List { .. }
                 | Self::Repo { .. }
                 | Self::Pull { .. }
                 | Self::ReadRepo { .. }
@@ -334,7 +336,8 @@ impl Command {
         self.reads_code()
             || matches!(
                 self,
-                Self::Repo { .. }
+                Self::List { .. }
+                    | Self::Repo { .. }
                     | Self::Pull { .. }
                     | Self::ClosedMilestone { .. }
                     | Self::ProjectOf { .. }

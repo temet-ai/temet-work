@@ -290,34 +290,35 @@ fn a_pull_request_page_is_asked_of_the_service_that_holds_the_repository() {
     assert!(other.contains("no service"), "{other}");
 }
 
+struct Bare;
+impl crate::Mirror for Bare {
+    fn id(&self) -> &'static str {
+        "bare"
+    }
+    fn state<'a>(&'a self, _: &'a str) -> crate::Call<'a, Value> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+    fn write<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Write,
+        _: &'a WriteContext,
+    ) -> crate::Call<'a, Written> {
+        Box::pin(async { Err(Failure::new(After::Refused, "no", None)) })
+    }
+    fn find<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Write,
+        _: u64,
+        _: &'a WriteContext,
+    ) -> crate::Call<'a, Option<Written>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 #[test]
 fn a_service_without_pages_refuses_a_pull_request_page() {
-    struct Bare;
-    impl crate::Mirror for Bare {
-        fn id(&self) -> &'static str {
-            "bare"
-        }
-        fn state<'a>(&'a self, _: &'a str) -> crate::Call<'a, Value> {
-            Box::pin(async { Ok(Value::Null) })
-        }
-        fn write<'a>(
-            &'a self,
-            _: &'a str,
-            _: &'a Write,
-            _: &'a WriteContext,
-        ) -> crate::Call<'a, Written> {
-            Box::pin(async { Err(Failure::new(After::Refused, "no", None)) })
-        }
-        fn find<'a>(
-            &'a self,
-            _: &'a str,
-            _: &'a Write,
-            _: u64,
-            _: &'a WriteContext,
-        ) -> crate::Call<'a, Option<Written>> {
-            Box::pin(async { Ok(None) })
-        }
-    }
     let refused = block_on(crate::Mirror::pull(&Bare, REPO, 12, "c0ffee1")).expect_err("refused");
     assert_eq!(refused.after, After::Refused);
     assert!(refused.why.contains("bare service"), "{}", refused.why);
@@ -445,6 +446,152 @@ fn delayed_reads_keep_their_revision_and_forced_writes_run_in_acceptance_order()
     );
     assert_eq!(fake.reads(), 2);
     assert_eq!(fake.made().len(), 2);
+}
+
+#[test]
+fn list_uses_one_compact_lookup() {
+    use crate::global::GlobalWrites;
+    use temet_work_core::{Claims, ids::ProjectId};
+    let fake = Arc::new(FakeMirror::default());
+    let service = fake.clone();
+    let mut part = GlobalWrites::new(move || {
+        let mut mirrors = Mirrors::default();
+        mirrors.add(service.clone());
+        mirrors.add(Arc::new(Bare));
+        mirrors
+    });
+    let project = ProjectId::new("watch");
+    let mut world = World {
+        claims: Some(Claims::default()),
+        ..World::default()
+    };
+    world.apply(&Event::ProjectAdded {
+        project: project.clone(),
+        tracker: "fake".into(),
+        name: "Ankh-Morpork/Watch".into(),
+        code_host: Some("bare".into()),
+        repo: Some("ankh-morpork/clacks".into()),
+    });
+    let list = Command::List {
+        project: project.clone(),
+    };
+    let check = |count| {
+        assert_eq!(fake.row_reads(), (count, 0));
+        assert_eq!((fake.reads(), fake.pulls(), fake.finds()), (0, 0, 0));
+        assert!(fake.contexts().is_empty() && fake.made().is_empty());
+    };
+    let read = |part: &mut GlobalWrites, world: &World| {
+        part.read(world, &list)
+            .unwrap()
+            .and_then(|answer| answer.wait())
+            .map(|text| serde_json::from_str::<Value>(&text).unwrap())
+    };
+    assert!(part.due(&world, 1).work.is_empty());
+    check(0);
+    assert!(read(&mut part, &world).unwrap_err().contains("no complete"));
+    check(1);
+    fake.sync_rows(REPO, Ok((vec![], vec![]))).unwrap();
+    assert_eq!(
+        read(&mut part, &world).unwrap(),
+        serde_json::json!({"milestones":[],"issues":[]})
+    );
+    check(2);
+    let publish = |title: &str| {
+        fake.sync_rows(
+            REPO,
+            Ok((
+                vec![crate::IssueRow {
+                    number: 12,
+                    title: title.into(),
+                    milestone: None,
+                    labels: vec![],
+                    state: "open".into(),
+                    updated_at: None,
+                    closed_at: None,
+                    mark: title.into(),
+                }],
+                vec![],
+            )),
+        )
+        .unwrap();
+    };
+    publish("Lamp");
+    for (id, repo) in [
+        ("vimes", REPO),
+        ("carrot", "fake:ANKH-MORPORK/Watch"),
+        ("guild", "bare:ankh-morpork/watch"),
+        ("clacks", "ankh-morpork/clacks"),
+    ] {
+        world.apply_at(
+            2,
+            &Event::WriteAsked {
+                id: id.into(),
+                repo: repo.into(),
+                write: Write::IssueEdit {
+                    issue: 12,
+                    title: Some(id.into()),
+                    body: None,
+                },
+            },
+        );
+    }
+    let pending = read(&mut part, &world).unwrap();
+    assert_eq!(
+        pending["issues"][0]["pending"],
+        serde_json::json!(["vimes", "carrot"])
+    );
+    check(3);
+    let delayed = part.read(&world, &list).unwrap().unwrap();
+    for id in ["vimes", "carrot", "guild", "clacks"] {
+        world.apply_at(
+            3,
+            &Event::WriteDone {
+                id: id.into(),
+                repo: REPO.into(),
+                done: Written::IssueEdit {
+                    issue: 12,
+                    title: Some(id.into()),
+                    body: None,
+                    updated_at: None,
+                },
+            },
+        );
+    }
+    let lag = read(&mut part, &world).unwrap();
+    assert_eq!(lag["issues"][0]["title"], "carrot");
+    assert_eq!(lag["issues"][0]["pending"], serde_json::json!([]));
+    check(4);
+    publish("carrot");
+    assert_eq!(
+        read(&mut part, &world).unwrap()["issues"][0]["title"],
+        "carrot"
+    );
+    check(5);
+    world.claims.as_mut().unwrap().global = true;
+    assert!(part.due(&world, 4).work.is_empty());
+    check(5);
+    assert!(delayed.wait().unwrap_err().contains("newer"));
+    check(6);
+    publish("Bell");
+    assert_eq!(
+        read(&mut part, &world).unwrap()["issues"][0]["title"],
+        "Bell"
+    );
+    check(7);
+    world.projects.get_mut(&project).unwrap().tracker = "bare".into();
+    assert!(
+        read(&mut part, &world)
+            .unwrap_err()
+            .contains("does not support open listings")
+    );
+    for tracker in ["", "missing"] {
+        world.projects.get_mut(&project).unwrap().tracker = tracker.into();
+        assert!(
+            read(&mut part, &world).is_err_and(|e| e.contains("tracker")),
+            "{tracker}"
+        );
+    }
+    check(7);
 }
 
 fn compact_issue(number: u64, title: &str, state: &str) -> CompactIssue {

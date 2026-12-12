@@ -15,6 +15,7 @@ pub use temet_work_core::launch::{AGENT_VAR, SECRET_VAR};
 pub const USAGE: &str = "\
 temet-work                                  a person at a desktop: opens the app's window
 temet-work status [--json]                  the state as text, or with --json as data
+temet-work list PROJECT                     open milestones and issues as JSON
 temet-work issue ISSUE [--json]             one issue in full, with its text from the last sync
 temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
                                             KIND is result, finding, tried or handoff
@@ -1001,6 +1002,17 @@ pub fn request_in_session(
     read: impl Fn(&Path) -> Result<String, String>,
 ) -> Result<Request, String> {
     let by = by.filter(|b| !b.is_empty()).map(AgentId::new);
+    if args.first().is_some_and(|a| a == "list") {
+        return match args {
+            [_, project] if !project.is_empty() && !project.starts_with('-') => Ok(Request::new(
+                by,
+                Command::List {
+                    project: ProjectId::new(project),
+                },
+            )),
+            _ => Err(format!("list takes PROJECT\n\n{USAGE}")),
+        };
+    }
     if args.first().is_some_and(|a| a == "choose") {
         if has_json(args) {
             return Err(json_refused());
@@ -2808,6 +2820,30 @@ pub(crate) mod tests {
         assert!(!refuses_json(&args("status --json")));
         assert!(!refuses_json(&[]));
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
+        let list = read("list watch").unwrap();
+        assert_eq!(
+            list,
+            Command::List {
+                project: ProjectId::new("watch")
+            }
+        );
+        assert_eq!(list.name(), "list");
+        assert!(!list.changes() && list.read_by_a_part() && list.issue().is_none());
+        for bad in [
+            "list",
+            "list --json",
+            "list watch extra",
+            "list watch --role author",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            read("issue watch#12 --json"),
+            Ok(Command::Issue {
+                issue: IssueId::new("watch", "12"),
+                json: true
+            })
+        );
         assert_eq!(read("status"), Ok(Command::Status));
         assert_eq!(read("status --json"), Ok(Command::View));
         for line in ["settings radar --json", "settings --json radar"] {

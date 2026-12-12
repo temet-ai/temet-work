@@ -26,6 +26,7 @@ fn what_one_daemon_commits_loads_back() {
         ),
         ("a variant round trips", variant_round_trips),
         ("launch reservations and quota recovery survive reload", launch_safety_round_trips),
+        ("write order survives pruning and upgrade", write_order_after_upgrade),
         (
             "a stage change rewrites neither the issue's plan nor its rounds",
             a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds,
@@ -1385,6 +1386,54 @@ fn launch_safety_round_trips(db: &Db) {
         db.empty();
         launch_safety_upgrade(db, installed);
     }
+}
+
+fn write_order_after_upgrade(db: &Db) {
+    use postgres::store::migrate::migrate;
+    use store::core::Host;
+    use store::core::write::Write;
+
+    let store = db.store("vimes");
+    let repo = "ankh-morpork/watch";
+    let ask = |id: &str| Event::WriteAsked {
+        id: id.into(),
+        repo: repo.into(),
+        write: Write::Labels {
+            issue: 12,
+            labels: vec![id.into()],
+        },
+    };
+    let (legacy, _) = made(vec![vec![
+        ask("night"),
+        ask("night"),
+        Event::WriteFailed {
+            id: "night".into(),
+            repo: repo.into(),
+            kind: "refused".into(),
+            why: "The tower is down".into(),
+            status: Some(503),
+        },
+        ask("day"),
+    ]]);
+    block_on(store.commit(legacy)).unwrap();
+    let pruned = block_on(store.prune(store::Retention::days(1_700_000_010_000, 30, 0))).unwrap();
+    assert_eq!(pruned.writes, 1);
+    db.run(
+        "UPDATE temet_work.facts SET body = body - 'writes' WHERE kind = 'counters';
+         UPDATE temet_work.writes SET body = body - 'accepted';
+         DELETE FROM public.temet_work_migrations WHERE version = '20261212235500'",
+    );
+    db.rt.block_on(migrate(&db.options())).unwrap();
+    let world = loaded(&store).unwrap();
+    assert_eq!(world.writes.len(), 1);
+    assert_eq!(world.writes["day"].accepted, 2);
+    assert_eq!(world.counters.writes, 2);
+    let mut host = Host::new(world, Vec::new());
+    host.handle(1_700_000_011_000, ask("dawn")).unwrap();
+    block_on(store.commit(vec![host.take_batch()])).unwrap();
+    assert_eq!(loaded(&store).unwrap().writes["dawn"].accepted, 3);
+    let result = block_on(store::history::verify(&store, Default::default())).unwrap();
+    assert!(result.agrees(), "{result:?}");
 }
 
 fn launch_safety_upgrade(db: &Db, installed: bool) {

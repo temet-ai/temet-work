@@ -76,6 +76,7 @@ impl Part for GlobalWrites {
         let Some(claims) = &world.claims else {
             return self.inner.due(world, now_ms);
         };
+        self.inner.now_ms = now_ms;
         if !claims.global {
             self.gained_ms = None;
             let channels = Self::channels(world);
@@ -92,7 +93,11 @@ impl Part for GlobalWrites {
             None => {
                 self.gained_ms = Some(now_ms);
                 self.followed.clear();
-                self.inner = (self.make)();
+                let mut next = (self.make)();
+                next.listings = std::mem::take(&mut self.inner.listings);
+                next.observations = self.inner.observations.clone();
+                next.read_sequence = self.inner.read_sequence;
+                self.inner = next;
                 if let Some(wake) = &self.wake {
                     self.inner.wake_with(wake.clone());
                 }
