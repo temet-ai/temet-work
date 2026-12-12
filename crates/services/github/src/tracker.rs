@@ -61,6 +61,8 @@ fn error(e: crate::rest::Error) -> TrackerError {
 
 /// The GitHub service.
 pub struct GitHub {
+    #[cfg(feature = "mirror")]
+    listings: Option<Arc<dyn crate::Listings>>,
     /// The API, or why there is none, as in the sandbox.
     api: Result<Calls, String>,
     /// The host the web addresses name.
@@ -78,6 +80,12 @@ impl Default for GitHub {
 }
 
 impl GitHub {
+    #[cfg(feature = "mirror")]
+    pub(super) fn listings(mut self, listings: Arc<dyn crate::Listings>) -> Self {
+        self.listings = Some(listings);
+        self
+    }
+
     /// A GitHub tracker that calls `api`, whose web addresses are on github.com,
     /// and that follows no channel.
     pub fn with(api: Api) -> Self {
@@ -88,6 +96,8 @@ impl GitHub {
     /// channels on `channels` when given, with web addresses on github.com.
     pub fn on(api: Result<Arc<Api>, String>, channels: Option<Arc<Channels>>) -> Self {
         Self {
+            #[cfg(feature = "mirror")]
+            listings: None,
             api: api.map(Calls),
             host: GITHUB.into(),
             deliveries: channels.map(|c| Arc::new(Deliveries(c))),
@@ -413,6 +423,10 @@ impl Tracker for GitHub {
                     out.push(issue);
                 }
             }
+            #[cfg(feature = "mirror")]
+            if let Some(sink) = &self.listings {
+                sink.issues(project, &listed);
+            }
             Ok(out)
         })
     }
@@ -427,6 +441,10 @@ impl Tracker for GitHub {
                     usize::MAX,
                 )
                 .await?;
+            #[cfg(feature = "mirror")]
+            if let Some(sink) = &self.listings {
+                sink.milestones(project, &listed);
+            }
             Ok(listed.iter().map(milestone_of).collect())
         })
     }

@@ -26,10 +26,18 @@ pub mod fixture;
 pub use channel::Channels;
 pub use rest::Api;
 
+#[cfg(all(feature = "tracker", feature = "mirror"))]
+trait Listings: Send + Sync {
+    fn issues(&self, repo: &str, items: &[serde_json::Value]);
+    fn milestones(&self, repo: &str, items: &[serde_json::Value]);
+}
+
 /// GitHub's REST API and webhook channels, made once and shared by its
 /// tracker and code-host services: one HTTP client with one pool of
 /// connections and one store of answers by ETag, on the runtime it is made in.
 pub struct GitHub {
+    #[cfg(feature = "mirror")]
+    rows: Arc<mirror::Rows>,
     /// The API, or why there is none, as in the sandbox.
     api: Result<Arc<Api>, String>,
     channels: Option<Arc<Channels>>,
@@ -48,6 +56,8 @@ impl GitHub {
             Err(_) => Channels::from_env(),
         };
         Self {
+            #[cfg(feature = "mirror")]
+            rows: Arc::default(),
             api,
             channels: Some(Arc::new(channels)),
             host: std::env::var("GH_HOST").unwrap_or_default(),
@@ -58,6 +68,8 @@ impl GitHub {
     pub fn with(api: Api, channels: Option<Channels>) -> Self {
         let api = Arc::new(api);
         Self {
+            #[cfg(feature = "mirror")]
+            rows: Arc::default(),
             channels: channels.map(|c| Arc::new(c.sharing(&api))),
             api: Ok(api),
             host: String::new(),
@@ -67,13 +79,18 @@ impl GitHub {
     /// The tracker service on this API and these channels.
     #[cfg(feature = "tracker")]
     pub fn tracker(&self) -> tracker::GitHub {
-        tracker::GitHub::on(self.api.clone(), self.channels.clone()).host(&self.host)
+        let tracker = tracker::GitHub::on(self.api.clone(), self.channels.clone()).host(&self.host);
+        #[cfg(feature = "mirror")]
+        let tracker = tracker.listings(self.rows.clone());
+        tracker
     }
 
     /// The mirror service on this API and these channels.
     #[cfg(feature = "mirror")]
     pub fn mirror(&self) -> mirror::GitHub {
-        mirror::GitHub::on(self.api.clone(), self.channels.clone()).host(&self.host)
+        mirror::GitHub::on(self.api.clone(), self.channels.clone())
+            .host(&self.host)
+            .rows(self.rows.clone())
     }
 
     /// The code-host service on this API and these channels.

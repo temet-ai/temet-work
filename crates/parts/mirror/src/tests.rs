@@ -43,6 +43,7 @@ impl Harness for Fake {
 
 #[test]
 fn the_fake_passes_the_contract() {
+    contract::check_fake_rows();
     let fake = Arc::new(FakeMirror::default());
     assert_eq!(contract::check(fake.clone(), &mut Fake(fake)), Ok(()));
 }

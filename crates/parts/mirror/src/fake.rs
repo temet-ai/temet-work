@@ -10,7 +10,7 @@ use temet_work_core::write::{
     LabelAction, Write, Written, escape_markdown_alt, image_path, normalize_color,
 };
 
-use crate::{After, Call, Failure, Mirror, WriteContext};
+use crate::{After, Call, Failure, IssueRow, MilestoneRow, Mirror, OpenRows, WriteContext};
 
 /// A [`Mirror`] for tests.
 #[derive(Default)]
@@ -46,6 +46,10 @@ struct FakeMilestone {
 
 #[derive(Default)]
 struct State {
+    listings: BTreeMap<String, OpenRows>,
+    closed: BTreeMap<(String, u64, u64), Result<Vec<IssueRow>, Failure>>,
+    open_reads: usize,
+    closed_reads: usize,
     issues: BTreeMap<String, BTreeMap<u64, FakeIssue>>,
     labels: BTreeMap<String, Vec<FakeLabel>>,
     milestones: BTreeMap<String, BTreeMap<u64, FakeMilestone>>,
@@ -95,6 +99,52 @@ fn image_written(repo: &str, branch: &str, path: String, alt: Option<&str>) -> W
 }
 
 impl FakeMirror {
+    /// Publishes a complete sync or returns its error without changing the last success.
+    pub fn sync_rows(
+        &self,
+        repo: &str,
+        rows: Result<(Vec<IssueRow>, Vec<MilestoneRow>), Failure>,
+    ) -> Result<(), Failure> {
+        let (mut issues, mut milestones) = rows?;
+        issues.sort_by_key(|i| i.number);
+        milestones.sort_by_key(|m| m.number);
+        let mut state = self.state();
+        let key = repo.to_lowercase();
+        let previous = state.listings.get(&key);
+        if previous.is_some_and(|p| p.issues == issues && p.milestones == milestones) {
+            return Ok(());
+        }
+        let generation = previous.map_or(1, |p| p.generation + 1);
+        state.listings.insert(
+            key,
+            OpenRows {
+                generation,
+                issues,
+                milestones,
+            },
+        );
+        Ok(())
+    }
+
+    /// Supplies a closed listing for the exact milestone and cutoff.
+    pub fn set_closed_rows(
+        &self,
+        repo: &str,
+        milestone: u64,
+        cutoff_ms: u64,
+        result: Result<Vec<IssueRow>, Failure>,
+    ) {
+        self.state()
+            .closed
+            .insert((repo.to_lowercase(), milestone, cutoff_ms), result);
+    }
+
+    /// Open lookups and closed listing requests, in order.
+    pub fn row_reads(&self) -> (usize, usize) {
+        let state = self.state();
+        (state.open_reads, state.closed_reads)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -197,6 +247,47 @@ impl FakeMirror {
 }
 
 impl Mirror for FakeMirror {
+    fn open_rows<'a>(&'a self, repo: &'a str) -> Call<'a, OpenRows> {
+        Box::pin(async move {
+            let mut state = self.state();
+            state.open_reads += 1;
+            state
+                .listings
+                .get(&repo.to_lowercase())
+                .cloned()
+                .ok_or_else(|| {
+                    Failure::new(
+                        After::Refused,
+                        format!("no complete open listings for {repo}"),
+                        None,
+                    )
+                })
+        })
+    }
+
+    fn closed_rows<'a>(
+        &'a self,
+        repo: &'a str,
+        milestone: u64,
+        cutoff_ms: u64,
+    ) -> Call<'a, Vec<IssueRow>> {
+        Box::pin(async move {
+            let mut state = self.state();
+            state.closed_reads += 1;
+            state
+                .closed
+                .get(&(repo.to_lowercase(), milestone, cutoff_ms))
+                .cloned()
+                .unwrap_or_else(|| {
+                    Err(Failure::new(
+                        After::Refused,
+                        format!("no closed listing for {repo} milestone {milestone}"),
+                        None,
+                    ))
+                })
+        })
+    }
+
     fn id(&self) -> &'static str {
         "fake"
     }

@@ -53,6 +53,7 @@ struct State {
     lagging: Option<Lagging>,
     ccc_failed: bool,
     seen: Vec<Seen>,
+    pages: std::collections::VecDeque<(u16, Value, Option<String>)>,
 }
 
 /// The Actions job pull 10's `test` check ran as, and pull 12's once it fails.
@@ -226,6 +227,7 @@ impl Stand {
             lagging: None,
             ccc_failed: false,
             seen: Vec::new(),
+            pages: Default::default(),
         }));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("address"));
@@ -349,7 +351,15 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
         std::thread::sleep(Duration::from_millis(delay));
     }
     let mut state = state.lock().expect("state");
-    let (mut status, reply) = route(&mut state, &method, &path, &accept, &body);
+    let mut header = String::new();
+    let (mut status, reply) = if let Some((status, answer, next)) = state.pages.pop_front() {
+        if let Some(next) = next {
+            header = format!("link: <{next}>; rel=\"next\"\r\n");
+        }
+        (status, ReplyBody::Json(answer))
+    } else {
+        route(&mut state, &method, &path, &accept, &body)
+    };
     if method != "GET" && std::mem::take(&mut state.lose) {
         state.seen.push(Seen {
             method,
@@ -385,7 +395,7 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
     let _ = write!(
         stream,
         "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\
-         etag: {tag}\r\nconnection: close\r\n\r\n",
+         etag: {tag}\r\n{header}connection: close\r\n\r\n",
         payload.len()
     );
     let _ = stream.write_all(&payload);
@@ -1487,6 +1497,8 @@ impl Stand {
 
 #[test]
 fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
+    #[cfg(feature = "tracker")]
+    compact_writes_while_the_lists_lag();
     let stand = Stand::new();
     stand.add_milestone(2, "Day Watch", Some("2026-12-20T00:00:00Z"));
     let github = stand.github();
@@ -2117,4 +2129,375 @@ fn an_image_write_uses_the_selected_branch_once() {
     .expect_err("timed out");
     stand.state.lock().expect("state").delay_upload_ms = 0;
     assert_eq!(timed_out.after, After::Unknown);
+}
+
+#[test]
+fn a_milestones_closed_issues_take_one_complete_uncached_list() {
+    let stand = Stand::new();
+    let service = stand.github();
+    let cutoff = 1_796_169_600_000;
+    let day = 86_400_000;
+    let first = format!(
+        "/repos/{REPO}/issues?state=closed&milestone=1&since=2026-12-01T23:59:59Z&per_page=100"
+    );
+    let second = format!("{first}&page=2");
+    let next = format!("{}{second}", stand.base);
+    let closed = |n: u64, at: u64| {
+        json!({
+            "number": n, "title": "The Watch House", "body": "private notes", "state": "closed",
+            "milestone":{"number": 1, "description":"private plans"}, "labels":[{"name":"watch","color":"aaaaaa","description":"private colour"}],
+            "updated_at": iso(cutoff + 10*day), "closed_at": iso(at)
+        })
+    };
+    let mut pull = closed(4, cutoff);
+    pull["pull_request"] = json!({});
+    let mut reopened = closed(5, cutoff);
+    reopened["state"] = json!("open");
+    let mut other = closed(6, cutoff);
+    other["milestone"]["number"] = json!(2);
+    let mut missing = closed(7, cutoff);
+    missing["closed_at"] = Value::Null;
+    let mut malformed = closed(8, cutoff);
+    malformed["closed_at"] = json!("unknown");
+    let page = json!([
+        closed(1, cutoff + day),
+        closed(3, cutoff - 1000),
+        pull,
+        reopened,
+        other,
+        missing,
+        malformed
+    ]);
+    let mut at = closed(2, cutoff);
+    at["closed_at"] = json!("2026-12-02T02:00:00+02:00");
+    let queue = |status, data, path| {
+        stand
+            .state
+            .lock()
+            .expect("state")
+            .pages
+            .push_back((status, data, path))
+    };
+    let check = |start, paths: &[&str]| {
+        let requests = stand.since(start);
+        assert!(requests.iter().all(|s| s.method == "GET"));
+        assert_eq!(
+            requests.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
+            paths
+        );
+        assert!(service.api().unwrap().take_kept().is_empty());
+    };
+    assert!(wait(service.open_rows(REPO)).is_err());
+    assert!(stand.seen().is_empty());
+    queue(200, page.clone(), Some(next.clone()));
+    queue(200, json!([at]), None);
+    queue(200, page.clone(), Some(next.clone()));
+    let rows = wait(service.closed_rows(REPO, 1, cutoff)).expect("both pages");
+    assert_eq!(rows.iter().map(|r| r.number).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(rows[0].labels[0].color, "#aaaaaa");
+    assert_eq!(rows[1].milestone, Some(1));
+    assert!(rows[1].closed_at.is_some());
+    assert!(!format!("{rows:?}").contains("private"));
+    check(0, &[&first, &second, &first]);
+    let start = stand.seen().len();
+    queue(200, json!([]), None);
+    assert!(
+        wait(service.closed_rows(REPO, 1, cutoff))
+            .unwrap()
+            .is_empty()
+    );
+    check(start, &[&first]);
+    let start = stand.seen().len();
+    queue(200, page.clone(), Some(next.clone()));
+    queue(404, json!({"message":"page missing"}), None);
+    let failed = wait(service.closed_rows(REPO, 1, cutoff)).unwrap_err();
+    assert_eq!(failed.status, Some(404));
+    assert!(!failed.why.is_empty());
+    check(start, &[&first, &second]);
+    let start = stand.seen().len();
+    for _ in 0..2 {
+        queue(200, page.clone(), Some(next.clone()));
+        queue(200, json!([]), None);
+        queue(200, json!([]), None);
+    }
+    let failure = wait(service.closed_rows(REPO, 1, cutoff)).unwrap_err();
+    assert!(failure.why.contains("changed twice"), "{failure:?}");
+    check(start, &[&first, &second, &first, &first, &second, &first]);
+    let start = stand.seen().len();
+    let mut paths = vec![first.clone()];
+    for number in 2..=super::MAX_PAGES + 1 {
+        let path = format!("{first}&page={number}");
+        queue(
+            200,
+            json!(vec![closed(3, cutoff); 100]),
+            Some(format!("{}{path}", stand.base)),
+        );
+        paths.push(path);
+    }
+    let failed = wait(service.closed_rows(REPO, 1, cutoff)).unwrap_err();
+    assert!(failed.why.contains("more than"), "{failed:?}");
+    paths.pop();
+    check(start, &paths.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+#[cfg(feature = "tracker")]
+#[test]
+fn only_complete_syncs_replace_the_compact_open_rows() {
+    use ::tracker::Tracker;
+    let stand = Stand::new();
+    let factory = crate::GitHub::with(Api::new(&stand.base, Some("a-test-token")).unwrap(), None);
+    let tracker = factory.tracker();
+    let service = factory.mirror();
+    let open = || wait(service.open_rows(REPO)).expect("compact listing");
+    let sync = || wait(tracker.issues(REPO)).expect("sync issues");
+    let milestones = || wait(tracker.milestones(REPO)).expect("sync milestones");
+    let unchanged = |rows| {
+        let before = stand.seen().len();
+        contract::check_open(&factory.mirror(), REPO, rows).expect("same compact rows");
+        assert_eq!(stand.seen().len(), before);
+    };
+    {
+        let mut state = stand.state.lock().unwrap();
+        state.issues[0]["body"] = json!("private notes");
+        state.issues[0]["labels"][0]["description"] = json!("private colour");
+        state.milestones[0]["description"] = json!("private plans");
+        state.milestones[0]["updated_at"] = json!("2026-12-02T09:00:00Z");
+        state.milestones[0]["due_on"] = json!("2026-12-22T09:00:00Z");
+    }
+    assert!(wait(service.open_rows(REPO)).is_err());
+    assert!(stand.seen().is_empty());
+    assert_eq!(sync().len(), 1);
+    assert!(
+        wait(service.open_rows(REPO))
+            .unwrap_err()
+            .why
+            .contains("milestone")
+    );
+    assert_eq!(milestones().len(), 1);
+    let initial = open();
+    let requests = stand.seen();
+    assert!(requests.iter().all(|request| request.method == "GET"));
+    let paths: Vec<_> = requests.into_iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        [
+            format!("/repos/{REPO}/issues?state=open&per_page=100"),
+            format!("/repos/{REPO}/issues/1/dependencies/blocked_by?per_page=100"),
+            format!("/repos/{REPO}/milestones?state=open&per_page=100")
+        ]
+    );
+    unchanged(&initial);
+    assert!(wait(service.open_rows("klatch/watch")).is_err());
+    assert_eq!(initial.issues.len(), 1);
+    assert_eq!(initial.issues[0].number, 1);
+    assert_eq!(initial.issues[0].labels[0].color, "#d94fb0");
+    assert_eq!(initial.issues[0].state, "open");
+    assert_eq!(initial.issues[0].milestone, Some(1));
+    assert_eq!(initial.milestones.len(), 1);
+    assert_eq!(initial.milestones[0].number, 1);
+    assert_eq!(initial.milestones[0].title, "Night Watch");
+    assert_eq!(
+        initial.milestones[0].due_on.as_deref(),
+        Some("2026-12-22T09:00:00Z")
+    );
+    assert_eq!(
+        initial.milestones[0].updated_at.as_deref(),
+        Some("2026-12-02T09:00:00Z")
+    );
+    assert_eq!(
+        (initial.milestones[0].open, initial.milestones[0].closed),
+        (1, 1)
+    );
+    assert!(!format!("{initial:?}").contains("private"));
+    let full = wait(service.state(REPO)).unwrap();
+    assert_eq!(
+        initial.issues[0].mark,
+        ::mirror::issue_mark(&full["issues"][0])
+    );
+    assert_eq!(
+        initial.milestones[0].mark,
+        ::mirror::milestone_mark(&full["milestones"][0])
+    );
+    sync();
+    milestones();
+    unchanged(&initial);
+    stand.state.lock().unwrap().issues[0]["labels"][0]["color"] = json!("559900");
+    sync();
+    let green = open();
+    assert!(green.generation > initial.generation);
+    assert_eq!(green.issues[0].labels[0].color, "#559900");
+    assert_eq!(green.issues[0].updated_at, initial.issues[0].updated_at);
+    {
+        let mut state = stand.state.lock().unwrap();
+        state
+            .pages
+            .push_back((200, json!([issue(9, "Lanterns", "open", None)]), None));
+        state
+            .pages
+            .push_back((404, json!({"message":"missing blockers"}), None));
+        state
+            .pages
+            .push_back((404, json!({"message":"missing milestones"}), None));
+        state
+            .pages
+            .push_back((200, json!(vec![json!({"number": 1}); 1000]), None));
+    }
+    let before = stand.seen().len();
+    assert!(wait(tracker.issues(REPO)).is_err());
+    assert!(
+        stand.since(before)[1]
+            .path
+            .contains("/issues/9/dependencies/blocked_by")
+    );
+    assert!(wait(tracker.milestones(REPO)).is_err());
+    assert!(wait(tracker.issues(REPO)).is_err());
+    assert_eq!(stand.since(before).len(), 4);
+    unchanged(&green);
+    stand.state.lock().unwrap().issues[0]["labels"][0]["color"] = json!("999999");
+    sync();
+    stand.state.lock().unwrap().issues[0]["labels"][0]["color"] = json!("559900");
+    sync();
+    let restored = open();
+    assert_eq!(restored.issues, green.issues);
+    assert!(restored.generation > green.generation);
+    {
+        let mut state = stand.state.lock().unwrap();
+        state.issues.clear();
+        state.milestones.clear();
+    }
+    sync();
+    let none = open();
+    assert!(none.issues.is_empty() && none.milestones == green.milestones);
+    assert!(none.generation > green.generation);
+    milestones();
+    let empty = open();
+    assert!(empty.generation > none.generation);
+    assert!(empty.issues.is_empty() && empty.milestones.is_empty());
+    unchanged(&empty);
+}
+
+#[cfg(feature = "tracker")]
+fn compact_writes_while_the_lists_lag() {
+    use ::tracker::Tracker;
+    let mut stand = Stand::new();
+    let factory = crate::GitHub::with(Api::new(&stand.base, Some("a-test-token")).unwrap(), None);
+    let tracker = factory.tracker();
+    let service = factory.mirror();
+    let sync = || wait(tracker.issues(REPO)).unwrap();
+    sync();
+    wait(tracker.milestones(REPO)).unwrap();
+    let open = || {
+        let before = stand.seen().len();
+        let rows = wait(service.open_rows(REPO)).unwrap();
+        assert_eq!(stand.seen().len(), before);
+        rows
+    };
+    let original = open();
+    let write =
+        |change: Write| wait(service.write(REPO, &change, &WriteContext::default())).unwrap();
+    let create = Write::Issue {
+        title: "New kettle".into(),
+        body: "private notes".into(),
+        labels: vec![],
+        milestone: Some(1),
+    };
+    let Written::Issue { issue: number, .. } = write(create) else {
+        panic!("expected issue")
+    };
+    write(Write::Labels {
+        issue: number,
+        labels: vec!["area: boots".into()],
+    });
+    write(Write::Move {
+        issue: number,
+        milestone: None,
+    });
+    write(Write::Labels {
+        issue: 1,
+        labels: Vec::new(),
+    });
+    write(Write::Move {
+        issue: 1,
+        milestone: None,
+    });
+    let changed = open();
+    assert!(changed.generation > original.generation);
+    assert_eq!(changed.issues.len(), 2);
+    assert_eq!(changed.issues[0].milestone, None);
+    assert!(changed.issues[0].labels.is_empty());
+    assert_eq!(changed.issues[1].number, number);
+    assert_eq!(changed.issues[1].milestone, None);
+    assert_eq!(changed.issues[1].labels[0].name, "area: boots");
+    assert!(!format!("{changed:?}").contains("private"));
+    let full = wait(service.state(REPO)).unwrap();
+    assert_eq!(full["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(full["issues"][0]["labels"], json!([]));
+    assert_eq!(full["issues"][1]["milestone"], Value::Null);
+    assert_eq!(open(), changed);
+    sync();
+    let caught = open();
+    assert_eq!(caught.issues.len(), 2);
+    for (row, record) in caught.issues.iter().zip(full["issues"].as_array().unwrap()) {
+        assert_eq!(row.mark, ::mirror::issue_mark(record));
+    }
+    assert_eq!(
+        caught,
+        service.rows.open(REPO, now_ms() + super::MADE_MS).unwrap()
+    );
+    stand.lag();
+    write(Write::Move {
+        issue: 1,
+        milestone: Some(1),
+    });
+    let lagging = wait(service.state(REPO)).unwrap();
+    assert_eq!(lagging["issues"][0]["milestone"], 1);
+    let recent = open();
+    assert_eq!(recent.issues[0].milestone, Some(1));
+    sync();
+    assert_eq!(open(), recent);
+    stand.catch_up();
+    sync();
+    let synced = open();
+    assert_eq!(synced.issues[0].milestone, Some(1));
+    stand.state.lock().unwrap().issues[0]["milestone"] = Value::Null;
+    sync();
+    let reverted = open();
+    assert_eq!(reverted.issues[0].milestone, None);
+    assert!(reverted.generation > synced.generation);
+    assert_eq!(
+        wait(service.state(REPO)).unwrap()["issues"][0]["milestone"],
+        1
+    );
+    stand.lag();
+    write(Write::Move {
+        issue: 1,
+        milestone: Some(1),
+    });
+    let pending = open();
+    assert!(pending.generation > reverted.generation);
+    assert_eq!(pending.issues[0].milestone, Some(1));
+    let expired = service.rows.open(REPO, now_ms() + super::MADE_MS).unwrap();
+    assert_eq!(expired.issues, reverted.issues);
+    assert!(expired.generation > pending.generation);
+    assert_eq!(open(), expired);
+    assert_eq!(
+        wait(service.state(REPO)).unwrap()["issues"][0]["milestone"],
+        1
+    );
+    stand.catch_up();
+    let recovered = Write::Issue {
+        title: "Lost reply".into(),
+        body: "private note".into(),
+        labels: vec![],
+        milestone: None,
+    };
+    let ctx = WriteContext::default();
+    stand.lose_next_answer();
+    assert!(wait(service.write(REPO, &recovered, &ctx)).is_err());
+    let found = wait(service.find(REPO, &recovered, now_ms(), &ctx)).expect("find");
+    assert!(matches!(found, Some(Written::Issue { .. })));
+    let rows = open();
+    assert_eq!(rows.issues.len(), 3);
+    assert_eq!(rows.issues[2].title, "Lost reply");
+    assert!(!format!("{rows:?}").contains("private"));
 }
