@@ -9,9 +9,13 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 pub use temet_work_core::links::closes_in;
+pub use temet_work_core::settings::DEFAULT_IMAGE_BRANCH;
 use temet_work_core::settings::Scope;
+pub use temet_work_core::write::{
+    ImageContent, LabelAction, MAX_IMAGE_BYTES, Write, Written, escape_markdown_alt, image_path,
+    normalize_color,
+};
 use temet_work_core::write::{Progress, WriteRecord};
-pub use temet_work_core::write::{Write, Written};
 use temet_work_core::{Answer, Command, Due, Event, Note, Outcome, Part, Work, World};
 
 pub mod contract;
@@ -58,6 +62,26 @@ impl Failure {
     }
 }
 
+/// Context carried with a write and its recovery lookup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WriteContext {
+    /// The client's write id.
+    pub id: String,
+    /// The image branch snapshotted when an image write was accepted.
+    pub image_branch: Option<String>,
+}
+
+/// One recently finished write from the durable log, passed to [`Mirror::state_with`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentWrite {
+    /// The client's write id.
+    pub id: String,
+    /// When the write finished, in milliseconds since 1970.
+    pub finished_ms: u64,
+    /// What the write confirmed.
+    pub done: Written,
+}
+
 /// A service that holds repositories and makes writes to them.
 pub trait Mirror: Send + Sync {
     /// A short, stable id: the name of the service that adds it (`github`).
@@ -74,17 +98,29 @@ pub trait Mirror: Send + Sync {
     /// other clients"), without `pending`, which the part adds.
     fn state<'a>(&'a self, repo: &'a str) -> Call<'a, Value>;
 
-    /// Makes `write` once, and says what it made.
-    fn write<'a>(&'a self, repo: &'a str, write: &'a Write) -> Call<'a, Written>;
+    /// The repository's state, reflecting `recent` durable completed writes
+    /// from the shared log.
+    fn state_with<'a>(&'a self, repo: &'a str, recent: &'a [RecentWrite]) -> Call<'a, Value> {
+        let _ = recent;
+        self.state(repo)
+    }
 
-    /// What an earlier attempt at `write`, sent no earlier than `since_ms`,
-    /// made, if the service shows it made anything. A write that is the same
-    /// change when made twice, as setting labels, may answer none.
+    /// Makes `write` once under `context`, and says what it made.
+    fn write<'a>(
+        &'a self,
+        repo: &'a str,
+        write: &'a Write,
+        context: &'a WriteContext,
+    ) -> Call<'a, Written>;
+
+    /// What an earlier attempt at `write`, sent no earlier than `since_ms`
+    /// under `context`, made, if the service shows it made anything.
     fn find<'a>(
         &'a self,
         repo: &'a str,
         write: &'a Write,
         since_ms: u64,
+        context: &'a WriteContext,
     ) -> Call<'a, Option<Written>>;
 
     /// Pull request `number`'s page at head `sha`, as JSON (`docs/commands.md`,
@@ -109,6 +145,9 @@ pub const LIMIT_MS: u64 = 60_000;
 
 /// How long a finished write stays in a repository's `pending`.
 pub const KEPT_MS: u64 = 3_600_000;
+
+/// How long a finished write is passed to [`Mirror::state_with`] for follower projection.
+pub const RECENT_MS: u64 = 600_000;
 
 /// What the part knows of a write in this process.
 #[derive(Clone, Debug, Default)]
@@ -197,15 +236,21 @@ impl Mirrors {
         let service = Arc::clone(&self.services[i]);
         let write = record.write.clone();
         let since = record.asked_ms;
+        let context = WriteContext {
+            id: id.to_string(),
+            image_branch: record.image_branch.clone(),
+        };
         let id = id.to_string();
         let lost_id = id.clone();
         Some(Work::future_or(
             async move {
                 let result = async {
-                    if unsure && let Some(made) = service.find(&name, &write, since).await? {
+                    if unsure
+                        && let Some(made) = service.find(&name, &write, since, &context).await?
+                    {
                         return Ok(made);
                     }
-                    service.write(&name, &write).await
+                    service.write(&name, &write, &context).await
                 }
                 .await;
                 Tried { id, result }
@@ -270,6 +315,138 @@ pub fn pending_entry(id: &str, record: &WriteRecord) -> Value {
                 entry["sha"] = json!(sha);
             }
         }
+        Write::Label {
+            action,
+            name,
+            label_id,
+            new_name,
+            color,
+        } => {
+            entry["action"] = json!(action);
+            entry["name"] = json!(name);
+            if let Some(id) = label_id {
+                entry["label_id"] = json!(id);
+            }
+            if let Some(n) = new_name {
+                entry["new_name"] = json!(n);
+            }
+            if let Some(c) = color {
+                entry["color"] = json!(c);
+            }
+            if let Progress::Done {
+                done:
+                    Written::Label {
+                        label_id,
+                        name,
+                        previous_name,
+                        color,
+                        ..
+                    },
+            } = &record.progress
+            {
+                entry["label_id"] = json!(label_id);
+                entry["name"] = json!(name);
+                if let Some(prev) = previous_name {
+                    entry["previous_name"] = json!(prev);
+                }
+                if let Some(c) = color {
+                    entry["color"] = json!(c);
+                }
+            }
+        }
+        Write::MilestoneEdit {
+            milestone,
+            title,
+            description,
+            due_on,
+        } => {
+            entry["milestone"] = json!(milestone);
+            if let Some(t) = title {
+                entry["title"] = json!(t);
+            }
+            if let Some(d) = description {
+                entry["description"] = json!(d);
+            }
+            if let Some(due) = due_on {
+                entry["due_on"] = json!(due);
+            }
+            if let Progress::Done {
+                done:
+                    Written::MilestoneEdit {
+                        title,
+                        description,
+                        due_on,
+                        ..
+                    },
+            } = &record.progress
+            {
+                if let Some(t) = title {
+                    entry["title"] = json!(t);
+                }
+                if let Some(d) = description {
+                    entry["description"] = json!(d);
+                }
+                if let Some(due) = due_on {
+                    entry["due_on"] = json!(due);
+                }
+            }
+        }
+        Write::IssueEdit { issue, title, body } => {
+            entry["issue"] = json!(issue);
+            if let Some(t) = title {
+                entry["title"] = json!(t);
+            }
+            if let Some(b) = body {
+                entry["body"] = json!(b);
+            }
+            if let Progress::Done {
+                done:
+                    Written::IssueEdit {
+                        title,
+                        body,
+                        updated_at,
+                        ..
+                    },
+            } = &record.progress
+            {
+                if let Some(t) = title {
+                    entry["title"] = json!(t);
+                }
+                if let Some(b) = body {
+                    entry["body"] = json!(b);
+                }
+                if let Some(at) = updated_at {
+                    entry["updated_at"] = json!(at);
+                }
+            }
+        }
+        Write::Image { extension, alt, .. } => {
+            entry["branch"] = json!(
+                record
+                    .image_branch
+                    .as_deref()
+                    .unwrap_or(DEFAULT_IMAGE_BRANCH)
+            );
+            entry["extension"] = json!(extension);
+            if let Some(a) = alt {
+                entry["alt"] = json!(a);
+            }
+            if let Progress::Done {
+                done:
+                    Written::Image {
+                        branch,
+                        path,
+                        url,
+                        markdown,
+                    },
+            } = &record.progress
+            {
+                entry["branch"] = json!(branch);
+                entry["path"] = json!(path);
+                entry["url"] = json!(url);
+                entry["markdown"] = json!(markdown);
+            }
+        }
     }
     entry
 }
@@ -292,6 +469,39 @@ pub fn pending(world: &World, repo: &str, now_ms: u64) -> Value {
             .map(|(_, id, w)| pending_entry(id, w))
             .collect(),
     )
+}
+
+/// The repository's finished writes within [`RECENT_MS`] of `now_ms`, oldest first.
+pub fn recent_writes(world: &World, repo: &str, now_ms: u64) -> Vec<RecentWrite> {
+    let bare = |r: &str| r.split_once(':').map_or(r, |(_, n)| n).to_lowercase();
+    let wanted = bare(repo);
+    let mut out: Vec<(u64, u64, RecentWrite)> = world
+        .writes
+        .iter()
+        .filter(|(_, w)| bare(&w.repo) == wanted)
+        .filter(|(_, w)| {
+            now_ms == 0
+                || w.finished_ms
+                    .is_none_or(|at| at.saturating_add(RECENT_MS) > now_ms)
+        })
+        .filter_map(|(id, w)| match &w.progress {
+            Progress::Done { done } => {
+                let finished_ms = w.finished_ms.unwrap_or(w.asked_ms);
+                Some((
+                    finished_ms,
+                    w.asked_ms,
+                    RecentWrite {
+                        id: id.clone(),
+                        finished_ms,
+                        done: done.clone(),
+                    },
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by(|a, b| (a.0, a.1, &a.2.id).cmp(&(b.0, b.1, &b.2.id)));
+    out.into_iter().map(|(_, _, r)| r).collect()
 }
 
 impl Part for Mirrors {
@@ -429,8 +639,12 @@ impl Part for Mirrors {
             }))));
         }
         let pending = pending(world, repo, self.now_ms);
+        let recent = recent_writes(world, repo, self.now_ms);
         Some(Ok(Answer::Future(Box::pin(async move {
-            let mut state = service.state(&name).await.map_err(|f| f.why)?;
+            let mut state = service
+                .state_with(&name, &recent)
+                .await
+                .map_err(|f| f.why)?;
             state["pending"] = pending;
             Ok(state.to_string())
         }))))

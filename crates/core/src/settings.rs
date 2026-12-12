@@ -377,7 +377,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 34] = [
+pub const SPECS: [Spec; 35] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -716,6 +716,14 @@ pub const SPECS: [Spec; 34] = [
         per_role: false,
         levels: ONLY_GLOBAL,
     },
+    Spec {
+        key: IMAGE_BRANCH,
+        kind: Kind::Text,
+        about: "the repository branch image writes upload to; temet-images when left out",
+        agents: Agents::MayNot("it decides which repository branch image writes target"),
+        per_role: false,
+        levels: ONLY_PROJECT,
+    },
 ];
 
 /// The setting that says how many days the store keeps an agent's state
@@ -724,6 +732,12 @@ pub const KEEP_AGENT_CHANGES: &str = "keep_agent_changes";
 
 /// The setting that says how many days the store keeps a finished write.
 pub const KEEP_WRITES: &str = "keep_writes";
+
+/// The setting that names the repository branch image writes target.
+pub const IMAGE_BRANCH: &str = "image_branch";
+
+/// The default repository branch for image writes when none is set.
+pub const DEFAULT_IMAGE_BRANCH: &str = "temet-images";
 
 /// The setting that caps how far an issue's author's effort is stepped up
 /// ([`crate::World::chosen`]).
@@ -740,6 +754,40 @@ pub const COMPACT_AT: &str = "compact_at";
 /// runtime takes for its own compaction size.
 const COMPACT_LEAST: u64 = 100_000;
 const COMPACT_MOST: u64 = 1_000_000;
+
+/// Refuses a branch name that is not valid ref syntax.
+pub fn check_branch(name: &str) -> Result<(), String> {
+    let invalid = || {
+        Err(format!(
+            "{IMAGE_BRANCH} takes a valid branch name, not {name:?}"
+        ))
+    };
+    if name.is_empty()
+        || name == "@"
+        || name == "HEAD"
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains("//")
+        || name.contains("..")
+        || name.contains("@{")
+        || name.bytes().any(|b| {
+            b <= 0x20 || b == 0x7f || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+        })
+    {
+        return invalid();
+    }
+    for segment in name.split('/') {
+        if segment.is_empty()
+            || segment.starts_with('.')
+            || segment.ends_with('.')
+            || segment.ends_with(".lock")
+        {
+            return invalid();
+        }
+    }
+    Ok(())
+}
 
 /// Refuses a `notify` value that is not `env:NAME` or `file:PATH`. The message
 /// never repeats the value.
@@ -860,6 +908,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         crate::replay::REPLAY_BUDGET => Value::Number(0),
         KEEP_AGENT_CHANGES => Value::Number(30),
         KEEP_WRITES => Value::Number(30),
+        IMAGE_BRANCH => Value::Text(DEFAULT_IMAGE_BRANCH.into()),
         _ => return None,
     })
 }
@@ -891,6 +940,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
         (Kind::OneOf(words), Value::Text(t)) if words.contains(&t.as_str()) => Ok(()),
         (Kind::OneOf(words), _) => wrong(&format!("one of {}", words.join(", "))),
         (Kind::Text, Value::Text(t)) if key == NOTIFY && !t.trim().is_empty() => check_reference(t),
+        (Kind::Text, Value::Text(t)) if key == IMAGE_BRANCH => check_branch(t),
         (Kind::Text, Value::Text(t)) if !t.trim().is_empty() => Ok(()),
         (Kind::Text, _) => wrong("a word or a command"),
         (Kind::Ratio, Value::Text(t)) if ratio_milli(t).is_some() => Ok(()),
@@ -1455,6 +1505,7 @@ impl World {
     pub fn in_effect(&self, scope: &Scope, role: Option<Role>) -> Vec<(&'static str, Resolved)> {
         specs()
             .filter(|s| s.levels != ONLY_GLOBAL || matches!(scope, Scope::Global))
+            .filter(|s| s.levels != ONLY_PROJECT || matches!(scope, Scope::Project(_)))
             .filter_map(|s| match s.key {
                 "runtime" | "model" | "effort" => {
                     self.agents_value(scope, role, s.key).map(|r| (s.key, r))
@@ -1867,6 +1918,7 @@ mod level {
                     "eval_cost_ratio",
                     "eval_main_score",
                     "fresh_at",
+                    "image_branch",
                     "investigate",
                     "keep_agent_changes",
                     "keep_writes",
@@ -1894,6 +1946,44 @@ mod level {
                 Ok(Value::Text("daemon".into()))
             );
             assert_eq!(builtin("merged_by"), Some(Value::Text("daemon".into())));
+            for ok in ["temet-images", "assets/images", "team/v1.0_img-2"] {
+                assert_eq!(
+                    parse_value("image_branch", ok),
+                    Ok(Value::Text(ok.into())),
+                    "{ok}"
+                );
+            }
+            for refused in [
+                "",
+                " ",
+                "/images",
+                "images/",
+                "a//b",
+                "a..b",
+                "a/.hidden",
+                "a/b.lock",
+                "a b",
+                "a:b",
+                "@{1}",
+                "@",
+                "HEAD",
+                "-dash",
+                "a~1",
+                "a^1",
+                "a?b",
+                "a*b",
+                "a[b",
+                "a\\b",
+            ] {
+                assert!(parse_value("image_branch", refused).is_err(), "{refused}");
+            }
+            let spec = spec("image_branch").expect("a setting");
+            assert_eq!(spec.levels, &[Level::Project]);
+            assert!(matches!(spec.agents, Agents::MayNot(_)));
+            assert_eq!(
+                builtin("image_branch"),
+                Some(Value::Text("temet-images".into()))
+            );
         }
     }
 
@@ -1937,6 +2027,7 @@ mod level {
                 "notify",
                 "keep_agent_changes",
                 "keep_writes",
+                "image_branch",
             ];
             for (keys, per_role) in [(&per[..], true), (&every[..], false)] {
                 for key in keys {

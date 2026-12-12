@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ::mirror::contract::{self, Harness};
-use ::mirror::{After, Mirror, Write, Written};
+use ::mirror::{
+    After, ImageContent, LabelAction, Mirror, RecentWrite, Write, WriteContext, Written, image_path,
+};
 use serde_json::{Value, json};
 
 use super::{GitHub, iso, now_ms};
@@ -20,17 +24,33 @@ struct Seen {
     status: u16,
 }
 
-/// What the stand-in holds of ankh-morpork/watch.
-struct State {
-    /// Open and closed issues, and the issue-list item of a pull request.
+#[derive(Clone)]
+struct Lagging {
     issues: Vec<Value>,
     pulls: Vec<Value>,
-    /// The next write is made and its connection closed with no answer.
+    labels: Vec<Value>,
+    milestones: Vec<Value>,
+}
+
+/// What the stand-in holds of ankh-morpork/watch.
+struct State {
+    issues: Vec<Value>,
+    pulls: Vec<Value>,
+    labels: Vec<Value>,
+    milestones: Vec<Value>,
+    branches: BTreeMap<String, String>,
+    blobs: BTreeMap<String, Vec<u8>>,
+    trees: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    commits: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    files: BTreeMap<(String, String), Vec<u8>>,
+    next_label_id: u64,
+    next_git_id: u64,
     lose: bool,
-    /// The issues and pull requests the lists answer with while they lag
-    /// behind the writes, as GitHub's cached lists do after a write.
-    lagging: Option<(Vec<Value>, Vec<Value>)>,
-    /// Pull 12's check has failed, as an Actions job.
+    race_ref_once: bool,
+    conflict_put_once: bool,
+    contents_miss_once: bool,
+    delay_upload_ms: u64,
+    lagging: Option<Lagging>,
     ccc_failed: bool,
     seen: Vec<Seen>,
 }
@@ -69,6 +89,30 @@ fn run(id: u64, name: &str, status: &str, conclusion: Option<&str>, html_url: &s
            "html_url": html_url, "details_url": html_url})
 }
 
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_b64(encoded: &str) -> Option<Vec<u8>> {
+    ImageContent::new(encoded).decode().ok()
+}
+
 /// A stand-in for GitHub's REST and GraphQL APIs on a local socket, holding
 /// one repository. Every answer has an ETag made from its body, and a GET
 /// that carries the same one is answered 304 with no body, as GitHub does.
@@ -88,7 +132,7 @@ fn issue(number: u64, title: &str, state: &str, closed_days_ago: Option<u64>) ->
         "html_url": format!("https://example.com/{REPO}/issues/{number}"),
         "state": state,
         "milestone": {"number": 1},
-        "labels": [{"name": "area: boots", "color": "d94fb0"}],
+        "labels": [{"id": 7, "name": "area: boots", "color": "d94fb0"}],
         "assignees": [{"login": "vimes"}],
         "user": {"login": "vimes"},
         "comments": 2,
@@ -135,6 +179,10 @@ impl Stand {
             None,
         );
         prs["pull_request"] = json!({});
+        let mut branches = BTreeMap::new();
+        branches.insert("main".into(), "mmm".into());
+        branches.insert("vimes-boots".into(), "aaa".into());
+        branches.insert("misc".into(), "ccc".into());
         let state = Arc::new(Mutex::new(State {
             issues: vec![
                 issue(1, "Sam Vimes's boots let the rain in", "open", None),
@@ -147,7 +195,34 @@ impl Stand {
                 pull(11, "abandoned", "bbb", "closed", false),
                 pull(12, "misc", "ccc", "open", false),
             ],
+            labels: vec![json!({
+                "name": "area: boots",
+                "color": "d94fb0",
+                "description": null,
+                "id": 7
+            })],
+            milestones: vec![json!({
+                "number": 1,
+                "title": "Night Watch",
+                "state": "open",
+                "description": null,
+                "due_on": null,
+                "open_issues": 1,
+                "closed_issues": 1,
+                "html_url": format!("https://example.com/{REPO}/milestone/1")
+            })],
+            branches,
+            blobs: BTreeMap::new(),
+            trees: BTreeMap::new(),
+            commits: BTreeMap::new(),
+            files: BTreeMap::new(),
+            next_label_id: 7,
+            next_git_id: 0,
             lose: false,
+            race_ref_once: false,
+            conflict_put_once: false,
+            contents_miss_once: false,
+            delay_upload_ms: 0,
             lagging: None,
             ccc_failed: false,
             seen: Vec::new(),
@@ -190,12 +265,49 @@ impl Stand {
         self.state.lock().expect("state").pulls[0]["head"]["sha"] = json!(sha);
     }
 
+    fn add_milestone(&self, number: u64, title: &str, due_on: Option<&str>) {
+        self.state.lock().expect("state").milestones.push(json!({
+            "number": number,
+            "title": title,
+            "state": "open",
+            "description": "Original duty",
+            "due_on": due_on,
+            "open_issues": 0,
+            "closed_issues": 0,
+            "html_url": format!("https://example.com/{REPO}/milestone/{number}")
+        }));
+    }
+
+    fn stored_file(&self, branch: &str, path: &str) -> Option<Vec<u8>> {
+        self.state
+            .lock()
+            .expect("state")
+            .files
+            .get(&(branch.to_string(), path.to_string()))
+            .cloned()
+    }
+
+    fn put_file(&self, branch: &str, path: &str, bytes: Vec<u8>) {
+        let mut s = self.state.lock().expect("state");
+        s.branches
+            .entry(branch.to_string())
+            .or_insert_with(|| "ext-head".into());
+        s.files
+            .insert((branch.to_string(), path.to_string()), bytes);
+    }
+
     fn writes(&self) -> Vec<Seen> {
         self.seen()
             .into_iter()
             .filter(|s| s.method != "GET" && !s.path.starts_with("/graphql"))
             .collect()
     }
+}
+
+enum ReplyBody {
+    Json(Value),
+    Raw(Vec<u8>),
+    Empty,
 }
 
 /// Reads one request from `stream`, answers it, and closes the connection.
@@ -208,7 +320,7 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
     let mut words = line.split_whitespace();
     let method = words.next().unwrap_or_default().to_string();
     let path = words.next().unwrap_or_default().to_string();
-    let (mut length, mut etag) = (0, None);
+    let (mut length, mut etag, mut accept) = (0, None, String::new());
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
@@ -218,14 +330,26 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
         match name.trim().to_lowercase().as_str() {
             "content-length" => length = value.trim().parse().unwrap_or(0),
             "if-none-match" => etag = Some(value.trim().to_string()),
+            "accept" => accept = value.trim().to_lowercase(),
             _ => {}
         }
     }
     let mut body = vec![0; length];
     let _ = reader.read_exact(&mut body);
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let delay = {
+        let s = state.lock().expect("state");
+        if method != "GET" && (path.contains("/contents/") || path.contains("/git/")) {
+            s.delay_upload_ms
+        } else {
+            0
+        }
+    };
+    if delay > 0 {
+        std::thread::sleep(Duration::from_millis(delay));
+    }
     let mut state = state.lock().expect("state");
-    let (mut status, reply) = route(&mut state, &method, &path, &body);
+    let (mut status, reply) = route(&mut state, &method, &path, &accept, &body);
     if method != "GET" && std::mem::take(&mut state.lose) {
         state.seen.push(Seen {
             method,
@@ -234,52 +358,61 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
         });
         return;
     }
+    let log = path.ends_with("/logs");
+    let (content_type, bytes) = match &reply {
+        ReplyBody::Empty => ("application/json", Vec::new()),
+        ReplyBody::Raw(raw) => ("application/octet-stream", raw.clone()),
+        ReplyBody::Json(Value::String(text)) if log => ("text/plain", text.as_bytes().to_vec()),
+        ReplyBody::Json(v) => ("application/json", v.to_string().into_bytes()),
+    };
     let tag = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        reply.to_string().hash(&mut h);
+        bytes.hash(&mut h);
         format!("\"{:x}\"", h.finish())
     };
     let unchanged = method == "GET" && status == 200 && etag.as_deref() == Some(tag.as_str());
     if unchanged {
         status = 304;
     }
-    let log = path.ends_with("/logs");
     state.seen.push(Seen {
         method,
         path,
         status,
     });
-    let text = match &reply {
-        _ if unchanged => String::new(),
-        Value::String(text) if log => text.clone(),
-        _ => reply.to_string(),
-    };
+    let payload = if unchanged { Vec::new() } else { bytes };
     let mut stream = stream;
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-         etag: {tag}\r\nconnection: close\r\n\r\n{text}",
-        text.len()
+        "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\
+         etag: {tag}\r\nconnection: close\r\n\r\n",
+        payload.len()
     );
+    let _ = stream.write_all(&payload);
 }
 
 /// The answer to one request, with its status.
-fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Value) {
-    let missing = (404, json!({"message": "Not Found"}));
+fn route(
+    state: &mut State,
+    method: &str,
+    path: &str,
+    accept: &str,
+    body: &Value,
+) -> (u16, ReplyBody) {
+    let missing = (404, ReplyBody::Json(json!({"message": "Not Found"})));
     if path == "/user" {
-        return (200, json!({"login": "vimes"}));
+        return (200, ReplyBody::Json(json!({"login": "vimes"})));
     }
     if path == "/graphql" {
         return (
             200,
-            json!({"data": {"repository": {"issues": {
+            ReplyBody::Json(json!({"data": {"repository": {"issues": {
                 "pageInfo": {"hasNextPage": false, "endCursor": null},
                 "nodes": [{"number": 1, "linkedBranches": {"nodes": [
                     {"ref": {"name": "misc", "repository": {"nameWithOwner": REPO}}},
                     {"ref": {"name": "elsewhere", "repository": {"nameWithOwner": "klatch/watch"}}}
                 ]}}]
-            }}}}),
+            }}}})),
         );
     }
     let Some(rest) = path.strip_prefix(&format!("/repos/{REPO}")) else {
@@ -289,34 +422,168 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
     let parts: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
     let number = |s: &str| s.parse::<u64>().ok();
     let at = |list: &[Value], n: u64| list.iter().position(|i| i["number"].as_u64() == Some(n));
+    let label_at = |list: &[Value], name: &str| {
+        list.iter().position(|l| {
+            l["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+    };
+    let requested_labels = |repo_labels: &[Value]| {
+        body["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|name| {
+                label_at(repo_labels, name).map_or_else(
+                    || json!({"name": name, "color": "888888"}),
+                    |i| repo_labels[i].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let query_param = |key: &str| {
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix(&format!("{key}=")))
+            .map(percent_decode)
+    };
     match (method, parts.as_slice()) {
         ("GET", [""]) => (
             200,
-            json!({"default_branch": "main", "html_url": format!("https://example.com/{REPO}")}),
+            ReplyBody::Json(
+                json!({"default_branch": "main", "html_url": format!("https://example.com/{REPO}")}),
+            ),
         ),
-        ("GET", ["milestones"]) => (
-            200,
-            json!([{"number": 1, "title": "Night Watch", "state": "open", "description": null,
-                    "due_on": null, "open_issues": 1, "closed_issues": 1,
-                    "html_url": format!("https://example.com/{REPO}/milestone/1")}]),
-        ),
-        ("GET", ["labels"]) => (
-            200,
-            json!([{"name": "area: boots", "color": "d94fb0", "description": null, "id": 7}]),
-        ),
+        ("GET", ["milestones"]) => {
+            let list = state
+                .lagging
+                .as_ref()
+                .map_or(&state.milestones, |l| &l.milestones)
+                .clone();
+            (200, ReplyBody::Json(Value::Array(list)))
+        }
+        ("GET", ["milestones", n]) => match number(n).and_then(|n| at(&state.milestones, n)) {
+            Some(i) => (200, ReplyBody::Json(state.milestones[i].clone())),
+            None => missing,
+        },
+        ("PATCH", ["milestones", n]) => match number(n).and_then(|n| at(&state.milestones, n)) {
+            Some(i) => {
+                if let Some(t) = body.get("title") {
+                    state.milestones[i]["title"] = t.clone();
+                }
+                if let Some(d) = body.get("description") {
+                    state.milestones[i]["description"] = d.clone();
+                }
+                if let Some(due) = body.get("due_on") {
+                    state.milestones[i]["due_on"] = due.clone();
+                }
+                (200, ReplyBody::Json(state.milestones[i].clone()))
+            }
+            None => missing,
+        },
+        ("GET", ["labels"]) => {
+            let list = state
+                .lagging
+                .as_ref()
+                .map_or(&state.labels, |l| &l.labels)
+                .clone();
+            (200, ReplyBody::Json(Value::Array(list)))
+        }
+        ("POST", ["labels"]) => {
+            let name = body["name"].as_str().unwrap_or("");
+            if label_at(&state.labels, name).is_some() {
+                return (
+                    422,
+                    ReplyBody::Json(json!({"message": "Validation Failed"})),
+                );
+            }
+            state.next_label_id += 1;
+            let made = json!({
+                "name": name,
+                "color": body["color"].as_str().unwrap_or("888888"),
+                "description": body.get("description").cloned().unwrap_or(Value::Null),
+                "id": state.next_label_id,
+            });
+            state.labels.push(made.clone());
+            (201, ReplyBody::Json(made))
+        }
+        ("GET", ["labels", raw]) => {
+            let name = percent_decode(raw);
+            match label_at(&state.labels, &name) {
+                Some(i) => (200, ReplyBody::Json(state.labels[i].clone())),
+                None => missing,
+            }
+        }
+        ("PATCH", ["labels", raw]) => {
+            let name = percent_decode(raw);
+            let Some(i) = label_at(&state.labels, &name) else {
+                return missing;
+            };
+            let id = state.labels[i]["id"].as_u64().unwrap_or(0);
+            if let Some(next) = body.get("new_name").and_then(Value::as_str) {
+                if state.labels.iter().any(|l| {
+                    l["id"].as_u64() != Some(id)
+                        && l["name"]
+                            .as_str()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(next))
+                }) {
+                    return (
+                        422,
+                        ReplyBody::Json(json!({"message": "Validation Failed"})),
+                    );
+                }
+                state.labels[i]["name"] = json!(next);
+            }
+            if let Some(color) = body.get("color").and_then(Value::as_str) {
+                state.labels[i]["color"] = json!(color);
+            }
+            let updated_name = state.labels[i]["name"].as_str().unwrap_or("").to_string();
+            let updated_color = state.labels[i]["color"]
+                .as_str()
+                .unwrap_or("888888")
+                .to_string();
+            for issue in &mut state.issues {
+                if let Some(arr) = issue["labels"].as_array_mut() {
+                    for l in arr.iter_mut() {
+                        if l["id"] == id {
+                            l["name"] = json!(updated_name);
+                            l["color"] = json!(updated_color);
+                        }
+                    }
+                }
+            }
+            (200, ReplyBody::Json(state.labels[i].clone()))
+        }
+        ("DELETE", ["labels", raw]) => {
+            let name = percent_decode(raw);
+            let Some(i) = label_at(&state.labels, &name) else {
+                return missing;
+            };
+            let removed = state.labels.remove(i);
+            for issue in &mut state.issues {
+                if let Some(arr) = issue["labels"].as_array_mut() {
+                    arr.retain(|l| l["id"] != removed["id"]);
+                }
+            }
+            (204, ReplyBody::Empty)
+        }
         ("GET", ["issues", _, "dependencies", "blocked_by"]) => (
             200,
-            json!([
+            ReplyBody::Json(json!([
                 {"number": 2, "repository_url": format!("https://api.github.com/repos/{REPO}")},
                 {"number": 4, "repository_url": "https://api.github.com/repos/klatch/watch"},
-            ]),
+            ])),
         ),
-        ("GET", ["branches"]) => (
-            200,
-            json!([{"name": "main", "commit": {"sha": "mmm"}},
-                   {"name": "vimes-boots", "commit": {"sha": "aaa"}},
-                   {"name": "misc", "commit": {"sha": "ccc"}}]),
-        ),
+        ("GET", ["branches"]) => {
+            let list: Vec<Value> = state
+                .branches
+                .iter()
+                .map(|(name, sha)| json!({"name": name, "commit": {"sha": sha}}))
+                .collect();
+            (200, ReplyBody::Json(Value::Array(list)))
+        }
         ("GET", ["issues"]) => {
             let wanted = if query.contains("state=closed") {
                 "closed"
@@ -326,27 +593,31 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
                 "open"
             };
             let creator = query.split('&').find_map(|kv| kv.strip_prefix("creator="));
-            let issues = state.lagging.as_ref().map_or(&state.issues, |l| &l.0);
+            let issues = state.lagging.as_ref().map_or(&state.issues, |l| &l.issues);
             let list = issues
                 .iter()
                 .filter(|i| wanted.is_empty() || i["state"] == wanted)
                 .filter(|i| creator.is_none_or(|c| i["user"]["login"] == c))
                 .cloned()
                 .collect();
-            (200, Value::Array(list))
+            (200, ReplyBody::Json(Value::Array(list)))
         }
+        ("GET", ["issues", n]) => match number(n).and_then(|n| at(&state.issues, n)) {
+            Some(i) => (200, ReplyBody::Json(state.issues[i].clone())),
+            None => missing,
+        },
         ("GET", ["pulls"]) => (
             200,
-            Value::Array(
+            ReplyBody::Json(Value::Array(
                 state
                     .lagging
                     .as_ref()
-                    .map_or(&state.pulls, |l| &l.1)
+                    .map_or(&state.pulls, |l| &l.pulls)
                     .clone(),
-            ),
+            )),
         ),
         ("GET", ["pulls", n]) => match number(n).and_then(|n| at(&state.pulls, n)) {
-            Some(i) => (200, state.pulls[i].clone()),
+            Some(i) => (200, ReplyBody::Json(state.pulls[i].clone())),
             None => missing,
         },
         ("GET", ["commits", sha, "check-runs"]) => {
@@ -390,54 +661,67 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
                     "https://example.com/runs/4"
                 )]),
             };
-            (200, json!({"total_count": 1, "check_runs": runs}))
+            (
+                200,
+                ReplyBody::Json(json!({"total_count": 1, "check_runs": runs})),
+            )
         }
         ("GET", ["pulls", n, "files"]) if number(n).is_some() => (
             200,
-            json!([
+            ReplyBody::Json(json!([
                 {"filename": "src/boots.rs", "status": "modified", "additions": 110, "deletions": 7,
                  "changes": 117, "patch": "@@ -1 +1 @@\n-leak\n+dry"},
                 {"filename": "assets/boot.png", "status": "added", "additions": 10, "deletions": 0,
                  "changes": 10}
-            ]),
+            ])),
         ),
         ("GET", ["pulls", n, "commits"]) if number(n).is_some() => (
             200,
-            json!([{"sha": "aaa", "author": {"login": "carrot"},
-                    "commit": {"message": "Dry boots", "author": {"name": "Carrot", "date": "2026-11-23T12:00:00Z"}}}]),
+            ReplyBody::Json(json!([{"sha": "aaa", "author": {"login": "carrot"},
+                    "commit": {"message": "Dry boots", "author": {"name": "Carrot", "date": "2026-11-23T12:00:00Z"}}}])),
         ),
         ("GET", ["pulls", n, "reviews"]) if number(n).is_some() => (
             200,
-            json!([{"id": 31, "user": {"login": "vimes"}, "state": "CHANGES_REQUESTED",
+            ReplyBody::Json(
+                json!([{"id": 31, "user": {"login": "vimes"}, "state": "CHANGES_REQUESTED",
                     "body": "Still damp.", "submitted_at": "2026-11-23T12:30:00Z", "commit_id": "aaa",
                     "html_url": format!("https://example.com/{REPO}/pull/10#review-31")}]),
+            ),
         ),
         ("GET", ["pulls", n, "comments"]) if number(n).is_some() => (
             200,
-            json!([{"id": 41, "user": {"login": "vimes"}, "body": "This sole.", "path": "src/boots.rs",
+            ReplyBody::Json(
+                json!([{"id": 41, "user": {"login": "vimes"}, "body": "This sole.", "path": "src/boots.rs",
                     "line": 1, "original_line": 1, "side": "RIGHT", "commit_id": "aaa",
                     "created_at": "2026-11-23T12:31:00Z", "updated_at": "2026-11-23T12:31:00Z",
                     "html_url": format!("https://example.com/{REPO}/pull/10#discussion_r41")}]),
+            ),
         ),
         ("GET", ["issues", n, "comments"]) if number(n).is_some() => (
             200,
-            json!([{"id": 51, "user": {"login": "nobby"}, "body": "Can I have the old ones?",
+            ReplyBody::Json(
+                json!([{"id": 51, "user": {"login": "nobby"}, "body": "Can I have the old ones?",
                     "created_at": "2026-11-23T12:40:00Z", "updated_at": "2026-11-23T12:40:00Z",
                     "html_url": format!("https://example.com/{REPO}/pull/10#issuecomment-51")}]),
+            ),
         ),
         ("GET", ["compare", range]) if range.starts_with("main...") => (
             200,
-            json!({"ahead_by": 1, "behind_by": 3, "status": "diverged", "commits": []}),
+            ReplyBody::Json(
+                json!({"ahead_by": 1, "behind_by": 3, "status": "diverged", "commits": []}),
+            ),
         ),
         ("GET", ["actions", "jobs", j]) if number(j).is_some() => (
             200,
-            json!({"id": number(j), "steps": [
+            ReplyBody::Json(json!({"id": number(j), "steps": [
                 {"number": 1, "name": "build", "conclusion": "success",
                  "started_at": "2026-11-23T13:00:00Z", "completed_at": "2026-11-23T13:00:59Z"},
                 {"number": 2, "name": "test", "conclusion": "failure",
-                 "started_at": "2026-11-23T13:01:00Z", "completed_at": "2026-11-23T13:01:59Z"}]}),
+                 "started_at": "2026-11-23T13:01:00Z", "completed_at": "2026-11-23T13:01:59Z"}]})),
         ),
-        ("GET", ["actions", "jobs", j, "logs"]) if number(j).is_some() => (200, json!(job_log())),
+        ("GET", ["actions", "jobs", j, "logs"]) if number(j).is_some() => {
+            (200, ReplyBody::Json(json!(job_log())))
+        }
         ("POST", ["issues"]) => {
             let n = state
                 .issues
@@ -450,46 +734,43 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
             let mut made = issue(n, body["title"].as_str().unwrap_or(""), "open", None);
             made["body"] = body["body"].clone();
             made["created_at"] = json!(iso(now_ms()));
-            made["labels"] = json!(
-                body["labels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|l| json!({"name": l, "color": "888888"}))
-                    .collect::<Vec<_>>()
-            );
+            made["labels"] = json!(requested_labels(&state.labels));
             made["milestone"] = body["milestone"]
                 .as_u64()
                 .map_or(Value::Null, |m| json!({"number": m}));
             state.issues.push(made.clone());
-            (201, made)
+            (201, ReplyBody::Json(made))
         }
         ("PUT", ["issues", n, "labels"]) => match number(n).and_then(|n| at(&state.issues, n)) {
             Some(i) => {
-                let labels: Vec<Value> = body["labels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|l| json!({"name": l, "color": "888888"}))
-                    .collect();
+                let labels = requested_labels(&state.labels);
                 state.issues[i]["labels"] = json!(labels);
-                (200, json!(labels))
+                (200, ReplyBody::Json(json!(labels)))
             }
             None => missing,
         },
         ("PATCH", ["issues", n]) => match number(n).and_then(|n| at(&state.issues, n)) {
             Some(i) => {
-                state.issues[i]["milestone"] = body["milestone"]
-                    .as_u64()
-                    .map_or(Value::Null, |m| json!({"number": m}));
-                (200, state.issues[i].clone())
+                if let Some(m) = body.get("milestone") {
+                    state.issues[i]["milestone"] =
+                        m.as_u64().map_or(Value::Null, |m| json!({"number": m}));
+                }
+                if let Some(t) = body.get("title") {
+                    state.issues[i]["title"] = t.clone();
+                }
+                if let Some(b) = body.get("body") {
+                    state.issues[i]["body"] = b.clone();
+                }
+                state.issues[i]["updated_at"] = json!(iso(now_ms()));
+                (200, ReplyBody::Json(state.issues[i].clone()))
             }
             None => missing,
         },
         ("PUT", ["pulls", n, "merge"]) => match number(n).and_then(|n| at(&state.pulls, n)) {
-            Some(i) if state.pulls[i]["merged"] == true || state.pulls[i]["state"] != "open" => {
-                (405, json!({"message": "Pull Request is not mergeable"}))
-            }
+            Some(i) if state.pulls[i]["merged"] == true || state.pulls[i]["state"] != "open" => (
+                405,
+                ReplyBody::Json(json!({"message": "Pull Request is not mergeable"})),
+            ),
             Some(i) => {
                 let p = &mut state.pulls[i];
                 p["merged"] = json!(true);
@@ -498,11 +779,177 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
                 p["merge_commit_sha"] = json!("m3rg3d");
                 (
                     200,
-                    json!({"sha": "m3rg3d", "merged": true, "message": "Pull Request successfully merged"}),
+                    ReplyBody::Json(
+                        json!({"sha": "m3rg3d", "merged": true, "message": "Pull Request successfully merged"}),
+                    ),
                 )
             }
             None => missing,
         },
+        ("GET", ["git", "ref", "heads", tail @ ..]) if !tail.is_empty() => {
+            let branch = tail
+                .iter()
+                .map(|p| percent_decode(p))
+                .collect::<Vec<_>>()
+                .join("/");
+            match state.branches.get(&branch) {
+                Some(sha) => (
+                    200,
+                    ReplyBody::Json(json!({
+                        "ref": format!("refs/heads/{branch}"),
+                        "object": {"sha": sha}
+                    })),
+                ),
+                None => missing,
+            }
+        }
+        ("POST", ["git", "blobs"]) => {
+            let Some(encoded) = body["content"].as_str() else {
+                return (422, ReplyBody::Json(json!({"message": "missing content"})));
+            };
+            let Some(bytes) = decode_b64(encoded) else {
+                return (422, ReplyBody::Json(json!({"message": "invalid base64"})));
+            };
+            state.next_git_id += 1;
+            let sha = format!("blob-{:06}", state.next_git_id);
+            state.blobs.insert(sha.clone(), bytes);
+            (201, ReplyBody::Json(json!({"sha": sha})))
+        }
+        ("POST", ["git", "trees"]) => {
+            let mut entries = BTreeMap::new();
+            for item in body["tree"].as_array().into_iter().flatten() {
+                let Some(p) = item["path"].as_str() else {
+                    continue;
+                };
+                if let Some(blob_sha) = item["sha"].as_str()
+                    && let Some(bytes) = state.blobs.get(blob_sha)
+                {
+                    entries.insert(p.to_string(), bytes.clone());
+                }
+            }
+            state.next_git_id += 1;
+            let sha = format!("tree-{:06}", state.next_git_id);
+            state.trees.insert(sha.clone(), entries);
+            (201, ReplyBody::Json(json!({"sha": sha})))
+        }
+        ("POST", ["git", "commits"]) => {
+            let Some(tree_sha) = body["tree"].as_str() else {
+                return (422, ReplyBody::Json(json!({"message": "missing tree"})));
+            };
+            if body["parents"].as_array().is_some_and(|p| !p.is_empty()) {
+                return (
+                    422,
+                    ReplyBody::Json(json!({"message": "expected orphan commit"})),
+                );
+            }
+            let Some(tree) = state.trees.get(tree_sha).cloned() else {
+                return (422, ReplyBody::Json(json!({"message": "unknown tree"})));
+            };
+            state.next_git_id += 1;
+            let sha = format!("commit-{:06}", state.next_git_id);
+            state.commits.insert(sha.clone(), tree);
+            (201, ReplyBody::Json(json!({"sha": sha})))
+        }
+        ("POST", ["git", "refs"]) => {
+            let Some(branch) = body["ref"]
+                .as_str()
+                .and_then(|r| r.strip_prefix("refs/heads/"))
+            else {
+                return (422, ReplyBody::Json(json!({"message": "invalid ref"})));
+            };
+            if std::mem::take(&mut state.race_ref_once) {
+                state
+                    .branches
+                    .insert(branch.to_string(), "raced-head".into());
+                return (
+                    422,
+                    ReplyBody::Json(json!({"message": "Reference already exists"})),
+                );
+            }
+            if state.branches.contains_key(branch) {
+                return (
+                    422,
+                    ReplyBody::Json(json!({"message": "Reference already exists"})),
+                );
+            }
+            let Some(commit_sha) = body["sha"].as_str() else {
+                return (422, ReplyBody::Json(json!({"message": "missing sha"})));
+            };
+            let Some(tree) = state.commits.get(commit_sha).cloned() else {
+                return (422, ReplyBody::Json(json!({"message": "unknown commit"})));
+            };
+            state
+                .branches
+                .insert(branch.to_string(), commit_sha.to_string());
+            for (file_path, bytes) in tree {
+                state.files.insert((branch.to_string(), file_path), bytes);
+            }
+            (
+                201,
+                ReplyBody::Json(
+                    json!({"ref": format!("refs/heads/{branch}"), "object": {"sha": commit_sha}}),
+                ),
+            )
+        }
+        ("PUT", ["contents", tail @ ..]) if !tail.is_empty() => {
+            let file_path = tail
+                .iter()
+                .map(|p| percent_decode(p))
+                .collect::<Vec<_>>()
+                .join("/");
+            let Some(branch) = body["branch"].as_str() else {
+                return (422, ReplyBody::Json(json!({"message": "missing branch"})));
+            };
+            if !state.branches.contains_key(branch) {
+                return (404, ReplyBody::Json(json!({"message": "Branch not found"})));
+            }
+            if std::mem::take(&mut state.conflict_put_once) {
+                return (409, ReplyBody::Json(json!({"message": "Conflict"})));
+            }
+            let key = (branch.to_string(), file_path.clone());
+            if state.files.contains_key(&key) {
+                assert!(body.get("sha").is_none(), "image PUT is create-only");
+                return (
+                    422,
+                    ReplyBody::Json(json!({
+                        "message": "Invalid request.\n\n\"sha\" wasn't supplied."
+                    })),
+                );
+            }
+            let Some(encoded) = body["content"].as_str() else {
+                return (422, ReplyBody::Json(json!({"message": "missing content"})));
+            };
+            let Some(bytes) = decode_b64(encoded) else {
+                return (422, ReplyBody::Json(json!({"message": "invalid base64"})));
+            };
+            state.next_git_id += 1;
+            let sha = format!("put-{:06}", state.next_git_id);
+            state.files.insert(key, bytes);
+            state.branches.insert(branch.to_string(), sha.clone());
+            (
+                201,
+                ReplyBody::Json(json!({"content": {"path": file_path}, "commit": {"sha": sha}})),
+            )
+        }
+        ("GET", ["contents", tail @ ..]) if !tail.is_empty() => {
+            let file_path = tail
+                .iter()
+                .map(|p| percent_decode(p))
+                .collect::<Vec<_>>()
+                .join("/");
+            let branch = query_param("ref").unwrap_or_else(|| "main".into());
+            if std::mem::take(&mut state.contents_miss_once) {
+                return missing;
+            }
+            let Some(bytes) = state.files.get(&(branch, file_path)).cloned() else {
+                return missing;
+            };
+            if accept.contains("raw") {
+                (200, ReplyBody::Raw(bytes))
+            } else {
+                (200, ReplyBody::Json(json!({"size": bytes.len()})))
+            }
+        }
         _ => missing,
     }
 }
@@ -513,6 +960,10 @@ impl Harness for Stand {
     }
 
     fn issue(&self) -> u64 {
+        1
+    }
+
+    fn milestone(&self) -> u64 {
         1
     }
 
@@ -532,8 +983,8 @@ impl Harness for Stand {
 #[test]
 fn passes_the_mirror_contract_on_a_stand_in() {
     let mut stand = Stand::new();
-    let github = stand.github();
-    assert_eq!(contract::check(&github, &mut stand), Ok(()));
+    let github = Arc::new(stand.github());
+    assert_eq!(contract::check(github, &mut stand), Ok(()));
 }
 
 #[test]
@@ -849,16 +1300,24 @@ fn a_failed_check_gives_its_failing_lines() {
 #[test]
 fn a_state_asked_again_within_a_minute_reads_nothing_and_a_write_reads_again() {
     let stand = Stand::new();
-    let github = stand.github();
-    wait(github.state(REPO)).expect("a state");
+    let writer = stand.github();
+    let follower = stand.github();
+    wait(writer.state(REPO)).expect("writer state");
+    wait(follower.state(REPO)).expect("follower primed");
     let first = stand.seen().len();
-    wait(github.state(REPO)).expect("a state");
+    wait(writer.state(REPO)).expect("writer warm");
+    wait(follower.state(REPO)).expect("follower warm");
     assert_eq!(stand.seen().len(), first, "read again within a minute");
-    let made = wait(github.write(
+
+    let made = wait(writer.write(
         REPO,
         &Write::Labels {
             issue: 1,
             labels: vec!["area: roof".into()],
+        },
+        &WriteContext {
+            id: "w-labels".into(),
+            image_branch: None,
         },
     ))
     .expect("labels set");
@@ -869,41 +1328,102 @@ fn a_state_asked_again_within_a_minute_reads_nothing_and_a_write_reads_again() {
             labels: vec!["area: roof".into()]
         }
     );
-    let state = wait(github.state(REPO)).expect("a state");
+    let state = wait(writer.state(REPO)).expect("a state");
     assert_eq!(state["issues"][0]["labels"][0]["name"], "area: roof");
     let again: Vec<Seen> = stand.seen().into_iter().skip(first + 1).collect();
     assert!(again.iter().any(|s| s.status == 304), "{again:?}");
+
+    let rename_done = wait(writer.write(
+        REPO,
+        &Write::Label {
+            action: LabelAction::Rename,
+            name: "area: boots".into(),
+            label_id: Some(7),
+            new_name: Some("area: soles".into()),
+            color: None,
+        },
+        &WriteContext {
+            id: "w-rename".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("renamed");
+    let recent = vec![RecentWrite {
+        id: "w-rename".into(),
+        finished_ms: now_ms(),
+        done: rename_done,
+    }];
+    let before_writer = stand.seen().len();
+    let writer_state = wait(writer.state_with(REPO, &recent)).expect("writer refreshed once");
+    assert!(
+        writer_state["labels"]
+            .as_array()
+            .expect("labels")
+            .iter()
+            .any(|l| l["id"] == 7 && l["name"] == "area: soles")
+    );
+    assert!(stand.since(before_writer).iter().any(|s| s.status == 304));
+    let after_writer = stand.seen().len();
+    wait(writer.state_with(REPO, &recent)).expect("writer warm again");
+    assert_eq!(
+        stand.seen().len(),
+        after_writer,
+        "writer sends nothing on next warm read"
+    );
+
+    let before_follower = stand.seen().len();
+    let follower_state = wait(follower.state_with(REPO, &recent)).expect("follower refreshed");
+    assert!(
+        follower_state["labels"]
+            .as_array()
+            .expect("labels")
+            .iter()
+            .any(|l| l["id"] == 7 && l["name"] == "area: soles")
+    );
+    assert!(
+        stand.since(before_follower).iter().any(|s| s.status == 304),
+        "follower refreshed with ETags once after observing outcome"
+    );
+    let after_follower = stand.seen().len();
+    wait(follower.state_with(REPO, &recent)).expect("follower warm");
+    assert_eq!(
+        stand.seen().len(),
+        after_follower,
+        "follower sends nothing on next warm read"
+    );
 }
 
 #[test]
 fn an_issue_made_by_another_user_or_before_the_write_is_not_found() {
     let stand = Stand::new();
     let github = stand.github();
+    let ctx = WriteContext::default();
     let old = Write::Issue {
         title: "Sam Vimes's boots let the rain in".into(),
         body: "Depends on #2\nRelated: #3".into(),
         labels: Vec::new(),
         milestone: None,
     };
-    assert_eq!(wait(github.find(REPO, &old, now_ms())), Ok(None));
+    assert_eq!(wait(github.find(REPO, &old, now_ms(), &ctx)), Ok(None));
     let merge = Write::Merge {
         pull: 10,
         method: None,
         sha: None,
     };
-    assert_eq!(wait(github.find(REPO, &merge, 0)), Ok(None));
+    assert_eq!(wait(github.find(REPO, &merge, 0, &ctx)), Ok(None));
 }
 
 #[test]
 fn a_refused_merge_and_a_missing_issue_fail_for_good() {
     let stand = Stand::new();
     let github = stand.github();
+    let ctx = WriteContext::default();
     let merge = Write::Merge {
         pull: 11,
         method: None,
         sha: None,
     };
-    let refused = wait(github.write(REPO, &merge)).expect_err("refused");
+    let refused = wait(github.write(REPO, &merge, &ctx)).expect_err("refused");
     assert_eq!(refused.after, After::Refused);
     assert_eq!(refused.status, Some(405));
     assert_eq!(refused.why, "Pull Request is not mergeable");
@@ -912,9 +1432,33 @@ fn a_refused_merge_and_a_missing_issue_fail_for_good() {
         milestone: Some(1),
     };
     assert_eq!(
-        wait(github.write(REPO, &gone)).expect_err("missing").after,
+        wait(github.write(REPO, &gone, &ctx))
+            .expect_err("missing")
+            .after,
         After::Refused
     );
+    let pr_edit = Write::IssueEdit {
+        issue: 2,
+        title: Some("Not an issue".into()),
+        body: None,
+    };
+    let pr_refused = wait(github.write(REPO, &pr_edit, &ctx)).expect_err("pr refused");
+    assert_eq!(pr_refused.after, After::Refused);
+    assert!(
+        pr_refused.why.contains("pull request"),
+        "{}",
+        pr_refused.why
+    );
+    let wrong_id = Write::Label {
+        action: LabelAction::Rename,
+        name: "area: boots".into(),
+        label_id: Some(999),
+        new_name: Some("area: wrong".into()),
+        color: None,
+    };
+    let id_refused = wait(github.write(REPO, &wrong_id, &ctx)).expect_err("id mismatch");
+    assert_eq!(id_refused.after, After::Refused);
+    assert_eq!(id_refused.status, Some(409));
 }
 
 #[test]
@@ -928,7 +1472,12 @@ impl Stand {
     /// Has the lists answer with what they hold now until [`Stand::catch_up`].
     fn lag(&self) {
         let mut s = self.state.lock().expect("state");
-        s.lagging = Some((s.issues.clone(), s.pulls.clone()));
+        s.lagging = Some(Lagging {
+            issues: s.issues.clone(),
+            pulls: s.pulls.clone(),
+            labels: s.labels.clone(),
+            milestones: s.milestones.clone(),
+        });
     }
 
     fn catch_up(&self) {
@@ -939,9 +1488,22 @@ impl Stand {
 #[test]
 fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
     let stand = Stand::new();
+    stand.add_milestone(2, "Day Watch", Some("2026-12-20T00:00:00Z"));
     let github = stand.github();
-    wait(github.state(REPO)).expect("a state");
+    let follower = stand.github();
+    wait(github.state(REPO)).expect("writer primed");
+    wait(follower.state(REPO)).expect("follower primed");
     stand.lag();
+
+    let mut recent = Vec::new();
+    let mut record = |id: &str, done: Written| {
+        recent.push(RecentWrite {
+            id: id.into(),
+            finished_ms: now_ms(),
+            done,
+        });
+    };
+
     let made = wait(github.write(
         REPO,
         &Write::Issue {
@@ -950,81 +1512,360 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
             labels: vec!["area: boots".into()],
             milestone: Some(1),
         },
-    ))
-    .expect("made");
-    let Written::Issue { issue: n, .. } = made else {
-        panic!("{made:?}")
-    };
-    wait(github.write(
-        REPO,
-        &Write::Labels {
-            issue: 1,
-            labels: vec!["area: roof".into()],
+        &WriteContext {
+            id: "lag-issue".into(),
+            image_branch: None,
         },
     ))
-    .expect("labels");
-    wait(github.write(
+    .expect("made");
+    let Written::Issue { issue: n, .. } = made.clone() else {
+        panic!("{made:?}")
+    };
+    record("lag-issue", made);
+
+    let moved = wait(github.write(
         REPO,
         &Write::Move {
             issue: 1,
             milestone: None,
         },
+        &WriteContext {
+            id: "lag-move".into(),
+            image_branch: None,
+        },
     ))
     .expect("moved");
-    wait(github.write(
+    record("lag-move", moved);
+
+    let merged = wait(github.write(
         REPO,
         &Write::Merge {
             pull: 12,
             method: None,
             sha: None,
         },
+        &WriteContext {
+            id: "lag-merge".into(),
+            image_branch: None,
+        },
     ))
     .expect("merged");
-    let check = |state: &Value| {
-        let issues = state["issues"].as_array().expect("issues");
-        let new = issues
+    record("lag-merge", merged);
+
+    let escaped_name = "area: mud/rain?1";
+    let lbl_made = wait(github.write(
+        REPO,
+        &Write::Label {
+            action: LabelAction::Make,
+            name: escaped_name.into(),
+            label_id: None,
+            new_name: None,
+            color: Some("#112233".into()),
+        },
+        &WriteContext {
+            id: "lag-lbl-make".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("label made");
+    let Written::Label {
+        label_id: new_id, ..
+    } = lbl_made
+    else {
+        panic!("{lbl_made:?}")
+    };
+    record("lag-lbl-make", lbl_made);
+    {
+        let mut state = stand.state.lock().expect("state");
+        let label = json!({"id": new_id, "name": escaped_name, "color": "112233"});
+        state.issues[0]["labels"]
+            .as_array_mut()
+            .unwrap()
+            .push(label.clone());
+        state.lagging.as_mut().unwrap().issues[0]["labels"]
+            .as_array_mut()
+            .unwrap()
+            .push(label);
+    }
+
+    let lbl_renamed = wait(github.write(
+        REPO,
+        &Write::Label {
+            action: LabelAction::Rename,
+            name: escaped_name.into(),
+            label_id: Some(new_id),
+            new_name: Some("area: dry/soles".into()),
+            color: None,
+        },
+        &WriteContext {
+            id: "lag-lbl-rename".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("escaped label renamed");
+    record("lag-lbl-rename", lbl_renamed);
+
+    let lbl_recoloured = wait(github.write(
+        REPO,
+        &Write::Label {
+            action: LabelAction::Recolour,
+            name: "area: dry/soles".into(),
+            label_id: Some(new_id),
+            new_name: None,
+            color: Some("445566".into()),
+        },
+        &WriteContext {
+            id: "lag-lbl-recolour".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("label recoloured");
+    record("lag-lbl-recolour", lbl_recoloured);
+
+    let boots_deleted = wait(github.write(
+        REPO,
+        &Write::Label {
+            action: LabelAction::Delete,
+            name: "area: boots".into(),
+            label_id: Some(7),
+            new_name: None,
+            color: None,
+        },
+        &WriteContext {
+            id: "lag-lbl-delete".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("deleted id 7");
+    record("lag-lbl-delete", boots_deleted);
+
+    let reused_boots = wait(github.write(
+        REPO,
+        &Write::Label {
+            action: LabelAction::Make,
+            name: "area: boots".into(),
+            label_id: None,
+            new_name: None,
+            color: Some("#abcdef".into()),
+        },
+        &WriteContext {
+            id: "lag-lbl-reuse".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("reused name with new id");
+    let Written::Label {
+        label_id: reused_id,
+        ..
+    } = reused_boots
+    else {
+        panic!("{reused_boots:?}")
+    };
+    assert_ne!(reused_id, 7);
+    record("lag-lbl-reuse", reused_boots);
+    {
+        let mut state = stand.state.lock().expect("state");
+        state.next_label_id += 1;
+        let replacement =
+            json!({"id": state.next_label_id, "name": escaped_name, "color": "123456"});
+        state.labels.push(replacement.clone());
+        let labels = json!([
+            replacement,
+            {"id": reused_id, "name": "area: boots", "color": "abcdef"}
+        ]);
+        let attach = |issues: &mut [Value]| {
+            issues.iter_mut().find(|i| i["number"] == 3).unwrap()["labels"] = labels.clone();
+        };
+        attach(&mut state.issues);
+        attach(&mut state.lagging.as_mut().unwrap().issues);
+    }
+
+    let ms_edit = wait(github.write(
+        REPO,
+        &Write::MilestoneEdit {
+            milestone: 1,
+            title: Some("Night Watch Updated".into()),
+            description: Some(String::new()),
+            due_on: Some("2026-12-10".into()),
+        },
+        &WriteContext {
+            id: "lag-ms-1".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("milestone 1 edited");
+    record("lag-ms-1", ms_edit);
+
+    let ms2_edit = wait(github.write(
+        REPO,
+        &Write::MilestoneEdit {
+            milestone: 2,
+            title: Some("Day Watch Shift".into()),
+            description: None,
+            due_on: None,
+        },
+        &WriteContext {
+            id: "lag-ms-2".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("milestone 2 edited");
+    record("lag-ms-2", ms2_edit);
+
+    let open_edit = wait(github.write(
+        REPO,
+        &Write::IssueEdit {
+            issue: 1,
+            title: Some("Dry boots".into()),
+            body: Some(String::new()),
+        },
+        &WriteContext {
+            id: "lag-issue-1".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("open issue edited");
+    record("lag-issue-1", open_edit);
+
+    let closed_edit = wait(github.write(
+        REPO,
+        &Write::IssueEdit {
+            issue: 3,
+            title: None,
+            body: Some("Roof fixed\nRelated: #1".into()),
+        },
+        &WriteContext {
+            id: "lag-issue-3".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("closed issue edited");
+    record("lag-issue-3", closed_edit);
+
+    let check_edits = |state: &Value, title: &str| {
+        let labels = state["labels"].as_array().expect("labels");
+        assert!(
+            !labels.iter().any(|l| l["id"] == 7),
+            "old deleted id 7 gone: {labels:?}"
+        );
+        let reused = labels
             .iter()
-            .find(|i| i["number"] == n)
-            .expect("the new issue");
-        assert_eq!(new["title"], "Nobby's ferret");
-        assert_eq!(new["milestone"], 1);
-        assert_eq!(new["labels"][0]["name"], "area: boots");
-        assert_eq!(new["linked_branches"], json!([]));
-        let one = issues.iter().find(|i| i["number"] == 1).expect("issue 1");
+            .find(|l| l["id"] == reused_id)
+            .expect("reused label kept");
+        assert_eq!(reused["name"], "area: boots");
+        assert_eq!(reused["color"], "#abcdef");
+        let coalesced = labels
+            .iter()
+            .find(|l| l["id"] == new_id)
+            .expect("coalesced label present");
+        assert_eq!(coalesced["name"], "area: dry/soles");
+        assert_eq!(coalesced["color"], "#445566");
+
+        let milestones = state["milestones"].as_array().expect("milestones");
+        assert_eq!(milestones[0]["number"], 1, "due 2026-12-10 sorts first");
+        assert_eq!(milestones[0]["title"], title);
+        assert_eq!(milestones[0]["description"], "");
+        assert_eq!(milestones[0]["due_on"], "2026-12-10T00:00:00Z");
+        assert_eq!(milestones[1]["number"], 2);
+        assert_eq!(milestones[1]["title"], "Day Watch Shift");
+        assert_eq!(
+            milestones[1]["description"], "Original duty",
+            "untouched description kept"
+        );
+        assert_eq!(
+            milestones[1]["due_on"], "2026-12-20T00:00:00Z",
+            "untouched due_on kept"
+        );
+
+        let one = state["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .find(|i| i["number"] == 1)
+            .expect("issue 1");
+        assert_eq!(one["title"], "Dry boots");
+        assert_eq!(one["body"], "");
+        assert_eq!(one["related"], json!([]));
+        assert_eq!(one["milestone"], Value::Null);
         assert_eq!(
             one["labels"],
-            json!([{"name": "area: roof", "color": "#888888"}])
+            json!([{"name": "area: dry/soles", "color": "#445566"}])
         );
-        assert_eq!(one["milestone"], Value::Null);
-        if let Some(pull) = state["pulls"]
+
+        let three = state["closed"]
             .as_array()
-            .expect("pulls")
+            .expect("closed")
             .iter()
-            .find(|p| p["number"] == 12)
-        {
-            assert_eq!(pull["state"], "merged");
-            assert!(pull["merged_at"].is_string());
-        }
+            .find(|i| i["number"] == 3)
+            .expect("closed issue 3");
+        assert_eq!(
+            three["title"], "The Watch House roof",
+            "untouched closed issue title kept"
+        );
+        assert_eq!(three["body"], "Roof fixed\nRelated: #1");
+        assert_eq!(three["related"], json!([1]));
+        assert_eq!(
+            three["labels"],
+            json!([
+                {"name": escaped_name, "color": "#123456"},
+                {"name": "area: boots", "color": "#abcdef"}
+            ]),
+            "the issue keeps both replacements"
+        );
     };
-    let lagging = wait(github.state(REPO)).expect("a state");
-    check(&lagging);
-    let merged_listed = |state: &Value| {
-        state["pulls"]
+
+    let lagging = wait(github.state(REPO)).expect("writer lagging");
+    check_edits(&lagging, "Night Watch Updated");
+    assert!(
+        lagging["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|i| i["number"] == n && i["labels"] == json!([]))
+    );
+    assert!(
+        lagging["pulls"]
             .as_array()
             .expect("pulls")
             .iter()
             .any(|p| p["number"] == 12 && p["state"] == "merged")
-    };
-    assert!(
-        merged_listed(&lagging),
-        "the lagging list still lists pull 12, as merged"
     );
-    check(&wait(github.state(REPO)).expect("a state"));
+
+    let latest_title = "Night Watch Roster";
+    let claimant_edit = wait(follower.write(
+        REPO,
+        &Write::MilestoneEdit {
+            milestone: 1,
+            title: Some(latest_title.into()),
+            description: None,
+            due_on: None,
+        },
+        &WriteContext {
+            id: "lag-ms-1-after-takeover".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("new claimant edits the same milestone before reading");
+    record("lag-ms-1-after-takeover", claimant_edit);
+
+    let before_follower = stand.seen().len();
+    let follower_lagging = wait(follower.state_with(REPO, &recent)).expect("follower lagging");
+    check_edits(&follower_lagging, latest_title);
+    let after_follower = stand.seen().len();
+    assert!(after_follower > before_follower, "follower refreshed once");
+    let follower_warm = wait(follower.state_with(REPO, &recent)).expect("follower warm");
+    check_edits(&follower_warm, latest_title);
+    assert_eq!(
+        stand.seen().len(),
+        after_follower,
+        "warm follower sends zero requests"
+    );
+
     stand.catch_up();
     let slot = github.slot(REPO);
     wait(slot.lock()).stale = true;
-    let caught = wait(github.state(REPO)).expect("a state");
-    check(&caught);
+    let caught = wait(github.state_with(REPO, &recent)).expect("caught up");
+    check_edits(&caught, latest_title);
     let count = caught["issues"]
         .as_array()
         .expect("issues")
@@ -1034,6 +1875,246 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
     assert_eq!(count, 1);
     assert!(
         wait(slot.lock()).made.is_empty(),
-        "the lists show every write"
+        "the lists show every write: {:?}",
+        wait(slot.lock()).made
     );
+}
+
+#[test]
+fn an_image_write_uses_the_selected_branch_once() {
+    let stand = Stand::new();
+    let github = stand.github().host("git.example.com");
+    let encoded = ImageContent::new("iVBORw0KGgoKd2F0Y2gtYm9vdC1kaWFncmFt");
+    let raw_bytes = encoded.decode().expect("valid");
+    assert_eq!(raw_bytes, b"\x89PNG\r\n\x1a\n\nwatch-boot-diagram");
+
+    let write_a = Write::Image {
+        content: encoded.clone(),
+        extension: "png".into(),
+        alt: Some("boot [sole]".into()),
+    };
+    let ctx_a = WriteContext {
+        id: "img-missing-branch".into(),
+        image_branch: None,
+    };
+    let from = stand.seen().len();
+    let done_a = wait(github.write(REPO, &write_a, &ctx_a)).expect("orphan created");
+    let path_a = image_path(&ctx_a.id, "png");
+    let expected_url_a =
+        format!("https://git.example.com/{REPO}/blob/temet-images/{path_a}?raw=true");
+    assert_eq!(
+        done_a,
+        Written::Image {
+            branch: "temet-images".into(),
+            path: path_a.clone(),
+            url: expected_url_a.clone(),
+            markdown: format!("![boot \\[sole\\]]({expected_url_a})"),
+        }
+    );
+    let reqs_a = stand.since(from);
+    let summary_a: Vec<(String, String)> = reqs_a
+        .iter()
+        .map(|s| (s.method.clone(), s.path.clone()))
+        .collect();
+    assert_eq!(
+        summary_a,
+        [
+            (
+                "GET".into(),
+                format!("/repos/{REPO}/git/ref/heads/temet-images")
+            ),
+            ("POST".into(), format!("/repos/{REPO}/git/blobs")),
+            ("POST".into(), format!("/repos/{REPO}/git/trees")),
+            ("POST".into(), format!("/repos/{REPO}/git/commits")),
+            ("POST".into(), format!("/repos/{REPO}/git/refs")),
+        ]
+    );
+    assert_eq!(
+        stand.stored_file("temet-images", &path_a),
+        Some(raw_bytes.clone())
+    );
+    let state = wait(github.state(REPO)).expect("state");
+    assert!(state["branches"].get("temet-images").is_some());
+
+    let ctx_b = WriteContext {
+        id: "img-existing-branch".into(),
+        image_branch: None,
+    };
+    let from = stand.seen().len();
+    let done_b = wait(github.write(REPO, &write_a, &ctx_b)).expect("put on existing");
+    let path_b = image_path(&ctx_b.id, "png");
+    assert!(
+        matches!(done_b, Written::Image { ref branch, ref path, .. } if branch == "temet-images" && path == &path_b)
+    );
+    let reqs_b = stand.since(from);
+    assert_eq!(
+        reqs_b.len(),
+        2,
+        "existing branch: 1 ref GET + 1 PUT: {reqs_b:?}"
+    );
+    assert_eq!(reqs_b[0].method, "GET");
+    assert_eq!(reqs_b[1].method, "PUT");
+    assert_eq!(
+        stand.stored_file("temet-images", &path_b),
+        Some(raw_bytes.clone())
+    );
+
+    let ctx_custom = WriteContext {
+        id: "img-custom-branch".into(),
+        image_branch: Some("assets/images".into()),
+    };
+    stand.state.lock().expect("state").race_ref_once = true;
+    let from = stand.seen().len();
+    let done_custom = wait(github.write(REPO, &write_a, &ctx_custom)).expect("raced ref recovered");
+    let path_custom = image_path(&ctx_custom.id, "png");
+    let expected_url_custom =
+        format!("https://git.example.com/{REPO}/blob/assets/images/{path_custom}?raw=true");
+    assert_eq!(
+        done_custom,
+        Written::Image {
+            branch: "assets/images".into(),
+            path: path_custom.clone(),
+            url: expected_url_custom.clone(),
+            markdown: format!("![boot \\[sole\\]]({expected_url_custom})"),
+        }
+    );
+    let reqs_race = stand.since(from);
+    assert_eq!(
+        reqs_race.len(),
+        7,
+        "missing branch + ref race: ref GET, 4 git writes, confirm GET, PUT: {reqs_race:?}"
+    );
+    assert_eq!(reqs_race[5].method, "GET");
+    assert_eq!(reqs_race[6].method, "PUT");
+    assert_eq!(
+        stand.stored_file("assets/images", &path_custom),
+        Some(raw_bytes.clone())
+    );
+
+    let ctx_lost = WriteContext {
+        id: "img-lost-reply".into(),
+        image_branch: Some("assets/images".into()),
+    };
+    stand.state.lock().expect("state").lose = true;
+    let lost = wait(github.write(REPO, &write_a, &ctx_lost)).expect_err("lost reply");
+    assert_eq!(lost.after, After::Unknown);
+    let found = wait(github.find(REPO, &write_a, 0, &ctx_lost))
+        .expect("find ok")
+        .expect("recovered");
+    let path_lost = image_path(&ctx_lost.id, "png");
+    assert!(
+        matches!(&found, Written::Image { branch, path, markdown, .. }
+            if branch == "assets/images" && path == &path_lost && markdown.contains("/blob/assets/images/"))
+    );
+
+    let ctx_late = WriteContext {
+        id: "img-late-visibility".into(),
+        image_branch: Some("assets/images".into()),
+    };
+    let path_late = image_path(&ctx_late.id, "png");
+    stand.put_file("main", &path_late, b"different-branch".to_vec());
+    let from = stand.seen().len();
+    {
+        let mut state = stand.state.lock().expect("state");
+        state.lose = true;
+        state.contents_miss_once = true;
+    }
+    let lost = wait(github.write(REPO, &write_a, &ctx_late)).expect_err("lost reply");
+    assert_eq!(lost.after, After::Unknown);
+    assert_eq!(
+        wait(github.find(REPO, &write_a, 0, &ctx_late)).expect("first recovery lookup"),
+        None
+    );
+    let recovered = wait(github.write(REPO, &write_a, &ctx_late)).expect("occupied PUT recovered");
+    let url = format!("https://git.example.com/{REPO}/blob/assets/images/{path_late}?raw=true");
+    assert_eq!(
+        recovered,
+        Written::Image {
+            branch: "assets/images".into(),
+            path: path_late.clone(),
+            markdown: format!("![boot \\[sole\\]]({url})"),
+            url,
+        }
+    );
+    let contents = format!("/repos/{REPO}/contents/{path_late}");
+    let raw = format!("{contents}?ref=assets%2Fimages");
+    let requests = stand.since(from);
+    let contents_calls: Vec<_> = requests
+        .iter()
+        .filter(|s| s.path.starts_with(&contents))
+        .map(|s| (s.method.as_str(), s.path.as_str(), s.status))
+        .collect();
+    assert_eq!(
+        contents_calls,
+        [
+            ("PUT", contents.as_str(), 0),
+            ("GET", raw.as_str(), 404),
+            ("PUT", contents.as_str(), 422),
+            ("GET", raw.as_str(), 200),
+        ]
+    );
+    assert_eq!(
+        stand.stored_file("assets/images", &path_late),
+        Some(raw_bytes)
+    );
+
+    let ctx_conflict = WriteContext {
+        id: "img-put-conflict".into(),
+        image_branch: Some("assets/images".into()),
+    };
+    stand.state.lock().expect("state").conflict_put_once = true;
+    let conflict = wait(github.write(REPO, &write_a, &ctx_conflict)).expect_err("409 conflict");
+    assert_eq!(conflict.after, After::Unknown);
+    assert_eq!(conflict.status, Some(409));
+
+    let ctx_occupant = WriteContext {
+        id: "img-occupant".into(),
+        image_branch: Some("assets/images".into()),
+    };
+    let path_occupant = image_path(&ctx_occupant.id, "png");
+    stand.put_file("assets/images", &path_occupant, b"different-bytes".to_vec());
+    let occupant = wait(github.find(REPO, &write_a, 0, &ctx_occupant)).expect_err("occupant");
+    assert_eq!(occupant.after, After::Refused);
+    assert_eq!(occupant.status, Some(409));
+    assert_eq!(
+        wait(github.write(REPO, &write_a, &ctx_occupant)).expect_err("occupied PUT"),
+        occupant
+    );
+    assert_eq!(
+        stand.stored_file("assets/images", &path_occupant),
+        Some(b"different-bytes".to_vec())
+    );
+
+    let from = stand.seen().len();
+    let invalid = wait(github.write(
+        REPO,
+        &Write::Image {
+            content: ImageContent::new("!"),
+            extension: "png".into(),
+            alt: None,
+        },
+        &WriteContext {
+            id: "img-invalid-content".into(),
+            image_branch: Some("assets/images".into()),
+        },
+    ))
+    .expect_err("ordinary validation failure");
+    assert_eq!(invalid.after, After::Refused);
+    assert_eq!(invalid.status, Some(422));
+    assert_eq!(invalid.why, "invalid base64");
+    assert_eq!(stand.since(from).len(), 2, "ref GET and refused PUT");
+
+    let short = stand.github().image_deadline(Duration::from_millis(50));
+    stand.state.lock().expect("state").delay_upload_ms = 120;
+    let timed_out = wait(short.write(
+        REPO,
+        &write_a,
+        &WriteContext {
+            id: "img-timeout".into(),
+            image_branch: Some("assets/images".into()),
+        },
+    ))
+    .expect_err("timed out");
+    stand.state.lock().expect("state").delay_upload_ms = 0;
+    assert_eq!(timed_out.after, After::Unknown);
 }

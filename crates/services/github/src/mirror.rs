@@ -7,12 +7,16 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
+use std::time::{Duration, Instant};
 
-use ::mirror::{After, Call, Failure, Mirror, Write, Written};
+use ::mirror::{
+    After, Call, DEFAULT_IMAGE_BRANCH, Failure, ImageContent, LabelAction, MAX_IMAGE_BYTES, Mirror,
+    RecentWrite, Write, WriteContext, Written, escape_markdown_alt, image_path, normalize_color,
+};
 use serde_json::{Value, json};
 
 use crate::channel::Who;
-use crate::rest::{Error, Kind, MAX_PAGES, civil, iso, now_ms};
+use crate::rest::{Error, GITHUB, Kind, MAX_PAGES, civil, iso, now_ms, web_host};
 use crate::{Api, Channels};
 
 pub mod shape;
@@ -34,6 +38,12 @@ const MOST_ITEMS: usize = MAX_PAGES * 100;
 /// clock that differs from GitHub's.
 const SKEW_MS: u64 = 120_000;
 
+/// Whole-attempt deadline for an image upload, kept below the 60 s takeover window.
+pub const IMAGE_DEADLINE: Duration = Duration::from_secs(50);
+
+/// Maximum number of overlay deltas kept per repository.
+const MOST_MADE: usize = 256;
+
 /// What the service keeps of one repository.
 #[derive(Default)]
 struct Held {
@@ -54,6 +64,10 @@ struct Held {
     /// What each write made, with when, laid over the state until GitHub's
     /// lists show it ([`lay_over`]).
     made: Vec<(u64, Made)>,
+    /// Write ids already seen by this slot, with when observed.
+    imported: BTreeMap<String, u64>,
+    /// Local edits awaiting their recorded position in the completion history.
+    local_made: VecDeque<(String, u64, Made)>,
 }
 
 /// How long what a write made is laid over the state while GitHub's lists
@@ -67,31 +81,372 @@ pub const MADE_MS: u64 = 600_000;
 enum Made {
     /// A new issue, shaped as the state's issues are.
     Issue(Value),
-    /// An issue's labels, each `{name, color}`.
+    /// An issue's labels, each `{id, name, color}`.
     Labels { issue: u64, labels: Vec<Value> },
     /// An issue's milestone.
     Milestone { issue: u64, milestone: Option<u64> },
     /// A pull request merged, at this time.
     Merged { pull: u64, at: String },
+    /// A repository label created, renamed or recoloured.
+    LabelPut {
+        id: u64,
+        name: String,
+        color: String,
+        description: Option<String>,
+    },
+    /// A repository label deleted.
+    LabelDelete { id: u64 },
+    /// An edited milestone's confirmed fields.
+    MilestoneEdit {
+        milestone: u64,
+        title: Option<String>,
+        description: Option<String>,
+        due_on: Option<String>,
+    },
+    /// An edited issue's confirmed fields.
+    IssueEdit {
+        issue: u64,
+        title: Option<String>,
+        body: Option<String>,
+        updated_at: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MadeTarget {
+    Label(u64),
+    Milestone(u64),
+    Issue(u64),
+    IssueMilestone(u64),
+    Pull(u64),
+}
+
+impl Made {
+    fn durable_target(&self) -> Option<MadeTarget> {
+        match self {
+            Self::LabelPut { id, .. } | Self::LabelDelete { id } => Some(MadeTarget::Label(*id)),
+            Self::MilestoneEdit { milestone, .. } => Some(MadeTarget::Milestone(*milestone)),
+            Self::IssueEdit { issue, .. } => Some(MadeTarget::Issue(*issue)),
+            Self::Milestone { issue, .. } => Some(MadeTarget::IssueMilestone(*issue)),
+            Self::Merged { pull, .. } => Some(MadeTarget::Pull(*pull)),
+            Self::Issue(_) | Self::Labels { .. } => None,
+        }
+    }
+}
+
+impl Held {
+    fn import(&mut self, recent: &[RecentWrite], now: u64) {
+        let mut current_ids = BTreeSet::new();
+        let mut replay = BTreeSet::new();
+        for rw in recent {
+            current_ids.insert(rw.id.as_str());
+            let unseen = !self.imported.contains_key(&rw.id);
+            if unseen {
+                self.imported.insert(rw.id.clone(), now);
+                self.stale = true;
+            }
+            let local = self
+                .local_made
+                .iter()
+                .position(|(id, _, _)| id == &rw.id)
+                .and_then(|pos| self.local_made.remove(pos))
+                .map(|(_, _, made)| made);
+            let needs_replay = unseen || local.is_some();
+            if !needs_replay && replay.is_empty() {
+                continue;
+            }
+            if let Some(made) = local.or_else(|| made_from_written(&rw.done, now))
+                && let Some(target) = made.durable_target()
+            {
+                if needs_replay {
+                    replay.insert(target);
+                }
+                if replay.contains(&target) {
+                    record_made(&mut self.made, now, made);
+                }
+            }
+        }
+        self.local_made
+            .retain(|(_, at, _)| now.saturating_sub(*at) < MADE_MS);
+        for (_, _, made) in &self.local_made {
+            if made
+                .durable_target()
+                .is_some_and(|target| replay.contains(&target))
+            {
+                record_made(&mut self.made, now, made.clone());
+            }
+        }
+        self.imported.retain(|id, observed| {
+            current_ids.contains(id.as_str()) || now.saturating_sub(*observed) < MADE_MS * 2
+        });
+    }
+}
+
+/// Inserts `item` into `made`, coalescing superseded entries by identity so
+/// earlier names, colours or fields cannot resurrect over newer writes.
+fn record_made(made: &mut Vec<(u64, Made)>, now: u64, item: Made) {
+    made.retain(|(at, _)| now.saturating_sub(*at) < MADE_MS);
+    match item {
+        Made::LabelPut {
+            id,
+            name,
+            color,
+            mut description,
+        } => {
+            made.retain(|(_, m)| match m {
+                Made::LabelPut {
+                    id: old_id,
+                    description: old_desc,
+                    ..
+                } if *old_id == id => {
+                    if description.is_none() {
+                        description = old_desc.clone();
+                    }
+                    false
+                }
+                Made::LabelDelete { id: old_id } if *old_id == id => false,
+                _ => true,
+            });
+            for (_, m) in made.iter_mut() {
+                if let Some(labels) = held_issue_labels(m) {
+                    patch_issue_label_put(labels, id, &name, &color);
+                }
+            }
+            made.push((
+                now,
+                Made::LabelPut {
+                    id,
+                    name,
+                    color,
+                    description,
+                },
+            ));
+        }
+        Made::LabelDelete { id } => {
+            made.retain(|(_, m)| {
+                !matches!(m, Made::LabelPut { id: old_id, .. } | Made::LabelDelete { id: old_id } if *old_id == id)
+            });
+            for (_, m) in made.iter_mut() {
+                if let Some(labels) = held_issue_labels(m) {
+                    labels.retain(|l| l["id"].as_u64() != Some(id));
+                }
+            }
+            made.push((now, Made::LabelDelete { id }));
+        }
+        Made::MilestoneEdit {
+            milestone,
+            mut title,
+            mut description,
+            mut due_on,
+        } => {
+            made.retain(|(_, m)| match m {
+                Made::MilestoneEdit {
+                    milestone: old_m,
+                    title: old_t,
+                    description: old_d,
+                    due_on: old_due,
+                } if *old_m == milestone => {
+                    if title.is_none() {
+                        title = old_t.clone();
+                    }
+                    if description.is_none() {
+                        description = old_d.clone();
+                    }
+                    if due_on.is_none() {
+                        due_on = old_due.clone();
+                    }
+                    false
+                }
+                _ => true,
+            });
+            made.push((
+                now,
+                Made::MilestoneEdit {
+                    milestone,
+                    title,
+                    description,
+                    due_on,
+                },
+            ));
+        }
+        Made::IssueEdit {
+            issue,
+            mut title,
+            mut body,
+            mut updated_at,
+        } => {
+            for (_, m) in made.iter_mut() {
+                if let Made::Issue(val) = m
+                    && val["number"].as_u64() == Some(issue)
+                {
+                    if let Some(t) = &title {
+                        val["title"] = json!(t);
+                    }
+                    if let Some(b) = &body {
+                        val["body"] = json!(b);
+                        val["related"] = json!(shape::related_to(b));
+                    }
+                    if let Some(at) = &updated_at {
+                        val["updated_at"] = json!(at);
+                    }
+                }
+            }
+            made.retain(|(_, m)| match m {
+                Made::IssueEdit {
+                    issue: old_i,
+                    title: old_t,
+                    body: old_b,
+                    updated_at: old_at,
+                } if *old_i == issue => {
+                    if title.is_none() {
+                        title = old_t.clone();
+                    }
+                    if body.is_none() {
+                        body = old_b.clone();
+                    }
+                    if updated_at.is_none() {
+                        updated_at = old_at.clone();
+                    }
+                    false
+                }
+                _ => true,
+            });
+            made.push((
+                now,
+                Made::IssueEdit {
+                    issue,
+                    title,
+                    body,
+                    updated_at,
+                },
+            ));
+        }
+        Made::Labels { issue, labels } => {
+            made.retain(|(_, m)| !matches!(m, Made::Labels { issue: n, .. } if *n == issue));
+            made.push((now, Made::Labels { issue, labels }));
+        }
+        Made::Milestone { issue, milestone } => {
+            made.retain(|(_, m)| !matches!(m, Made::Milestone { issue: n, .. } if *n == issue));
+            made.push((now, Made::Milestone { issue, milestone }));
+        }
+        other => made.push((now, other)),
+    }
+    if made.len() > MOST_MADE {
+        let drop = made.len() - MOST_MADE;
+        made.drain(..drop);
+    }
+}
+
+fn made_from_written(done: &Written, now: u64) -> Option<Made> {
+    match done {
+        Written::Label {
+            action: LabelAction::Make | LabelAction::Rename | LabelAction::Recolour,
+            label_id,
+            name,
+            color,
+            ..
+        } => Some(Made::LabelPut {
+            id: *label_id,
+            name: name.clone(),
+            color: color.clone().unwrap_or_else(|| "#888888".into()),
+            description: None,
+        }),
+        Written::Label {
+            action: LabelAction::Delete,
+            label_id,
+            ..
+        } => Some(Made::LabelDelete { id: *label_id }),
+        Written::MilestoneEdit {
+            milestone,
+            title,
+            description,
+            due_on,
+        } => Some(Made::MilestoneEdit {
+            milestone: *milestone,
+            title: title.clone(),
+            description: description.clone(),
+            due_on: due_on.clone(),
+        }),
+        Written::IssueEdit {
+            issue,
+            title,
+            body,
+            updated_at,
+        } => Some(Made::IssueEdit {
+            issue: *issue,
+            title: title.clone(),
+            body: body.clone(),
+            updated_at: updated_at.clone(),
+        }),
+        Written::Move { issue, milestone } => Some(Made::Milestone {
+            issue: *issue,
+            milestone: *milestone,
+        }),
+        Written::Merge { pull, .. } => Some(Made::Merged {
+            pull: *pull,
+            at: iso(now),
+        }),
+        Written::Issue { .. } | Written::Labels { .. } | Written::Image { .. } => None,
+    }
+}
+
+fn held_issue_labels(made: &mut Made) -> Option<&mut Vec<Value>> {
+    match made {
+        Made::Issue(issue) => issue["labels"].as_array_mut(),
+        Made::Labels { labels, .. } => Some(labels),
+        _ => None,
+    }
+}
+
+fn patch_issue_label_put(labels: &mut [Value], id: u64, name: &str, color: &str) {
+    for label in labels.iter_mut().filter(|l| l["id"].as_u64() == Some(id)) {
+        label["name"] = json!(name);
+        label["color"] = json!(color);
+    }
+}
+
+fn find_issue_pos(state: &Value, n: u64) -> Option<(&'static str, usize)> {
+    for key in ["issues", "closed"] {
+        if let Some(pos) = state[key]
+            .as_array()
+            .and_then(|l| l.iter().position(|i| i["number"] == n))
+        {
+            return Some((key, pos));
+        }
+    }
+    None
 }
 
 /// Lays what writes made over `state`, and drops each that GitHub's lists
 /// already show, or that is older than [`MADE_MS`] at `now`.
 fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
-    let names = |labels: &Value| -> Vec<String> {
-        let mut n: Vec<String> = labels
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|l| l["name"].as_str().map(str::to_string))
+    let label_keys = |labels: &[Value]| {
+        let mut keys: Vec<_> = labels
+            .iter()
+            .map(|l| {
+                (
+                    l["id"].as_u64(),
+                    l["name"].as_str().unwrap_or("").to_string(),
+                )
+            })
             .collect();
-        n.sort();
-        n
+        keys.sort();
+        keys
     };
     let issue_at = |state: &Value, n: u64| {
         state["issues"]
             .as_array()
             .and_then(|l| l.iter().position(|i| i["number"] == n))
+    };
+    let any_issue_label = |state: &Value, pred: &dyn Fn(&Value) -> bool| {
+        ["issues", "closed"].into_iter().any(|key| {
+            state[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|i| i["labels"].as_array().into_iter().flatten())
+                .any(pred)
+        })
     };
     made.retain(|(at, m)| {
         if now.saturating_sub(*at) >= MADE_MS {
@@ -106,12 +461,65 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
                 issue_at(state, n).is_none() && !closed
             }
             Made::Labels { issue, labels } => issue_at(state, *issue)
-                .is_some_and(|i| names(&state["issues"][i]["labels"]) != names(&json!(labels))),
+                .and_then(|i| state["issues"][i]["labels"].as_array())
+                .is_some_and(|listed| label_keys(listed) != label_keys(labels)),
             Made::Milestone { issue, milestone } => issue_at(state, *issue)
                 .is_some_and(|i| state["issues"][i]["milestone"] != json!(milestone)),
             Made::Merged { pull, .. } => state["pulls"].as_array().is_some_and(|l| {
                 l.iter()
                     .any(|p| p["number"] == *pull && p["state"] != "merged")
+            }),
+            Made::LabelPut {
+                id, name, color, ..
+            } => {
+                let matches = |label: &Value| {
+                    label["name"].as_str() == Some(name)
+                        && label["color"]
+                            .as_str()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(color))
+                };
+                let same_id = |label: &Value| label["id"].as_u64() == Some(*id);
+                let list_matches = state["labels"]
+                    .as_array()
+                    .is_some_and(|ls| ls.iter().any(|l| same_id(l) && matches(l)));
+                !list_matches || any_issue_label(state, &|l| same_id(l) && !matches(l))
+            }
+            Made::LabelDelete { id } => {
+                let same_id = |label: &Value| label["id"].as_u64() == Some(*id);
+                state["labels"]
+                    .as_array()
+                    .is_some_and(|ls| ls.iter().any(same_id))
+                    || any_issue_label(state, &same_id)
+            }
+            Made::MilestoneEdit {
+                milestone,
+                title,
+                description,
+                due_on,
+            } => state["milestones"]
+                .as_array()
+                .and_then(|ms| ms.iter().find(|m| m["number"] == *milestone))
+                .is_some_and(|m| {
+                    title
+                        .as_ref()
+                        .is_some_and(|t| m["title"].as_str() != Some(t.as_str()))
+                        || description
+                            .as_ref()
+                            .is_some_and(|d| m["description"].as_str().unwrap_or("") != d.as_str())
+                        || due_on
+                            .as_ref()
+                            .is_some_and(|d| m["due_on"].as_str() != Some(d.as_str()))
+                }),
+            Made::IssueEdit {
+                issue, title, body, ..
+            } => find_issue_pos(state, *issue).is_some_and(|(key, pos)| {
+                let item = &state[key][pos];
+                title
+                    .as_ref()
+                    .is_some_and(|t| item["title"].as_str() != Some(t.as_str()))
+                    || body
+                        .as_ref()
+                        .is_some_and(|b| item["body"].as_str().unwrap_or("") != b.as_str())
             }),
         }
     });
@@ -142,6 +550,104 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
                     p["merged_at"] = json!(at);
                 }
             }
+            Made::LabelPut {
+                id,
+                name,
+                color,
+                description,
+            } => {
+                if let Some(list) = state["labels"].as_array_mut() {
+                    if let Some(existing) = list.iter_mut().find(|l| l["id"].as_u64() == Some(*id))
+                    {
+                        existing["name"] = json!(name);
+                        existing["color"] = json!(color);
+                        if let Some(d) = description {
+                            existing["description"] = json!(d);
+                        }
+                    } else {
+                        list.push(json!({
+                            "name": name,
+                            "color": color,
+                            "description": description.as_deref().unwrap_or(""),
+                            "id": id,
+                        }));
+                    }
+                    shape::sort_repo_labels(list);
+                }
+                for key in ["issues", "closed"] {
+                    if let Some(issues) = state[key].as_array_mut() {
+                        for issue in issues.iter_mut() {
+                            if let Some(labels) = issue["labels"].as_array_mut() {
+                                patch_issue_label_put(labels, *id, name, color);
+                            }
+                        }
+                    }
+                }
+            }
+            Made::LabelDelete { id } => {
+                if let Some(list) = state["labels"].as_array_mut() {
+                    list.retain(|l| l["id"].as_u64() != Some(*id));
+                }
+                for key in ["issues", "closed"] {
+                    if let Some(issues) = state[key].as_array_mut() {
+                        for issue in issues.iter_mut() {
+                            if let Some(labels) = issue["labels"].as_array_mut() {
+                                labels.retain(|l| l["id"].as_u64() != Some(*id));
+                            }
+                        }
+                    }
+                }
+            }
+            Made::MilestoneEdit {
+                milestone,
+                title,
+                description,
+                due_on,
+            } => {
+                if let Some(list) = state["milestones"].as_array_mut() {
+                    if let Some(m) = list.iter_mut().find(|m| m["number"] == *milestone) {
+                        if let Some(t) = title {
+                            m["title"] = json!(t);
+                        }
+                        if let Some(d) = description {
+                            m["description"] = json!(d);
+                        }
+                        if let Some(due) = due_on {
+                            m["due_on"] = json!(due);
+                        }
+                    }
+                    shape::sort_milestones(list);
+                }
+            }
+            Made::IssueEdit {
+                issue,
+                title,
+                body,
+                updated_at,
+            } => {
+                if let Some((key, pos)) = find_issue_pos(state, *issue) {
+                    let item = &mut state[key][pos];
+                    if let Some(t) = title {
+                        item["title"] = json!(t);
+                    }
+                    if let Some(b) = body {
+                        item["body"] = json!(b);
+                        item["related"] = json!(shape::related_to(b));
+                    }
+                    if let Some(at) = updated_at {
+                        item["updated_at"] = json!(at);
+                    }
+                }
+            }
+        }
+    }
+    for key in ["issues", "closed"] {
+        for issue in state[key].as_array_mut().into_iter().flatten() {
+            for label in issue["labels"].as_array_mut().into_iter().flatten() {
+                if let Some(label) = label.as_object_mut() {
+                    label.remove("id");
+                }
+            }
         }
     }
 }
@@ -154,6 +660,40 @@ fn made_issue(answer: &Value) -> Option<Made> {
         .next()?;
     issue["linked_branches"] = json!([]);
     Some(Made::Issue(issue))
+}
+
+fn encode_segments(path: &str) -> String {
+    path.split('/')
+        .map(shape::path_part)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn image_written(host: &str, repo: &str, branch: &str, path: String, alt: Option<&str>) -> Written {
+    let url = format!(
+        "https://{host}/{repo}/blob/{}/{}?raw=true",
+        encode_segments(branch),
+        encode_segments(&path)
+    );
+    let markdown = format!("![{}]({url})", escape_markdown_alt(alt));
+    Written::Image {
+        branch: branch.to_string(),
+        path,
+        url,
+        markdown,
+    }
+}
+
+fn remaining_timeout(deadline: Instant) -> Result<Duration, Failure> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Failure::new(
+            After::Unknown,
+            "image upload timed out before completing",
+            None,
+        ));
+    }
+    Ok(left)
 }
 
 /// The most pull request pages kept, and the most bytes they may hold
@@ -241,6 +781,8 @@ pub struct GitHub {
     /// The API, or why there is none, as in the sandbox.
     api: Result<Arc<Api>, String>,
     channels: Option<Arc<Channels>>,
+    host: String,
+    image_deadline: Duration,
     held: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Held>>>>,
     pages: Mutex<Pages>,
     /// The token's user, once read.
@@ -253,10 +795,26 @@ impl GitHub {
         Self {
             api,
             channels,
+            host: GITHUB.into(),
+            image_deadline: IMAGE_DEADLINE,
             held: Mutex::default(),
             pages: Mutex::default(),
             login: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Sets the web host used for image links, such as `GH_HOST`.
+    #[must_use]
+    pub fn host(mut self, host: &str) -> Self {
+        self.host = web_host(host);
+        self
+    }
+
+    /// Sets the whole-attempt deadline for image uploads.
+    #[must_use]
+    pub fn image_deadline(mut self, deadline: Duration) -> Self {
+        self.image_deadline = deadline;
+        self
     }
 
     fn pages(&self) -> MutexGuard<'_, Pages> {
@@ -277,12 +835,27 @@ impl GitHub {
 
     /// Marks `repo` to be read again at the next ask, and keeps what a write
     /// made to lay over what that read shows.
-    async fn stale(&self, repo: &str, made: Option<Made>) {
+    async fn stale(&self, repo: &str, id: Option<&str>, made: Option<Made>) {
         let slot = self.slot(repo);
         let mut held = slot.lock().await;
+        let now = now_ms();
         held.stale = true;
+        if let Some(id) = id.filter(|s| !s.is_empty()) {
+            held.imported.insert(id.to_string(), now);
+            if let Some(made) = &made
+                && made.durable_target().is_some()
+            {
+                held.local_made
+                    .retain(|(key, at, _)| key != id && now.saturating_sub(*at) < MADE_MS);
+                if held.local_made.len() == MOST_MADE {
+                    held.local_made.pop_front();
+                }
+                held.local_made
+                    .push_back((id.to_string(), now, made.clone()));
+            }
+        }
         if let Some(m) = made {
-            held.made.push((now_ms(), m));
+            record_made(&mut held.made, now, m);
         }
     }
 
@@ -723,6 +1296,186 @@ async fn read_page(
     ))
 }
 
+async fn check_label_id(api: &Api, r: &str, name: &str, wanted_id: u64) -> Result<Value, Failure> {
+    let route = format!("{r}/labels/{}", shape::path_part(name));
+    let current = api.get_once(&route).await.map_err(failure)?;
+    let actual_id = current["id"].as_u64().ok_or_else(|| {
+        Failure::new(
+            After::Unknown,
+            "GitHub's label answer has no numeric id",
+            None,
+        )
+    })?;
+    if actual_id != wanted_id {
+        return Err(Failure::new(
+            After::Refused,
+            format!("label {name:?} now has id {actual_id}, not {wanted_id}"),
+            Some(409),
+        ));
+    }
+    Ok(current)
+}
+
+struct ImageUpload<'a> {
+    repo: &'a str,
+    branch: &'a str,
+    path: String,
+    content: &'a ImageContent,
+    alt: Option<&'a str>,
+    deadline: Instant,
+}
+
+impl ImageUpload<'_> {
+    fn contents_route(&self) -> String {
+        format!(
+            "/repos/{}/contents/{}",
+            self.repo,
+            encode_segments(&self.path)
+        )
+    }
+
+    async fn found(&self, api: &Api) -> Result<bool, Failure> {
+        let route = format!(
+            "{}?ref={}",
+            self.contents_route(),
+            shape::path_part(self.branch)
+        );
+        match api
+            .get_raw_once(&route, MAX_IMAGE_BYTES, remaining_timeout(self.deadline)?)
+            .await
+        {
+            Ok(bytes) => {
+                let expected = self
+                    .content
+                    .decode()
+                    .map_err(|why| Failure::new(After::Refused, why, Some(422)))?;
+                if bytes != expected {
+                    return Err(Failure::new(
+                        After::Refused,
+                        format!(
+                            "another file already occupies {} on {}",
+                            self.path, self.branch
+                        ),
+                        Some(409),
+                    ));
+                }
+                Ok(true)
+            }
+            Err(e) if e.kind == Kind::NotFound => Ok(false),
+            Err(e) => Err(failure(e)),
+        }
+    }
+
+    fn written(self, host: &str) -> Written {
+        image_written(host, self.repo, self.branch, self.path, self.alt)
+    }
+
+    async fn put(&self, api: &Api) -> Result<(), Failure> {
+        let body = json!({
+            "message": "Image for an issue",
+            "content": self.content.as_str(),
+            "branch": self.branch,
+        });
+        match api
+            .put_with_timeout(
+                &self.contents_route(),
+                &body,
+                remaining_timeout(self.deadline)?,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) if e.status == Some(409) => {
+                Err(Failure::new(After::Unknown, e.message, e.status))
+            }
+            Err(e) if e.status == Some(422) && e.message.contains(r#""sha" wasn't supplied"#) => {
+                if self.found(api).await? {
+                    Ok(())
+                } else {
+                    Err(failure(e))
+                }
+            }
+            Err(e) => Err(failure(e)),
+        }
+    }
+}
+
+async fn upload_image(api: &Api, host: &str, upload: ImageUpload<'_>) -> Result<Written, Failure> {
+    let ImageUpload {
+        repo,
+        branch,
+        ref path,
+        content,
+        deadline,
+        ..
+    } = upload;
+    let r = format!("/repos/{repo}");
+    let encoded_branch = encode_segments(branch);
+    let ref_route = format!("{r}/git/ref/heads/{encoded_branch}");
+
+    match api
+        .get_once_with_timeout(&ref_route, remaining_timeout(deadline)?)
+        .await
+    {
+        Ok(_) => upload.put(api).await?,
+        Err(e) if e.kind == Kind::NotFound => {
+            let blob = api
+                .post_with_timeout(
+                    &format!("{r}/git/blobs"),
+                    &json!({"content": content.as_str(), "encoding": "base64"}),
+                    remaining_timeout(deadline)?,
+                )
+                .await
+                .map_err(failure)?;
+            let blob_sha = blob["sha"].as_str().ok_or_else(|| {
+                Failure::new(After::Unknown, "GitHub's blob answer has no sha", None)
+            })?;
+            let tree = api
+                .post_with_timeout(
+                    &format!("{r}/git/trees"),
+                    &json!({"tree": [{"path": path, "mode": "100644", "type": "blob", "sha": blob_sha}]}),
+                    remaining_timeout(deadline)?,
+                )
+                .await
+                .map_err(failure)?;
+            let tree_sha = tree["sha"].as_str().ok_or_else(|| {
+                Failure::new(After::Unknown, "GitHub's tree answer has no sha", None)
+            })?;
+            let commit = api
+                .post_with_timeout(
+                    &format!("{r}/git/commits"),
+                    &json!({"message": "Image for an issue", "tree": tree_sha, "parents": []}),
+                    remaining_timeout(deadline)?,
+                )
+                .await
+                .map_err(failure)?;
+            let commit_sha = commit["sha"].as_str().ok_or_else(|| {
+                Failure::new(After::Unknown, "GitHub's commit answer has no sha", None)
+            })?;
+            match api
+                .post_with_timeout(
+                    &format!("{r}/git/refs"),
+                    &json!({"ref": format!("refs/heads/{branch}"), "sha": commit_sha}),
+                    remaining_timeout(deadline)?,
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if matches!(e.status, Some(409 | 422)) => {
+                    api.get_once_with_timeout(&ref_route, remaining_timeout(deadline)?)
+                        .await
+                        .map_err(failure)?;
+                    upload.put(api).await?;
+                }
+                Err(e) => return Err(failure(e)),
+            }
+        }
+        Err(e) => return Err(failure(e)),
+    }
+
+    Ok(upload.written(host))
+}
+
 impl Mirror for GitHub {
     fn id(&self) -> &'static str {
         "github"
@@ -791,10 +1544,16 @@ impl Mirror for GitHub {
     }
 
     fn state<'a>(&'a self, repo: &'a str) -> Call<'a, Value> {
+        self.state_with(repo, &[])
+    }
+
+    fn state_with<'a>(&'a self, repo: &'a str, recent: &'a [RecentWrite]) -> Call<'a, Value> {
         Box::pin(async move {
             let api = self.api()?;
             let slot = self.slot(repo);
             let mut held = slot.lock().await;
+            let now = now_ms();
+            held.import(recent, now);
             let news = self
                 .channels
                 .as_ref()
@@ -806,7 +1565,6 @@ impl Mirror for GitHub {
             }
             let following = news.connected;
             let fresh_for = if following { QUIET_MS } else { FRESH_MS };
-            let now = now_ms();
             if let Some(state) = &held.state
                 && !held.stale
                 && now.saturating_sub(held.read_at_ms) < fresh_for
@@ -835,7 +1593,12 @@ impl Mirror for GitHub {
         })
     }
 
-    fn write<'a>(&'a self, repo: &'a str, write: &'a Write) -> Call<'a, Written> {
+    fn write<'a>(
+        &'a self,
+        repo: &'a str,
+        write: &'a Write,
+        context: &'a WriteContext,
+    ) -> Call<'a, Written> {
         Box::pin(async move {
             let api = self.api()?;
             let r = format!("/repos/{repo}");
@@ -890,7 +1653,7 @@ impl Mirror for GitHub {
                         };
                         let made = Made::Labels {
                             issue: *issue,
-                            labels: shape::labels(&v),
+                            labels: shape::issue_labels(&v),
                         };
                         (written, Some(made))
                     }),
@@ -935,15 +1698,274 @@ impl Mirror for GitHub {
                             (written, Some(made))
                         })
                 }
+                Write::Label {
+                    action,
+                    name,
+                    label_id,
+                    new_name,
+                    color,
+                } => match action {
+                    LabelAction::Make => {
+                        let hex = color.as_deref().and_then(normalize_color).ok_or_else(|| {
+                            Failure::new(After::Refused, "invalid label colour", Some(422))
+                        })?;
+                        api.post(&format!("{r}/labels"), &json!({"name": name, "color": hex}))
+                            .await
+                            .map_err(failure)
+                            .and_then(|v| {
+                                let id = number(&v, "id")?;
+                                let confirmed_name = v["name"].as_str().unwrap_or(name).to_string();
+                                let confirmed_color =
+                                    format!("#{}", v["color"].as_str().unwrap_or(&hex));
+                                let description =
+                                    v["description"].as_str().unwrap_or("").to_string();
+                                let written = Written::Label {
+                                    action: LabelAction::Make,
+                                    label_id: id,
+                                    name: confirmed_name.clone(),
+                                    previous_name: None,
+                                    color: Some(confirmed_color.clone()),
+                                };
+                                let made = Made::LabelPut {
+                                    id,
+                                    name: confirmed_name,
+                                    color: confirmed_color,
+                                    description: Some(description),
+                                };
+                                Ok((written, Some(made)))
+                            })
+                    }
+                    LabelAction::Rename => {
+                        let wanted_id = label_id.ok_or_else(|| {
+                            Failure::new(After::Refused, "missing label_id", Some(422))
+                        })?;
+                        let next_name = new_name.as_deref().ok_or_else(|| {
+                            Failure::new(After::Refused, "missing new_name", Some(422))
+                        })?;
+                        let current = check_label_id(&api, &r, name, wanted_id).await?;
+                        let old_name = current["name"].as_str().unwrap_or(name).to_string();
+                        let route = format!("{r}/labels/{}", shape::path_part(name));
+                        api.patch(&route, &json!({"new_name": next_name}))
+                            .await
+                            .map_err(failure)
+                            .map(|v| {
+                                let id = v["id"].as_u64().unwrap_or(wanted_id);
+                                let confirmed_name =
+                                    v["name"].as_str().unwrap_or(next_name).to_string();
+                                let confirmed_color = format!(
+                                    "#{}",
+                                    v["color"]
+                                        .as_str()
+                                        .or_else(|| current["color"].as_str())
+                                        .unwrap_or("888888")
+                                );
+                                let description = v["description"]
+                                    .as_str()
+                                    .or_else(|| current["description"].as_str())
+                                    .map(str::to_string);
+                                let written = Written::Label {
+                                    action: LabelAction::Rename,
+                                    label_id: id,
+                                    name: confirmed_name.clone(),
+                                    previous_name: Some(old_name.clone()),
+                                    color: Some(confirmed_color.clone()),
+                                };
+                                let made = Made::LabelPut {
+                                    id,
+                                    name: confirmed_name,
+                                    color: confirmed_color,
+                                    description,
+                                };
+                                (written, Some(made))
+                            })
+                    }
+                    LabelAction::Recolour => {
+                        let wanted_id = label_id.ok_or_else(|| {
+                            Failure::new(After::Refused, "missing label_id", Some(422))
+                        })?;
+                        let hex = color.as_deref().and_then(normalize_color).ok_or_else(|| {
+                            Failure::new(After::Refused, "invalid label colour", Some(422))
+                        })?;
+                        let current = check_label_id(&api, &r, name, wanted_id).await?;
+                        let route = format!("{r}/labels/{}", shape::path_part(name));
+                        api.patch(&route, &json!({"color": hex}))
+                            .await
+                            .map_err(failure)
+                            .map(|v| {
+                                let id = v["id"].as_u64().unwrap_or(wanted_id);
+                                let confirmed_name = v["name"]
+                                    .as_str()
+                                    .or_else(|| current["name"].as_str())
+                                    .unwrap_or(name)
+                                    .to_string();
+                                let confirmed_color =
+                                    format!("#{}", v["color"].as_str().unwrap_or(&hex));
+                                let description = v["description"]
+                                    .as_str()
+                                    .or_else(|| current["description"].as_str())
+                                    .map(str::to_string);
+                                let written = Written::Label {
+                                    action: LabelAction::Recolour,
+                                    label_id: id,
+                                    name: confirmed_name.clone(),
+                                    previous_name: None,
+                                    color: Some(confirmed_color.clone()),
+                                };
+                                let made = Made::LabelPut {
+                                    id,
+                                    name: confirmed_name,
+                                    color: confirmed_color,
+                                    description,
+                                };
+                                (written, Some(made))
+                            })
+                    }
+                    LabelAction::Delete => {
+                        let wanted_id = label_id.ok_or_else(|| {
+                            Failure::new(After::Refused, "missing label_id", Some(422))
+                        })?;
+                        let current = check_label_id(&api, &r, name, wanted_id).await?;
+                        let confirmed_name = current["name"].as_str().unwrap_or(name).to_string();
+                        let route = format!("{r}/labels/{}", shape::path_part(name));
+                        api.delete(&route).await.map_err(failure).map(|_| {
+                            let written = Written::Label {
+                                action: LabelAction::Delete,
+                                label_id: wanted_id,
+                                name: confirmed_name.clone(),
+                                previous_name: None,
+                                color: None,
+                            };
+                            let made = Made::LabelDelete { id: wanted_id };
+                            (written, Some(made))
+                        })
+                    }
+                },
+                Write::MilestoneEdit {
+                    milestone,
+                    title,
+                    description,
+                    due_on,
+                } => {
+                    let mut ask = serde_json::Map::new();
+                    if let Some(t) = title {
+                        ask.insert("title".into(), json!(t));
+                    }
+                    if let Some(d) = description {
+                        ask.insert("description".into(), json!(d));
+                    }
+                    if let Some(due) = due_on {
+                        ask.insert("due_on".into(), json!(format!("{due}T00:00:00Z")));
+                    }
+                    api.patch(&format!("{r}/milestones/{milestone}"), &Value::Object(ask))
+                        .await
+                        .map_err(failure)
+                        .map(|v| {
+                            let confirmed_title = title
+                                .as_ref()
+                                .map(|t| v["title"].as_str().unwrap_or(t).to_string());
+                            let confirmed_desc = description
+                                .as_ref()
+                                .map(|d| v["description"].as_str().unwrap_or(d).to_string());
+                            let confirmed_due = due_on.as_ref().map(|d| {
+                                v["due_on"]
+                                    .as_str()
+                                    .map_or_else(|| format!("{d}T00:00:00Z"), str::to_string)
+                            });
+                            let written = Written::MilestoneEdit {
+                                milestone: *milestone,
+                                title: confirmed_title.clone(),
+                                description: confirmed_desc.clone(),
+                                due_on: confirmed_due.clone(),
+                            };
+                            let made = Made::MilestoneEdit {
+                                milestone: *milestone,
+                                title: confirmed_title,
+                                description: confirmed_desc,
+                                due_on: confirmed_due,
+                            };
+                            (written, Some(made))
+                        })
+                }
+                Write::IssueEdit { issue, title, body } => {
+                    let current = api
+                        .get_once(&format!("{r}/issues/{issue}"))
+                        .await
+                        .map_err(failure)?;
+                    if current.get("pull_request").is_some() {
+                        return Err(Failure::new(
+                            After::Refused,
+                            format!("#{issue} is a pull request, not an issue"),
+                            Some(422),
+                        ));
+                    }
+                    let mut ask = serde_json::Map::new();
+                    if let Some(t) = title {
+                        ask.insert("title".into(), json!(t));
+                    }
+                    if let Some(b) = body {
+                        ask.insert("body".into(), json!(b));
+                    }
+                    api.patch(&format!("{r}/issues/{issue}"), &Value::Object(ask))
+                        .await
+                        .map_err(failure)
+                        .map(|v| {
+                            let confirmed_title = title
+                                .as_ref()
+                                .map(|t| v["title"].as_str().unwrap_or(t).to_string());
+                            let confirmed_body = body
+                                .as_ref()
+                                .map(|b| v["body"].as_str().unwrap_or(b).to_string());
+                            let updated_at = v["updated_at"].as_str().map(str::to_string);
+                            let written = Written::IssueEdit {
+                                issue: *issue,
+                                title: confirmed_title.clone(),
+                                body: confirmed_body.clone(),
+                                updated_at: updated_at.clone(),
+                            };
+                            let made = Made::IssueEdit {
+                                issue: *issue,
+                                title: confirmed_title,
+                                body: confirmed_body,
+                                updated_at,
+                            };
+                            (written, Some(made))
+                        })
+                }
+                Write::Image {
+                    content,
+                    extension,
+                    alt,
+                } => {
+                    let branch = context
+                        .image_branch
+                        .as_deref()
+                        .unwrap_or(DEFAULT_IMAGE_BRANCH);
+                    let path = image_path(&context.id, extension);
+                    let deadline = Instant::now() + self.image_deadline;
+                    upload_image(
+                        &api,
+                        &self.host,
+                        ImageUpload {
+                            repo,
+                            branch,
+                            path,
+                            content,
+                            alt: alt.as_deref(),
+                            deadline,
+                        },
+                    )
+                    .await
+                    .map(|written| (written, None))
+                }
             };
             match result {
                 Ok((written, made)) => {
-                    self.stale(repo, made).await;
+                    self.stale(repo, Some(&context.id), made).await;
                     Ok(written)
                 }
                 Err(f) => {
                     if f.after == After::Unknown {
-                        self.stale(repo, None).await;
+                        self.stale(repo, None, None).await;
                     }
                     Err(f)
                 }
@@ -956,6 +1978,7 @@ impl Mirror for GitHub {
         repo: &'a str,
         write: &'a Write,
         since_ms: u64,
+        context: &'a WriteContext,
     ) -> Call<'a, Option<Written>> {
         Box::pin(async move {
             let api = self.api()?;
@@ -987,7 +2010,7 @@ impl Mirror for GitHub {
                     let Some(n) = i["number"].as_u64() else {
                         return Ok(None);
                     };
-                    self.stale(repo, made_issue(i)).await;
+                    self.stale(repo, Some(&context.id), made_issue(i)).await;
                     Ok(Some(Written::Issue {
                         issue: n,
                         url: i["html_url"].as_str().unwrap_or("").to_string(),
@@ -1004,14 +2027,329 @@ impl Mirror for GitHub {
                     let at = p["merged_at"]
                         .as_str()
                         .map_or_else(|| iso(now_ms()), str::to_string);
-                    self.stale(repo, Some(Made::Merged { pull: *pull, at }))
-                        .await;
+                    self.stale(
+                        repo,
+                        Some(&context.id),
+                        Some(Made::Merged { pull: *pull, at }),
+                    )
+                    .await;
                     Ok(Some(Written::Merge {
                         pull: *pull,
                         sha: p["merge_commit_sha"].as_str().unwrap_or("").to_string(),
                     }))
                 }
                 Write::Labels { .. } | Write::Move { .. } => Ok(None),
+                Write::Label {
+                    action,
+                    name,
+                    label_id,
+                    new_name,
+                    color,
+                } => match action {
+                    LabelAction::Make => {
+                        let hex = color.as_deref().and_then(normalize_color).ok_or_else(|| {
+                            Failure::new(After::Refused, "invalid label colour", Some(422))
+                        })?;
+                        let route = format!("{r}/labels/{}", shape::path_part(name));
+                        match api.get_once(&route).await {
+                            Ok(v) => {
+                                let Some(id) = v["id"].as_u64() else {
+                                    return Ok(None);
+                                };
+                                let current_color = v["color"].as_str().unwrap_or("");
+                                if !current_color.eq_ignore_ascii_case(&hex) {
+                                    return Err(Failure::new(
+                                        After::Refused,
+                                        format!(
+                                            "label {name:?} already exists with another colour"
+                                        ),
+                                        Some(422),
+                                    ));
+                                }
+                                let confirmed_name = v["name"].as_str().unwrap_or(name).to_string();
+                                let confirmed_color = format!("#{current_color}");
+                                let description =
+                                    v["description"].as_str().unwrap_or("").to_string();
+                                self.stale(
+                                    repo,
+                                    Some(&context.id),
+                                    Some(Made::LabelPut {
+                                        id,
+                                        name: confirmed_name.clone(),
+                                        color: confirmed_color.clone(),
+                                        description: Some(description),
+                                    }),
+                                )
+                                .await;
+                                Ok(Some(Written::Label {
+                                    action: LabelAction::Make,
+                                    label_id: id,
+                                    name: confirmed_name,
+                                    previous_name: None,
+                                    color: Some(confirmed_color),
+                                }))
+                            }
+                            Err(e) if e.kind == Kind::NotFound => Ok(None),
+                            Err(e) => Err(failure(e)),
+                        }
+                    }
+                    LabelAction::Rename => {
+                        let wanted_id = label_id.ok_or_else(|| {
+                            Failure::new(After::Refused, "missing label_id", Some(422))
+                        })?;
+                        let target = new_name.as_deref().ok_or_else(|| {
+                            Failure::new(After::Refused, "missing new_name", Some(422))
+                        })?;
+                        let route = format!("{r}/labels/{}", shape::path_part(target));
+                        match api.get_once(&route).await {
+                            Ok(v) => {
+                                let actual_id = v["id"].as_u64();
+                                if actual_id != Some(wanted_id) {
+                                    return Err(Failure::new(
+                                        After::Refused,
+                                        format!("label {target:?} belongs to another label"),
+                                        Some(409),
+                                    ));
+                                }
+                                let confirmed_name = v["name"].as_str().unwrap_or("");
+                                if confirmed_name != target {
+                                    return Ok(None);
+                                }
+                                let confirmed_color =
+                                    format!("#{}", v["color"].as_str().unwrap_or("888888"));
+                                let description = v["description"].as_str().map(str::to_string);
+                                self.stale(
+                                    repo,
+                                    Some(&context.id),
+                                    Some(Made::LabelPut {
+                                        id: wanted_id,
+                                        name: confirmed_name.to_string(),
+                                        color: confirmed_color.clone(),
+                                        description,
+                                    }),
+                                )
+                                .await;
+                                Ok(Some(Written::Label {
+                                    action: LabelAction::Rename,
+                                    label_id: wanted_id,
+                                    name: confirmed_name.to_string(),
+                                    previous_name: Some(name.clone()),
+                                    color: Some(confirmed_color),
+                                }))
+                            }
+                            Err(e) if e.kind == Kind::NotFound => Ok(None),
+                            Err(e) => Err(failure(e)),
+                        }
+                    }
+                    LabelAction::Recolour => {
+                        let wanted_id = label_id.ok_or_else(|| {
+                            Failure::new(After::Refused, "missing label_id", Some(422))
+                        })?;
+                        let hex = color.as_deref().and_then(normalize_color).ok_or_else(|| {
+                            Failure::new(After::Refused, "invalid label colour", Some(422))
+                        })?;
+                        let route = format!("{r}/labels/{}", shape::path_part(name));
+                        match api.get_once(&route).await {
+                            Ok(v) => {
+                                if v["id"].as_u64() != Some(wanted_id) {
+                                    return Err(Failure::new(
+                                        After::Refused,
+                                        format!("label {name:?} belongs to another label"),
+                                        Some(409),
+                                    ));
+                                }
+                                let current_color = v["color"].as_str().unwrap_or("");
+                                if !current_color.eq_ignore_ascii_case(&hex) {
+                                    return Ok(None);
+                                }
+                                let confirmed_name = v["name"].as_str().unwrap_or(name).to_string();
+                                let confirmed_color = format!("#{current_color}");
+                                let description = v["description"].as_str().map(str::to_string);
+                                self.stale(
+                                    repo,
+                                    Some(&context.id),
+                                    Some(Made::LabelPut {
+                                        id: wanted_id,
+                                        name: confirmed_name.clone(),
+                                        color: confirmed_color.clone(),
+                                        description,
+                                    }),
+                                )
+                                .await;
+                                Ok(Some(Written::Label {
+                                    action: LabelAction::Recolour,
+                                    label_id: wanted_id,
+                                    name: confirmed_name,
+                                    previous_name: None,
+                                    color: Some(confirmed_color),
+                                }))
+                            }
+                            Err(e) if e.kind == Kind::NotFound => Ok(None),
+                            Err(e) => Err(failure(e)),
+                        }
+                    }
+                    LabelAction::Delete => {
+                        let wanted_id = label_id.ok_or_else(|| {
+                            Failure::new(After::Refused, "missing label_id", Some(422))
+                        })?;
+                        let route = format!("{r}/labels/{}", shape::path_part(name));
+                        match api.get_once(&route).await {
+                            Ok(v) if v["id"].as_u64() == Some(wanted_id) => return Ok(None),
+                            Ok(_) => {}
+                            Err(e) if e.kind == Kind::NotFound => {}
+                            Err(e) => return Err(failure(e)),
+                        }
+                        let listed = api
+                            .list_once(&format!("{r}/labels?per_page=100"), None, MOST_ITEMS)
+                            .await
+                            .map_err(failure)?;
+                        if let Some(moved) =
+                            listed.iter().find(|l| l["id"].as_u64() == Some(wanted_id))
+                        {
+                            let other = moved["name"].as_str().unwrap_or("");
+                            return Err(Failure::new(
+                                After::Refused,
+                                format!("label {wanted_id} was renamed to {other:?}, not deleted"),
+                                Some(409),
+                            ));
+                        }
+                        self.stale(
+                            repo,
+                            Some(&context.id),
+                            Some(Made::LabelDelete { id: wanted_id }),
+                        )
+                        .await;
+                        Ok(Some(Written::Label {
+                            action: LabelAction::Delete,
+                            label_id: wanted_id,
+                            name: name.clone(),
+                            previous_name: None,
+                            color: None,
+                        }))
+                    }
+                },
+                Write::MilestoneEdit {
+                    milestone,
+                    title,
+                    description,
+                    due_on,
+                } => {
+                    let v = api
+                        .get_once(&format!("{r}/milestones/{milestone}"))
+                        .await
+                        .map_err(failure)?;
+                    let title_ok = title
+                        .as_deref()
+                        .is_none_or(|t| v["title"].as_str() == Some(t));
+                    let desc_ok = description
+                        .as_deref()
+                        .is_none_or(|d| v["description"].as_str().unwrap_or("") == d);
+                    let due_ok = due_on.as_deref().is_none_or(|d| {
+                        v["due_on"]
+                            .as_str()
+                            .is_some_and(|cur| cur == format!("{d}T00:00:00Z"))
+                    });
+                    if !(title_ok && desc_ok && due_ok) {
+                        return Ok(None);
+                    }
+                    let confirmed_title = title
+                        .as_ref()
+                        .map(|t| v["title"].as_str().unwrap_or(t).to_string());
+                    let confirmed_desc = description
+                        .as_ref()
+                        .map(|d| v["description"].as_str().unwrap_or(d).to_string());
+                    let confirmed_due = due_on.as_ref().map(|d| {
+                        v["due_on"]
+                            .as_str()
+                            .map_or_else(|| format!("{d}T00:00:00Z"), str::to_string)
+                    });
+                    self.stale(
+                        repo,
+                        Some(&context.id),
+                        Some(Made::MilestoneEdit {
+                            milestone: *milestone,
+                            title: confirmed_title.clone(),
+                            description: confirmed_desc.clone(),
+                            due_on: confirmed_due.clone(),
+                        }),
+                    )
+                    .await;
+                    Ok(Some(Written::MilestoneEdit {
+                        milestone: *milestone,
+                        title: confirmed_title,
+                        description: confirmed_desc,
+                        due_on: confirmed_due,
+                    }))
+                }
+                Write::IssueEdit { issue, title, body } => {
+                    let v = api
+                        .get_once(&format!("{r}/issues/{issue}"))
+                        .await
+                        .map_err(failure)?;
+                    if v.get("pull_request").is_some() {
+                        return Err(Failure::new(
+                            After::Refused,
+                            format!("#{issue} is a pull request, not an issue"),
+                            Some(422),
+                        ));
+                    }
+                    let title_ok = title
+                        .as_deref()
+                        .is_none_or(|t| v["title"].as_str() == Some(t));
+                    let body_ok = body
+                        .as_deref()
+                        .is_none_or(|b| v["body"].as_str().unwrap_or("") == b);
+                    if !(title_ok && body_ok) {
+                        return Ok(None);
+                    }
+                    let confirmed_title = title
+                        .as_ref()
+                        .map(|t| v["title"].as_str().unwrap_or(t).to_string());
+                    let confirmed_body = body
+                        .as_ref()
+                        .map(|b| v["body"].as_str().unwrap_or(b).to_string());
+                    let updated_at = v["updated_at"].as_str().map(str::to_string);
+                    self.stale(
+                        repo,
+                        Some(&context.id),
+                        Some(Made::IssueEdit {
+                            issue: *issue,
+                            title: confirmed_title.clone(),
+                            body: confirmed_body.clone(),
+                            updated_at: updated_at.clone(),
+                        }),
+                    )
+                    .await;
+                    Ok(Some(Written::IssueEdit {
+                        issue: *issue,
+                        title: confirmed_title,
+                        body: confirmed_body,
+                        updated_at,
+                    }))
+                }
+                Write::Image {
+                    content,
+                    extension,
+                    alt,
+                } => {
+                    let branch = context
+                        .image_branch
+                        .as_deref()
+                        .unwrap_or(DEFAULT_IMAGE_BRANCH);
+                    let upload = ImageUpload {
+                        repo,
+                        branch,
+                        path: image_path(&context.id, extension),
+                        content,
+                        alt: alt.as_deref(),
+                        deadline: Instant::now() + self.image_deadline,
+                    };
+                    if !upload.found(&api).await? {
+                        return Ok(None);
+                    }
+                    self.stale(repo, Some(&context.id), None).await;
+                    Ok(Some(upload.written(&self.host)))
+                }
             }
         })
     }

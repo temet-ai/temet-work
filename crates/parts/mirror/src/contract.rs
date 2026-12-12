@@ -1,11 +1,15 @@
 //! The contract every mirror service runs: the same steps against the fake in
 //! this crate and against each service, on a stand-in service that holds one
-//! open issue and one open pull request that can merge.
+//! open issue, one open milestone and one open pull request that can merge.
 
+use std::sync::Arc;
+
+use serde_json::Value;
 use temet_work_core::work::block_on;
-use temet_work_core::write::{Write, Written};
+use temet_work_core::write::{ImageContent, LabelAction, Progress, Write, Written};
+use temet_work_core::{Command, Outcome, Part, World};
 
-use crate::{After, Mirror};
+use crate::{After, Mirror, Mirrors, RETRY_MS, WriteContext};
 
 /// What a service's tests supply so the contract can drive it.
 pub trait Harness {
@@ -15,6 +19,9 @@ pub trait Harness {
     /// An open issue of the repository.
     fn issue(&self) -> u64;
 
+    /// An open milestone of the repository.
+    fn milestone(&self) -> u64;
+
     /// An open pull request of the repository that can merge.
     fn pull(&self) -> u64;
 
@@ -22,7 +29,7 @@ pub trait Harness {
     /// write whose answer timed out after it reached the service.
     fn lose_next_answer(&mut self);
 
-    /// How many writes reached the stand-in so far.
+    /// How many mutation writes reached the stand-in so far.
     fn writes(&self) -> usize;
 }
 
@@ -30,8 +37,152 @@ fn ensure(ok: bool, what: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(what.to_string()) }
 }
 
+fn step_part(part: &mut Mirrors, world: &mut World, now_ms: u64) -> Result<(), String> {
+    let due = part.due(world, now_ms);
+    for e in &due.events {
+        world.apply_at(now_ms, e);
+    }
+    for work in due.work {
+        let note = work.wait();
+        match part.settled(note, world, now_ms) {
+            Outcome::Done { events, .. } => {
+                for e in &events {
+                    world.apply_at(now_ms, e);
+                }
+            }
+            Outcome::NotMine => (),
+            other => return Err(format!("settled gave {other:?}")),
+        }
+    }
+    Ok(())
+}
+
+fn read_state(part: &mut Mirrors, world: &World, repo: &str) -> Result<Value, String> {
+    let answer = part
+        .read(
+            world,
+            &Command::Repo {
+                repo: repo.to_string(),
+            },
+        )
+        .ok_or_else(|| "the mirror part did not answer repo".to_string())??;
+    let raw = answer.wait()?;
+    serde_json::from_str(&raw).map_err(|e| format!("repo state was not JSON: {e}"))
+}
+
+fn submit(
+    world: &mut World,
+    now_ms: u64,
+    repo: &str,
+    id: &str,
+    write: Write,
+) -> Result<usize, String> {
+    let cmd = Command::Write {
+        repo: repo.to_string(),
+        id: id.to_string(),
+        write,
+    };
+    let events = world.events(None, &cmd)?;
+    for e in &events {
+        world.apply_at(now_ms, e);
+    }
+    Ok(events.len())
+}
+
+struct Driver<'a> {
+    part: Mirrors,
+    world: World,
+    harness: &'a mut dyn Harness,
+    repo: String,
+    now_ms: u64,
+}
+
+impl<'a> Driver<'a> {
+    fn step(&mut self) -> Result<(), String> {
+        step_part(&mut self.part, &mut self.world, self.now_ms)
+    }
+
+    fn state(&mut self) -> Result<Value, String> {
+        read_state(&mut self.part, &self.world, &self.repo)
+    }
+
+    /// Runs one write through the real [`Mirrors`] part with duplicate-id checks
+    /// before and after settlement, optionally losing the first answer to verify recovery.
+    fn drive_write(
+        &mut self,
+        id: &str,
+        write: Write,
+        lose_answer: bool,
+        expected_mutations: usize,
+    ) -> Result<Written, String> {
+        let before = self.harness.writes();
+        let count = submit(&mut self.world, self.now_ms, &self.repo, id, write.clone())
+            .map_err(|e| format!("{id}: initial submit failed: {e}"))?;
+        ensure(count == 1, &format!("{id}: expected one WriteAsked"))?;
+        let repeat_pending = submit(
+            &mut self.world,
+            self.now_ms + 1,
+            &self.repo,
+            id,
+            write.clone(),
+        )
+        .map_err(|e| format!("{id}: pending repeat failed: {e}"))?;
+        ensure(
+            repeat_pending == 0,
+            &format!("{id}: pending repeat emitted a second WriteAsked"),
+        )?;
+        ensure(
+            self.world.writes[id].progress == Progress::Pending,
+            &format!("{id}: expected pending progress before run"),
+        )?;
+        if lose_answer {
+            self.harness.lose_next_answer();
+            self.now_ms += 10;
+            self.step()?;
+            ensure(
+                self.world.writes[id].progress == Progress::Pending,
+                &format!("{id}: should stay pending after lost answer"),
+            )?;
+            self.now_ms += RETRY_MS;
+            self.step()?;
+        } else {
+            self.now_ms += 10;
+            self.step()?;
+        }
+        let done = match &self.world.writes[id].progress {
+            Progress::Done { done } => done.clone(),
+            other => return Err(format!("{id}: expected Done, got {other:?}")),
+        };
+        ensure(
+            self.harness.writes() == before + expected_mutations,
+            &format!(
+                "{id}: expected {} mutations, saw {}",
+                expected_mutations,
+                self.harness.writes() - before
+            ),
+        )?;
+        let repeat_done = submit(&mut self.world, self.now_ms + 1, &self.repo, id, write)
+            .map_err(|e| format!("{id}: done repeat failed: {e}"))?;
+        ensure(
+            repeat_done == 0,
+            &format!("{id}: done repeat emitted a WriteAsked"),
+        )?;
+        self.now_ms += 10;
+        self.step()?;
+        ensure(
+            self.harness.writes() == before + expected_mutations,
+            &format!("{id}: done repeat sent another mutation"),
+        )?;
+        ensure(
+            self.world.writes[id].progress == Progress::Done { done: done.clone() },
+            &format!("{id}: repeat changed terminal progress"),
+        )?;
+        Ok(done)
+    }
+}
+
 /// Runs the contract. Returns the first step that failed, in words.
-pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), String> {
+pub fn check(mirror: Arc<dyn Mirror>, harness: &mut dyn Harness) -> Result<(), String> {
     let repo = harness.repo();
     let state = block_on(mirror.state(&repo)).map_err(|f| format!("the state: {}", f.why))?;
     for key in [
@@ -61,9 +212,13 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         labels: Vec::new(),
         milestone: None,
     };
+    let first_ctx = WriteContext {
+        id: "direct-issue-1".into(),
+        image_branch: None,
+    };
     let before = harness.writes();
-    let made =
-        block_on(mirror.write(&repo, &first)).map_err(|f| format!("a new issue: {}", f.why))?;
+    let made = block_on(mirror.write(&repo, &first, &first_ctx))
+        .map_err(|f| format!("a new issue: {}", f.why))?;
     let Written::Issue { issue: number, .. } = made else {
         return Err(format!("a new issue gave {made:?}"));
     };
@@ -85,16 +240,23 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         labels: Vec::new(),
         milestone: None,
     };
+    let second_ctx = WriteContext {
+        id: "direct-issue-2".into(),
+        image_branch: None,
+    };
     ensure(
-        matches!(block_on(mirror.find(&repo, &second, 0)), Ok(None)),
+        matches!(
+            block_on(mirror.find(&repo, &second, 0, &second_ctx)),
+            Ok(None)
+        ),
         "an issue never made was found",
     )?;
     harness.lose_next_answer();
-    match block_on(mirror.write(&repo, &second)) {
+    match block_on(mirror.write(&repo, &second, &second_ctx)) {
         Err(f) if f.after == After::Unknown => (),
         other => return Err(format!("a write whose answer was lost gave {other:?}")),
     }
-    match block_on(mirror.find(&repo, &second, 0)) {
+    match block_on(mirror.find(&repo, &second, 0, &second_ctx)) {
         Ok(Some(Written::Issue { issue, .. })) if issue != number => (),
         other => {
             return Err(format!(
@@ -108,7 +270,8 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         issue,
         labels: Vec::new(),
     };
-    match block_on(mirror.write(&repo, &labels)) {
+    let ctx = WriteContext::default();
+    match block_on(mirror.write(&repo, &labels, &ctx)) {
         Ok(Written::Labels { issue: n, .. }) if n == issue => (),
         other => return Err(format!("setting labels gave {other:?}")),
     }
@@ -116,7 +279,7 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         issue,
         milestone: None,
     };
-    match block_on(mirror.write(&repo, &moved)) {
+    match block_on(mirror.write(&repo, &moved, &ctx)) {
         Ok(Written::Move {
             issue: n,
             milestone: None,
@@ -134,16 +297,333 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         method: None,
         sha: None,
     };
-    let merged = match block_on(mirror.write(&repo, &merge)) {
+    let merged = match block_on(mirror.write(&repo, &merge, &ctx)) {
         Ok(m @ Written::Merge { .. }) => m,
         other => return Err(format!("a merge gave {other:?}")),
     };
-    match block_on(mirror.find(&repo, &merge, 0)) {
+    match block_on(mirror.find(&repo, &merge, 0, &ctx)) {
         Ok(Some(found)) if found == merged => (),
         other => return Err(format!("a merge made was not found as made: {other:?}")),
     }
-    match block_on(mirror.write(&repo, &merge)) {
-        Err(f) if f.after == After::Refused => Ok(()),
-        other => Err(format!("a second merge of one pull request gave {other:?}")),
+    match block_on(mirror.write(&repo, &merge, &ctx)) {
+        Err(f) if f.after == After::Refused => (),
+        other => {
+            return Err(format!("a second merge of one pull request gave {other:?}"));
+        }
     }
+
+    let milestone = harness.milestone();
+    let mut part = Mirrors::default();
+    part.add(Arc::clone(&mirror));
+    let mut driver = Driver {
+        part,
+        world: World::default(),
+        harness,
+        repo,
+        now_ms: 10_000,
+    };
+    driver.step()?;
+
+    for lose_answer in [false, true] {
+        let tag = if lose_answer { "lost" } else { "ok" };
+
+        let make_name = format!("area: kettle-{tag}");
+        let make_written = driver.drive_write(
+            &format!("c-label-make-{tag}"),
+            Write::Label {
+                action: LabelAction::Make,
+                name: make_name.clone(),
+                label_id: None,
+                new_name: None,
+                color: Some("#12ab34".into()),
+            },
+            lose_answer,
+            1,
+        )?;
+        let Written::Label {
+            action: LabelAction::Make,
+            label_id,
+            name: made_name,
+            color: Some(made_color),
+            ..
+        } = make_written
+        else {
+            return Err(format!("label make ({tag}) gave {make_written:?}"));
+        };
+        ensure(
+            made_name == make_name && made_color.eq_ignore_ascii_case("#12ab34"),
+            &format!("label make ({tag}) returned unexpected fields"),
+        )?;
+        let state = driver.state()?;
+        ensure(
+            state["labels"].as_array().is_some_and(|ls| {
+                ls.iter()
+                    .any(|l| l["id"] == label_id && l["name"] == make_name)
+            }),
+            &format!("repo state missing created label ({tag})"),
+        )?;
+
+        let renamed_to = format!("area: teapot-{tag}");
+        let rename_written = driver.drive_write(
+            &format!("c-label-rename-{tag}"),
+            Write::Label {
+                action: LabelAction::Rename,
+                name: make_name.clone(),
+                label_id: Some(label_id),
+                new_name: Some(renamed_to.clone()),
+                color: None,
+            },
+            lose_answer,
+            1,
+        )?;
+        ensure(
+            matches!(
+                &rename_written,
+                Written::Label {
+                    action: LabelAction::Rename,
+                    label_id: id,
+                    name,
+                    previous_name: Some(prev),
+                    ..
+                } if *id == label_id && *name == renamed_to && *prev == make_name
+            ),
+            &format!("label rename ({tag}) gave {rename_written:?}"),
+        )?;
+        let state = driver.state()?;
+        ensure(
+            state["labels"].as_array().is_some_and(|ls| {
+                ls.iter()
+                    .any(|l| l["id"] == label_id && l["name"] == renamed_to)
+            }),
+            &format!("repo state missing renamed label ({tag})"),
+        )?;
+
+        let recolour_written = driver.drive_write(
+            &format!("c-label-recolour-{tag}"),
+            Write::Label {
+                action: LabelAction::Recolour,
+                name: renamed_to.clone(),
+                label_id: Some(label_id),
+                new_name: None,
+                color: Some("abcdef".into()),
+            },
+            lose_answer,
+            1,
+        )?;
+        ensure(
+            matches!(
+                &recolour_written,
+                Written::Label {
+                    action: LabelAction::Recolour,
+                    label_id: id,
+                    color: Some(c),
+                    ..
+                } if *id == label_id && c.eq_ignore_ascii_case("#abcdef")
+            ),
+            &format!("label recolour ({tag}) gave {recolour_written:?}"),
+        )?;
+        let state = driver.state()?;
+        ensure(
+            state["labels"].as_array().is_some_and(|ls| {
+                ls.iter().any(|l| {
+                    l["id"] == label_id
+                        && l["color"]
+                            .as_str()
+                            .is_some_and(|c| c.eq_ignore_ascii_case("#abcdef"))
+                })
+            }),
+            &format!("repo state missing recoloured label ({tag})"),
+        )?;
+
+        let delete_written = driver.drive_write(
+            &format!("c-label-delete-{tag}"),
+            Write::Label {
+                action: LabelAction::Delete,
+                name: renamed_to.clone(),
+                label_id: Some(label_id),
+                new_name: None,
+                color: None,
+            },
+            lose_answer,
+            1,
+        )?;
+        ensure(
+            matches!(
+                &delete_written,
+                Written::Label {
+                    action: LabelAction::Delete,
+                    label_id: id,
+                    ..
+                } if *id == label_id
+            ),
+            &format!("label delete ({tag}) gave {delete_written:?}"),
+        )?;
+        let state = driver.state()?;
+        ensure(
+            state["labels"]
+                .as_array()
+                .is_some_and(|ls| !ls.iter().any(|l| l["id"] == label_id)),
+            &format!("repo state still holds deleted label ({tag})"),
+        )?;
+
+        let m_title = format!("Watch Shift {tag}");
+        let m_due = if lose_answer {
+            "2027-01-15"
+        } else {
+            "2026-12-31"
+        };
+        let milestone_written = driver.drive_write(
+            &format!("c-milestone-edit-{tag}"),
+            Write::MilestoneEdit {
+                milestone,
+                title: Some(m_title.clone()),
+                description: Some(format!("Duty roster {tag}")),
+                due_on: Some(m_due.into()),
+            },
+            lose_answer,
+            1,
+        )?;
+        ensure(
+            matches!(
+                &milestone_written,
+                Written::MilestoneEdit {
+                    milestone: n,
+                    title: Some(t),
+                    due_on: Some(d),
+                    ..
+                } if *n == milestone && *t == m_title && d.starts_with(m_due)
+            ),
+            &format!("milestone edit ({tag}) gave {milestone_written:?}"),
+        )?;
+        let state = driver.state()?;
+        ensure(
+            state["milestones"].as_array().is_some_and(|ms| {
+                ms.iter()
+                    .any(|m| m["number"] == milestone && m["title"] == m_title)
+            }),
+            &format!("repo state missing edited milestone ({tag})"),
+        )?;
+
+        let i_title = format!("Sam Vimes's dry boots ({tag})");
+        let i_body = format!("Patched sole {tag}\nRelated: #3");
+        let issue_written = driver.drive_write(
+            &format!("c-issue-edit-{tag}"),
+            Write::IssueEdit {
+                issue,
+                title: Some(i_title.clone()),
+                body: Some(i_body.clone()),
+            },
+            lose_answer,
+            1,
+        )?;
+        ensure(
+            matches!(
+                &issue_written,
+                Written::IssueEdit {
+                    issue: n,
+                    title: Some(t),
+                    body: Some(b),
+                    ..
+                } if *n == issue && *t == i_title && *b == i_body
+            ),
+            &format!("issue edit ({tag}) gave {issue_written:?}"),
+        )?;
+        let state = driver.state()?;
+        ensure(
+            state["issues"].as_array().is_some_and(|is| {
+                is.iter()
+                    .any(|i| i["number"] == issue && i["title"] == i_title && i["body"] == i_body)
+            }),
+            &format!("repo state missing edited issue ({tag})"),
+        )?;
+
+        let img_before = driver.harness.writes();
+        let img_id = format!("c-image-{tag}");
+        let img_write = Write::Image {
+            content: ImageContent::new("AQIDBA=="),
+            extension: "png".into(),
+            alt: Some(format!("boot {tag}")),
+        };
+        let count = submit(
+            &mut driver.world,
+            driver.now_ms,
+            &driver.repo,
+            &img_id,
+            img_write.clone(),
+        )?;
+        ensure(count == 1, &format!("{img_id}: expected one WriteAsked"))?;
+        ensure(
+            submit(
+                &mut driver.world,
+                driver.now_ms + 1,
+                &driver.repo,
+                &img_id,
+                img_write.clone(),
+            )? == 0,
+            &format!("{img_id}: pending repeat emitted WriteAsked"),
+        )?;
+        if lose_answer {
+            driver.harness.lose_next_answer();
+            driver.now_ms += 10;
+            driver.step()?;
+            ensure(
+                driver.world.writes[&img_id].progress == Progress::Pending,
+                &format!("{img_id}: should stay pending after lost answer"),
+            )?;
+            let after_lost = driver.harness.writes();
+            driver.now_ms += RETRY_MS;
+            driver.step()?;
+            ensure(
+                driver.harness.writes() == after_lost,
+                &format!("{img_id}: recovery sent another image mutation"),
+            )?;
+        } else {
+            driver.now_ms += 10;
+            driver.step()?;
+            ensure(
+                driver.harness.writes() > img_before,
+                &format!("{img_id}: expected an image mutation"),
+            )?;
+        }
+        let img_done = match &driver.world.writes[&img_id].progress {
+            Progress::Done { done } => done.clone(),
+            other => return Err(format!("{img_id}: expected Done, got {other:?}")),
+        };
+        let Written::Image {
+            branch,
+            path,
+            url,
+            markdown,
+        } = &img_done
+        else {
+            return Err(format!("image ({tag}) gave {img_done:?}"));
+        };
+        ensure(
+            branch == "temet-images"
+                && path.starts_with("images/")
+                && path.ends_with(".png")
+                && url.contains(&format!("/blob/temet-images/{path}?raw=true"))
+                && markdown == &format!("![boot {tag}]({url})"),
+            &format!("image ({tag}) gave unexpected metadata: {img_done:?}"),
+        )?;
+        let after_done = driver.harness.writes();
+        ensure(
+            submit(
+                &mut driver.world,
+                driver.now_ms + 1,
+                &driver.repo,
+                &img_id,
+                img_write,
+            )? == 0,
+            &format!("{img_id}: done repeat emitted WriteAsked"),
+        )?;
+        driver.now_ms += 10;
+        driver.step()?;
+        ensure(
+            driver.harness.writes() == after_done,
+            &format!("{img_id}: done repeat sent another image mutation"),
+        )?;
+    }
+
+    Ok(())
 }

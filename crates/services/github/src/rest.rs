@@ -389,9 +389,49 @@ impl Api {
     pub async fn get_once(&self, route: &str) -> Result<Value, Error> {
         let url = format!("{}{route}", self.base);
         self.rt
-            .within(self.read(&url, false))
+            .within(self.read_with_timeout(&url, false, TIMEOUT))
             .await
             .map(|got| got.value)
+    }
+
+    /// The JSON at `route`, asked with no ETag and kept nowhere, within `timeout`.
+    pub async fn get_once_with_timeout(
+        &self,
+        route: &str,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        let url = format!("{}{route}", self.base);
+        self.rt
+            .within(self.read_with_timeout(&url, false, timeout))
+            .await
+            .map(|got| got.value)
+    }
+
+    /// Raw bytes at `route`, asked with `application/vnd.github.raw+json`, no ETag
+    /// and kept nowhere, capped at `cap` bytes within `timeout`.
+    pub async fn get_raw_once(
+        &self,
+        route: &str,
+        cap: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, Error> {
+        let url = format!("{}{route}", self.base);
+        self.rt
+            .within(async {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    ACCEPT,
+                    HeaderValue::from_static("application/vnd.github.raw+json"),
+                );
+                let answer = self
+                    .send(Method::GET, &url, headers, None, cap, timeout)
+                    .await?;
+                if !answer.status.is_success() {
+                    return Err(failed(&answer));
+                }
+                Ok(answer.body)
+            })
+            .await
     }
 
     /// Every item of the list at `route`, page by page, up to `most`: the answer's
@@ -522,6 +562,15 @@ impl Api {
     /// `keep` asks, a 304 giving that answer; a 304 with nothing kept is asked
     /// again in full. Without `keep`, nothing is sent with it or kept of it.
     async fn read(&self, url: &str, keep: bool) -> Result<Got, Error> {
+        self.read_with_timeout(url, keep, TIMEOUT).await
+    }
+
+    async fn read_with_timeout(
+        &self,
+        url: &str,
+        keep: bool,
+        timeout: Duration,
+    ) -> Result<Got, Error> {
         let held = if keep {
             let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
             kept.get(url).map(|(etag, ..)| etag.clone())
@@ -535,7 +584,7 @@ impl Api {
             headers.insert(IF_NONE_MATCH, value);
         }
         let answer = self
-            .send(Method::GET, url, headers, None, MAX_BODY_BYTES, TIMEOUT)
+            .send(Method::GET, url, headers, None, MAX_BODY_BYTES, timeout)
             .await?;
         if answer.status == StatusCode::NOT_MODIFIED {
             let held = {
@@ -556,7 +605,7 @@ impl Api {
                     HeaderMap::new(),
                     None,
                     MAX_BODY_BYTES,
-                    TIMEOUT,
+                    timeout,
                 )
                 .await?;
             return self.take(url, answer, keep);
@@ -587,17 +636,64 @@ impl Api {
 
     /// POSTs `body` to `route`, once, and gives GitHub's answer.
     pub async fn post(&self, route: &str, body: &Value) -> Result<Value, Error> {
-        self.write(Method::POST, route, body).await
+        self.write(Method::POST, route, body, TIMEOUT).await
+    }
+
+    /// POSTs `body` to `route`, once, within `timeout`, and gives GitHub's answer.
+    pub async fn post_with_timeout(
+        &self,
+        route: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        self.write(Method::POST, route, body, timeout).await
     }
 
     /// PATCHes `body` to `route`, once, and gives GitHub's answer.
     pub async fn patch(&self, route: &str, body: &Value) -> Result<Value, Error> {
-        self.write(Method::PATCH, route, body).await
+        self.write(Method::PATCH, route, body, TIMEOUT).await
     }
 
     /// PUTs `body` to `route`, once, and gives GitHub's answer.
     pub async fn put(&self, route: &str, body: &Value) -> Result<Value, Error> {
-        self.write(Method::PUT, route, body).await
+        self.write(Method::PUT, route, body, TIMEOUT).await
+    }
+
+    /// PUTs `body` to `route`, once, within `timeout`, and gives GitHub's answer.
+    pub async fn put_with_timeout(
+        &self,
+        route: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        self.write(Method::PUT, route, body, timeout).await
+    }
+
+    /// Sends a bodyless DELETE to `route`, once, and gives GitHub's answer.
+    pub async fn delete(&self, route: &str) -> Result<Value, Error> {
+        let url = format!("{}{route}", self.base);
+        self.rt
+            .within(async {
+                let answer = self
+                    .send(
+                        Method::DELETE,
+                        &url,
+                        HeaderMap::new(),
+                        None,
+                        MAX_BODY_BYTES,
+                        TIMEOUT,
+                    )
+                    .await?;
+                if !answer.status.is_success() {
+                    return Err(failed(&answer));
+                }
+                if answer.body.is_empty() {
+                    return Ok(Value::Null);
+                }
+                serde_json::from_slice(&answer.body)
+                    .map_err(|e| Error::new(Kind::Invalid, format!("{url} answered no JSON: {e}")))
+            })
+            .await
     }
 
     /// Asks GitHub's GraphQL API `query` with `variables`, once, and gives its answer
@@ -608,15 +704,27 @@ impl Api {
             None => format!("{}/graphql", self.base),
         };
         let body = serde_json::json!({"query": query, "variables": variables});
-        self.write_to(Method::POST, url, &body).await
+        self.write_to(Method::POST, url, &body, TIMEOUT).await
     }
 
-    async fn write(&self, method: Method, route: &str, body: &Value) -> Result<Value, Error> {
-        self.write_to(method, format!("{}{route}", self.base), body)
+    async fn write(
+        &self,
+        method: Method,
+        route: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        self.write_to(method, format!("{}{route}", self.base), body, timeout)
             .await
     }
 
-    async fn write_to(&self, method: Method, url: String, body: &Value) -> Result<Value, Error> {
+    async fn write_to(
+        &self,
+        method: Method,
+        url: String,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
         let text = serde_json::to_vec(body)
             .map_err(|e| Error::new(Kind::Invalid, format!("cannot write the request: {e}")))?;
         self.rt
@@ -628,7 +736,7 @@ impl Api {
                         HeaderMap::new(),
                         Some(text),
                         MAX_BODY_BYTES,
-                        TIMEOUT,
+                        timeout,
                     )
                     .await?;
                 if !answer.status.is_success() {
@@ -711,10 +819,9 @@ impl Api {
         cap: usize,
         timeout: Duration,
     ) -> Result<Answer, Error> {
-        headers.insert(
-            ACCEPT,
-            HeaderValue::from_static("application/vnd.github+json"),
-        );
+        headers
+            .entry(ACCEPT)
+            .or_insert_with(|| HeaderValue::from_static("application/vnd.github+json"));
         headers.insert(
             "x-github-api-version",
             HeaderValue::from_static(API_VERSION),

@@ -1974,12 +1974,12 @@ radar#44, author
                 "{for_reviewer}"
             );
             assert!(
-                for_reviewer.contains("permission     plan    project"),
+                for_reviewer.contains("permission     plan          project"),
                 "{for_reviewer}"
             );
             let for_author = settings(&w, &Target::parse("radar"), Some(Role::Author)).expect("ok");
             assert!(
-                for_author.contains("permission     auto    built in"),
+                for_author.contains("permission     auto          built in"),
                 "{for_author}"
             );
             assert!(settings(&w, &Target::parse("nowhere"), None).is_err());
@@ -2080,7 +2080,7 @@ radar#44, author
             );
             let project = settings(&w, &Target::parse("radar"), None).expect("known");
             assert!(
-                project.contains("  machine        local   project, set by person\n"),
+                project.contains("  machine        local         project, set by person\n"),
                 "{project}"
             );
         }

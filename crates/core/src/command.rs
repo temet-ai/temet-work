@@ -2158,6 +2158,9 @@ impl World {
                         "write {id} was sent before with another write; an id names one write"
                     ));
                 }
+                if matches!(write, crate::write::Write::Image { .. }) {
+                    self.image_branch_for(repo)?;
+                }
                 Event::WriteAsked {
                     id: id.clone(),
                     repo: repo.clone(),
@@ -5297,7 +5300,7 @@ mod plan_settings {
                  compact_at, subagent_model, fresh_at, trial_issues, replay_budget, analyse_every, analyst_budget, \
                  eval_main_score, eval_cost_ratio, case_test, investigate, setup, brief, \
                  webhook_channel, notify, keep_agent_changes, \
-                 keep_writes:"
+                 keep_writes, image_branch:"
             ),
             "{task}"
         );

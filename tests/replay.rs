@@ -1239,6 +1239,7 @@ fn a_second_replay_on_the_machine_is_refused() {
 mod spawned {
     use super::with_database;
     use super::*;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use temet_work::replay::live::{LiveSource, Spawned, running};
     use temet_work::replay::lock;
 
@@ -1282,6 +1283,14 @@ mod spawned {
         format!("replay-{name}-{}", std::process::id())
     }
 
+    fn daemon_pid(scratch: &Path) -> i32 {
+        std::fs::read_to_string(scratch.join("daemon.pid"))
+            .expect("the daemon's pid")
+            .trim()
+            .parse()
+            .expect("a pid")
+    }
+
     /// The replay's own daemon on the test server, its sweep of a dead replay's leavings,
     /// and the signals that stop a replay, which come last as they catch this process's.
     #[test]
@@ -1315,10 +1324,26 @@ mod spawned {
             token: d.token(),
         };
         assert_eq!(with.cases(&project, false), Ok(Vec::new()));
+        let mut descendant = Process::new("sleep")
+            .arg("5")
+            .process_group(daemon_pid(&d.scratch))
+            .spawn()
+            .expect("a process in the daemon's group");
         let own = postgres::replay::host_part(&host("token"));
         let left = d.stop();
+        assert!(
+            descendant
+                .wait()
+                .expect("the descendant exits")
+                .signal()
+                .is_some(),
+            "replay shutdown stops processes in the daemon's group"
+        );
         assert!(left.iter().all(|l| !l.contains(&own)), "{left:?}");
-        assert!(!d.scratch.exists());
+        assert!(
+            !d.scratch.exists(),
+            "cleanup left the scratch folder: {left:?}"
+        );
     }
 
     fn a_stopped_replay_cleans_up_even_when_a_step_fails() {
@@ -1356,11 +1381,7 @@ mod spawned {
             .trim()
             .parse()
             .expect("a pid");
-        let workd: i32 = std::fs::read_to_string(scratch.join("daemon.pid"))
-            .expect("the daemon's pid")
-            .trim()
-            .parse()
-            .expect("a pid");
+        let workd = daemon_pid(&scratch);
         let pid = rustix::process::Pid::from_raw(workd).expect("a pid");
         assert_eq!(
             rustix::process::getpgid(Some(pid)).expect("its group"),

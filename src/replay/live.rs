@@ -590,25 +590,6 @@ fn is_workd(pid: i32) -> bool {
     }
 }
 
-/// SIGTERM to the replay's own `child`, up to 10 s for it to exit, then SIGKILL; it is
-/// waited on, so it leaves no zombie.
-fn stop_child(child: &mut std::process::Child) {
-    use rustix::process::{Pid, Signal, kill_process};
-    let Some(p) = Pid::from_raw(child.id() as i32) else {
-        return;
-    };
-    let _ = kill_process(p, Signal::TERM);
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(10) {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let _ = kill_process(p, Signal::KILL);
-    let _ = child.wait();
-}
-
 /// SIGTERM to `pid`, a process of a dead replay, up to 10 s for it to go, then SIGKILL.
 fn kill_and_wait(pid: i32) {
     use rustix::process::{Pid, Signal, kill_process};
@@ -799,7 +780,7 @@ impl ReplayDaemon for Spawned {
     fn stop(&mut self) -> Vec<String> {
         let mut failed = std::mem::take(&mut self.swept);
         if let Some(mut child) = self.child.take() {
-            stop_child(&mut child);
+            super::work::stop_group_with_grace(&mut child, Duration::from_secs(10));
         }
         let _ = std::fs::remove_file(self.socket_path());
         if let Some(hold) = self.hold.take()

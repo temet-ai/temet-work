@@ -7,7 +7,7 @@ use temet_work_core::{Command, Event, Outcome, Part, World};
 
 use crate::contract::{self, Harness};
 use crate::fake::FakeMirror;
-use crate::{After, Failure, Mirrors, RETRY_MS};
+use crate::{After, Failure, Mirrors, RETRY_MS, WriteContext};
 
 const REPO: &str = "ankh-morpork/watch";
 
@@ -21,6 +21,11 @@ impl Harness for Fake {
     fn issue(&self) -> u64 {
         self.0.open(REPO, 100, "Sam Vimes's boots");
         100
+    }
+
+    fn milestone(&self) -> u64 {
+        self.0.add_milestone(REPO, 1, "Night Watch");
+        1
     }
 
     fn pull(&self) -> u64 {
@@ -39,10 +44,7 @@ impl Harness for Fake {
 #[test]
 fn the_fake_passes_the_contract() {
     let fake = Arc::new(FakeMirror::default());
-    assert_eq!(
-        contract::check(fake.as_ref(), &mut Fake(fake.clone())),
-        Ok(())
-    );
+    assert_eq!(contract::check(fake.clone(), &mut Fake(fake)), Ok(()));
 }
 
 fn kettle() -> Write {
@@ -172,7 +174,15 @@ fn a_write_from_an_earlier_process_is_looked_for_first() {
     let mut world = World::default();
     send(&mut world, 500, &write("omit-3", kettle())).expect("asked");
     use crate::Mirror;
-    block_on(fake.write(REPO, &kettle())).expect("made");
+    block_on(fake.write(
+        REPO,
+        &kettle(),
+        &WriteContext {
+            id: "omit-3".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("made");
     let events = round(&mut part, &mut world, 1_000);
     assert!(
         matches!(
@@ -278,7 +288,12 @@ fn a_service_without_pages_refuses_a_pull_request_page() {
         fn state<'a>(&'a self, _: &'a str) -> crate::Call<'a, Value> {
             Box::pin(async { Ok(Value::Null) })
         }
-        fn write<'a>(&'a self, _: &'a str, _: &'a Write) -> crate::Call<'a, Written> {
+        fn write<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Write,
+            _: &'a WriteContext,
+        ) -> crate::Call<'a, Written> {
             Box::pin(async { Err(Failure::new(After::Refused, "no", None)) })
         }
         fn find<'a>(
@@ -286,6 +301,7 @@ fn a_service_without_pages_refuses_a_pull_request_page() {
             _: &'a str,
             _: &'a Write,
             _: u64,
+            _: &'a WriteContext,
         ) -> crate::Call<'a, Option<Written>> {
             Box::pin(async { Ok(None) })
         }

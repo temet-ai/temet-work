@@ -1612,7 +1612,15 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
             &["task"]
         } else if spec.key == "brief" {
             &["task", "project"]
-        } else if ["webhook_channel", "setup", "notify", "case_test"].contains(&spec.key) {
+        } else if [
+            "webhook_channel",
+            "setup",
+            "notify",
+            "case_test",
+            "image_branch",
+        ]
+        .contains(&spec.key)
+        {
             &["project"]
         } else if ["keep_agent_changes", "keep_writes"].contains(&spec.key) {
             &["global"]

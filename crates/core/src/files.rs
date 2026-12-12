@@ -133,6 +133,13 @@ pub const KEYS: &[Key] = &[
         "investigate",
         "lines added to the investigator's brief, such as parts of the code another team owns",
     ),
+    setting(
+        Project,
+        "mirror",
+        "image_branch",
+        "image_branch",
+        "the repository branch image writes upload to; temet-images when left out",
+    ),
     setting(Project, "briefs", "refiner", "brief", BRIEF),
     setting(Project, "briefs", "author", "brief", BRIEF),
     setting(Project, "briefs", "reviewer", "brief", BRIEF),
@@ -1851,6 +1858,9 @@ setup = "uv sync"
 how = "rebase"
 by = "person"
 
+[mirror]
+image_branch = "assets/images"
+
 [briefs]
 reviewer = ".temet-work/briefs/reviewer.md"
 
@@ -1901,6 +1911,11 @@ by = "daemon"
             f.settings
                 .contains(&(None, "merged_by".into(), Value::Text("person".into())))
         );
+        assert!(f.settings.contains(&(
+            None,
+            "image_branch".into(),
+            Value::Text("assets/images".into())
+        )));
         assert_eq!(
             f.briefs.get(&Role::Reviewer).map(String::as_str),
             Some(".temet-work/briefs/reviewer.md")
@@ -1934,6 +1949,14 @@ by = "daemon"
             (
                 "[[milestone]]\nname = \"Next\"\n[milestone.checkout]\nsetup = \"x\"\n",
                 "not read for a milestone",
+            ),
+            (
+                "[[milestone]]\nname = \"Next\"\n[milestone.mirror]\nimage_branch = \"assets/images\"\n",
+                "not read for a milestone",
+            ),
+            (
+                "[mirror]\nimage_branch = \"bad..branch\"\n",
+                "valid branch name",
             ),
             ("[merge]\nhow = \"fast\"\n", "one of squash, merge, rebase"),
             ("[merge]\nby = \"someone\"\n", "one of daemon, person"),
