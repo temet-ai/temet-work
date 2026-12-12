@@ -698,7 +698,10 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
     assert!(run.w.rules.is_empty());
     assert_eq!(run.w.experiments[&id].state, State::Kept);
     assert_eq!(
-        run.w.workflows_of(Some(&fresh), None)[0].stages,
+        run.w.workflows_of(Some(&fresh), None)[0]
+            .stages
+            .as_ref()
+            .map(crate::model::WorkflowStages::to_values),
         Some(stages())
     );
     assert!(
@@ -937,7 +940,8 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
     let read = |w: &World, i: &IssueId| {
         w.workflows_of(Some(i), None)
             .first()
-            .and_then(|w| w.stages.clone())
+            .and_then(|w| w.stages.as_ref())
+            .map(crate::model::WorkflowStages::to_values)
     };
     assert_eq!(
         read(&run.w, &v[0]),
@@ -963,7 +967,7 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
     run.apply(Event::WorkflowSet {
         workflow: crate::model::IssueWorkflow {
             issue: v[1].clone(),
-            stages: Some(own.clone()),
+            stages: Some(crate::model::WorkflowStages::from_values(own.clone())),
             planned: true,
             runs: true,
             until: None,

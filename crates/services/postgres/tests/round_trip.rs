@@ -546,15 +546,32 @@ fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is(db: &Db) {
 }
 
 fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_query(db: &Db) {
-    use store::core::model::IssueWorkflow;
+    use serde_json::json;
+    use store::core::model::{IssueWorkflow, WorkflowStages};
+    use store::core::{Command, World};
+
     let store = db.store("vimes");
     let mut events = batches();
-    let set = |project: &str, key: &str, runs: bool, until: Option<&str>, at_ms: u64| {
+    let checked = json!([
+        {"name":"plan","brief":"Sam Vimes plans"},
+        {"name":"plan-review","reviewers":[{"agent":"angua","model":"hex"}],"after":"plan","on_revise":"plan"},
+        {"name":"build","after":["plan","plan-review"],"checkout":"worktree"},
+        {"name":"land","merge":"squash","check":"make test"},
+        {"name":"ring","run":"ring","on":"morpork","timeout_minutes":5}
+    ]);
+    let legacy = json!([{"key":"plan","prompt":"Sam Vimes plans"}]);
+    let malformed = json!([42, {"bad":true}]);
+    let broken = json!("broken");
+    let set = |project: &str,
+               key: &str,
+               stages: &serde_json::Value,
+               runs: bool,
+               until: Option<&str>,
+               at_ms: u64| {
         Event::WorkflowSet {
             workflow: IssueWorkflow {
                 issue: IssueId::new(project, key),
-                stages: (project == "ankh")
-                    .then(|| vec![serde_json::json!({"key": "plan", "prompt": "Sam Vimes plans"})]),
+                stages: serde_json::from_value(stages.clone()).unwrap(),
                 planned: false,
                 runs,
                 until: until.map(String::from),
@@ -565,13 +582,18 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
     events.push(vec![
         synced("ankh", "13"),
         synced("quirm", "1"),
-        set("ankh", "12", true, Some("build"), 1),
-        set("ankh", "13", false, Some("plan"), 2),
-        set("quirm", "1", true, None, 3),
+        synced("quirm", "2"),
+        synced("quirm", "3"),
+        set("ankh", "12", &checked, true, Some("build"), 1),
+        set("ankh", "13", &legacy, false, Some("plan"), 2),
+        set("quirm", "1", &json!(null), true, None, 3),
+        set("quirm", "2", &malformed, false, None, 3),
+        set("quirm", "3", &broken, false, None, 3),
     ]);
-    events.push(vec![set("ankh", "12", false, None, 4)]);
+    events.push(vec![set("ankh", "12", &checked, false, None, 4)]);
     let (made, world) = made(events);
-    assert_eq!(world.workflows.len(), 3, "{:?}", world.workflows);
+    let count = made.iter().map(|batch| batch.events.len()).sum();
+    assert_eq!(world.workflows.len(), 5);
     block_on(store.commit(made)).expect("a commit");
     drop(store);
 
@@ -582,6 +604,49 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
     let n = db.sent();
     assert_eq!(n, 1, "the load sent {n} statements");
     assert_eq!(kept.workflows, world.workflows);
+    let history = read_n(&again, Cursor::default(), count);
+    assert_eq!(history.len(), count);
+    let replayed = World::replay(history.iter().map(|entry| &entry.event)).0;
+    assert_eq!(kept.workflows, replayed.workflows);
+    let saved = &kept.workflows[&IssueId::new("ankh", "12")].stages;
+    assert!(matches!(saved, Some(WorkflowStages::Checked(_))));
+    assert_eq!(serde_json::to_value(saved).unwrap(), checked);
+    assert_eq!(kept.workflows[&IssueId::new("quirm", "1")].stages, None);
+    for (issue, raw) in [
+        (IssueId::new("ankh", "13"), &legacy),
+        (IssueId::new("quirm", "2"), &malformed),
+        (IssueId::new("quirm", "3"), &broken),
+    ] {
+        let read = &kept.workflows_of(Some(&issue), None)[0];
+        assert_eq!(read.stages.as_ref().unwrap().legacy(), Some(raw), "{issue}");
+        let change = |stages| Command::SetWorkflow {
+            issue: issue.clone(),
+            stages,
+            planned: false,
+            runs: false,
+            until: None,
+            at_ms: 5,
+            expect: Some(read.at_ms),
+            force: false,
+        };
+        assert!(
+            kept.events(None, &change(legacy.as_array().cloned()))
+                .is_err(),
+            "{issue}"
+        );
+        for stages in [Some(&checked), None] {
+            let edit = change(stages.and_then(|v| v.as_array().cloned()));
+            let events = kept.events(None, &edit).unwrap();
+            let [Event::WorkflowSet { workflow }] = events.as_slice() else {
+                panic!("{issue}: {events:?}")
+            };
+            assert_eq!(
+                serde_json::to_value(&workflow.stages).unwrap(),
+                json!(stages),
+                "{issue}"
+            );
+        }
+    }
     let ankh = kept.workflows_of(None, Some(&ProjectId::new("ankh")));
     assert_eq!(
         ankh.iter()

@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::command::{Command, Request};
 use crate::event::Event;
 use crate::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
-use crate::model::{IssueWorkflow, Role, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS};
+use crate::model::{IssueWorkflow, Role, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS, WorkflowStages};
 use crate::reply::{Reply, news};
 use crate::sender::{Peer, Sender};
 use crate::version::Version;
@@ -49,8 +49,8 @@ fn world() -> World {
 
 fn stages() -> Vec<serde_json::Value> {
     vec![
-        json!({"key": "plan", "prompt": "Sam Vimes plans the rota"}),
-        json!({"key": "build", "after": ["plan"]}),
+        json!({"name": "plan", "brief": "Sam Vimes plans the rota"}),
+        json!({"name": "build", "after": ["plan"]}),
     ]
 }
 
@@ -88,7 +88,7 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
     let event = run(&mut w, &first).expect("taken").expect("an event");
     let kept = IssueWorkflow {
         issue: six.clone(),
-        stages: Some(stages()),
+        stages: Some(WorkflowStages::from_values(stages())),
         planned: false,
         runs: true,
         until: None,
@@ -105,7 +105,7 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
     let second = Command::SetWorkflow {
         force: true,
         issue: six.clone(),
-        stages: Some(vec![json!({"key": "review"})]),
+        stages: Some(vec![json!({"name": "review"})]),
         planned: true,
         runs: false,
         until: None,
@@ -117,7 +117,7 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
         read(&w, &six),
         vec![IssueWorkflow {
             issue: six.clone(),
-            stages: Some(vec![json!({"key": "review"})]),
+            stages: Some(WorkflowStages::from_values(vec![json!({"name": "review"})])),
             planned: true,
             runs: false,
             until: None,
@@ -144,7 +144,7 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
         .expect("an event");
     let kept = IssueWorkflow {
         issue: six.clone(),
-        stages: Some(stages()),
+        stages: Some(WorkflowStages::from_values(stages())),
         planned: false,
         runs: true,
         until: Some("plan".into()),
@@ -392,11 +392,85 @@ fn until(command: Command, stop: &str) -> Command {
 
 #[test]
 fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
-    let mut w = world();
     let six = issue("ankh", "6");
-    run(&mut w, &set(&six, Some(stages()), true, 3)).expect("taken");
-    let loaded = World::from_loaded(w.objects(), Default::default());
-    assert_eq!(loaded.workflows, w.workflows);
+    let docs = include_str!("../../../docs/commands.md")
+        .split("## An issue's workflow")
+        .nth(1)
+        .unwrap();
+    let line = docs
+        .lines()
+        .find(|line| line.starts_with(r#"{"by":null,"command":{"command":"set_workflow""#))
+        .unwrap();
+    let request: Request = serde_json::from_str(line).unwrap();
+    let mut w = world();
+    let event = run(&mut w, &request.command).unwrap().unwrap();
+    let reply = docs
+        .lines()
+        .find(|line| line.starts_with(r#"{"reply":"workflow""#))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(news(&event)).unwrap(),
+        serde_json::from_str::<serde_json::Value>(reply).unwrap()
+    );
+    assert_eq!(read(&w, &six)[0].at_ms, 1_764_770_000_000);
+    for method in [
+        json!(true),
+        json!("squash"),
+        json!("rebase"),
+        json!("merge"),
+    ] {
+        let raw = vec![json!({"name":"land","kind":"merge","merge":method})];
+        let saved = WorkflowStages::from_values(raw.clone());
+        assert!(saved.checked().is_some(), "{method}");
+        assert_eq!(saved.to_values(), raw, "{method}");
+    }
+    for raw in [
+        json!(stages()),
+        json!(null),
+        json!([{"key":"plan","prompt":"Sam Vimes plans"}]),
+        json!([{"name":"plan","after":"gone"}]),
+        json!([{"name":"draft","key":"rota"},{"name":"rota"}]),
+        json!([{"name":"land","merge":"bogus"}]),
+        json!([{"name":"draft","kind":"review"}]),
+        json!([{"name":"review","reviewers":["vimes"],"after_fix":"review"}]),
+        json!([{"name":"draft","skills":["*","patrol"]}]),
+        json!([{"name":"design","renamed_from":"plan"}]),
+        json!([]),
+        json!([42,{"bad":true}]),
+        json!("broken"),
+    ] {
+        let record = json!({"issue":six,"stages":raw,"planned":false,"runs":true,"at_ms":1});
+        let workflow: IssueWorkflow = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&workflow).unwrap(), record);
+        match &workflow.stages {
+            None => assert!(raw.is_null()),
+            Some(WorkflowStages::Checked(_)) => assert_eq!(raw, json!(stages())),
+            Some(WorkflowStages::Legacy(value)) => {
+                assert_ne!(raw, json!(stages()));
+                assert_eq!(value, &raw);
+            }
+        }
+        let event = Event::WorkflowSet {
+            workflow: workflow.clone(),
+        };
+        let decoded: Event = serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
+        let replayed = world().replay_onto([&decoded]).0;
+        let loaded = World::from_loaded(replayed.objects(), Default::default());
+        assert_eq!(loaded.workflows, replayed.workflows);
+        assert_eq!(read(&loaded, &six), [workflow]);
+        let old = json!({"command":"set_workflow","issue":six,"stages":[{"key":"plan","prompt":"Sam Vimes plans"}],"at_ms":2,"expect":1});
+        let command: Command = serde_json::from_value(old).unwrap();
+        assert!(loaded.events(None, &command).unwrap_err().contains("name"));
+        for replacement in [Some(stages()), None] {
+            let mut corrected = loaded.clone();
+            let edit = expecting(set(&six, replacement.clone(), true, 2), 1);
+            run(&mut corrected, &edit).unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_value(&read(&corrected, &six)[0].stages).unwrap(),
+                json!(replacement)
+            );
+        }
+    }
 
     let line = r#"{"by":null,"command":{"command":"set_workflow","issue":{"project":"p1","key":"6"},"stages":[{"key":"plan"}],"planned":false,"runs":true,"at_ms":1764770000000}}"#;
     let request: Request = serde_json::from_str(line).expect("a request");
@@ -476,4 +550,410 @@ fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
     );
     assert_eq!(news(&Event::WorkflowSet { workflow }), Some(reply));
     assert_eq!(news(&Event::Held), None);
+}
+
+fn submit(
+    w: &mut World,
+    by: Option<&AgentId>,
+    command: &Command,
+    logged: &mut Vec<Event>,
+) -> Result<(), String> {
+    for event in w.events(by, command)? {
+        w.apply(&event);
+        logged.push(event);
+    }
+    Ok(())
+}
+
+#[test]
+fn refused_workflow_edits_leave_the_record_and_version_unchanged() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    run(&mut w, &set(&six, Some(stages()), true, 10)).unwrap();
+    let kept = read(&w, &six);
+    let long = "x".repeat(WORKFLOW_BYTES / 2);
+    let mut logged = Vec::new();
+    for (stage, field, raw) in [
+        ("plan", "name", json!([{"name":"plan"},{"name":"plan"}])),
+        (
+            "draft",
+            "key",
+            json!([{"name":"draft","key":"rota","after":[]},{"name":"rota","after":[]}]),
+        ),
+        (
+            "draft",
+            "key",
+            json!([{"name":"draft","key":"rota","after":[]},{"name":"rota","key":"shift","after":[]}]),
+        ),
+        ("stage 1", "name", json!([{"kind":"session"}])),
+        ("draft", "kind", json!([{"name":"draft","kind":"bogus"}])),
+        (
+            "draft",
+            "kind",
+            json!([{"name":"draft","kind":"session","reviewers":["vimes"]}]),
+        ),
+        (
+            "review",
+            "reviewers",
+            json!([{"name":"review","kind":"review"}]),
+        ),
+        ("land", "merge", json!([{"name":"land","kind":"merge"}])),
+        ("ring", "run", json!([{"name":"ring","kind":"run"}])),
+        (
+            "ring",
+            "on",
+            json!([{"name":"ring","kind":"run","run":"ring"}]),
+        ),
+        (
+            "review",
+            "after_fix",
+            json!([{"name":"review","reviewers":["vimes"],"after_fix":0}]),
+        ),
+        (
+            "review",
+            "after_fix",
+            json!([{"name":"review","reviewers":["vimes"],"after_fix":-1}]),
+        ),
+        (
+            "review",
+            "after_fix",
+            json!([{"name":"review","reviewers":["vimes"],"after_fix":"review"}]),
+        ),
+        (
+            "review",
+            "after_fix",
+            json!([{"name":"review","reviewers":["vimes"],"after_fix":true}]),
+        ),
+        (
+            "review",
+            "agent",
+            json!([{"name":"review","reviewers":["vimes"],"agent":"angua"}]),
+        ),
+        ("land", "merge", json!([{"name":"land","merge":"bogus"}])),
+        (
+            "land",
+            "agent",
+            json!([{"name":"land","merge":true,"agent":"vimes"}]),
+        ),
+        (
+            "land",
+            "brief",
+            json!([{"name":"land","merge":true,"brief":"Land"}]),
+        ),
+        (
+            "land",
+            "checkout",
+            json!([{"name":"land","merge":true,"checkout":"worktree"}]),
+        ),
+        (
+            "land",
+            "program",
+            json!([{"name":"land","merge":true,"program":"hex"}]),
+        ),
+        (
+            "ring",
+            "model",
+            json!([{"name":"ring","run":"ring","on":"ankh","model":"hex"}]),
+        ),
+        (
+            "ring",
+            "effort",
+            json!([{"name":"ring","run":"ring","on":"ankh","effort":"high"}]),
+        ),
+        (
+            "ring",
+            "skills",
+            json!([{"name":"ring","run":"ring","on":"ankh","skills":["patrol"]}]),
+        ),
+        (
+            "draft",
+            "checkout",
+            json!([{"name":"draft","checkout":"bogus"}]),
+        ),
+        ("draft", "color", json!([{"name":"draft","color":" "}])),
+        ("draft", "mcp", json!([{"name":"draft","mcp":[" "]}])),
+        (
+            "draft",
+            "plugins",
+            json!([{"name":"draft","plugins":["bell","bell"]}]),
+        ),
+        (
+            "draft",
+            "skills",
+            json!([{"name":"draft","skills":["*","patrol"]}]),
+        ),
+        (
+            "draft",
+            "kits",
+            json!([{"name":"draft","kits":["watch","*"]}]),
+        ),
+        ("stage 1", "name", json!([{"brief":"plan"}])),
+        ("stage 1", "name", json!([{"name":" "}])),
+        ("stage 1", "stages", json!([42])),
+        ("build", "after", json!([{"name":"build","after":"gone"}])),
+        (
+            "build",
+            "after",
+            json!([{"name":"plan"},{"name":"build","after":["plan","gone"]}]),
+        ),
+        ("plan", "after", json!([{"name":"plan","after":"plan"}])),
+        (
+            "plan",
+            "after",
+            json!([{"name":"plan","after":"build"},{"name":"build","after":["plan"]}]),
+        ),
+        (
+            "plan",
+            "after",
+            json!([{"name":"plan","after":"build"},{"name":"build"}]),
+        ),
+        (
+            "plan-review",
+            "reviewers",
+            json!([{"name":"plan-review","arbiter":"vimes"}]),
+        ),
+        (
+            "plan-review",
+            "reviewers",
+            json!([{"name":"plan-review","reviewers":[]}]),
+        ),
+        (
+            "plan-review",
+            "agent",
+            json!([{"name":"plan-review","reviewers":[{"model":"hex"}]}]),
+        ),
+        (
+            "plan-review",
+            "typo",
+            json!([{"name":"plan-review","reviewers":[{"agent":"vimes","typo":true}]}]),
+        ),
+        (
+            "plan-review",
+            "reviewer_models",
+            json!([{"name":"plan-review","reviewers":["vimes"],"reviewer_models":{"angua":"hex"}}]),
+        ),
+        (
+            "plan-review",
+            "rounds",
+            json!([{"name":"plan-review","reviewers":["vimes"],"rounds":0}]),
+        ),
+        ("land", "merge", json!([{"name":"land","check":"ring"}])),
+        ("land", "merge", json!([{"name":"land","merge":false}])),
+        (
+            "land",
+            "merge",
+            json!([{"name":"land","merge":true,"run":"ring","on":"ankh"}]),
+        ),
+        (
+            "ring",
+            "check",
+            json!([{"name":"ring","run":"ring","on":"ankh","check":"make test"}]),
+        ),
+        ("ring", "run", json!([{"name":"ring","on":"ankh"}])),
+        ("ring", "on", json!([{"name":"ring","run":"ring"}])),
+        (
+            "ring",
+            "timeout_minutes",
+            json!([{"name":"ring","run":"ring","on":"ankh","timeout_minutes":0}]),
+        ),
+        (
+            "plan-review",
+            "on_revise",
+            json!([{"name":"plan-review","reviewers":["angua"],"on_revise":"gone"}]),
+        ),
+        (
+            "plan-review",
+            "on_revise",
+            json!([{"name":"plan"},{"name":"plan-review","after":[],"reviewers":["angua"],"on_revise":"plan"}]),
+        ),
+        (
+            "plan-review",
+            "on_revise",
+            json!([{"name":"plan","reviewers":["vimes"]},{"name":"plan-review","reviewers":["angua"],"on_revise":"plan"}]),
+        ),
+        (
+            "plan",
+            "name",
+            json!([{"key":"plan","prompt":"Sam Vimes plans"}]),
+        ),
+        (
+            "plan",
+            "prompt",
+            json!([{"name":"plan","prompt":"Sam Vimes plans"}]),
+        ),
+        ("plan", "extra", json!([{"name":"plan","extra":true}])),
+        ("plan", "brief", json!([{"name":"plan","brief":null}])),
+        ("plan", "skills", json!([{"name":"plan","skills":1}])),
+        ("design", "key", json!([{"name":"design","key":""}])),
+        (
+            "second",
+            "key",
+            json!([{"name":"first","key":"x"},{"name":"second","key":"x"}]),
+        ),
+        (
+            "design",
+            "renamed_from",
+            json!([{"name":"design","renamed_from":"gone"}]),
+        ),
+        (
+            "design",
+            "renamed_from",
+            json!([{"name":"design","renamed_from":"plan","key":"build"}]),
+        ),
+        (
+            "design",
+            "key",
+            json!([{"name":"design","key":"plan"},{"name":"plan"}]),
+        ),
+        (
+            "second",
+            "renamed_from",
+            json!([{"name":"first","renamed_from":"plan"},{"name":"second","renamed_from":"plan"}]),
+        ),
+        ("stages", "null", json!([])),
+        (
+            "stages",
+            "bytes",
+            json!([{"name":"plan","brief":"x".repeat(WORKFLOW_BYTES)}]),
+        ),
+        (
+            "stages",
+            "bytes",
+            json!([{"name":long,"key":"plan"},{"name":"build","after":"plan"}]),
+        ),
+        ("author-1", "agent", json!([{"name":"plan"}])),
+        ("record", "changed", json!([{"name":"bad","after":"gone"}])),
+    ] {
+        let by = (field == "agent" && stage == "author-1").then(|| AgentId::new(stage));
+        let version = if field == "changed" { 9 } else { 10 };
+        let command = expecting(set(&six, raw.as_array().cloned(), false, 11), version);
+        let why = submit(&mut w, by.as_ref(), &command, &mut logged).expect_err(stage);
+        assert!(
+            why.contains(stage) && why.contains(field),
+            "{stage} {field}: {why}"
+        );
+        assert_eq!(logged.len(), 0, "{stage} {field}");
+        assert_eq!(read(&w, &six), kept, "{stage} {field}");
+    }
+}
+
+fn project_world(six: &IssueId, flow: &str) -> World {
+    let mut w = world();
+    w.apply(&Event::ProjectAdded {
+        project: six.project.clone(),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    w.apply(&Event::ProjectFileRead {
+        project: six.project.clone(),
+        commit: "c0ffee".into(),
+        text: None,
+        briefs: [(crate::flow::FILE.into(), flow.into())].into(),
+    });
+    w
+}
+
+#[test]
+fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form() {
+    let six = issue("ankh", "6");
+    for (identity, prior) in [("key", "plan"), ("renamed_from", "plan"), ("key", "rota")] {
+        let mut w = if prior == "rota" {
+            let w = project_world(&six, "[[stage]]\nname='plan'\nkey='rota'\nchek='ring'");
+            let flow = w.project_flow(&six.project);
+            assert_eq!(flow.stages[0].key.as_deref(), Some("rota"));
+            assert_eq!(flow.unread, [("plan".into(), "chek".into())]);
+            w
+        } else {
+            world()
+        };
+        let mut logged = Vec::new();
+        let mut raw = vec![
+            json!({
+                "name":"design", "kind":"session", "agent":"vimes", "brief":"Plan the rota",
+                "checkout":"folder",
+                "program":"hex", "model":"octavo", "effort":"high", "color":"#286",
+                "mcp":["watch"], "skills":["patrol"], "kits":["bell"], "plugins":[]
+            }),
+            json!({"name":"other","after":[],"checkout":"worktree","check":"make test"}),
+            json!({
+                "name":"plan-review", "kind":"review", "after":"plan", "on_revise":"plan",
+                "rounds":2, "arbiter":"vimes", "after_fix":2, "skills":["*"],
+                "reviewers":["carrot",{"agent":"angua","program":"hex","effort":"low"},{"agent":"nobby","model":"hex"}],
+                "reviewer_models":{"angua":"octavo","nobby":"octavo"}
+            }),
+            json!({"name":"build","after":["plan","other"]}),
+            json!({"name":"review","reviewers":["angua"],"after":"build","check":"make check","timeout_minutes":7}),
+            json!({"name":"land","kind":"merge","merge":"squash","check":"make test","after":"review"}),
+            json!({"name":"ring","kind":"run","run":"ring","on":"morpork","timeout_minutes":5}),
+        ];
+        raw[0][identity] = json!(prior);
+        let mut save = |version,
+                        submitted: Option<Vec<serde_json::Value>>,
+                        expected: Option<&Vec<serde_json::Value>>| {
+            let command = expecting(set(&six, submitted, true, version + 1), version);
+            logged.clear();
+            submit(&mut w, None, &command, &mut logged).unwrap();
+            let [Event::WorkflowSet { workflow }] = logged.as_slice() else {
+                panic!("{identity} {logged:?}")
+            };
+            assert_eq!(read(&w, &six), std::slice::from_ref(workflow));
+            assert_eq!(workflow.at_ms, version + 1);
+            assert_eq!(
+                serde_json::to_value(&workflow.stages).unwrap(),
+                json!(expected),
+                "{identity} {version}"
+            );
+            assert_eq!(
+                workflow
+                    .stages
+                    .as_ref()
+                    .and_then(WorkflowStages::checked)
+                    .map(<[_]>::len),
+                expected.map(Vec::len)
+            );
+            assert_eq!(
+                serde_json::from_value::<IssueWorkflow>(serde_json::to_value(workflow).unwrap())
+                    .unwrap(),
+                *workflow
+            );
+        };
+        let mut expected = raw.clone();
+        expected[0].as_object_mut().unwrap().remove("renamed_from");
+        expected[2]["after"] = json!("design");
+        expected[2]["on_revise"] = json!("design");
+        expected[3]["after"] = json!(["design", "other"]);
+        save(0, Some(raw.clone()), Some(&expected));
+        let mut second = expected.clone();
+        second[0]["name"] = json!("draft");
+        if identity == "renamed_from" {
+            second[0][identity] = json!("design");
+        }
+        let mut draft = expected.clone();
+        draft[0]["name"] = json!("draft");
+        draft[2]["after"] = json!("draft");
+        draft[2]["on_revise"] = json!("draft");
+        draft[3]["after"] = json!(["draft", "other"]);
+        save(1, Some(second), Some(&draft));
+        draft.swap(1, 3);
+        save(2, Some(draft.clone()), Some(&draft));
+        save(3, None, None);
+        save(4, Some(raw), Some(&expected));
+    }
+
+    let mut w = project_world(&six, "[[stage]]\nname='draft'\n[[stage]]\nname='polish'");
+    let swap = vec![
+        json!({"name":"polish","renamed_from":"draft"}),
+        json!({"name":"draft","renamed_from":"polish","after":"draft"}),
+        json!({"name":"review","reviewers":["vimes"],"after":["draft","polish"],"on_revise":"draft"}),
+    ];
+    run(&mut w, &set(&six, Some(swap), true, 1)).unwrap();
+    assert_eq!(
+        serde_json::to_value(&read(&w, &six)[0].stages).unwrap(),
+        json!([
+            {"name":"polish"}, {"name":"draft","after":"polish"},
+            {"name":"review","reviewers":["vimes"],"after":["polish","draft"],"on_revise":"polish"}
+        ])
+    );
 }

@@ -525,7 +525,7 @@ pub(crate) fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::store::core::model::{Outcome, Stage};
+    use ::store::core::model::{Outcome, Stage, WorkflowStages};
     use ::store::core::settings::Value as SettingValue;
 
     /// One object of every kind with values in it, as a world keeps them.
@@ -707,7 +707,9 @@ mod tests {
                 ObjectKey::Workflow(twelve.clone()),
                 Object::Workflow(IssueWorkflow {
                     issue: twelve.clone(),
-                    stages: Some(vec![json!({"key": "plan", "prompt": "Ring the bell"})]),
+                    stages: Some(WorkflowStages::Legacy(
+                        json!([{"key": "plan", "prompt": "Ring the bell"}]),
+                    )),
                     planned: true,
                     runs: true,
                     until: Some("plan".into()),
@@ -896,7 +898,27 @@ mod tests {
 
     #[test]
     fn every_kind_of_object_reads_back_as_it_was_put() {
-        for (key, object) in every_kind() {
+        let mut objects = every_kind();
+        let (key, workflow) = objects
+            .iter()
+            .find_map(|(k, o)| match o {
+                Object::Workflow(w) => Some((k.clone(), w.clone())),
+                _ => None,
+            })
+            .unwrap();
+        for stages in [
+            None,
+            Some(WorkflowStages::from_values(vec![json!({"name":"plan"})])),
+        ] {
+            objects.push((
+                key.clone(),
+                Object::Workflow(IssueWorkflow {
+                    stages,
+                    ..workflow.clone()
+                }),
+            ));
+        }
+        for (key, object) in objects {
             let (at, body) = put(&key, &object).unwrap_or_else(|e| panic!("{key:?}: {e}"));
             let back = get(at.table, &at.kind, &at.key, at.round, &body)
                 .unwrap_or_else(|e| panic!("{key:?}: {e}"));

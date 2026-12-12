@@ -4030,7 +4030,7 @@ mod tests {
                 Command::SetWorkflow {
                     force,
                     issue: five.clone(),
-                    stages: Some(vec![serde_json::json!({"key": "plan"})]),
+                    stages: Some(vec![serde_json::json!({"name": "plan"})]),
                     planned: false,
                     runs: false,
                     until: None,

@@ -2104,20 +2104,19 @@ not overturned: withdraw the offering instead.
 
 An issue's workflow is its stages, whether it runs and the stage it stops after. An outside
 client such as a terminal front end keeps it in the daemon, so every machine that reaches the
-daemon reads one copy. A stage is an entry in the workflow; a step is one run of a stage. The
-daemon keeps the stages as the client sent them and reads none of them. Neither command is on
-the command line or in `temet-work mcp`; a client sends them on the socket, through `temet-work
-relay`, or over TCP with the token.
+daemon reads one copy. A step is one run of a stage. Clients send these commands on the
+socket, through `temet-work relay`, or over TCP with the token. The CLI and `temet-work mcp`
+do not expose them.
 
 ```
-{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"},{"key":"build"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["angua"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
 {"by":null,"command":{"command":"workflow","issue":{"project":"ankh","key":"6"}}}
 {"by":null,"command":{"command":"workflow","project":"ankh"}}
 ```
 
 `set_workflow` sets the issue's whole workflow, replacing the one kept. `stages` is a JSON
-list, or `null` when the issue follows its project's workflow, and then only `runs` is kept for
-it. `planned` says whether the planner wrote the stages. `runs` is `true` while the workflow
+list with at least one entry. Pass `null` to clear the list and follow the project workflow.
+`planned` says whether the planner wrote the stages. `runs` is `true` while the workflow
 runs by itself, and `false` while it waits for a person to start each stage. `until`, which may
 be left out, is the name of the last stage that runs by itself, in 1 to 64 characters; without
 it the workflow runs to its end. The daemon does not check the name against the stages. `until`
@@ -2131,6 +2130,49 @@ person token, when the issue is not one the daemon holds, when the stages take m
 bytes as JSON, whose refusal gives their size, and when `until` is empty or over 64 characters,
 whose refusal gives its length. A set naming an issue the daemon never took in, such as one
 closed before it started, waits for it to be read from its tracker, as an import does.
+
+Each stage needs a unique, nonblank `name`. The daemon infers the stage kind from
+its fields. If you supply `kind`, it must match and the daemon keeps it on reads.
+
+- A `session` needs only a name. Only sessions can specify a stage-level `agent`.
+- A `review` needs a nonempty `reviewers` list of distinct names or objects with an
+  `agent` and optional `program`, `model` and `effort`. A review can set `arbiter`,
+  `reviewer_models` (reviewer name to model), `rounds` (1 through 255), `after_fix`
+  (a positive integer) and `on_revise`. For an issue workflow, `on_revise` must
+  name a session among the review's direct or indirect predecessors.
+- A `merge` stage sets `merge` to `true`, `"squash"`, `"merge"` or `"rebase"`.
+- A `run` stage needs both `run` and `on` (the machine).
+
+Sessions and reviews can set `brief`, `program`, `model`, `effort`, `checkout`
+(`"worktree"` or `"folder"`) and the tool lists `mcp`, `plugins`, `skills` and
+`kits`. Each list takes distinct, nonblank names. Use `["*"]` for a wildcard
+without other names. A worktree session, a review or a merge can include a
+`check` command. For either `run` or `check`, `timeout_minutes` is a positive
+integer. Any stage can set a nonblank `color`.
+
+The daemon preserves list order and omitted fields. Without `after`, a stage
+follows the previous entry, if any. Use `after: []`
+for an independent stage, a name for one predecessor or a list for several. All
+predecessors must exist and the graph must have no cycles.
+
+To rename `plan` to `design`, send `{"name":"design","renamed_from":"plan"}` in the
+replacement list. Or send `{"name":"design","key":"plan"}` and keep that key on
+later edits. Each key must be unique and cannot equal another stage's name.
+The daemon matches the saved key, falling back to the name for a stage without
+a key. On the first edit and after a clear it matches the project's stages.
+For example, if `plan` has `key = "rota"` in `.temet/flow.toml`, send
+`{"name":"design","key":"rota"}` to rename it. `renamed_from` must identify a
+prior name and disappears on save.
+Conflicting matches and two entries claiming the same stage are refused. Before
+checking the graph the daemon updates references to renamed stages in scalar and
+list `after` and in `on_revise`. Reordering alone leaves explicit targets unchanged.
+
+A stage error identifies the stage and field. A refused set writes no event and
+leaves the workflow and version unchanged. Both submitted and normalized lists
+must fit in 65,536 bytes of JSON. Reads preserve historical data such as
+`[{"key":"plan","prompt":"Sam Vimes plans"}]` or a malformed value such as
+`"broken"`. Replace it with a checked list or clear it with `null`. A set with
+unknown fields such as `prompt` or with a key in place of a name is refused.
 
 Send `expect` with the workflow's `at_ms`, or `0` when the read found none. The daemon
 refuses a stale set with the current version.
@@ -2155,7 +2197,7 @@ reading the workflow.
 `workflow` reads one issue's workflow, or every one of a project's issues in one answer:
 
 ```
-{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"},{"key":"build"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}]}
+{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["angua"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}]}
 ```
 
 The list is empty when none is kept, and a workflow with no stop leaves `until` out. Anyone who

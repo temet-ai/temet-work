@@ -722,8 +722,8 @@ pub fn workflow_keys(workflow: &IssueWorkflow) -> Vec<(String, String)> {
     workflow
         .stages
         .iter()
-        .flatten()
-        .filter_map(stage_key)
+        .flat_map(|s| s.to_values())
+        .filter_map(|s| stage_key(&s))
         .collect()
 }
 
@@ -803,7 +803,7 @@ pub fn switch_command(workflow: &IssueWorkflow, stopped: bool, now_ms: u64) -> C
     Command::SetWorkflow {
         force: false,
         issue: workflow.issue.clone(),
-        stages: workflow.stages.clone(),
+        stages: workflow.stages.as_ref().map(|s| s.to_values()),
         planned: workflow.planned,
         runs: if stopped { true } else { !workflow.runs },
         until: if stopped {

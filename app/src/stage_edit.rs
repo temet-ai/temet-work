@@ -94,7 +94,7 @@ pub fn facts(
     let mut offered = offers.to_vec();
     let workflow = match read {
         Read::Workflow { workflow, steps } => {
-            let stages = workflow.stages.as_ref()?;
+            let stages = workflow.stages.as_ref()?.to_values();
             let object = stages.iter().find(|s| key(s) == Some(stage))?.as_object()?;
             if object.contains_key("merge") || object.contains_key("command") || stage == "merge" {
                 return None;

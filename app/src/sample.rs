@@ -307,7 +307,7 @@ pub fn stages_workflow() -> IssueWorkflow {
         .to_vec();
     IssueWorkflow {
         issue: IssueId::new("watch", "14"),
-        stages: Some(stages),
+        stages: Some(temet_work_core::model::WorkflowStages::from_values(stages)),
         planned: true,
         runs: true,
         until: None,

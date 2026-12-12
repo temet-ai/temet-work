@@ -229,7 +229,11 @@ impl Project {
         }
         let command = match workflow {
             Some(workflow) => {
-                let mut stages = workflow.stages.clone().unwrap_or_default();
+                let mut stages = workflow
+                    .stages
+                    .as_ref()
+                    .map(|s| s.to_values())
+                    .unwrap_or_default();
                 for edit in &edits {
                     let result = stages
                         .iter_mut()
@@ -348,7 +352,9 @@ impl Project {
             Some(Read::Workflow { workflow, .. }),
         ) = (&command, &mut state.read)
         {
-            workflow.stages.clone_from(stages);
+            workflow.stages = stages
+                .clone()
+                .map(temet_work_core::model::WorkflowStages::from_values);
             workflow.at_ms = match &accepted {
                 Some(Version::Revision(revision)) => *revision,
                 _ => *at_ms,

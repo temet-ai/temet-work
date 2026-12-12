@@ -10,6 +10,9 @@ use crate::model::{Issue, Role, Stage as LoopStage, Step};
 use crate::view::StageWord;
 use crate::world::World;
 
+pub(crate) mod workflow;
+use workflow::StageForm;
+
 /// Where a project's stage file is in its repository.
 pub const FILE: &str = ".temet/flow.toml";
 
@@ -50,7 +53,8 @@ pub fn unnamed_role(role: &str) -> String {
 }
 
 /// What a stage does, by the keys it sets, as TemeT reads them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// An agent's session.
     Session,
@@ -88,6 +92,9 @@ pub(crate) fn built(program: &str, runtime: Option<&crate::settings::Choice>) ->
 /// One stage of a stage file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stage {
+    /// A stable identity for matching stages across edits.
+    pub key: Option<String>,
+    form: StageForm,
     /// Its name, as the project gives it.
     pub name: String,
     /// Direct predecessors, including the implicit predecessor in file order.
@@ -277,6 +284,7 @@ pub struct Flow {
 
 const STAGE_KEYS: &[&str] = &[
     "name",
+    "key",
     "reviewers",
     "merge",
     "run",
@@ -396,7 +404,6 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         Some(_) => return Err("[project] must be a table".into()),
     };
     let mut stages: Vec<Stage> = Vec::new();
-    let mut indices = BTreeMap::new();
     let mut unread = Vec::new();
     let listed = match table.get("stage") {
         None => &Vec::new(),
@@ -408,101 +415,135 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             .as_table()
             .ok_or_else(|| format!("stage {} is not a table", n + 1))?;
         let name = word(s, "name")?.ok_or_else(|| format!("stage {} has no name", n + 1))?;
+        for key in s.keys().filter(|k| !STAGE_KEYS.contains(&k.as_str())) {
+            unread.push((name.clone(), key.clone()));
+        }
+        stages.push(decode_stage(
+            &name,
+            s,
+            stages.last().map(|s| s.name.as_str()),
+        )?);
+    }
+    let order = validate_stage_graph(&mut stages, Source::Project)?;
+    Ok(Flow {
+        stages: order.into_iter().map(|n| stages[n].clone()).collect(),
+        facts,
+        unread,
+    })
+}
+
+fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<Stage, String> {
+    let bad_after = || format!("{name}: after must be a name or list of nonempty names");
+    let after = match s.get("after") {
+        None => previous.into_iter().map(str::to_owned).collect(),
+        Some(toml::Value::String(s)) => vec![s.clone()],
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned).ok_or_else(bad_after))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => return Err(bad_after()),
+    };
+    if after.iter().any(|s| s.trim().is_empty()) {
+        return Err(bad_after());
+    }
+    let (reviewers, reviewer_choices) = read_reviewers(name, s)?;
+    let kind = if s.contains_key("merge") {
+        Kind::Merge
+    } else if s.contains_key("run") {
+        Kind::Run
+    } else if !reviewers.is_empty() {
+        Kind::Review
+    } else {
+        Kind::Session
+    };
+    let text = |key: &str| word(s, key).map_err(|why| format!("{name}: {why}"));
+    let command = |key: &str, default: Option<&str>| -> Result<Run, String> {
+        let command = text(key)?.ok_or_else(|| format!("{name}: {key} needs a command"))?;
+        let on = text("on")?
+            .or_else(|| default.map(str::to_owned))
+            .ok_or_else(|| format!("{name}: {key} requires on"))?;
+        if command.trim().is_empty() || on.trim().is_empty() {
+            return Err(format!("{name}: {key} and on must not be empty"));
+        }
+        let timeout_minutes = match s.get("timeout_minutes") {
+            None => 60,
+            Some(toml::Value::Integer(n)) if *n > 0 => *n as u64,
+            _ => {
+                return Err(format!(
+                    "{name}: timeout_minutes must be a positive integer"
+                ));
+            }
+        };
+        Ok(Run {
+            command,
+            on: crate::ids::MachineId::new(on),
+            timeout_minutes,
+        })
+    };
+    let rounds = match s.get("rounds") {
+        None => None,
+        Some(toml::Value::Integer(n)) if *n >= 1 && *n <= i64::from(u8::MAX) => Some(*n as u8),
+        Some(_) => {
+            return Err(format!(
+                "{name}: rounds must be a positive integer between 1 and {}",
+                u8::MAX
+            ));
+        }
+    };
+    let on_revise = match text("on_revise")? {
+        None => None,
+        Some(t) if t.trim().is_empty() => {
+            return Err(format!("{name}: on_revise must not be empty"));
+        }
+        Some(t) => Some(t),
+    };
+    let key = text("key")?;
+    if key.as_ref().is_some_and(|key| key.trim().is_empty()) {
+        return Err(format!("{name}: key must be nonempty text"));
+    }
+    Ok(Stage {
+        name: name.to_owned(),
+        key,
+        form: StageForm::default(),
+        kind,
+        after,
+        column: 0,
+        color: text("color")?,
+        run: (kind == Kind::Run)
+            .then(|| command("run", None))
+            .transpose()?,
+        check: (kind != Kind::Run && s.contains_key("check"))
+            .then(|| command("check", Some(crate::world::LOCAL)))
+            .transpose()?,
+        brief: text("brief")?,
+        reviewers,
+        reviewer_choices,
+        program: text("program")?,
+        arbiter: text("arbiter")?,
+        rounds,
+        on_revise,
+        checkout: text("checkout")?,
+        model: text("model")?,
+        effort: text("effort")?,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Project,
+    Issue,
+}
+
+fn validate_stage_graph(stages: &mut [Stage], source: Source) -> Result<Vec<usize>, String> {
+    let mut indices = BTreeMap::new();
+    for (n, stage) in stages.iter().enumerate() {
+        let name = &stage.name;
         if name.trim().is_empty() || indices.insert(name.clone(), n).is_some() {
             return Err(format!(
                 "stage {}: empty or duplicate stage name {name:?}",
                 n + 1
             ));
         }
-        let bad_after = || format!("{name}: after must be a name or list of nonempty names");
-        let after = match s.get("after") {
-            None => stages.last().map(|s| s.name.clone()).into_iter().collect(),
-            Some(toml::Value::String(s)) => vec![s.clone()],
-            Some(toml::Value::Array(a)) => a
-                .iter()
-                .map(|v| v.as_str().map(str::to_owned).ok_or_else(bad_after))
-                .collect::<Result<Vec<_>, _>>()?,
-            _ => return Err(bad_after()),
-        };
-        if after.iter().any(|s| s.trim().is_empty()) {
-            return Err(bad_after());
-        }
-        for key in s.keys().filter(|k| !STAGE_KEYS.contains(&k.as_str())) {
-            unread.push((name.clone(), key.clone()));
-        }
-        let (reviewers, reviewer_choices) = read_reviewers(&name, s)?;
-        let kind = if s.contains_key("merge") {
-            Kind::Merge
-        } else if s.contains_key("run") {
-            Kind::Run
-        } else if !reviewers.is_empty() {
-            Kind::Review
-        } else {
-            Kind::Session
-        };
-        let command = |key: &str, default: Option<&str>| -> Result<Run, String> {
-            let command = word(s, key)?.ok_or_else(|| format!("{name}: {key} needs a command"))?;
-            let on = word(s, "on")?
-                .or_else(|| default.map(str::to_owned))
-                .ok_or_else(|| format!("{name}: {key} requires on"))?;
-            if command.trim().is_empty() || on.trim().is_empty() {
-                return Err(format!("{name}: {key} and on must not be empty"));
-            }
-            let timeout_minutes = match s.get("timeout_minutes") {
-                None => 60,
-                Some(toml::Value::Integer(n)) if *n > 0 => *n as u64,
-                _ => {
-                    return Err(format!(
-                        "{name}: timeout_minutes must be a positive integer"
-                    ));
-                }
-            };
-            Ok(Run {
-                command,
-                on: crate::ids::MachineId::new(on),
-                timeout_minutes,
-            })
-        };
-        let rounds = match s.get("rounds") {
-            None => None,
-            Some(toml::Value::Integer(n)) if *n >= 1 && *n <= i64::from(u8::MAX) => Some(*n as u8),
-            Some(_) => {
-                return Err(format!(
-                    "{name}: rounds must be a positive integer between 1 and {}",
-                    u8::MAX
-                ));
-            }
-        };
-        let on_revise = match word(s, "on_revise").map_err(|why| format!("{name}: {why}"))? {
-            None => None,
-            Some(t) if t.trim().is_empty() => {
-                return Err(format!("{name}: on_revise must not be empty"));
-            }
-            Some(t) => Some(t),
-        };
-        stages.push(Stage {
-            name: name.clone(),
-            kind,
-            after,
-            column: 0,
-            color: word(s, "color").map_err(|why| format!("{name}: {why}"))?,
-            run: (kind == Kind::Run)
-                .then(|| command("run", None))
-                .transpose()?,
-            check: (kind != Kind::Run && s.contains_key("check"))
-                .then(|| command("check", Some(crate::world::LOCAL)))
-                .transpose()?,
-            brief: word(s, "brief")?,
-            reviewers,
-            reviewer_choices,
-            program: word(s, "program").map_err(|why| format!("{name}: {why}"))?,
-            arbiter: word(s, "arbiter")?,
-            rounds,
-            on_revise,
-            checkout: word(s, "checkout")?,
-            model: word(s, "model").map_err(|why| format!("{name}: {why}"))?,
-            effort: word(s, "effort").map_err(|why| format!("{name}: {why}"))?,
-        });
     }
     let mut children = vec![Vec::new(); stages.len()];
     let mut remaining = Vec::new();
@@ -532,27 +573,36 @@ pub fn parse(text: &str) -> Result<Flow, String> {
                 ready.insert(child);
             }
         }
-        ordered.push(stages[n].clone());
+        ordered.push(n);
     }
     if let Some(n) = remaining.iter().position(|&count| count > 0) {
         return Err(format!("{}: cycle in after dependencies", stages[n].name));
     }
-    let flow = Flow {
-        stages: ordered,
-        facts,
-        unread,
-    };
-    for stage in &flow.stages {
-        if let Some(target) = &stage.on_revise
-            && !flow.ancestors(&stage.name).contains(target.as_str())
-        {
+    for stage in stages.iter() {
+        let Some(target) = &stage.on_revise else {
+            continue;
+        };
+        let invalid = || format!("{}: on_revise {target:?} must name an ancestor", stage.name);
+        let &target_index = indices.get(target).ok_or_else(invalid)?;
+        if source == Source::Issue && stages[target_index].kind != Kind::Session {
             return Err(format!(
-                "{}: on_revise {target:?} must name an ancestor",
+                "{}: on_revise {target:?} must name a session",
                 stage.name
             ));
         }
+        let mut pending: Vec<_> = stage.after.iter().map(|p| indices[p]).collect();
+        let mut seen = BTreeSet::new();
+        loop {
+            let parent = pending.pop().ok_or_else(invalid)?;
+            if parent == target_index {
+                break;
+            }
+            if seen.insert(parent) {
+                pending.extend(stages[parent].after.iter().map(|p| indices[p]));
+            }
+        }
     }
-    Ok(flow)
+    Ok(ordered)
 }
 
 /// A role file's text after its `---` header, trimmed.
