@@ -940,7 +940,7 @@ fn through_issues(through: &[IssueId]) -> String {
 }
 
 /// Why a ready issue waits, after its key: `waiting on klatch#5, never synced`.
-fn start_wait(w: &StartWait) -> String {
+pub(crate) fn start_wait(w: &StartWait) -> String {
     let group = &w.group;
     let (on, through, hold) = match &w.why {
         Why::OutOfScope(unlisted) => {
@@ -949,23 +949,15 @@ fn start_wait(w: &StartWait) -> String {
         }
         Why::On { on, through, hold } => (on, through, hold),
     };
-    let why = hold_reason(group, hold);
-    blocker_wait(on, through, &why)
-}
-
-pub(crate) fn hold_reason(group: &GroupId, hold: &Hold) -> String {
-    match hold {
+    let through = through_issues(through);
+    let why = match hold {
         Hold::NeverSynced => "never synced".to_string(),
         Hold::OutOfScope(None) => "out of scope (no group covers it)".to_string(),
         Hold::OutOfScope(Some(m)) => {
             format!("out of scope ({m} is not a milestone of {group})")
         }
         Hold::NotDone(at) => format!("not done ({})", stage(*at)),
-    }
-}
-
-pub(crate) fn blocker_wait(on: &IssueId, through: &[IssueId], why: &str) -> String {
-    let through = through_issues(through);
+    };
     let on = on
         .unmatched()
         .map_or_else(|| on.to_string(), str::to_string);

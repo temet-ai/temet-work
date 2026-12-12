@@ -73,6 +73,43 @@ fn every_wait_kind_appears_and_clears_when_its_cause_goes() {
             |w, on| {
                 w.issues.get_mut(&wi("12")).unwrap().depends_on =
                     on.then(library).into_iter().collect();
+                if on {
+                    let far = IssueId::new("unseen/university", "7");
+                    w.issues.get_mut(&library()).unwrap().depends_on = vec![far.clone()];
+                    let view = View::new(w, &BTreeMap::new());
+                    let snapshot = Snapshot::of(&view, 1);
+                    let key = wi("12").to_string();
+                    let Item::Issue(line) = &snapshot.items[&Key::Issue(key.clone())] else {
+                        panic!("no issue line")
+                    };
+                    let blockers: Vec<_> = line
+                        .issue
+                        .waits
+                        .iter()
+                        .filter(|wait| wait.kind == Blocker)
+                        .map(|wait| wait.words.as_str())
+                        .collect();
+                    assert_eq!(
+                        blockers,
+                        ["waiting on unseen/university#9, out of scope (no group covers it)"]
+                    );
+                    let Item::Detail(detail) = &snapshot.items[&Key::Detail(key)] else {
+                        panic!("no issue detail")
+                    };
+                    assert_eq!(
+                        detail.dependency_chain,
+                        [
+                            Dependency {
+                                id: library().to_string(),
+                                stage: Some(StageWord::New),
+                            },
+                            Dependency {
+                                id: far.to_string(),
+                                stage: None,
+                            },
+                        ]
+                    );
+                }
             },
         ),
         (
@@ -152,6 +189,58 @@ fn every_wait_kind_appears_and_clears_when_its_cause_goes() {
                 let issue = w.issues.get_mut(&wi("12")).unwrap();
                 issue.stage = Stage::Working;
                 issue.folder = Some(FolderId::new("w1"));
+            },
+        ),
+        (
+            "arbiter disk reading recovers with refiner running",
+            Disk,
+            "disk on sto-lat is below its floor (1.0 GB free, limit 2 GB)",
+            |w, on| {
+                let issue = wi("12");
+                let machine = MachineId::new("sto-lat");
+                let refiner = AgentId::new("refiner");
+                w.disk_limits.insert(machine.clone(), 2);
+                w.disk_free.insert(
+                    machine.clone(),
+                    DiskReading {
+                        free_bytes: if on { 1 } else { 2 } * crate::disk::GB,
+                        read_ms: 0,
+                    },
+                );
+                if on {
+                    w.issues.get_mut(&issue).unwrap().stage = Stage::Refining;
+                    w.apply(&Event::SettingSet {
+                        scope: crate::settings::Scope::Task(issue.clone()),
+                        role: Some(Role::Arbiter),
+                        key: "machine".into(),
+                        value: crate::settings::Value::Text("sto-lat".into()),
+                        by: "person".into(),
+                    });
+                    w.apply(&wstarted("refiner", Role::Refiner, "12"));
+                    w.apply(&Event::QuestionAsked {
+                        issue: issue.clone(),
+                        question: crate::model::Question {
+                            n: 1,
+                            from: refiner.clone(),
+                            from_role: Role::Refiner,
+                            text: "Which watch owns the clock?".into(),
+                            options: Vec::new(),
+                            stall: false,
+                            moved: 0,
+                            ruled: None,
+                        },
+                    });
+                } else {
+                    assert!(!reasons(w).iter().any(|r| r.kind == Disk), "disk recovered");
+                    w.disk_free.get_mut(&machine).unwrap().free_bytes = crate::disk::GB;
+                    w.apply(&wstarted("arbiter", Role::Arbiter, "12"));
+                    assert!(w.running(&issue, Role::Arbiter).is_some());
+                }
+                assert_eq!(
+                    w.running(&issue, Role::Refiner).map(|agent| &agent.id),
+                    Some(&refiner)
+                );
+                assert!(w.issues[&issue].open_question().is_some());
             },
         ),
         (
@@ -258,6 +347,7 @@ fn open_blockers_and_dependency_chain_follow_transitive_stages() {
     w.issues.get_mut(&wi("6")).unwrap().stage = Stage::Done;
     let client = w.issues.get_mut(&wi("12")).unwrap();
     client.depends_on = vec![wi("9"), wi("6"), wi("9"), wi("5")];
+    client.pieces = vec![wi("8")];
     let first = w.issues.get_mut(&wi("9")).unwrap();
     first.stage = Stage::Working;
     first.depends_on = vec![wi("7")];
@@ -277,10 +367,8 @@ fn open_blockers_and_dependency_chain_follow_transitive_stages() {
     );
     assert!(line.issue.waits.iter().any(|w| w.kind == WaitKind::Held));
     assert!(
-        line.issue
-            .waits
-            .iter()
-            .any(|w| w.kind == WaitKind::Blocker && w.words.contains("never synced")),
+        line.issue.waits.iter().any(|w| w.kind == WaitKind::Blocker
+            && w.words == "waiting on ankh-morpork/watch#8, never synced"),
         "{:?}",
         line.issue.waits
     );
@@ -293,17 +381,22 @@ fn open_blockers_and_dependency_chain_follow_transitive_stages() {
     let Item::Detail(detail) = &snapshot.items[&Key::Detail(key)] else {
         panic!("no detail")
     };
-    let dep = |key, stage: Option<&str>| Dependency {
+    let dep = |key, stage| Dependency {
         id: wi(key).to_string(),
-        stage: stage.map(str::to_owned),
+        stage,
     };
     assert_eq!(
         detail.dependency_chain,
         [
-            dep("9", Some("implement")),
+            dep("9", Some(StageWord::Working)),
             dep("5", None),
-            dep("7", Some("plan"))
+            dep("7", Some(StageWord::Refining))
         ]
     );
     assert_eq!(snapshot.view(), view);
+    let mut new_stage = serde_json::to_value(&detail.dependency_chain).unwrap();
+    new_stage[0]["stage"] = serde_json::json!("future_stage");
+    let parsed: Vec<Dependency> = serde_json::from_value(new_stage).unwrap();
+    assert_eq!(parsed[0].stage, Some(StageWord::Unknown));
+    assert_eq!(parsed[1].stage, None);
 }

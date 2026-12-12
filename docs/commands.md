@@ -396,10 +396,11 @@ with a single string or `null`. Several reasons can apply at once.
 | `slot`, `disk` | A machine has no free build slot or too little disk space. The words name the machine and the slot holders or the free space and limit. |
 | `bug_test`, `main_red` | The review needs a bug test result or a check on the default branch failed. |
 
-`open_blockers` lists the direct blockers by id. `dependency_chain` lists the open issues they
-lead to as well, nearest first, each once. Every entry has an `id` and the current `stage` in
-that project's flow. Until the first sync of a dependency, its stage is `null`. A completed
-issue ends a path. An empty chain may be omitted.
+`open_blockers` lists direct open dependencies from `depends_on` by id. `dependency_chain`
+follows those links through open issues, nearest first, each once. Every entry has an `id`
+and a loop `stage` such as `working` or `fixing`. Until a dependency first syncs, its stage is
+`null`. A completed issue ends a path. An empty chain may be omitted. A split issue's open
+pieces can also hold up the author and appear in `waits`.
 
 `temet-work status --json` sends the `view` command (`{"command":"view"}` on the socket)
 and prints the reply as indented JSON: projects with the web addresses of their issues and

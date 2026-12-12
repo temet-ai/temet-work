@@ -275,11 +275,11 @@ fn deserialize_waits<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-/// An open dependency and the name of its current flow stage, absent until synced.
+/// An open dependency and its loop stage, absent until synced.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dependency {
     pub id: String,
-    pub stage: Option<String>,
+    pub stage: Option<StageWord>,
 }
 
 /// The view of one issue.
@@ -994,12 +994,6 @@ impl View {
             .keys()
             .map(|id| (id, world.project_flow(id)))
             .collect();
-        let open = world.issues.values().filter(|i| i.stage != Stage::Done);
-        for i in open.clone() {
-            flows
-                .entry(&i.id.project)
-                .or_insert_with(|| world.project_flow(&i.id.project));
-        }
         Self {
             projects: world
                 .projects
@@ -1008,7 +1002,17 @@ impl View {
                 .collect(),
             milestones: milestones(world),
             groups: world.groups.values().map(group).collect(),
-            issues: open.map(|i| issue(world, i, &flows)).collect(),
+            issues: world
+                .issues
+                .values()
+                .filter(|i| i.stage != Stage::Done)
+                .map(|i| {
+                    let flow = flows
+                        .entry(&i.id.project)
+                        .or_insert_with(|| world.project_flow(&i.id.project));
+                    issue(world, i, flow)
+                })
+                .collect(),
             done: world
                 .issues
                 .values()
@@ -1184,12 +1188,10 @@ fn group(g: &model::Group) -> Group {
 
 /// The view of one issue, including closed issues.
 pub fn issue_view(world: &World, i: &model::Issue) -> Issue {
-    let flows = BTreeMap::from([(&i.id.project, world.project_flow(&i.id.project))]);
-    issue(world, i, &flows)
+    issue(world, i, &world.project_flow(&i.id.project))
 }
 
-fn issue(world: &World, i: &model::Issue, flows: &BTreeMap<&ProjectId, Flow>) -> Issue {
-    let flow = &flows[&i.id.project];
+fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
     let (stage, stage_text) = text::stage_line(world, i, flow);
     let place = flow.place(i);
     let column = match i.stage {
@@ -1215,8 +1217,8 @@ fn issue(world: &World, i: &model::Issue, flows: &BTreeMap<&ProjectId, Flow>) ->
         })
         .collect();
     let (status, close_kind) = status_of(world, i, &live);
-    let mut waits = world.wait_reasons(i, flow);
-    let (open_blockers, dependency_chain) = world.dependencies(i, flows, &mut waits);
+    let waits = world.wait_reasons(i, flow);
+    let (open_blockers, dependency_chain) = world.dependencies(i);
     Issue {
         version: world.updated.revision(&i.id),
         choices: world.role_choices(&i.id),

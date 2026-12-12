@@ -1,12 +1,13 @@
 //! Reasons the next stage waits and the open issues it depends on.
 
 use crate::flow::Flow;
-use crate::ids::{MachineId, ProjectId};
+use crate::ids::MachineId;
 use crate::model::{Issue, Role, Stage, Step};
+use crate::placement::Why;
 use crate::text;
-use crate::view::{Dependency, Wait, WaitKind};
+use crate::view::{Dependency, StageWord, Wait, WaitKind};
 use crate::world::{LOCAL, World};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 impl World {
     pub(crate) fn wait_reasons(&self, issue: &Issue, flow: &Flow) -> Vec<Wait> {
@@ -57,14 +58,39 @@ impl World {
             .disk_limits
             .keys()
             .any(|m| self.disk_short(m).is_some())
-            && let Some(machine) = self.next_start_machine(issue)
-            && let Some((free, limit)) = self.disk_short(&machine)
         {
-            let free = crate::disk::gigabytes(free);
-            add(
-                WaitKind::Disk,
-                format!("disk on {machine} is below its floor ({free} free, limit {limit} GB)"),
-            );
+            let start = self.next_start_machine(issue);
+            let bug_test = self
+                .bug_test_due(issue)
+                .and(issue.folder.as_ref())
+                .and_then(|id| self.folders.get(id))
+                .map(|f| &f.machine)
+                .filter(|m| Some(*m) != start.as_ref());
+            for machine in start.iter().chain(bug_test) {
+                if let Some((free, limit)) = self.disk_short(machine) {
+                    let free = crate::disk::gigabytes(free);
+                    add(
+                        WaitKind::Disk,
+                        format!(
+                            "disk on {machine} is below its floor ({free} free, limit {limit} GB)"
+                        ),
+                    );
+                }
+            }
+        }
+        if issue.stage == Stage::Ready
+            && !(issue.depends_on.is_empty() && issue.pieces.is_empty())
+            && let Some(group) = self
+                .stage_group(issue, Step::Author)
+                .as_ref()
+                .or(issue.group.as_ref())
+                .and_then(|id| self.groups.get(id))
+        {
+            for wait in self.start_waits(group, issue) {
+                if matches!(wait.why, Why::On { .. }) {
+                    add(WaitKind::Blocker, text::start_wait(&wait));
+                }
+            }
         }
         waits
     }
@@ -96,6 +122,13 @@ impl World {
                 .map(|f| f.machine.clone())
         };
         let role = match issue.stage {
+            stage
+                if !matches!(stage, Stage::Arbitration { .. })
+                    && issue.group.is_some()
+                    && issue.open_question().is_some() =>
+            {
+                Role::Arbiter
+            }
             Stage::New | Stage::Refining => Role::Refiner,
             Stage::Ready => {
                 if let Some(chosen) = self.author_folders(issue) {
@@ -123,7 +156,7 @@ impl World {
                     .is_none()
                     .then(|| folder().unwrap_or_else(|| MachineId::new(LOCAL)));
             }
-            Stage::InReview { .. } if self.bug_test_due(issue).is_some() => return folder(),
+            Stage::InReview { .. } if self.bug_test_due(issue).is_some() => return None,
             Stage::InReview { .. } if !issue.review_ok && !issue.review_waived => Role::Reviewer,
             Stage::Arbitration { .. } if !issue.review_ok => Role::Arbiter,
             _ => return None,
@@ -133,38 +166,16 @@ impl World {
             .then(|| self.reader_place(issue, role).0)
     }
 
-    pub(crate) fn dependencies(
-        &self,
-        issue: &Issue,
-        flows: &BTreeMap<&ProjectId, Flow>,
-        waits: &mut Vec<Wait>,
-    ) -> (Vec<String>, Vec<Dependency>) {
+    pub(crate) fn dependencies(&self, issue: &Issue) -> (Vec<String>, Vec<Dependency>) {
         let mut open = Vec::new();
         let mut chain = Vec::new();
-        if issue.depends_on.is_empty() && issue.pieces.is_empty() {
+        if issue.depends_on.is_empty() {
             return (open, chain);
         }
-        let group = if issue.stage == Stage::Ready {
-            self.stage_group(issue, Step::Author)
-                .as_ref()
-                .or(issue.group.as_ref())
-                .and_then(|id| self.groups.get(id))
-        } else {
-            None
-        };
-        if issue.stage == Stage::Ready && issue.depends_on.contains(&issue.id) {
-            let stage = flows[&issue.id.project]
-                .place(issue)
-                .map_or_else(|| text::stage(issue.stage), |p| p.stage);
-            waits.push(Wait {
-                kind: WaitKind::Blocker,
-                words: text::blocker_wait(&issue.id, &[], &format!("not done ({stage})")),
-            });
-        }
         let mut seen = BTreeSet::from([&issue.id]);
-        let mut next = VecDeque::from([(issue, Vec::new())]);
-        while let Some((from, through)) = next.pop_front() {
-            for id in from.depends_on.iter().chain(&from.pieces) {
+        let mut next = VecDeque::from([issue]);
+        while let Some(from) = next.pop_front() {
+            for id in &from.depends_on {
                 if !seen.insert(id) {
                     continue;
                 }
@@ -172,40 +183,13 @@ impl World {
                 if on.is_some_and(|i| i.stage == Stage::Done) {
                     continue;
                 }
-                let stage = on.map(|i| {
-                    let mut path = through.clone();
-                    path.push(id.clone());
-                    next.push_back((i, path));
-                    flows
-                        .get(&id.project)
-                        .map_or_else(
-                            || self.project_flow(&id.project).place(i),
-                            |flow| flow.place(i),
-                        )
-                        .map_or_else(|| text::stage(i.stage), |p| p.stage)
-                });
-                if through.is_empty() {
+                if from.id == issue.id {
                     open.push(id.to_string());
                 }
-                if issue.stage == Stage::Ready {
-                    let why = group
-                        .and_then(|g| {
-                            self.dependency_hold(g, id)
-                                .map(|hold| text::hold_reason(&g.id, &hold))
-                        })
-                        .unwrap_or_else(|| match (&stage, id.unmatched()) {
-                            (_, Some(_)) => "out of scope (no group covers it)".to_owned(),
-                            (Some(name), _) => format!("not done ({name})"),
-                            (None, _) => "never synced".to_owned(),
-                        });
-                    waits.push(Wait {
-                        kind: WaitKind::Blocker,
-                        words: text::blocker_wait(id, &through, &why),
-                    });
-                }
+                next.extend(on);
                 chain.push(Dependency {
                     id: id.to_string(),
-                    stage,
+                    stage: on.map(|i| StageWord::from(i.stage)),
                 });
             }
         }
