@@ -1483,7 +1483,7 @@ pub fn answer(
 }
 
 /// Answers one request from `peer` against the host, after checking the sender
-/// ([`temet_work_core::World::admit`]); `change`, `show`, `search` and `screen` come
+/// ([`temet_work_core::World::admit`]); `change`, `show`, `search`, `code` and `screen` come
 /// back as work to run away from the loop. The error means an event could not be logged.
 pub fn answer_or_defer(
     host: &mut Host,
@@ -2902,11 +2902,10 @@ mod tests {
     }
 
     #[test]
-    fn the_daemon_answers_ready_notes_and_an_analysts_change() {
+    fn the_daemon_answers_ready_and_notes() {
         cases![
             ready_in_a_build_without_the_code_host_counts_as_before,
             an_open_issues_notes_after_the_last_read_are_only_the_new_ones,
-            an_analysts_change_reaches_the_code_host_without_the_hidden_paths_and_a_persons_unchanged,
         ];
     }
 
@@ -4142,11 +4141,78 @@ mod tests {
             _world: &temet_work_core::World,
             command: &temet_work_core::Command,
         ) -> Option<Result<temet_work_core::Answer, String>> {
-            self.0.lock().expect("reads").push(command.clone());
+            let seen = self.0.clone();
+            let command = command.clone();
+            if let temet_work_core::Command::Code { query, .. } = &command {
+                let missing = query == "missing";
+                return Some(Ok(temet_work_core::Answer::Later(Box::new(move || {
+                    seen.lock().expect("reads").push(command);
+                    if missing {
+                        Err("no such function".into())
+                    } else {
+                        Ok("read".into())
+                    }
+                }))));
+            }
+            seen.lock().expect("reads").push(command);
             Some(Ok(temet_work_core::Answer::Now("read".into())))
         }
     }
 
+    #[test]
+    fn code_reads_are_deferred() {
+        use temet_work_core::ids::ProjectId;
+        use temet_work_core::{Command, Event, Request};
+        let project = ProjectId::new("watch");
+        let mut world = temet_work_core::World::default();
+        world.apply(&Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut host = Host::new(world, vec![Box::new(Reads(seen.clone()))]);
+        let status = Request::new(None, Command::Status);
+        for (n, (query, expected)) in [
+            (
+                "ring",
+                Reply::Done {
+                    text: "read".into(),
+                },
+            ),
+            (
+                "missing",
+                Reply::Refused {
+                    conflict: None,
+                    why: "no such function".into(),
+                },
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request = Request::new(
+                None,
+                Command::code(project.clone(), query.into(), false, None).unwrap(),
+            );
+            let Answered::Later(run) =
+                answer_or_defer(&mut host, 0, &request, &Peer::Person).unwrap()
+            else {
+                panic!("expected deferred code")
+            };
+            assert!(matches!(
+                answer_or_defer(&mut host, 0, &status, &Peer::Person).unwrap(),
+                Answered::Now(_)
+            ));
+            assert_eq!(seen.lock().unwrap().len(), n);
+            assert_eq!(run(), expected);
+            assert_eq!(seen.lock().unwrap().len(), n + 1);
+        }
+    }
+
+    #[test]
     fn an_analysts_change_reaches_the_code_host_without_the_hidden_paths_and_a_persons_unchanged() {
         use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
         use temet_work_core::model::Role;
@@ -4215,13 +4281,33 @@ mod tests {
                 "{by:?}"
             );
         }
+        for by in [None, Some("analyst-1")] {
+            let request = Request::new(
+                by.map(AgentId::new),
+                Command::Code {
+                    project: ankh.clone(),
+                    query: "ring".into(),
+                    callers: true,
+                    at: None,
+                    hide: vec!["src/lamp.rs".into()],
+                },
+            );
+            assert_eq!(
+                answer(&mut host, 0, &request, &Peer::Person).unwrap(),
+                Reply::Done {
+                    text: "read".into()
+                }
+            );
+        }
         let seen = seen.lock().expect("reads");
         let hidden = |c: &Command| match c {
-            Command::Change { hide, .. } => hide.clone(),
+            Command::Change { hide, .. } | Command::Code { hide, .. } => hide.clone(),
             other => panic!("{other:?}"),
         };
-        assert_eq!(seen.len(), 2);
+        assert_eq!(seen.len(), 4);
         let analysts = hidden(&seen[0]);
+        assert_eq!(hidden(&seen[3]), analysts);
+        assert!(hidden(&seen[2]).is_empty());
         assert!(
             analysts.contains(&"crates/core/src/scores.rs".to_string()),
             "{analysts:?}"

@@ -309,6 +309,17 @@ fn tools() -> Vec<Tool> {
             }, "required": ["project", "pattern"]}),
         },
         Tool {
+            name: "code",
+            description: "Read a Rust or JavaScript function by name or FILE:LINE, or list calls by leaf name.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "project": {"type":"string"},
+                "query": {"type":"string", "description":"A function name or FILE:LINE."},
+                "callers": {"type":"boolean"},
+                "at": {"type":"string", "description":"A hexadecimal commit id or prefix."}
+            }, "required": ["project","query"]}),
+        },
+        Tool {
             name: "ci",
             description: "Each check of an issue's pull requests with its state (passed, failed, running, waiting, skipped, cancelled), then the output of each failing check's failed steps, whole. A failing check the code host keeps no log of, such as one an outside app reports, gives its summary and web address. CI runs the checks on every pull request: read their results here.",
             acts: false,
@@ -796,6 +807,15 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             at: at(args),
             hide: Vec::new(),
         },
+        "code" => Command::code(
+            ProjectId::new(text(args, "project")?),
+            text(args, "query")?,
+            args.get("callers")
+                .map(|v| v.as_bool().ok_or("callers must be a boolean"))
+                .transpose()?
+                .unwrap_or(false),
+            args.get("at").map(|_| text(args, "at")).transpose()?,
+        )?,
         "ci" => Command::Ci {
             json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
             issue: issue(args)?,
@@ -1362,6 +1382,7 @@ mod tests {
                 "change",
                 "ci",
                 "closed",
+                "code",
                 "decisions",
                 "experiments",
                 "issue",
@@ -1380,7 +1401,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 54);
+        assert_eq!(names(Level::Act).len(), 55);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1522,6 +1543,28 @@ mod tests {
     fn change_show_search_and_ci_become_the_command_lines_reads_at_the_read_level() {
         let cases = [
             (
+                "code",
+                json!({"project":"watch","query":"Watch::report"}),
+                Command::Code {
+                    project: ProjectId::new("watch"),
+                    query: "Watch::report".into(),
+                    callers: false,
+                    at: None,
+                    hide: Vec::new(),
+                },
+            ),
+            (
+                "code",
+                json!({"project":"watch","query":"src/watch.rs:4","callers":true,"at":"deaf"}),
+                Command::Code {
+                    project: ProjectId::new("watch"),
+                    query: "src/watch.rs:4".into(),
+                    callers: true,
+                    at: Some("deaf".into()),
+                    hide: Vec::new(),
+                },
+            ),
+            (
                 "runs",
                 json!({"issue": "watch#12"}),
                 Command::Runs {
@@ -1604,6 +1647,15 @@ mod tests {
             &mut sent,
         );
         assert_eq!(answer["result"]["isError"], true, "no pattern");
+        for invalid in [
+            json!({"project":"watch"}),
+            json!({"project":"watch","query":"ring","at":"main"}),
+            json!({"project":"watch","query":"src/rota.rs:0"}),
+            json!({"project":"watch","query":"night","callers":"yes"}),
+        ] {
+            let refused = call(Level::Read, "code", invalid, &mut sent);
+            assert_eq!(refused["result"]["isError"], true);
+        }
         assert!(sent.is_empty());
     }
 

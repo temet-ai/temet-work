@@ -181,6 +181,7 @@ impl Command {
             Self::Change { .. } => "change",
             Self::Show { .. } => "show",
             Self::Search { .. } => "search",
+            Self::Code { .. } => "code",
             Self::Ci { .. } => "ci",
             Self::Plan { .. } => "plan",
             Self::Ready { .. } => "ready",
@@ -251,7 +252,7 @@ impl Command {
     }
 
     /// Whether the command changes anything; `status`, `view`, `issue`, `closed`,
-    /// `screen`, `change`, `show`, `search`, `ci` and `settings` only read.
+    /// `screen`, `change`, `show`, `search`, `code`, `ci` and `settings` only read.
     pub fn changes(&self) -> bool {
         !matches!(
             self,
@@ -271,6 +272,7 @@ impl Command {
                 | Self::Change { .. }
                 | Self::Show { .. }
                 | Self::Search { .. }
+                | Self::Code { .. }
                 | Self::Ci { .. }
                 | Self::Settings { .. }
                 | Self::Version { .. }
@@ -299,11 +301,15 @@ impl Command {
     }
 
     /// Whether a part answers the command with what it reads from where code
-    /// is kept: `change`, `show`, `search` and `ci` ([`crate::Part::read`]).
+    /// is kept: `change`, `show`, `search`, `code` and `ci` ([`crate::Part::read`]).
     pub fn reads_code(&self) -> bool {
         matches!(
             self,
-            Self::Change { .. } | Self::Show { .. } | Self::Search { .. } | Self::Ci { .. }
+            Self::Change { .. }
+                | Self::Show { .. }
+                | Self::Search { .. }
+                | Self::Code { .. }
+                | Self::Ci { .. }
         )
     }
 

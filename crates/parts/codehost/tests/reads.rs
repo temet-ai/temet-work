@@ -1,4 +1,4 @@
-//! `change`, `show`, `search` and `ci` through the code-host part, a project's
+//! `change`, `show`, `search`, `code` and `ci` through the code-host part, a project's
 //! own file, and the check of what `ready` names, against a bare repository
 //! each test makes on disk as the code host's origin.
 
@@ -273,8 +273,229 @@ fn show_search_and_change_read_one_repository_at_each_point() {
             "a read at a commit the copy holds fetches nothing",
             a_read_at_a_commit_the_copy_holds_fetches_nothing,
         ),
+        (
+            "definitions, calls and touched functions share the same copy",
+            functions_and_callers_read_the_shared_copy,
+        ),
     ];
     cases(list, |case| case(&mut shared));
+}
+
+fn functions_and_callers_read_the_shared_copy(s: &mut Shared) {
+    use read::{FunctionChange, FunctionHead, touched_functions};
+    let Shared { repo, w, part, .. } = s;
+    let origin = &repo.origin;
+    let prev = git(&origin.bare, &["rev-parse", "main"]);
+    let bell = "/// Wake the watch.\n#[inline]\npub fn ring() {\n    sound();\n}";
+    let rota = "impl Watch {\n    fn report(&self) { ring(); }\n}\nfn day() { let _ = ring; }\n";
+    let js = "export const night = () => tower.ring();\n\
+              class Bell {\n  report() { return 'ring()'; }\n  quiet = () => 0;\n}\n\
+              // ring()\nfunction outer() { function inner() {} }\n";
+    let ids = origin.import(&[
+        (
+            Some(&prev),
+            &[
+                ("src/bell.rs", bell),
+                ("src/rota.rs", rota),
+                ("watch.js", js),
+            ],
+            "Ring the bell",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[("src/bell.rs", "pub fn ring() {}\n")],
+            "Quiet bell",
+            "refs/pull/57/head",
+        ),
+        (
+            Some(":1"),
+            &[("README.md", "New watch house\n")],
+            "New watch house",
+            "refs/heads/main",
+        ),
+    ]);
+    let [base, head, main] = ids.as_slice() else {
+        panic!("three commits")
+    };
+    git(&origin.bare, &["update-ref", "refs/heads/quiet", head]);
+    let project = watch_repo(origin);
+    let copies = part.copies_kept().unwrap();
+    let query = |name: &str, callers: bool, at: Option<&str>, hidden: &[&str]| Command::Code {
+        project: watch_project(),
+        query: name.into(),
+        callers,
+        at: at.map(String::from),
+        hide: hidden.iter().copied().map(String::from).collect(),
+    };
+    let batches = || {
+        copies
+            .ran
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.as_slice() == ["cat-file", "--batch"])
+            .count()
+    };
+    let trees = count(part, "ls-tree");
+    let fetches = count(part, "fetch");
+    let command = query("ring", false, None, &[]);
+    let mut deferred = || part.read(w, &command).unwrap().unwrap();
+    let (one, two) = (deferred(), deferred());
+    assert_eq!(count(part, "ls-tree"), trees);
+    let whole = format!("src/bell.rs:1-5 ring at {}\n{bell}\n", &main[..12]);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| one.wait());
+        assert_eq!(two.wait().unwrap(), whole);
+        assert_eq!(first.join().unwrap().unwrap(), whole);
+    });
+    assert_eq!(count(part, "fetch"), fetches + 2);
+    assert_eq!(count(part, "ls-tree"), trees + 1);
+    assert_eq!(batches(), 1);
+    let at = Some(main.as_str());
+    assert_eq!(
+        read(part, w, query("src/bell.rs:4", false, at, &[])).unwrap(),
+        whole
+    );
+    let blobs = count(part, "cat-file");
+    let sites = "src/rota.rs:2:24 Watch::report\nwatch.js:1:34 night\n";
+    for name in ["ring", "src/bell.rs:1"] {
+        assert_eq!(read(part, w, query(name, true, at, &[])).unwrap(), sites);
+    }
+    assert_eq!(count(part, "fetch"), fetches + 2);
+    assert_eq!(count(part, "ls-tree"), trees + 1);
+    assert_eq!(count(part, "cat-file"), blobs);
+    let err = read(part, w, query("report", false, at, &[])).unwrap_err();
+    assert!(
+        err.ends_with("\nsrc/rota.rs:2 Watch::report\nwatch.js:3 Bell.report"),
+        "{err}"
+    );
+    for (name, body) in [
+        ("Watch::report", "fn report(&self) { ring(); }"),
+        ("night", "export const night = () => tower.ring();"),
+        ("Bell.report", "report() { return 'ring()'; }"),
+        ("Bell.quiet", "quiet = () => 0"),
+        ("watch.js:7", "function inner() {}"),
+    ] {
+        let found = read(part, w, query(name, false, at, &[])).unwrap();
+        assert!(found.ends_with(&format!("\n{body}\n")), "{found}");
+    }
+    let visible = read(part, w, query("report", false, at, &["src/"])).unwrap();
+    assert!(visible.starts_with("watch.js:3-3 Bell.report"));
+    assert_eq!(
+        read(part, w, query("ring", true, at, &["watch.js"])).unwrap(),
+        "src/rota.rs:2:24 Watch::report\n"
+    );
+    assert!(read(part, w, query("ring", true, at, &["src/"])).is_err());
+    assert!(
+        read(part, w, query("night", true, at, &[]))
+            .unwrap()
+            .starts_with("no callers of night")
+    );
+    for name in [
+        "missing",
+        "src/rota.rs:0",
+        "src/rota.rs:27",
+        "src/rota.rs:two",
+        "../src/rota.rs:2",
+    ] {
+        assert!(
+            read(part, w, query(name, false, at, &[])).is_err(),
+            "{name}"
+        );
+    }
+    assert_eq!(count(part, "fetch"), fetches + 2);
+    let tips = [
+        FunctionHead::Pull {
+            number: "57".into(),
+            head: "refs/pull/57/head".into(),
+        },
+        FunctionHead::Branch("quiet".into()),
+    ];
+    let diffs = count(part, "diff");
+    for (i, tip) in tips.iter().enumerate() {
+        let touched = touched_functions(Arc::clone(&copies), &project, tip, &[]).unwrap();
+        assert_eq!(&touched.base, base);
+        assert_eq!(&touched.head, head);
+        assert_eq!(
+            touched.changes,
+            [FunctionChange {
+                path: "src/bell.rs".into(),
+                name: "ring".into(),
+                before: Some(1..=5),
+                after: Some(1..=1)
+            }]
+        );
+        assert_eq!(count(part, "diff"), diffs + i + 1);
+        assert_eq!(count(part, "fetch"), fetches + 4 + i * 2);
+        assert_eq!(batches(), 3);
+    }
+    let old = read(part, w, query("ring", false, Some(&head[..12]), &[])).unwrap();
+    assert!(old.ends_with("\npub fn ring() {}\n"));
+    assert_eq!(count(part, "fetch"), fetches + 6);
+    let bad = FunctionHead::Branch("quiet:main".into());
+    assert!(touched_functions(Arc::clone(&copies), &project, &bad, &[]).is_err());
+    assert_eq!(count(part, "fetch"), fetches + 6);
+    assert!(read(part, w, query("ring", false, Some(&"f".repeat(40)), &[])).is_err());
+    assert_eq!(count(part, "fetch"), fetches + 7);
+
+    let shifts = "fn start() { day() }\nfn start() { night() }\nfn stay() {}\n";
+    let reordered = "fn start() { night() }\nfn start() { noon() }\n\
+                     fn start() { day() }\nfn stay() {}\n";
+    let later = origin.import(&[
+        (
+            Some(main),
+            &[("shifts.rs", shifts)],
+            "Shifts",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[
+                ("shifts.rs", reordered),
+                ("lamp.js", "export function light() {}\n"),
+                ("src/bell.rs", REMOVED),
+            ],
+            "Replace the bell",
+            "refs/heads/lamps",
+        ),
+    ]);
+    let tip = FunctionHead::Branch("lamps".into());
+    let result = touched_functions(Arc::clone(&copies), &project, &tip, &[]).unwrap();
+    assert_eq!(result.base, later[0]);
+    assert_eq!(result.head, later[1]);
+    assert_eq!(
+        result.changes,
+        [
+            FunctionChange {
+                path: "lamp.js".into(),
+                name: "light".into(),
+                before: None,
+                after: Some(1..=1)
+            },
+            FunctionChange {
+                path: "shifts.rs".into(),
+                name: "start".into(),
+                before: None,
+                after: Some(2..=2)
+            },
+            FunctionChange {
+                path: "src/bell.rs".into(),
+                name: "ring".into(),
+                before: Some(1..=5),
+                after: None
+            },
+        ]
+    );
+    let hidden = touched_functions(
+        Arc::clone(&copies),
+        &project,
+        &tip,
+        &["src/".into(), "lamp.js".into()],
+    )
+    .unwrap();
+    assert_eq!(hidden.changes, &result.changes[1..2]);
+    assert_eq!(count(part, "clone"), 1);
 }
 
 fn readers_share_one_copy_a_second_read_clones_nothing_and_it_has_no_working_tree(s: &mut Shared) {

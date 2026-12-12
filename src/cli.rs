@@ -60,6 +60,9 @@ temet-work show PROJECT PATH [--at ISSUE|COMMIT]
 temet-work search PROJECT PATTERN [--at ISSUE|COMMIT]
                                             each line matching PATTERN (a regular expression,
                                             as grep -E) as path:line:text, at the same points
+temet-work code PROJECT NAME|FILE:LINE [--callers] [--at COMMIT]
+                                            a whole Rust or JavaScript function or its callers
+                                            at the default branch's head or a commit
 temet-work ci ISSUE [--json]                each check of the issue's pull requests, and the
                                             output of each failing one
 temet-work plan ISSUE FILE                  a refiner's plan, as YAML; FILE - reads it from standard input
@@ -192,7 +195,7 @@ temet-work unset TARGET [--role ROLE] KEY [--expect VERSION|--force]
 temet-work settings TARGET [--role ROLE]    every setting in effect there, and the level that set it
 temet-work mcp [--allow read|act]           the same views and commands as MCP tools, for agents;
                                             read (the default) offers status, issue, closed,
-                                            screen, settings, change, show, search and ci
+                                            screen, settings, change, show, search, code and ci
 temet-work parts                            the parts in this build
 temet-work add FOLDER|REPOSITORY [--path P] [--id ID] [--authors N|main] [--group G]
            [--does STAGES] [--agent A] [--runtime R] [--model M] [--effort E] [--no-group] [--print]
@@ -656,12 +659,10 @@ fn choose(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// Reads `change ISSUE [PROJECT] [--by-commit]`, `ci ISSUE`, `show PROJECT [PATH]
-/// [--at ISSUE|COMMIT]` and `search PROJECT PATTERN [--at ISSUE|COMMIT]`, which read
-/// code and change nothing; `None` for any other command.
+/// Reads the command line for a code-host read, or returns `None` for another command.
 fn reads_code(args: &[String]) -> Option<Result<Command, String>> {
     let name = args.first()?.as_str();
-    if !matches!(name, "change" | "ci" | "show" | "search") {
+    if !matches!(name, "change" | "ci" | "show" | "search" | "code") {
         return None;
     }
     Some(read_code(name, args))
@@ -711,6 +712,28 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
                 json,
                 issue: issue(rest.first())?,
             })
+        }
+        "code" => {
+            for flag in ["--at", "--callers"] {
+                if rest.iter().filter(|a| *a == flag).count() > 1 {
+                    return Err(format!("{flag} is given twice"));
+                }
+            }
+            let (rest, at) = take(rest, "--at")?;
+            let callers = rest.iter().any(|a| a == "--callers");
+            let words: Vec<_> = rest.iter().filter(|a| *a != "--callers").collect();
+            let [project, query] = words.as_slice() else {
+                return Err(format!("code needs PROJECT NAME|FILE:LINE\n\n{USAGE}"));
+            };
+            if let Some(flag) = words.iter().find(|a| a.starts_with("--")) {
+                return Err(format!("unknown code option {flag}"));
+            }
+            Command::code(
+                ProjectId::new(project.as_str()),
+                query.to_string(),
+                callers,
+                at,
+            )
         }
         _ => {
             let (rest, at) = take(rest, "--at")?;
@@ -1442,7 +1465,6 @@ pub(crate) mod tests {
             thread_reuses_the_paginated_timeline_command_and_cache_key,
             experiment_start_reads_its_variant_and_experiments_reads_nothing,
             scores_reads_its_grouping_and_start_day,
-            change_show_search_and_ci_read_their_issue_project_and_point,
             the_analysts_commands_and_the_step_and_text_reads_become_their_commands,
             json_asks_for_data_and_is_refused_on_commands_without_a_data_form,
             refuses_a_bad_issue_or_command_with_how_to_call_it,
@@ -1453,6 +1475,7 @@ pub(crate) mod tests {
     #[test]
     fn each_command_reads_its_arguments_into_its_request() {
         cases![
+            code_host_reads_accept_their_selectors_and_options,
             move_passes_the_stage_name_to_the_daemon,
             refine_reads_its_title_checks_proofs_and_send_in_one_command,
             hold_and_resume_are_read_with_no_arguments,
@@ -1625,7 +1648,7 @@ pub(crate) mod tests {
         assert!(read(&["scores", "watch#12"]).is_err());
     }
 
-    fn change_show_search_and_ci_read_their_issue_project_and_point() {
+    fn code_host_reads_accept_their_selectors_and_options() {
         let line = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let read = |words: &[&str]| request(&line(words), None, no_files).map(|r| r.command);
         assert_eq!(
@@ -1680,7 +1703,44 @@ pub(crate) mod tests {
                 hide: Vec::new(),
             })
         );
+        for (extra, query, callers, at) in [
+            (&[][..], "Watch::report", false, None),
+            (
+                &["--callers", "--at", "deaf"][..],
+                "src/watch.rs:4",
+                true,
+                Some("deaf"),
+            ),
+        ] {
+            let mut args = vec!["code", "watch", query];
+            args.extend_from_slice(extra);
+            assert_eq!(
+                read(&args),
+                Ok(Command::Code {
+                    project: ProjectId::new("watch"),
+                    query: query.into(),
+                    callers,
+                    at: at.map(String::from),
+                    hide: Vec::new()
+                })
+            );
+        }
         for (words, refused) in [
+            (&["code", "watch"][..], "PROJECT"),
+            (&["code", "watch", "src/rota.rs:0"][..], "positive"),
+            (
+                &["code", "watch", "ring", "--at", "watch#12"][..],
+                "hexadecimal",
+            ),
+            (&["code", "watch", "ring", "--at"][..], "--at needs a value"),
+            (
+                &["code", "watch", "--unavailable"][..],
+                "unknown code option",
+            ),
+            (
+                &["code", "watch", "ring", "--callers", "--callers"][..],
+                "given twice",
+            ),
             (&["change"][..], "missing ISSUE"),
             (&["change", "watch"][..], "watch is not an issue"),
             (&["change", "watch#12", "a", "b"][..], "at most one PROJECT"),

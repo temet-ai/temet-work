@@ -3,7 +3,7 @@
 //! later reads fetch the head they read, or nothing for a commit it holds.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -40,6 +40,7 @@ pub enum Point {
 #[derive(Debug)]
 pub struct Copies {
     root: PathBuf,
+    indexes: Mutex<crate::functions::Cache>,
     locks: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>,
     /// The arguments of every git command run, in order, so a test can count
     /// the clones and fetches.
@@ -82,6 +83,7 @@ impl Copies {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            indexes: Mutex::default(),
             locks: Mutex::new(BTreeMap::new()),
             ran: Arc::default(),
         }
@@ -135,6 +137,17 @@ impl Copies {
 
     /// Runs git with `args`, in `dir` when given, stopped after `within`.
     fn git(&self, dir: Option<&Path>, args: &[&str], within: Duration) -> Result<Ran, String> {
+        self.run_git(dir, args, within, None, usize::MAX)
+    }
+
+    fn run_git(
+        &self,
+        dir: Option<&Path>,
+        args: &[&str],
+        within: Duration,
+        input: Option<Vec<u8>>,
+        limit: usize,
+    ) -> Result<Ran, String> {
         if let Ok(mut ran) = self.ran.lock() {
             ran.push(args.iter().map(ToString::to_string).collect());
         }
@@ -154,21 +167,35 @@ impl Copies {
         cmd.args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("cannot run git: {e}"))?;
-        let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let writer = child
+            .stdin
+            .take()
+            .zip(input)
+            .map(|(mut pipe, bytes)| std::thread::spawn(move || pipe.write_all(&bytes)));
+        let drain = |pipe: Option<Box<dyn std::io::Read + Send>>, cap: usize| {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
-                if let Some(mut p) = pipe {
-                    let _ = p.read_to_end(&mut bytes);
+                if let Some(p) = pipe {
+                    p.take(cap.saturating_add(1) as u64)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| format!("git output: {e}"))?;
                 }
-                bytes
+                if bytes.len() > cap {
+                    return Err(format!("git output exceeds the limit of {cap} bytes"));
+                }
+                Ok(bytes)
             })
         };
-        let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-        let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+        let out = drain(child.stdout.take().map(|p| Box::new(p) as _), limit);
+        let err = drain(child.stderr.take().map(|p| Box::new(p) as _), usize::MAX);
         if !exited_within(&child, within) {
             let _ = child.kill();
             let _ = child.wait();
@@ -179,8 +206,14 @@ impl Copies {
             ));
         }
         let status = child.wait().map_err(|e| format!("git: {e}"))?;
-        let out = out.join().unwrap_or_default();
-        let err = String::from_utf8_lossy(&err.join().unwrap_or_default())
+        let out = out.join().map_err(|_| "git output thread stopped")??;
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .map_err(|_| "git input thread stopped")?
+                .map_err(|e| format!("git input: {e}"))?;
+        }
+        let err = String::from_utf8_lossy(&err.join().map_err(|_| "git error thread stopped")??)
             .trim()
             .to_string();
         Ok(Ran {
@@ -292,7 +325,7 @@ impl Copy<'_> {
                     .ok_or_else(|| format!("{what} has no pull request {number} to read"))
             }
             Point::Commit(id) => {
-                if id.len() < 4 || id.len() > 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+                if !temet_work_core::At::commit_id(id) {
                     return Err(format!(
                         "{id} is not a commit id: give its hexadecimal id or at least its first 4 \
                          characters, an issue as project#key for its pull request's head, or \
@@ -307,6 +340,38 @@ impl Copy<'_> {
                     .ok_or_else(|| format!("{what} has no commit {id}"))
             }
         }
+    }
+
+    pub(crate) fn function_index(
+        &self,
+        commit: &str,
+    ) -> Result<Arc<crate::functions::Index>, String> {
+        crate::functions::cached(&self.copies.indexes, &self.dir, commit, |limit| {
+            crate::functions::build(self, commit, limit)
+        })
+    }
+
+    pub(crate) fn branch(&self, name: &str) -> Result<String, String> {
+        let from = format!("refs/heads/{name}");
+        if name.starts_with('-') || self.read(&["check-ref-format", &from]).is_err() {
+            return Err(format!("{name} is not a branch name"));
+        }
+        let to = "refs/temet-work/branch-read";
+        self.fetch(&format!("+{from}:{to}"))?;
+        self.commit(to)?
+            .ok_or_else(|| format!("no branch {name} to read"))
+    }
+
+    pub(crate) fn bounded_read(
+        &self,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        limit: usize,
+    ) -> Result<Vec<u8>, String> {
+        let ran = self
+            .copies
+            .run_git(Some(&self.dir), args, READ_WITHIN, input, limit)?;
+        if ran.ok { Ok(ran.out) } else { Err(ran.err) }
     }
 
     /// Runs git in the copy for a read, and gives what it printed; an error with

@@ -17,6 +17,7 @@ use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Pa
 
 pub mod channel;
 pub mod copy;
+mod functions;
 mod handover;
 pub mod read;
 pub mod share;
@@ -2453,6 +2454,22 @@ impl CodeHosts {
                     let repo = repo_of(&route, &project)?;
                     let point = aim.point(&route.0);
                     read::search(copies, repo, pattern, point, words, hide)
+                })))
+            }
+            Command::Code {
+                project,
+                query,
+                callers,
+                at,
+                hide,
+            } => {
+                let route = self.host_for(world, project)?;
+                let copies = self.shared_copies()?;
+                let (project, query, hide) = (project.clone(), query.clone(), hide.clone());
+                let (callers, at) = (*callers, at.clone());
+                Ok(Answer::Later(Box::new(move || {
+                    let repo = repo_of(&route, &project)?;
+                    read::code(copies, repo, query, callers, at, hide)
                 })))
             }
             Command::Ci { issue, json } => {

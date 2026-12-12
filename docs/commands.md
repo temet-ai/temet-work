@@ -42,6 +42,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work change ISSUE [PROJECT] [--by-commit]` | anyone: each open pull request of the issue whole, read from the code host without a checkout (see "Reading code and CI") | any |
 | `temet-work show PROJECT PATH [--at ISSUE\|COMMIT]` | anyone: a file of the project's repository, or a folder's entries, at the default branch's head, at the issue's pull request head, or at a commit | any |
 | `temet-work search PROJECT PATTERN [--at ISSUE\|COMMIT]` | anyone: each line of the repository's files at that point that matches PATTERN, as `path:line:text` | any |
+| `temet-work code PROJECT NAME\|FILE:LINE [--callers] [--at COMMIT]` | Anyone can read a Rust or JavaScript function or find calls to it. | any |
 | `temet-work ci ISSUE` | anyone: each check of the issue's pull requests with its state, and the output of each failing one | any |
 | `temet-work plan ISSUE FILE` | only the refiner working on ISSUE, with the plan as YAML; `-` reads it from standard input | refining |
 | `temet-work ready ISSUE PULL`, or `ready ISSUE REPO=PULL ...`, with `--reply TEXT` for each point of the block it answers | only the author working on ISSUE, once the pull requests are open and the plan's checks hold; `PULL` is a number, needed the first time, and again in a repository where a person closed the pull request on record without merging, since a read in review or the merge then drops it; an issue that changes several repositories names each as `REPO=PULL`. The first ready after a block (from the review, or from an arbiter's fix ruling, where the replies answer the reviewer's last block) carries one `--reply` for each of the block's points, in their order: what the author did about it, or why not. A ready without exactly one reply for each point is refused, and the refusal lists the points and the form to use; any other ready takes no `--reply`. Each reply is kept on its point and shown with it by `temet-work issue` and `status --json`. A ready that starts a review round sets each of the plan's checks to running, since the author reports that every check holds, and the round's reviewer starts once CI has passed on the change; after a person's overturn has waived the review, the checks keep their state. A ready naming a pull request not on record, as after one is closed, ends that waiver and asks for the review again. Before it counts, the daemon reads the change of each pull request the issue has open once it does (those it names, and those on record that have not merged) from the code host's copy, as `change` does, and refuses the ready when any adds, edits or removes a file under `.temet-work/`, naming each such file: only a person changes a project's configuration. The daemon answers other requests while it reads (`docs/configuration.md`, "The project file"). A ready while the issue is in review is refused with what to do instead: push the fix to the pull request and tell the reviewer, which judges the new head in the same round once its checks pass ("Messages between an issue's agents") | working, or fixing |
@@ -105,7 +106,7 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
   there to do. To get a stuck agent moving, a person rules or changes settings with `set`
   and `unset`.
 - `status` (with or without `--json`), `issue`, `closed`, `screen`, `change`, `show`,
-  `search`, `ci`, `settings`, `experiments`, `offerings`, `steps` and `text` are open to
+  `search`, `code`, `ci`, `settings`, `experiments`, `offerings`, `steps` and `text` are open to
   anyone and change nothing, but an analyst is refused the holdout, the hidden tests and the
   scorers in them (see "The analyst and its offerings"). `set` and `unset` keep their own
   rule, in the table.
@@ -485,12 +486,17 @@ lease news are sent to `watch` followers only. Command progress goes to both wat
 
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
-`status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`,
-`scores`, `experiments`, `change`, `show`, `search` and `ci`, each answering with its
+`status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `thread`, `decisions`, `notes`,
+`scores`, `experiments`, `offerings`, `steps`, `text`, `runs`, `change`, `show`, `search`,
+`code` and `ci`, each answering with its
 command's text; `act` adds `note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`,
 `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`,
 `assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's
 level is not listed, and calling it is refused.
+
+For example, call `code` with `{"project":"watch","query":"src/bell.rs:14","callers":true}`
+to list calls to the function at that line. Omit `callers` to read the function.
+Add `"at":"1a2b3c4d"` to read a particular commit.
 
 `temet-work parts` prints the version and the parts compiled in, without asking the
 daemon.
@@ -514,7 +520,7 @@ none for it.
 
 ## Reading code and CI
 
-`change`, `show`, `search` and `ci` give anyone, a person, any agent or the window, the
+`change`, `show`, `search`, `code` and `ci` give anyone, a person, any agent or the window, the
 context of an issue without a checkout or a build: each is one request on the daemon's
 socket, and it changes nothing. As JSON, with an issue written
 `{"project":"watch","key":"12"}`:
@@ -523,10 +529,11 @@ socket, and it changes nothing. As JSON, with an issue written
 {"command":"change","issue":{"project":"watch","key":"12"},"by_commit":true}
 {"command":"show","project":"watch","path":"src/rota.rs","at":{"issue":{"project":"watch","key":"12"}}}
 {"command":"search","project":"watch","pattern":"fn rota","at":{"commit":"1a2b3c4d"}}
+{"command":"code","project":"watch","query":"ring","callers":true,"at":"1a2b3c4d"}
 {"command":"ci","issue":{"project":"watch","key":"12"}}
 ```
 
-`project` on `change` and `at` on `show` and `search` may be left out. A refusal says why, and
+`project` on `change` and `at` on `show`, `search` and `code` may be left out. A refusal says why, and
 the command line exits 1 on it.
 
 - `change ISSUE [PROJECT]` prints each open pull request of the issue, in the order its
@@ -547,6 +554,17 @@ the command line exits 1 on it.
   that matches PATTERN, an extended regular expression as `grep -E` takes it, as
   `path:line:text`. It prints at most 1,000 lines, then a line counting the rest. When
   nothing matches it says so. The words after PROJECT make the pattern.
+- `code PROJECT NAME|FILE:LINE [--callers] [--at COMMIT]` prints a whole Rust or
+  JavaScript function with its path, inclusive line range, name and commit. It reads
+  the default branch's current head unless you give a hexadecimal commit id of at
+  least four characters. If several definitions share a name, the reply lists their
+  locations. Give a qualified name such as `Watch::report` or `Bell.report`, or use
+  `src/bell.rs:14` to select the innermost function on that line. Lines start at one.
+  With `--callers`, either selector lists calls by path, line, byte column and enclosing
+  function. Calls match the final name across types and files. Passing a function as
+  a value does not count. If there are no visible calls, the reply says so.
+  The daemon indexes `.rs`, `.js` and `.mjs` files on demand. If any of those files
+  exceeds 8 MiB, the read fails.
 - `ci ISSUE` prints each of the issue's pull requests with each of its checks and the
   check's state: `passed`, `failed`, `running`, `waiting`, `skipped` or `cancelled`.
   After them comes the output of each failing check's failed steps, whole: on GitHub the
@@ -555,7 +573,7 @@ the command line exits 1 on it.
   check the code host keeps no log of, such as one an outside app reports, prints its
   summary and web address instead.
 
-`change`, `show` and `search` read the code-host part's one copy of the repository,
+`change`, `show`, `search` and `code` read the code-host part's one copy of the repository,
 kept beside the event log (`docs/privacy.md`), so readers of one repository share it and
 none makes a checkout. A read at a head fetches that head first, so it shows a commit
 pushed just before it. A read at a commit the copy already holds fetches nothing. These
@@ -1921,7 +1939,7 @@ whose start failed, or was lost to a restart, is started again while its analysi
 Its brief names the score group, why the analysis started, the read's figures for it and the
 budget. It reads through temet-work alone: `scores`, `issue`, `notes` and `steps ISSUE` for the
 stage's issues and steps, `text PROJECT KEY` for a file of a step's corpus manifest, `cases
-PROJECT` and `cases PROJECT --case KEY` for the working set, and `show` and `search` for code.
+PROJECT` and `cases PROJECT --case KEY` for the working set, and `show`, `search` and `code` for code.
 
 It may not read the holdout, the hidden tests or the scorers. The daemon refuses an
 analyst's:
@@ -1935,7 +1953,8 @@ analyst's:
 
 The refusal names what was refused: `analyst-1 is the analyst, which may not read watch#12, a
 holdout case's issue: the holdout, the hidden tests and the scorers are kept from it`. Its
-`search` leaves out the lines of those paths, its `change` leaves out their diff, its `cases
+`search` leaves out the lines of those paths, its `code` leaves out their definitions and
+call sites, its `change` leaves out their diff, its `cases
 --case KEY` of a working-set case leaves out the case's hidden tests and their diff, and its
 `scores`, notes search and a project's `steps` leave out the holdout's issues. The scorers are
 the code that scores steps, issues and replays, splits and judges eval cases, and judges
