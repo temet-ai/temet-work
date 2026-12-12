@@ -108,6 +108,8 @@ impl World {
             | E::AuthorRenewed { issue: i, .. }
             | E::ChecksFinished { issue: i, .. }
             | E::MainRecovered { issue: i, .. }
+            | E::MergeCheckRan { issue: i, .. }
+            | E::MainMovedBeforeMerge { issue: i, .. }
             | E::Merged { issue: i, .. }
             | E::Deployed { issue: i }
             | E::Verified { issue: i, .. }

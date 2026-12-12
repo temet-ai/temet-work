@@ -159,6 +159,8 @@ pub struct World {
     pub log: Option<String>,
     /// Projects by id.
     pub projects: BTreeMap<ProjectId, Project>,
+    /// Merge commands indexed from the projects' stage files.
+    pub merge_commands: BTreeMap<ProjectId, crate::flow::Run>,
     /// Areas by id.
     pub areas: BTreeMap<ProjectId, Area>,
     /// Issues by id.
@@ -566,7 +568,10 @@ impl World {
         self.note_limit(before, Some(at_ms));
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
-        if matches!(event, Event::AfterMergeRan { .. }) {
+        if matches!(
+            event,
+            Event::AfterMergeRan { .. } | Event::MergeCheckRan { passed: false, .. }
+        ) {
             for note in self.notes.values_mut().filter(|n| n.at == self.applied) {
                 note.at_ms = at_ms;
             }
@@ -841,6 +846,7 @@ impl World {
                         repo: String::new(),
                         leaving: false,
                         listed: Default::default(),
+                        merge_check: None,
                         after_merge: Default::default(),
                     });
                 p.tracker = tracker.clone();
@@ -1776,13 +1782,9 @@ impl World {
                     }
                 }
                 let person = self.person_merges(issue);
-                let arbiters = self.stop(issue, &[Role::Arbiter]);
-                let round = self.issues.get(issue).map_or(0, |i| i.round);
-                let failed_again = self.failed_again(issue, round, "CI failed", false);
-                let at = self.applied;
                 if let Some(i) = self.issues.get_mut(issue) {
                     match i.stage {
-                        Stage::InReview { round } | Stage::Arbitration { round } => {
+                        Stage::InReview { .. } | Stage::Arbitration { .. } => {
                             i.checks_ok = Some(*passed);
                             if *passed {
                                 Self::try_merge(i, person, &mut out);
@@ -1804,23 +1806,7 @@ impl World {
                                         .map(|c| format!("CI check {c} failed"))
                                         .collect()
                                 };
-                                if matches!(i.stage, Stage::InReview { .. })
-                                    && !i.revised_from.is_empty()
-                                {
-                                    i.fix.clone_from(&points);
-                                    i.told = false;
-                                    i.tells_from = at;
-                                    out.push(Effect::RequestFix {
-                                        issue: issue.clone(),
-                                        points,
-                                    });
-                                    Self::step_up(i, failed_again, &mut out);
-                                } else {
-                                    i.review_ok = false;
-                                    i.settle_approvals(Outcome::SentBack);
-                                    Self::send_back(i, round, points, true, arbiters, &mut out);
-                                    Self::step_up(i, failed_again, &mut out);
-                                }
+                                self.check_failed(issue, points, "CI failed", &mut out);
                             }
                         }
                         _ => {}
@@ -2050,6 +2036,61 @@ impl World {
                         crate::experiment::State::Reverted
                     };
                     e.result = Some((**result).clone());
+                }
+            }
+            Event::MergeCheckRan {
+                issue,
+                repo,
+                head,
+                main,
+                passed,
+                tail,
+            } => {
+                if let Some(check) = self
+                    .projects
+                    .get_mut(repo)
+                    .and_then(|p| p.merge_check.as_mut())
+                    && check.issue == *issue
+                    && check.head == *head
+                    && check.main.is_none()
+                    && self.issues.get(issue).is_some_and(|i| {
+                        i.stage == Stage::Merging && i.heads.get(repo) == Some(head)
+                    })
+                {
+                    if *passed {
+                        check.main = Some(main.clone());
+                        out.push(Effect::Merge {
+                            issue: issue.clone(),
+                        });
+                    } else {
+                        let point = format!(
+                            "merge check `{}` failed in {repo} on {head} merged onto {main}",
+                            self.merge_commands[repo].command
+                        );
+                        self.command_result(
+                            issue,
+                            repo,
+                            head,
+                            &format!("merge-check:{main}"),
+                            format!("{point}\n{}", crate::tests_changed::tail(tail)),
+                        );
+                        self.check_failed(issue, vec![point], "merge check failed", &mut out);
+                    }
+                }
+            }
+            Event::MainMovedBeforeMerge { issue, repo, main } => {
+                if let Some(check) = self
+                    .projects
+                    .get_mut(repo)
+                    .and_then(|p| p.merge_check.as_mut())
+                    && check.issue == *issue
+                    && check.main.as_ref().is_some_and(|m| m != main)
+                {
+                    check.main = None;
+                    out.push(Effect::RunMergeCheck {
+                        issue: issue.clone(),
+                        repo: repo.clone(),
+                    });
                 }
             }
             Event::AfterMergeRan {
@@ -2591,6 +2632,7 @@ impl World {
         ) {
             self.finish_pieces(&mut out);
         }
+        self.settle_merge_checks(&mut out);
         self.record_probe_start(event);
         self.bind_quota_probe(event);
         self.settle_slots();
@@ -2842,6 +2884,7 @@ impl World {
             self.stopped_issues
                 .retain(|id, _| id.project != p || self.issues.contains_key(id));
             self.project_files.remove(&p);
+            self.merge_commands.remove(&p);
             self.ignored_keys.remove(&p);
         }
         out.retain(|_| true);
@@ -3149,7 +3192,7 @@ impl World {
                 });
             }
             let id = i.id.clone();
-            let finishing = match i.stage {
+            match i.stage {
                 Stage::Merging
                     if !i.after_merge.is_empty()
                         && self
@@ -3162,12 +3205,11 @@ impl World {
                 Stage::Merging if self.person_merges(&id) => {
                     continue;
                 }
-                Stage::Merging => Some(Effect::Merge { issue: id }),
-                _ => None,
-            };
-            if let Some(effect) = finishing {
-                out.start.push(effect);
-                continue;
+                Stage::Merging => {
+                    out.start.extend(self.merge_action(i));
+                    continue;
+                }
+                _ => {}
             }
             let Some(group) = i.group.clone() else {
                 continue;
@@ -3715,6 +3757,33 @@ impl World {
         });
     }
 
+    fn check_failed(
+        &mut self,
+        issue: &IssueId,
+        points: Vec<String>,
+        reason: &str,
+        out: &mut Vec<Effect>,
+    ) {
+        let arbiters = self.stop(issue, &[Role::Arbiter]);
+        let round = self.issues[issue].round;
+        let step = self.failed_again(issue, round, reason, false);
+        let i = self.issues.get_mut(issue).expect("checked issue");
+        if matches!(i.stage, Stage::InReview { .. }) && !i.revised_from.is_empty() {
+            i.fix.clone_from(&points);
+            i.told = false;
+            i.tells_from = self.applied;
+            out.push(Effect::RequestFix {
+                issue: issue.clone(),
+                points,
+            });
+        } else {
+            i.review_ok = false;
+            i.settle_approvals(Outcome::SentBack);
+            Self::send_back(i, round, points, true, arbiters, out);
+        }
+        Self::step_up(i, step, out);
+    }
+
     /// What a person's overturn of an arbiter's ruling does to its issue, and
     /// whether it sent the issue back to its author. Once the issue has merged
     /// nothing changes: the loop cannot undo a merge.
@@ -4008,6 +4077,7 @@ impl World {
             | Effect::RequestFix { issue, .. }
             | Effect::StartReview { issue, .. }
             | Effect::RunBugTest { issue, .. }
+            | Effect::RunMergeCheck { issue, .. }
             | Effect::Merge { issue } => self.issues.get(issue).is_some_and(|i| self.paused(i)),
             _ => false,
         }

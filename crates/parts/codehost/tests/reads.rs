@@ -2285,3 +2285,77 @@ fn a_replaced_authors_pull_request_is_read_once_per_replacement_and_a_failure_sa
         "{events:?}"
     );
 }
+
+#[test]
+fn main_moved_after_the_merge_check_so_the_host_gets_no_merge_request() {
+    let dir = scratch("main-moved");
+    let origin = configured(&dir);
+    let head = git(&origin.bare, &["rev-parse", "refs/pull/59/head"]);
+    let old = git(&origin.bare, &["rev-parse", "HEAD"]);
+    let main = origin.commit(
+        Some(&old),
+        &[("README.md", "The City Watch\n")],
+        "The two watches join",
+        "refs/heads/main",
+    );
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", &head)));
+    let merged = Arc::clone(&host.merged_numbers);
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let issue = watch_12();
+    let repo = watch_project();
+    let i = w.issues.get_mut(&issue).unwrap();
+    i.stage = Stage::Merging;
+    i.pulls.insert(repo.clone(), "59".into());
+    i.heads.insert(repo.clone(), head.clone());
+    w.apply(&Event::ProjectFileRead {
+        project: repo.clone(),
+        commit: old.clone(),
+        text: None,
+        briefs: [(
+            temet_work_core::flow::FILE.into(),
+            "[[stage]]\nname='merge'\nmerge=true\ncheck='make check'".into(),
+        )]
+        .into(),
+    });
+    let passed = |main| Event::MergeCheckRan {
+        issue: issue.clone(),
+        repo: repo.clone(),
+        head: head.clone(),
+        main,
+        passed: true,
+        tail: String::new(),
+    };
+    let merge = Effect::Merge {
+        issue: issue.clone(),
+    };
+    assert_eq!(w.apply(&passed(old)), std::slice::from_ref(&merge));
+    let moved = Event::MainMovedBeforeMerge {
+        issue: issue.clone(),
+        repo: repo.clone(),
+        main: main.clone(),
+    };
+    assert_eq!(
+        carry_out_here(&mut part, &merge, &w, 0),
+        Outcome::Done {
+            events: vec![moved.clone()],
+            effects: vec![],
+        }
+    );
+    assert_eq!(merged.lock().unwrap().len(), 0);
+    w.apply(&moved);
+    assert_eq!(carry_out_here(&mut part, &merge, &w, 1), Outcome::done());
+    assert_eq!(merged.lock().unwrap().len(), 0);
+    w.apply(&passed(main));
+    assert!(
+        matches!(carry_out_here(&mut part, &merge, &w, 2), Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::Merged { .. }]))
+    );
+    assert_eq!(merged.lock().unwrap().len(), 1);
+}

@@ -581,6 +581,8 @@ fn under(path: &str, folder: &str) -> bool {
 /// What a pull request's change does under a folder, as read at one commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TouchedAt {
+    /// The default branch head used to find the merge base.
+    pub main: String,
     /// The commit at the pull request's head when it was read.
     pub head: String,
     /// Where its branch left the default branch: the merge base of the two.
@@ -636,6 +638,7 @@ pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedA
             found.push((path.to_string(), touch));
         }
         Ok(TouchedAt {
+            main,
             head,
             base,
             files: found,

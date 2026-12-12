@@ -500,6 +500,7 @@ impl World {
         let World {
             log: _,
             projects: _,
+            merge_commands: _,
             areas: _,
             issues: _,
             groups: _,
@@ -924,6 +925,10 @@ impl World {
         w.activity = Activity::restore(as_of, tracks);
         w.index_leases();
         w.index_client_leases();
+        for project in w.projects.keys().cloned().collect::<Vec<_>>() {
+            w.index_merge_command(&project);
+        }
+        w.settle_merge_checks(&mut Vec::new());
         w
     }
 }

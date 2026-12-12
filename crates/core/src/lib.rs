@@ -34,6 +34,7 @@ pub mod links;
 mod loop_steps;
 pub mod machine;
 mod main_red;
+pub mod merge_check;
 pub mod milestone_run;
 pub mod model;
 mod moves;
