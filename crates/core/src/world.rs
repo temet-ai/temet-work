@@ -1602,13 +1602,8 @@ impl World {
                         }
                         i.closed.remove(&repo);
                     }
-                    let round = match i.stage {
-                        Stage::Working => Some(1),
-                        Stage::Fixing { round } if i.fix_keeps_round => Some(round),
-                        Stage::Fixing { round } => Some(round.saturating_add(1)),
-                        _ => None,
-                    };
-                    if let Some(round) = round {
+                    if matches!(i.stage, Stage::Working | Stage::Fixing { .. }) {
+                        let round = i.next_round();
                         i.stage = Stage::InReview { round };
                         i.round = round;
                         i.review_ok = i.review_waived || !reviewed;
@@ -2657,7 +2652,7 @@ impl World {
                 .map(Self::switch_back),
         );
         self.settle_slots();
-        let placed = self.place();
+        let placed = self.place_agents();
         out.extend(
             placed
                 .into_iter()
@@ -4344,7 +4339,7 @@ impl World {
     /// Takes new issues for refining and starts authors on ready ones; none
     /// while the daemon is held, and none on an issue a person stopped an agent
     /// of ([`World::stopped_by`]).
-    fn place(&mut self) -> Vec<Effect> {
+    fn place_agents(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.held {
             return out;

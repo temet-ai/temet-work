@@ -393,7 +393,7 @@ mod tests {
             Command::Resume,
             Command::Move {
                 issue: issue.clone(),
-                stage: crate::view::StageWord::New,
+                stage: "new".into(),
             },
             Command::Overturn {
                 decision: crate::ids::DecisionId(1),

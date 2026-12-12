@@ -166,9 +166,10 @@ pub fn running(mut view: View) -> View {
             if !i.agents.contains(&agent) {
                 i.agents.push(agent);
             }
-            if id.starts_with("refiner") && i.stage == StageWord::New {
-                i.stage = StageWord::Refining;
-                i.stage_text = "refining".into();
+            if id.starts_with("refiner") && i.loop_word() == StageWord::New {
+                i.loop_word = StageWord::Refining;
+                i.stage = "plan".into();
+                i.stage_text = "plan, round 1".into();
                 i.group = Some(group.clone());
                 i.updated_ms = Some(NOW_MS);
             }
@@ -518,8 +519,9 @@ pub fn pane_project_view() -> ProjectView {
         tokens: 24_300,
         cost_cents: Some(84),
     }];
-    issue.stage = StageWord::InReview;
-    issue.stage_text = "in review".into();
+    issue.loop_word = StageWord::InReview;
+    issue.stage = "review".into();
+    issue.stage_text = format!("review, round {}", issue.round);
     issue.checks = [
         (
             "Each lamp is lit before dusk",

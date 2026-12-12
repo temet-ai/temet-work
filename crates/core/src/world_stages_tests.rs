@@ -241,6 +241,10 @@ impl Run {
             self.w.issues[&rota(key)].stage,
             Stage::Arbitration { round: 1 }
         );
+        assert_eq!(
+            crate::text::issue_stage(&self.w, &self.w.issues[&rota(key)]),
+            "review, round 1, with the arbiter"
+        );
         let arbiter = self
             .w
             .running(&rota(key), Role::Arbiter)

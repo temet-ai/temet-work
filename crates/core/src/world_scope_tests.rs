@@ -369,7 +369,9 @@ fn an_issue_out_of_scope_is_taken_by_another_group_shown_as_out_of_scope_and_ret
     w.apply(&moved("2", "m9"));
     let status = crate::text::text(&w, &BTreeMap::new());
     assert!(
-        status.contains("\n  ankh#2  ready, out of scope  issue 2 [m9]\n"),
+        status.contains(
+            "\n  ankh#2  implement, round 1, waiting to start, out of scope  issue 2 [m9]\n"
+        ),
         "{status}"
     );
     assert!(
@@ -380,7 +382,10 @@ fn an_issue_out_of_scope_is_taken_by_another_group_shown_as_out_of_scope_and_ret
     );
     let unread = Err("not read here".into());
     let shown = crate::text::issue(&w, &issue("2"), &unread).unwrap_or_default();
-    assert!(shown.contains("\nStage: ready, out of scope\n"), "{shown}");
+    assert!(
+        shown.contains("\nStage: implement, round 1, waiting to start, out of scope\n"),
+        "{shown}"
+    );
 
     let mut w = arbitrating();
     w.apply(&started("arbiter-1", Role::Arbiter, "1"));

@@ -197,7 +197,21 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
         plan: crate::model::Plan::default(),
     });
     w.apply(&wstarted("author-1", Role::Author, "1"));
-    w.apply(&ran(Action::Run, Some(StageWord::InReview)));
+    let run = ran(Action::Run, Some(StageWord::InReview));
+    for name in ["review", "in_review"] {
+        let command = Command::RunMilestone {
+            project: pid(),
+            milestone: hog(),
+            until: Some(name.into()),
+            at_ms: None,
+        };
+        assert_eq!(
+            person(&w, &command).unwrap(),
+            std::slice::from_ref(&run),
+            "{name}"
+        );
+    }
+    w.apply(&run);
     w.apply(&Event::PullRequestReady {
         issue: wi("1"),
         pull: Some("57".into()),
@@ -232,6 +246,10 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
     assert_eq!(w.issues[&wi("1")].stage, Stage::Merging);
     assert_eq!(w.missing(), Missing::default(), "it waits after review");
     assert_eq!(run_of(&w).until, Some(StageWord::InReview));
+    assert_eq!(
+        crate::text::issue_stage(&w, &w.issues[&wi("1")]),
+        "merge, round 1, Hogswatch runs only to review"
+    );
     w.apply(&ran(Action::Run, Some(StageWord::Merging)));
     assert_eq!(w.missing().start, vec![Effect::Merge { issue: wi("1") }]);
 
@@ -329,7 +347,7 @@ fn a_milestone_command_is_a_persons_and_refused_where_it_changes_nothing() {
     let until_done = Command::RunMilestone {
         project: pid(),
         milestone: hog(),
-        until: Some(StageWord::Done),
+        until: Some("done".into()),
         at_ms: None,
     };
     let none_set = Command::CancelMilestoneAt {

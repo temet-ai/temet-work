@@ -910,7 +910,7 @@ fn a_ready_issue_out_of_scope_says_so_under_waiting() {
     assert_eq!(queued(&w), 0);
     let later = status(&w);
     assert!(
-        later.contains("  ankh#3  ready, out of scope  issue 3"),
+        later.contains("  ankh#3  implement, round 1, waiting to start, out of scope  issue 3"),
         "{later}"
     );
     assert!(

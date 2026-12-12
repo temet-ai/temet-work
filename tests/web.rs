@@ -535,7 +535,7 @@ fn commands() -> Vec<Command> {
         Command::Resume,
         Command::Move {
             issue: issue(),
-            stage: StageWord::New,
+            stage: "new".into(),
         },
         Command::Stop {
             agent: AgentId::new("author-1"),

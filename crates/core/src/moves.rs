@@ -3,11 +3,14 @@
 //! and review rounds, and what the reply says.
 
 use crate::effect::Effect;
+use crate::flow::Flow;
 use crate::ids::{IssueId, ProjectId};
 use crate::model::{Agent, AgentState, CheckState, Issue, Moved, Stage};
 use crate::text;
 use crate::view::StageWord;
 use crate::world::World;
+
+pub(crate) const TARGETS: [StageWord; 2] = [StageWord::New, StageWord::Ready];
 
 impl World {
     /// Why a person may not move `issue` to `to`; `Ok` when the move is taken.
@@ -91,12 +94,16 @@ impl World {
         ))
     }
 
-    /// The stages a person may move `issue` to, in the loop's order: each word
-    /// [`World::may_move`] takes.
-    pub fn moves_of(&self, issue: &Issue) -> Vec<StageWord> {
-        StageWord::ALL
+    /// The names a person can give to move this issue, in flow order.
+    pub fn moves_of(&self, issue: &Issue) -> Vec<String> {
+        self.move_names(issue, &self.project_flow(&issue.id.project))
+    }
+
+    pub(crate) fn move_names(&self, issue: &Issue, flow: &Flow) -> Vec<String> {
+        TARGETS
             .into_iter()
             .filter(|to| self.may_move(issue, *to).is_ok())
+            .map(|to| flow.stage_name(to).to_owned())
             .collect()
     }
 

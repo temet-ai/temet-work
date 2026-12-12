@@ -807,7 +807,6 @@ fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
     cx: &mut TestAppContext,
 ) {
     use temet_work_core::ids::IssueId;
-    use temet_work_core::view::StageWord;
 
     let why = "watch#12 is merging: the loop cannot undo a merge, so it moves no issue once its \
                merge has begun";
@@ -819,7 +818,7 @@ fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
     ]);
     let back = Command::Move {
         issue: IssueId::new("watch", "12"),
-        stage: StageWord::Ready,
+        stage: "ready".into(),
     };
     let refused = sent(cx, socket.path.clone(), back.clone());
     let seen = socket.next_seen();
@@ -845,7 +844,6 @@ fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAp
     use std::os::unix::fs::PermissionsExt;
     use temet_work_app::daemon::person_token;
     use temet_work_core::ids::IssueId;
-    use temet_work_core::view::StageWord;
 
     let folder = Folder::new();
     let file = folder.join("temet-work/person-token");
@@ -859,7 +857,7 @@ fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAp
     })]);
     let back = Command::Move {
         issue: IssueId::new("watch", "12"),
-        stage: StageWord::New,
+        stage: "new".into(),
     };
     let done = sent_as(cx, socket.path.clone(), back.clone(), person);
     let request: Request = serde_json::from_str(&socket.next_seen().request).expect("a request");
@@ -874,13 +872,12 @@ fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAp
 #[gpui::test]
 fn a_move_to_a_socket_that_does_not_answer_says_so(cx: &mut TestAppContext) {
     use temet_work_core::ids::IssueId;
-    use temet_work_core::view::StageWord;
 
     let folder = Folder::new();
     let path = folder.join("nobody.sock");
     let back = Command::Move {
         issue: IssueId::new("watch", "12"),
-        stage: StageWord::New,
+        stage: "new".into(),
     };
     let problem = sent(cx, path.clone(), back).expect_err("no daemon");
     assert_eq!(problem, Problem::NoSocket { path: path.clone() });

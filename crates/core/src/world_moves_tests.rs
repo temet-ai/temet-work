@@ -180,7 +180,10 @@ fn starts_on(effects: &[Effect], issue: &IssueId) -> bool {
 }
 
 fn move_to(issue: IssueId, stage: StageWord) -> Command {
-    Command::Move { issue, stage }
+    Command::Move {
+        issue,
+        stage: stage.name().into(),
+    }
 }
 
 fn pull_ready(pulls: &[(&str, &str)], replies: &[&str]) -> Event {
@@ -759,9 +762,7 @@ fn every_other_move_is_refused_with_its_reason_and_becomes_no_event() {
             working(&["w1"]),
             twelve(),
             StageWord::Unknown,
-            &[
-                "a stage this build knows: new, refining, ready, working, in_review, fixing, arbitration, merging, done",
-            ],
+            &["no stage unknown for move on watch#12; use plan, implement"],
         ),
     ];
     for (l, issue, to, words) in cases {
@@ -810,31 +811,51 @@ fn the_view_lists_exactly_the_moves_the_command_takes() {
         for i in l.w.issues.values() {
             let listed = l.w.moves_of(i);
             for to in &words {
-                let taken = l.w.check(None, &move_to(i.id.clone(), *to)).is_ok();
-                assert_eq!(listed.contains(to), taken, "{} to {}", i.id, to.name());
+                let by_word = l.w.check(None, &move_to(i.id.clone(), *to));
+                let name = match to {
+                    StageWord::New => "plan",
+                    StageWord::Ready => "implement",
+                    _ => to.name(),
+                };
+                assert_eq!(
+                    listed.iter().any(|s| s == name),
+                    by_word.is_ok(),
+                    "{} to {}",
+                    i.id,
+                    to.name()
+                );
+                let named = Command::Move {
+                    issue: i.id.clone(),
+                    stage: name.into(),
+                };
+                assert_eq!(l.w.check(None, &named), by_word, "{} to {name}", i.id);
             }
             if let Some(shown) = view.issues.iter().find(|v| v.id == i.id.to_string()) {
                 assert_eq!(shown.moves, listed, "{}", i.id);
+                let allowed = words
+                    .iter()
+                    .copied()
+                    .filter(|to| l.w.may_move(i, *to).is_ok());
+                assert!(shown.loop_moves().eq(allowed), "{}", i.id);
             }
         }
     }
     let moves = |l: &Logged, id: &IssueId| l.w.moves_of(&l.w.issues[id]);
-    use StageWord::{New, Ready};
     assert_eq!(
         moves(&refining(), &watch("13")),
-        [],
+        Vec::<String>::new(),
         "new, with nothing to undo"
     );
-    assert_eq!(moves(&refining(), &twelve()), [New]);
-    assert_eq!(moves(&ready(), &twelve()), [New]);
-    assert_eq!(moves(&working(&["w1"]), &twelve()), [New, Ready]);
-    assert_eq!(moves(&in_review(), &twelve()), [New, Ready]);
-    assert_eq!(moves(&fixing(), &twelve()), [New, Ready]);
-    assert_eq!(moves(&arbitration(), &twelve()), [New, Ready]);
+    assert_eq!(moves(&refining(), &twelve()), ["plan"]);
+    assert_eq!(moves(&ready(), &twelve()), ["plan"]);
+    assert_eq!(moves(&working(&["w1"]), &twelve()), ["plan", "implement"]);
+    assert_eq!(moves(&in_review(), &twelve()), ["plan", "implement"]);
+    assert_eq!(moves(&fixing(), &twelve()), ["plan", "implement"]);
+    assert_eq!(moves(&arbitration(), &twelve()), ["plan", "implement"]);
     for l in [merging(), done()] {
-        assert_eq!(moves(&l, &twelve()), []);
+        assert_eq!(moves(&l, &twelve()), Vec::<String>::new());
     }
-    assert_eq!(moves(&guild_half_merged(), &gld()), []);
+    assert_eq!(moves(&guild_half_merged(), &gld()), Vec::<String>::new());
 }
 
 #[test]
@@ -846,7 +867,7 @@ fn the_reply_says_the_new_stage_and_names_each_pull_request_left_open() {
     };
     assert_eq!(
         reply(working(&["w1"]), twelve(), StageWord::Ready),
-        "watch#12 is ready"
+        "watch#12 is at implement, round 1, waiting to start"
     );
     assert_eq!(
         reply(in_review(), twelve(), StageWord::New),
@@ -855,12 +876,15 @@ fn the_reply_says_the_new_stage_and_names_each_pull_request_left_open() {
     );
     assert_eq!(
         reply(guild_in_review(), gld(), StageWord::Ready),
-        "guild#GLD-12 is ready; the move dropped its pull requests 3 in ui and 4 in api, which \
+        "guild#GLD-12 is at implement, round 1, waiting to start; the move dropped its pull requests 3 in ui and 4 in api, which \
          are left open on the code host for you to close or reuse"
     );
     let mut l = watch_project(&["w1"]);
     l.apply(synced(twelve(), 5));
-    assert_eq!(reply(l, twelve(), StageWord::New), "watch#12 is refining");
+    assert_eq!(
+        reply(l, twelve(), StageWord::New),
+        "watch#12 is at plan, round 1"
+    );
 }
 
 #[test]

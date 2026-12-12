@@ -7,7 +7,6 @@ use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, Rul
 use temet_work_core::machine::MachineChange;
 use temet_work_core::model::{Plan, Role};
 use temet_work_core::settings::Target;
-use temet_work_core::view::StageWord;
 use temet_work_core::{At, Command, Request, Verdict};
 
 pub use temet_work_core::launch::{AGENT_VAR, SECRET_VAR};
@@ -137,18 +136,16 @@ temet-work agent set ID [runtime=R] [model=M] [effort=E]
                                             is none; an agent a group still names is refused for
                                             removal; project add is temet-work add
 temet-work milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--at TIME]
-                                            a person's: run a milestone (--until refining, working,
-                                            in_review or merging runs it up to that stage), pause it
+                                            a person's: run a milestone (--until STAGE names the
+                                            last flow stage to run), pause it
                                             (nothing new starts, agents at work go on), lift the
                                             pause, or stop it (its issues wait for a person); --at
                                             sets it for a time, hh:mm or \"yyyy-mm-dd hh:mm\" local
 temet-work milestone PROJECT MILESTONE --cancel run|pause|resume|stop
                                             a person's: take back the time set for that action
-temet-work move ISSUE STAGE                 a person's: move an issue back to new, to be refined
-                                            again, or to ready, for a new author; STAGE is one of
-                                            new, refining, ready, working, in_review, fixing,
-                                            arbitration, merging, done, and any other move is
-                                            refused with its reason
+temet-work move ISSUE STAGE                 a person's: move back to the planning or author stage
+                                            by its flow name (plan or implement by default).
+                                            The words new and ready also work.
 temet-work stop AGENT                       a person's: stop one agent's terminal; no agent starts
                                             on its issue until temet-work start ISSUE
 temet-work start ISSUE                      a person's: let agents start again on an issue whose
@@ -573,7 +570,6 @@ fn milestone_command(
         Some(t) => Some(parse_at(&t, now_ms, offset()?)?),
         None => None,
     };
-    let until = until.map(|u| StageWord::parse(&u)).transpose()?;
     if until.is_some() && action != Some(Action::Run) {
         return Err("--until goes with run only".into());
     }
@@ -1082,7 +1078,7 @@ pub fn request_in_session(
         }
         "move" => Command::Move {
             issue: issue()?,
-            stage: StageWord::parse(arg(2, "STAGE")?)?,
+            stage: arg(2, "STAGE")?.into(),
         },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
@@ -1418,7 +1414,7 @@ pub(crate) mod tests {
     #[test]
     fn each_command_reads_its_arguments_into_its_request() {
         cases![
-            move_reads_an_issue_and_one_of_the_views_stage_words,
+            move_passes_the_stage_name_to_the_daemon,
             refine_reads_its_title_checks_proofs_and_send_in_one_command,
             hold_and_resume_are_read_with_no_arguments,
             the_machine_commands_are_read_into_a_change_and_bad_words_are_refused,
@@ -1667,30 +1663,18 @@ pub(crate) mod tests {
         }
     }
 
-    fn move_reads_an_issue_and_one_of_the_views_stage_words() {
+    fn move_passes_the_stage_name_to_the_daemon() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
-        assert_eq!(
-            read("move radar#1 ready"),
-            Ok(Command::Move {
-                issue: IssueId::new("radar", "1"),
-                stage: StageWord::Ready,
-            })
-        );
-        assert_eq!(
-            read("move radar#1 in_review"),
-            Ok(Command::Move {
-                issue: IssueId::new("radar", "1"),
-                stage: StageWord::InReview,
-            })
-        );
-        assert_eq!(
-            read("move radar#1 sideways"),
-            Err(
-                "no stage sideways; the stages are new, refining, ready, working, in_review, \
-                 fixing, arbitration, merging, done"
-                    .into()
-            )
-        );
+        for stage in ["ready", "in_review", "implement", "build"] {
+            assert_eq!(
+                read(&format!("move radar#1 {stage}")),
+                Ok(Command::Move {
+                    issue: IssueId::new("radar", "1"),
+                    stage: stage.into(),
+                }),
+                "{stage}"
+            );
+        }
         assert!(read("move radar#1").is_err_and(|e| e.starts_with("missing STAGE")));
         assert!(read("move radar ready").is_err_and(|e| e.contains("not an issue")));
         assert!(
@@ -1816,7 +1800,7 @@ pub(crate) mod tests {
                 Ok(Command::RunMilestone {
                     project: project.clone(),
                     milestone: milestone.clone(),
-                    until: Some(StageWord::InReview),
+                    until: Some("in_review".into()),
                     at_ms: None,
                 }),
             ),

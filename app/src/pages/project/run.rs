@@ -333,7 +333,7 @@ impl Project {
         let command = Command::RunMilestone {
             project,
             milestone,
-            until,
+            until: until.map(|word| word.name().into()),
             at_ms: None,
         };
         self.send_run(name, "run", Some(RunState::Running), command, cx);

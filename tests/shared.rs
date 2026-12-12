@@ -487,7 +487,6 @@ fn a_start_refused_for_its_machine_file_leaves_no_claim() {
 /// for want of the person token, naming no daemon; with the token, it is
 /// refused naming the holder, and so is a stop of an agent on that issue.
 fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
-    use temet_work_core::view::StageWord;
     use temet_work_core::{Command, Peer, Request};
 
     let fake = store();
@@ -499,7 +498,7 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
         relayed: false,
         command: Command::Move {
             issue: issue("1"),
-            stage: StageWord::Ready,
+            stage: "ready".into(),
         },
     };
     let without = temet_work::socket::sender_of(&request, &Peer::NONE);

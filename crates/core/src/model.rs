@@ -316,6 +316,15 @@ pub struct Question {
 }
 
 impl Issue {
+    /// The review round the author's next ready leads to.
+    pub fn next_round(&self) -> u8 {
+        match self.stage {
+            Stage::Fixing { round } if self.fix_keeps_round => round,
+            Stage::Fixing { round } => round.saturating_add(1),
+            _ => 1,
+        }
+    }
+
     /// The first question no ruling has answered.
     pub fn open_question(&self) -> Option<&Question> {
         self.questions.iter().find(|q| q.ruled.is_none())

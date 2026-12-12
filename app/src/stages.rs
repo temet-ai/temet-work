@@ -78,7 +78,7 @@ impl CardIssue {
     /// What `view` holds of `issue` for the card.
     pub fn of(view: &View, issue: &Issue) -> Self {
         Self {
-            stage: issue.stage,
+            stage: issue.loop_word(),
             round: issue.round,
             updated_ms: issue.updated_ms,
             waits: issue.waits.clone(),

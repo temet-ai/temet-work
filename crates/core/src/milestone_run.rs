@@ -249,7 +249,11 @@ impl crate::World {
 
     /// Why nothing new starts on `issue` while its milestone's run holds it, as a clause such as
     /// `Hogswatch is paused`; none when the run lets it go on, or it has a pull request merged.
-    pub(crate) fn milestone_wait(&self, issue: &crate::model::Issue) -> Option<String> {
+    pub(crate) fn milestone_wait(
+        &self,
+        issue: &crate::model::Issue,
+        flow: &crate::flow::Flow,
+    ) -> Option<String> {
         if !issue.merged.is_empty() || issue.stage == Stage::Done || !self.milestone_blocks(issue) {
             return None;
         }
@@ -259,7 +263,7 @@ impl crate::World {
             .get(&(issue.id.project.clone(), milestone.clone()))?;
         Some(match (run.state, run.until) {
             (RunState::Running, Some(until)) => {
-                format!("{milestone} runs only to {}", until.name())
+                format!("{milestone} runs only to {}", flow.stage_name(until))
             }
             (state, _) => format!("{milestone} is {}", state.name()),
         })
@@ -279,7 +283,7 @@ impl crate::World {
                 milestone,
                 until,
                 at_ms,
-            } => (project, milestone, Action::Run, *until, *at_ms),
+            } => (project, milestone, Action::Run, until.as_deref(), *at_ms),
             C::PauseMilestone {
                 project,
                 milestone,
@@ -316,16 +320,17 @@ impl crate::World {
         if !self.has_milestone(project, milestone) {
             return Err(format!("{project} has no milestone {milestone}"));
         }
-        if let Some(word) = until
-            && !UNTIL.contains(&word)
-        {
-            let listed: Vec<&str> = UNTIL.iter().map(|w| w.name()).collect();
-            return Err(format!(
-                "a run goes up to {}, not {}",
-                listed.join(", "),
-                word.name()
-            ));
-        }
+        let until = until
+            .map(|name| {
+                let flow = self.project_flow(project);
+                flow.resolve_stage(name, &UNTIL)
+                    .filter(|word| UNTIL.contains(word))
+                    .ok_or_else(|| {
+                        let listed = UNTIL.map(|word| flow.stage_name(word)).join(", ");
+                        format!("a run goes up to {listed}, not {name}")
+                    })
+            })
+            .transpose()?;
         let run = self
             .milestone_runs
             .get(&(project.clone(), milestone.clone()));

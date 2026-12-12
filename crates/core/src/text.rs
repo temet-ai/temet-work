@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::IssueText;
+use crate::flow::Flow;
 use crate::ids::{GroupId, IssueId};
 use crate::model::{Agent, AgentState, Issue, PointState, Review, Role, Stage, Step};
 use crate::placement::{Hold, StartWait, Unlisted, Why};
@@ -235,11 +236,13 @@ pub fn moved(
     issue: &crate::ids::IssueId,
     dropped: &[(crate::ids::ProjectId, String)],
 ) -> String {
-    let at = world
-        .issues
-        .get(issue)
-        .map_or_else(|| "gone".to_string(), |i| issue_stage(world, i));
-    let head = format!("{issue} is {at}");
+    let head = match world.issues.get(issue) {
+        Some(i) if matches!(i.stage, Stage::New | Stage::Done) => {
+            format!("{issue} is {}", issue_stage(world, i))
+        }
+        Some(i) => format!("{issue} is at {}", issue_stage(world, i)),
+        None => format!("{issue} is gone"),
+    };
     let named = |(repo, number): &(crate::ids::ProjectId, String)| {
         if dropped.len() > 1 || *repo != issue.project {
             format!("{number} in {repo}")
@@ -265,14 +268,33 @@ pub fn moved(
 
 /// An issue's stage, and "out of scope" when its group no longer covers it.
 pub(crate) fn issue_stage(world: &World, issue: &Issue) -> String {
-    let at = stage(issue.stage);
+    stage_line(world, issue, &world.project_flow(&issue.id.project)).1
+}
+
+/// The stage name and the line describing the issue's place.
+pub(crate) fn stage_line(world: &World, issue: &Issue, flow: &Flow) -> (String, String) {
+    let (name, mut at) = match flow.place(issue) {
+        Some(place) => {
+            let mut at = format!("{}, round {}", place.stage, place.round);
+            if place.waiting {
+                at.push_str(", waiting to start");
+            }
+            if place.with_arbiter {
+                at.push_str(", with the arbiter");
+            }
+            (place.stage, at)
+        }
+        None => {
+            let name = stage(issue.stage);
+            (name.clone(), name)
+        }
+    };
     if world.out_of_scope(issue) {
-        format!("{at}, out of scope")
-    } else if let Some(why) = world.milestone_wait(issue) {
-        format!("{at}, {why}")
-    } else {
-        at
+        at.push_str(", out of scope");
+    } else if let Some(why) = world.milestone_wait(issue, flow) {
+        let _ = write!(at, ", {why}");
     }
+    (name, at)
 }
 
 /// Where an agent works, after its id: ` on ISSUE`, with `, assigned by a person`
@@ -449,6 +471,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     switching_back(&mut out, world);
     let _ = writeln!(out, "Issues");
     let mut done = 0;
+    let mut flows = BTreeMap::new();
     for i in world.issues.values() {
         if i.stage == Stage::Done {
             done += 1;
@@ -472,6 +495,9 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         } else {
             String::new()
         };
+        let flow = flows
+            .entry(&i.id.project)
+            .or_insert_with(|| world.project_flow(&i.id.project));
         let stopped = issue_stopped(world, i).map_or_else(String::new, |s| format!("; {s}"));
         let escalated = i
             .escalations
@@ -481,7 +507,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             out,
             "  {}  {}  {}{milestone}{pulls}{stopped}{escalated}",
             i.id,
-            issue_stage(world, i),
+            stage_line(world, i, flow).1,
             i.title
         );
     }
@@ -2127,9 +2153,9 @@ Machines
 Groups
   watch (Night watch): radar; every milestone; does refine, author, review, arbitrate, investigate; refines 3 at a time; 1 in its queue, investigates below 2
 Issues
-  radar#1  working  Issue 1
-  radar#2  ready  Issue 2
-  radar#3  ready  Issue 3
+  radar#1  implement, round 1  Issue 1
+  radar#2  implement, round 1, waiting to start  Issue 2
+  radar#3  implement, round 1, waiting to start  Issue 3
 Waiting
   radar#2 waiting for a work folder on mac
   radar#3 waiting on radar#2, not done (ready)
@@ -3367,7 +3393,7 @@ mod person_stops {
         );
         assert!(
             status.contains(
-                "ankh#1  refining  Mend the clock; stopped by a person (refiner-1) since \
+                "ankh#1  plan, round 1  Mend the clock; stopped by a person (refiner-1) since \
                  2026-11-27 13:05 UTC: no agent starts on it until temet-work start ankh#1"
             ),
             "{status}"
@@ -3393,7 +3419,7 @@ mod person_stops {
         });
         let status = text(&w, &BTreeMap::new());
         assert!(
-            status.contains("ankh#1  refining  Mend the clock\n"),
+            status.contains("ankh#1  plan, round 1  Mend the clock\n"),
             "{status}"
         );
         assert!(status.contains("; stopped by a person at "), "{status}");
@@ -3532,7 +3558,7 @@ pub(crate) mod stages {
             assert!(
                 shown.starts_with(
                     "rota#12  Light lamp 12\n\
-                 Stage: in review, round 1\n\
+                 Stage: review, round 1\n\
                  Waits: no group reviews rota's Next issues\n"
                 ),
                 "{shown}"

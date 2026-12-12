@@ -385,6 +385,7 @@ fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_s
         ]
     );
     assert!(!flow.has(Step::Review));
+    assert_eq!(flow.stage_name(StageWord::InReview), "review");
 
     let mut w = watch(Some(&own()));
     assert_eq!(started(&w.apply(&sync())), [Role::Refiner]);
