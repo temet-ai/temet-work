@@ -1890,6 +1890,34 @@ pub const WORKFLOW_BYTES: usize = 64 * 1024;
 /// ([`IssueWorkflow::until`]) takes; it takes at least one.
 pub const WORKFLOW_UNTIL_CHARS: usize = 64;
 
+/// What the loop recorded for an agent or merge step.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoopStep {
+    pub agent: Option<AgentId>,
+    pub role: Option<Role>,
+    pub phase: Stage,
+    pub round: u8,
+    pub verdict: Option<crate::runs::RunVerdict>,
+    pub start: StepStart,
+    /// The result note's id, even if the agent later failed.
+    pub note: Option<String>,
+    /// Whether a failure was reported before the terminal started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_started: bool,
+}
+
+/// How the loop started a step.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStart {
+    Fresh(crate::launch::Fresh),
+    Resumed { from: AgentId, session: String },
+    NotResumed { from: AgentId, why: String },
+    Continued,
+    Merge,
+    Unknown,
+}
+
 /// One run of a stage of an issue's workflow: one session or one command,
 /// numbered on per issue from 1 by the daemon (`start_step`). The body is the
 /// client's: the core keeps it as it came and reads none of it.
@@ -1899,7 +1927,10 @@ pub struct IssueStep {
     pub issue: IssueId,
     /// Its number on the issue, from 1.
     pub step: u32,
-    /// The name of the workflow's stage it runs, as the client names it.
+    /// The loop's part of a step, absent on a client step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_loop: Option<LoopStep>,
+    /// The flow or client stage it runs.
     pub stage: String,
     /// The seat of the stage it runs in, such as `reviewer-2` for one of a
     /// stage's reviewers; none for a stage of one seat.
@@ -2175,11 +2206,14 @@ pub enum StepKind {
     Command,
 }
 
-/// How a step ended: `{"note":"<id>"}`, `{"lost":null}`, `{"stopped":null}`
-/// or `{"failed":"why"}`.
+/// How a step ended.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StepResult {
+    /// It finished without a result note.
+    Done(()),
+    /// Another agent took over its work.
+    Replaced(AgentId),
     /// It finished, with the note that holds its result.
     Note(String),
     /// Its machine stopped renewing it, so its lease passed.

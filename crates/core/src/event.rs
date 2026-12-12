@@ -297,6 +297,9 @@ pub enum Event {
         /// agent started before agents had secrets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secret_digest: Option<Digest>,
+        /// Why the loop chose a fresh session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fresh: Option<crate::launch::Fresh>,
         /// The runtime that made its program; none in older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         runtime: Option<String>,
@@ -1265,6 +1268,11 @@ pub enum Event {
         /// The step, as ended, with result `lost`.
         step: crate::model::IssueStep,
     },
+    /// The issue's existing steps followed by the work recovered from its earlier events.
+    StepsFolded {
+        issue: IssueId,
+        steps: Vec<crate::model::IssueStep>,
+    },
     /// The one-time move brought one machine's steps on an issue in
     /// (`import_steps`); the issue's steps are these, numbered again.
     StepsImported {
@@ -1543,6 +1551,7 @@ kinds!(
     StepChanged,
     StepEnded,
     StepLost,
+    StepsFolded,
     StepsImported,
     StepFeedback,
     StepOutcomeSent,

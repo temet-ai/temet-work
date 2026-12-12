@@ -1655,13 +1655,16 @@ fn answer_here(
                     why: NO_RECORD_STORE.into(),
                 }
             }
+            temet_work_core::Command::Runs { issue } => Reply::Runs {
+                issue: issue.clone(),
+                stages: host.world().runs_of(issue),
+            },
             temet_work_core::Command::Timeline { json: true, .. } => Reply::Done {
                 text: serde_json::to_string(&temet_work_core::pane::TimelineRead::default())
                     .expect("timeline JSON"),
             },
             temet_work_core::Command::Notes { .. }
             | temet_work_core::Command::Timeline { .. }
-            | temet_work_core::Command::Runs { .. }
             | temet_work_core::Command::Scores { .. } => Reply::Done {
                 text: "this daemon keeps no store, so it has no history to read\n".into(),
             },
@@ -3429,6 +3432,7 @@ mod tests {
                 issue: Some(watch_12()),
                 machine: MachineId::new("morpork"),
                 folder: None,
+                fresh: None,
                 secret_digest: None,
                 runtime: None,
                 model: None,
@@ -3841,6 +3845,7 @@ mod tests {
                 issue: None,
                 machine: MachineId::new("local"),
                 folder: None,
+                fresh: None,
                 secret_digest: None,
                 runtime: Some("fake".into()),
                 model: None,

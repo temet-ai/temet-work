@@ -105,6 +105,7 @@ fn started(agent: &str, role: Role, key: &str, at: &str) -> Event {
         issue: Some(issue(key)),
         machine: machine(at),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,

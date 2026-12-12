@@ -628,7 +628,14 @@ pub fn keep(path: &Path, catalog: Catalog) -> Result<Keep, String> {
 /// already holds what `parts` offer. Readers and worktrees go beside `path`,
 /// the state folder's log file, whether or not the log is the store.
 pub fn start_on(keep: &Keep, path: &Path, parts: Vec<Box<dyn Part>>) -> Result<Host, String> {
-    start_after(keep, path, parts).map(|(host, _)| host)
+    let (host, _) = start_after(keep, path, parts)?;
+    #[cfg(feature = "store")]
+    let host = {
+        let mut host = host;
+        keep.fold_steps(&mut host, now_ms())?;
+        host
+    };
+    Ok(host)
 }
 
 /// [`start_on`], with where the load left the events, from which a daemon
@@ -663,6 +670,8 @@ pub fn start_after(
 /// A daemon's start up to its claims: the host loaded from its store, and its
 /// machine file checked against what the store holds.
 pub struct Starting {
+    #[cfg(feature = "store")]
+    keep: Keep,
     host: Host,
     #[cfg_attr(not(feature = "store"), allow(dead_code))]
     after: temet_work_core::AfterLoad,
@@ -692,6 +701,8 @@ pub fn starting(
         }
     };
     Ok(Starting {
+        #[cfg(feature = "store")]
+        keep: keep.clone(),
         host,
         after,
         prepared,
@@ -779,6 +790,8 @@ impl Starting {
         if hold && !host.world().held {
             host.handle(now_ms, temet_work_core::Event::Held)?;
         }
+        #[cfg(feature = "store")]
+        self.keep.fold_steps(&mut host, now_ms)?;
         self.prepared.apply(&mut host, config_path, now_ms)?;
         let replaced = config::replaced(host.world());
         Ok((host, replaced))

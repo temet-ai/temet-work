@@ -354,7 +354,7 @@ impl Store for LogStore {
             let mut events = Vec::new();
             let mut more = false;
             for (n, e) in entries.into_iter().enumerate() {
-                world.apply_at(e.at_ms, &e.event);
+                world.replay_event_at(e.at_ms, &e.event);
                 let stream = world.stream(&e.event);
                 let seq = seqs.entry(stream.clone()).or_insert(0u64);
                 *seq += 1;

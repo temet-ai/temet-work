@@ -138,7 +138,8 @@ impl World {
             | E::StepChanged { step }
             | E::StepEnded { step }
             | E::StepLost { step } => issue(&step.issue),
-            E::StepsImported { issue: i, .. }
+            E::StepsFolded { issue: i, .. }
+            | E::StepsImported { issue: i, .. }
             | E::StepFeedback { issue: i, .. }
             | E::StepOutcomeSent { issue: i, .. } => issue(i),
             E::CorpusRead { subject, .. } => match subject {
@@ -285,6 +286,7 @@ mod tests {
             issue: Some(twelve.clone()),
             machine: MachineId::new("local"),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: None,
             model: None,

@@ -320,6 +320,7 @@ fn started(id: &str, on: &str) -> Event {
         issue: Some(issue(on)),
         machine: MachineId::new("local"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: Some("hex".into()),
         model: None,

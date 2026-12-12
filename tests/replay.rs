@@ -277,6 +277,7 @@ impl InProcess {
     fn bodies(&mut self) -> Vec<serde_json::Value> {
         let Reply::Steps { mut steps } = self.ask(
             Command::Steps {
+                before: None,
                 issue: None,
                 project: Some(ProjectId::new("replay")),
                 open: false,
@@ -295,6 +296,7 @@ impl InProcess {
     fn steps(&mut self) -> Vec<IssueStep> {
         let Reply::Steps { steps } = self.ask(
             Command::Steps {
+                before: None,
                 issue: None,
                 project: Some(ProjectId::new("replay")),
                 open: false,

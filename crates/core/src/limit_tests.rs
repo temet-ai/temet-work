@@ -66,6 +66,7 @@ fn world() -> Vec<(u64, Event)> {
             issue: Some(issue),
             machine: MachineId::new(crate::world::LOCAL),
             folder: None,
+            fresh: None,
             secret_digest: None,
             runtime: Some("alpha".into()),
             model: None,

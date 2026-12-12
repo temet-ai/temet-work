@@ -88,6 +88,7 @@ fn author_started(agent: &str, key: &str) -> Event {
         issue: Some(issue(key)),
         machine: MachineId::new("morpork"),
         folder: Some(main_folder()),
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,

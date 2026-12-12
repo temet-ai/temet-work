@@ -517,6 +517,7 @@ fn step(n: u32, stage: &str, started: u64, ended: u64, runtime: Option<&str>) ->
         issue_text: None,
         corpus: None,
         feedback: None,
+        by_loop: None,
         outcome_sent: None,
     }
 }

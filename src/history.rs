@@ -28,7 +28,6 @@ impl About {
                 issue: Some(issue), ..
             }
             | Command::Timeline { issue, .. }
-            | Command::Runs { issue }
             | Command::Decisions { issue, .. } => Some(Self::Issue(issue.clone())),
             Command::Notes { issue: None, .. } => Some(Self::Search),
             _ => None,

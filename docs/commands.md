@@ -63,7 +63,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work analysed GROUP` | only the analyst of GROUP's running analysis: the analysis ends and the analyst's session is stopped | no issue: while GROUP's analysis runs |
 | `temet-work offerings` | anyone: each change an analyst offered, with each gate it went through and where it stands (see "The analyst and its offerings") | no issue |
 | `temet-work offering overturn ID GATE REASON` | a person only: `GATE` `offer` withdraws offering ID; `working` or `holdout` turns that gate's result around (see "The analyst and its offerings") | no issue: while the offering is not withdrawn; for `working` or `holdout`, once it has been judged there and before it is live |
-| `temet-work steps ISSUE` | anyone, an analyst among them: the issue's steps, each with its corpus manifest and what mike recorded for its session (see "An issue's steps") | any |
+| `temet-work steps ISSUE [--before N]` | anyone can read the issue's agent, merge and client steps (see "An issue's steps") | any |
 | `temet-work text PROJECT KEY` | anyone, an analyst among them: the text kept under KEY, such as a file of a step's corpus manifest (see "A client's records and texts") | no issue |
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
@@ -1382,30 +1382,24 @@ to its first line.
 
 ## An issue's runs
 
-`temet-work runs ISSUE` (the `runs` command on the socket and in `temet-work mcp`, a read any
-sender may make) answers with JSON: the stages an issue went through, from refining to
-merging, each with its runs, oldest first. The window's Stages card reads it for an issue the
-loop works, which records no steps.
+`temet-work runs ISSUE` prints the loop's steps grouped by phase, from refining through
+merging, oldest first within each phase. The window's Stages card reads this reply. Anyone
+can request it on the socket or through the MCP server's `runs` tool.
 
 ```
-{"reply":"runs","issue":{"project":"watch","key":"12"},"stages":[{"stage":"Refining","runs":[{"agent":"vimes","role":"Refiner","machine":"ankh","runtime":"golem","model":"opus","effort":"high","started_ms":1000,"ended_ms":2100,"round":0,"end":"finished","verdict":null}]}]}
+{"reply":"runs","issue":{"project":"watch","key":"12"},"stages":[{"stage":"Refining","runs":[{"step":1,"start":{"fresh":"first_of_role"},"agent":"vimes","role":"Refiner","machine":"ankh","runtime":"golem","model":"opus","effort":"high","started_ms":1000,"ended_ms":2100,"round":0,"end":"finished","verdict":null}]}]}
 ```
 
-A run holds its agent, role, machine, runtime, model and effort, its start and end in
-milliseconds since 1970, its review round (0 for a stage with none), how it ended and, for a
-review or an arbiter, its verdict. `end` is `running`, `finished`, `stopped` (a person
-stopped the agent), `{"failed":{"why":"..."}}` (its turn ended in an error, or its program was
-lost) or `{"not_started":{"why":"..."}}`. `verdict` is `approve`, `revise` (a review blocked)
-or `fix` (the arbiter sent the change back). A run of an issue done longer than
-`keep_agent_changes` days has no end, since the state changes that say when an agent ended are
-pruned: its `ended_ms` is null and its `end` stays `running` unless the daemon still holds the
-change.
+Use `step` to find the same record in `temet-work steps ISSUE`. Both commands read the
+steps the daemon holds. A run gives the agent, role, machine, runtime, model, effort,
+session and result note id when known. It gives the start and end times in milliseconds
+since 1970, how the session started (`start`, below), and the review round (0 outside a
+round). The review verdict is `approve` or `revise`. An arbiter rules `approve` or `fix`.
 
-The daemon builds the answer from the issue's events in one read that returns only the rows a
-run is built from (agent starts and ends, errors, review verdicts, rulings and the events that
-move the issue's stage), not the lines an agent printed, and keeps the answer in the history
-cache with the answers to `notes`, `decisions` and `timeline`. The stage a run belongs to is the
-issue's stage when its agent started, by role:
+The `end` field is `running`, `finished`, `stopped`, `{"failed":{"why":"..."}}` for an error
+or lost program, or `{"not_started":{"why":"..."}}` when the terminal failed to start.
+The step's `result` gives the replacement agent when another agent took over. Once kept,
+a step retains its end time even after the daemon prunes old agent state changes.
 
 | Role | Stage of its run |
 |---|---|
@@ -1415,11 +1409,9 @@ issue's stage when its agent started, by role:
 | arbiter | with arbiter |
 | the loop's own merge | merging, a run with no agent, from the stage's start to the merge |
 
-A reviewer that continues into the next round gets another run when that round's checks pass.
-An accepted plan enters the fold's working phase, but no author run opens before its start.
-The live issue's stage describes any wait for placement; placement has no separate event.
-A review that blocks and goes to an arbiter reads as arbitration from the arbiter's start.
-Investigators and the analyst have no run. The map is written once, in `crates/core/src/runs.rs`.
+An author who keeps working after a block, a ruling to fix or a failed check starts a
+new step for the fix. A reviewer who continues starts the next step when that round's
+checks pass. Investigators and analysts work outside an issue and have no issue step.
 
 ## Scores
 
@@ -1952,13 +1944,33 @@ view (`watch`) is sent the same reply with the one workflow in it.
 
 ## An issue's steps
 
-A step is one run of a stage of an issue's workflow: one session or one command. An outside
-client such as a terminal front end starts and ends steps through the daemon, so every machine
-that reaches it sees one numbering and no stage runs twice at once. The daemon keeps each
-step's `body` as the client sent it and reads none of it. Only `steps` is on the command line,
-as `temet-work steps ISSUE`, for an analyst's read (see "The analyst and its offerings"); none is
-in `temet-work mcp`. A client sends them on the socket, through `temet-work relay`, or over TCP
-with the token. Times are in milliseconds since 1970.
+`temet-work steps ISSUE` prints every step in number order. The issue detail in the view
+holds the newest 20. To read the previous page, pass the lowest number you have as
+`temet-work steps ISSUE --before N`. It returns up to 20 steps numbered below N, oldest
+first. On the socket and in the MCP `steps` tool the field is `before`. It takes one issue.
+Use `temet-work steps --project PROJECT` for all its issues or add `--open` for open steps.
+
+The loop and clients share one sequence per issue. Each loop agent starts a session
+step named for the project's flow stage, such as `plan`, `implement` or `review`. A merge
+is a command step with no agent. The `by_loop` field holds the agent id, role, phase,
+round, verdict, start and result note id. A note an agent writes without a step number
+gets the number of its open step.
+
+The `start` field records how the work began. For example, `{"fresh":"model_changed"}`
+means the model changed since the previous agent. A `resumed` start names the earlier
+agent and session. A `not_resumed` start names the earlier agent and gives the runner's
+reason. A new round in a running session has `"continued"` and a merge has `"merge"`.
+On startup the daemon recovers older steps from the issue's logged events and appends
+them after existing client steps. An unrecorded start reason reads as `"unknown"`.
+An end pruned before recovery can leave the end time unknown.
+
+A loop step has no lease. The daemon refuses a client's `change_step`, `end_step` or
+`renew_steps` for it. Its result can also be `{"done":null}` or `{"replaced":"carrot-2"}`.
+The `expect` check on a client's next start counts loop steps of the same stage, seat and
+kind. Times are in milliseconds since 1970.
+
+Clients start and end their own steps through the socket, relay or TCP with the token.
+The daemon keeps each client's `body` as sent.
 
 ```
 {"by":null,"command":{"command":"start_step","issue":{"project":"ankh","key":"6"},"stage":"plan","kind":"session","machine":"morpork","body":{"tab":3},"again":false}}
@@ -1996,7 +2008,7 @@ digits). The step keeps `agent` as sent. A `base` the client gives takes the pla
 daemon would fill in, and the step says so with `base_given: true`; a start that gives none
 leaves it out. The loop sets neither; a replay sets both ("Replaying a stage").
 
-When mike's inspect API is configured (`MIKE_INSPECT_URL`) and a session step has ended, the
+When mike's inspect API is configured (`MIKE_INSPECT_URL`) and a client session step has ended, the
 daemon that keeps the issue's steps fills in two more fields, each without changing `version`.
 `feedback` is what mike held of the step's session, read once mike can have judged it (40
 minutes after the end, and again 10 minutes, 1 hour and 6 hours after a try that failed or
@@ -2016,7 +2028,7 @@ when a person asked to run the stage again. A start is refused, naming the step 
 (`step 1`), while a step of the same stage, seat and kind on the issue has no result and its
 `until_ms` has not passed; and, unless `again`, when the last step of that stage, seat and
 kind started under 60 s ago. So two seats of one stage run at once, and a stage's check runs
-while its session does. A new step's `until_ms` is its start plus three minutes. `version` is
+while its session does. A new client step's `until_ms` is its start plus three minutes. `version` is
 1 at the start and goes up by one at each change, at the end and at a loss; a renewal leaves it.
 A start, a change, an end or an import answered while the issue's events wait for its rows
 from the database (a done issue reopened, or noted on) is refused until they are read: send it

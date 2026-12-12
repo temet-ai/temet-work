@@ -335,6 +335,7 @@ mod tests {
             issue: Some(IssueId::new("ankh", "1")),
             machine: MachineId::new("morpork"),
             folder: None,
+            fresh: None,
             secret_digest: digest,
             runtime: None,
             model: None,

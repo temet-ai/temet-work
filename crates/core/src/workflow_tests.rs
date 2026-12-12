@@ -37,6 +37,7 @@ fn world() -> World {
         issue: Some(issue("ankh", "6")),
         machine: MachineId::new("morpork"),
         folder: None,
+        fresh: None,
         secret_digest: None,
         runtime: None,
         model: None,
