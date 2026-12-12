@@ -153,13 +153,11 @@ fn loop_steps_share_the_issue_history_with_clients() {
     }
     let mut first = step.clone();
     first.step = 1;
+    let logged = Event::StepStarted {
+        step: first.clone(),
+    };
     let mut old = world();
-    old.apply_at(
-        7_200,
-        &Event::StepStarted {
-            step: first.clone(),
-        },
-    );
+    old.apply_at(7_200, &logged);
     let mut fold = Fold::default();
     for (at, event) in &log {
         fold.apply(*at, event);
@@ -167,13 +165,18 @@ fn loop_steps_share_the_issue_history_with_clients() {
     let recovered = old.folded_steps(issue.clone(), fold);
     old.apply_at(7_300, &recovered);
     let mut from_log = w.clone();
-    from_log.apply_at(
-        7_200,
-        &Event::StepStarted {
-            step: first.clone(),
-        },
+    from_log.apply_at(7_200, &logged);
+    assert_eq!(
+        from_log.steps, w.steps,
+        "a live start cannot replace a loop step"
     );
-    from_log.apply_at(7_300, &recovered);
+    from_log.replay_event_at(7_200, &logged);
+    assert_eq!(from_log.steps[&(issue.clone(), 1)], first);
+    for mut expected in steps {
+        expected.step += 1;
+        assert_eq!(from_log.steps[&(issue.clone(), expected.step)], expected);
+    }
+    from_log.replay_event_at(7_300, &recovered);
     assert_eq!(old.steps, from_log.steps);
     assert_eq!(old.steps[&(issue.clone(), 1)], first);
     assert_eq!(old.steps[&(issue.clone(), 2)].stage, "plan");

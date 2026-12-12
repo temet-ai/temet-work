@@ -30,7 +30,7 @@ pub fn import_batches(
     for chunk in events.chunks(IMPORT_BATCH) {
         let mut b = Batch::default();
         for (at, e) in chunk {
-            world.apply_at(*at, e);
+            world.replay_event_at(*at, e);
             b.streams.push(world.stream(e));
             b.events.push((*at, e.clone()));
         }
@@ -86,7 +86,7 @@ pub async fn verify(
             if let Event::AgentChanged { agent, .. } = &f.event {
                 changed.insert(agent.clone());
             }
-            world.apply_at(f.at_ms, &f.event);
+            world.replay_event_at(f.at_ms, &f.event);
         }
         events += page.events.len();
         after = page.next;

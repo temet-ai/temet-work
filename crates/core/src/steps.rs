@@ -1012,6 +1012,28 @@ impl World {
         }
     }
 
+    /// Gives a logged client start its number, shifting only steps derived from the log.
+    pub(crate) fn reserve_logged_step(&mut self, event: &Event) {
+        let Event::StepStarted { step } = event else {
+            return;
+        };
+        let key = (step.issue.clone(), step.step);
+        if step.by_loop.is_some() || !self.steps.get(&key).is_some_and(|s| s.by_loop.is_some()) {
+            return;
+        }
+        let mut free = self.next_step_number(&step.issue);
+        for n in (step.step..free).rev() {
+            let key = (step.issue.clone(), n);
+            if self.steps.get(&key).is_some_and(|s| s.by_loop.is_some())
+                && let Some(mut shifted) = self.steps.remove(&key)
+            {
+                shifted.step = free;
+                self.steps.insert((step.issue.clone(), free), shifted);
+                free = n;
+            }
+        }
+    }
+
     /// Keeps `step` as an event brings it, with its lease. The read of its session
     /// and the send of its outcome stay when the event's step has none.
     pub(crate) fn keep_step(&mut self, step: &IssueStep) {

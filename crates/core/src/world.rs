@@ -504,6 +504,7 @@ impl World {
     ) -> (Self, Vec<Effect>) {
         let mut effects = Vec::new();
         for event in events {
+            self.reserve_logged_step(event);
             effects.extend(self.apply(event));
         }
         (self, effects)
@@ -518,9 +519,15 @@ impl World {
     ) -> (Self, Vec<Effect>) {
         let mut effects = Vec::new();
         for (at_ms, event) in events {
-            effects.extend(self.apply_at(at_ms, event));
+            effects.extend(self.replay_event_at(at_ms, event));
         }
         (self, effects)
+    }
+
+    /// Replays one logged event, keeping the number of a recorded client step.
+    pub fn replay_event_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
+        self.reserve_logged_step(event);
+        self.apply_at(at_ms, event)
     }
 
     /// Applies one event and returns what the daemon must do. It gives no issue
