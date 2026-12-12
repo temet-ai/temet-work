@@ -331,6 +331,7 @@ pub struct Host {
     /// The objects as the last batch left them, to find what the next changed.
     snapshot: Snapshot,
     problems: BTreeMap<String, String>,
+    tracker_reads: BTreeMap<crate::ids::ProjectId, crate::view::TrackerState>,
     /// Whether work waits for [`Host::flush`] instead of running in place.
     deferred: bool,
     /// Work decided on since the last flush.
@@ -510,6 +511,7 @@ impl Host {
             streams: Vec::new(),
             snapshot,
             problems: BTreeMap::new(),
+            tracker_reads: BTreeMap::new(),
             deferred: false,
             queued: Vec::new(),
             next: BTreeMap::new(),
@@ -764,6 +766,16 @@ impl Host {
     /// or an effect that no part carried out.
     pub fn problems(&self) -> &BTreeMap<String, String> {
         &self.problems
+    }
+
+    /// The running tracker's observations by project.
+    pub fn tracker_reads(&self) -> &BTreeMap<crate::ids::ProjectId, crate::view::TrackerState> {
+        &self.tracker_reads
+    }
+
+    /// The current world with the parts' live problems and tracker readings.
+    pub fn view(&self) -> crate::View {
+        crate::View::with_tracker_reads(&self.world, &self.problems, &self.tracker_reads)
     }
 
     /// How many events applied since the host was made can change the view
@@ -1669,6 +1681,11 @@ impl Host {
             self.run(now_ms, jobs.into_iter().rev().map(Step::Settle).collect())?;
             self.investigations(now_ms, false)?;
         }
+        self.tracker_reads = self
+            .parts
+            .iter()
+            .flat_map(|p| p.tracker_reads(&self.world))
+            .collect();
         self.lapse_steps(now_ms)?;
         self.lapse_leases(now_ms)?;
         self.fire_milestone_actions(now_ms)?;

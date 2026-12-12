@@ -418,7 +418,8 @@ fn index(c: &Command) -> usize {
         Command::Offers { .. } => 91,
         Command::List { .. } => 92,
         Command::ClosedMilestone { .. } => 93,
-        Command::Pulls { .. } => 94,
+        Command::ReadTracker { .. } => 94,
+        Command::Pulls { .. } => 95,
     }
 }
 
@@ -567,6 +568,7 @@ fn commands() -> Vec<Command> {
             checks: None,
             send: true,
         },
+        Command::ReadTracker { project: watch() },
         Command::Hold,
         Command::Resume,
         Command::Move {

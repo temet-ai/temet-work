@@ -519,6 +519,7 @@ impl World {
         let World {
             log: _,
             projects: _,
+            tracker_asks: _,
             merge_commands: _,
             areas: _,
             issues: _,

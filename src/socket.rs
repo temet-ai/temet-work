@@ -1811,14 +1811,12 @@ fn answer_here(
                     },
                 }
             }
-            temet_work_core::Command::View | temet_work_core::Command::Watch => Reply::View {
-                view: temet_work_core::View::new(host.world(), host.problems()),
-            },
-            temet_work_core::Command::WatchSummary => {
-                initial_summary(&temet_work_core::View::new(host.world(), host.problems()))
+            temet_work_core::Command::View | temet_work_core::Command::Watch => {
+                Reply::View { view: host.view() }
             }
+            temet_work_core::Command::WatchSummary => initial_summary(&host.view()),
             temet_work_core::Command::Follow { what } => {
-                let view = temet_work_core::View::new(host.world(), host.problems());
+                let view = host.view();
                 let mut following = Following::default();
                 following.follow(what);
                 let held = Snapshot::of(&view, 0).heard_by(&following);
@@ -1827,7 +1825,9 @@ fn answer_here(
                     changes: held
                         .items
                         .iter()
-                        .filter(|(key, _)| matches!(key, Key::Issue(_) | Key::Detail(_)))
+                        .filter(|(key, _)| {
+                            matches!(key, Key::Issue(_) | Key::Detail(_) | Key::Tracker(_))
+                        })
                         .map(|(_, item)| Change::Put(item.clone()))
                         .collect(),
                 }
@@ -2102,6 +2102,11 @@ fn answer_here(
                 }
                 temet_work_core::Command::SetWorkflow { issue, .. } => {
                     return Ok(applied(host, temet_work_core::workflow::kept(issue)));
+                }
+                temet_work_core::Command::ReadTracker { project } => {
+                    return Ok(Reply::Done {
+                        text: format!("Tracker read requested for {project}"),
+                    });
                 }
                 temet_work_core::Command::Hold => {
                     return Ok(Reply::Done {

@@ -208,6 +208,7 @@ impl World {
                 issue: IssueId { project: p, .. },
                 ..
             }
+            | E::TrackerReadAsked { project: p }
             | E::ChannelChanged { project: p, .. } => project(p),
             E::FolderAdded { .. }
             | E::FolderClones { .. }

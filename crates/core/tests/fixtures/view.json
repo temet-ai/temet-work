@@ -2224,5 +2224,37 @@
       }
     ],
     "agents": []
-  }
+  },
+  "machines": [
+    {
+      "name": "local",
+      "slots": null,
+      "holders": [],
+      "disk_limit_gb": null,
+      "disk_free_bytes": null,
+      "answered_ms": null,
+      "reached": false
+    },
+    {
+      "name": "pseudopolis",
+      "slots": null,
+      "holders": [
+        "watch#3"
+      ],
+      "disk_limit_gb": null,
+      "disk_free_bytes": null,
+      "answered_ms": null,
+      "reached": false
+    }
+  ],
+  "accounts": [
+    {
+      "runtime": "hex",
+      "machine": "pseudopolis",
+      "failing": null,
+      "waiting": 1,
+      "next_continue_ms": 1795002280000,
+      "recovering": false
+    }
+  ]
 }

@@ -58,6 +58,10 @@ pub struct View {
     /// `temet-work project`, `group` and `agent`. Empty from a daemon that does not send it.
     #[serde(default)]
     pub machine: Box<crate::machine::MachineView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<AccountLine>,
 }
 
 /// What came of the review verdicts and arbiter rulings, the part of a [`View`]
@@ -105,6 +109,120 @@ fn outcomes(world: &World) -> Vec<OutcomeCount> {
         .collect()
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerState {
+    pub read_ms: Option<u64>,
+    pub failed: Option<ReadFailure>,
+    pub held_until_ms: Option<u64>,
+    pub reading: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadFailure {
+    pub why: String,
+    pub since_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineLine {
+    pub name: MachineId,
+    pub slots: Option<usize>,
+    pub holders: Vec<String>,
+    pub disk_limit_gb: Option<u64>,
+    pub disk_free_bytes: Option<u64>,
+    pub answered_ms: Option<u64>,
+    pub reached: bool,
+}
+
+pub fn reached(read_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(read_ms) <= 180_000
+}
+
+fn machines(world: &World) -> Vec<MachineLine> {
+    let mut names = std::collections::BTreeSet::from_iter(world.disk_machines());
+    names.extend(world.slots.keys().cloned());
+    names.extend(world.disk_limits.keys().cloned());
+    names
+        .into_iter()
+        .map(|name| {
+            let disk = world.disk_free.get(&name);
+            MachineLine {
+                slots: world.slots.get(&name).copied(),
+                holders: world
+                    .slot_holders
+                    .iter()
+                    .filter(|(_, m)| **m == name)
+                    .map(|(id, _)| id.to_string())
+                    .collect(),
+                disk_limit_gb: world.disk_limits.get(&name).copied(),
+                disk_free_bytes: disk.map(|d| d.free_bytes),
+                answered_ms: disk.map(|d| d.read_ms),
+                reached: disk.is_some_and(|d| reached(d.read_ms, world.clock.now_ms)),
+                name,
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub line: String,
+    pub retry_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLine {
+    #[serde(flatten)]
+    pub account: model::Account,
+    pub failing: Option<Failure>,
+    pub waiting: usize,
+    pub next_continue_ms: Option<u64>,
+    pub recovering: bool,
+}
+
+fn accounts(world: &World) -> Vec<AccountLine> {
+    let mut lines = BTreeMap::new();
+    let line = |account: model::Account| {
+        let failing = world.health.get(&account).and_then(|h| {
+            Some(Failure {
+                line: without_paths(world, &crate::redact::text(&h.line)),
+                retry_ms: h.retry_ms?,
+            })
+        });
+        let quota = world.quotas.get(&crate::quota::Key::new(
+            &account.runtime,
+            account.name.as_deref(),
+        ));
+        AccountLine {
+            account,
+            failing,
+            waiting: 0,
+            next_continue_ms: quota.map(|q| q.retry_ms),
+            recovering: quota.is_some_and(|q| q.probe.is_some() || q.agent.is_some()),
+        }
+    };
+    for account in world.health.keys() {
+        lines.insert(account.clone(), line(account.clone()));
+    }
+    for a in world
+        .agents
+        .values()
+        .filter(|a| a.state != AgentState::Ended)
+    {
+        let Some(key) = world.account_of(a) else {
+            continue;
+        };
+        let entry = lines.entry(key.clone()).or_insert_with(|| line(key));
+        if a.state.on_limit() {
+            entry.waiting += 1;
+            if let Some(at) = world.quota_continue_ms(a) {
+                entry.next_continue_ms = Some(entry.next_continue_ms.map_or(at, |old| old.min(at)));
+            }
+        }
+    }
+    lines.into_values().collect()
+}
+
 /// A project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
@@ -112,6 +230,8 @@ pub struct Project {
     pub id: ProjectId,
     /// Its tracker's name for it; none when its issues come from its area.
     pub tracker_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<TrackerState>,
     /// The web address of its issues, from its tracker; none when its issues
     /// come from its area, or its tracker cannot say.
     pub issues_url: Option<String>,
@@ -992,6 +1112,14 @@ pub fn shows(event: &crate::event::Event) -> bool {
 impl View {
     /// The view of `world`, with what is wrong now.
     pub fn new(world: &World, problems: &BTreeMap<String, String>) -> Self {
+        Self::with_tracker_reads(world, problems, &BTreeMap::new())
+    }
+
+    pub(crate) fn with_tracker_reads(
+        world: &World,
+        problems: &BTreeMap<String, String>,
+        reads: &BTreeMap<ProjectId, TrackerState>,
+    ) -> Self {
         let mut flows: BTreeMap<_, _> = world
             .projects
             .keys()
@@ -999,10 +1127,12 @@ impl View {
             .collect();
         let mut work = world.work_health();
         Self {
+            machines: machines(world),
+            accounts: accounts(world),
             projects: world
                 .projects
                 .values()
-                .map(|p| project(world, p, &flows[&p.id]))
+                .map(|p| project(world, p, &flows[&p.id], reads.get(&p.id)))
                 .collect(),
             milestones: milestones(world),
             groups: world.groups.values().map(group).collect(),
@@ -1141,11 +1271,22 @@ pub(crate) fn without_paths(world: &World, line: &str) -> String {
     line
 }
 
-fn project(world: &World, p: &model::Project, flow: &Flow) -> Project {
+fn project(
+    world: &World,
+    p: &model::Project,
+    flow: &Flow,
+    tracker: Option<&TrackerState>,
+) -> Project {
     let address = |id: &ProjectId| world.addresses.get(id).cloned().unwrap_or_default();
     let own = address(&p.id);
     Project {
         id: p.id.clone(),
+        tracker: tracker.cloned().map(|mut state| {
+            if let Some(failed) = &mut state.failed {
+                failed.why = without_paths(world, &crate::redact::text(&failed.why));
+            }
+            state
+        }),
         tracker_name: (!p.tracker.is_empty()).then(|| p.name.clone()),
         issues_url: own.issues.filter(|_| !p.tracker.is_empty()),
         code_url: own.code,
@@ -2157,9 +2298,55 @@ mod tests {
     const SNAPSHOT: &str = include_str!("../tests/fixtures/view.json");
 
     #[test]
+    fn machines_show_the_slots_their_holders_and_when_each_disk_answered() {
+        let mut w = World::default();
+        w.clock.now_ms = 600_000;
+        let ankh = MachineId::new("ankh");
+        let morpork = MachineId::new("morpork");
+        for (machine, slots, read_ms) in [(&ankh, 4, 595_000), (&morpork, 2, 300_000)] {
+            w.slots.insert(machine.clone(), slots);
+            w.disk_limits.insert(machine.clone(), 8);
+            w.disk_free.insert(
+                machine.clone(),
+                model::DiskReading {
+                    read_ms,
+                    free_bytes: 12 * crate::disk::GB,
+                },
+            );
+        }
+        for key in ["12", "14"] {
+            w.slot_holders
+                .insert(IssueId::new("ankh-morpork/watch", key), ankh.clone());
+        }
+        let view = View::new(&w, &BTreeMap::new());
+        let line = |name: MachineId| view.machines.iter().find(|m| m.name == name).unwrap();
+        let a = line(ankh);
+        assert_eq!(a.slots, Some(4));
+        assert_eq!(
+            a.holders,
+            ["ankh-morpork/watch#12", "ankh-morpork/watch#14"]
+        );
+        assert!(a.reached);
+        assert_eq!(a.answered_ms, Some(595_000));
+        let m = line(morpork);
+        assert!(!m.reached);
+        assert!(m.holders.is_empty());
+        assert_eq!(m.slots, Some(2));
+        assert_eq!(m.answered_ms, Some(300_000));
+        for machine in [a, m] {
+            assert_eq!(machine.disk_limit_gb, Some(8));
+            assert_eq!(machine.disk_free_bytes, Some(12 * crate::disk::GB));
+        }
+    }
+
+    #[test]
     fn the_view_as_json_is_the_snapshot_and_counts_outcomes_per_role_and_agent() {
         {
-            let view = View::new(&world(), &problems());
+            let mut w = world();
+            w.slot_holders = [(IssueId::new("watch", "3"), MachineId::new("pseudopolis"))].into();
+            let view = View::new(&w, &problems());
+            assert_eq!(view.accounts[0].waiting, 1);
+            assert_eq!(view.accounts[0].next_continue_ms, Some(minute(38)));
             let json = serde_json::to_string_pretty(&view).expect("json") + "\n";
             let revised = view
                 .issues

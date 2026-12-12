@@ -45,6 +45,7 @@ use crate::composites::board::stage_board::{
 };
 use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
 use crate::composites::daemon::problem_list::{Problem, ProblemList};
+use crate::composites::daemon::status_items::{self, StatusData, StatusLights};
 use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
 use crate::composites::issues::issue_card::Dismiss;
 use crate::composites::issues::issue_pane::{
@@ -68,6 +69,7 @@ use crate::composites::navigation::side_nav::{
 use crate::composites::projects::add_project_dialog::{
     self, AddDraft, AddEvent, AddProjectDialog, AddScreen, AddSending,
 };
+use crate::daemon::Watch;
 use crate::list_state::{self, rows_in_reach};
 use crate::pages::part::{Build, Counts, Part, Slot};
 use crate::runs;
@@ -133,6 +135,7 @@ pub struct ProjectView {
 /// when and for how long, and how many agents run and how many of them work.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DaemonView {
+    pub status: StatusData,
     /// False while no daemon answers on its socket, or the view is stale.
     pub answering: bool,
     pub held: bool,
@@ -530,6 +533,8 @@ pub struct Project {
     stops: HashMap<SharedString, StopState>,
     /// The person's last hold or resume.
     hold: HoldState,
+    watch: Option<Entity<Watch>>,
+    machines_open: bool,
     /// The projects and areas the person dragged to another place in SideNav, in order. The
     /// window holds them, for as long as it runs; the daemon does not know of them.
     nav_moves: Vec<NavMove>,
@@ -617,6 +622,8 @@ impl Project {
             nav_collapsed: false,
             stops: HashMap::new(),
             hold: HoldState::default(),
+            watch: None,
+            machines_open: false,
             nav_moves: Vec::new(),
             dirty: true,
             parts: Parts::default(),
@@ -640,6 +647,26 @@ impl Project {
         page.opened = false;
         page.notice = notice;
         page
+    }
+
+    pub fn set_watch(&mut self, watch: Entity<Watch>) {
+        if self.watch.as_ref() != Some(&watch) {
+            self.watch = Some(watch);
+            self.parts.lights = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_machines_open(&mut self, open: bool) {
+        self.machines_open = open;
+        self.dirty = true;
+    }
+
+    pub fn lights_renders(&self, cx: &App) -> usize {
+        self.parts
+            .lights
+            .as_ref()
+            .map_or(0, |lights| lights.read(cx).renders)
     }
 
     /// Replaces what the page shows with `view`, or with nothing for `None`. What the person
@@ -1773,6 +1800,8 @@ struct HeaderFacts {
 /// The status row: the daemon's line, whether it answers, and the person's hold or resume.
 #[derive(Clone, PartialEq)]
 struct StatusFacts {
+    lights: Entity<StatusLights>,
+    machines_open: bool,
     daemon: DaemonView,
     answering: bool,
     hold: HoldState,
@@ -1876,6 +1905,7 @@ struct Parts {
     agents: Keyed<AgentFacts>,
     header: Option<Entity<Part<HeaderFacts>>>,
     status: Option<Entity<Part<StatusFacts>>>,
+    lights: Option<Entity<StatusLights>>,
     pane: Option<Entity<Part<PaneFacts>>>,
     milestone: Option<Entity<Part<MilestoneFacts>>>,
     board: Option<Entity<Part<BoardFacts>>>,
@@ -2096,7 +2126,26 @@ impl Project {
             mode: self.mode,
             grouping: self.grouping,
         };
+        let lights = self.parts.lights.get_or_insert_with(|| {
+            let page = page.clone();
+            cx.new(|cx| {
+                StatusLights::new(
+                    self.watch.clone(),
+                    move |project, cx| {
+                        page.update(cx, |page, cx| {
+                            page.send(Command::ReadTracker { project }, None, cx);
+                            page.apply(cx);
+                        })
+                        .ok();
+                    },
+                    cx,
+                )
+            })
+        });
+        lights.update(cx, |lights, cx| lights.sync(&view.daemon.status, cx));
         let status = StatusFacts {
+            lights: lights.clone(),
+            machines_open: self.machines_open,
             daemon: view.daemon.clone(),
             answering: view.daemon.answering && !self.blank,
             hold: self.hold.clone(),
@@ -2797,7 +2846,7 @@ fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
 
 /// The status row: the daemon's hold and how many agents run.
 fn status_build(page: WeakEntity<Project>) -> Build<StatusFacts> {
-    Rc::new(move |f: &StatusFacts, _: &mut Window, _: &mut App| {
+    Rc::new(move |f: &StatusFacts, _: &mut Window, cx: &mut App| {
         let d = &f.daemon;
         let press = |command: HoldCommand| {
             let page = page.clone();
@@ -2822,7 +2871,22 @@ fn status_build(page: WeakEntity<Project>) -> Build<StatusFacts> {
         if f.answering {
             start.push(SharedString::from(d.agents_line()).into_any_element());
         }
-        StatusBar::new().start(start).into_any_element()
+        let target = page.clone();
+        let end = status_items::items(
+            &d.status,
+            &f.lights,
+            f.machines_open,
+            move |open, _, cx| {
+                target
+                    .update(cx, |page, cx| {
+                        page.set_machines_open(open);
+                        page.apply(cx);
+                    })
+                    .ok();
+            },
+            cx,
+        );
+        StatusBar::new().start(start).end(end).into_any_element()
     })
 }
 

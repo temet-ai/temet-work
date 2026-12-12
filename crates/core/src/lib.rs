@@ -328,6 +328,13 @@ pub trait Part: Send {
         std::collections::BTreeMap::new()
     }
 
+    fn tracker_reads(
+        &self,
+        _world: &World,
+    ) -> std::collections::BTreeMap<ids::ProjectId, view::TrackerState> {
+        std::collections::BTreeMap::new()
+    }
+
     /// The latest sizes of the issue worktrees this part measured.
     fn tree_sizes(&self) -> std::collections::BTreeMap<ids::FolderId, work_health::TreeSample> {
         std::collections::BTreeMap::new()

@@ -19,6 +19,7 @@ pub enum Placement {
     /// Below the target, with their right edges in line.
     #[default]
     BottomEnd,
+    TopEnd,
 }
 
 #[derive(IntoElement)]
@@ -96,6 +97,13 @@ impl RenderOnce for Popover {
             });
         }
         let placed = match self.placement {
+            Placement::TopEnd => div().absolute().right_0().top_0().child(
+                anchored()
+                    .anchor(gpui::Anchor::BottomRight)
+                    .offset(gpui::point(gpui::Pixels::ZERO, -gap))
+                    .snap_to_window()
+                    .child(div().occlude().child(content)),
+            ),
             Placement::BottomEnd => div().absolute().right_0().bottom_0().child(
                 anchored()
                     .anchor(gpui::Anchor::TopRight)

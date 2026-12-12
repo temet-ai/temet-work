@@ -301,6 +301,14 @@ impl Api {
         })
     }
 
+    pub fn held_until_ms(&self) -> Option<u64> {
+        let now = (self.now)();
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .filter(|until| *until > now)
+    }
+
     /// The refusal a request to the API meets while a rate limit holds the
     /// token, or none once the time has passed, which it then forgets.
     fn holding(&self) -> Option<Error> {

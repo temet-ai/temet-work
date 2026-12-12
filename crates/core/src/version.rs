@@ -313,6 +313,7 @@ impl Command {
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::Refine { .. }
+            | Self::ReadTracker { .. }
             | Self::Hold
             | Self::Resume
             | Self::ResumeAgent { .. }

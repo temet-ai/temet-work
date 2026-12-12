@@ -168,6 +168,11 @@ pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, TrackerError>> + Se
 /// for the project (`owner/repo`, a Jira key). Its calls take `&self`, so the
 /// part makes as many at once as it has work for.
 pub trait Tracker: Send + Sync {
+    /// When the current rate limit lifts.
+    fn held_until_ms(&self) -> Option<u64> {
+        None
+    }
+
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
 
@@ -985,6 +990,9 @@ pub struct Trackers {
     every_ms: Option<u64>,
     synced_at: BTreeMap<ProjectId, u64>,
     errors: BTreeMap<ProjectId, String>,
+    failed_since: BTreeMap<ProjectId, u64>,
+    read_ok_ms: BTreeMap<ProjectId, u64>,
+    asks: Option<BTreeMap<ProjectId, u64>>,
     retries: BTreeMap<ProjectId, (u32, u64)>,
     /// For each source that has synced, the text of each open issue by key, as
     /// its last sync that worked listed it, and of each issue whose close is
@@ -1462,6 +1470,7 @@ impl Trackers {
             .min(base.max(30 * 60_000));
         self.retries
             .insert(source.clone(), (count, now_ms.saturating_add(delay)));
+        self.failed_since.entry(source.clone()).or_insert(now_ms);
         self.errors.insert(source, why);
     }
 
@@ -1791,6 +1800,36 @@ impl Part for Trackers {
         }
     }
 
+    fn tracker_reads(
+        &self,
+        world: &World,
+    ) -> BTreeMap<ProjectId, temet_work_core::view::TrackerState> {
+        use temet_work_core::view::{ReadFailure, TrackerState};
+        world
+            .projects
+            .values()
+            .filter(|p| !p.tracker.is_empty() && !p.leaving)
+            .map(|p| {
+                let id = &p.id;
+                let failed = self.errors.get(id).map(|why| ReadFailure {
+                    why: why.clone(),
+                    since_ms: self.failed_since[id],
+                });
+                (
+                    id.clone(),
+                    TrackerState {
+                        read_ms: self.read_ok_ms.get(id).copied(),
+                        failed,
+                        held_until_ms: self
+                            .adapter(&p.tracker)
+                            .and_then(|a| a.tracker.held_until_ms()),
+                        reading: self.syncing.contains(id),
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
         for w in self.written.values_mut() {
             w.at_ms.get_or_insert(now_ms);
@@ -1800,6 +1839,15 @@ impl Part for Trackers {
                 .is_none_or(|at| now_ms.saturating_sub(at) < KEEP_WRITTEN_MS)
         });
         let events = self.hear(world, now_ms);
+        let asks = self.asks.get_or_insert_with(|| world.tracker_asks.clone());
+        for (id, &count) in &world.tracker_asks {
+            let seen = asks.entry(id.clone()).or_default();
+            if count > *seen && !self.syncing.contains(id) {
+                self.pending.insert(id.clone());
+            }
+            *seen = count;
+        }
+        asks.retain(|id, _| world.tracker_asks.contains_key(id));
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
         for (source, tracker_id, name) in to_sync(world) {
@@ -2535,6 +2583,8 @@ impl Trackers {
             }
         }
         if unsure.is_empty() {
+            self.failed_since.remove(&source);
+            self.read_ok_ms.insert(source.clone(), now_ms);
             self.retries.remove(&source);
         } else {
             self.sync_failed(
@@ -3003,6 +3053,39 @@ mod tests {
         let read = due_here(&mut carrot, &as_daemon("carrot", false), 0);
         assert!(carrot.synced_at.is_empty(), "carrot asks no tracker");
         assert!(read.events.is_empty());
+    }
+
+    #[test]
+    fn a_persons_ask_reads_once_even_while_held_and_is_consumed_while_syncing_or_on_replay() {
+        use std::sync::atomic::Ordering;
+        let mut w = configured();
+        let id = ProjectId::new("ankh");
+        let ask = Event::TrackerReadAsked {
+            project: id.clone(),
+        };
+        w.apply(&ask);
+        w.apply(&Event::Held);
+        let tracker = fake();
+        let reads = Arc::clone(&tracker.conditional);
+        let mut part = Trackers::default().every(60_000);
+        part.add(Box::new(tracker));
+        due_here(&mut part, &w, 0);
+        due_here(&mut part, &w, 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "replay adds no read");
+        w.apply(&ask);
+        let mut jobs = part.due(&w, 2).work;
+        assert_eq!(jobs.len(), 1);
+        assert!(part.tracker_reads(&w)[&id].reading);
+        w.apply(&ask);
+        assert!(part.due(&w, 3).work.is_empty());
+        let _ = part.settled(jobs.pop().unwrap().wait(), &w, 4);
+        for now in 5..9 {
+            due_here(&mut part, &w, now);
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        let state = &part.tracker_reads(&w)[&id];
+        assert_eq!(state.read_ms, Some(4));
+        assert!(!state.reading);
     }
 
     #[test]

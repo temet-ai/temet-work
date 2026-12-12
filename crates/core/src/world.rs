@@ -178,6 +178,7 @@ pub struct World {
     pub log: Option<String>,
     /// Projects by id.
     pub projects: BTreeMap<ProjectId, Project>,
+    pub tracker_asks: BTreeMap<ProjectId, u64>,
     /// Project observations that reconcile channel and read changes.
     pub repository_feeds: BTreeMap<ProjectId, crate::repository_change::Feed>,
     /// Merge commands indexed from the projects' stage files.
@@ -2912,6 +2913,9 @@ impl World {
                 }
             }
             Event::Briefed { agent, issue } => self.briefed(agent, issue),
+            Event::TrackerReadAsked { project } => {
+                *self.tracker_asks.entry(project.clone()).or_default() += 1;
+            }
             Event::Held => self.held = true,
             Event::WriteAsked { id, repo, write } => {
                 let reservation = if self.writes.contains_key(id) {

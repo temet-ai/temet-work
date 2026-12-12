@@ -576,11 +576,11 @@ fn what_the_window_follows_is_asked_once_each_and_again_on_a_new_connection(
     until(cx, |cx| state(cx, &daemon).0.is_some());
     let project = Followed::Project(ProjectId::new("watch"));
     let issue = Followed::Issue(IssueId::new("watch", "12"));
-    daemon.update(cx, |d, _| {
-        d.follow(project.clone(), true);
-        d.follow(issue.clone(), true);
-        d.follow(issue.clone(), true);
-        d.follow(issue.clone(), false);
+    daemon.update(cx, |d, cx| {
+        d.follow(project.clone(), true, cx);
+        d.follow(issue.clone(), true, cx);
+        d.follow(issue.clone(), true, cx);
+        d.follow(issue.clone(), false, cx);
     });
     let command = |what: &Followed, on: bool| {
         let what = what.clone();

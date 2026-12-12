@@ -4,6 +4,7 @@
 
 pub mod clock;
 pub mod grow;
+pub mod lights;
 pub mod marks;
 
 use std::cell::RefCell;

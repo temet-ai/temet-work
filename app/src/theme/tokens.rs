@@ -13,6 +13,15 @@ use super::values::{
 /// other hues here: blue holds the accent, green holds blue and orange holds yellow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
+    pub status_green: Rgba,
+    pub status_blue: Rgba,
+    pub status_red: Rgba,
+    pub status_amber: Rgba,
+    pub status_body: Rgba,
+    pub status_off: Rgba,
+    pub status_cut: Rgba,
+    pub status_unlit: Rgba,
+
     /// `--bp-emphasis-ease-bounce`
     pub bp_emphasis_ease_bounce: Curve,
     /// `--bp-emphasis-ease-default`
@@ -613,6 +622,15 @@ pub struct Tokens {
 
 /// The dark theme.
 pub const DARK: Tokens = Tokens {
+    status_green: Rgba(0x46c97aff),
+    status_blue: Rgba(0x5b9cf0ff),
+    status_red: Rgba(0xef5a52ff),
+    status_amber: Rgba(0xe3a03cff),
+    status_body: Rgba(0x8a8b95ff),
+    status_off: Rgba(0x55565fff),
+    status_cut: Rgba(0x17181eff),
+    status_unlit: Rgba(0x2c2d36ff),
+
     bp_emphasis_ease_bounce: Curve(0.54, 1.12, 0.38, 1.11),
     bp_emphasis_ease_default: Curve(0.4, 1.0, 0.75, 0.9),
     bp_emphasis_focus_color: Rgba(0xa66bffff),
@@ -1031,6 +1049,15 @@ pub const DARK: Tokens = Tokens {
 
 /// The light theme.
 pub const LIGHT: Tokens = Tokens {
+    status_green: Rgba(0x08743cff),
+    status_blue: Rgba(0x1259bcff),
+    status_red: Rgba(0xb32124ff),
+    status_amber: Rgba(0x945500ff),
+    status_body: Rgba(0x645c70ff),
+    status_off: Rgba(0xd5d1dfff),
+    status_cut: Rgba(0xfffeffff),
+    status_unlit: Rgba(0xe7e4eeff),
+
     bp_emphasis_ease_bounce: Curve(0.54, 1.12, 0.38, 1.11),
     bp_emphasis_ease_default: Curve(0.4, 1.0, 0.75, 0.9),
     bp_emphasis_focus_color: Rgba(0x5b21b6ff),
@@ -1449,7 +1476,7 @@ pub const LIGHT: Tokens = Tokens {
 
 /// The dark theme's parts, as its stories draw them.
 #[rustfmt::skip]
-static DARK_LOOKS: [Look; 992] = [
+static DARK_LOOKS: [Look; 994] = [
     Look { component: "Button", variant: "default", state: State::Rest, background: Rgba(0x362f40ff), text: Rgba(0xffffffff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(30.0), padding: [Px(4.0), Px(8.0), Px(4.0), Px(8.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[Shadow { inset: true, x: Px(0.0), y: Px(0.0), blur: Px(0.0), spread: Px(1.0), colour: Rgba(0xffffff2e) }] },
     Look { component: "Button", variant: "default", state: State::Hover, background: Rgba(0x292333ff), text: Rgba(0xf8f7f8ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(30.0), padding: [Px(4.0), Px(8.0), Px(4.0), Px(8.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[Shadow { inset: true, x: Px(0.0), y: Px(0.0), blur: Px(0.0), spread: Px(1.0), colour: Rgba(0xffffff2e) }] },
     Look { component: "Button", variant: "default", state: State::Active, background: Rgba(0x1f1a27ff), text: Rgba(0xf8f7f8ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(30.0), padding: [Px(4.0), Px(8.0), Px(4.0), Px(8.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[Shadow { inset: true, x: Px(0.0), y: Px(0.0), blur: Px(0.0), spread: Px(1.0), colour: Rgba(0xffffff2e) }] },
@@ -1834,8 +1861,8 @@ static DARK_LOOKS: [Look; 992] = [
     Look { component: "AppShell", variant: "tm-shell tm-shell-edge tm-shell-status", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(871.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-shell tm-shell-col tm-shell-main tm-shell-status", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(871.0), padding: [Px(12.0), Px(12.0), Px(12.0), Px(12.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-shell tm-shell-col tm-shell-main tm-shell-status", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(871.0), padding: [Px(12.0), Px(12.0), Px(12.0), Px(12.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Rest, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Hover, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Rest, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Hover, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-statusbar tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-statusbar tm-statusbar-side", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-hold-inline tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
@@ -1936,9 +1963,11 @@ static DARK_LOOKS: [Look; 992] = [
     Look { component: "SideNav", variant: "tm-attention-text tm-sidenav-cell tm-sidenav-cell-waiting", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0xff9e4aff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(10.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "SideNav", variant: "tm-sidenav-cell tm-sidenav-rail-area", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(26.0), padding: [Px(1.0), Px(6.0), Px(1.0), Px(6.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "SideNav", variant: "tm-sidenav-cell tm-sidenav-rail-area", state: State::Hover, background: Rgba(0x241d2dff), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(26.0), padding: [Px(1.0), Px(6.0), Px(1.0), Px(6.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Rest, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Hover, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Rest, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Hover, background: Rgba(0x1b1622ff), text: Rgba(0xf7f6f9ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0xffffff2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusItem", variant: "default", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(24.0), padding: [Px(0.0), Px(6.0), Px(0.0), Px(6.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-statusbar tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusItem", variant: "default", state: State::Hover, background: Rgba(0xffffff18), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(24.0), padding: [Px(0.0), Px(6.0), Px(0.0), Px(6.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-statusbar tm-statusbar-side", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-hold-inline tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-hold-inline tm-statusbar-side", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0xf7f6f9ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
@@ -2446,7 +2475,7 @@ static DARK_LOOKS: [Look; 992] = [
 
 /// The light theme's parts, as its stories draw them.
 #[rustfmt::skip]
-static LIGHT_LOOKS: [Look; 992] = [
+static LIGHT_LOOKS: [Look; 994] = [
     Look { component: "Button", variant: "default", state: State::Rest, background: Rgba(0xf7f7f8ff), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(30.0), padding: [Px(4.0), Px(8.0), Px(4.0), Px(8.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[Shadow { inset: true, x: Px(0.0), y: Px(0.0), blur: Px(0.0), spread: Px(1.0), colour: Rgba(0x14101a2e) }] },
     Look { component: "Button", variant: "default", state: State::Hover, background: Rgba(0xeeeef0ff), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(30.0), padding: [Px(4.0), Px(8.0), Px(4.0), Px(8.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[Shadow { inset: true, x: Px(0.0), y: Px(0.0), blur: Px(0.0), spread: Px(1.0), colour: Rgba(0x14101a2e) }] },
     Look { component: "Button", variant: "default", state: State::Active, background: Rgba(0xdfdee1ff), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(30.0), padding: [Px(4.0), Px(8.0), Px(4.0), Px(8.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[Shadow { inset: true, x: Px(0.0), y: Px(0.0), blur: Px(0.0), spread: Px(1.0), colour: Rgba(0x14101a2e) }] },
@@ -2831,8 +2860,8 @@ static LIGHT_LOOKS: [Look; 992] = [
     Look { component: "AppShell", variant: "tm-shell tm-shell-edge tm-shell-status", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(871.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-shell tm-shell-col tm-shell-main tm-shell-status", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(871.0), padding: [Px(12.0), Px(12.0), Px(12.0), Px(12.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-shell tm-shell-col tm-shell-main tm-shell-status", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(871.0), padding: [Px(12.0), Px(12.0), Px(12.0), Px(12.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Rest, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Hover, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Rest, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "AppShell", variant: "tm-shell tm-shell-status tm-statusbar", state: State::Hover, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-statusbar tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-statusbar tm-statusbar-side", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "AppShell", variant: "tm-hold-inline tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
@@ -2933,9 +2962,11 @@ static LIGHT_LOOKS: [Look; 992] = [
     Look { component: "SideNav", variant: "tm-attention-text tm-sidenav-cell tm-sidenav-cell-waiting", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0xbf330cff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(10.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "SideNav", variant: "tm-sidenav-cell tm-sidenav-rail-area", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(26.0), padding: [Px(1.0), Px(6.0), Px(1.0), Px(6.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
     Look { component: "SideNav", variant: "tm-sidenav-cell tm-sidenav-rail-area", state: State::Hover, background: Rgba(0xf7f6f9ff), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(26.0), padding: [Px(1.0), Px(6.0), Px(1.0), Px(6.0)], font_size: Px(13.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Rest, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
-    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Hover, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(29.0), padding: [Px(2.0), Px(12.0), Px(2.0), Px(12.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Rest, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusBar", variant: "tm-statusbar", state: State::Hover, background: Rgba(0xffffffff), text: Rgba(0x1b1622ff), border: [Px(1.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: Some(Rgba(0x14101a2e)), radius: Px(0.0), height: Px(28.0), padding: [Px(1.0), Px(8.0), Px(1.0), Px(8.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusItem", variant: "default", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(24.0), padding: [Px(0.0), Px(6.0), Px(0.0), Px(6.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-statusbar tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
+    Look { component: "StatusItem", variant: "default", state: State::Hover, background: Rgba(0x14101a14), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(2.0), height: Px(24.0), padding: [Px(0.0), Px(6.0), Px(0.0), Px(6.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-statusbar tm-statusbar-side", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-hold-inline tm-statusbar-side", state: State::Rest, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },
     Look { component: "StatusBar", variant: "tm-hold-inline tm-statusbar-side", state: State::Hover, background: Rgba(0x00000000), text: Rgba(0x1b1622ff), border: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], border_colour: None, radius: Px(0.0), height: Px(24.0), padding: [Px(0.0), Px(0.0), Px(0.0), Px(0.0)], font_size: Px(12.0), font_weight: 400.0, shadow: &[] },

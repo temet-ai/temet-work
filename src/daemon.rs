@@ -11,7 +11,7 @@ use std::time::Duration;
 use temet_work_core::follow::{CommandProgress, Snapshot};
 use temet_work_core::host::{Finished, Flushed, Ticket};
 use temet_work_core::model::Stage;
-use temet_work_core::{Host, PublicView, Reply, View, Wake, World};
+use temet_work_core::{Host, PublicView, Reply, Wake, World};
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 
 use crate::socket::{self, Answered, Pending, Then};
@@ -234,6 +234,10 @@ type Viewed = (
     BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::model::Addresses>,
     BTreeMap<temet_work_core::ids::AgentId, temet_work_core::model::Reading>,
     BTreeMap<temet_work_core::ids::FolderId, temet_work_core::work_health::TreeSample>,
+    BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::view::TrackerState>,
+    BTreeMap<temet_work_core::ids::MachineId, temet_work_core::model::DiskReading>,
+    BTreeMap<temet_work_core::ids::MachineId, u64>,
+    u64,
 );
 
 /// The loop, with its host and inbox.
@@ -1771,13 +1775,22 @@ impl Daemon {
     /// Whether `last` is what the view would be built from now, compared in place.
     fn current(&self, last: Option<&Viewed>) -> bool {
         let world = self.host.world();
-        last.is_some_and(|(shown, problems, addresses, readings, trees)| {
-            *shown == self.host.shown()
-                && problems == self.host.problems()
-                && addresses == &world.addresses
-                && readings == &world.readings
-                && trees == &world.tree_sizes
-        })
+        last.is_some_and(
+            |(shown, problems, addresses, readings, trees, trackers, disks, limits, when)| {
+                *shown == self.host.shown()
+                    && problems == self.host.problems()
+                    && addresses == &world.addresses
+                    && readings == &world.readings
+                    && trees == &world.tree_sizes
+                    && trackers == self.host.tracker_reads()
+                    && disks == &world.disk_free
+                    && limits == &world.disk_limits
+                    && disks.values().all(|disk| {
+                        use temet_work_core::view::reached;
+                        reached(disk.read_ms, *when) == reached(disk.read_ms, world.clock.now_ms)
+                    })
+            },
+        )
     }
 
     /// What the view would be built from now.
@@ -1789,6 +1802,10 @@ impl Daemon {
             world.addresses.clone(),
             world.readings.clone(),
             world.tree_sizes.clone(),
+            self.host.tracker_reads().clone(),
+            world.disk_free.clone(),
+            world.disk_limits.clone(),
+            world.clock.now_ms,
         )
     }
 
@@ -1827,7 +1844,7 @@ impl Daemon {
             return None;
         }
         let started = std::time::Instant::now();
-        let view = View::new(self.host.world(), self.host.problems());
+        let view = self.host.view();
         if summary {
             self.snapshot_out = Some(Arc::new(Snapshot::of(&view, self.view_builds + 1)));
             self.snapshot_viewed = Some(self.view_key());
@@ -2143,6 +2160,19 @@ agent = "clerk"
         assert_eq!(batch_ends(&mut d), None, "nothing changed");
         assert!(d.snapshot_out.is_none());
         assert_eq!(d.view_builds, 2);
+        d.host
+            .set_disk_limits([(temet_work_core::ids::MachineId::new("ankh"), 8)].into());
+        assert!(d.view_line().is_some());
+        let third = d.snapshot_out.take().unwrap();
+        assert_eq!(
+            second
+                .diff(&third)
+                .iter()
+                .map(|c| c.key())
+                .collect::<Vec<_>>(),
+            [temet_work_core::follow::Key::Machines]
+        );
+        assert_eq!(d.view_builds, 3);
     }
 
     /// The loop takes one read of the saved file.

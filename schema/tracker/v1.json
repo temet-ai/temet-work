@@ -800,6 +800,7 @@
   "family": "tracker",
   "in_process": [
     "id",
+    "held_until_ms",
     "channel",
     "changes",
     "blocks",
@@ -815,5 +816,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.7"
+  "version": "1.8"
 }

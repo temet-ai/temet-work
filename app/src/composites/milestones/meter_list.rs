@@ -1,7 +1,7 @@
 //! MeterList: a titled group of meters in a side column, such as every
 //! machine's build slots.
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Window, div};
+use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Window, div};
 
 use crate::components::feedback::meter::Meter;
 use crate::components::labels::heading::Heading;
@@ -20,6 +20,7 @@ pub struct MeterListItem {
 pub struct MeterList {
     title: SharedString,
     meters: Vec<MeterListItem>,
+    rows: Vec<AnyElement>,
 }
 
 impl MeterList {
@@ -28,7 +29,13 @@ impl MeterList {
         Self {
             title: title.into(),
             meters,
+            rows: Vec::new(),
         }
+    }
+
+    pub fn rows(mut self, rows: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.rows.extend(rows);
+        self
     }
 }
 
@@ -44,5 +51,6 @@ impl RenderOnce for MeterList {
         div()
             .child(Heading::new(self.title).in_list(true))
             .children(meters)
+            .children(self.rows)
     }
 }

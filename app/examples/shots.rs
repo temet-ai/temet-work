@@ -482,6 +482,9 @@ const SHOTS: &[Shot] = &[
         ..shot("live-dark-1440-agents", "dark", Source::Live)
     },
     shot("live-stale-dark-1440", "dark", Source::Stale),
+    shot("live-stale-light-1440", "light", Source::Stale),
+    shot("live-dark-1440-machines", "dark", Source::Live),
+    shot("live-light-1440-machines", "light", Source::Live),
     shot("live-down-dark-1440", "dark", Source::Down),
     shot("live-down-light-1440", "light", Source::Down),
     shot("real-dark-1440", "dark", Source::File),
@@ -772,6 +775,7 @@ fn main() -> gpui::Result<()> {
         let mut fixture: View = serde_json::from_str(&text).expect("the view parses");
         if s.source != Source::File {
             fixture.projects.retain(|p| p.id.0 == "watch");
+            sample::status(&mut fixture, s.now, s.name.ends_with("-machines"));
         }
         let chosen = fixture
             .issues
@@ -804,6 +808,7 @@ fn main() -> gpui::Result<()> {
                     }
                     None => page.close(),
                 }
+                page.set_machines_open(s.name.ends_with("-machines"));
                 page.set_mode(s.mode);
                 page
             });

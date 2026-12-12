@@ -127,6 +127,7 @@ temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--n
                                             followed by what proves it if you name it; --check
                                             replaces them, --no-checks removes them all, and with
                                             neither they stay; --send hands it to a refiner now
+temet-work read-tracker PROJECT            a person's: read the project's tracker now
 temet-work hold                             a person's: hold the daemon, so no issue is taken, no
                                             investigation starts, and an issue with nothing merged
                                             gets no new agent, fix, review or merge; agents at
@@ -1329,6 +1330,9 @@ pub fn request_in_session(
             issue: issue()?,
             stage: arg(2, "STAGE")?.into(),
         },
+        "read-tracker" => Command::ReadTracker {
+            project: ProjectId::new(arg(1, "PROJECT")?),
+        },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
         "project" | "group" | "agent" => machine_command(name, args)?,
@@ -2309,6 +2313,12 @@ pub(crate) mod tests {
     fn hold_and_resume_are_read_with_no_arguments() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("hold"), Ok(Command::Hold));
+        assert_eq!(
+            read("read-tracker watch"),
+            Ok(Command::ReadTracker {
+                project: ProjectId::new("watch")
+            })
+        );
         assert_eq!(read("resume"), Ok(Command::Resume));
         assert!(
             read("hold --json").is_err(),

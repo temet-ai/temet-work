@@ -400,6 +400,10 @@ impl Channel for Deliveries {
 }
 
 impl Tracker for GitHub {
+    fn held_until_ms(&self) -> Option<u64> {
+        self.api.as_ref().ok()?.0.held_until_ms()
+    }
+
     fn changes(&self) -> ::tracker::feed::Offers {
         ::tracker::feed::Offers {
             reads: ::tracker::feed::ISSUES,
