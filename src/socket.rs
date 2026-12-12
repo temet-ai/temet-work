@@ -4340,6 +4340,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "tracker")]
+    #[test]
+    fn search_words_reads_the_last_open_listing_and_keeps_code_search_distinct() {
+        use temet_work_core::{Command, Event, World, ids::ProjectId};
+        use tracker::{FakeTracker, TrackedIssue, Trackers};
+        let mut world = World::default();
+        let project = ProjectId::new("watch");
+        world.apply(&Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        let mut source = FakeTracker::default();
+        source.issues.push((
+            "ankh/watch".into(),
+            TrackedIssue {
+                key: "12".into(),
+                title: "Watch lamp".into(),
+                body: "Oil from Treacle Mine Road.".into(),
+                meta: None,
+                milestone: None,
+                depends_on: vec![],
+                order: 1,
+                from_outside: false,
+                closed: false,
+            },
+        ));
+        let mut part = Trackers::default();
+        part.add(Box::new(source));
+        let wire = serde_json::json!({"command":"search","project":"watch","words":"LAMP oil"});
+        let command: Command = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&command).unwrap(), wire);
+        assert!(command.read_by_a_part() && !command.changes() && !command.reads_code());
+        let req: Request =
+            serde_json::from_value(serde_json::json!({"by":null,"command":wire})).unwrap();
+        assert_eq!(req.command, command);
+        let cli = crate::cli::request(
+            &["search", "watch", "LAMP", "oil", "--issues"].map(str::to_owned),
+            None,
+            |_| panic!(),
+        )
+        .unwrap();
+        assert_eq!(cli.command, command);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let make = |world: &World, mut part: Trackers, synced: bool| {
+            if synced {
+                temet_work_core::host::due_here(&mut part, world, 0);
+            }
+            Host::new(
+                world.clone(),
+                vec![Box::new(part), Box::new(Reads(seen.clone()))],
+            )
+        };
+        let mut before = Trackers::default();
+        before.add(Box::new(FakeTracker::default()));
+        let mut cold = make(&world, before, false);
+        assert!(
+            matches!(super::answer(&mut cold,1,&req,&Peer::Person),Ok(Reply::Refused { why, conflict: None }) if why.contains("has not synced"))
+        );
+        let mut host = make(&world, part, true);
+        let answer = answer_or_defer(&mut host, 2, &req, &Peer::Person).unwrap();
+        assert!(matches!(answer, Answered::Later(_)));
+        assert_eq!(
+            answer.wait(),
+            Reply::Done {
+                text: r#"{"numbers":[12]}"#.into()
+            }
+        );
+        let mut blank = wire.clone();
+        blank["words"] = " \t".into();
+        let blank = Request::new(None, serde_json::from_value(blank).unwrap());
+        assert!(
+            matches!(super::answer(&mut host,3,&blank,&Peer::Person),Ok(Reply::Refused { why, conflict: None }) if why.contains("word"))
+        );
+        for (key, val) in [
+            ("pattern", serde_json::json!("lamp")),
+            ("at", serde_json::json!({"commit":"1234567"})),
+            ("hide", serde_json::json!([])),
+        ] {
+            let mut mixed = wire.clone();
+            mixed[key] = val;
+            assert!(serde_json::from_value::<Command>(mixed).is_err(), "{key}");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        let code = serde_json::json!({"command":"search","project":"watch","pattern":"lamp"});
+        let req = Request::new(None, serde_json::from_value(code).unwrap());
+        assert!(matches!(req.command, Command::Search { .. }));
+        assert!(matches!(
+            super::answer(&mut host, 4, &req, &Peer::Person),
+            Ok(Reply::Done { .. })
+        ));
+        assert_eq!(seen.lock().unwrap().as_slice(), &[req.command]);
+    }
+
     /// A part that answers every code read and keeps each command it was asked.
     struct Reads(std::sync::Arc<std::sync::Mutex<Vec<temet_work_core::Command>>>);
 

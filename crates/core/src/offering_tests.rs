@@ -1120,6 +1120,17 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
     ] {
         assert!(w.hidden_from(by, &command).is_ok(), "{command:?}");
     }
+    let open = crate::Command::SearchIssues {
+        project: ankh(),
+        words: "lamp".into(),
+        hide: ["nothing".into()].into(),
+    };
+    assert!(
+        matches!(w.narrowed(by,open.clone()),crate::Command::SearchIssues{hide,..} if hide.contains(&k.holdout)&& !hide.contains("nothing"))
+    );
+    assert!(
+        matches!(w.narrowed(None,open),crate::Command::SearchIssues{hide,..} if hide.is_empty())
+    );
     let search = crate::Command::Search {
         project: ankh(),
         pattern: "rota".into(),

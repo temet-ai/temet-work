@@ -951,6 +951,9 @@ impl Host {
             .find_map(|p| p.read(world, command))
             .unwrap_or_else(|| {
                 Err(match command {
+                    crate::Command::SearchIssues { .. } => {
+                        "no tracker part in this build searches open issues".into()
+                    }
                     crate::Command::Repo { .. } | crate::Command::Pull { .. } => format!(
                         "no part in this build answers {}: it holds repositories through the \
                          mirror part",

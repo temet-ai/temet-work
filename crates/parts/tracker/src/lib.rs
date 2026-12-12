@@ -919,7 +919,7 @@ pub struct Trackers {
     /// For each source that has synced, the text of each open issue by key, as
     /// its last sync that worked listed it, and of each issue whose close is
     /// held ([`held`]) as the last sync that listed it did.
-    texts: BTreeMap<ProjectId, BTreeMap<String, Kept>>,
+    texts: BTreeMap<ProjectId, Listing>,
     /// The titles a person's refine wrote, by issue, kept until a sync lists
     /// them or [`KEEP_WRITTEN_MS`] have passed ([`Trackers::keep_written`]).
     written: BTreeMap<IssueId, Written>,
@@ -1130,9 +1130,13 @@ struct Written {
     at_ms: Option<u64>,
 }
 
-/// An issue's text, as a sync read it.
+/// A sync replaces its listing in one step. In-flight reads keep the earlier snapshot.
+type Listing = Arc<BTreeMap<String, Kept>>;
+
+/// An issue's title and text from the same sync.
 #[derive(Clone)]
 struct Kept {
+    title: String,
     meta: Option<temet_work_core::pane::IssueMeta>,
     text: String,
     /// Whether the last sync that worked listed the issue; if not, an earlier one did.
@@ -1612,10 +1616,11 @@ impl Trackers {
         self
     }
 
-    /// The text of `issue` from the last sync of its project or area, or why
-    /// there is none.
-    fn read(&self, world: &World, issue: &IssueId) -> Result<IssueText, String> {
-        let source = &issue.project;
+    fn listing(
+        &self,
+        world: &World,
+        source: &ProjectId,
+    ) -> Result<(&Listing, String, String), String> {
         let Some((_, tracker_id, name)) =
             sources(world).into_iter().find(|(id, _, _)| id == source)
         else {
@@ -1635,6 +1640,13 @@ impl Trackers {
                 "{source} has not synced since the daemon started{failed}"
             ));
         };
+        Ok((texts, tracker_id, name))
+    }
+
+    /// The text of `issue` from the last sync of its project or area, or why
+    /// there is none.
+    fn read(&self, world: &World, issue: &IssueId) -> Result<IssueText, String> {
+        let (texts, tracker_id, name) = self.listing(world, &issue.project)?;
         let key = &issue.key;
         let Some(kept) = texts.get(key) else {
             return Err(format!(
@@ -1837,6 +1849,48 @@ impl Part for Trackers {
             Ok(called) => self.after_call(*called, world, now_ms),
             Err(_) => Outcome::done(),
         }
+    }
+
+    fn read(
+        &mut self,
+        world: &World,
+        command: &temet_work_core::Command,
+    ) -> Option<Result<temet_work_core::Answer, String>> {
+        use temet_work_core::{
+            Answer, Command,
+            search::{ListedIssue, matching_issues},
+        };
+        let Command::SearchIssues {
+            project,
+            words,
+            hide,
+        } = command
+        else {
+            return None;
+        };
+        Some(self.listing(world, project).map(|(texts, _, _)| {
+            let (texts, project, words, hide) = (
+                Arc::clone(texts),
+                project.clone(),
+                words.clone(),
+                hide.clone(),
+            );
+            Answer::Later(Box::new(move || {
+                let rows =
+                    texts
+                        .iter()
+                        .filter(|(key, _)| !hide.contains(*key))
+                        .map(|(key, kept)| ListedIssue {
+                            project: &project,
+                            key,
+                            title: &kept.title,
+                            body: &kept.text,
+                            listed_last: kept.listed_last,
+                        });
+                let numbers = matching_issues(&project, &words, rows)?;
+                Ok(serde_json::json!({"numbers":numbers}).to_string())
+            }))
+        }))
     }
 
     fn issue_text(&self, world: &World, issue: &IssueId) -> Option<Result<IssueText, String>> {
@@ -2381,6 +2435,7 @@ impl Trackers {
             .into_iter()
             .map(|t| {
                 let kept = Kept {
+                    title: t.title,
                     text: t.body,
                     meta: t.meta,
                     listed_last: true,
@@ -2402,7 +2457,7 @@ impl Trackers {
                 }
             }
         }
-        self.texts.insert(source, texts);
+        self.texts.insert(source, Arc::new(texts));
         events
     }
 
@@ -3968,8 +4023,159 @@ mod tests {
             .map(|t| t.text)
     }
 
+    fn searched(
+        part: &mut Trackers,
+        w: &World,
+        source: &str,
+        words: &str,
+    ) -> Result<String, String> {
+        let command = temet_work_core::Command::SearchIssues {
+            project: ProjectId::new(source),
+            words: words.into(),
+            hide: Default::default(),
+        };
+        Part::read(part, w, &command)
+            .expect("a tracker read")?
+            .wait()
+    }
+
+    struct Counting {
+        tracker: FakeTracker,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Counting {
+        fn read(&self) {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl BlockingTracker for Counting {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn address(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
+            self.read();
+            self.tracker.issues(project)
+        }
+        fn milestones(&mut self, project: &str) -> Result<Vec<TrackedMilestone>, TrackerError> {
+            self.read();
+            self.tracker.milestones(project)
+        }
+        fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
+            self.read();
+            self.tracker.closed(project, key)
+        }
+        fn issue(
+            &mut self,
+            project: &str,
+            key: &str,
+        ) -> Result<Option<TrackedIssue>, TrackerError> {
+            self.read();
+            self.tracker.issue(project, key)
+        }
+        fn comment(&mut self, _: &str, _: &str, _: &str) -> Result<(), TrackerError> {
+            panic!("unexpected write")
+        }
+        fn close(&mut self, _: &str, _: &str) -> Result<(), TrackerError> {
+            panic!("unexpected write")
+        }
+        fn reopen(&mut self, _: &str, _: &str) -> Result<(), TrackerError> {
+            panic!("unexpected write")
+        }
+        fn retitle(&mut self, _: &str, _: &str, _: &str) -> Result<(), TrackerError> {
+            panic!("unexpected write")
+        }
+        fn create(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<TrackedIssue, TrackerError> {
+            panic!("unexpected write")
+        }
+    }
+
+    fn search_uses_only_the_last_successful_open_listing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let w = with_issue_two(Stage::Merging, |_| ());
+        let mut part = Trackers::default();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = || reads.load(Ordering::SeqCst);
+        let adapter = |tracker| Counting {
+            tracker,
+            reads: Arc::clone(&reads),
+        };
+        let mut first = fake();
+        first.issues[0].1.title = "Watch lamp".into();
+        first.issues[0].1.body = "Add oil.".into();
+        first.issues[1].1.body = "Hold the lamp.".into();
+        part.add(Box::new(adapter(first)));
+        assert!(searched(&mut part, &w, "ankh", "lamp").is_err());
+        assert_eq!(count(), 0);
+        due_here(&mut part, &w, 0);
+        let baseline = count();
+        assert!(baseline > 0);
+        let request = temet_work_core::Command::SearchIssues {
+            project: ProjectId::new("ankh"),
+            words: "lamp".into(),
+            hide: Default::default(),
+        };
+        let old = Part::read(&mut part, &w, &request).unwrap().unwrap();
+        assert!(matches!(old, temet_work_core::Answer::Later(_)));
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "LAMP oil").unwrap(),
+            r#"{"numbers":[1]}"#
+        );
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "lamp").unwrap(),
+            r#"{"numbers":[1,2]}"#
+        );
+        due_here(&mut part, &w, 59_999);
+        assert_eq!(count(), baseline);
+        let mut second = fake();
+        second.issues.truncate(1);
+        second.issues[0].1.title = "Clock".into();
+        second.issues[0].1.body = "Wind twice.".into();
+        part.adapters.clear();
+        part.add(Box::new(adapter(second)));
+        due_here(&mut part, &w, 60_000);
+        let changed = count();
+        assert!(changed > baseline);
+        assert_eq!(old.wait().unwrap(), r#"{"numbers":[1,2]}"#);
+        assert_eq!(text_of(&part, &w, "2").as_deref(), Ok("Hold the lamp."));
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "lamp").unwrap(),
+            r#"{"numbers":[]}"#
+        );
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "twice CLOck").unwrap(),
+            r#"{"numbers":[1]}"#
+        );
+        assert_eq!(count(), changed);
+        part.adapters.clear();
+        part.add(Box::new(adapter(FakeTracker::default())));
+        assert!(due_here(&mut part, &w, 120_000).problem.is_some());
+        let failed = count();
+        assert!(failed > changed);
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "clock").unwrap(),
+            r#"{"numbers":[1]}"#
+        );
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "lamp").unwrap(),
+            r#"{"numbers":[]}"#
+        );
+        assert_eq!(count(), failed);
+    }
+
     #[test]
     fn an_issues_text_is_the_one_the_last_sync_listed() {
+        search_uses_only_the_last_successful_open_listing();
         let w = configured();
         let mut part = reading("Wind it.\nDone is a clock that strikes.");
         due_here(&mut part, &w, 0);
@@ -4008,7 +4214,11 @@ mod tests {
     #[test]
     fn an_issue_asked_about_before_any_sync_has_not_been_read() {
         let w = configured();
-        let part = reading("Wind it.");
+        let mut part = reading("Wind it.");
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "lamp"),
+            text_of(&part, &w, "1")
+        );
         assert_eq!(
             text_of(&part, &w, "1"),
             Err("ankh has not synced since the daemon started".into())
@@ -4016,6 +4226,10 @@ mod tests {
         let mut part = Trackers::default();
         part.add(Box::new(FakeTracker::default()));
         due_here(&mut part, &w, 0);
+        assert_eq!(
+            searched(&mut part, &w, "ankh", "lamp"),
+            text_of(&part, &w, "1")
+        );
         assert_eq!(
             text_of(&part, &w, "1"),
             Err(
@@ -4093,6 +4307,13 @@ mod tests {
         assert!(read("guild").is_some_and(|r| {
             r.is_ok_and(|t| t.from.starts_with("issue 1 of GLD, as the other tracker"))
         }));
+        for source in ["klatch", "uberwald"] {
+            let why = part
+                .issue_text(&w, &IssueId::new(source, "1"))
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(searched(&mut part, &w, source, "lamp"), Err(why));
+        }
     }
 
     #[test]

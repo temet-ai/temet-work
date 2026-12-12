@@ -1492,6 +1492,14 @@ impl World {
     pub fn narrowed(&self, by: Option<&AgentId>, mut command: crate::Command) -> crate::Command {
         let analyst = self.analyst_agent(by).is_some();
         match &mut command {
+            crate::Command::SearchIssues { project, hide, .. } => {
+                *hide = self
+                    .scores_hidden(by)
+                    .into_iter()
+                    .filter(|id| id.project == *project)
+                    .map(|id| id.key)
+                    .collect();
+            }
             crate::Command::Search { project, hide, .. }
             | crate::Command::Code { project, hide, .. } => {
                 *hide = if analyst {

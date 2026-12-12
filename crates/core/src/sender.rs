@@ -181,7 +181,7 @@ impl Command {
             Self::Change { .. } => "change",
             Self::ProjectOf { .. } => "project-of",
             Self::Show { .. } => "show",
-            Self::Search { .. } => "search",
+            Self::Search { .. } | Self::SearchIssues { .. } => "search",
             Self::Code { .. } => "code",
             Self::Ci { .. } => "ci",
             Self::Plan { .. } => "plan",
@@ -275,6 +275,7 @@ impl Command {
                 | Self::Show { .. }
                 | Self::Search { .. }
                 | Self::Code { .. }
+                | Self::SearchIssues { .. }
                 | Self::Ci { .. }
                 | Self::Settings { .. }
                 | Self::Version { .. }
@@ -315,13 +316,15 @@ impl Command {
         )
     }
 
-    /// Whether a part answers the command away from the loop for code,
-    /// a folder, a repository or a pull request.
+    /// Whether a part answers a code, folder, issue, repository or pull request read.
     pub fn read_by_a_part(&self) -> bool {
         self.reads_code()
             || matches!(
                 self,
-                Self::Repo { .. } | Self::Pull { .. } | Self::ProjectOf { .. }
+                Self::Repo { .. }
+                    | Self::Pull { .. }
+                    | Self::ProjectOf { .. }
+                    | Self::SearchIssues { .. }
             )
     }
 }
