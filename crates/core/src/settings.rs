@@ -954,7 +954,7 @@ pub(crate) fn is_agent(by: &str) -> bool {
 }
 
 /// Whether an agent may set `key` for the author only.
-fn for_author(key: &str) -> bool {
+pub(crate) fn for_author(key: &str) -> bool {
     spec(key).is_ok_and(|s| s.agents == Agents::ForAuthor)
 }
 
@@ -1623,8 +1623,7 @@ impl World {
         by: &str,
     ) {
         if role.is_none() && !is_agent(by) && self.agents_author_value(scope, key) {
-            self.settings
-                .remove(&(scope.clone(), Some(Role::Author), key.to_string()));
+            self.remove_setting(&(scope.clone(), Some(Role::Author), key.to_string()));
         }
     }
 
@@ -1644,12 +1643,17 @@ impl World {
             .cloned();
         if let Some(key) = agents {
             self.plain_models.remove(&author);
-            self.settings
-                .remove(&(scope.clone(), Some(Role::Author), key));
+            self.remove_setting(&(scope.clone(), Some(Role::Author), key));
         }
         let key = self.plain_models.remove(&(scope.clone(), role))?;
-        self.settings.remove(&(scope.clone(), role, key.clone()));
+        self.remove_setting(&(scope.clone(), role, key.clone()));
         Some(key)
+    }
+
+    pub(crate) fn remove_setting(&mut self, key: &Key) {
+        if self.settings.remove(key).is_some() {
+            *self.setting_revisions.entry(key.clone()).or_default() += 1;
+        }
     }
 
     /// Records a value as `by`, as `SettingSet` does.
@@ -1661,8 +1665,10 @@ impl World {
         value: &Value,
         by: &str,
     ) {
+        let key = (scope.clone(), role, key.to_string());
+        *self.setting_revisions.entry(key.clone()).or_default() += 1;
         self.settings.insert(
-            (scope.clone(), role, key.to_string()),
+            key,
             Entry {
                 value: value.clone(),
                 by: by.to_string(),
@@ -2052,7 +2058,7 @@ mod level {
                 );
             }
             let set = crate::command::Command::Set {
-                expect: None,
+                guard: crate::version::Guard::FORCE,
                 target: Target::parse("global"),
                 role: None,
                 key: "permission".into(),
@@ -2787,7 +2793,7 @@ mod unknown_adapter {
         {
             let w = with_catalog();
             let set = |value: &str| Command::Set {
-                expect: None,
+                guard: crate::version::Guard::FORCE,
                 target: Target::parse("radar#44"),
                 role: None,
                 key: "runtime".into(),
@@ -2804,13 +2810,14 @@ mod unknown_adapter {
             use crate::event::Event;
             let mut w = with_catalog();
             let set = |key: &str| Command::Set {
-                expect: None,
+                guard: crate::version::Guard::FORCE,
                 target: Target::parse("radar#44"),
                 role: None,
                 key: key.into(),
                 value: "x".into(),
             };
             let unset = |key: &str| Command::Unset {
+                guard: crate::version::Guard::FORCE,
                 target: Target::parse("radar#44"),
                 role: None,
                 key: key.into(),

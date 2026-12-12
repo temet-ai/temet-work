@@ -409,6 +409,7 @@ fn index(c: &Command) -> usize {
         Command::BriefParts { .. } => 75,
         Command::Runs { .. } => 83,
         Command::ResumeAgent { .. } => 84,
+        Command::Version { .. } => 85,
     }
 }
 
@@ -477,13 +478,14 @@ fn commands() -> Vec<Command> {
             open: Vec::new(),
         },
         Command::Set {
-            expect: None,
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::Global,
             role: None,
             key: "merge".into(),
             value: "rebase".into(),
         },
         Command::Unset {
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::Global,
             role: None,
             key: "merge".into(),
@@ -535,6 +537,7 @@ fn commands() -> Vec<Command> {
         Command::Hold,
         Command::Resume,
         Command::Move {
+            guard: temet_work_core::version::Guard::FORCE,
             issue: issue(),
             stage: "new".into(),
         },
@@ -554,6 +557,7 @@ fn commands() -> Vec<Command> {
             repo: "ankh-morpork/watch".into(),
         },
         Command::Write {
+            guard: temet_work_core::version::Guard::FORCE,
             repo: "ankh-morpork/watch".into(),
             id: "w-1".into(),
             write: temet_work_core::write::Write::Merge {
@@ -594,6 +598,7 @@ fn commands() -> Vec<Command> {
             after: None,
         },
         Command::SetWorkflow {
+            force: false,
             issue: issue(),
             stages: None,
             planned: false,
@@ -781,27 +786,32 @@ fn commands() -> Vec<Command> {
             sha: "c0ffee1".into(),
         },
         Command::RunMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: watch(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             until: None,
             at_ms: None,
         },
         Command::PauseMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: watch(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             at_ms: None,
         },
         Command::ResumeMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: watch(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             at_ms: None,
         },
         Command::StopMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: watch(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             at_ms: None,
         },
         Command::CancelMilestoneAt {
+            guard: temet_work_core::version::Guard::FORCE,
             project: watch(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             action: temet_work_core::milestone_run::Action::Pause,
@@ -824,6 +834,13 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             text: "Which bell?".into(),
             options: Vec::new(),
+        },
+        Command::Version {
+            target: temet_work_core::version::Target::Setting {
+                target: temet_work_core::settings::Target::Global,
+                role: None,
+                key: "sync_every".into(),
+            },
         },
     ]
 }

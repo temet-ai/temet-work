@@ -523,15 +523,24 @@ fn an_object_put_again_with_the_body_it_has_leaves_its_row_as_it_is(db: &Db) {
         .find(|(k, _)| matches!(k, ObjectKey::Issue(_)))
         .map(|(k, o)| (k.clone(), o.clone()))
         .expect("an issue");
-    let store::core::Object::Issue { mut issue, updated } = object else {
+    let store::core::Object::Issue {
+        mut issue,
+        updated,
+        revision,
+    } = object
+    else {
         panic!("{object:?}");
     };
     issue.title = "Wind the clock backwards".into();
     let mut changed = store::Batch::default();
-    changed
-        .changes
-        .put
-        .insert(key, store::core::Object::Issue { issue, updated });
+    changed.changes.put.insert(
+        key,
+        store::core::Object::Issue {
+            issue,
+            updated,
+            revision,
+        },
+    );
     block_on(store.commit(vec![changed])).expect("the change commits");
     assert_ne!(versions(), before, "a changed issue was not written");
 }
@@ -972,6 +981,7 @@ fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term(db: &Db)
     assert_eq!(
         reply,
         Reply::Refused {
+            conflict: None,
             why: format!(
                 "the lease drive/morpork of ankh is held by morpork pid 4242 until {}",
                 now + LEASE_MOST_MS
@@ -1353,8 +1363,8 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_launch_safety_check TO facts_kind_with_milestone_run_check;
-        DELETE FROM public.temet_work_migrations WHERE version IN ('20261211180000','20261212120000')");
+        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_record_revisions_check TO facts_kind_with_milestone_run_check;
+        DELETE FROM public.temet_work_migrations WHERE version IN ('20261211180000','20261212120000','20261212150000')");
     let boundary = MIGRATIONS
         .iter()
         .position(|m| m.version() == "20261212120000")
@@ -1398,7 +1408,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     }
     block_on(store.commit(vec![h.take_batch()])).unwrap();
     let applied = db.rt.block_on(migrate(&options)).unwrap();
-    assert_eq!(applied.len(), usize::from(installed));
+    assert_eq!(applied.len(), if installed { 2 } else { 0 });
     assert!(db.rt.block_on(migrate(&options)).unwrap().is_empty());
     let w = loaded(&store).unwrap();
     assert!(w.quotas[&account].sent);

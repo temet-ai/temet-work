@@ -18,11 +18,12 @@ pub struct RoleChoice {
     pub set: BTreeMap<String, SetBy>,
 }
 
-/// Where a value came from and the role's own value to guard a write with.
+/// Where the effective value came from and the revision of the local setting.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetBy {
     pub source: String,
-    pub expect: String,
+    #[serde(default)]
+    pub version: Option<crate::version::Version>,
 }
 
 /// One runtime offered by this build.
@@ -65,25 +66,14 @@ impl World {
                 let set = ["runtime", "model", "effort", "brief"]
                     .into_iter()
                     .map(|key| {
-                        let bound = if key == "model" {
-                            runtime
-                                .as_ref()
-                                .map(|r| format!("model.{r}"))
-                                .unwrap_or_else(|| key.into())
-                        } else {
-                            key.into()
-                        };
-                        let expect = self
-                            .settings
-                            .get(&(scope.clone(), Some(role), bound))
-                            .map(|e| e.value.to_string())
-                            .unwrap_or_default();
+                        let bound = self.setting_binding(&scope, Some(role), key);
+                        let version = Some(self.setting_version(&scope, Some(role), &bound));
                         let source = effective
                             .iter()
                             .find(|(k, _)| *k == key && (key != "brief" || brief.is_some()))
                             .map(|(_, r)| r.source())
                             .unwrap_or_else(|| "default".into());
-                        (key.into(), SetBy { source, expect })
+                        (key.into(), SetBy { source, version })
                     })
                     .collect();
                 RoleChoice {

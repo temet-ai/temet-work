@@ -472,7 +472,12 @@ impl crate::Host {
         }
         let event = match self.world().record_event(by, command) {
             Ok(event) => event,
-            Err(why) => return Some(Ok(Reply::Refused { why })),
+            Err(why) => {
+                return Some(Ok(Reply::Refused {
+                    conflict: None,
+                    why,
+                }));
+            }
         };
         let digest = match command {
             Command::SetRecord { body, .. } => Some(body_digest(body)),

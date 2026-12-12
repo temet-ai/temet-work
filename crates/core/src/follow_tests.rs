@@ -350,18 +350,18 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
     w.apply(&Event::WorkflowSet {
         workflow: workflow.clone(),
     });
-    let set = |key: &str, value: &str, expect: &str| Command::Set {
+    let set = |key: &str, value: &str| Command::Set {
+        guard: crate::version::Guard::FORCE,
         target: Target::Issue(watch_12()),
         role: Some(Role::Author),
         key: key.into(),
         value: value.into(),
-        expect: Some(expect.into()),
     };
     let before = Snapshot::of(&View::new(&w, &BTreeMap::new()), 1);
     for command in [
-        set("model", "opus", ""),
-        set("effort", "high", ""),
-        set("brief", NOTE, ""),
+        set("model", "opus"),
+        set("effort", "high"),
+        set("brief", NOTE),
     ] {
         for event in w.events(None, &command).expect("person's setting") {
             w.apply(&event);
@@ -383,7 +383,14 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
         .find(|c| c.role == Role::Author)
         .expect("author");
     assert_eq!(author.model.as_deref(), Some("opus"));
-    assert_eq!(author.set["model"].expect, "opus");
+    assert_eq!(
+        author.set["model"].version,
+        Some(w.setting_version(
+            &crate::settings::Scope::Task(watch_12()),
+            Some(Role::Author),
+            "model.alpha"
+        ))
+    );
     assert!(author.set["model"].source.contains("person"));
     assert_eq!(own.offers[0].efforts, ["low", "high"]);
     for choice in &own.choices {
@@ -444,6 +451,7 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
     );
     let too_long = "ü".repeat(BRIEF_TEXT_BYTES / 2 + 1);
     let workflow_set = |expect| Command::SetWorkflow {
+        force: false,
         issue: watch_12(),
         stages: workflow.stages.clone(),
         planned: true,
@@ -457,46 +465,55 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
         (
             "effort",
             None,
-            set("effort", "max", "high"),
+            set("effort", "max"),
             "not an effort alpha takes",
         ),
         (
             "model",
             None,
-            set("model", "nonesuch", "opus"),
+            set("model", "nonesuch"),
             "not a model alpha takes",
         ),
         (
             "runtime",
             None,
-            set("runtime", "nonesuch", ""),
+            set("runtime", "nonesuch"),
             "not in this build",
         ),
         (
             "brief cap",
             None,
-            set("brief", &too_long, NOTE),
+            set("brief", &too_long),
             "at most 4096 bytes",
         ),
         (
             "agent brief",
             Some(&agent),
-            set("brief", "change", NOTE),
+            set("brief", "change"),
             "only a person sets brief",
         ),
         (
             "agent runtime",
             Some(&agent),
-            set("runtime", "alpha", ""),
+            set("runtime", "alpha"),
             "only a person sets runtime",
         ),
         (
             "stale set",
             None,
-            set("model", "sonnet", ""),
-            "not the value read",
+            {
+                let mut command = set("model", "sonnet");
+                command
+                    .set_guard(crate::version::Guard {
+                        expect: Some(crate::version::Version::Token("earlier".into())),
+                        force: false,
+                    })
+                    .unwrap();
+                command
+            },
+            "record changed",
         ),
-        ("stale workflow", None, workflow_set(9), "not at 9"),
+        ("stale workflow", None, workflow_set(9), "record changed"),
         (
             "agent workflow",
             Some(&agent),
@@ -517,4 +534,69 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
         Some(Role::Author),
         "model.alpha".into()
     )));
+}
+
+#[test]
+fn both_followers_hear_pending_and_the_actual_result_of_each_setting_edit() {
+    use crate::follow::{CommandProgress, CommandState};
+    use crate::reply::ConflictCode;
+    use crate::version::{Guard, Target as RecordTarget};
+    use crate::{Command, settings::Target};
+    let mut world = World::default();
+    let target = RecordTarget::Setting {
+        target: Target::Global,
+        role: None,
+        key: "sync_every".into(),
+    };
+    let seen = world.version(None, &target).unwrap();
+    let mut followers: [Vec<CommandProgress>; 2] = [vec![], vec![]];
+    let mut publish = |progress: CommandProgress| {
+        let line = serde_json::to_string(&crate::Reply::Progress { progress }).unwrap();
+        for follower in &mut followers {
+            let crate::Reply::Progress { progress } = serde_json::from_str(&line).unwrap() else {
+                panic!("not progress: {line}");
+            };
+            follower.push(progress);
+        }
+    };
+    for (id, value) in [("vimes-1", "30"), ("carrot-1", "60")] {
+        let command = Command::Set {
+            guard: Guard {
+                expect: Some(seen.clone()),
+                force: false,
+            },
+            target: Target::Global,
+            role: None,
+            key: "sync_every".into(),
+            value: value.into(),
+        };
+        publish(CommandProgress::pending(id.into()));
+        let result = match world.versioned_events(None, &command) {
+            Ok(events) => {
+                for event in events {
+                    world.apply_at(42, &event);
+                }
+                crate::Reply::Applied {
+                    text: value.into(),
+                    version: world.version(None, &target).unwrap(),
+                }
+            }
+            Err(refusal) => crate::Reply::version_refused(refusal),
+        };
+        publish(CommandProgress::finished(id.into(), &result).expect("terminal status"));
+    }
+    let current = world.version(None, &target).unwrap();
+    for follower in followers {
+        assert_eq!(
+            follower.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["vimes-1", "vimes-1", "carrot-1", "carrot-1"]
+        );
+        assert_eq!(follower[0].state, CommandState::Pending);
+        assert_eq!(follower[1].state, CommandState::Done);
+        assert_eq!(follower[2].state, CommandState::Pending);
+        assert!(matches!(&follower[3].state,
+            CommandState::Refused { why, conflict: Some(conflict) }
+                if why.contains("changed") && conflict.code == ConflictCode::Changed && conflict.current == current
+        ));
+    }
 }

@@ -39,6 +39,7 @@ use temet_work_core::ids::{AgentId, IssueId, ProjectId};
 use temet_work_core::machine::MachineChange;
 use temet_work_core::model::Check;
 use temet_work_core::model::Step;
+use temet_work_core::version::{Guard, Version};
 use temet_work_core::view::StageWord;
 
 /// The page in a test window, drawn.
@@ -766,6 +767,7 @@ fn acting() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .get_mut("clacks#212")
                 .expect("clacks#212 has a pane");
             detail.id = Some(IssueId::new("clacks", "212"));
+            detail.version = 12;
             detail.moves = vec!["new".into(), "ready".into()];
             detail.assignable = vec![agent("refiner-82", "clacks#224")];
             detail.assigned = vec![agent("author-71", "clacks#212")];
@@ -836,6 +838,10 @@ fn move_to_ready_sends_the_move_and_shows_a_refusal_in_a_danger_toast() {
     assert_eq!(
         sent.borrow().as_slice(),
         [Command::Move {
+            guard: Guard {
+                expect: Some(Version::Revision(12)),
+                force: false
+            },
             issue: IssueId::new("clacks", "212"),
             stage: "ready".into(),
         }]
@@ -1567,6 +1573,7 @@ fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .get_mut("clacks#215")
                 .expect("clacks#215 has a pane");
             detail.id = Some(IssueId::new("clacks", "215"));
+            detail.version = 15;
             detail.moves = vec!["plan".into(), "flow:ready".into()];
             view.columns = Some(
                 ["plan", "implement", "ready"]
@@ -1606,6 +1613,10 @@ fn a_cards_menu_moves_its_own_issue() {
     assert_eq!(
         *sent.borrow(),
         [Command::Move {
+            guard: Guard {
+                expect: Some(Version::Revision(15)),
+                force: false
+            },
             issue: IssueId::new("clacks", "215"),
             stage: "flow:ready".into(),
         }],
@@ -1629,6 +1640,10 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     assert_eq!(
         *sent.borrow(),
         [Command::Move {
+            guard: Guard {
+                expect: Some(Version::Revision(15)),
+                force: false
+            },
             issue: IssueId::new("clacks", "215"),
             stage: "flow:ready".into(),
         }]
@@ -1640,6 +1655,7 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     previous.projects[0].stages.clear();
     previous.issues.retain(|i| i.id == "watch#4");
     let issue = &mut previous.issues[0];
+    let version = issue.version;
     issue.status = Default::default();
     issue.column = None;
     issue.stages.clear();
@@ -1665,6 +1681,10 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
         assert_eq!(
             sent.borrow_mut().drain(..).collect::<Vec<_>>(),
             [Command::Move {
+                guard: Guard {
+                    expect: Some(Version::Revision(version)),
+                    force: false
+                },
                 issue: IssueId::new("watch", "4"),
                 stage: stage.into(),
             }],
@@ -2176,6 +2196,11 @@ mod milestone_list {
                     {"number": 3, "title": "Hogswatch"},
                     {"number": 4, "title": "Soul Cake"},
                 ],
+                "issues": [
+                    {"number": 12, "version": "repo-baseline-12"},
+                    {"number": 13, "version": "repo-baseline-13"},
+                    {"number": 14, "version": "repo-baseline-14"},
+                ],
                 "closed": [{"number": 30, "title": "Light the lamps", "milestone": 3}],
             }})),
             Command::SetRecord { .. } | Command::RemoveRecord { .. } => match daemon.refuse_sets {
@@ -2436,7 +2461,7 @@ mod milestone_list {
         assert!(
             matches!(
                 writes.as_slice(),
-                [Command::Write { repo, write: temet_work_core::write::Write::Move { issue: 12, milestone: Some(3) }, .. }] if repo == REPO
+                [Command::Write { repo, guard, write: temet_work_core::write::Write::Move { issue: 12, milestone: Some(3) }, .. }] if repo == REPO && guard.expect == Some(temet_work_core::version::Version::Token("repo-baseline-12".into()))
             ),
             "{writes:?}"
         );
@@ -2463,7 +2488,14 @@ mod milestone_list {
         }
         assert_eq!(asked(&sent), 12, "asked again every 5 s, at most 12 times");
         assert_eq!(moving(vcx, &key), None, "and then let go");
-        commands(&sent);
+        let retries = commands(&sent);
+        assert!(
+            retries
+                .iter()
+                .filter(|c| matches!(c, Command::Write { .. }))
+                .all(|c| c == writes[0]),
+            "all status checks keep the original id and version"
+        );
 
         held.borrow_mut().write = Some(json!({"reply": "write", "id": "x", "state": "failed",
             "kind": "move", "why": "Validation failed", "status": 422}));
@@ -2593,6 +2625,7 @@ mod milestone_list {
     fn running(mut view: ProjectView) -> ProjectView {
         view.issues_url = Some("https://github.example.com/ankh-morpork/watch/issues".into());
         view.milestones[1].run = MilestoneRun {
+            revision: 17,
             state: RunState::Running,
             since_ms: Some(1_795_874_520_000),
             until: None,
@@ -2608,6 +2641,10 @@ mod milestone_list {
     fn pause(at_ms: Option<u64>) -> Command {
         let (project, milestone) = hogswatch();
         Command::PauseMilestone {
+            guard: temet_work_core::version::Guard {
+                expect: Some(temet_work_core::version::Version::Revision(17)),
+                force: false,
+            },
             project,
             milestone,
             at_ms,
@@ -2617,6 +2654,10 @@ mod milestone_list {
     fn run_until(until: Option<StageWord>) -> Command {
         let (project, milestone) = hogswatch();
         Command::RunMilestone {
+            guard: temet_work_core::version::Guard {
+                expect: Some(temet_work_core::version::Version::Revision(17)),
+                force: false,
+            },
             project,
             milestone,
             until: until.map(|word| word.name().into()),
@@ -3121,7 +3162,7 @@ fn stage_editor_loop_sends_a_guarded_role_setting_and_preserves_unsent_text_on_r
     click(vcx, "editor-watch#12-working-model-choice-1");
     let command = answer(vcx, &held, Err("a newer setting is kept"));
     assert!(
-        matches!(command, Command::Set { role: Some(temet_work_core::model::Role::Author), key, value, expect: Some(e), .. } if key == "model" && value == "opus" && e.is_empty())
+        matches!(command, Command::Set { role: Some(temet_work_core::model::Role::Author), key, value, guard, .. } if key == "model" && value == "opus" && guard.expect == Some(temet_work_core::version::Version::Token("sample-version".into())))
     );
     assert_eq!(
         vcx.read_entity(&page, |p, _| p.toast_intent()),
@@ -3151,7 +3192,7 @@ fn stage_editor_loop_sends_a_guarded_role_setting_and_preserves_unsent_text_on_r
     draw(vcx);
     let command = answer(vcx, &held, Ok("kept"));
     assert!(
-        matches!(command, Command::Set { key, value, expect: Some(e), .. } if key == "brief" && value == "Keep the lamps lit" && e.is_empty())
+        matches!(command, Command::Set { key, value, guard, .. } if key == "brief" && value == "Keep the lamps lit" && guard.expect == Some(temet_work_core::version::Version::Token("sample-version".into())))
     );
 }
 
@@ -3272,12 +3313,17 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
         p.set_view(Some(sample::pane_project_view()));
         p.select(&"ankh-morpork/watch#12".into());
         p.set_sender(move |command, _| {
-            into.borrow_mut().push(command.clone());
-            gpui::Task::ready(if matches!(command, Command::Ci { .. }) {
-                Err("The forge refused CI".into())
-            } else {
-                sample::pane_answer(&command)
-            })
+            let mut calls = into.borrow_mut();
+            let reply = match &command {
+                Command::Ci { .. } => Err("The forge refused CI".into()),
+                Command::Write { id, .. } if !calls.contains(&command) => Ok(serde_json::json!({
+                    "reply": "write", "id": id, "state": "pending"
+                })
+                .to_string()),
+                _ => sample::pane_answer(&command),
+            };
+            calls.push(command);
+            gpui::Task::ready(reply)
         });
         p.changed(cx);
     });
@@ -3351,14 +3397,45 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
         .filter_map(|c| match c {
             Command::Write {
                 write: temet_work_core::write::Write::Labels { labels, .. },
+                guard,
                 ..
-            } => Some(labels),
+            } => {
+                assert_eq!(
+                    guard.expect,
+                    Some(temet_work_core::version::Version::Token(
+                        "sample-repo-12".into()
+                    ))
+                );
+                Some(labels)
+            }
             _ => None,
         })
         .collect();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0], &["area: Watch", "night shift", "inspection"]);
     drop(calls);
+    let label_sends = || {
+        sent.borrow()
+            .iter()
+            .filter(|c| matches!(c, Command::Write { .. }))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let original = label_sends().pop().unwrap();
+    page.update(vcx, |p, cx| p.reconcile_label_write(cx));
+    draw(vcx);
+    assert_eq!(label_sends(), [original.clone(), original]);
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|c| matches!(c, Command::Repo { .. }))
+            .count(),
+        repo_before + 2,
+        "the same-id terminal status refreshes the open picker"
+    );
+    page.update(vcx, |p, cx| p.reconcile_label_write(cx));
+    draw(vcx);
+    assert_eq!(label_sends().len(), 2, "nothing remains pending");
     page.update(vcx, |p, cx| {
         p.close();
         let mut view = p.view().clone();

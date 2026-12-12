@@ -93,6 +93,9 @@ pub enum Command {
     /// A write to a repository under an id the client chose, made once
     /// ([`crate::write`]). The reply comes before anything is sent.
     Write {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// The repository (`OWNER/NAME`).
         repo: String,
         /// The client's id.
@@ -217,9 +220,9 @@ pub enum Command {
     },
     /// Gives a setting a value at one level, for a role or for every role.
     Set {
-        /// The value read at this scope, role and key; an empty string means none.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expect: Option<String>,
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// Where: `global`, an area, a project, a milestone or an issue.
         target: Target,
         /// The role it is for; every role when none.
@@ -232,6 +235,9 @@ pub enum Command {
     },
     /// Removes a setting's value at one level, so the next level answers.
     Unset {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// Where.
         target: Target,
         /// The role it was for; every role when none.
@@ -239,6 +245,11 @@ pub enum Command {
         role: Option<Role>,
         /// The setting.
         key: String,
+    },
+    /// The version of an exact record, including a setting with no local value.
+    Version {
+        /// Which record to read.
+        target: crate::version::Target,
     },
     /// Every setting in effect at a target, and the level that set each.
     Settings {
@@ -390,6 +401,9 @@ pub enum Command {
         /// `at_ms` is after it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<u64>,
+        /// Whether to write over the current version.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     /// The workflow kept for one issue, or for every issue of a project.
     Workflow {
@@ -836,6 +850,9 @@ pub enum Command {
     /// A person runs a milestone: its open issues are taken in the order kept, up to the stage
     /// `until` when it names one ([`crate::milestone_run`]). With `at_ms`, at that time.
     RunMilestone {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// The project or area.
         project: ProjectId,
         /// The milestone.
@@ -849,6 +866,9 @@ pub enum Command {
     },
     /// A person pauses a milestone: nothing new starts on it, and agents at work go on.
     PauseMilestone {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// The project or area.
         project: ProjectId,
         /// The milestone.
@@ -859,6 +879,9 @@ pub enum Command {
     },
     /// A person lifts a milestone's pause.
     ResumeMilestone {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// The project or area.
         project: ProjectId,
         /// The milestone.
@@ -870,6 +893,9 @@ pub enum Command {
     /// A person stops a milestone: its open issues wait for a person, and agents at work finish
     /// their stage.
     StopMilestone {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// The project or area.
         project: ProjectId,
         /// The milestone.
@@ -880,6 +906,9 @@ pub enum Command {
     },
     /// A person takes back the time set for an action on a milestone.
     CancelMilestoneAt {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// The project or area.
         project: ProjectId,
         /// The milestone.
@@ -890,6 +919,9 @@ pub enum Command {
     /// A person moves an issue to another stage: back to new, to be refined
     /// again, or back to ready, for a new author ([`World::may_move`]).
     Move {
+        /// The version read, or explicit last-write-wins.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
         /// The issue.
         issue: IssueId,
         /// The project's stage name or a loop word.
@@ -1062,6 +1094,7 @@ impl Command {
             | Self::Search { .. }
             | Self::Set { .. }
             | Self::Unset { .. }
+            | Self::Version { .. }
             | Self::Settings { .. }
             | Self::Overturn { .. }
             | Self::Proposal { .. }
@@ -1150,6 +1183,9 @@ pub struct Request {
     /// says where the request came from and decides nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relayed: bool,
+    /// The client id for command progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     /// The command.
     pub command: Command,
 }
@@ -1163,6 +1199,7 @@ impl Request {
             secret: None,
             person: None,
             relayed: false,
+            client_id: None,
             command,
         }
     }
@@ -1198,6 +1235,25 @@ impl World {
     /// The events a command becomes, in the order they are applied: a plan's
     /// settings come before the plan, so they hold when its author starts.
     pub fn events(&self, by: Option<&AgentId>, command: &Command) -> Result<Vec<Event>, String> {
+        self.versioned_events(by, command)
+            .map_err(|refusal| refusal.why)
+    }
+
+    /// The events a command becomes, with conflict information for the reply.
+    pub fn versioned_events(
+        &self,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Result<Vec<Event>, crate::version::Refusal> {
+        self.check_version(by, command)?;
+        self.events_after_version(by, command).map_err(Into::into)
+    }
+
+    fn events_after_version(
+        &self,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Result<Vec<Event>, String> {
         if let Command::Heard { messages } = command {
             let Some(agent) = by.and_then(|b| self.agents.get(b)) else {
                 return Err("heard is for the agents that work on an issue".into());
@@ -1225,7 +1281,7 @@ impl World {
                 })
                 .collect());
         }
-        let Some(event) = self.check(by, command)? else {
+        let Some(event) = self.check_after_version(by, command)? else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
@@ -1506,7 +1562,7 @@ impl World {
     /// Why `by` may not change `key` at `scope` for `role` (none: the command names no role). A
     /// person may change any setting anywhere; an agent only what [`settings::Spec`] leaves to
     /// agents, as the refiner of the issue at `scope` while it is refining.
-    fn may_set(
+    pub(crate) fn may_set(
         &self,
         by: Option<&AgentId>,
         scope: &Scope,
@@ -2180,6 +2236,16 @@ impl World {
     /// The event a command becomes, or why the loop refuses it. A command that
     /// only reads, such as `Status`, becomes no event.
     pub fn check(&self, by: Option<&AgentId>, command: &Command) -> Result<Option<Event>, String> {
+        self.check_version(by, command)
+            .map_err(|refusal| refusal.why)?;
+        self.check_after_version(by, command)
+    }
+
+    fn check_after_version(
+        &self,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Result<Option<Event>, String> {
         let at = |issue: &IssueId| {
             self.issues
                 .get(issue)
@@ -2190,7 +2256,7 @@ impl World {
             Err(format!("{issue} is {}, not {wanted}", stage(now)))
         };
         if let Some(by) = by
-            && command.changes()
+            && (command.changes() || matches!(command, Command::Hear))
             && self.person_stops.contains_key(by)
         {
             return Err(format!(
@@ -2257,7 +2323,9 @@ impl World {
                 }
                 return Ok(None);
             }
-            Command::Write { repo, id, write } => {
+            Command::Write {
+                repo, id, write, ..
+            } => {
                 if let Some(by) = by {
                     return Err(format!(
                         "a write is an outside client's or a person's: {by} is an agent, and \
@@ -2271,7 +2339,7 @@ impl World {
                     return Err(why);
                 }
                 if let Some(known) = self.writes.get(id) {
-                    if known.repo == *repo && known.write == *write {
+                    if crate::version::same_repository(&known.repo, repo) && known.write == *write {
                         return Ok(None);
                     }
                     return Err(format!(
@@ -2401,12 +2469,12 @@ impl World {
                 Some(note) => Event::NoteWritten { note },
                 None => return Ok(None),
             },
-            Command::SetWorkflow { .. } => match self.set_workflow(by, command)? {
-                crate::workflow::Set::Kept(workflow) => Event::WorkflowSet { workflow },
-                crate::workflow::Set::Older { .. } | crate::workflow::Set::Same => {
-                    return Ok(None);
+            Command::SetWorkflow { issue, .. } => {
+                at(issue)?;
+                Event::WorkflowSet {
+                    workflow: self.checked_workflow(command)?,
                 }
-            },
+            }
             Command::Workflow { issue, project } => {
                 crate::workflow::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);
@@ -2788,16 +2856,20 @@ impl World {
                     }
                 }
             }
+            Command::Version { target } => {
+                self.version(by, target)?;
+                return Ok(None);
+            }
             Command::Settings { target, .. } => {
                 self.scope_of(target)?;
                 return Ok(None);
             }
             Command::Set {
-                expect,
                 target,
                 role,
                 key,
                 value,
+                ..
             } => {
                 let scope = self.scope_of(target)?;
                 if role.is_some() {
@@ -2811,18 +2883,6 @@ impl World {
                 let by = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
                 let role = settings::recorded_role(*role, key, &by);
                 let key = self.model_key(&scope, role, key)?;
-                if let Some(expect) = expect {
-                    let kept = self
-                        .settings
-                        .get(&(scope.clone(), role, key.clone()))
-                        .map(|e| e.value.to_string())
-                        .unwrap_or_default();
-                    if &kept != expect {
-                        return Err(format!(
-                            "{key} at {scope} is {kept:?}, not the value read {expect:?}"
-                        ));
-                    }
-                }
                 if let Scope::Task(issue) = &scope {
                     self.check_task_value(issue, role, &key, &value)?;
                 }
@@ -2834,7 +2894,9 @@ impl World {
                     by,
                 }
             }
-            Command::Unset { target, role, key } => {
+            Command::Unset {
+                target, role, key, ..
+            } => {
                 let scope = self.scope_of(target)?;
                 if role.is_some() {
                     settings::check_role(key, "--role")?;
@@ -2843,16 +2905,13 @@ impl World {
                 settings::spec(key)?;
                 let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
                 let at = settings::recorded_role(*role, key, &who);
-                let (bound, whose) = match &scope {
-                    Scope::Task(issue) if key == "model" => (
-                        self.task_runtime(issue, at)
-                            .map_or_else(|| key.clone(), |r| format!("model.{r}")),
-                        format!(
-                            "for the runtime the {} of {issue} runs",
-                            at.map_or("author", Role::name)
-                        ),
+                let bound = self.setting_binding(&scope, at, key);
+                let whose = match &scope {
+                    Scope::Task(issue) if key == "model" => format!(
+                        "for the runtime the {} of {issue} runs",
+                        at.map_or("author", Role::name)
                     ),
-                    _ => (self.bound_key(key), "the global runtime's".to_string()),
+                    _ => "the global runtime's".to_string(),
                 };
                 let held = |key: &str| {
                     self.settings
@@ -2907,7 +2966,7 @@ impl World {
                 }
                 Event::Held
             }
-            Command::Move { issue, stage } => {
+            Command::Move { issue, stage, .. } => {
                 if let Some(by) = by {
                     return Err(format!(
                         "move is a person's: {by} is an agent; an agent finishes its step, and a \
@@ -4346,6 +4405,7 @@ mod tests {
         {
             let w = working();
             let back = Command::Move {
+                guard: crate::version::Guard::FORCE,
                 issue: issue(),
                 stage: "ready".into(),
             };
@@ -4370,6 +4430,7 @@ mod tests {
             let request = Request::new(
                 None,
                 Command::Move {
+                    guard: crate::version::Guard::FORCE,
                     issue: issue(),
                     stage: "in_review".into(),
                 },
@@ -4931,7 +4992,7 @@ mod plan_settings {
 
     fn set(target: &str, role: Option<Role>, key: &str, value: &str) -> Command {
         Command::Set {
-            expect: None,
+            guard: crate::version::Guard::FORCE,
             target: Target::parse(target),
             role,
             key: key.into(),
@@ -4941,6 +5002,7 @@ mod plan_settings {
 
     fn unset(role: Option<Role>) -> Command {
         Command::Unset {
+            guard: crate::version::Guard::FORCE,
             target: Target::Issue(issue()),
             role,
             key: "model".into(),
@@ -5170,6 +5232,7 @@ mod plan_settings {
                     &set("ankh#1", None, "model", "opus"),
                 );
                 let unset = Command::Unset {
+                    guard: crate::version::Guard::FORCE,
                     target: Target::Issue(issue()),
                     role: None,
                     key: mine.into(),
@@ -5206,6 +5269,7 @@ mod plan_settings {
                 "{why}"
             );
             let unset_alpha = Command::Unset {
+                guard: crate::version::Guard::FORCE,
                 target: Target::Issue(issue()),
                 role: None,
                 key: "model.alpha".into(),
@@ -5364,7 +5428,7 @@ mod plan_settings {
             let w = refining();
             let refiner = AgentId::new("refiner-1");
             let set = |target: Target| Command::Set {
-                expect: None,
+                guard: crate::version::Guard::FORCE,
                 target,
                 role: None,
                 key: "model".into(),
@@ -5408,6 +5472,7 @@ mod plan_settings {
             let refiner = AgentId::new("refiner-1");
             let set_for = |role| set("ankh", role, "ci", "false");
             let unset_for_reviewer = Command::Unset {
+                guard: crate::version::Guard::FORCE,
                 target: Target::parse("ankh"),
                 role: reviewer,
                 key: "ci".into(),
@@ -5442,13 +5507,14 @@ mod plan_settings {
         let mut w = refining();
         let refiner = AgentId::new("refiner-1");
         let set = |role| Command::Set {
-            expect: None,
+            guard: crate::version::Guard::FORCE,
             target: Target::Issue(issue()),
             role,
             key: key.into(),
             value: typed.into(),
         };
         let unset = |role| Command::Unset {
+            guard: crate::version::Guard::FORCE,
             target: Target::Issue(issue()),
             role,
             key: key.into(),
@@ -5537,7 +5603,7 @@ mod plan_settings {
             only_a_person_may_set("permission", "bypassPermissions", bypass);
             let mut w = refining();
             let set = Command::Set {
-                expect: None,
+                guard: crate::version::Guard::FORCE,
                 target: Target::Issue(issue()),
                 role: None,
                 key: "permission".into(),
@@ -5598,13 +5664,14 @@ mod plan_settings {
             let mut w = refining();
             let refiner = AgentId::new("refiner-1");
             let set = Command::Set {
-                expect: None,
+                guard: crate::version::Guard::FORCE,
                 target: Target::Issue(issue()),
                 role: None,
                 key: "model".into(),
                 value: "opus".into(),
             };
             let unset = Command::Unset {
+                guard: crate::version::Guard::FORCE,
                 target: Target::Issue(issue()),
                 role: None,
                 key: "model".into(),
@@ -5629,6 +5696,7 @@ mod plan_settings {
         {
             let w = refining();
             let unset = Command::Unset {
+                guard: crate::version::Guard::FORCE,
                 target: Target::Issue(issue()),
                 role: None,
                 key: "model".into(),

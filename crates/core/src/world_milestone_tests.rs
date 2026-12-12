@@ -132,22 +132,26 @@ fn command_of(action: Action, at_ms: Option<u64>) -> Command {
     let (project, milestone) = (pid(), hog());
     match action {
         Action::Run => Command::RunMilestone {
+            guard: crate::version::Guard::FORCE,
             project,
             milestone,
             until: None,
             at_ms,
         },
         Action::Resume => Command::ResumeMilestone {
+            guard: crate::version::Guard::FORCE,
             project,
             milestone,
             at_ms,
         },
         Action::Pause => Command::PauseMilestone {
+            guard: crate::version::Guard::FORCE,
             project,
             milestone,
             at_ms,
         },
         Action::Stop => Command::StopMilestone {
+            guard: crate::version::Guard::FORCE,
             project,
             milestone,
             at_ms,
@@ -201,6 +205,7 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
     let run = ran(Action::Run, Some(StageWord::InReview));
     for name in ["review", "in_review"] {
         let command = Command::RunMilestone {
+            guard: crate::version::Guard::FORCE,
             project: pid(),
             milestone: hog(),
             until: Some(name.into()),
@@ -256,6 +261,7 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
 
     w.apply(&flow_with_loop_words(pid(), "build"));
     let until = |name: &str, at_ms| Command::RunMilestone {
+        guard: crate::version::Guard::FORCE,
         project: pid(),
         milestone: hog(),
         until: Some(name.into()),
@@ -340,15 +346,39 @@ fn issues_start_in_the_kept_order_and_a_time_set_for_an_action_takes_effect_once
     w.apply(&set(Action::Pause, 5_000));
     w.apply(&set(Action::Stop, 7_000));
     assert_eq!(w.milestone_due_ms(1_000), Some(5_000));
+    let read = run_of(&w).revision;
+    let target = crate::version::Target::Milestone {
+        project: pid(),
+        milestone: hog(),
+    };
+    assert_eq!(
+        w.version(None, &target),
+        Ok(crate::version::Version::Revision(read))
+    );
     assert!(w.milestone_actions_due(4_999).is_empty());
     let due = w.milestone_actions_due(5_000);
     assert_eq!(due.len(), 1);
     w.apply_at(5_000, &due[0]);
+    let mut stale = command_of(Action::Run, None);
+    stale
+        .set_guard(crate::version::Guard {
+            expect: Some(crate::version::Version::Revision(read)),
+            force: false,
+        })
+        .unwrap();
+    assert_eq!(
+        w.versioned_events(None, &stale).unwrap_err().current,
+        Some(crate::version::Version::Revision(read + 1))
+    );
+    let loaded = World::from_loaded(w.objects(), Default::default());
+    assert_eq!(loaded.version(None, &target), w.version(None, &target));
+
     assert_eq!(run_of(&w).state, RunState::Paused);
     assert_eq!(run_of(&w).since_ms, Some(5_000));
     assert!(w.milestone_actions_due(6_999).is_empty(), "once");
     assert_eq!(w.milestone_due_ms(5_000), Some(7_000));
     let cancel = Command::CancelMilestoneAt {
+        guard: crate::version::Guard::FORCE,
         project: pid(),
         milestone: hog(),
         action: Action::Stop,
@@ -378,12 +408,14 @@ fn a_milestone_command_is_a_persons_and_refused_where_it_changes_nothing() {
         *milestone = MilestoneId::new("Soul Cake Tuesday");
     }
     let until_done = Command::RunMilestone {
+        guard: crate::version::Guard::FORCE,
         project: pid(),
         milestone: hog(),
         until: Some("done".into()),
         at_ms: None,
     };
     let none_set = Command::CancelMilestoneAt {
+        guard: crate::version::Guard::FORCE,
         project: pid(),
         milestone: hog(),
         action: Action::Stop,

@@ -721,6 +721,27 @@ Between commits the writer turns its claimer every 10 s, which renews the claims
 figures every five minutes, and once a day, first at its first tick, prunes with the windows
 the global settings `keep_agent_changes` and `keep_writes` give (`docs/settings.md`).
 
+### Record revisions and command progress
+
+The core compares a guarded command's expected version after admission and before it
+makes events. Applying an event advances the relevant record's revision. The issue
+and milestone run objects keep their revisions, and facts keep the revisions of
+settings and mirror reservations. The stream claim and commit checks still run when
+the daemon writes those rows. Each mirror read attaches versions from the editable
+fields it returns and the reservations visible when it started. The global holder
+compares the latest observation and serializes accepted edits of the same object.
+
+The daemon publishes pending progress when it takes an admitted changing request.
+The writer publishes terminal progress after the commit, with the service result for
+mirror writes. A failed commit publishes refused progress for the affected requests.
+The two socket watch forms subscribe before their initial answer and consume progress
+separately from view builds. Lagged followers reconnect from a new view.
+
+Shared daemons send transient progress through a bounded queue to the store's existing
+notification channel. The store listener distinguishes progress from event notices and
+leaves the event cursor where it is. A daemon drops echoes of its own notices.
+Progress has no idle timer and requires no extra view build.
+
 ### Several daemons on one database
 
 Any number of daemons may share one database, each started from its own machine file. A

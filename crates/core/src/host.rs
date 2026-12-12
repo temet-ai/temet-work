@@ -901,6 +901,37 @@ impl Host {
             .unwrap_or_else(|| Err("no part in this build reads issue text".into()))
     }
 
+    /// Resolves the write's repository alias and installs the mark for its comparison.
+    pub fn mirror_guard(&mut self, command: &mut crate::Command) -> bool {
+        let crate::Command::Write {
+            repo,
+            write,
+            guard,
+            id,
+        } = command
+        else {
+            return true;
+        };
+        let Some(object) = crate::version::MirrorObject::edited(write) else {
+            return true;
+        };
+        if let Some((canonical, mark)) = self
+            .parts
+            .iter()
+            .find_map(|part| part.mirror_mark(&self.world, repo, object))
+        {
+            *repo = canonical;
+            self.world.mirror_marks.clear();
+            if let Some(mark) = mark {
+                self.world
+                    .mirror_marks
+                    .insert(crate::version::mirror_key(repo, object), mark);
+                return true;
+            }
+        }
+        guard.expect.is_none() || guard.force || self.world.writes.contains_key(id)
+    }
+
     /// The answer to a command that reads code or CI, from the part that reads
     /// it ([`crate::Part::read`]), or why there is none.
     pub fn read(&mut self, command: &crate::Command) -> Result<crate::Answer, String> {
@@ -1655,6 +1686,9 @@ impl Host {
         world.claims = now.claims.clone();
         world.drop_undecided_leases();
         world.drop_unkept_lease_terms();
+        for part in &mut self.parts {
+            part.reloaded(now, &world);
+        }
         self.raise_all = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;

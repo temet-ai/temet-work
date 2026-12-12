@@ -21,6 +21,7 @@ use ::store::contract::{
 };
 use ::store::contract::{Happened, PAGE_ROWS, Paged};
 use ::store::core::cases::{CaseRow, CaseWhole};
+use ::store::core::follow::CommandProgress;
 use ::store::core::ids::{IssueId, ProjectId};
 use ::store::core::model::{Decision, Note, NoteKind};
 use ::store::core::objects::HeldOut;
@@ -1308,6 +1309,31 @@ impl Store for PgStore {
             after,
             kinds,
         )))
+    }
+
+    fn notify_progress(
+        &self,
+        transitions: Vec<CommandProgress>,
+    ) -> Call<'_, Result<(), StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            let mut notes = transitions
+                .chunks(16)
+                .map(|transitions| {
+                    serde_json::json!({"origin": me.0.daemon, "progress": transitions}).to_string()
+                })
+                .collect::<Vec<_>>();
+            if notes.is_empty() {
+                notes.push(serde_json::json!({"origin": me.0.daemon, "progress": []}).to_string());
+            }
+            me.sent();
+            sqlx::query(sql::NOTIFY)
+                .bind(notes)
+                .execute(&me.0.pools.write)
+                .await
+                .map_err(db("notifying progress"))?;
+            Ok(())
+        })
     }
 
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {

@@ -500,3 +500,55 @@ fn a_loop_agents_start_records_its_effort() {
     let loaded = World::from_loaded(w.objects(), w.catalog.clone());
     assert_eq!(loaded.agents[&agent("arbiter-3")], *a);
 }
+
+#[test]
+fn a_settings_revision_survives_unset_and_recreate_in_one_millisecond() {
+    use crate::settings::{Scope, Value};
+    use crate::version::Target;
+    let target = Target::Setting {
+        target: crate::settings::Target::Global,
+        role: None,
+        key: "sync_every".into(),
+    };
+    let set = |key: &str, value| Event::SettingSet {
+        scope: Scope::Global,
+        role: None,
+        key: key.into(),
+        value: Value::Number(value),
+        by: "person".into(),
+    };
+    let unset = Event::SettingUnset {
+        scope: Scope::Global,
+        role: None,
+        key: "sync_every".into(),
+        by: "person".into(),
+    };
+    let mut world = World::default();
+    let mut rows = world.objects();
+    let mut snapshot = Snapshot::of(&world);
+    let mut past = vec![];
+    let mut versions = vec![world.version(None, &target).unwrap()];
+    for (event, advance) in [
+        (set("sync_every", 30), true),
+        (set("ci_every", 90), false),
+        (unset, true),
+        (set("sync_every", 30), true),
+    ] {
+        world.apply_at(42, &event);
+        rows.apply(&snapshot.diff(&world));
+        past.push(event);
+        let token = world.version(None, &target).unwrap();
+        let loaded = World::from_loaded(rows.clone(), Default::default());
+        let replayed = World::default()
+            .replay_at(past.iter().map(|event| (42, event)))
+            .0;
+        assert_eq!(loaded.version(None, &target).unwrap(), token);
+        assert_eq!(replayed.version(None, &target).unwrap(), token);
+        if advance {
+            assert!(!versions.contains(&token), "{versions:?}");
+            versions.push(token);
+        } else {
+            assert_eq!(versions.last(), Some(&token));
+        }
+    }
+}

@@ -133,7 +133,10 @@ pub(super) fn with_no_runner_set_every_agent_starts_on_the_builds_default() {
 fn person(t: &mut Two, command: Command) {
     let request = Request::new(None, command);
     let reply = answer(&mut t.host, 0, &request, &Peer::Person).expect("answer");
-    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    assert!(
+        matches!(reply, Reply::Done { .. } | Reply::Applied { .. }),
+        "{reply:?}"
+    );
 }
 
 /// Two issues, with a person's `runner = "tmux"` for ankh#2 only, set while
@@ -145,7 +148,7 @@ fn one_each() -> Two {
     person(
         &mut t,
         Command::Set {
-            expect: None,
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::parse("ankh#2"),
             role: None,
             key: "runner".into(),

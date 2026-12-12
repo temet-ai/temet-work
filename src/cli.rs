@@ -143,7 +143,9 @@ temet-work milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--
                                             sets it for a time, hh:mm or \"yyyy-mm-dd hh:mm\" local
 temet-work milestone PROJECT MILESTONE --cancel run|pause|resume|stop
                                             a person's: take back the time set for that action
-temet-work move ISSUE STAGE                 a person's: move back to the planning or author stage
+                                            milestone changes take --expect VERSION or --force
+temet-work move ISSUE STAGE [--expect VERSION|--force]
+                                            a person's: move back to the planning or author stage
                                             by its flow name (plan or implement by default).
                                             The words new and ready also work.
 temet-work stop AGENT                       a person's: stop one agent's terminal; no agent starts
@@ -183,9 +185,10 @@ temet-work steps ISSUE [--before N]         the issue's steps as JSON, or the la
 temet-work steps --project PROJECT [--open] every step of the project's issues, with --open only
                                             those that still run
 temet-work text PROJECT KEY                 the text kept under KEY in PROJECT, as JSON
-temet-work set TARGET [--role ROLE] KEY VALUE
+temet-work set TARGET [--role ROLE] KEY VALUE [--expect VERSION|--force]
                                             give a setting a value at one level
-temet-work unset TARGET [--role ROLE] KEY   remove it, so the next level answers
+temet-work unset TARGET [--role ROLE] KEY [--expect VERSION|--force]
+                                            remove it, so the next level answers
 temet-work settings TARGET [--role ROLE]    every setting in effect there, and the level that set it
 temet-work mcp [--allow read|act]           the same views and commands as MCP tools, for agents;
                                             read (the default) offers status, issue, closed,
@@ -561,6 +564,7 @@ fn milestone_command(
             return Err("--cancel ACTION goes with PROJECT and MILESTONE alone".into());
         }
         return Ok(Command::CancelMilestoneAt {
+            guard: Default::default(),
             project,
             milestone,
             action: Action::parse(&cancel)?,
@@ -575,22 +579,26 @@ fn milestone_command(
     }
     Ok(match action {
         Some(Action::Run) => Command::RunMilestone {
+            guard: Default::default(),
             project,
             milestone,
             until,
             at_ms,
         },
         Some(Action::Pause) => Command::PauseMilestone {
+            guard: Default::default(),
             project,
             milestone,
             at_ms,
         },
         Some(Action::Resume) => Command::ResumeMilestone {
+            guard: Default::default(),
             project,
             milestone,
             at_ms,
         },
         _ => Command::StopMilestone {
+            guard: Default::default(),
             project,
             milestone,
             at_ms,
@@ -842,7 +850,30 @@ pub fn request_in_session(
         }
         return Ok(Request::new(by, refine(args)?));
     }
-    let (args, role) = take_role(args)?;
+    let (args, guard, client_id) = if matches!(
+        args.first().map(String::as_str),
+        Some("set" | "unset" | "move" | "milestone")
+    ) {
+        let (mut args, expect) = take(args, "--expect")?;
+        let force = args.iter().position(|arg| arg == "--force");
+        if let Some(pos) = force {
+            args.remove(pos);
+        }
+        if expect.is_some() && force.is_some() {
+            return Err("--expect and --force cannot be used together".into());
+        }
+        let (args, client_id) = take(&args, "--id")?;
+        let guard = temet_work_core::version::Guard {
+            expect: expect
+                .as_deref()
+                .map(temet_work_core::version::Version::parse),
+            force: force.is_some(),
+        };
+        (args, Some(guard), client_id)
+    } else {
+        (args.to_vec(), None, None)
+    };
+    let (args, role) = take_role(&args)?;
     let (args, milestone) = take(&args, "--milestone")?;
     let args = args.as_slice();
     let arg = |i: usize, what: &str| {
@@ -860,7 +891,7 @@ pub fn request_in_session(
     if json && !matches!(name, "status" | "issue" | "timeline" | "thread") {
         return Err(json_refused());
     }
-    let command = match name {
+    let mut command = match name {
         "status" if json => Command::View,
         "status" => Command::Status,
         "issue" => Command::Issue {
@@ -1077,6 +1108,7 @@ pub fn request_in_session(
             }
         }
         "move" => Command::Move {
+            guard: Default::default(),
             issue: issue()?,
             stage: arg(2, "STAGE")?.into(),
         },
@@ -1184,7 +1216,7 @@ pub fn request_in_session(
             }
         }
         "set" => Command::Set {
-            expect: None,
+            guard: Default::default(),
             target: Target::parse(arg(1, "TARGET")?),
             role,
             key: arg(2, "KEY")?.to_string(),
@@ -1194,6 +1226,7 @@ pub fn request_in_session(
             },
         },
         "unset" => Command::Unset {
+            guard: Default::default(),
             target: Target::parse(arg(1, "TARGET")?),
             role,
             key: arg(2, "KEY")?.to_string(),
@@ -1336,7 +1369,13 @@ pub fn request_in_session(
         }
         other => return Err(format!("no command {other}\n\n{USAGE}")),
     };
-    Ok(Request::new(by, command))
+    if let Some(guard) = guard {
+        command.set_guard(guard)?;
+    }
+    Ok(Request {
+        client_id,
+        ..Request::new(by, command)
+    })
 }
 
 /// A new note's id: a version 7 UUID, the milliseconds since 1970 in its first
@@ -1347,10 +1386,10 @@ pub(crate) fn fresh_id() -> Result<String, String> {
     let mut b = [0u8; 16];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| format!("making the note's id: {e}"))?;
+        .map_err(|e| format!("making a client id: {e}"))?;
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| format!("making the note's id: {e}"))?
+        .map_err(|e| format!("making a client id: {e}"))?
         .as_millis();
     b[..6].copy_from_slice(&ms.to_be_bytes()[10..]);
     b[6] = (b[6] & 0x0f) | 0x70;
@@ -1669,6 +1708,7 @@ pub(crate) mod tests {
             assert_eq!(
                 read(&format!("move radar#1 {stage}")),
                 Ok(Command::Move {
+                    guard: Default::default(),
                     issue: IssueId::new("radar", "1"),
                     stage: stage.into(),
                 }),
@@ -1798,6 +1838,7 @@ pub(crate) mod tests {
             (
                 "milestone run watch Hogswatch --until in_review",
                 Ok(Command::RunMilestone {
+                    guard: Default::default(),
                     project: project.clone(),
                     milestone: milestone.clone(),
                     until: Some("in_review".into()),
@@ -1807,6 +1848,7 @@ pub(crate) mod tests {
             (
                 "milestone pause watch Hogswatch --at 2026-12-12@18:00",
                 Ok(Command::PauseMilestone {
+                    guard: Default::default(),
                     project: project.clone(),
                     milestone: milestone.clone(),
                     at_ms: Some(
@@ -1818,6 +1860,7 @@ pub(crate) mod tests {
             (
                 "milestone resume watch Hogswatch",
                 Ok(Command::ResumeMilestone {
+                    guard: Default::default(),
                     project: project.clone(),
                     milestone: milestone.clone(),
                     at_ms: None,
@@ -1826,6 +1869,7 @@ pub(crate) mod tests {
             (
                 "milestone stop watch Hogswatch",
                 Ok(Command::StopMilestone {
+                    guard: Default::default(),
                     project: project.clone(),
                     milestone: milestone.clone(),
                     at_ms: None,
@@ -1834,6 +1878,7 @@ pub(crate) mod tests {
             (
                 "milestone watch Hogswatch --cancel pause",
                 Ok(Command::CancelMilestoneAt {
+                    guard: Default::default(),
                     project: project.clone(),
                     milestone: milestone.clone(),
                     action: Action::Pause,
@@ -2523,7 +2568,7 @@ pub(crate) mod tests {
         assert_eq!(
             set.command,
             Command::Set {
-                expect: None,
+                guard: Default::default(),
                 target: Target::Id("radar".into()),
                 role: Some(Role::Reviewer),
                 key: "runtime".into(),
@@ -2534,6 +2579,7 @@ pub(crate) mod tests {
         assert_eq!(
             unset.command,
             Command::Unset {
+                guard: Default::default(),
                 target: Target::Issue(IssueId::new("radar", "44")),
                 role: None,
                 key: "model".into()

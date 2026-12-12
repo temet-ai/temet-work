@@ -55,6 +55,7 @@ fn an_issue(id: &IssueId) -> Object {
     let mut issue = world.issues.values().next().expect("an issue").clone();
     issue.id = id.clone();
     Object::Issue {
+        revision: 1,
         issue,
         updated: Some(1),
     }

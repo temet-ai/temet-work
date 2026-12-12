@@ -182,6 +182,7 @@ fn starts_on(effects: &[Effect], issue: &IssueId) -> bool {
 
 fn move_to(issue: IssueId, stage: StageWord) -> Command {
     Command::Move {
+        guard: crate::version::Guard::FORCE,
         issue,
         stage: stage.name().into(),
     }
@@ -826,6 +827,7 @@ fn the_view_lists_exactly_the_moves_the_command_takes() {
                     to.name()
                 );
                 let named = Command::Move {
+                    guard: crate::version::Guard::FORCE,
                     issue: i.id.clone(),
                     stage: name.into(),
                 };
@@ -871,6 +873,7 @@ fn the_view_lists_exactly_the_moves_the_command_takes() {
         );
         for (name, stage) in shown.moves.iter().zip([Stage::New, Stage::Ready]) {
             let command = Command::Move {
+                guard: crate::version::Guard::FORCE,
                 issue: twelve(),
                 stage: name.clone(),
             };
@@ -1003,7 +1006,7 @@ fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
     let why = l.refused(Some("refiner-1"), &chose);
     assert!(why.contains("a person moved watch#12 to new"), "{why}");
     let set = Command::Set {
-        expect: None,
+        guard: crate::version::Guard::FORCE,
         target: crate::settings::Target::Issue(twelve()),
         role: None,
         key: "model".into(),

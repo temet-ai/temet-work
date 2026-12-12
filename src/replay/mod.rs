@@ -854,7 +854,9 @@ impl<'a> Replay<'a> {
             result,
             expect: None,
         }) {
-            Ok(Reply::Refused { why }) | Err(why) => self.failures.push(format!("{what}: {why}")),
+            Ok(Reply::Refused { why, .. }) | Err(why) => {
+                self.failures.push(format!("{what}: {why}"))
+            }
             Ok(_) => {}
         }
     }

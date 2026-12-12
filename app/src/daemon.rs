@@ -91,6 +91,10 @@ pub enum DaemonEvent {
     Records(Vec<Record>),
     /// The issues whose kept workflow or steps changed.
     News(Vec<IssueId>),
+    /// A command moved to another progress state.
+    Progress(temet_work_core::follow::CommandProgress),
+    /// A fresh summary arrived after the previous watch ended.
+    Reconnected,
 }
 
 /// The daemon's state as the app last read it: what its summary and what the window follows
@@ -272,11 +276,16 @@ impl Daemon {
     }
 
     fn take(&mut self, answer: Sent, first: bool, cx: &mut Context<Self>) {
+        let reconnected = first && self.view.is_some() && matches!(&answer, Ok(Heard::Changes(_)));
         let (changed, touched) = match answer {
             Ok(Heard::Records(records)) => {
                 if !records.is_empty() {
                     cx.emit(DaemonEvent::Records(records));
                 }
+                return;
+            }
+            Ok(Heard::Progress(progress)) => {
+                cx.emit(DaemonEvent::Progress(progress));
                 return;
             }
             Ok(Heard::News(issues)) => {
@@ -309,6 +318,9 @@ impl Daemon {
         if changed {
             cx.notify();
         }
+        if reconnected {
+            cx.emit(DaemonEvent::Reconnected);
+        }
     }
 }
 
@@ -340,7 +352,7 @@ pub async fn read(
         std::env::var_os("HOME").as_deref(),
     ));
     match over_socket(path, command, person, COMMAND_DEADLINE, executor).await? {
-        Reply::Refused { why } => Err(Problem::Refused { why }),
+        Reply::Refused { why, .. } => Err(Problem::Refused { why }),
         reply => Ok(reply),
     }
 }
@@ -352,10 +364,21 @@ pub async fn send_with(
     person: Option<String>,
     executor: &BackgroundExecutor,
 ) -> Result<String, Problem> {
+    let editor = matches!(
+        &command,
+        Command::Set { .. } | Command::Unset { .. } | Command::SetWorkflow { .. }
+    );
     let reply = over_socket(path, command, person, COMMAND_DEADLINE, executor).await?;
     match reply {
-        Reply::Done { text } => Ok(text),
-        Reply::Refused { why } => Err(Problem::Refused { why }),
+        Reply::Applied { .. } if editor => {
+            serde_json::to_string(&reply).map_err(|e| Problem::Unreadable { why: e.to_string() })
+        }
+        Reply::Done { text } | Reply::Applied { text, .. } => Ok(text),
+        Reply::Refused { why, conflict } => Err(Problem::Refused {
+            why: conflict.map_or(why, |conflict| {
+                format!("the record changed (current version {})", conflict.current)
+            }),
+        }),
         Reply::Records { .. } | Reply::Repo { .. } | Reply::Write { .. } => {
             serde_json::to_string(&reply).map_err(|e| Problem::Unreadable { why: e.to_string() })
         }
@@ -369,6 +392,8 @@ pub async fn send_with(
         | Reply::Leases { .. }
         | Reply::Heard { .. }
         | Reply::Changed { .. }
+        | Reply::Progress { .. }
+        | Reply::Version { .. }
         | Reply::Health { .. } => Err(Problem::Unreadable {
             why: "data in place of the command's answer".into(),
         }),
@@ -397,6 +422,7 @@ enum Heard {
     Changes(Vec<Change>),
     Records(Vec<Record>),
     News(Vec<IssueId>),
+    Progress(temet_work_core::follow::CommandProgress),
 }
 
 /// The connection a follower reads, shut down when it is dropped so its reading thread ends.
@@ -544,6 +570,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         }
         let answer = match serde_json::from_str::<Reply>(&line) {
             Ok(Reply::Changed { changes, .. }) => Ok(Heard::Changes(changes)),
+            Ok(Reply::Progress { progress }) if !was_first => Ok(Heard::Progress(progress)),
             Ok(Reply::Records { records, .. }) if !was_first => Ok(Heard::Records(records)),
             Ok(Reply::Workflow { workflows }) if !was_first => Ok(Heard::News(
                 workflows.into_iter().map(|w| w.issue).collect(),
@@ -566,12 +593,15 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Heard { .. }
                 | Reply::Health { .. },
             ) if !was_first => continue,
-            Ok(Reply::Refused { why }) => Err(Problem::Refused { why }),
+            Ok(Reply::Refused { why, .. }) => Err(Problem::Refused { why }),
             Ok(Reply::Done { text }) => Err(Problem::Unreadable {
                 why: format!("a done reply in place of the summary: {text}"),
             }),
             Ok(
                 Reply::View { .. }
+                | Reply::Version { .. }
+                | Reply::Applied { .. }
+                | Reply::Progress { .. }
                 | Reply::Repo { .. }
                 | Reply::Pull { .. }
                 | Reply::Write { .. }

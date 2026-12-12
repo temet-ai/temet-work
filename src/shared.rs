@@ -126,13 +126,7 @@ impl Shared {
     /// committed, as the loop applies another daemon's events; their rows go
     /// in the next commit.
     pub fn catch_up(&mut self, host: &mut Host) {
-        let mut last = BTreeMap::new();
-        for f in std::mem::take(&mut self.missed) {
-            if let Event::IssueSynced { issue, .. } = &f.event {
-                last.insert(issue.clone(), f);
-            }
-        }
-        let mut missed: Vec<_> = last.into_values().collect();
+        let mut missed = std::mem::take(&mut self.missed);
         missed.sort_by_key(|f| f.cursor);
         for f in missed {
             if let Err(why) = host.follow(f.at_ms, &f.event) {
@@ -303,7 +297,8 @@ impl Shared {
         }
         let reads = matches!(
             command,
-            Command::StartStep { .. }
+            Command::Version { .. }
+                | Command::StartStep { .. }
                 | Command::ChangeStep { .. }
                 | Command::EndStep { .. }
                 | Command::ImportSteps { .. }

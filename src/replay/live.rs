@@ -22,6 +22,7 @@ fn send_to(socket: &Path, token: Option<&str>, command: Command) -> Result<Reply
     crate::socket::send_request(
         transport.as_ref(),
         &Request {
+            client_id: None,
             by: None,
             secret: None,
             person: token.map(String::from),
@@ -42,7 +43,7 @@ pub struct LiveSource {
 impl LiveSource {
     fn ask(&self, command: Command) -> Result<Reply, String> {
         match send_to(&self.socket, self.token.as_deref(), command)? {
-            Reply::Refused { why } => Err(why),
+            Reply::Refused { why, .. } => Err(why),
             reply => Ok(reply),
         }
     }

@@ -73,6 +73,9 @@ pub mod trend;
 pub mod trial;
 pub mod used;
 pub mod variants;
+pub mod version;
+#[cfg(test)]
+mod version_tests;
 pub mod view;
 pub mod wire;
 pub mod work;
@@ -162,6 +165,11 @@ pub trait Part: Send {
         Outcome::done()
     }
 
+    /// Reconciles in-memory work with the world restored after a failed commit.
+    fn reloaded(&mut self, before: &World, restored: &World) {
+        let _ = (before, restored);
+    }
+
     /// What is wrong for this part now, if anything, such as a tracker it
     /// cannot reach. The host lists it after every batch until it is `None`.
     fn problem(&self) -> Option<String> {
@@ -207,6 +215,17 @@ pub trait Part: Send {
     /// reads them. It changes nothing.
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
         let _ = (world, command);
+        None
+    }
+
+    /// The canonical repository and latest observation of its editable object.
+    fn mirror_mark(
+        &self,
+        world: &World,
+        repo: &str,
+        object: version::MirrorObject,
+    ) -> Option<(String, Option<String>)> {
+        let _ = (world, repo, object);
         None
     }
 

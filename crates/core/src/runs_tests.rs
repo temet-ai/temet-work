@@ -230,6 +230,7 @@ fn an_issues_place_is_its_flow_stage_and_round() {
                     assert_eq!(shown.moves, [plan, author], "{plan}");
                     assert_eq!(shown.stage_text, format!("{author}, round 1"), "{plan}");
                     let back = crate::Command::Move {
+                        guard: crate::version::Guard::FORCE,
                         issue: issue.clone(),
                         stage: author.into(),
                     };
@@ -262,6 +263,7 @@ fn an_issues_place_is_its_flow_stage_and_round() {
             "{plan}"
         );
         let run = crate::Command::RunMilestone {
+            guard: crate::version::Guard::FORCE,
             project: issue.project.clone(),
             milestone: milestone.clone(),
             until: Some(review.into()),

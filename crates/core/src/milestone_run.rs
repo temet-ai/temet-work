@@ -84,6 +84,9 @@ pub struct Pending {
 /// One milestone's run, kept by the daemon.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MilestoneRun {
+    /// The revision of the run and its scheduled actions.
+    #[serde(default, rename = "version")]
+    pub revision: u64,
     /// What a person made of it.
     pub state: RunState,
     /// When the state began, in milliseconds since 1970; none in a world replayed without times.
@@ -233,7 +236,7 @@ fn civil_of(days: i64) -> (i64, i64, i64) {
 
 impl crate::World {
     /// Whether a project or area has the milestone: its tracker lists it, or an issue names it.
-    fn has_milestone(
+    pub fn has_milestone(
         &self,
         project: &crate::ids::ProjectId,
         milestone: &crate::ids::MilestoneId,
@@ -283,26 +286,31 @@ impl crate::World {
                 milestone,
                 until,
                 at_ms,
+                ..
             } => (project, milestone, Action::Run, until.as_deref(), *at_ms),
             C::PauseMilestone {
                 project,
                 milestone,
                 at_ms,
+                ..
             } => (project, milestone, Action::Pause, None, *at_ms),
             C::ResumeMilestone {
                 project,
                 milestone,
                 at_ms,
+                ..
             } => (project, milestone, Action::Resume, None, *at_ms),
             C::StopMilestone {
                 project,
                 milestone,
                 at_ms,
+                ..
             } => (project, milestone, Action::Stop, None, *at_ms),
             C::CancelMilestoneAt {
                 project,
                 milestone,
                 action,
+                ..
             } => (project, milestone, *action, None, None),
             _ => return Err(format!("{} is no milestone command", command.name())),
         };

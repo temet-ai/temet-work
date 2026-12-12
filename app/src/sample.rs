@@ -232,7 +232,9 @@ pub fn stages_view() -> View {
                             k.into(),
                             temet_work_core::role_choice::SetBy {
                                 source: "agent vimes of group watch".into(),
-                                expect: String::new(),
+                                version: Some(temet_work_core::version::Version::Token(
+                                    "sample-version".into(),
+                                )),
                             },
                         )
                     })
@@ -602,7 +604,7 @@ pub fn pane_answer(command: &Command) -> Result<String, String> {
             json!({"entries":[{"at_ms":NOW_MS-60_000,"kind":"NoteWritten","words":if before.is_some(){"Route assigned to Carrot"}else{"Vimes recorded the lamp inspection"},"agent":"Vimes","machine":"Ankh","about":"note:0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b"}],"earlier":if before.is_some(){0}else{12},"before":if before.is_some(){None}else{Some("48")}})
         }
         Command::Repo { .. } => {
-            json!({"reply":"repo","state":{"labels":[{"name":"area: Watch","color":"4c9a66"},{"name":"night shift","color":"9174b8"},{"name":"inspection","color":"3a86c8"}]}})
+            json!({"reply":"repo","state":{"issues":[{"number":12,"version":"sample-repo-12","labels":[{"name":"area: Watch"},{"name":"night shift"}]},{"number":14,"version":"sample-repo-14","labels":[]}],"labels":[{"name":"area: Watch","color":"4c9a66"},{"name":"night shift","color":"9174b8"},{"name":"inspection","color":"3a86c8"}]}})
         }
         Command::Write {
             id,

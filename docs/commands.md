@@ -320,12 +320,9 @@ inherited value. `set ISSUE --role ROLE brief TEXT` keeps up to 4,096 UTF-8 byte
 instructions for that issue's next start of the role. It changes no running session.
 Agents may set neither runtime nor brief.
 
-A socket `set` can carry `expect`, the string value read at that exact scope, role and
-bound key, or `""` when no value was set there. A mismatch refuses the write and names
-what is kept. The CLI and MCP keep their existing forms without this optional guard.
 The followed issue detail carries `choices`, the four stage roles' effective values
-with each field's `source` and `expect`, and `offers`, the build's runtimes with model
-patterns and efforts. Issue lines omit both fields.
+with each field's `source` and local `version`, and `offers`, the build's runtimes
+with model patterns and efforts. Issue lines omit `choices` and `offers`.
 
 A refiner may add task-level settings to its plan, other than those only a person
 sets: `runtime`, `runner`, `permission`, `ci`, `investigate` and `brief` (`docs/settings.md`, "Setting them"), and other than
@@ -464,8 +461,7 @@ the `detail` item of that issue; each is answered with a `changed` reply holding
 changes to them follow. `unfollow` with the same `what` answers with a `changed` reply of removals
 for what had been sent and stops sending it. A connection that follows nothing is sent no issue.
 A line that is not `follow` or `unfollow` is refused. Workflow, step, note, record, text and
-lease news are sent to `watch` followers only. `watch` itself is unchanged: it still sends the
-whole `view` on every change.
+lease news are sent to `watch` followers only. Command progress goes to both watch forms.
 
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
@@ -561,6 +557,63 @@ connects again. A read whose head is the commit read before fetches that head an
 nothing more. A pull request that changes the file has no effect until it merges, and an
 author's `ready` for one is refused (above).
 
+## Versions and command progress
+
+Send the version read in the command's `expect` field. For a repository write, put the
+field beside `id` and `write`. Copy the JSON value as returned by the read.
+
+| Change | Version to send in `expect` |
+|---|---|
+| `set`, `unset` | `version` for the exact setting scope, role and key, including keys with no local value. The settings text lists local versions for its displayed keys. A followed issue's `choices[].set[KEY].version` gives the local version of a stage-role setting. A plain `model` version is bound to the runtime that role runs. |
+| `move` | The issue's `version` in `view`, `issue` or a followed issue line or detail. |
+| `run_milestone`, `pause_milestone`, `resume_milestone`, `stop_milestone`, `cancel_milestone_at` | The milestone's `run.version` in `view` or the project summary. Setting a time, taking it back and running its scheduled action each advances it. |
+| `set_workflow` | The workflow's `at_ms`, or `0` when the read found none. |
+| `write` of kind `labels`, `move`, `issue_edit` | The matching issue's `version` in the `repo` answer. |
+| `write` of kind `milestone_edit` | The milestone's `version` in the `repo` answer. |
+| `write` of kind `label` with action `rename`, `recolour` or `delete` | The label's `version` in the `repo` answer, matched by numeric id. |
+
+A `version` request also reads the current version of a setting, issue, milestone run or
+workflow. Its `target.kind` is `setting`, `issue`, `milestone` or `workflow`. For a
+setting, name its `target` as in `set`, its `role` or null, and its `key`. The issue
+and workflow targets take `issue`. The milestone target takes `project` and `milestone`.
+
+```json
+{"by":null,"command":{"command":"version","target":{"kind":"milestone","project":"watch","milestone":"Night Watch"}}}
+{"reply":"version","version":4}
+{"by":null,"client_id":"vimes-12","command":{"command":"pause_milestone","project":"watch","milestone":"Night Watch","expect":4}}
+{"reply":"applied","text":"watch milestone Night Watch is paused, with 0 time(s) set","version":5}
+```
+
+The CLI and acting MCP fetch the version once before sending a guarded change. CLI
+`--expect VERSION` and MCP `expect` send a supplied version as is. CLI `--force`
+and socket `"force":true` mean last-write-wins. Force bypasses the version comparison
+and the daemon still checks identity, authorization and the validity of the change.
+Leaving out both `expect` and `force`, or supplying both, is refused.
+
+A stale edit receives `{"reply":"refused","code":"changed","current":5,"why":"the record changed since it was read"}`.
+Use the reply to show the conflict. The CLI and MCP send no replacement edit.
+The guard compares the editable state the daemon most recently read from the repository.
+A change made directly on the service can race an accepted write.
+
+Both `watch` and `watch_summary` send a `progress` line for each admitted command
+that changes data. The request's `client_id` correlates the lines. It accepts 1 to 100
+letters, digits, dots, underscores or hyphens. The daemon assigns one when the client
+omits it. Mirror writes use their existing `write.id`, including when the client asks
+again for that write's status.
+
+```json
+{"reply":"progress","id":"vimes-12","state":"pending"}
+{"reply":"progress","id":"vimes-12","state":"done"}
+{"reply":"progress","id":"carrot-12","state":"pending"}
+{"reply":"progress","id":"carrot-12","state":"refused","why":"the record changed since it was read","code":"changed","current":5}
+```
+
+Both watch forms receive the transitions in order across daemons on the same store,
+independently of view updates. Pending is sent at admission. Done follows a successful
+commit or the final result of work the command waits on, including a repository write.
+Followers receive a safe refusal reason. The direct reply carries the full reason.
+Progress is live and is not replayed when a follower reconnects.
+
 ## Repositories for other clients
 
 `repo`, `pull` and `write` let a client that would otherwise read GitHub itself, such as
@@ -577,7 +630,7 @@ repository to be a project: the daemon holds any repository a client asks for.
 ```
 
 - `repo` answers `{"reply":"repo","state":{...}}`. The state is what TemeT's cache file
-  holds (`~/.cache/temet/github/OWNER/NAME.json`), field for field: `milestones`,
+  holds (`~/.cache/temet/github/OWNER/NAME.json`), with a `version` on each editable object: `milestones`,
   `issues` (each with `depends`, `related` and `linked_branches`), `closed` (every issue
   closed since the start of the day a week ago), `pulls` and `labels`. Every open pull
   request in `pulls` has `merge_state`, `checks` and `failed_checks`, and, from GitHub's
@@ -672,19 +725,19 @@ repository to be a project: the daemon holds any repository a client asks for.
   {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-1","write":{"kind":"label","action":"make","name":"area: boots","color":"#d94fb0"}}}
   {"reply":"write","id":"omit-1","state":"done","kind":"label","action":"make","label_id":7,"name":"area: boots","color":"#d94fb0"}
 
-  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-2","write":{"kind":"label","action":"rename","name":"area: boots","label_id":7,"new_name":"area: soles"}}}
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-2","expect":"v1-label-version","write":{"kind":"label","action":"rename","name":"area: boots","label_id":7,"new_name":"area: soles"}}}
   {"reply":"write","id":"omit-2","state":"done","kind":"label","action":"rename","label_id":7,"name":"area: soles","previous_name":"area: boots","color":"#d94fb0"}
 
-  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-3","write":{"kind":"label","action":"recolour","name":"area: soles","label_id":7,"color":"123456"}}}
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-3","expect":"v1-label-version","write":{"kind":"label","action":"recolour","name":"area: soles","label_id":7,"color":"123456"}}}
   {"reply":"write","id":"omit-3","state":"done","kind":"label","action":"recolour","label_id":7,"name":"area: soles","color":"#123456"}
 
-  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-4","write":{"kind":"label","action":"delete","name":"area: soles","label_id":7}}}
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-4","expect":"v1-label-version","write":{"kind":"label","action":"delete","name":"area: soles","label_id":7}}}
   {"reply":"write","id":"omit-4","state":"done","kind":"label","action":"delete","label_id":7,"name":"area: soles"}
 
-  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-5","write":{"kind":"milestone_edit","milestone":1,"title":"Night Watch","due_on":"2026-12-31"}}}
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-5","expect":"v1-milestone-version","write":{"kind":"milestone_edit","milestone":1,"title":"Night Watch","due_on":"2026-12-31"}}}
   {"reply":"write","id":"omit-5","state":"done","kind":"milestone_edit","milestone":1,"title":"Night Watch","due_on":"2026-12-31T00:00:00Z"}
 
-  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-6","write":{"kind":"issue_edit","issue":12,"title":"Dry boots","body":""}}}
+  {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-6","expect":"v1-issue-version","write":{"kind":"issue_edit","issue":12,"title":"Dry boots","body":""}}}
   {"reply":"write","id":"omit-6","state":"done","kind":"issue_edit","issue":12,"title":"Dry boots","body":"","updated_at":"2026-12-12T10:00:00Z"}
 
   {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-7","write":{"kind":"image","content":"AQIDBA==","extension":"png","alt":"boot sole"}}}
@@ -2018,7 +2071,7 @@ the command line or in `temet-work mcp`; a client sends them on the socket, thro
 relay`, or over TCP with the token.
 
 ```
-{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"},{"key":"build"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}}
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"},{"key":"build"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
 {"by":null,"command":{"command":"workflow","issue":{"project":"ankh","key":"6"}}}
 {"by":null,"command":{"command":"workflow","project":"ankh"}}
 ```
@@ -2033,30 +2086,24 @@ is kept whether `runs` is `true` or `false`, so switching the workflow off and o
 stop, and a set without it clears the stop, since every set replaces the whole workflow. A
 daemon built before `until` was kept takes a set that holds it, keeps the rest and drops the
 stop, so `workflow` answers without it. `at_ms` is when the client made the change, in
-milliseconds since 1970. It is answered with `{"reply":"done","text":"the workflow of ankh#6 is
-kept"}`. A set older than the one kept changes nothing and is answered `done` too, with a text
-that says so. It is refused, with the reason, when the sender is an agent or does not carry the
+milliseconds since 1970. A successful set replies `applied` with the new `version`.
+It is refused, with the reason, when the sender is an agent or does not carry the
 person token, when the issue is not one the daemon holds, when the stages take more than 65,536
 bytes as JSON, whose refusal gives their size, and when `until` is empty or over 64 characters,
 whose refusal gives its length. A set naming an issue the daemon never took in, such as one
 closed before it started, waits for it to be read from its tracker, as an import does.
 
-A client that must not overwrite a change it has not seen adds `expect`: the `at_ms` of the
-workflow it read, or `0` when it read none. The set is then kept only while that is still the
-workflow kept. Otherwise nothing changes and the set is refused, naming the `at_ms` of the one
-kept (`0` for none):
+Send `expect` with the workflow's `at_ms`, or `0` when the read found none. The daemon
+refuses a stale set with the current version.
 
-```
+```json
 {"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":null,"planned":false,"runs":false,"at_ms":1764770000500,"expect":1764770000000}}
-{"reply":"refused","why":"the workflow of ankh#6 was set at 1764770000200, not at 1764770000000"}
+{"reply":"refused","why":"the record changed since it was read","code":"changed","current":1764770000200}
 ```
 
-The client reads the workflow again and decides anew. The daemon that holds the issue's claim
-makes the comparison, against the workflow it holds. A set with `expect` must also be newer
-than what it read: one whose `at_ms` is not greater than `expect` is refused, so a set made at
-the same time as the kept one never passes, and a client whose clock reads at or before
-`expect` sends `expect + 1`. No set is made at `at_ms` 0, with `expect` or without, as 0 is
-what `expect` says for none.
+With `expect`, the new `at_ms` must be greater than the version read. A client whose
+clock is at or behind that version can send the version plus one. A forced set also
+advances the timestamp. The daemon reserves `at_ms:0` for a workflow it has yet to keep.
 
 When the issue's claim has just passed from one daemon to another, the new holder may not yet
 have applied the old holder's last events. Its commit of the set is then refused as stale, and

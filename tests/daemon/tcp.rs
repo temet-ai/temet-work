@@ -211,6 +211,7 @@ pub(super) fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing
     assert_eq!(
         reply_in(&back.expect("an answer")),
         Reply::Refused {
+            conflict: None,
             why: other_build_refusal()
         }
     );
@@ -218,6 +219,7 @@ pub(super) fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing
     assert_eq!(
         reply_in(&back.expect("an answer")),
         Reply::Refused {
+            conflict: None,
             why: format!(
                 "temet-work on lancre is build unknown, the daemon is build {}: update it",
                 temet_work::BUILD
@@ -257,7 +259,7 @@ pub(super) fn a_tcp_request_is_a_persons_only_with_the_person_token() {
     pending.answer(reply);
     let refused = reply_in(client.join().expect("the client").as_bytes());
     assert!(
-        matches!(&refused, Reply::Refused { why }
+        matches!(&refused, Reply::Refused { why, .. }
             if why.starts_with("hold is a person's command and the request carries no person token")),
         "{refused:?}"
     );
@@ -268,7 +270,7 @@ pub(super) fn a_tcp_request_is_a_persons_only_with_the_person_token() {
     };
     let refused = through(tcp(at, &token), &wrong, &requests, &mut host);
     assert!(
-        matches!(&refused, Ok(Reply::Refused { why }) if why.contains("it is not the token in the daemon's")),
+        matches!(&refused, Ok(Reply::Refused { why, .. }) if why.contains("it is not the token in the daemon's")),
         "{refused:?}"
     );
     assert!(!host.world().held);
@@ -318,7 +320,7 @@ pub(super) fn a_tcp_request_is_a_persons_only_with_the_person_token() {
     };
     let refused = through(tcp(at, &token), &forged, &requests, &mut host);
     assert!(
-        matches!(&refused, Ok(Reply::Refused { why })
+        matches!(&refused, Ok(Reply::Refused { why, .. })
             if why.contains("names refiner-1 but its secret is wrong")),
         "{refused:?}"
     );
@@ -484,7 +486,7 @@ fn variant(command: &Command) -> usize {
         Command::Review { .. } => 14,
         Command::Set { .. } => 15,
         Command::Unset { .. } => 16,
-        Command::Settings { .. } => 17,
+        Command::Version { .. } | Command::Settings { .. } => 17,
         Command::Rule { .. } => 18,
         Command::Choose { .. } => 19,
         Command::Overturn { .. } => 20,
@@ -626,13 +628,14 @@ fn one_of_each() -> Vec<Command> {
             open: vec![],
         },
         Command::Set {
-            expect: None,
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::Global,
             role: None,
             key: "sync_every".into(),
             value: "30".into(),
         },
         Command::Unset {
+            guard: temet_work_core::version::Guard::FORCE,
             target: Target::Global,
             role: None,
             key: "sync_every".into(),
@@ -684,6 +687,7 @@ fn one_of_each() -> Vec<Command> {
         Command::Hold,
         Command::Resume,
         Command::Move {
+            guard: temet_work_core::version::Guard::FORCE,
             issue: ankh_1.clone(),
             stage: "new".into(),
         },
@@ -705,6 +709,7 @@ fn one_of_each() -> Vec<Command> {
             repo: "ankh-morpork/watch".into(),
         },
         Command::Write {
+            guard: temet_work_core::version::Guard::FORCE,
             repo: "ankh-morpork/watch".into(),
             id: "morpork-1".into(),
             write: temet_work_core::write::Write::Labels {
@@ -740,6 +745,7 @@ fn one_of_each() -> Vec<Command> {
             after: None,
         },
         Command::SetWorkflow {
+            force: false,
             issue: IssueId::new("ankh", "1"),
             stages: None,
             planned: false,
@@ -926,27 +932,32 @@ fn one_of_each() -> Vec<Command> {
             sha: "c0ffee1".into(),
         },
         Command::RunMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: ankh.clone(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             until: None,
             at_ms: None,
         },
         Command::PauseMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: ankh.clone(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             at_ms: None,
         },
         Command::ResumeMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: ankh.clone(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             at_ms: None,
         },
         Command::StopMilestone {
+            guard: temet_work_core::version::Guard::FORCE,
             project: ankh.clone(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             at_ms: None,
         },
         Command::CancelMilestoneAt {
+            guard: temet_work_core::version::Guard::FORCE,
             project: ankh.clone(),
             milestone: temet_work_core::ids::MilestoneId::new("Hogswatch"),
             action: temet_work_core::milestone_run::Action::Pause,
@@ -1012,7 +1023,7 @@ pub(super) fn the_same_request_gets_equal_replies_through_the_socket_and_through
         assert_eq!(by_socket, by_tcp, "{name} from no agent");
         if command.changes() {
             assert!(
-                matches!(&by_tcp, Ok(Reply::Refused { why })
+                matches!(&by_tcp, Ok(Reply::Refused { why, .. })
                     if why.starts_with(&format!("{name} is a person's command and the request carries no person token"))),
                 "{name}: {by_tcp:?}"
             );
@@ -1034,7 +1045,7 @@ pub(super) fn the_same_request_gets_equal_replies_through_the_socket_and_through
     let by_tcp = through(tcp(at, &token), &hold, &over_tcp, &mut host);
     assert_eq!(by_socket, by_tcp);
     assert!(
-        matches!(&by_tcp, Ok(Reply::Refused { why }) if why.contains("carries no person token")),
+        matches!(&by_tcp, Ok(Reply::Refused { why, .. }) if why.contains("carries no person token")),
         "{by_tcp:?}"
     );
     assert!(!host.world().held);

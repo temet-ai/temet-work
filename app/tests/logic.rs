@@ -196,9 +196,18 @@ fn the_issues_code_and_done_facts_are_written_as_the_radar_page_writes_them() {
 
 #[test]
 fn opening_an_issue_selects_it_and_closing_clears_it() {
-    let view = sample::project_view();
+    use temet_work_core::version::{Guard, Version};
+    let mut view = sample::project_view();
+    let key = SharedString::from("clacks#210");
+    view.details.get_mut(&key).expect("issue details").version = 19;
     let mut page = Project::new(view, sample::selected());
-    assert!(page.select(&"clacks#210".into()));
+    assert!(page.select(&key));
+    assert!(matches!(
+        page.move_command(Stage::New),
+        Some(Command::Move { issue, guard: Guard { expect: Some(Version::Revision(19)), force: false }, .. })
+            if issue == IssueId::new("clacks", "210")
+    ));
+
     assert!(
         !page.select(&"clacks#210".into()),
         "the same issue changes nothing"

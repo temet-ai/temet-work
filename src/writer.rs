@@ -645,6 +645,7 @@ pub struct Writer {
     pub(crate) snapshots: Arc<watch::Sender<Option<Arc<temet_work_core::follow::Snapshot>>>>,
     /// The news every follower hears of a kept batch's events.
     pub(crate) news: broadcast::Sender<Arc<str>>,
+    pub(crate) progress: crate::progress::Feed,
     /// The newest generation whose commit failed, with why: its batches, and
     /// older ones, are dropped.
     pub(crate) dead: Option<(u64, String)>,
@@ -778,8 +779,17 @@ impl Writer {
             self.snapshots.send_replace(Some(snapshot));
         }
         crate::daemon::tell(&self.news, s.batch.events.iter().map(|(_, e)| e));
-        for (pending, reply) in s.replies {
+        for (mut pending, reply) in s.replies {
+            self.progress.finish(pending.progress_id.take(), &reply);
             answer(pending, reply);
+        }
+        for progress in s
+            .batch
+            .events
+            .iter()
+            .filter_map(|(_, event)| temet_work_core::follow::CommandProgress::mirror(event))
+        {
+            self.progress.publish(progress);
         }
         for job in s.jobs {
             self.starter.start(job);
@@ -789,10 +799,12 @@ impl Writer {
     /// Answers a batch that was not kept: each request with `why`, and its
     /// work settled as lost.
     async fn refuse(&self, s: Sent, why: &str) {
-        for (pending, _) in s.replies {
+        for (mut pending, _) in s.replies {
+            self.progress.discard(pending.progress_id.take());
             answer(
                 pending,
                 Reply::Refused {
+                    conflict: None,
                     why: format!("not done, because the store did not keep it: {why}"),
                 },
             );

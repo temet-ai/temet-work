@@ -255,6 +255,8 @@ impl World {
             | ObjectKey::Fall(_)
             | ObjectKey::Trends
             | ObjectKey::Setting(_)
+            | ObjectKey::SettingRevision(_)
+            | ObjectKey::MirrorRevision(_)
             | ObjectKey::MachineSlots(_)
             | ObjectKey::Quota(_)
             | ObjectKey::Health(_)

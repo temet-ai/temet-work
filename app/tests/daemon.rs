@@ -392,7 +392,10 @@ fn no_socket(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_refusal_gives_its_reason(cx: &mut TestAppContext) {
     let why = "no daemon of this user answers at Pseudopolis Yard".to_string();
-    let socket = Socket::serve(vec![line(&Reply::Refused { why: why.clone() })]);
+    let socket = Socket::serve(vec![line(&Reply::Refused {
+        conflict: None,
+        why: why.clone(),
+    })]);
     let daemon = start(cx, socket.path.clone());
 
     answered(cx, &socket);
@@ -481,11 +484,13 @@ fn takes_each_view_on_one_connection_and_asks_nothing_while_nothing_changes(
 
     let heard: Rc<std::cell::RefCell<Vec<Vec<IssueId>>>> = Rc::default();
     let into = heard.clone();
+    let progress = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let progress_into = progress.clone();
     cx.update(|cx| {
-        cx.subscribe(&daemon, move |_, event: &DaemonEvent, _| {
-            if let DaemonEvent::News(issues) = event {
-                into.borrow_mut().push(issues.clone());
-            }
+        cx.subscribe(&daemon, move |_, event: &DaemonEvent, _| match event {
+            DaemonEvent::News(issues) => into.borrow_mut().push(issues.clone()),
+            DaemonEvent::Progress(progress) => progress_into.borrow_mut().push(progress.clone()),
+            _ => {}
         })
         .detach()
     });
@@ -494,10 +499,30 @@ fn takes_each_view_on_one_connection_and_asks_nothing_while_nothing_changes(
         serde_json::to_string(&reply).expect("json")
     };
     socket.say(&news(
+        r#"{"reply":"progress","id":"vimes-1","state":"pending"}"#,
+    ));
+    socket.say(&news(
         r#"{"reply":"workflow","workflows":[{"issue":{"project":"watch","key":"14"},"stages":[{"key":"plan"}],"runs":true,"at_ms":5}]}"#,
     ));
     socket.say(&news(r#"{"reply":"notes","notes":[]}"#));
-    until(cx, |_| !heard.borrow().is_empty());
+    socket.say(&news(
+        r#"{"reply":"progress","id":"vimes-1","state":"done"}"#,
+    ));
+    until(cx, |_| {
+        !heard.borrow().is_empty() && progress.borrow().len() == 2
+    });
+    assert_eq!(socket.asks(), 1);
+    assert_eq!(
+        progress
+            .borrow()
+            .iter()
+            .map(|p| p.state.clone())
+            .collect::<Vec<_>>(),
+        [
+            temet_work_core::follow::CommandState::Pending,
+            temet_work_core::follow::CommandState::Done
+        ]
+    );
     assert_eq!(
         heard.borrow().as_slice(),
         [vec![IssueId::new("watch", "14")]],
@@ -596,7 +621,17 @@ fn a_closed_connection_marks_it_stale_and_the_next_view_clears_the_mark(cx: &mut
     let second = view("the clacks are slow");
     let socket = Socket::serve(vec![follow(&[&first]), follow(&[&second])]);
     let daemon = start(cx, socket.path.clone());
+    let reconnected = Rc::new(Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        let reconnected = reconnected.clone();
+        cx.subscribe(&daemon, move |_, event: &DaemonEvent, _| {
+            if *event == DaemonEvent::Reconnected {
+                reconnected.set(reconnected.get() + 1);
+            }
+        })
+    });
     until(cx, |cx| state(cx, &daemon).0.is_some());
+    assert_eq!(reconnected.get(), 0);
 
     socket.close_followers();
     until(cx, |cx| state(cx, &daemon).2);
@@ -616,6 +651,7 @@ fn a_closed_connection_marks_it_stale_and_the_next_view_clears_the_mark(cx: &mut
     until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
     assert_eq!(state(cx, &daemon), (Some(second), None, false));
     assert_eq!(socket.asks(), 2);
+    assert_eq!(reconnected.get(), 1);
 }
 
 #[gpui::test]
@@ -671,6 +707,7 @@ fn a_daemon_from_before_watch_is_told_it_is_too_old_and_asked_nothing_more(
         .to_string()
         .replace("nope", "watch_summary");
     let socket = Socket::serve(vec![line(&Reply::Refused {
+        conflict: None,
         why: format!("not a request: {refusal}"),
     })]);
     let daemon = start(cx, socket.path.clone());
@@ -708,7 +745,10 @@ fn reconnects_back_off_from_one_second_to_thirty_and_a_view_starts_them_over(
     let refused = Problem::Refused { why: why.into() };
     let socket = Socket::serve(vec![
         Answer::Close,
-        line(&Reply::Refused { why: why.into() }),
+        line(&Reply::Refused {
+            conflict: None,
+            why: why.into(),
+        }),
         Answer::Close,
         follow(&[&first]),
         follow(&[&second]),
@@ -811,12 +851,16 @@ fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
     let why = "watch#12 is merging: the loop cannot undo a merge, so it moves no issue once its \
                merge has begun";
     let socket = Socket::serve(vec![
-        line(&Reply::Refused { why: why.into() }),
+        line(&Reply::Refused {
+            conflict: None,
+            why: why.into(),
+        }),
         line(&Reply::Done {
             text: "watch#12 is ready".into(),
         }),
     ]);
     let back = Command::Move {
+        guard: temet_work_core::version::Guard::FORCE,
         issue: IssueId::new("watch", "12"),
         stage: "ready".into(),
     };
@@ -856,6 +900,7 @@ fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAp
         text: "watch#12 is new".into(),
     })]);
     let back = Command::Move {
+        guard: temet_work_core::version::Guard::FORCE,
         issue: IssueId::new("watch", "12"),
         stage: "new".into(),
     };
@@ -876,6 +921,7 @@ fn a_move_to_a_socket_that_does_not_answer_says_so(cx: &mut TestAppContext) {
     let folder = Folder::new();
     let path = folder.join("nobody.sock");
     let back = Command::Move {
+        guard: temet_work_core::version::Guard::FORCE,
         issue: IssueId::new("watch", "12"),
         stage: "new".into(),
     };
@@ -909,7 +955,10 @@ fn a_command_is_sent_as_a_persons_request_and_done_is_its_answer(cx: &mut TestAp
 #[gpui::test]
 fn a_refused_command_gives_the_reason_word_for_word(cx: &mut TestAppContext) {
     let why = "watch#WATCH-12 is merging: a merge is not undone".to_string();
-    let socket = Socket::serve(vec![line(&Reply::Refused { why: why.clone() })]);
+    let socket = Socket::serve(vec![line(&Reply::Refused {
+        conflict: None,
+        why: why.clone(),
+    })]);
     let answer = sent(cx, socket.path.clone(), refine_command());
     assert_eq!(answer, Err(Problem::Refused { why: why.clone() }));
     assert_eq!(answer.unwrap_err().reason(), why);
@@ -969,6 +1018,7 @@ fn repo_and_write_answers_reach_the_window_as_json(cx: &mut TestAppContext) {
             repo: "ankh-morpork/watch".into(),
         },
         Command::Write {
+            guard: Default::default(),
             repo: "ankh-morpork/watch".into(),
             id: "labels-12".into(),
             write: temet_work_core::write::Write::Labels {

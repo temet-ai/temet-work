@@ -411,7 +411,7 @@ fn the_status_names_the_next_pull_request_a_person_is_to_merge_and_only_a_person
 
     let mut w = watch_12_working();
     let set = |value: &str| Command::Set {
-        expect: None,
+        guard: crate::version::Guard::FORCE,
         target: crate::settings::Target::parse("watch#12"),
         role: None,
         key: "merged_by".into(),

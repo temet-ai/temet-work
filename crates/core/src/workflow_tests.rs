@@ -1,12 +1,12 @@
 use serde_json::json;
 
-use super::{Set, unchanged};
 use crate::command::{Command, Request};
 use crate::event::Event;
 use crate::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
 use crate::model::{IssueWorkflow, Role, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS};
 use crate::reply::{Reply, news};
 use crate::sender::{Peer, Sender};
+use crate::version::Version;
 use crate::world::World;
 
 fn issue(project: &str, key: &str) -> IssueId {
@@ -56,6 +56,7 @@ fn stages() -> Vec<serde_json::Value> {
 
 fn set(on: &IssueId, stages: Option<Vec<serde_json::Value>>, runs: bool, at_ms: u64) -> Command {
     Command::SetWorkflow {
+        force: true,
         issue: on.clone(),
         stages,
         planned: false,
@@ -102,6 +103,7 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
     assert_eq!(read(&w, &six), vec![kept]);
 
     let second = Command::SetWorkflow {
+        force: true,
         issue: six.clone(),
         stages: Some(vec![json!({"key": "review"})]),
         planned: true,
@@ -201,39 +203,24 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
 }
 
 #[test]
-fn an_older_set_changes_nothing_and_a_compare_and_set_that_read_another_is_refused() {
+fn a_forced_set_increases_the_version_and_an_older_event_cannot_replace_it() {
     let mut w = world();
     let six = issue("ankh", "6");
     run(&mut w, &set(&six, Some(stages()), true, 20)).expect("taken");
+    run(&mut w, &set(&six, None, false, 10)).expect("forced");
     let before = read(&w, &six);
-    let older = set(&six, None, false, 10);
-    assert_eq!(
-        run(&mut w, &older).expect("answered as kept"),
-        None,
-        "no event"
-    );
-    assert_eq!(read(&w, &six), before);
-    let answer = w.set_workflow(None, &older).expect("taken");
-    assert_eq!(answer, Set::Older { kept_ms: 20 });
-    let text = unchanged(&six, 10, &answer);
-    assert!(text.contains("nothing changed"), "{text}");
-    let same = set(&six, Some(stages()), true, 20);
-    assert_eq!(run(&mut w, &same).expect("taken"), None);
+    assert_eq!(before[0].at_ms, 21);
     w.apply(&Event::WorkflowSet {
         workflow: IssueWorkflow {
-            issue: six.clone(),
-            stages: None,
-            planned: false,
-            runs: false,
-            until: None,
             at_ms: 5,
+            ..before[0].clone()
         },
     });
     assert_eq!(read(&w, &six), before);
-    let read_older = expecting(older, 20);
+    let read_older = expecting(set(&six, None, false, 10), 21);
     assert_eq!(
         run(&mut w, &read_older).expect_err("refused"),
-        "the set of ankh#6 at 10 is not after the workflow it read, set at 20"
+        "the set of ankh#6 at 10 is not after the workflow it read, set at 21"
     );
     assert_eq!(read(&w, &six), before);
 
@@ -271,23 +258,26 @@ fn an_older_set_changes_nothing_and_a_compare_and_set_that_read_another_is_refus
     assert_eq!((kept[0].at_ms, kept[0].runs), (30, false));
 
     let stale = expecting(set(&six, Some(stages()), true, 40), 20);
-    let why = run(&mut w, &stale).expect_err("refused");
-    assert_eq!(why, "the workflow of ankh#6 was set at 30, not at 20");
-    assert_eq!(read(&w, &six), kept);
+    let refused = w.versioned_events(None, &stale).expect_err("refused");
+    assert_eq!(refused.current, Some(Version::Revision(30)));
     assert_eq!(
-        serde_json::to_string(&Reply::Refused { why }).expect("json"),
-        r#"{"reply":"refused","why":"the workflow of ankh#6 was set at 30, not at 20"}"#
+        serde_json::to_value(Reply::version_refused(refused)).expect("json"),
+        json!({"reply":"refused","code":"changed","current":30,"why":"the record changed since it was read"})
     );
 
     let none = expecting(set(&six, Some(stages()), true, 50), 0);
     assert_eq!(
-        run(&mut w, &none).expect_err("refused"),
-        "the workflow of ankh#6 was set at 30, not at 0"
+        w.versioned_events(None, &none)
+            .expect_err("refused")
+            .current,
+        Some(Version::Revision(30))
     );
     let seven = issue("ankh", "7");
     assert_eq!(
-        run(&mut w, &expecting(set(&seven, None, true, 60), 30)).expect_err("refused"),
-        "the workflow of ankh#7 was set at 0, not at 30"
+        w.versioned_events(None, &expecting(set(&seven, None, true, 60), 30))
+            .expect_err("refused")
+            .current,
+        Some(Version::Revision(0))
     );
     assert_eq!(read(&w, &six), kept);
     assert!(read(&w, &seven).is_empty());
@@ -304,6 +294,7 @@ fn expecting(command: Command, read: u64) -> Command {
             at_ms,
             ..
         } => Command::SetWorkflow {
+            force: false,
             issue,
             stages,
             planned,
@@ -383,8 +374,10 @@ fn until(command: Command, stop: &str) -> Command {
             runs,
             at_ms,
             expect,
+            force,
             ..
         } => Command::SetWorkflow {
+            force,
             issue,
             stages,
             planned,
@@ -417,6 +410,7 @@ fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
             until: None,
             at_ms: 1_764_770_000_000,
             expect: None,
+            force: false,
         }
     );
     let none = r#"{"command":"set_workflow","issue":{"project":"p1","key":"6"},"stages":null,"planned":false,"runs":true,"at_ms":1}"#;

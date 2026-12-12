@@ -51,7 +51,7 @@ impl Project {
                                     pane.screen = text.into();
                                     pane.problem = None;
                                 }
-                                Ok(Reply::Refused { why }) | Err(why) => {
+                                Ok(Reply::Refused { why, .. }) | Err(why) => {
                                     pane.problem = Some(why.into())
                                 }
                                 _ => pane.problem = Some("The daemon returned no screen".into()),

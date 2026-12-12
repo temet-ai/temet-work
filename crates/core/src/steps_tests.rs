@@ -1044,7 +1044,7 @@ fn refused_in_the_way(host: &mut Host, now_ms: u64) {
         .expect("a step command")
         .expect("answered");
     assert!(
-        matches!(&reply, Reply::Refused { why } if why.contains("step 1 ")),
+        matches!(&reply, Reply::Refused { why, .. } if why.contains("step 1 ")),
         "{reply:?}"
     );
 }
@@ -1110,7 +1110,7 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
         .expect("a step command")
         .expect("answered");
     assert!(
-        matches!(&reply, Reply::Refused { why } if why.contains("wait for its rows")),
+        matches!(&reply, Reply::Refused { why, .. } if why.contains("wait for its rows")),
         "{reply:?}"
     );
 }
@@ -1559,6 +1559,7 @@ fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tr
         issue: nine.clone(),
     });
     let workflow = Command::SetWorkflow {
+        force: true,
         issue: nine.clone(),
         stages: None,
         planned: false,

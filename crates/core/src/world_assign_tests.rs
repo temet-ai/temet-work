@@ -845,6 +845,7 @@ fn assigns_and_unassigns_replay_show_in_the_view_and_count_starts_from_the_assig
     person(
         &mut w,
         &Command::Move {
+            guard: crate::version::Guard::FORCE,
             issue: issue("1"),
             stage: "new".into(),
         },

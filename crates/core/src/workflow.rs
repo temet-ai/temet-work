@@ -3,24 +3,9 @@
 //! sets it; the core keeps the stages as they came and reads none of them.
 
 use crate::command::Command;
-use crate::ids::{AgentId, IssueId, ProjectId};
+use crate::ids::{IssueId, ProjectId};
 use crate::model::{IssueWorkflow, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS};
 use crate::world::World;
-
-/// What a `set_workflow` the loop takes does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Set {
-    /// It is kept, as this.
-    Kept(IssueWorkflow),
-    /// It is older than the workflow kept, set at `kept_ms`, so nothing
-    /// changes.
-    Older {
-        /// When the kept workflow was set.
-        kept_ms: u64,
-    },
-    /// It is the workflow kept already, so nothing changes.
-    Same,
-}
 
 /// Why a `workflow` read naming `issue` or `project` is refused: it names
 /// both or neither.
@@ -33,10 +18,8 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
 }
 
 impl World {
-    /// What a `set_workflow` from `by` does, or why it is refused: from an agent; an issue not held;
-    /// stages over [`WORKFLOW_BYTES`] as JSON; `until` empty or over [`WORKFLOW_UNTIL_CHARS`];
-    /// `at_ms` 0; or `expect` not the kept workflow's `at_ms` (0 for none), or `at_ms` not after it.
-    pub fn set_workflow(&self, by: Option<&AgentId>, command: &Command) -> Result<Set, String> {
+    /// Builds the next workflow after the command's version is checked.
+    pub(crate) fn checked_workflow(&self, command: &Command) -> Result<IssueWorkflow, String> {
         let Command::SetWorkflow {
             issue,
             stages,
@@ -45,18 +28,11 @@ impl World {
             until,
             at_ms,
             expect,
+            force,
         } = command
         else {
             return Err(format!("{} is not set_workflow", command.name()));
         };
-        if let Some(by) = by {
-            return Err(format!(
-                "set_workflow is a person's or an outside client's: {by} is an agent"
-            ));
-        }
-        if !self.issues.contains_key(issue) {
-            return Err(format!("there is no issue {issue}"));
-        }
         if let Some(stages) = stages {
             let bytes = serde_json::to_string(stages).map_or(0, |s| s.len());
             if bytes > WORKFLOW_BYTES {
@@ -80,39 +56,23 @@ impl World {
                 "a workflow is set at a time after 1970: the set of {issue} says at_ms 0"
             ));
         }
-        let kept = self.workflows.get(issue);
-        if let Some(expect) = *expect {
-            if *at_ms <= expect {
-                return Err(format!(
-                    "the set of {issue} at {at_ms} is not after the workflow it read, set at \
-                     {expect}"
-                ));
-            }
-            let read = match kept {
-                Some(k) => expect != 0 && k.at_ms == expect,
-                None => expect == 0,
-            };
-            if !read {
-                let at = kept.map_or(0, |k| k.at_ms);
-                return Err(format!(
-                    "the workflow of {issue} was set at {at}, not at {expect}"
-                ));
-            }
-        }
-        let set = IssueWorkflow {
+        let current = self.workflows.get(issue).map_or(0, |kept| kept.at_ms);
+        let at_ms = if *force && *at_ms <= current {
+            current.checked_add(1).ok_or("workflow version exhausted")?
+        } else if expect.is_some() && *at_ms <= current {
+            return Err(format!(
+                "the set of {issue} at {at_ms} is not after the workflow it read, set at {current}"
+            ));
+        } else {
+            *at_ms
+        };
+        Ok(IssueWorkflow {
             issue: issue.clone(),
             stages: stages.clone(),
             planned: *planned,
             runs: *runs,
             until: until.clone(),
-            at_ms: *at_ms,
-        };
-        Ok(match kept {
-            Some(kept) if kept.at_ms > *at_ms => Set::Older {
-                kept_ms: kept.at_ms,
-            },
-            Some(kept) if *kept == set => Set::Same,
-            _ => Set::Kept(set),
+            at_ms,
         })
     }
 
@@ -167,17 +127,6 @@ impl World {
 /// whether the set changed it or it was kept already.
 pub fn kept(issue: &IssueId) -> String {
     format!("the workflow of {issue} is kept")
-}
-
-/// What the daemon answers a `set_workflow` that changed nothing with.
-pub fn unchanged(issue: &IssueId, at_ms: u64, set: &Set) -> String {
-    match set {
-        Set::Older { kept_ms } => format!(
-            "the workflow of {issue} kept was set at {kept_ms}, after this set at {at_ms}, so \
-             nothing changed"
-        ),
-        _ => kept(issue),
-    }
 }
 
 #[cfg(test)]
