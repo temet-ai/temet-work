@@ -10,12 +10,21 @@ use temet_work_core::write::{
     LabelAction, Write, Written, escape_markdown_alt, image_path, normalize_color,
 };
 
-use crate::{After, Call, Failure, IssueRow, MilestoneRow, Mirror, OpenRows, WriteContext};
+use crate::{
+    After, Call, CompactIssue, Failure, IssueRow, MilestoneRow, Mirror, OpenRows, PullPage,
+    PullRow, RecentWrite, RowLabel, WriteContext, hints_from_page,
+};
 
 /// A [`Mirror`] for tests.
-#[derive(Default)]
 pub struct FakeMirror {
+    id: &'static str,
     state: Mutex<State>,
+}
+
+impl Default for FakeMirror {
+    fn default() -> Self {
+        Self::with_id("fake")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +71,15 @@ struct State {
     finds: usize,
     reads: usize,
     pulls: usize,
+    pull_collection_reads: usize,
+    linked_branch_reads: usize,
+    issue_row_reads: usize,
+    issue_row_batches: Vec<(String, Vec<String>)>,
+    recent_pulls: BTreeMap<String, Result<Vec<PullRow>, Failure>>,
+    pull_pages: BTreeMap<(String, u64), Result<PullPage, Failure>>,
+    linked_branches: BTreeMap<String, Result<BTreeMap<String, u64>, Failure>>,
+    compact_issues: BTreeMap<String, BTreeMap<String, Option<CompactIssue>>>,
+    issue_lookup_error: BTreeMap<String, Failure>,
     lose: usize,
     fail: Vec<Failure>,
 }
@@ -99,6 +117,78 @@ fn image_written(repo: &str, branch: &str, path: String, alt: Option<&str>) -> W
 }
 
 impl FakeMirror {
+    /// Creates a fake mirror with the given service id.
+    pub fn with_id(id: &'static str) -> Self {
+        Self {
+            id,
+            state: Mutex::default(),
+        }
+    }
+
+    /// Supplies the compact pull collection returned for `repo`.
+    pub fn set_recent_pulls(&self, repo: &str, result: Result<Vec<PullRow>, Failure>) {
+        self.state()
+            .recent_pulls
+            .insert(repo.to_lowercase(), result);
+    }
+
+    /// Supplies a custom pull request page and hints for `repo` and `number`.
+    pub fn set_pull_page(&self, repo: &str, number: u64, result: Result<PullPage, Failure>) {
+        self.state()
+            .pull_pages
+            .insert((repo.to_lowercase(), number), result);
+    }
+
+    /// Supplies the same-repository linked-branch map (branch -> issue number) for `repo`.
+    pub fn set_linked_branches(&self, repo: &str, result: Result<BTreeMap<String, u64>, Failure>) {
+        self.state()
+            .linked_branches
+            .insert(repo.to_lowercase(), result);
+    }
+
+    /// Supplies or clears a compact issue row for `(repo, key)`.
+    pub fn set_compact_issue(&self, repo: &str, key: &str, issue: Option<CompactIssue>) {
+        self.state()
+            .compact_issues
+            .entry(repo.to_lowercase())
+            .or_default()
+            .insert(key.to_string(), issue);
+    }
+
+    /// Injects or clears an error for compact issue lookups in `repo`.
+    pub fn fail_issue_rows(&self, repo: &str, failure: Option<Failure>) {
+        let mut s = self.state();
+        let key = repo.to_lowercase();
+        match failure {
+            Some(f) => {
+                s.issue_lookup_error.insert(key, f);
+            }
+            None => {
+                s.issue_lookup_error.remove(&key);
+            }
+        }
+    }
+
+    /// How many compact pull collection reads were asked.
+    pub fn pull_collection_reads(&self) -> usize {
+        self.state().pull_collection_reads
+    }
+
+    /// How many linked-branch lookups were asked.
+    pub fn linked_branch_reads(&self) -> usize {
+        self.state().linked_branch_reads
+    }
+
+    /// How many compact issue lookup calls were asked.
+    pub fn issue_row_reads(&self) -> usize {
+        self.state().issue_row_reads
+    }
+
+    /// Every `(repo, keys)` batch asked of [`Mirror::issue_rows`], in order.
+    pub fn issue_row_batches(&self) -> Vec<(String, Vec<String>)> {
+        self.state().issue_row_batches.clone()
+    }
+
     /// Publishes a complete sync or returns its error without changing the last success.
     pub fn sync_rows(
         &self,
@@ -289,7 +379,7 @@ impl Mirror for FakeMirror {
     }
 
     fn id(&self) -> &'static str {
-        "fake"
+        self.id
     }
 
     fn state<'a>(&'a self, repo: &'a str) -> Call<'a, Value> {
@@ -933,7 +1023,11 @@ impl Mirror for FakeMirror {
 
     fn pull<'a>(&'a self, repo: &'a str, number: u64, sha: &'a str) -> Call<'a, Value> {
         Box::pin(async move {
-            self.state().pulls += 1;
+            let mut s = self.state();
+            s.pulls += 1;
+            if let Some(configured) = s.pull_pages.get(&(repo.to_lowercase(), number)).cloned() {
+                return configured.map(|p| p.page);
+            }
             Ok(json!({
                 "repo": repo,
                 "number": number,
@@ -946,6 +1040,139 @@ impl Mirror for FakeMirror {
                 "compare": {"ahead_by": 1, "behind_by": 0, "status": "ahead"},
                 "failed": [],
             }))
+        })
+    }
+
+    fn recent_pulls<'a>(
+        &'a self,
+        repo: &'a str,
+        _recent: &'a [RecentWrite],
+    ) -> Call<'a, Vec<PullRow>> {
+        Box::pin(async move {
+            let mut s = self.state();
+            s.pull_collection_reads += 1;
+            s.recent_pulls
+                .get(&repo.to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| Ok(Vec::new()))
+        })
+    }
+
+    fn pull_page<'a>(&'a self, repo: &'a str, number: u64, sha: &'a str) -> Call<'a, PullPage> {
+        Box::pin(async move {
+            let mut s = self.state();
+            s.pulls += 1;
+            if let Some(configured) = s.pull_pages.get(&(repo.to_lowercase(), number)).cloned() {
+                return configured;
+            }
+            let page = json!({
+                "repo": repo,
+                "number": number,
+                "sha": sha,
+                "files": [{"filename": "src/bell.rs", "status": "modified", "patch": "+ring"}],
+                "commits": [],
+                "reviews": [],
+                "review_comments": [],
+                "comments": [],
+                "compare": {"ahead_by": 1, "behind_by": 0, "status": "ahead"},
+                "failed": [],
+            });
+            let hints = hints_from_page(&page);
+            Ok(PullPage { page, hints })
+        })
+    }
+
+    fn linked_branch_issue<'a>(&'a self, repo: &'a str, branch: &'a str) -> Call<'a, Option<u64>> {
+        Box::pin(async move {
+            let mut s = self.state();
+            s.linked_branch_reads += 1;
+            match s.linked_branches.get(&repo.to_lowercase()).cloned() {
+                Some(Ok(map)) => Ok(map.get(branch).copied()),
+                Some(Err(failure)) => Err(failure),
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn supports_issue_rows(&self) -> bool {
+        true
+    }
+
+    fn issue_rows<'a>(
+        &'a self,
+        repo: &'a str,
+        keys: &'a [String],
+        _recent: &'a [RecentWrite],
+    ) -> Call<'a, BTreeMap<String, Option<CompactIssue>>> {
+        Box::pin(async move {
+            let mut s = self.state();
+            s.issue_row_reads += 1;
+            s.issue_row_batches.push((repo.to_string(), keys.to_vec()));
+            let key_repo = repo.to_lowercase();
+            if let Some(err) = s.issue_lookup_error.get(&key_repo).cloned() {
+                return Err(err);
+            }
+            let repo_labels: Vec<FakeLabel> = s
+                .labels
+                .iter()
+                .find(|(r, _)| r.eq_ignore_ascii_case(repo))
+                .map(|(_, ls)| ls.clone())
+                .unwrap_or_default();
+            let color_of = |name: &str| {
+                repo_labels
+                    .iter()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+                    .map(|l| format!("#{}", l.color))
+                    .unwrap_or_else(|| "#888888".into())
+            };
+            let mut out = BTreeMap::new();
+            for key in keys {
+                if let Some(override_row) = s.compact_issues.get(&key_repo).and_then(|m| m.get(key))
+                {
+                    out.insert(key.clone(), override_row.clone());
+                    continue;
+                }
+                let numeric = key.parse::<u64>().ok();
+                if let Some(num) = numeric
+                    && let Some(row) = s
+                        .listings
+                        .get(&key_repo)
+                        .and_then(|l| l.issues.iter().find(|i| i.number == num))
+                {
+                    out.insert(key.clone(), Some(CompactIssue::from(row)));
+                    continue;
+                }
+                if let Some(num) = numeric
+                    && let Some(issue) = s
+                        .issues
+                        .iter()
+                        .find(|(r, _)| r.eq_ignore_ascii_case(repo))
+                        .and_then(|(_, map)| map.get(&num))
+                {
+                    out.insert(
+                        key.clone(),
+                        Some(CompactIssue {
+                            number: num,
+                            title: issue.title.clone(),
+                            milestone: issue.milestone,
+                            labels: issue
+                                .labels
+                                .iter()
+                                .map(|l| RowLabel {
+                                    name: l.clone(),
+                                    color: color_of(l),
+                                })
+                                .collect(),
+                            state: "open".into(),
+                            updated_at: Some(issue.updated_at.clone()),
+                            closed_at: None,
+                        }),
+                    );
+                    continue;
+                }
+                out.insert(key.clone(), None);
+            }
+            Ok(out)
         })
     }
 }

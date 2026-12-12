@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use ::mirror::contract::{self, Harness};
 use ::mirror::{
-    After, ImageContent, LabelAction, Mirror, RecentWrite, Write, WriteContext, Written, image_path,
+    After, ImageContent, LabelAction, LinkedBranchHint, Mirror, RecentWrite, Write, WriteContext,
+    Written, image_path,
 };
 use serde_json::{Value, json};
 
@@ -53,6 +54,9 @@ struct State {
     lagging: Option<Lagging>,
     ccc_failed: bool,
     seen: Vec<Seen>,
+    graphql_bodies: Vec<Value>,
+    graphql_overrides: std::collections::VecDeque<(u16, Value)>,
+    pulls_next: Option<String>,
     pages: std::collections::VecDeque<(u16, Value, Option<String>)>,
 }
 
@@ -227,6 +231,9 @@ impl Stand {
             lagging: None,
             ccc_failed: false,
             seen: Vec::new(),
+            graphql_bodies: Vec::new(),
+            graphql_overrides: Default::default(),
+            pulls_next: None,
             pages: Default::default(),
         }));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -304,6 +311,18 @@ impl Stand {
             .filter(|s| s.method != "GET" && !s.path.starts_with("/graphql"))
             .collect()
     }
+
+    fn graphql_queries(&self) -> Vec<Value> {
+        self.state.lock().expect("state").graphql_bodies.clone()
+    }
+
+    fn push_graphql_reply(&self, status: u16, body: Value) {
+        self.state
+            .lock()
+            .expect("state")
+            .graphql_overrides
+            .push_back((status, body));
+    }
 }
 
 enum ReplyBody {
@@ -358,6 +377,12 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
         }
         (status, ReplyBody::Json(answer))
     } else {
+        if method == "GET"
+            && path.contains("/pulls?state=all")
+            && let Some(next) = state.pulls_next.clone()
+        {
+            header = format!("link: <{next}>; rel=\"next\"\r\n");
+        }
         route(&mut state, &method, &path, &accept, &body)
     };
     if method != "GET" && std::mem::take(&mut state.lose) {
@@ -414,6 +439,76 @@ fn route(
         return (200, ReplyBody::Json(json!({"login": "vimes"})));
     }
     if path == "/graphql" {
+        state.graphql_bodies.push(body.clone());
+        if let Some((status, answer)) = state.graphql_overrides.pop_front() {
+            return (status, ReplyBody::Json(answer));
+        }
+        let query = body["query"].as_str().unwrap_or("");
+        if query.contains("issue(number:") {
+            let mut repo_map = serde_json::Map::new();
+            let mut errors = Vec::new();
+            let mut rest = query;
+            while let Some(pos) = rest.find(": issue(number:") {
+                let prefix = &rest[..pos];
+                let alias = prefix
+                    .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                rest = &rest[pos + ": issue(number:".len()..];
+                let trimmed = rest.trim_start();
+                let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
+                if let Ok(num) = digits.parse::<u64>() {
+                    if let Some(found) = state.issues.iter().find(|i| {
+                        i.get("pull_request").is_none() && i["number"].as_u64() == Some(num)
+                    }) {
+                        let state_upper = found["state"]
+                            .as_str()
+                            .unwrap_or("open")
+                            .to_ascii_uppercase();
+                        let labels: Vec<Value> = found["labels"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|l| {
+                                json!({
+                                    "name": l["name"],
+                                    "color": l["color"].as_str().unwrap_or("888888").trim_start_matches('#')
+                                })
+                            })
+                            .collect();
+                        let milestone = found["milestone"]["number"]
+                            .as_u64()
+                            .map(|n| json!({"number": n}))
+                            .unwrap_or(Value::Null);
+                        repo_map.insert(
+                            alias,
+                            json!({
+                                "number": num,
+                                "title": found["title"],
+                                "state": state_upper,
+                                "updatedAt": found["updated_at"],
+                                "closedAt": found["closed_at"],
+                                "milestone": milestone,
+                                "labels": {"nodes": labels},
+                            }),
+                        );
+                    } else {
+                        repo_map.insert(alias.clone(), Value::Null);
+                        errors.push(json!({
+                            "type": "NOT_FOUND",
+                            "path": ["repository", alias],
+                            "message": format!("Could not resolve to an issue with the number of {num}.")
+                        }));
+                    }
+                }
+            }
+            let mut resp = json!({"data": {"repository": repo_map}});
+            if !errors.is_empty() {
+                resp["errors"] = Value::Array(errors);
+            }
+            return (200, ReplyBody::Json(resp));
+        }
         return (
             200,
             ReplyBody::Json(json!({"data": {"repository": {"issues": {
@@ -2500,4 +2595,489 @@ fn compact_writes_while_the_lists_lag() {
     assert_eq!(rows.issues.len(), 3);
     assert_eq!(rows.issues[2].title, "Lost reply");
     assert!(!format!("{rows:?}").contains("private"));
+}
+
+fn test_clock(
+    start_ms: u64,
+) -> (
+    Arc<std::sync::atomic::AtomicU64>,
+    Arc<dyn Fn() -> u64 + Send + Sync>,
+) {
+    let current = Arc::new(std::sync::atomic::AtomicU64::new(start_ms));
+    let cloned = Arc::clone(&current);
+    (
+        current,
+        Arc::new(move || cloned.load(std::sync::atomic::Ordering::SeqCst)),
+    )
+}
+
+#[test]
+fn cold_collection_shares_one_refresh_warm_sends_nothing_and_cutoff_expires_on_cache_hit() {
+    let stand = Stand::new();
+    let t0 = super::shape::parse_timestamp_ms("2026-12-12T12:00:00Z").unwrap();
+    let (clock_val, clock_fn) = test_clock(t0);
+    {
+        let mut s = stand.state.lock().unwrap();
+        let mut boundary_merged = pull(20, "issue-1", "sha20", "closed", true);
+        boundary_merged["merged_at"] = json!("2026-12-05T12:00:00Z");
+        boundary_merged["closed_at"] = json!("2026-12-05T12:00:00Z");
+        boundary_merged["updated_at"] = json!("2026-12-12T11:59:00Z");
+
+        let mut recent_unlinked_closed = pull(21, "dropped-experiment", "sha21", "closed", false);
+        recent_unlinked_closed["merged_at"] = Value::Null;
+        recent_unlinked_closed["closed_at"] = json!("2026-12-10T00:00:00Z");
+        recent_unlinked_closed["updated_at"] = json!("2026-12-10T00:00:00Z");
+
+        let mut expired_edited_today = pull(22, "ancient-closed", "sha22", "closed", false);
+        expired_edited_today["merged_at"] = Value::Null;
+        expired_edited_today["closed_at"] = json!("2026-12-01T00:00:00Z");
+        expired_edited_today["updated_at"] = json!("2026-12-12T11:59:59Z");
+
+        s.pulls = vec![
+            pull(10, "vimes-boots", "aaa", "open", false),
+            pull(12, "misc", "ccc", "open", false),
+            boundary_merged,
+            recent_unlinked_closed,
+            expired_edited_today,
+        ];
+    }
+
+    let github = stand.github().clock(clock_fn);
+
+    let rows = wait(github.recent_pulls(REPO, &[])).expect("cold collection");
+    let first_seen = stand.seen();
+    assert!(
+        first_seen
+            .iter()
+            .filter(|s| s.path.contains("/pulls?state=all"))
+            .count()
+            == 1,
+        "one pull list read: {first_seen:?}"
+    );
+    assert!(
+        first_seen
+            .iter()
+            .all(|s| !s.path.contains("/files?") && !s.path.contains("/commits?")),
+        "no pull page details read for collection"
+    );
+    let nums: Vec<u64> = rows.iter().map(|r| r.number).collect();
+    assert_eq!(
+        nums,
+        vec![21, 20, 12, 10],
+        "includes open, exact-boundary merge, recent unlinked closure; excludes expired even if edited today"
+    );
+    assert_eq!(rows[0].state, "closed");
+    assert_eq!(rows[0].checks, "unknown");
+    assert_eq!(rows[1].state, "merged");
+    assert_eq!(rows[1].checks, "unknown");
+    assert_eq!(rows[2].checks, "running");
+    assert_eq!(rows[2].hints.linked_branch, LinkedBranchHint::Issue(1));
+    assert_eq!(rows[3].checks, "failed");
+
+    let mark = stand.seen().len();
+    let legacy = wait(github.state(REPO)).expect("warm legacy state");
+    assert!(
+        stand.since(mark).is_empty(),
+        "warm state after cold collection sends zero requests: {:?}",
+        stand.since(mark)
+    );
+    let legacy_nums: Vec<u64> = legacy["pulls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["number"].as_u64())
+        .collect();
+    assert_eq!(legacy_nums, vec![20, 12, 10]);
+
+    clock_val.store(t0 + 5_000, std::sync::atomic::Ordering::SeqCst);
+    let warm_after_cutoff = wait(github.recent_pulls(REPO, &[])).expect("warm collection");
+    assert!(
+        stand.since(mark).is_empty(),
+        "cache hit sent unexpected requests: {:?}",
+        stand.since(mark)
+    );
+    let nums_after: Vec<u64> = warm_after_cutoff.iter().map(|r| r.number).collect();
+    assert_eq!(nums_after, vec![21, 12, 10], "PR 20 expired on cache hit");
+
+    clock_val.store(
+        t0 + super::FRESH_MS + 1_000,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    let before_stale = stand.seen().len();
+    let refreshed = wait(github.recent_pulls(REPO, &[])).expect("stale refresh");
+    let stale_calls = stand.since(before_stale);
+    assert!(!stale_calls.is_empty());
+    assert!(
+        stale_calls
+            .iter()
+            .all(|s| s.method == "GET" && s.status == 304),
+        "stale refresh reuses ETags: {stale_calls:?}"
+    );
+    assert_eq!(
+        refreshed.iter().map(|r| r.number).collect::<Vec<_>>(),
+        vec![21, 12, 10]
+    );
+}
+
+#[test]
+fn immediate_merge_overlay_is_visible_in_compact_pulls_without_consuming_shared_overlay() {
+    let stand = Stand::new();
+    let t0 = super::shape::parse_timestamp_ms("2026-12-12T12:00:00Z").unwrap();
+    let (_clock_val, clock_fn) = test_clock(t0);
+    let github = stand.github().clock(clock_fn);
+
+    wait(github.recent_pulls(REPO, &[])).expect("seed");
+    stand.lag();
+    let written = wait(github.write(
+        REPO,
+        &Write::Merge {
+            pull: 10,
+            method: Some("squash".into()),
+            sha: Some("aaa".into()),
+        },
+        &WriteContext {
+            id: "merge-10".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("merge");
+    assert!(matches!(written, Written::Merge { pull: 10, .. }));
+
+    let rows = wait(github.recent_pulls(REPO, &[])).expect("compact after merge");
+    let pr10 = rows.iter().find(|r| r.number == 10).expect("PR 10");
+    assert_eq!(pr10.state, "merged");
+
+    let state = wait(github.state(REPO)).expect("state after merge");
+    let legacy_10 = state["pulls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["number"] == 10)
+        .expect("legacy PR 10");
+    assert_eq!(legacy_10["state"], "merged");
+}
+
+#[test]
+fn incomplete_upstream_pull_list_returns_reason_on_compact_read_while_legacy_state_works() {
+    let stand = Stand::new();
+    stand.state.lock().unwrap().pulls_next = Some(format!(
+        "{}/repos/{REPO}/pulls?state=all&page=2",
+        stand.base
+    ));
+    let github = stand.github().most_pulls(2);
+
+    let err = wait(github.recent_pulls(REPO, &[])).expect_err("incomplete pull list");
+    assert!(
+        err.why.contains("limit") && err.why.contains("remaining"),
+        "{}",
+        err.why
+    );
+
+    let mark = stand.seen().len();
+    let state = wait(github.state(REPO)).expect("legacy state still succeeds");
+    assert!(stand.since(mark).is_empty(), "shares the refresh");
+    assert!(state["pulls"].is_array());
+}
+
+#[test]
+fn page_first_uses_linked_branch_fallback_without_full_refresh_and_reuses_it() {
+    let stand = Stand::new();
+    let github = stand.github();
+
+    let first = wait(github.pull_page(REPO, 12, "ccc")).expect("cold page");
+    assert_eq!(first.hints.linked_branch, LinkedBranchHint::Unchecked);
+    assert!(
+        stand
+            .seen()
+            .iter()
+            .all(|s| !s.path.contains("/pulls?state=all") && !s.path.contains("/branches")),
+        "page-first must not run a full repository refresh: {:?}",
+        stand.seen()
+    );
+
+    let before_lb = stand.seen().len();
+    let linked = wait(github.linked_branch_issue(REPO, "misc")).expect("linked branch");
+    assert_eq!(linked, Some(1));
+    assert_eq!(stand.since(before_lb).len(), 1);
+    assert_eq!(stand.since(before_lb)[0].path, "/graphql");
+
+    let before_repeat = stand.seen().len();
+    let second = wait(github.pull_page(REPO, 12, "ccc")).expect("warm page");
+    assert_eq!(second.hints.linked_branch, LinkedBranchHint::Issue(1));
+    assert_eq!(second.page, first.page);
+    assert!(
+        stand.since(before_repeat).is_empty(),
+        "warm repeat must send zero requests: {:?}",
+        stand.since(before_repeat)
+    );
+
+    let issue_v1 = wait(github.issue_rows(REPO, &["1".into()], &[])).expect("issue v1");
+    assert_eq!(
+        issue_v1["1"].as_ref().map(|i| i.title.as_str()),
+        Some("Sam Vimes's boots let the rain in")
+    );
+    stand.state.lock().unwrap().issues[0]["title"] = json!("Sam Vimes's new boots");
+    wait(github.slot(REPO).lock()).issue_cache_stale = true;
+    let before_v2 = stand.seen().len();
+    let page_still_cached = wait(github.pull_page(REPO, 12, "ccc")).expect("cached page");
+    assert_eq!(page_still_cached.page, first.page);
+    assert!(
+        stand.since(before_v2).is_empty(),
+        "page details stayed cached"
+    );
+    let issue_v2 = wait(github.issue_rows(REPO, &["1".into()], &[])).expect("issue v2");
+    assert_eq!(
+        issue_v2["1"].as_ref().map(|i| i.title.as_str()),
+        Some("Sam Vimes's new boots")
+    );
+
+    {
+        let mut s = stand.state.lock().unwrap();
+        let mut fork_pr = pull(30, "misc", "fff", "open", false);
+        fork_pr["head"]["repo"]["full_name"] = json!("outsider/watch");
+        s.pulls.push(fork_pr);
+    }
+    let fork_page = wait(github.pull_page(REPO, 30, "fff")).expect("fork page");
+    assert_eq!(
+        fork_page.hints.linked_branch,
+        LinkedBranchHint::None,
+        "fork PR cannot use same-repository linked branch"
+    );
+}
+
+#[test]
+fn compact_issue_lookups_prefer_local_batch_chunk_cache_invalidate_and_distinguish_errors() {
+    let stand = Stand::new();
+    let t0 = super::shape::parse_timestamp_ms("2026-12-12T12:00:00Z").unwrap();
+    let (clock_val, clock_fn) = test_clock(t0);
+    {
+        let mut s = stand.state.lock().unwrap();
+        for n in 101..=205 {
+            s.issues.push(issue(
+                n,
+                &format!("Historical issue {n}"),
+                "closed",
+                Some(30),
+            ));
+        }
+    }
+    let github = stand.github().clock(clock_fn);
+
+    wait(github.state(REPO)).expect("repo state");
+    let before_local = stand.graphql_queries().len();
+    let local = wait(github.issue_rows(REPO, &["1".into(), "3".into()], &[])).expect("local hits");
+    assert_eq!(
+        stand.graphql_queries().len(),
+        before_local,
+        "local hits must send zero GraphQL queries"
+    );
+    assert_eq!(local["1"].as_ref().unwrap().state, "open");
+    assert_eq!(local["3"].as_ref().unwrap().state, "closed");
+
+    let mut keys: Vec<String> = (101..=205).map(|n| n.to_string()).collect();
+    keys.push("101".into());
+    keys.push("150".into());
+    let before_chunk = stand.graphql_queries().len();
+    let fetched = wait(github.issue_rows(REPO, &keys, &[])).expect("chunked fetch");
+    let chunk_queries = &stand.graphql_queries()[before_chunk..];
+    assert_eq!(
+        chunk_queries.len(),
+        2,
+        "105 distinct keys -> 2 GraphQL chunks"
+    );
+    assert_eq!(
+        chunk_queries[0]["query"]
+            .as_str()
+            .unwrap()
+            .matches(": issue(number:")
+            .count(),
+        100
+    );
+    assert_eq!(
+        chunk_queries[1]["query"]
+            .as_str()
+            .unwrap()
+            .matches(": issue(number:")
+            .count(),
+        5
+    );
+    assert_eq!(fetched.len(), 105);
+    assert_eq!(
+        fetched["101"].as_ref().unwrap().title,
+        "Historical issue 101"
+    );
+    assert_eq!(
+        fetched["205"].as_ref().unwrap().title,
+        "Historical issue 205"
+    );
+
+    let before_warm = stand.graphql_queries().len();
+    let warm = wait(github.issue_rows(REPO, &["101".into(), "205".into()], &[])).expect("warm");
+    assert_eq!(stand.graphql_queries().len(), before_warm);
+    assert_eq!(warm["101"], fetched["101"]);
+
+    let before_miss = stand.graphql_queries().len();
+    let miss = wait(github.issue_rows(REPO, &["9999".into()], &[])).expect("issue not found");
+    assert_eq!(stand.graphql_queries().len(), before_miss + 1);
+    assert_eq!(miss["9999"], None);
+    let warm_miss = wait(github.issue_rows(REPO, &["9999".into()], &[])).expect("warm miss");
+    assert_eq!(
+        stand.graphql_queries().len(),
+        before_miss + 1,
+        "warm miss must not re-query GraphQL"
+    );
+    assert_eq!(warm_miss["9999"], None);
+
+    stand.push_graphql_reply(
+        200,
+        json!({"errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}),
+    );
+    let err = wait(github.issue_rows(REPO, &["8888".into()], &[])).expect_err("service error");
+    assert!(err.why.contains("not accessible"), "{}", err.why);
+    assert_eq!(err.after, After::Refused);
+    let before_after_err = stand.graphql_queries().len();
+    let after_err = wait(github.issue_rows(REPO, &["8888".into()], &[])).expect("retried");
+    assert_eq!(stand.graphql_queries().len(), before_after_err + 1);
+    assert_eq!(after_err["8888"], None);
+
+    clock_val.store(
+        t0 + super::FRESH_MS + 1,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    stand
+        .state
+        .lock()
+        .unwrap()
+        .issues
+        .iter_mut()
+        .find(|i| i["number"] == 101)
+        .unwrap()["title"] = json!("Historical issue 101 updated");
+    let before_expire = stand.graphql_queries().len();
+    let refreshed = wait(github.issue_rows(REPO, &["101".into()], &[])).expect("expired refresh");
+    assert_eq!(stand.graphql_queries().len(), before_expire + 1);
+    assert_eq!(
+        refreshed["101"].as_ref().unwrap().title,
+        "Historical issue 101 updated"
+    );
+}
+
+#[cfg(feature = "tracker")]
+#[test]
+fn local_tracker_open_rows_satisfy_issue_lookup_with_zero_graphql_and_beat_cached_miss() {
+    use ::tracker::Tracker;
+    let stand = Stand::new();
+    let factory = crate::GitHub::with(Api::new(&stand.base, Some("a-test-token")).unwrap(), None);
+    let tracker = factory.tracker();
+    let service = factory.mirror();
+
+    let miss = wait(service.issue_rows(REPO, &["555".into()], &[])).expect("miss");
+    assert_eq!(miss["555"], None);
+
+    stand
+        .state
+        .lock()
+        .unwrap()
+        .issues
+        .push(issue(555, "Newly synced issue 555", "open", None));
+    wait(tracker.issues(REPO)).expect("sync issues");
+
+    let before = stand.graphql_queries().len();
+    let found = wait(service.issue_rows(REPO, &["1".into(), "555".into()], &[])).expect("local");
+    assert_eq!(
+        stand.graphql_queries().len(),
+        before,
+        "tracker Rows satisfies lookup with zero GraphQL calls"
+    );
+    assert_eq!(
+        found["1"].as_ref().unwrap().title,
+        "Sam Vimes's boots let the rain in"
+    );
+    assert_eq!(
+        found["555"].as_ref().unwrap().title,
+        "Newly synced issue 555"
+    );
+}
+
+#[test]
+fn failed_linked_branches_keeps_legacy_state_working_and_surfaces_on_compact_fallback() {
+    let stand = Stand::new();
+    {
+        let mut s = stand.state.lock().unwrap();
+        let mut branch_linked = pull(14, "issue-1", "ddd", "open", false);
+        branch_linked["body"] = json!("");
+        s.pulls.push(branch_linked);
+    }
+    let github = stand.github();
+    stand.push_graphql_reply(
+        200,
+        json!({"errors": [{"message": "Resource not accessible by integration"}]}),
+    );
+    let state = wait(github.state(REPO)).expect("legacy state ignores linked-branch error");
+    assert!(state["pulls"].is_array());
+
+    let rows = wait(github.recent_pulls(REPO, &[])).expect("compact rows carry hint");
+    let pr12 = rows.iter().find(|r| r.number == 12).expect("PR 12");
+    assert!(
+        matches!(&pr12.hints.linked_branch, LinkedBranchHint::Failed(why) if why.contains("not accessible")),
+        "{:?}",
+        pr12.hints.linked_branch
+    );
+    let pr14 = rows.iter().find(|r| r.number == 14).expect("PR 14");
+    assert_eq!(pr14.hints.branch_issue, Some(1));
+
+    let partial_reply = |why: &str| {
+        json!({
+            "data": {"repository": {"issues": {
+                "pageInfo": {"hasNextPage": false, "endCursor": null},
+                "nodes": [
+                    {"number": 9, "linkedBranches": {"nodes": []}},
+                    null
+                ]
+            }}},
+            "errors": [{"type": "FORBIDDEN", "path": ["repository", "issues", "nodes", 1], "message": why}]
+        })
+    };
+
+    let partial_collection = stand.github();
+    stand.push_graphql_reply(
+        200,
+        partial_reply("partial linked-branch permission denied"),
+    );
+    let legacy = wait(partial_collection.state(REPO))
+        .expect("legacy state remains usable on partial linked-branch error");
+    assert!(legacy["pulls"].is_array());
+    let rows = wait(partial_collection.recent_pulls(REPO, &[]))
+        .expect("compact rows carry partial error hint");
+    let pr12 = rows.iter().find(|r| r.number == 12).expect("PR 12");
+    assert!(
+        matches!(&pr12.hints.linked_branch, LinkedBranchHint::Failed(why) if why.contains("partial linked-branch permission denied")),
+        "{:?}",
+        pr12.hints.linked_branch
+    );
+    let pr14 = rows.iter().find(|r| r.number == 14).expect("PR 14");
+    assert_eq!(pr14.hints.branch_issue, Some(1));
+    assert!(!wait(partial_collection.slot(REPO).lock()).linked_loaded);
+
+    let fresh_github = stand.github();
+    stand.push_graphql_reply(200, json!({"errors": [{"message": "GraphQL unavailable"}]}));
+    let err = wait(fresh_github.linked_branch_issue(REPO, "misc")).expect_err("failed");
+    assert!(err.why.contains("GraphQL unavailable"), "{}", err.why);
+
+    let partial_page = stand.github();
+    let page = wait(partial_page.pull_page(REPO, 12, "ccc")).expect("cold page");
+    assert_eq!(page.hints.linked_branch, LinkedBranchHint::Unchecked);
+    stand.push_graphql_reply(200, partial_reply("partial page linked-branch denied"));
+    let err = wait(partial_page.linked_branch_issue(REPO, "misc"))
+        .expect_err("partial linked-branch response must fail page fallback");
+    assert!(
+        err.why.contains("partial page linked-branch denied"),
+        "{}",
+        err.why
+    );
+    assert!(!wait(partial_page.slot(REPO).lock()).linked_loaded);
+    let before_retry = stand.graphql_queries().len();
+    let recovered = wait(partial_page.linked_branch_issue(REPO, "misc"))
+        .expect("uncached failure retries and resolves");
+    assert_eq!(recovered, Some(1));
+    assert_eq!(stand.graphql_queries().len(), before_retry + 1);
 }

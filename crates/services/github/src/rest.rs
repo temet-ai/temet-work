@@ -262,6 +262,13 @@ struct Got {
     next: Option<String>,
 }
 
+/// A bounded list read: the items collected and whether another page remained when the cap stopped it.
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub items: Vec<Value>,
+    pub truncated: bool,
+}
+
 impl Api {
     /// The API at `base` (`https://api.github.com`, `https://HOST/api/v3` on a
     /// GitHub Enterprise server, or a local test server's `http://` address),
@@ -445,6 +452,16 @@ impl Api {
         self.list_kept(route, key, most, true).await
     }
 
+    /// The list at `route` as [`Api::list`] reads it, reporting whether another page remained when `most` stopped it.
+    pub async fn list_bounded(
+        &self,
+        route: &str,
+        key: Option<&str>,
+        most: usize,
+    ) -> Result<Listed, Error> {
+        self.list_kept_bounded(route, key, most, true).await
+    }
+
     /// The list at `route` as [`Api::list`] reads it, asked with no ETag and kept
     /// nowhere.
     pub async fn list_once(
@@ -463,17 +480,30 @@ impl Api {
         most: usize,
         keep: bool,
     ) -> Result<Vec<Value>, Error> {
+        self.list_kept_bounded(route, key, most, keep)
+            .await
+            .map(|listed| listed.items)
+    }
+
+    async fn list_kept_bounded(
+        &self,
+        route: &str,
+        key: Option<&str>,
+        most: usize,
+        keep: bool,
+    ) -> Result<Listed, Error> {
         let first = format!("{}{route}", self.base);
         self.rt
             .within(async {
                 for _ in 0..2 {
-                    let (items, pages, etag) = self.pages(&first, key, most, keep).await?;
+                    let (items, pages, etag, truncated) =
+                        self.pages(&first, key, most, keep).await?;
                     if pages < 2 {
-                        return Ok(items);
+                        return Ok(Listed { items, truncated });
                     }
                     let again = self.read(&first, keep).await?.etag;
                     if again == etag {
-                        return Ok(items);
+                        return Ok(Listed { items, truncated });
                     }
                 }
                 Err(Error::new(
@@ -485,18 +515,19 @@ impl Api {
     }
 
     /// Reads the pages of the list starting at `first`: the items, how many
-    /// pages, and the first page's ETag.
+    /// pages, the first page's ETag, and whether a continuation remained at `most`.
     async fn pages(
         &self,
         first: &str,
         key: Option<&str>,
         most: usize,
         keep: bool,
-    ) -> Result<(Vec<Value>, usize, Option<String>), Error> {
+    ) -> Result<(Vec<Value>, usize, Option<String>, bool), Error> {
         let mut items = Vec::new();
         let mut url = Some(first.to_string());
         let mut pages = 0;
         let mut first_etag = None;
+        let mut truncated = false;
         while let Some(at) = url.take() {
             if pages == MAX_PAGES {
                 return Err(Error::new(
@@ -517,12 +548,14 @@ impl Api {
                 return Err(Error::new(Kind::Invalid, format!("{at} is not a list")));
             };
             items.extend(page);
+            let next_url = next.filter(|n| n.starts_with(&self.base));
             if items.len() >= most {
+                truncated = next_url.is_some();
                 break;
             }
-            url = next.filter(|n| n.starts_with(&self.base));
+            url = next_url;
         }
-        Ok((items, pages, first_etag))
+        Ok((items, pages, first_etag, truncated))
     }
 
     /// The answers kept or dropped since the last call, by address: each kept one as
