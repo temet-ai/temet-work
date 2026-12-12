@@ -2913,7 +2913,7 @@ mod tests {
         let uname = Command::new("uname").arg("-n").output().expect("uname");
         assert!(uname.status.success());
         let name = String::from_utf8(uname.stdout).expect("this machine's name");
-        let name = name.trim();
+        let name = shell_word(name.trim());
         assert_eq!(
             args.lines().collect::<Vec<_>>(),
             [
@@ -2932,7 +2932,7 @@ mod tests {
                 "--build",
                 &build,
                 "--host",
-                name,
+                &name,
             ]
         );
     }
