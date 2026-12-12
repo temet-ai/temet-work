@@ -1482,6 +1482,8 @@ mod spawned {
             "{failed:?}"
         );
         rt.block_on(hold.close());
+        rt.block_on(postgres::store::testdb::wait_for_disconnect(&server, &held))
+            .expect("session closed");
         for name in [&theirs, &held] {
             rt.block_on(postgres::replay::drop(&server, name))
                 .expect("dropped");

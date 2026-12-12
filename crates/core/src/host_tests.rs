@@ -612,6 +612,7 @@ fn work_runs_in_place_or_deferred_to_the_earliest_time_asked_and_endless_work_is
     a_host_that_does_not_defer_runs_work_in_place_depth_first();
     flush_names_the_earliest_time_a_part_asked_for();
     the_host_fires_each_milestone_action_once_when_its_time_passes();
+    crate::schedule::tests::daily_wakes();
 }
 
 fn the_host_fires_each_milestone_action_once_when_its_time_passes() {

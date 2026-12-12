@@ -199,6 +199,7 @@ impl World {
             | E::ProjectAdded { project: p, .. }
             | E::ProjectCommandsSet { project: p, .. }
             | E::MilestoneSynced { project: p, .. }
+            | E::ScheduleChanged { project: p, .. }
             | E::MilestoneRunSet { project: p, .. }
             | E::MilestoneActionSet { project: p, .. }
             | E::MilestoneActionCancelled { project: p, .. }
@@ -261,6 +262,7 @@ impl World {
             | E::AccountSet { .. }
             | E::AccountRemoved { .. }
             | E::VariantSet { .. }
+            | E::PersonalSchedulesSet { .. }
             | E::VariantRemoved { .. } => Stream::Global,
         }
     }

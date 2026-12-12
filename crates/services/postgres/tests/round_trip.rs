@@ -25,6 +25,7 @@ fn what_one_daemon_commits_loads_back() {
             an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing,
         ),
         ("a variant round trips", variant_round_trips),
+        ("personal schedules and pending runs survive reload",schedules_round_trip),
         ("launch reservations and quota recovery survive reload", launch_safety_round_trips),
         ("write order survives pruning and upgrade", write_order_after_upgrade),
         (
@@ -1532,7 +1533,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_repository_feeds_check TO facts_kind_with_milestone_run_check;
+        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_schedules_check TO facts_kind_with_milestone_run_check;
         DELETE FROM public.temet_work_migrations WHERE version >= '20261211180000'");
     let boundary = MIGRATIONS
         .iter()
@@ -1606,4 +1607,62 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
         let err = block_on(verify(&store, Default::default())).unwrap_err();
         assert!(err.0.contains("precedes its migration boundary"), "{err}");
     }
+}
+
+fn schedules_round_trip(db: &Db) {
+    use store::core::{Host, World, schedule};
+    let store = db.store("vimes");
+    let project = ProjectId::new("watch");
+    let mut h = Host::new(World::default(), vec![]);
+    h.handle(
+        1,
+        Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+    )
+    .unwrap();
+    let definitions = schedule::personal(
+        &"[[schedule]]\nproject='watch'\nname='bells'\nevery='hour'\nrun='ring'\ndebounce='10s'"
+            .parse()
+            .unwrap(),
+    )
+    .unwrap();
+    h.handle(1, Event::PersonalSchedulesSet { definitions })
+        .unwrap();
+    let batch = h.flush(1).unwrap().batch;
+    h.handle(
+        10,
+        Event::ScheduleChanged {
+            project: project.clone(),
+            name: "bells".into(),
+            change: Box::new(schedule::Change::Triggered {
+                cause: schedule::Cause::Signal("vimes".into()),
+            }),
+        },
+    )
+    .unwrap();
+    let second = h.flush(10).unwrap();
+    assert_eq!(second.next_ms, Some(10_010));
+    block_on(store.commit(vec![batch, second.batch])).unwrap();
+    let w = loaded(&store).unwrap();
+    assert_eq!(w.personal_schedules, h.world().personal_schedules);
+    assert_eq!(w.schedule_queues, h.world().schedule_queues);
+    assert_eq!(w.schedule_due_ms(), Some(10_010));
+    let mut h = Host::new(w, vec![]);
+    h.handle(
+        20,
+        Event::PersonalSchedulesSet {
+            definitions: Default::default(),
+        },
+    )
+    .unwrap();
+    block_on(store.commit(vec![h.flush(20).unwrap().batch])).unwrap();
+    let w = loaded(&store).unwrap();
+    assert!(w.personal_schedules.is_empty());
+    assert!(w.schedule_queues[&project].entries.is_empty());
+    assert_eq!(w.schedule_due_ms(), None);
 }

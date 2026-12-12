@@ -137,7 +137,8 @@ impl World {
             | Effect::CheckStages { .. }
             | Effect::Lesson { .. }
             | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
-            Effect::RunAfterMerge { project }
+            Effect::RunSchedule { project, .. }
+            | Effect::RunAfterMerge { project }
             | Effect::RemoveWorktree { project, .. }
             | Effect::RemoveReaders { project, .. } => {
                 self.decides(&Stream::Project(project.clone()))
@@ -272,6 +273,7 @@ impl World {
             | ObjectKey::Quota(_)
             | ObjectKey::Health(_)
             | ObjectKey::Account(_)
+            | ObjectKey::PersonalSchedules(_)
             | ObjectKey::Variant(_)
             | ObjectKey::Experiment(_)
             | ObjectKey::Write(_) => Stream::Global,
@@ -284,6 +286,7 @@ impl World {
             | ObjectKey::RepositoryFeed(p)
             | ObjectKey::Milestones(p)
             | ObjectKey::Channel(p)
+            | ObjectKey::ScheduleQueue(p)
             | ObjectKey::MilestoneRun(p, _)
             | ObjectKey::Lease(p, _, _)
             | ObjectKey::CaseProject(p)

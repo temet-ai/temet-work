@@ -77,6 +77,48 @@ fn documented() -> Vec<(File, String)> {
         .collect()
 }
 
+fn schedules_in_the_examples_belong_to_their_project() {
+    use temet_work::config::Config;
+    let text = read("docs/configuration.md");
+    let section = text.split_once("## Schedules\n").unwrap().1;
+    let block = section
+        .split_once("```toml\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let book = temet_work_core::flow::parse(block).unwrap().schedules;
+    assert_eq!(book.problems, Vec::<String>::new());
+    assert_eq!(book.entries.len(), 2);
+    assert!(book.entries.contains_key("night-watch"));
+    let (_, mine) = documented()
+        .into_iter()
+        .find(|(_, b)| b.contains("[[schedule]]"))
+        .unwrap();
+    let config = Config::parse(&mine).unwrap();
+    let rota = ProjectId::new("rota");
+    assert!(config.schedules[&rota].contains_key("morning"));
+    let changes = |e: &Event| matches!(e, Event::PersonalSchedulesSet { .. });
+    let mut world = World::default();
+    let events = config.events(&world);
+    assert_eq!(events.iter().filter(|e| changes(e)).count(), 1);
+    for e in events {
+        world.apply(&e);
+    }
+    assert!(!config.events(&world).iter().any(changes));
+    let (plain, row) = mine.split_once("[[schedule]]").unwrap();
+    assert!(
+        Config::parse(plain)
+            .unwrap()
+            .events(&world)
+            .iter()
+            .any(changes)
+    );
+    assert!(Config::parse(&mine.replace("project = \"rota\"", "project = \"unknown\"")).is_err());
+    assert!(Config::parse(&format!("{mine}\n[[schedule]]{row}")).is_err());
+}
+
 fn every_example_in_the_docs_reads_and_carries_each_keys_comment() {
     let blocks = documented();
     assert!(
@@ -436,6 +478,7 @@ fn temet_works_own_files_read_and_say_what_they_mean() {
     each::cases!(
         temet_works_own_file_reads_and_each_key_carries_its_comment,
         every_example_in_the_docs_reads_and_carries_each_keys_comment,
+        schedules_in_the_examples_belong_to_their_project,
         temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_without_one_runs_the_default,
         an_issues_worktree_is_in_the_repository_on_its_own_branch,
         temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage,

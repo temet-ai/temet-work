@@ -821,6 +821,23 @@ the next agent's brief, which goes to its model provider. A failure without
 a revision target appears in Problems and can reach the configured notification
 webhook. Avoid printing secrets in either command.
 
+## Schedules
+
+The daemon reads project schedules from the flow file and personal schedules
+from its machine file. A personal schedule is shared with daemons following
+that configuration. Its name, command, session instructions or issue template
+can appear in saved events, snapshots and database backups. Keep credentials
+out of those fields. Removing an entry stops new requests and leaves the
+event history intact.
+
+Daemons sharing the database can read the definitions and each project's
+queue. The queue and its events record the next due time, start times used
+for limits, pending causes, active run ids, retry attempts and outcomes.
+Missed occurrences include the first and last times and a count. The daemon
+resolves zone names with its local time zone database. Problems can identify
+a project, file, commit, schedule name, zone and invalid key. The part
+handling a request receives the work for that run.
+
 ## Checks before merges
 
 The runner sends the issue id, reviewed commit, command, timeout and checkout and worktree

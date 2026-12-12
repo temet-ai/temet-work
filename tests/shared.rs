@@ -1560,10 +1560,81 @@ fn two_daemons_on_one_store_hold_and_hand_over_claims() {
     each::cases!(
         a_daemon_whose_renewals_stop_pauses_and_goes_on_after_the_next,
         a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing,
+        the_project_holder_uses_the_global_schedule_until_it_loses_the_claim,
         a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there,
         a_start_refused_for_its_machine_file_leaves_no_claim,
         a_command_without_the_person_token_is_refused_for_that_before_the_claim,
         a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_holder,
         a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload,
     );
+}
+
+fn the_project_holder_uses_the_global_schedule_until_it_loses_the_claim() {
+    use temet_work::config::Config;
+    use temet_work_core::Work;
+    #[derive(Clone, Default)]
+    struct Bells(Arc<AtomicU64>);
+    impl Part for Bells {
+        fn id(&self) -> &'static str {
+            "bells"
+        }
+        fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+            if !matches!(effect, Effect::RunSchedule { .. }) {
+                return Outcome::NotMine;
+            }
+            let starts = Arc::clone(&self.0);
+            Outcome::later(Work::blocking(move || {
+                starts.fetch_add(1, Ordering::SeqCst);
+            }))
+        }
+    }
+    let text = "[[project]]\nid='watch'\nrepo='fake:ankh-morpork/watch'\npath='/srv/watch'\n[[schedule]]\nproject='watch'\nname='bells'\nevery='hour'\nrun='ring'";
+    let config = Config::parse(text).unwrap();
+    let fake = store();
+    let mut global = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
+    let mut owner = Daemon::start(fake.daemon("carrot"), Wants::of);
+    global.turn();
+    assert!(global.shared.claims().global && global.shared.claims().projects.is_empty());
+    assert!(!owner.shared.claims().global && owner.shared.claims().projects.contains(&watch()));
+    let bells = Bells::default();
+    owner.host = Host::new(owner.host.world().clone(), vec![Box::new(bells.clone())]).defer();
+    let publish = |host: &mut Host, conf: &Config| {
+        let event = conf
+            .events(host.world())
+            .into_iter()
+            .find(|e| matches!(e, Event::PersonalSchedulesSet { .. }))
+            .unwrap();
+        host.handle(1, event).unwrap();
+    };
+    publish(&mut global.host, &config);
+    global.commit().unwrap();
+    owner.follow(owner.shared.from());
+    assert_eq!(owner.host.world().personal_schedules, config.schedules);
+    publish(
+        &mut owner.host,
+        &Config::parse(&text.replace("hour", "30m")).unwrap(),
+    );
+    assert_eq!(owner.host.world().personal_schedules, config.schedules);
+    assert!(owner.host.logged().is_empty());
+    let mut due = owner.host.flush(3_600_000).unwrap();
+    assert_eq!(due.jobs.len(), 1);
+    owner.shared.mark(&mut due.batch);
+    fake.expire(&Stream::Project(watch()));
+    global.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    global.turn();
+    assert!(global.shared.claims().projects.contains(&watch()));
+    assert!(block_on(owner.store.commit(vec![due.batch])).is_err());
+    drop(due.jobs);
+    assert_eq!(bells.0.load(Ordering::SeqCst), 0);
+    let mut next = Host::new(global.host.world().clone(), vec![Box::new(bells.clone())]).defer();
+    let mut due = next.flush(3_600_000).unwrap();
+    global.shared.mark(&mut due.batch);
+    block_on(global.store.commit(vec![due.batch])).unwrap();
+    assert_eq!(due.jobs.len(), 1);
+    for job in due.jobs {
+        next.settle(3_600_000, job.run()).unwrap();
+    }
+    assert_eq!(bells.0.load(Ordering::SeqCst), 1);
+    assert!(next.flush(3_600_000).unwrap().jobs.is_empty());
 }

@@ -140,7 +140,45 @@ fn logs() -> Vec<Vec<Event>> {
             },
         ]);
     }
-    vec![
+    let mut schedules: Vec<Vec<Event>> = Vec::new();
+    let mut host = crate::schedule::tests::Runs::default().host(World::default());
+    let project = crate::ids::ProjectId::new("watch");
+    host.handle(
+        1,
+        Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+    )
+    .unwrap();
+    for (at, text) in [(1, "hour"), (2, "30m"), (3, "")] {
+        let definitions = if text.is_empty() {
+            Default::default()
+        } else {
+            crate::schedule::personal(&format!("[[schedule]]\nproject='watch'\nname='bells'\nevery='{text}'\nrun='ring'\ndebounce='5s'").parse().unwrap()).unwrap()
+        };
+        host.handle(at, Event::PersonalSchedulesSet { definitions })
+            .unwrap();
+        host.advance(at).unwrap();
+        if !text.is_empty() {
+            host.handle(
+                at,
+                Event::ScheduleChanged {
+                    project: project.clone(),
+                    name: "bells".into(),
+                    change: Box::new(crate::schedule::Change::Triggered {
+                        cause: crate::schedule::Cause::Signal("vimes".into()),
+                    }),
+                },
+            )
+            .unwrap();
+        }
+        schedules.push(host.logged().iter().map(|(_, e)| e.clone()).collect());
+    }
+    let mut all = vec![
         selected,
         experimented,
         limited,
@@ -156,7 +194,9 @@ fn logs() -> Vec<Vec<Event>> {
         guild_half_merged().log,
         moved.log,
         stopped,
-    ]
+    ];
+    all.extend(schedules);
+    all
 }
 
 /// An issue in review beside project watch's eval cases: one kept with its canary, one

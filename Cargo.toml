@@ -136,6 +136,7 @@ ext-test = ["dep:temet-work-conformance"]
 
 [dependencies]
 temet-work-core.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
@@ -185,8 +186,6 @@ nix.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-# Reset times read in UTC in the usage-limit tests.
-jiff.workspace = true
 
 [lints]
 workspace = true

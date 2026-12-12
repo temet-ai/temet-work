@@ -17,6 +17,7 @@ use temet_work_core::{Event, Host, World};
 /// The machine file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
+    pub schedules: temet_work_core::schedule::Personal,
     /// This machine as other machines reach it over SSH. Needed when a checkout
     /// is on another machine.
     pub daemon_host: Option<String>,
@@ -1014,7 +1015,10 @@ impl Config {
                 old.join("\n- ")
             ));
         }
-        let mut config = Self::default();
+        let mut config = Self {
+            schedules: temet_work_core::schedule::personal(&table)?,
+            ..Self::default()
+        };
         for (key, value) in &table {
             match key.as_str() {
                 "daemon_host" => config.daemon_host = Some(word(value, "daemon_host")?),
@@ -1042,7 +1046,7 @@ impl Config {
                     );
                 }
                 "project" | "area" | "milestone" | "agent" | "group" | "machine" | "extension"
-                | "account" | "variant" => {}
+                | "account" | "variant" | "schedules" | "schedule" => {}
                 other => return Err(files::unknown(File::Machine, "", other)),
             }
         }
@@ -1371,6 +1375,11 @@ impl Config {
     }
 
     fn check(&self) -> Result<(), String> {
+        for project in self.schedules.keys() {
+            if !self.projects.iter().any(|p| p.id == project.0) {
+                return Err(format!("personal schedule names unknown project {project}"));
+            }
+        }
         let mut projects = BTreeSet::new();
         for p in &self.projects {
             if !plain_name(&p.id) {
@@ -1896,6 +1905,11 @@ impl Config {
         let mut out = self.slot_events(world);
         out.extend(self.account_events(world));
         out.extend(self.variant_events(world));
+        if self.schedules != world.personal_schedules {
+            out.push(Event::PersonalSchedulesSet {
+                definitions: self.schedules.clone(),
+            });
+        }
         let groups: BTreeSet<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();
         for g in world.groups.values() {
             if !g.leaving && !groups.contains(g.id.0.as_str()) {
@@ -2184,6 +2198,7 @@ fn prepare_from(
                     | Event::AccountRemoved { .. }
                     | Event::VariantSet { .. }
                     | Event::VariantRemoved { .. }
+                    | Event::PersonalSchedulesSet { .. }
             )
         });
     }

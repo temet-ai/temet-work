@@ -785,6 +785,107 @@ issue, the plan, the pull requests and the review's points in its brief, instead
 the round typed into its long session. `docs/settings.md`, "Keeping an author's context
 small", has the details.
 
+## Schedules
+
+A project lists its schedules in `.temet/flow.toml`. For example, the Watch
+can check its rota once between 22:00 and 02:00, then check the report when
+that run finishes.
+
+```toml
+# .temet/flow.toml
+[schedules]
+zone = "Africa/Johannesburg"
+
+[[schedule]]
+name = "night-watch"
+every = "day"
+at = "22:00-02:00"
+run = "scripts/check-rota"
+
+[[schedule]]
+name = "report"
+after = "night-watch"
+run = "scripts/check-report"
+```
+
+To keep your own schedule, add it to the daemon's machine file with the
+project's id. In a file that already lists the project, add just the
+`[[schedule]]` entry.
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+
+[[schedule]]
+project = "rota"  # the id of the project for this personal schedule
+name = "morning"  # a name unique among this project's schedules
+every = "weekday"  # how often to run, such as day or 30m
+at = "06:30"  # a local time or a window that ends before the closing minute
+zone = "Africa/Johannesburg"  # a time zone name such as Africa/Johannesburg
+jitter = "2m"  # the most time to add to a scheduled start
+run = "scripts/check-patrol"  # a command for this run
+```
+
+Use letters from A to Z, digits, underscores or hyphens for a name. If the
+same name appears in both files for one project, the daemon reports both
+sources and waits for you to rename one. A bad entry in the flow file leaves
+the project's stages intact. A rejected machine file leaves the previous
+configuration in effect. Schedules are enabled by default. Set `enabled = false`
+on one entry to disable it or under `[schedules]` to disable all entries in
+that file. Enabling a schedule starts it from that moment, including any
+window already open.
+
+### When a run is due
+
+Choose one timing for each entry.
+
+- Use `every = "day"`, `"weekday"`, `"week"` (Monday) or a list such as
+  `"mon,wed,fri"` with an `at` time. A window includes its opening minute
+  and ends when the clock reaches its closing time. It can cross midnight.
+- Use `every = "hour"` or an interval from `"5m"` through `"24h"`. An optional
+  `at` window limits which starts count. Intervals start at local midnight
+  each day.
+- Use `cron = "30 6 * * mon-fri"` for 06:30 on weekdays. Give five fields
+  in order for minute, hour, day of the month, month and weekday.
+- Use `after` for a run following another schedule in the same file and
+  project. Both success and failure release the next schedule, even when
+  the failed run will retry. A missing name or a cycle is a configuration problem.
+
+Times use the entry's `zone`, then the file's `[schedules]` zone, then UTC.
+A time skipped by a clock change moves forward by the gap. A repeated time
+runs once, at its first occurrence. For a timed run, `jitter` adds a repeatable
+delay up to the given duration, within the window. Without it there is no delay.
+
+On a shared database the daemon holding the global claim publishes personal
+entries from its machine file. Only the daemon holding the project's claim
+decides a run. A hold or a paused claim suspends decisions. After downtime,
+an open window or a point less than five minutes past runs immediately.
+Closed windows and points at least five minutes old make one missed record
+per schedule with the first and last times and the count. The daemon keeps
+the next occurrence, waiting run, active run ids and recent starts across a
+restart or a change of claimant.
+
+### What waits in the queue
+
+Each schedule has room for one waiting run. New arrivals join it.
+`debounce = "30s"` waits for 30 quiet seconds. By default there is no
+debounce or start limit. While a run is active, `overlap = "queue"` (the
+default) waits, `"skip"` drops the arrival and `"allow"` permits another
+start. `at_most = "3/h"` or `"5/day"` limits starts over a rolling hour or
+day. The earliest due run goes first. Ties go to higher `priority` (1 to 9,
+default 5), then earlier arrivals, then project and schedule name. A failed
+run gets up to `retries` further attempts (0 to 10, default 0) after 30
+minutes, one hour, two hours and then four hours each.
+
+A run request names one kind of work. Use `run` for a command, `skill`
+or `brief` for a session, `issue` for a template, or `workflow` with a
+`milestone` for a workflow. The queue needs a part that handles those
+requests. If none is installed, the daemon reports that it cannot start
+the work.
+
 ## Where authors work
 
 Each issue's author works in a folder of its own: a worktree, or the project's main folder.

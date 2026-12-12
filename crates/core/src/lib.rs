@@ -60,6 +60,7 @@ pub mod repository_change;
 mod resume;
 pub mod review_requests;
 pub mod runs;
+pub mod schedule;
 pub mod scores;
 pub mod search;
 mod selection;

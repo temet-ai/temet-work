@@ -19,6 +19,10 @@ use crate::writer::{Keep, Sent, Starter, Writer};
 
 /// What comes into the loop.
 pub enum Input {
+    ScheduleZones {
+        request: temet_work_core::schedule::ZoneRequest,
+        zones: temet_work_core::schedule::Resolved,
+    },
     /// A request from the socket, with where its reply goes.
     Request(Box<Pending>),
     /// The stored issue needed to resume an archived agent, read away from the loop.
@@ -234,6 +238,7 @@ type Viewed = (
 
 /// The loop, with its host and inbox.
 pub struct Daemon {
+    reading_zones: bool,
     host: Host,
     tx: mpsc::Sender<Input>,
     rx: mpsc::Receiver<Input>,
@@ -458,6 +463,7 @@ impl Daemon {
             load_since: None,
             quiet: false,
             due_ms: None,
+            reading_zones: false,
             shown: BTreeMap::new(),
             starter,
             keep,
@@ -989,6 +995,9 @@ impl Daemon {
                 } = self.host.flush((self.clock)())?;
                 self.load.flushes.count(started);
                 self.due_ms = next_ms;
+                self.read_schedule_zones(|name| {
+                    jiff::tz::TimeZone::get(name).map_err(|_| "Unknown time zone.".to_owned())
+                });
                 #[cfg(feature = "store")]
                 if let Some(shared) = &mut self.shared {
                     shared.want(self.host.world());
@@ -1147,6 +1156,46 @@ impl Daemon {
             self.take(now_ms, Input::Finished(back.with(note)), replies)?;
         }
         Ok(())
+    }
+
+    fn read_schedule_zones(
+        &mut self,
+        lookup: impl Fn(&str) -> Result<jiff::tz::TimeZone, String> + Send + 'static,
+    ) {
+        if self.reading_zones {
+            return;
+        }
+        let request = self.host.pending_schedule_zones().clone();
+        if request.is_empty() {
+            return;
+        }
+        self.reading_zones = true;
+        let tx = self.tx.clone();
+        let permits = Arc::clone(&self.starter.blocking);
+        tokio::spawn(async move {
+            let Ok(permit) = permits.acquire_owned().await else {
+                return;
+            };
+            let names: Vec<_> = request.keys().cloned().collect();
+            let zones = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                names
+                    .into_iter()
+                    .map(|name| {
+                        let result = lookup(&name);
+                        (name, result)
+                    })
+                    .collect()
+            })
+            .await
+            .unwrap_or_else(|_| {
+                request
+                    .keys()
+                    .map(|name| (name.clone(), Err("Time zone lookup failed.".to_owned())))
+                    .collect()
+            });
+            let _ = tx.send(Input::ScheduleZones { request, zones }).await;
+        });
     }
 
     /// Applies one input, keeping the replies it makes for after the sync.
@@ -1389,6 +1438,10 @@ impl Daemon {
                 }
             }
             Input::ExperimentScores(scores) => self.experiments_scored(now_ms, scores)?,
+            Input::ScheduleZones { request, zones } => {
+                self.reading_zones = false;
+                self.host.accept_schedule_zones(&request, zones);
+            }
             Input::TrendsRead(read) => self.trends_read(now_ms, read)?,
             Input::Wake(part) => {
                 if let Some(flag) = self.woken.get(part) {
@@ -2098,6 +2151,97 @@ agent = "clerk"
         daemon
             .take(0, Input::Config(read), &mut Vec::new())
             .expect("taken");
+    }
+
+    #[tokio::test]
+    async fn the_loop_resolves_a_zone_once_and_keeps_the_personal_file_until_edited() {
+        let mut text = without_group();
+        for name in ["morning", "evening"] {
+            text.push_str(&format!("\n[[schedule]]\nproject='ankh'\nname='{name}'\nevery='day'\nat='06:30'\nzone='Africa/Johannesburg'\nrun='ring'\n"));
+        }
+        let mut d = daemon(&text);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lookup = {
+            let calls = Arc::clone(&calls);
+            move |name: &str| {
+                calls.lock().unwrap().push(name.to_string());
+                match name {
+                    "Africa/Johannesburg" => Ok(jiff::tz::TimeZone::fixed(jiff::tz::offset(2))),
+                    _ => Err("Unknown time zone.".into()),
+                }
+            }
+        };
+        let changes = |d: &mut Daemon| {
+            d.host
+                .flush(0)
+                .unwrap()
+                .batch
+                .events
+                .into_iter()
+                .filter(|(_, e)| matches!(e, Event::PersonalSchedulesSet { .. }))
+                .count()
+        };
+        assert_eq!(changes(&mut d), 1);
+        for (zone, count) in [("Africa/Johannesburg", 1), ("Watch/Unknown", 2)] {
+            let updated = text.replace("Africa/Johannesburg", zone);
+            saved(&mut d, Ok(&updated));
+            assert_eq!(changes(&mut d), count - 1);
+            let need = d.host.pending_schedule_zones();
+            assert_eq!(need.len(), 1);
+            assert_eq!(need[zone].len(), 2);
+            d.read_schedule_zones(lookup.clone());
+            d.read_schedule_zones(lookup.clone());
+            assert!(d.reading_zones);
+            let message = tokio::time::timeout(Duration::from_secs(1), d.rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(message, Input::ScheduleZones { .. }));
+            d.take(0, message, &mut Vec::new()).unwrap();
+            assert_eq!(changes(&mut d), 0);
+            assert!(d.host.pending_schedule_zones().is_empty());
+            saved(&mut d, Ok(&updated));
+            assert_eq!(changes(&mut d), 0);
+            d.read_schedule_zones(lookup.clone());
+            assert!(!d.reading_zones);
+            assert!(d.rx.try_recv().is_err());
+            assert_eq!(calls.lock().unwrap().len(), count);
+            assert_eq!(
+                d.host.world().schedule_due_ms(),
+                (count == 1).then_some(16_200_000)
+            );
+            assert_eq!(
+                d.host
+                    .problems()
+                    .values()
+                    .filter(|v| v.contains("Unknown time zone"))
+                    .count(),
+                if count == 1 { 0 } else { 2 }
+            );
+        }
+        let accepted = d.host.world().personal_schedules.clone();
+        saved(
+            &mut d,
+            Ok(&text.replace("project='ankh'", "project='lancre'")),
+        );
+        assert_eq!(changes(&mut d), 0);
+        assert_eq!(d.host.world().personal_schedules, accepted);
+        assert!(d.host.problems()[CONFIG_PROBLEM].contains("lancre"));
+        let plain = without_group();
+        let listed =
+            crate::config::prepare_listed(d.host.world(), std::path::Path::new(PATH), &plain)
+                .unwrap();
+        assert!(
+            !listed
+                .events()
+                .iter()
+                .any(|e| matches!(e, Event::PersonalSchedulesSet { .. }))
+        );
+        saved(&mut d, Ok(&plain));
+        assert_eq!(changes(&mut d), 1);
+        assert!(!d.host.problems().contains_key(CONFIG_PROBLEM));
+        assert!(d.host.world().personal_schedules.is_empty());
+        assert_eq!(d.host.world().schedule_due_ms(), None);
     }
 
     fn a_saved_file_is_applied() {

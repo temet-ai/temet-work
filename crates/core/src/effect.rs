@@ -9,6 +9,10 @@ use crate::model::Role;
 /// One thing for the daemon to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    RunSchedule {
+        project: ProjectId,
+        run: Box<crate::schedule::Run>,
+    },
     /// Start an agent for a group, on an issue, in a folder when it needs one.
     StartAgent {
         /// The group.
@@ -441,7 +445,8 @@ impl Effect {
     pub fn committer_only(&self) -> bool {
         matches!(
             self,
-            Self::Analyse { .. }
+            Self::RunSchedule { .. }
+                | Self::Analyse { .. }
                 | Self::Replay { .. }
                 | Self::RequestVerdict { .. }
                 | Self::Lesson { .. }
@@ -453,6 +458,9 @@ impl Effect {
     /// The effect in a few words, for a problem report.
     pub fn describe(&self) -> String {
         match self {
+            Self::RunSchedule { project, run } => {
+                format!("run schedule {} for {project}", run.name)
+            }
             Self::StartAgent { role, issue, .. } => format!("start a {} on {issue}", role.name()),
             Self::Investigate { group } => format!("start an investigator for {group}"),
             Self::Analyse { group } => format!("start an analyst for {group}"),

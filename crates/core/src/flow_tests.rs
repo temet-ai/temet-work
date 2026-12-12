@@ -2223,3 +2223,135 @@ pub(crate) fn edited_round() {
         }
     }
 }
+
+#[test]
+fn schedule_sources_and_problems() {
+    use crate::schedule::{personal, tests::Runs};
+    let mut files = review_files();
+    let bell = "[[schedule]]\nname='bells'\nevery='hour'\nrun='ring'\n";
+    let valid = format!("{REVIEW}\n{bell}{}", bell.replace("bells", "gong"));
+    files[0].1 = format!(
+        "{valid}
+[[schedule]]
+name='late'
+every='day'
+at='24:30'
+run='ring'
+[[schedule]]
+name='early'
+cron='60 * * * *'
+run='ring'
+[[schedule]]
+name='limit'
+every='hour'
+at_most='0/h'
+run='ring'
+[[schedule]]
+name='echo'
+after='missing'
+run='ring'
+[[schedule]]
+name='first'
+after='second'
+run='ring'
+[[schedule]]
+name='second'
+after='first'
+run='ring'
+[[schedule]]
+name='lost'
+every='hour'
+zone='Watch/Clock'
+run='ring'
+{0}{0}",
+        bell.replace("bells", "twin")
+    );
+    let mut w = watch(Some(&files));
+    let lancre = ProjectId::new("lancre");
+    w.apply(&Event::ProjectAdded {
+        project: lancre.clone(),
+        tracker: "fake".into(),
+        name: "lancre/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    let mine = |project| format!("{bell}project='{project}'\n");
+    let definitions = personal(
+        &format!("{}{}", mine("ankh"), mine("lancre"))
+            .parse()
+            .unwrap(),
+    )
+    .unwrap();
+    w.apply(&Event::PersonalSchedulesSet { definitions });
+    let stage_file = w.project_flow(&ankh());
+    let original = parse(REVIEW).unwrap();
+    assert_eq!(stage_file.stages, original.stages);
+    assert_eq!(stage_file.agent_paths(), original.agent_paths());
+    assert!(stage_file.schedules.entries.contains_key("bells"));
+    assert!(w.personal_schedules[&ankh()].contains_key("bells"));
+    let runs = Runs::default();
+    let mut h = runs.host(w);
+    let request = h.world().schedule_zones_needed();
+    h.accept_schedule_zones(
+        &request,
+        BTreeMap::from([("Watch/Clock".into(), Err("unknown zone".into()))]),
+    );
+    h.flush(0).unwrap();
+    for (name, why) in [
+        ("late", "24-hour"),
+        ("early", "cron"),
+        ("limit", "at_most"),
+        ("echo", "missing"),
+        ("first", "cycle"),
+        ("twin", "twice"),
+        ("lost", "unknown zone"),
+        ("bells", "config.toml"),
+    ] {
+        assert!(
+            h.problems().iter().any(|(k, v)| k.contains(FILE)
+                && k.contains("c0ffee")
+                && (k.contains(name) || v.contains(name))
+                && v.contains(why)),
+            "{name} {why} {:?}",
+            h.problems()
+        );
+    }
+    assert!(
+        !h.world().schedule_queues[&ankh()]
+            .entries
+            .contains_key("bells")
+    );
+    assert_eq!(
+        h.world().schedule_queues[&lancre].entries["bells"]
+            .active
+            .len(),
+        1
+    );
+    let got = runs.take();
+    assert_eq!(
+        got.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["gong", "bells"]
+    );
+    files[0].1 = valid;
+    h.handle(1, read(&files)).unwrap();
+    h.handle(
+        1,
+        Event::PersonalSchedulesSet {
+            definitions: personal(&mine("lancre").parse().unwrap()).unwrap(),
+        },
+    )
+    .unwrap();
+    h.flush(1).unwrap();
+    assert!(!h.problems().keys().any(|k| k.starts_with("schedules of ")));
+    assert_eq!(
+        h.world().schedule_queues[&ankh()].entries["bells"]
+            .next
+            .unwrap()
+            .wake_ms,
+        3_600_000
+    );
+    h.flush(3_600_000).unwrap();
+    let got = runs.take();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].name, "bells");
+}
