@@ -89,6 +89,30 @@ fn new_with_the_slot_taken() -> World {
 }
 
 #[test]
+fn an_issue_from_outside_stays_new_until_a_person_sends_it_to_a_refiner() {
+    let mut outside = sync("1", "m1", 1, &[]);
+    if let Event::IssueSynced { from_outside, .. } = &mut outside {
+        *from_outside = true;
+    }
+    let (mut w, effects) =
+        World::replay(&[outside.clone(), sync("2", "m1", 2, &[]), group(&[], 2)]);
+    assert_eq!(effects, [refiner("2")]);
+    assert_eq!(stage(&w, "2"), Stage::Refining);
+    assert_eq!(stage(&w, "1"), Stage::New);
+    assert_eq!(w.issues[&issue("1")].group, None);
+
+    let mut changed = w.clone();
+    assert_eq!(changed.apply(&sync("1", "m1", 1, &[])), [refiner("1")]);
+
+    assert_eq!(run(&mut w, &refine(None, None, true)), [refiner("1")]);
+    assert_eq!(stage(&w, "1"), Stage::Refining);
+    assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("watch")));
+    assert_eq!(w.waits(&w.issues[&issue("1")]), None);
+    assert!(w.apply(&outside).is_empty());
+    assert_eq!(stage(&w, "1"), Stage::Refining);
+}
+
+#[test]
 fn a_persons_refine_is_one_clean_event_kept_apart_from_the_plan_and_refused_when_empty_or_from_an_agent()
  {
     let mut w = new_with_the_slot_taken();

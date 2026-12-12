@@ -41,6 +41,7 @@ fn setup() -> Vec<Event> {
         milestone: None,
         depends_on: vec![],
         order,
+        from_outside: false,
         closed: false,
     };
     vec![
@@ -675,6 +676,7 @@ fn synced_three(closed: bool) -> Event {
         milestone: None,
         depends_on: vec![],
         order: 3,
+        from_outside: false,
         closed,
     }
 }
@@ -961,6 +963,7 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
                 milestone: None,
                 depends_on: vec![],
                 order: 2,
+                from_outside: false,
                 closed: true,
             },
         )
@@ -1009,6 +1012,7 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
                 milestone: None,
                 depends_on: vec![],
                 order: 2,
+                from_outside: false,
                 closed: false,
             },
         )
@@ -1052,6 +1056,7 @@ fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
                 milestone: None,
                 depends_on: vec![],
                 order: 2,
+                from_outside: false,
                 closed: false,
             },
         )

@@ -99,6 +99,7 @@ impl Run {
             milestone: None,
             depends_on: Vec::new(),
             order: issue.key.parse().unwrap_or(0),
+            from_outside: false,
             closed,
         });
     }

@@ -43,6 +43,9 @@ pub struct TrackedIssue {
     pub depends_on: Vec<String>,
     /// The tracker's order, oldest first.
     pub order: u64,
+    /// Whether the tracker marks the issue's author as an outsider.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_outside: bool,
     /// Whether it is closed.
     pub closed: bool,
 }
@@ -889,6 +892,7 @@ impl BlockingTracker for FakeTracker {
             milestone: milestone.map(String::from),
             depends_on: depends_on(body),
             order: number,
+            from_outside: false,
             closed: false,
         };
         self.issues.push((project.to_string(), issue.clone()));
@@ -1165,6 +1169,7 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
                 && &i.milestone == milestone
                 && &i.depends_on == depends_on
                 && i.order == t.order
+                && i.from_outside == t.from_outside
                 && (i.stage != Stage::Done || i.closed_by_loop)
         });
         if !same {
@@ -1183,6 +1188,7 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
                 milestone: i.milestone.clone(),
                 depends_on: i.depends_on.clone(),
                 order: i.order,
+                from_outside: i.from_outside,
                 closed: true,
             });
         }
@@ -1241,6 +1247,7 @@ pub fn synced(world: &World, project: &ProjectId, t: &TrackedIssue) -> Event {
         milestone: t.milestone.clone().map(MilestoneId::new),
         depends_on,
         order: t.order,
+        from_outside: t.from_outside,
         closed: false,
     }
 }
@@ -2345,6 +2352,7 @@ impl Trackers {
                     milestone: None,
                     depends_on: Vec::new(),
                     order: 0,
+                    from_outside: false,
                     closed: true,
                 }),
                 Ok(false) if listed_elsewhere => {}
@@ -2570,6 +2578,7 @@ mod tests {
             milestone: milestone.map(String::from),
             depends_on: vec![],
             order: key.parse().unwrap_or(0),
+            from_outside: false,
             closed: false,
         }
     }
@@ -2721,7 +2730,8 @@ mod tests {
     fn syncs_open_issues_once_then_only_changes() {
         let mut w = configured();
         let mut part = Trackers::default();
-        part.add(Box::new(fake()));
+        let shared = Shared(Arc::new(Mutex::new(fake())));
+        part.add(Box::new(shared.clone()));
         let first = due_here(&mut part, &w, 0);
         assert_eq!(first.problem, None);
         assert_eq!(first.events.len(), 4);
@@ -2736,6 +2746,21 @@ mod tests {
             vec![],
             "nothing changed"
         );
+        let two = IssueId::new("ankh", "2");
+        shared.fake().issues[1].1.from_outside = true;
+        let changed = due_here(&mut part, &w, 120_000).events;
+        assert!(matches!(
+            changed.as_slice(),
+            [Event::IssueSynced { issue, from_outside: true, .. }] if *issue == two
+        ));
+        apply(&mut w, &changed);
+        assert!(due_here(&mut part, &w, 180_000).events.is_empty());
+        shared.fake().issues[1].1.closed = true;
+        let closed = due_here(&mut part, &w, 240_000).events;
+        assert!(matches!(
+            closed.as_slice(),
+            [Event::IssueSynced { issue, from_outside: true, closed: true, .. }] if *issue == two
+        ));
     }
 
     /// A daemon that takes a project over, or starts again, starts from the
@@ -3341,6 +3366,7 @@ mod tests {
             milestone: None,
             depends_on: Vec::new(),
             order: 2,
+            from_outside: false,
             closed,
         };
         w.apply(&synced(false));
@@ -3663,6 +3689,7 @@ mod tests {
                     milestone: Some(MilestoneId::new("Watch")),
                     depends_on: vec![IssueId::new("ankh", "1")],
                     order: 3,
+                    from_outside: false,
                     closed: false,
                 },
                 Event::DependencyLinked {
@@ -4197,6 +4224,7 @@ mod tests {
                     milestone: None::<MilestoneId>,
                     depends_on: Vec::new(),
                     order: 1,
+                    from_outside: false,
                     closed: false,
                 },
                 Event::PlanWritten {

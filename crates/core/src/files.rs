@@ -1607,6 +1607,7 @@ mod tests {
                 milestone: milestone.map(MilestoneId::new),
                 depends_on: vec![],
                 order: key.parse().unwrap_or_default(),
+                from_outside: false,
                 closed: false,
             });
         }

@@ -71,6 +71,7 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
             .and_then(Value::as_str)
             .map(String::from),
         order: iid,
+        from_outside: false,
         closed: issue.get("state").and_then(Value::as_str) == Some("closed"),
     })
 }

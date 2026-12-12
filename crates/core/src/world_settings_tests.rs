@@ -56,6 +56,7 @@ fn working() -> World {
             milestone: None,
             depends_on: vec![],
             order: n as u64,
+            from_outside: false,
             closed: false,
         });
     }
@@ -347,6 +348,7 @@ fn two_runtimes() -> World {
         milestone: Some(crate::ids::MilestoneId::new("Clocks")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     let text = |t: &str| Value::Text(t.into());
@@ -484,6 +486,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
         Event::AgentStarted {
@@ -902,6 +905,7 @@ fn machines(folders: &[(&str, &str)]) -> World {
         milestone: Some(crate::ids::MilestoneId::new("Clocks")),
         depends_on: vec![],
         order: key.parse().unwrap_or_default(),
+        from_outside: false,
         closed: false,
     }));
     World {
@@ -1038,6 +1042,7 @@ fn pinned_below_unpinned(held: Option<&str>) -> World {
                     vec![]
                 },
                 order: order as u64,
+                from_outside: false,
                 closed: false,
             }),
     );
@@ -1074,6 +1079,7 @@ fn close_blocker(w: &mut World) -> Vec<Effect> {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     })
 }
@@ -1181,6 +1187,7 @@ fn an_issue_waits_ready_for_a_folder_on_its_machine_and_starts_when_one_is_relea
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     });
     assert!(effects.contains(&author("2", "b-mac")), "{effects:?}");
@@ -1201,6 +1208,7 @@ fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_the
         milestone: Some(crate::ids::MilestoneId::new("Clocks")),
         depends_on: vec![],
         order: 3,
+        from_outside: false,
         closed: false,
     });
     assert_eq!(
@@ -1296,6 +1304,7 @@ fn an_issue_waiting_for_something_else_is_not_waiting_for_a_machine() {
         milestone: None,
         depends_on: vec![id("ankh", "1")],
         order: 2,
+        from_outside: false,
         closed: false,
     });
     machine(&mut w, task("2"), None, "mac2");
@@ -1352,6 +1361,7 @@ fn an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none() {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
     ]);
@@ -1445,6 +1455,7 @@ fn refining() -> World {
             milestone: Some(crate::ids::MilestoneId::new("Clocks")),
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
         Event::AgentStarted {

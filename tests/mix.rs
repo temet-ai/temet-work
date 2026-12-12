@@ -51,6 +51,7 @@ fn the_issue_view_says_why_its_text_was_not_read() {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     };
     host.handle(0, synced).expect("synced");

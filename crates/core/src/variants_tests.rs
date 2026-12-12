@@ -67,6 +67,7 @@ fn planned(declared: &[Variant]) -> World {
             milestone: Some(MilestoneId::new("Hogswatch")),
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
         Event::PlanWritten {

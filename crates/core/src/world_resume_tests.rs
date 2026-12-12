@@ -53,6 +53,7 @@ fn planned() -> World {
             milestone: Some(MilestoneId::new("Hogswatch")),
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
         Event::PlanWritten {
@@ -572,6 +573,7 @@ fn a_person_resumes_carrots_session_with_the_loops_launch() {
         milestone: Some(MilestoneId::new("Hogswatch")),
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: true,
     };
     let effects = w.apply(&closed);

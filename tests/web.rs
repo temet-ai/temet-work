@@ -114,6 +114,7 @@ fn synced(key: &str, title: &str) -> Event {
         milestone: None,
         depends_on: Vec::new(),
         order: key.parse().unwrap_or_default(),
+        from_outside: false,
         closed: false,
     }
 }
@@ -1185,6 +1186,7 @@ fn an_issue_done_15_days_ago_leaves_an_idle_page() {
         milestone: None,
         depends_on: Vec::new(),
         order: 3,
+        from_outside: false,
         closed: true,
     });
     let began = Instant::now();

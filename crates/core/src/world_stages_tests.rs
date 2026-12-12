@@ -74,6 +74,7 @@ fn sync(key: &str) -> Event {
         milestone: Some(MilestoneId::new("Next")),
         depends_on: vec![],
         order: key.parse().unwrap_or_default(),
+        from_outside: false,
         closed: false,
     }
 }
@@ -404,6 +405,7 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
         milestone: None,
         depends_on: vec![],
         order: 13,
+        from_outside: false,
         closed: false,
     });
     assert_eq!(
@@ -686,6 +688,7 @@ fn closed(key: &str) -> Event {
         milestone: Some(MilestoneId::new("Next")),
         depends_on: vec![],
         order: key.parse().unwrap_or_default(),
+        from_outside: false,
         closed: true,
     }
 }

@@ -993,6 +993,7 @@ impl World {
                 milestone,
                 depends_on,
                 order,
+                from_outside,
                 closed,
             } => {
                 let entry = self.issues.entry(issue.clone()).or_insert_with(|| Issue {
@@ -1002,6 +1003,7 @@ impl World {
                     depends_on: Vec::new(),
                     pieces: Vec::new(),
                     order: 0,
+                    from_outside: *from_outside,
                     stage: Stage::New,
                     group: None,
                     folder: None,
@@ -1044,6 +1046,7 @@ impl World {
                 entry.milestone = milestone.clone();
                 entry.depends_on = depends_on.clone();
                 entry.order = *order;
+                entry.from_outside = *from_outside;
                 if !*closed && entry.stage == Stage::Done && !entry.closed_by_loop {
                     self.held_out.remove(issue);
                     entry.stage = Stage::New;
@@ -4375,7 +4378,8 @@ impl World {
             let mut new: Vec<&Issue> = self
                 .issues
                 .values()
-                .filter(|i| i.stage == Stage::New && i.group.is_none() && self.takes(group, i))
+                .filter(|i| i.stage == Stage::New && i.group.is_none() && !i.from_outside)
+                .filter(|i| self.takes(group, i))
                 .filter(|i| !self.stopped_issues.contains_key(&i.id))
                 .filter(|i| !self.milestone_blocks(i))
                 .collect();

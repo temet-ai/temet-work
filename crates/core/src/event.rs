@@ -262,6 +262,9 @@ pub enum Event {
         depends_on: Vec<IssueId>,
         /// The tracker's order, oldest first.
         order: u64,
+        /// Whether the tracker marks the issue's author as an outsider.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_outside: bool,
         /// Whether it is closed in the tracker.
         closed: bool,
     },

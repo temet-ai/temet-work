@@ -144,6 +144,7 @@ fn the_pull_request_a_person_merged_finishes_the_issue_but_a_tracker_close_befor
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     });
     let i = &w.issues[&watch_12()];

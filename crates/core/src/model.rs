@@ -150,6 +150,9 @@ pub struct Issue {
     pub pieces: Vec<IssueId>,
     /// The tracker's order (oldest first), used after milestone order.
     pub order: u64,
+    /// Whether the tracker marks the issue's author as an outsider.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_outside: bool,
     /// Where it is in the loop.
     pub stage: Stage,
     /// The group that took it.

@@ -122,6 +122,7 @@ fn in_review_with(refiner_runtime: &str) -> (World, Vec<Event>) {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
         started_on("refiner-1", Role::Refiner, &watch_12(), refiner_runtime),
@@ -459,6 +460,7 @@ fn a_tell_resuming_nothing_from_a_wrong_sender_or_that_cannot_be_delivered_is_re
         milestone: None,
         depends_on: vec![],
         order: 2,
+        from_outside: false,
         closed: false,
     });
     w.apply(&started_on("refiner-7", Role::Refiner, &thirteen, "alpha"));

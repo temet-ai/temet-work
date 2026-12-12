@@ -136,6 +136,7 @@ fn brief_print_lists_each_stages_parts_in_order_with_their_source() {
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
     ])

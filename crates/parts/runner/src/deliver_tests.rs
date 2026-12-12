@@ -30,6 +30,7 @@ fn world(checked: bool) -> World {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     if checked {

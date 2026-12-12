@@ -294,6 +294,7 @@ fn a_command_waiting_on_work_whose_commit_fails_is_answered_why() {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
     ] {
@@ -484,6 +485,7 @@ fn a_trend_read_folds_the_log_as_scores_does() {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
         Event::AgentStarted {

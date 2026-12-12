@@ -94,6 +94,7 @@ fn world() -> Vec<(u64, Event)> {
                 milestone: Some(MilestoneId::new("m1")),
                 depends_on: Vec::new(),
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
         ),

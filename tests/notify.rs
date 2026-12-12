@@ -148,6 +148,7 @@ fn parts(vars: &BTreeMap<String, String>) -> Vec<Box<dyn Part>> {
             milestone: Some("m1".into()),
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         },
     ));
@@ -447,6 +448,7 @@ fn working(vars: &BTreeMap<String, String>, delays: [u64; 3]) -> Host {
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     let issue = w.issues.get_mut(&twelve()).expect("synced");

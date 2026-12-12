@@ -2320,6 +2320,7 @@ pub(crate) mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let brief = write(
@@ -2351,6 +2352,7 @@ pub(crate) mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let brief = write(
@@ -2562,6 +2564,7 @@ pub(crate) mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let mut issue = world.issues[&id].clone();
@@ -2690,6 +2693,7 @@ pub(crate) mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let mut issue = world.issues[&id].clone();
@@ -2756,6 +2760,7 @@ pub(crate) mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         world.issues[&id].clone()
@@ -2832,6 +2837,7 @@ pub(crate) mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let issue = world.issues.get_mut(&id).expect("synced");
@@ -3965,6 +3971,7 @@ pub(crate) mod tests {
                     milestone: Some(MilestoneId::new("First")),
                     depends_on: vec![],
                     order: 1,
+                    from_outside: false,
                     closed: false,
                 });
                 world.apply(&Event::PlanWritten {
@@ -4393,6 +4400,7 @@ pub(crate) mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let mut issue = world.issues[&id].clone();

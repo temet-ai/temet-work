@@ -43,6 +43,7 @@ fn ankh_1_after_a_round(name: &str, hold: bool) -> String {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
         ],

@@ -60,6 +60,7 @@ fn sync(key: &str, order: u64) -> Event {
         milestone: Some(MilestoneId::new("m1")),
         depends_on: Vec::new(),
         order,
+        from_outside: false,
         closed: false,
     }
 }
@@ -71,6 +72,7 @@ fn closed(key: &str, order: u64) -> Event {
         milestone: Some(MilestoneId::new("m1")),
         depends_on: Vec::new(),
         order,
+        from_outside: false,
         closed: true,
     }
 }

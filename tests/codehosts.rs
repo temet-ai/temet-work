@@ -92,6 +92,7 @@ fn world() -> World {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         if let Some(i) = w.issues.get_mut(&issue) {
@@ -201,6 +202,7 @@ fn a_main_pipeline_held_at_a_manual_job_is_listed_while_the_next_repository_wait
         milestone: None,
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: false,
     });
     if let Some(i) = w.issues.get_mut(&issue) {

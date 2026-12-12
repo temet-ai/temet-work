@@ -45,6 +45,7 @@ fn issue(key: &str, milestone: Option<&str>) -> TrackedIssue {
         milestone: milestone.map(String::from),
         depends_on: vec![],
         order: key.parse().unwrap_or(0),
+        from_outside: false,
         closed: false,
     }
 }

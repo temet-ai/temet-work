@@ -296,6 +296,7 @@ fn start(dir: &Path, repo: &Repo, settings: &str) -> Running {
                     milestone: None,
                     depends_on: vec![],
                     order: n as u64 + 1,
+                    from_outside: false,
                     closed: true,
                 },
             )

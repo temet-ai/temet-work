@@ -80,6 +80,7 @@ fn every_reader_role_starts_while_author_1_holds_the_only_work_folder() {
         milestone: None,
         depends_on: vec![],
         order: 2,
+        from_outside: false,
         closed: false,
     });
     assert_eq!(

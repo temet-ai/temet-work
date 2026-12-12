@@ -189,6 +189,7 @@ mod tests {
             milestone: None,
             order: 1,
             depends_on: vec![],
+            from_outside: false,
             closed: false,
         });
         w.apply(&Event::FolderAdded {

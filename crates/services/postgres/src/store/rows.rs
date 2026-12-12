@@ -512,6 +512,7 @@ mod tests {
             milestone: Some(MilestoneId::new("Hogswatch")),
             depends_on: vec![IssueId::new("ankh", "3")],
             order: 7,
+            from_outside: true,
             stage: Stage::InReview { round: 2 },
             group: Some(GroupId::new("watch")),
             folder: None,

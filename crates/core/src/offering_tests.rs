@@ -1251,6 +1251,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
         milestone: None,
         depends_on: vec![],
         order: 77,
+        from_outside: false,
         closed: false,
     });
     w.apply(&Event::IssueFiled {
@@ -1282,6 +1283,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
         milestone: None,
         depends_on: vec![],
         order: 77,
+        from_outside: false,
         closed: true,
     });
     assert!(w.missing_closes().is_empty(), "its issue is done");

@@ -326,6 +326,7 @@ impl ReplayDaemon for InProcess {
                         milestone: None,
                         depends_on: Vec::new(),
                         order: n as u64 + 1,
+                        from_outside: false,
                         closed: false,
                     },
                 )

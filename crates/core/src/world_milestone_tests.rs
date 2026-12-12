@@ -28,6 +28,7 @@ fn wsync(key: &str, milestone: &str, order: u64) -> Event {
         milestone: Some(MilestoneId::new(milestone)),
         depends_on: vec![],
         order,
+        from_outside: false,
         closed: false,
     }
 }

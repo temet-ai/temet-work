@@ -81,9 +81,7 @@ impl World {
         Some((repo.clone(), number.clone(), url))
     }
 
-    /// Why `issue` never moves on, when no group does its next step or a person
-    /// is to merge it. None while a group does the step, and for an issue that
-    /// is done or merging by the daemon.
+    /// Why `issue` waits for a person, a passing check or a group to do its next step.
     pub fn waits(&self, issue: &Issue) -> Option<String> {
         if !issue.main_red.is_empty()
             && matches!(
@@ -109,6 +107,12 @@ impl World {
                 Some(url) => format!("a person to merge {url}"),
                 None => format!("a person to merge pull request {number} of {repo}"),
             });
+        }
+        if issue.stage == Stage::New && issue.group.is_none() && issue.from_outside {
+            return Some(format!(
+                "a person to take in this outside issue with temet-work refine {} --send",
+                issue.id
+            ));
         }
         let step = self.next_step(issue)?;
         if self.stage_group(issue, step).is_some() {

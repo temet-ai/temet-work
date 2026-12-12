@@ -50,6 +50,7 @@ fn setup() -> Vec<Event> {
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
     ]
@@ -273,6 +274,7 @@ fn a_parked_end_logs_its_parked_reading_and_an_end_with_none_or_a_second_end_log
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: true,
     });
     let (before, _) = World::replay(&events);
@@ -300,6 +302,7 @@ fn a_parked_end_logs_its_parked_reading_and_an_end_with_none_or_a_second_end_log
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
     )

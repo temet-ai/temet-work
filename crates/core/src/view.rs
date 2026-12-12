@@ -1117,7 +1117,18 @@ mod tests {
 
     #[test]
     fn a_group_shows_the_stages_it_does_and_an_issue_why_no_group_moves_it_on() {
-        let w = crate::text::stages::split();
+        let mut w = crate::text::stages::split();
+        let mut outside = synced("rota", "31", "Light lamp 31", vec![]);
+        if let Event::IssueSynced {
+            from_outside,
+            milestone,
+            ..
+        } = &mut outside
+        {
+            *from_outside = true;
+            *milestone = Some(MilestoneId::new("Next"));
+        }
+        w.apply(&outside);
         let view = View::new(&w, &BTreeMap::new());
         let does: Vec<(&str, Vec<&str>)> = view
             .groups
@@ -1147,6 +1158,16 @@ mod tests {
             Some("no group refines rota's Later issues")
         );
         assert_eq!(waits("rota#30"), None, "planning refines it");
+        let why = "a person to take in this outside issue with temet-work refine rota#31 --send";
+        assert_eq!(waits("rota#31").as_deref(), Some(why));
+        let status = crate::text::text(&w, &BTreeMap::new());
+        assert!(
+            status.contains(&format!("rota#31 waits: {why}")),
+            "{status}"
+        );
+        let shown = crate::text::issue(&w, &IssueId::new("rota", "31"), &Err("unread".into()))
+            .expect("known issue");
+        assert!(shown.contains(&format!("Waits: {why}")), "{shown}");
         let mut json = serde_json::to_value(&view).expect("serializes");
         for g in json["groups"].as_array_mut().expect("groups") {
             g.as_object_mut().expect("a group").remove("does");
@@ -1187,6 +1208,7 @@ mod tests {
             milestone: Some(MilestoneId::new("The Clacks")),
             depends_on,
             order: key.parse().unwrap_or_default(),
+            from_outside: false,
             closed: false,
         }
     }

@@ -35,6 +35,7 @@ fn world() -> World {
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         });
     }
@@ -1085,6 +1086,7 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: true,
     });
     let mut host = Host::new(w, Vec::new());
@@ -1097,6 +1099,7 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
             milestone: None,
             depends_on: Vec::new(),
             order: 1,
+            from_outside: false,
             closed: false,
         },
     )
@@ -1129,6 +1132,7 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: true,
     });
     let import = Command::ImportSteps {
@@ -1439,6 +1443,7 @@ fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: true,
     });
     let open = ImportedStep {
@@ -2103,6 +2108,7 @@ fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps()
         milestone: None,
         depends_on: Vec::new(),
         order: 1,
+        from_outside: false,
         closed: true,
     });
     assert_eq!(numbers(w.outcomes_to_send().collect()), vec![1, 3]);

@@ -103,6 +103,7 @@ fn synced(project: &str, key: &str) -> Event {
         milestone: None,
         depends_on: Vec::new(),
         order: 9,
+        from_outside: false,
         closed: false,
     }
 }

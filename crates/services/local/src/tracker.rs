@@ -46,6 +46,7 @@ fn tracked(n: usize, i: &Issue) -> TrackedIssue {
         milestone: i.milestone.clone(),
         depends_on: Vec::new(),
         order: n as u64 + 1,
+        from_outside: false,
         closed: i.closed,
     }
 }

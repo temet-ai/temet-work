@@ -146,6 +146,7 @@ fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issue
                 milestone: Some(temet_work_core::ids::MilestoneId::new("Next")),
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             Event::PlanWritten {

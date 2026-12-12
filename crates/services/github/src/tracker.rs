@@ -180,6 +180,10 @@ fn issue_of(i: &Value) -> Option<TrackedIssue> {
             .and_then(Value::as_str)
             .map(String::from),
         order: number,
+        from_outside: !matches!(
+            i["author_association"].as_str(),
+            Some("OWNER" | "MEMBER" | "COLLABORATOR")
+        ),
         closed: i.get("state").and_then(Value::as_str) == Some("closed"),
     })
 }
@@ -623,6 +627,7 @@ impl Tracker for GitHub {
                 milestone: milestone.map(String::from),
                 depends_on: Vec::new(),
                 order: number,
+                from_outside: false,
                 closed: false,
             })
         })
@@ -706,13 +711,30 @@ mod tests {
     }
 
     #[test]
-    fn reads_number_title_milestone_and_order() {
+    fn reads_number_title_milestone_order_and_whether_an_issue_is_from_outside() {
         let fake = Fake::new();
         let issues = wait(fake.github().issues("temet-ai/radar")).expect("recorded issues");
         let first = issues.iter().find(|i| i.key == "44").expect("issue 44");
         assert_eq!(first.milestone.as_deref(), Some("Slack sign-in rework"));
         assert_eq!(first.order, 44);
         assert!(issues.iter().any(|i| i.milestone.is_none()));
+        let outside: Vec<_> = issues
+            .iter()
+            .filter(|i| i.from_outside)
+            .map(|i| i.key.as_str())
+            .collect();
+        assert_eq!(outside, ["19"]);
+        assert_eq!(fake.seen().len(), 1);
+        for (association, outside) in [
+            ("MEMBER", false),
+            ("COLLABORATOR", false),
+            ("CONTRIBUTOR", true),
+            ("UNKNOWN", true),
+        ] {
+            let issue = issue_of(&json!({"number": 12, "author_association": association}))
+                .expect("an issue");
+            assert_eq!(issue.from_outside, outside, "{association}");
+        }
     }
 
     #[test]
@@ -965,6 +987,7 @@ mod tests {
         let read = wait(gh.issue("temet-ai/radar", "46"))
             .expect("read")
             .expect("an issue");
+        assert!(read.from_outside, "no author association");
         assert_eq!(
             (
                 read.key.as_str(),

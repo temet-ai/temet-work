@@ -57,6 +57,7 @@ fn sync(key: &str, milestone: Option<&str>) -> Event {
         milestone: milestone.map(MilestoneId::new),
         depends_on: vec![],
         order: key.parse().unwrap_or(0),
+        from_outside: false,
         closed: false,
     }
 }
@@ -275,6 +276,7 @@ fn out_of_scope_by_project_or_area_leaves_the_queue() {
             milestone: Some(MilestoneId::new("First")),
             depends_on: vec![],
             order: key.parse().unwrap_or(0),
+            from_outside: false,
             closed: false,
         });
         w.apply(&Event::PlanWritten {
@@ -342,6 +344,7 @@ fn sync_on(issue: &IssueId, milestone: Option<&str>, depends_on: &[&IssueId]) ->
         milestone: milestone.map(MilestoneId::new),
         depends_on: depends_on.iter().map(|d| (*d).clone()).collect(),
         order: issue.key.parse().unwrap_or(0),
+        from_outside: false,
         closed: false,
     }
 }
@@ -535,6 +538,7 @@ fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
         milestone: Some(MilestoneId::new("First")),
         depends_on: vec![],
         order: 1,
+        from_outside: false,
         closed: true,
     });
     assert!(w.out_of_scope(&w.issues[&later]));
@@ -601,6 +605,7 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
         milestone: Some(MilestoneId::new("Later")),
         depends_on: vec![],
         order: 50,
+        from_outside: false,
         closed: true,
     });
     make_ready(&mut w, "7", &[]);
@@ -674,6 +679,7 @@ fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
         milestone: Some(MilestoneId::new("Later")),
         depends_on: vec![],
         order: 100,
+        from_outside: false,
         closed: true,
     });
     assert_eq!(queued(&closed), 1);
@@ -1002,6 +1008,7 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
         milestone: Some(MilestoneId::new("First")),
         depends_on: vec![],
         order: 50,
+        from_outside: false,
         closed: true,
     });
     let shapes: [(&str, Option<IssueId>); 11] = [
@@ -1585,6 +1592,7 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
             milestone: None,
             depends_on: Vec::new(),
             order: 2,
+            from_outside: false,
             closed: false,
         },
         Event::IssueFiled {
@@ -1785,6 +1793,7 @@ fn titled(w: &mut World, project: &str, key: &str, title: &str, order: u64, clos
         milestone: None,
         depends_on: vec![],
         order,
+        from_outside: false,
         closed,
     });
 }
@@ -1950,6 +1959,7 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
         milestone: Some(MilestoneId::new("First")),
         depends_on: vec![],
         order: 7,
+        from_outside: false,
         closed: false,
     });
     for e in [
@@ -2157,6 +2167,7 @@ fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
         milestone: Some(MilestoneId::new("Second")),
         depends_on: vec![IssueId::new("ankh", "1")],
         order: 2,
+        from_outside: false,
         closed: false,
     });
     assert!(

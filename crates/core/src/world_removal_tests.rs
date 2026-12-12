@@ -62,6 +62,7 @@ fn sync(key: &str, milestone: &str, order: u64) -> Event {
         milestone: Some(MilestoneId::new(milestone)),
         depends_on: Vec::new(),
         order,
+        from_outside: false,
         closed: false,
     }
 }

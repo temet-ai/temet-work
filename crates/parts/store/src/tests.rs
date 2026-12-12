@@ -128,6 +128,7 @@ pub fn batches() -> Vec<Vec<Event>> {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
             started("refiner-1", Role::Refiner, None),
@@ -1134,6 +1135,7 @@ pub fn done_history(from_ms: u64) -> Vec<(u64, Event)> {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: true,
         },
     ]);

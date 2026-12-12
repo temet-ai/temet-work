@@ -4345,6 +4345,7 @@ mod tests {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             });
             if let Some(i) = w.issues.get_mut(&issue) {
@@ -4832,6 +4833,7 @@ mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let i = w.issues.get_mut(&watch_12()).expect("issue");
@@ -5624,6 +5626,7 @@ mod tests {
             milestone: None,
             depends_on: vec![],
             order: 1,
+            from_outside: false,
             closed: false,
         });
         let i = w.issues.get_mut(&issue).expect("issue");
@@ -5744,6 +5747,7 @@ mod tests {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             });
             let i = w.issues.get_mut(&gld()).expect("issue");

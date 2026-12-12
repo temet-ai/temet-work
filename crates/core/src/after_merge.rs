@@ -227,6 +227,7 @@ mod tests {
             milestone: None,
             depends_on: Vec::new(),
             order: 0,
+            from_outside: false,
             closed: false,
         });
         issue

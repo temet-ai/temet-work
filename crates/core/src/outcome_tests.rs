@@ -94,6 +94,7 @@ impl Run {
                 milestone: None,
                 depends_on: vec![],
                 order: 1,
+                from_outside: false,
                 closed: false,
             },
         ] {
