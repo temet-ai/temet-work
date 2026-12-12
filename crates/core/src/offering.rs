@@ -889,7 +889,7 @@ pub fn piece_text_refused(path: &str, text: &str, rules: &[Rule]) -> Option<Stri
 }
 
 /// Whether `path`, or a folder above it, is on `hidden`.
-fn is_hidden(hidden: &[String], path: &str) -> bool {
+pub fn is_hidden(hidden: &[String], path: &str) -> bool {
     let path = path.trim_start_matches("./");
     hidden.iter().any(|h| {
         let h = h.trim_end_matches('/');
@@ -1505,7 +1505,8 @@ impl World {
                     .map(|id| id.key)
                     .collect();
             }
-            crate::Command::Search { project, hide, .. }
+            crate::Command::Offers { project, hide }
+            | crate::Command::Search { project, hide, .. }
             | crate::Command::Code { project, hide, .. } => {
                 *hide = if analyst {
                     self.hidden_paths(project)

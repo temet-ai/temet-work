@@ -415,6 +415,7 @@ fn index(c: &Command) -> usize {
         Command::Changes { .. } => 88,
         Command::Emit { .. } => 89,
         Command::SearchIssues { .. } => 90,
+        Command::Offers { .. } => 91,
     }
 }
 
@@ -459,6 +460,10 @@ fn commands() -> Vec<Command> {
             project: ProjectId::new("watch"),
             words: "lamp".into(),
             hide: Default::default(),
+        },
+        Command::Offers {
+            project: ProjectId::new("watch"),
+            hide: Vec::new(),
         },
         Command::Show {
             project: watch(),

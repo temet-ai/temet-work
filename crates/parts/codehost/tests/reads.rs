@@ -2676,3 +2676,190 @@ fn workflow_reads_only_distinct_uncached_roles_at_the_applied_commit() {
         "{outcome:?}"
     );
 }
+
+#[test]
+fn offers_reads_agent_files_at_one_default_head() {
+    use serde_json::json;
+    let dir = scratch("offers");
+    let origin = Origin::new(&dir, "watch");
+    let branch = "refs/heads/main";
+    let flow = temet_work_core::flow::FILE;
+    let roles = "[[stage]]\nname='implement'\n[[stage]]\nname='review'\nreviewers=['vimes']\narbiter='vetinari'\non_revise='implement'\n";
+    let default = origin
+        .import_blobs(&[(
+            None,
+            &[
+                (flow, "100644", roles.as_bytes()),
+                (".claude/agents/vimes.md", "100644", b"Watch secrets"),
+                (".claude/agents/angua.md", "100755", b"Night watch"),
+                (".claude/agents/links.md", "120000", b"vimes.md"),
+                (".claude/agents/cell/carrot.md", "100644", b"Nested"),
+                (".claude/agents/notes.txt", "100644", b"Notes"),
+                (".claude/agents/folder.md/child.md", "100644", b"Directory"),
+            ],
+            "Watch agents",
+            branch,
+        )])
+        .remove(0);
+    origin.commit(
+        Some(&default),
+        &[(".claude/agents/detritus.md", "Pull only")],
+        "A pull",
+        "refs/pull/57/head",
+    );
+    let mut part = codehosts(&dir, &[("ankh/morpork", &origin)]);
+    let w = world(&[("watch", "ankh/morpork")]);
+    let mut load = |hide: Vec<String>, trees, blobs| {
+        let ran = Arc::clone(&part.copies_kept().expect("copy").ran);
+        let before = ran.lock().unwrap().len();
+        let result = read(
+            &mut part,
+            &w,
+            Command::Offers {
+                project: ProjectId::new("watch"),
+                hide,
+            },
+        );
+        let calls = ran.lock().unwrap();
+        let calls = &calls[before..];
+        let times = |which: &str| {
+            calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a == which))
+                .count()
+        };
+        assert_eq!(times("fetch"), 1, "{calls:?}");
+        assert_eq!(times("rev-parse"), 1, "{calls:?}");
+        assert_eq!(times("ls-tree"), trees, "{calls:?}");
+        assert_eq!(times("cat-file"), blobs, "{calls:?}");
+        assert!(
+            !calls
+                .iter()
+                .any(|args| args.iter().any(|a| a.contains("pull"))),
+            "unexpected pull reference in {calls:?}"
+        );
+        assert!(
+            calls.iter().all(|args| {
+                !args.iter().any(|a| a == "cat-file")
+                    || args.iter().any(|a| a.ends_with(&format!(":{flow}")))
+            }),
+            "cat-file must read only {flow}: {calls:?}"
+        );
+        result.map(|text| serde_json::from_str::<serde_json::Value>(&text).expect("offers JSON"))
+    };
+    let a = load(vec![], 2, 1).unwrap();
+    assert_eq!(a["project"], "watch");
+    assert_eq!(a["commit"], default);
+    assert_eq!(
+        a["agent_files"],
+        json!([".claude/agents/angua.md", ".claude/agents/vimes.md"])
+    );
+    assert_eq!(
+        a["referenced_agent_files"],
+        json!([".claude/agents/vetinari.md", ".claude/agents/vimes.md"])
+    );
+    assert!(!a.to_string().contains("Watch secrets"));
+    let masked = load(vec![flow.into()], 0, 0).unwrap();
+    assert_eq!(masked["agent_files"], json!([]));
+    assert_eq!(masked["referenced_agent_files"], json!([]));
+
+    let custom = format!("[project]\nagents='./night//./watch/'\n{roles}");
+    let next = origin.commit(
+        Some(&default),
+        &[
+            (flow, &custom),
+            ("night/watch/carrot.md", "Captain"),
+            ("night/watch/vimes.md", "Commander"),
+        ],
+        "Move the roles",
+        branch,
+    );
+    let b = load(vec![], 2, 1).unwrap();
+    assert_eq!(b["commit"], next);
+    assert_eq!(
+        b["agent_files"],
+        json!(["night/watch/carrot.md", "night/watch/vimes.md"])
+    );
+    assert_eq!(
+        b["referenced_agent_files"],
+        json!(["night/watch/vetinari.md", "night/watch/vimes.md"])
+    );
+    let hidden = load(vec!["night/watch/vimes.md".into()], 2, 1).unwrap();
+    assert_eq!(hidden["agent_files"], json!(["night/watch/carrot.md"]));
+    assert_eq!(
+        hidden["referenced_agent_files"],
+        json!(["night/watch/vetinari.md"])
+    );
+
+    let none = origin.commit(Some(&next), &[(flow, REMOVED)], "Remove flow", branch);
+    let c = load(vec![], 2, 0).unwrap();
+    assert_eq!(c["commit"], none);
+    assert_eq!(c["referenced_agent_files"], json!([]));
+    assert_eq!(c["agent_files"], a["agent_files"]);
+    let missing = origin.commit(
+        Some(&none),
+        &[(flow, &format!("[project]\nagents='patrol'\n{roles}"))],
+        "Missing folder",
+        branch,
+    );
+    let d = load(vec![], 2, 1).unwrap();
+    assert_eq!(d["agent_files"], json!([]));
+    assert_eq!(
+        d["referenced_agent_files"],
+        json!(["patrol/vetinari.md", "patrol/vimes.md"])
+    );
+
+    let root = origin.commit(
+        Some(&missing),
+        &[
+            (flow, &format!("[project]\nagents='.'\n{roles}")),
+            ("carrot.md", "Captain"),
+        ],
+        "Use root",
+        branch,
+    );
+    assert_eq!(
+        load(vec![], 2, 1).unwrap()["agent_files"],
+        json!(["carrot.md"])
+    );
+    let mut base = root;
+    for bad in [
+        "this is not toml = 'Watch secrets'",
+        "[project]\nagents='../secrets'",
+        "[project]\nagents='/secrets'",
+    ] {
+        base = origin.commit(Some(&base), &[(flow, bad)], "Bad flow", branch);
+        let err = load(vec![], 1, 1).unwrap_err();
+        assert!(err.contains("watch") && err.contains(flow), "{err}");
+        assert!(!err.contains("secrets"));
+    }
+
+    std::fs::remove_dir_all(&origin.bare).unwrap();
+    let ran = Arc::clone(&part.copies_kept().expect("copy").ran);
+    let before = ran.lock().unwrap().len();
+    let err = read(
+        &mut part,
+        &w,
+        Command::Offers {
+            project: ProjectId::new("watch"),
+            hide: vec![],
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("watch"), "{err}");
+    let calls = &ran.lock().unwrap()[before..];
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|args| args.iter().any(|a| a == "fetch"))
+            .count(),
+        1,
+        "{calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|args| args.iter().any(|a| a == "ls-tree" || a == "cat-file")),
+        "{calls:?}"
+    );
+}

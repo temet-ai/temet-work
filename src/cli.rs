@@ -56,6 +56,7 @@ temet-work change ISSUE [PROJECT] [--by-commit|--json]
                                             where its branch left the default branch; with
                                             --by-commit each commit with its id, message and diff
 temet-work project-of MACHINE PATH
+temet-work offers PROJECT                   models, efforts and agent paths at the default head
 temet-work show PROJECT PATH [--at ISSUE|COMMIT]
                                             a file of the repository, or a folder's entries, at
                                             the default branch's head, the issue's pull request
@@ -669,7 +670,7 @@ fn reads_code(args: &[String]) -> Option<Result<Command, String>> {
     let name = args.first()?.as_str();
     if !matches!(
         name,
-        "change" | "ci" | "show" | "search" | "code" | "project-of"
+        "change" | "ci" | "show" | "search" | "code" | "project-of" | "offers"
     ) {
         return None;
     }
@@ -700,6 +701,18 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
             }),
             _ => Err(format!("project-of takes MACHINE PATH\n\n{USAGE}")),
         },
+        "offers" => {
+            let [project] = rest else {
+                return Err(format!("offers takes one PROJECT\n\n{USAGE}"));
+            };
+            if project.trim().is_empty() {
+                return Err("offers needs a project".into());
+            }
+            Ok(Command::Offers {
+                project: ProjectId::new(project.as_str()),
+                hide: Vec::new(),
+            })
+        }
         "change" => {
             let by_commit = rest.iter().any(|a| a == "--by-commit");
             if json && by_commit {
