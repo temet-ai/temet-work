@@ -502,7 +502,7 @@ and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue
 `{"detail":"project#key"}` (the issue's stage rows, dependency chain, choices, runtime offers, notes, steps,
 messages, reviews, checks, use and decisions). The project item includes its ordered flow
 columns. Its at-work lines include their status and board column. The first answer holds
-every key but `issue` and `detail`. The daemon builds the view at most once a second and
+the summary keys. It omits `issue`, `detail` and `list`. The daemon builds the view at most once a second and
 sends each connection the changes to the items it holds.
 
 On the same connection, `{"command":"follow","what":{"project":"watch"}}` also sends the
@@ -512,6 +512,50 @@ changes to them follow. `unfollow` with the same `what` answers with a `changed`
 for what had been sent and stops sending it. A connection that follows nothing is sent no issue.
 A line that is not `follow` or `unfollow` is refused. Workflow, step, note, record, text and
 lease news are sent to `watch` followers only. Command progress goes to both watch forms.
+
+To follow the rows from `list watch`, start a summary connection. After the first
+summary reply, send the second request on the same connection. These examples
+include the socket request envelope.
+
+```jsonl
+{"by":null,"command":{"command":"watch_summary"}}
+{"by":null,"command":{"command":"follow","what":{"list":"watch"}}}
+```
+
+The first list reply contains one `put` per open issue, pending creation and open
+milestone. An empty list has `"changes":[]`. Here the list has one issue. The next
+two replies show its title edit while pending and after confirmation.
+
+```jsonl
+{"reply":"changed","version":0,"changes":[{"put":{"list":{"project":"watch","id":{"issue":12},"row":{"issue":{"number":12,"title":"Lamp","milestone":null,"labels":[],"state":"open","stage":null,"stage_version":null,"updated_at":null,"version":"v1-d3a6ca4c69f763d2b4cf2befa14d871053d3b53c4393fb40cf05fee442431d8d","pending":[]}}}}}]}
+{"reply":"changed","version":1,"changes":[{"put":{"list":{"project":"watch","id":{"issue":12},"row":{"issue":{"number":12,"title":"Lamp oil","milestone":null,"labels":[],"state":"open","stage":null,"stage_version":null,"updated_at":null,"version":"v1-108e3bcfdc62845b3790433970a76b80cf2302d51220d9a32bc7931083711dd8","pending":["vimes"]}}}}}]}
+{"reply":"changed","version":2,"changes":[{"put":{"list":{"project":"watch","id":{"issue":12},"row":{"issue":{"number":12,"title":"Lamp oil","milestone":null,"labels":[],"state":"open","stage":null,"stage_version":null,"updated_at":null,"version":"v1-1421418aa4461732bba9fbca5e40ffa1df96fc8c256d451fa1adbc60e393b1f1","pending":[]}}}}}]}
+```
+
+Apply the replies in arrival order. Use the row's `version` for guarded edits.
+The outer version belongs to the stream that sent the change. A row's key
+combines the configured project with `{"issue":12}`, `{"milestone":12}` or
+`{"creating":"vimes"}` for a pending creation. When the tracker assigns a number,
+one reply removes the temporary key and puts the numbered row.
+
+A repeat follow acknowledges the request with no additional rows. To drop the
+list, send the request below. Its reply removes the rows this connection held.
+Project and issue subscriptions continue.
+
+```jsonl
+{"by":null,"command":{"command":"unfollow","what":{"list":"watch"}}}
+{"reply":"changed","version":0,"changes":[{"gone":{"list":["watch",{"issue":12}]}}]}
+```
+
+A daemon without a complete local list refuses the follow. For example, a
+daemon still waiting for its first issue sync can reply
+
+```jsonl
+{"reply":"refused","why":"no complete open issue listing for ankh-morpork/watch"}
+```
+
+If the listing becomes unavailable or the connection falls behind, the daemon
+closes the stream. Reconnect and send both opening requests again.
 
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers

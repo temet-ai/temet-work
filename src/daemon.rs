@@ -23,6 +23,8 @@ pub enum Input {
         request: temet_work_core::schedule::ZoneRequest,
         zones: temet_work_core::schedule::Resolved,
     },
+    /// A socket released its interest in a project list.
+    ListClosed,
     /// A request from the socket, with where its reply goes.
     Request(Box<Pending>),
     /// The stored issue needed to resume an archived agent, read away from the loop.
@@ -153,6 +155,7 @@ const BLOCKING: usize = 32;
 /// ([`temet_work_core::reply::news`]).
 #[derive(Clone)]
 pub struct Views {
+    inbox: mpsc::WeakSender<Input>,
     views: Arc<watch::Sender<Option<Arc<str>>>>,
     snapshots: Arc<watch::Sender<Option<Arc<Snapshot>>>>,
     news: News,
@@ -185,6 +188,13 @@ impl Views {
         self.news.lines.subscribe()
     }
 
+    pub(crate) fn lists(
+        &self,
+        disconnect: crate::listeners::Disconnect,
+    ) -> crate::listeners::Listener {
+        self.news.lists.connect(self.inbox.clone(), disconnect)
+    }
+
     pub(crate) fn repository_changes(&self) -> broadcast::Receiver<ProjectLine> {
         self.news.projects.subscribe()
     }
@@ -192,6 +202,7 @@ impl Views {
 
 #[derive(Clone)]
 pub(crate) struct News {
+    pub(crate) lists: crate::listeners::Hub,
     lines: broadcast::Sender<Arc<str>>,
     projects: broadcast::Sender<ProjectLine>,
 }
@@ -248,6 +259,7 @@ pub struct Daemon {
     rx: mpsc::Receiver<Input>,
     /// Commands waiting on a part's work, by the ticket that answers them.
     waiting: BTreeMap<Ticket, (Pending, Then)>,
+    list_requests: Vec<(temet_work_core::ids::ProjectId, Pending)>,
     mirror_reads: BTreeMap<String, (String, temet_work_core::write::Write)>,
     /// Per part, whether a wake is already in the inbox.
     woken: BTreeMap<&'static str, Arc<AtomicBool>>,
@@ -444,6 +456,7 @@ impl Daemon {
             tx,
             rx,
             waiting: BTreeMap::new(),
+            list_requests: Vec::new(),
             mirror_reads: BTreeMap::new(),
             woken,
             views,
@@ -451,6 +464,7 @@ impl Daemon {
             snapshot_out: None,
             snapshot_viewed: None,
             news: News {
+                lists: crate::listeners::Hub::default(),
                 lines: broadcast::Sender::new(NEWS),
                 projects: broadcast::Sender::new(NEWS),
             },
@@ -844,6 +858,7 @@ impl Daemon {
     /// The latest view, for a connection that follows it (`watch`).
     pub fn views(&self) -> Views {
         Views {
+            inbox: self.tx.downgrade(),
             views: Arc::clone(&self.views),
             snapshots: Arc::clone(&self.snapshots),
             news: self.news.clone(),
@@ -947,6 +962,24 @@ impl Daemon {
         if let Some(shared) = &self.shared {
             shared.mark(&mut batch);
         }
+        for (project, pending) in std::mem::take(&mut self.list_requests) {
+            let reply = match self.host.listing_pending(&project) {
+                Some(true) => {
+                    self.list_requests.push((project, pending));
+                    continue;
+                }
+                Some(false) => self.host.follow_listing(&project, (self.clock)()),
+                None => Err(format!("no complete local listing for {project}")),
+            };
+            self.answered(
+                pending,
+                Answered::now(reply.unwrap_or_else(|why| Reply::Refused {
+                    why,
+                    conflict: None,
+                })),
+                replies,
+            );
+        }
         let sent = Sent {
             generation: self.generation,
             batch,
@@ -954,6 +987,7 @@ impl Daemon {
             jobs,
             view,
             snapshot: self.snapshot_out.take(),
+            lists: self.host.take_listing_changes(),
         };
         if !sent.is_empty() {
             let _ = to_writer.send(sent);
@@ -1071,6 +1105,7 @@ impl Daemon {
             }
             let now = (self.clock)();
             self.quiet = batch.iter().all(|input| match input {
+                Input::ListClosed => true,
                 Input::Request(pending) => !pending.request.command.changes(),
                 #[cfg(feature = "store")]
                 Input::Progress { .. } => true,
@@ -1100,7 +1135,11 @@ impl Daemon {
         if generation < self.generation {
             return Ok(());
         }
-        for (mut pending, _) in replies.drain(..) {
+        for mut pending in replies
+            .drain(..)
+            .map(|(pending, _)| pending)
+            .chain(self.list_requests.drain(..).map(|(_, pending)| pending))
+        {
             self.progress.discard(pending.progress_id.take());
             answer(
                 pending,
@@ -1124,6 +1163,7 @@ impl Daemon {
             crate::shared::Shared::last_followed(&shared.claims().daemon, &loaded.after.facts)
         });
         let world = World::from_loaded(loaded, self.host.world().catalog.clone());
+        self.news.lists.invalidate();
         let jobs = self.host.reload(world);
         self.host.rows_left_in_store();
         #[cfg(feature = "store")]
@@ -1210,6 +1250,10 @@ impl Daemon {
         replies: &mut Vec<(Pending, Reply)>,
     ) -> Result<(), String> {
         match input {
+            Input::ListClosed => {
+                self.news.lists.sweep();
+                self.host.retain_listings(|p| self.news.lists.active(p));
+            }
             Input::Request(pending) => {
                 let mut pending = *pending;
                 let changes = pending.request.command.changes();
@@ -1342,6 +1386,16 @@ impl Daemon {
                         });
                         return Ok(());
                     }
+                }
+                if let temet_work_core::Command::Follow {
+                    what: temet_work_core::follow::Followed::List(project),
+                } = &pending.request.command
+                    && self.host.listing_pending(project).is_some()
+                    && self.news.lists.active(project)
+                    && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok()
+                {
+                    self.list_requests.push((project.clone(), pending));
+                    return Ok(());
                 }
                 if let Some(reply) = self.health_answer(now_ms, &pending) {
                     self.answered(pending, Answered::now(reply), replies);
@@ -1816,7 +1870,8 @@ impl Daemon {
         let follow = self.views.receiver_count() > 0 && !self.current(self.viewed.as_ref());
         let summary =
             self.snapshots.receiver_count() > 0 && !self.current(self.snapshot_viewed.as_ref());
-        if !public && !follow && !summary {
+        let listings = self.host.changed_listings(|p| self.news.lists.active(p));
+        if !public && !follow && !summary && listings.is_empty() {
             self.view_owed = None;
             return None;
         }
@@ -1829,6 +1884,9 @@ impl Daemon {
         }
         self.view_owed = None;
         self.view_built_ms = Some(now);
+        for project in listings {
+            let _ = self.host.refresh_listing(&project, (self.clock)());
+        }
         if public {
             let view = PublicView::new(self.host.world(), self.host.problems().keys());
             self.public.send_if_modified(|last| {
@@ -2027,6 +2085,7 @@ agent = "clerk"
             the_loop_counts_its_view_builds_and_requests_and_reports_them_each_period,
             changes_within_a_second_of_a_build_are_built_once_when_it_has_passed,
             followers_of_the_summary_and_of_the_view_share_one_build_each_interval,
+            a_list_is_projected_once_per_burst_and_stops_with_its_last_listener,
             a_saved_file_is_applied,
             a_saved_daemon_host_is_the_one_agents_get_without_a_restart,
             a_bad_file_is_a_problem_until_a_good_one_is_saved,
@@ -2173,6 +2232,166 @@ agent = "clerk"
             [temet_work_core::follow::Key::Machines]
         );
         assert_eq!(d.view_builds, 3);
+    }
+
+    fn a_list_is_projected_once_per_burst_and_stops_with_its_last_listener() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use temet_work_core::ids::ProjectId;
+        use temet_work_core::list::{OpenRows, Source};
+        use temet_work_core::write::{Write, Written};
+
+        #[derive(Clone, Default)]
+        struct Lamps {
+            generation: Arc<AtomicU64>,
+            builds: Arc<AtomicU64>,
+            probes: Arc<AtomicU64>,
+        }
+        impl temet_work_core::Part for Lamps {
+            fn id(&self) -> &'static str {
+                "lamps"
+            }
+            fn listing_source(
+                &mut self,
+                _: &World,
+                project: &ProjectId,
+                rows: bool,
+            ) -> Option<Result<Source, String>> {
+                assert_eq!(project, &ProjectId::new("ankh"));
+                self.probes.fetch_add(1, Ordering::Relaxed);
+                let generation = self.generation.load(Ordering::Relaxed);
+                Some(Ok(Source {
+                    repository: "fake:city/ankh".into(),
+                    default_service: true,
+                    history: None,
+                    generation,
+                    recent_ms: 100_000,
+                    rows: rows.then(|| {
+                        self.builds.fetch_add(1, Ordering::Relaxed);
+                        OpenRows {
+                            generation,
+                            issues: vec![],
+                            milestones: vec![],
+                        }
+                    }),
+                }))
+            }
+        }
+        let lamps = Lamps::default();
+        let builds = || lamps.builds.load(Ordering::Relaxed);
+        let mut d = Daemon::new(
+            Host::new(World::default(), vec![Box::new(lamps.clone())]),
+            Keep::nothing(),
+            view_now,
+        );
+        VIEW_NOW.with(|t| t.set(20_000));
+        d.view_clock = view_now;
+        let project = ProjectId::new("ankh");
+        let connect = |d: &mut Daemon| {
+            let mut listener = d.views().lists(Arc::new(|| panic!("disconnected")));
+            let slot = listener.register(&project);
+            let Reply::Changed { version, changes } =
+                d.host.follow_listing(&project, view_now()).unwrap()
+            else {
+                panic!()
+            };
+            assert!(changes.is_empty());
+            listener.accept(project.clone(), slot, version);
+            listener
+        };
+        let mut first = connect(&mut d);
+        let mut second = connect(&mut d);
+        assert_eq!(builds(), 1);
+        assert!(d.view_line().is_none());
+        assert_eq!(d.view_owed, None);
+        lamps.generation.store(1, Ordering::Relaxed);
+        d.view_line();
+        assert_eq!(builds(), 2);
+        for n in 2..12 {
+            lamps.generation.store(n, Ordering::Relaxed);
+            d.view_line();
+        }
+        assert_eq!(builds(), 2);
+        assert_eq!(d.view_owed, Some(20_000 + VIEW_EVERY_MS));
+        let (pending, _reply) = Pending::new(
+            temet_work_core::Request::new(
+                None,
+                temet_work_core::Command::Follow {
+                    what: temet_work_core::follow::Followed::List(project.clone()),
+                },
+            ),
+            temet_work_core::Peer::Person,
+        );
+        let mut replies = Vec::new();
+        let (tx, mut batches) = mpsc::unbounded_channel();
+        d.take(view_now(), Input::Request(Box::new(pending)), &mut replies)
+            .unwrap();
+        d.view_line();
+        d.send(&tx, Default::default(), &mut replies, Vec::new(), None);
+        assert!(batches.try_recv().is_err());
+        assert_eq!(d.list_requests.len(), 1);
+        VIEW_NOW.with(|t| t.set(20_000 + VIEW_EVERY_MS));
+        d.view_line();
+        d.send(&tx, Default::default(), &mut replies, Vec::new(), None);
+        let ready = batches.try_recv().unwrap();
+        assert_eq!(ready.replies.len(), 1);
+        assert!(
+            matches!(&ready.replies[0].1, Reply::Changed { changes, .. } if changes.is_empty())
+        );
+        assert!(ready.lists.is_empty());
+        assert_eq!(builds(), 3);
+        assert!(d.host.take_listing_changes().is_empty());
+        let repo = "fake:city/ankh";
+        for event in [
+            Event::WriteAsked {
+                id: "vimes".into(),
+                repo: repo.into(),
+                write: Write::Issue {
+                    title: "Lamp".into(),
+                    body: "private oil".into(),
+                    labels: Vec::new(),
+                    milestone: None,
+                },
+            },
+            Event::WriteDone {
+                id: "vimes".into(),
+                repo: repo.into(),
+                done: Written::Issue {
+                    issue: 12,
+                    url: "private link".into(),
+                },
+            },
+        ] {
+            d.host.follow(view_now(), &event).unwrap();
+        }
+        let frames = d.host.take_listing_changes();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].changes.as_ref().unwrap().len(), 1);
+        assert_eq!(frames[1].changes.as_ref().unwrap().len(), 2);
+        for frame in frames {
+            let version = frame.version;
+            d.news.lists.publish(frame);
+            for listener in [&mut first, &mut second] {
+                let received = temet_work_core::work::block_on(listener.recv()).unwrap();
+                assert_eq!(received.version, version);
+            }
+        }
+        d.view_line();
+        assert_eq!(d.view_owed, None);
+        assert_eq!(builds(), 3);
+        first.remove(&project);
+        VIEW_NOW.with(|t| t.set(20_000 + 2 * VIEW_EVERY_MS));
+        lamps.generation.store(12, Ordering::Relaxed);
+        d.view_line();
+        assert_eq!(builds(), 4);
+        assert!(d.host.take_listing_changes().is_empty());
+        drop(second);
+        let probes = lamps.probes.load(Ordering::Relaxed);
+        lamps.generation.store(13, Ordering::Relaxed);
+        VIEW_NOW.with(|t| t.set(20_000 + 3 * VIEW_EVERY_MS));
+        d.view_line();
+        assert_eq!(builds(), 4);
+        assert_eq!(probes, lamps.probes.load(Ordering::Relaxed));
+        assert_eq!(d.view_owed, None);
     }
 
     /// The loop takes one read of the saved file.

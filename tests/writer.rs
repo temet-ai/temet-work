@@ -5,6 +5,7 @@
 #![cfg(feature = "store")]
 
 mod each;
+mod rota;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -121,7 +122,10 @@ impl Running {
             notes: Arc::clone(&notes),
             offset_s,
         };
-        let host = Host::new(world, vec![Box::new(watcher)]);
+        let host = Host::new(
+            world,
+            vec![Box::new(watcher), Box::new(rota::Rota::default())],
+        );
         let daemon = Daemon::new(host, Keep::store(Arc::new(fake.clone())), clock);
         let inbox = daemon.inbox();
         let progress = daemon.views().progress();
@@ -285,8 +289,18 @@ fn a_failed_commit_answers_why_and_reloads() {
     let held = daemon.send(Command::Hold);
     daemon.until(true);
     called(&fake, 1);
+    let while_held = daemon.send(rota::roster());
     let resumed = daemon.send(Command::Resume);
     daemon.until(false);
+    let after_resume = daemon.send(rota::roster());
+    assert_eq!(
+        while_held.recv_timeout(A_WHILE),
+        Err(RecvTimeoutError::Timeout)
+    );
+    assert_eq!(
+        after_resume.recv_timeout(A_WHILE),
+        Err(RecvTimeoutError::Timeout)
+    );
     assert_eq!(daemon.transition("hold"), CommandState::Pending);
     assert_eq!(daemon.transition("resume"), CommandState::Pending);
     fake.fail_next("the disk is full");
@@ -295,7 +309,16 @@ fn a_failed_commit_answers_why_and_reloads() {
     assert!(first.contains("the disk is full"), "{first}");
     let second = refused(&resumed);
     assert!(second.contains("the disk is full"), "{second}");
+    for reply in [while_held, after_resume] {
+        assert!(refused(&reply).contains("the disk is full"));
+    }
     assert!(fake.events().is_empty(), "nothing kept");
+    let Reply::Changed { changes, .. } = daemon.send(rota::roster()).recv_timeout(AT_ONCE).unwrap()
+    else {
+        panic!("no fresh list after reload");
+    };
+    assert_eq!(rota::only_title(&changes), "Dawn");
+    assert_eq!(fake.commits(), [1]);
 
     for id in ["hold", "resume"] {
         assert!(

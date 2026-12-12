@@ -449,13 +449,17 @@ fn delayed_reads_keep_their_revision_and_forced_writes_run_in_acceptance_order()
     assert_eq!(fake.made().len(), 2);
 }
 
-#[test]
-fn list_uses_one_compact_lookup() {
+fn listing_fixture() -> (
+    Arc<FakeMirror>,
+    crate::global::GlobalWrites,
+    ProjectId,
+    World,
+) {
     use crate::global::GlobalWrites;
     use temet_work_core::{Claims, ids::ProjectId};
     let fake = Arc::new(FakeMirror::default());
     let service = fake.clone();
-    let mut part = GlobalWrites::new(move || {
+    let part = GlobalWrites::new(move || {
         let mut mirrors = Mirrors::default();
         mirrors.add(service.clone());
         mirrors.add(Arc::new(Bare));
@@ -473,6 +477,13 @@ fn list_uses_one_compact_lookup() {
         code_host: Some("bare".into()),
         repo: Some("ankh-morpork/clacks".into()),
     });
+    (fake, part, project, world)
+}
+
+#[test]
+fn list_uses_one_compact_lookup() {
+    use crate::global::GlobalWrites;
+    let (fake, mut part, project, mut world) = listing_fixture();
     let list = Command::List {
         project: project.clone(),
     };
@@ -593,6 +604,115 @@ fn list_uses_one_compact_lookup() {
         );
     }
     check(7);
+    world.projects.get_mut(&project).unwrap().tracker = "fake".into();
+    let mut host = temet_work_core::Host::new(world, vec![Box::new(part)]);
+    let followed = host.follow_listing(&project, 5).unwrap();
+    let value = serde_json::to_value(followed).unwrap();
+    assert_eq!(
+        value["changes"][0]["put"]["list"]["row"]["issue"]["title"],
+        "Bell"
+    );
+    check(8);
+}
+
+#[test]
+fn follow_list_uses_the_local_compact_generation() {
+    let (fake, mut part, project, mut world) = listing_fixture();
+    let check = |count| {
+        assert_eq!(fake.row_reads(), (count, 0));
+        assert_eq!((fake.reads(), fake.pulls(), fake.finds()), (0, 0, 0));
+        assert!(fake.contexts().is_empty() && fake.made().is_empty());
+    };
+    let alias = ProjectId::new("night");
+    world.apply(&Event::ProjectAdded {
+        project: alias.clone(),
+        tracker: "fake".into(),
+        name: REPO.into(),
+        code_host: None,
+        repo: None,
+    });
+    world.projects.get_mut(&project).unwrap().tracker = "bare".into();
+    assert!(
+        part.listing_source(&world, &project, true)
+            .unwrap()
+            .is_err_and(|e| e.contains("does not support"))
+    );
+    check(0);
+    world.projects.get_mut(&project).unwrap().tracker = "fake".into();
+    assert!(part.due(&world, 1).work.is_empty());
+    let mut host = temet_work_core::Host::new(world, vec![Box::new(part)]);
+    assert!(
+        host.follow_listing(&project, 2)
+            .unwrap_err()
+            .contains("no complete")
+    );
+    check(1);
+    fake.sync_rows(REPO, Ok((vec![], vec![]))).unwrap();
+    assert!(
+        matches!(host.follow_listing(&project, 3), Ok(temet_work_core::Reply::Changed { changes, .. }) if changes.is_empty())
+    );
+    check(2);
+    let publish = |labels| {
+        fake.sync_rows(
+            REPO,
+            Ok((
+                vec![crate::IssueRow {
+                    number: 12,
+                    title: "Bell".into(),
+                    milestone: None,
+                    labels,
+                    state: "open".into(),
+                    updated_at: None,
+                    closed_at: None,
+                    mark: "Bell".into(),
+                }],
+                vec![],
+            )),
+        )
+        .unwrap()
+    };
+    publish(vec![]);
+    host.refresh_listing(&project, 4).unwrap();
+    assert_eq!(host.take_listing_changes().len(), 1);
+    assert_eq!(host.listing_source(&alias, false).unwrap().generation, 2);
+    publish(vec![]);
+    let hear = |host: &mut temet_work_core::Host| {
+        let temet_work_core::Reply::Changed { changes, .. } =
+            host.follow_listing(&project, 1_000_000).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(changes.len(), 1);
+        changes
+    };
+    let first = hear(&mut host);
+    assert_eq!(hear(&mut host), first);
+    check(3);
+    assert!(host.changed_listings(|_| true).is_empty());
+    check(3);
+    assert_eq!(fake.generation_reads(), 2);
+    publish(vec![RowLabel {
+        name: "night".into(),
+        color: "#223344".into(),
+    }]);
+    assert_eq!(
+        host.changed_listings(|_| true),
+        std::slice::from_ref(&project)
+    );
+    check(3);
+    host.refresh_listing(&project, 1_000_001).unwrap();
+    let kept = host.take_listing_changes();
+    assert_eq!(kept.len(), 1);
+    let changes = kept[0].changes.as_ref().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_ne!(**changes, first);
+    assert_eq!(**changes, hear(&mut host));
+    assert!(host.changed_listings(|_| true).is_empty());
+    assert!(host.changed_listings(|_| false).is_empty());
+    check(4);
+    assert_eq!(**changes, hear(&mut host));
+    check(5);
+    assert_eq!(fake.generation_reads(), 4);
 }
 
 fn compact_issue(number: u64, title: &str, state: &str) -> CompactIssue {

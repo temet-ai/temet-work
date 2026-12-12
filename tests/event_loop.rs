@@ -1314,12 +1314,177 @@ fn requests_are_answered_while_parts_work() {
     );
 }
 
+mod rota;
+use rota::{Rota, only_title, roster};
+
+fn list_examples_round_trip() {
+    use temet_work_core::follow::Snapshot;
+    let examples = include_str!("../docs/commands.md")
+        .split_once("To follow the rows from `list watch`")
+        .unwrap()
+        .1
+        .split_once("`temet-work mcp")
+        .unwrap()
+        .0;
+    let mut held = Snapshot::default();
+    let mut requests = Vec::new();
+    let mut replies = 0;
+    for line in examples.lines().filter(|line| line.starts_with('{')) {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        if value.get("reply").is_some() {
+            let reply: Reply = serde_json::from_str(line).unwrap();
+            assert_eq!(serde_json::to_value(&reply).unwrap(), value);
+            if let Reply::Changed { changes, .. } = reply {
+                assert_eq!(held.apply(&changes).len(), 1);
+            }
+            replies += 1;
+        } else {
+            let request: Request = serde_json::from_str(line).unwrap();
+            assert_eq!(serde_json::to_value(&request).unwrap(), value);
+            requests.push(request.command.name());
+        }
+    }
+    assert_eq!(requests, ["watch_summary", "follow", "unfollow"]);
+    assert_eq!(replies, 5);
+    assert!(held.items.is_empty());
+}
+
+fn a_racing_listing_is_delivered_once_and_reconnect_starts_fresh() {
+    use std::sync::atomic::Ordering;
+    use temet_work_core::{
+        follow::{Followed, Key},
+        ids::ProjectId,
+    };
+    let at = path("rota");
+    let rota = Rota {
+        race: true,
+        ..Default::default()
+    };
+    let inbox = start_every(
+        &at,
+        ankh_added(),
+        vec![Box::new(rota.clone())],
+        temet_work::Keep::nothing(),
+        0,
+    );
+    let (mut reader, mut writer, _) = summary(&at);
+    let follow = roster();
+    let command = serde_json::to_value(&follow).unwrap();
+    assert_eq!(command["what"]["list"], "ankh");
+    let first = ask_summary(&mut reader, &writer, follow.clone());
+    assert_eq!(only_title(&first), "Dawn");
+    let line = line_within(&mut reader, AT_ONCE).expect("the racing change");
+    assert!(!line.contains("not on the wire"));
+    let Reply::Changed { changes, .. } = serde_json::from_str(&line).unwrap() else {
+        panic!("{line}")
+    };
+    assert_eq!(only_title(&changes), "Dusk");
+    assert!(ask_summary(&mut reader, &writer, follow.clone()).is_empty());
+    let (mut other, out, _) = summary(&at);
+    assert_eq!(
+        only_title(&ask_summary(&mut other, &out, follow.clone())),
+        "Dusk"
+    );
+    assert_eq!(rota.reads.load(Ordering::SeqCst), 2);
+    let what = Followed::List(ProjectId::new("ankh"));
+    let gone = ask_summary(&mut other, &out, Command::Unfollow { what: what.clone() });
+    assert_eq!(gone, [Change::Gone(first[0].key())]);
+    let refused = Command::Follow {
+        what: Followed::List(ProjectId::new("guild")),
+    };
+    writeln!(
+        writer,
+        "{}",
+        serde_json::to_string(&request(refused)).unwrap()
+    )
+    .unwrap();
+    let line = line_within(&mut reader, AT_ONCE).unwrap();
+    assert!(
+        matches!(serde_json::from_str::<Reply>(&line).unwrap(),Reply::Refused{why,..} if why.contains("no local rota"))
+    );
+    let gone = ask_summary(&mut reader, &writer, Command::Unfollow { what });
+    assert!(matches!(gone.as_slice(), [Change::Gone(Key::List(..))]));
+    rota.generation.store(2, Ordering::SeqCst);
+    inbox
+        .blocking_send(temet_work::daemon::Input::Wake("rota"))
+        .unwrap();
+    assert!(line_within(&mut reader, QUIET).is_none());
+    assert_eq!(rota.reads.load(Ordering::SeqCst), 2);
+    let (mut back, tx, _) = summary(&at);
+    assert_eq!(only_title(&ask_summary(&mut back, &tx, follow)), "Dusk");
+    assert_eq!(rota.reads.load(Ordering::SeqCst), 3);
+    tx.shutdown(std::net::Shutdown::Write).unwrap();
+    back.get_ref().set_read_timeout(Some(AT_ONCE)).unwrap();
+    assert_eq!(back.read_line(&mut String::new()).unwrap(), 0);
+    let (mut fresh, tx, _) = summary(&at);
+    assert_eq!(only_title(&ask_summary(&mut fresh, &tx, roster())), "Dusk");
+    assert_eq!(rota.reads.load(Ordering::SeqCst), 4);
+}
+
+#[cfg(feature = "store")]
+fn failed_batches_send_no_list_and_the_next_window_gets_the_stored_rows() {
+    let at = path("failed-rota");
+    let world = ankh_added();
+    let store = store::Fake::holding(world.objects());
+    let rota = Rota::default();
+    start_every(
+        &at,
+        world,
+        vec![Box::new(rota.clone())],
+        temet_work::Keep::store(Arc::new(store.clone())),
+        0,
+    );
+    let (mut reader, tx, _) = summary(&at);
+    assert_eq!(only_title(&ask_summary(&mut reader, &tx, roster())), "Dawn");
+    store.hold();
+    let address = at.to_path_buf();
+    let request = std::thread::spawn(move || timed(&address, Command::Hold).0);
+    let began = Instant::now();
+    while store.commits().is_empty() {
+        assert!(began.elapsed() < AT_ONCE);
+        std::thread::yield_now();
+    }
+    let address = at.to_path_buf();
+    let dependent = std::thread::spawn(move || timed(&address, Command::Resume).0);
+    while rota.reads.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+        assert!(
+            began.elapsed() < AT_ONCE,
+            "the dependent batch reached its row projection"
+        );
+        std::thread::yield_now();
+    }
+    assert!(
+        line_within(&mut reader, QUIET).is_none(),
+        "no list before commit"
+    );
+    store.fail_next("no ink");
+    store.release();
+    assert!(matches!(request.join().unwrap(), Reply::Refused { .. }));
+    assert!(matches!(dependent.join().unwrap(), Reply::Refused { .. }));
+    assert!(line_within(&mut reader, AT_ONCE).is_none());
+    let (mut back, tx, _) = summary(&at);
+    assert_eq!(only_title(&ask_summary(&mut back, &tx, roster())), "Dawn");
+    assert!(store.events().is_empty());
+    assert_eq!(store.commits(), [1]);
+    assert!(matches!(timed(&at, Command::Hold).0, Reply::Done { .. }));
+    let line = line_within(&mut back, AT_ONCE).expect("committed change");
+    let Reply::Changed { changes, .. } = serde_json::from_str(&line).unwrap() else {
+        panic!("{line}")
+    };
+    assert_eq!(only_title(&changes), "Closed");
+    assert_eq!(store.commits(), [1, 1]);
+}
+
 #[test]
 fn a_follower_gets_one_view_per_change() {
     each::cases!(
         a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes,
         a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
         two_followers_share_the_one_view_built_for_the_change,
+        list_examples_round_trip,
+        a_racing_listing_is_delivered_once_and_reconnect_starts_fresh,
+        #[cfg(feature = "store")]
+        failed_batches_send_no_list_and_the_next_window_gets_the_stored_rows,
         both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view,
         #[cfg(feature = "store")]
         both_watch_forms_omit_hear_and_report_heard,

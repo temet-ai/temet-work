@@ -326,6 +326,7 @@ pub struct Host {
     parts: Vec<Box<dyn Part>>,
     /// The events applied since the last batch was taken, with their times.
     logged: Vec<(u64, Event)>,
+    pub(crate) lists: crate::list::Watches,
     /// The stream of each logged event, in the same order.
     streams: Vec<crate::Stream>,
     /// The objects as the last batch left them, to find what the next changed.
@@ -508,6 +509,7 @@ impl Host {
             world,
             parts,
             logged: Vec::new(),
+            lists: Default::default(),
             streams: Vec::new(),
             snapshot,
             problems: BTreeMap::new(),
@@ -1001,6 +1003,82 @@ impl Host {
         guard.expect.is_none() || guard.force || self.world.writes.contains_key(id)
     }
 
+    /// Whether a cached listing is waiting for its next ordinary build.
+    pub fn listing_pending(&self, project: &crate::ids::ProjectId) -> Option<bool> {
+        self.lists.pending(project)
+    }
+
+    /// Releases listings with no remaining listener.
+    pub fn retain_listings(&mut self, heard: impl Fn(&crate::ids::ProjectId) -> bool) {
+        self.lists.retain(heard);
+    }
+
+    /// Shares the first complete projection with other listeners on this daemon.
+    pub fn follow_listing(
+        &mut self,
+        project: &crate::ids::ProjectId,
+        now_ms: u64,
+    ) -> Result<crate::Reply, String> {
+        if let Some(reply) = self.lists.baseline(project) {
+            return Ok(reply);
+        }
+        self.refresh_listing(project, now_ms)?;
+        self.lists
+            .baseline(project)
+            .ok_or_else(|| format!("no listing for {project}"))
+    }
+
+    /// Rebuilds the requested listing from one complete local observation.
+    pub fn refresh_listing(
+        &mut self,
+        project: &crate::ids::ProjectId,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let result = self
+            .listing_source(project, true)
+            .and_then(|source| self.lists.prime(project, source, &self.world, now_ms));
+        if result.is_err() {
+            self.lists.unavailable(project);
+        }
+        result
+    }
+
+    /// Lists with changed inputs still in use by a connection.
+    pub fn changed_listings(
+        &mut self,
+        heard: impl Fn(&crate::ids::ProjectId) -> bool,
+    ) -> Vec<crate::ids::ProjectId> {
+        self.lists.retain(heard);
+        let active: Vec<_> = self.lists.projects().cloned().collect();
+        active
+            .into_iter()
+            .filter(|p| match self.listing_source(p, false) {
+                Ok(source) => self.lists.dirty(p, &source),
+                Err(_) => {
+                    self.lists.unavailable(p);
+                    false
+                }
+            })
+            .collect()
+    }
+
+    /// Takes the ordered edit and source deltas for the current batch.
+    pub fn take_listing_changes(&mut self) -> Vec<crate::list::Frame> {
+        self.lists.drain()
+    }
+
+    /// The compact tracker data for an open list on this daemon.
+    pub fn listing_source(
+        &mut self,
+        project: &crate::ids::ProjectId,
+        rows: bool,
+    ) -> Result<crate::list::Source, String> {
+        self.parts
+            .iter_mut()
+            .find_map(|part| part.listing_source(&self.world, project, rows))
+            .unwrap_or_else(|| Err(format!("this build cannot follow lists for {project}")))
+    }
+
     /// The answer to a command that reads code or CI, from the part that reads
     /// it ([`crate::Part::read`]), or why there is none.
     pub fn read(&mut self, command: &crate::Command) -> Result<crate::Answer, String> {
@@ -1344,6 +1422,7 @@ impl Host {
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(at_ms, &e);
                     self.invalidate_held_schedules(&e, &mut stack);
+                    self.lists.applied(&self.world, &e, at_ms);
                     stack.extend(
                         effects
                             .into_iter()
@@ -1366,6 +1445,7 @@ impl Host {
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(now_ms, &e);
                     self.invalidate_held_schedules(&e, &mut stack);
+                    self.lists.applied(&self.world, &e, now_ms);
                     self.streams.push(self.world.stream(&e));
                     let notices = self.notices_of(&e, before);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
@@ -1841,6 +1921,7 @@ impl Host {
         self.schedules_changed = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;
+        self.lists = Default::default();
         self.logged.clear();
         self.streams.clear();
         self.parked.clear();

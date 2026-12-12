@@ -21,6 +21,8 @@ pub enum Followed {
     Project(ProjectId),
     /// One issue's heavy fields.
     Issue(IssueId),
+    /// The open tracker rows of one project, with pending edits.
+    List(ProjectId),
 }
 
 /// Where an item sits in a [`Snapshot`].
@@ -46,6 +48,8 @@ pub enum Key {
     Issue(String),
     /// One open issue's heavy fields, as `project#key`.
     Detail(String),
+    /// A row in one project's open listing.
+    List(ProjectId, crate::list::RowId),
 }
 
 /// What the daemon says of itself: whether a person holds it, the time of its last timed event,
@@ -275,6 +279,8 @@ pub enum Item {
     Issue(Box<IssueLine>),
     /// At [`Key::Detail`].
     Detail(Box<IssueDetail>),
+    /// A projected tracker row, without the write command or its arguments.
+    List(Box<crate::list::Entry>),
 }
 
 impl Item {
@@ -292,6 +298,7 @@ impl Item {
             Self::Agent(a) => Key::Agent(a.id.clone()),
             Self::Issue(l) => Key::Issue(l.issue.id.clone()),
             Self::Detail(d) => Key::Detail(d.id.clone()),
+            Self::List(row) => Key::List(row.project.clone(), row.id.clone()),
         }
     }
 }
@@ -413,16 +420,25 @@ impl Snapshot {
     /// What `other` has that this does not or has otherwise, then what this has that `other` has
     /// not, each in key order: the changes that turn this into `other`.
     pub fn diff(&self, other: &Self) -> Vec<Change> {
+        self.changes(other, |_| true)
+    }
+
+    /// Differences for the ordinary view, whose snapshots omit independently followed lists.
+    pub fn summary_diff(&self, other: &Self) -> Vec<Change> {
+        self.changes(other, |key| !matches!(key, Key::List(..)))
+    }
+
+    fn changes(&self, other: &Self, include: impl Fn(&Key) -> bool) -> Vec<Change> {
         let mut changes: Vec<Change> = other
             .items
             .iter()
-            .filter(|(key, item)| self.items.get(*key) != Some(*item))
+            .filter(|(key, item)| include(key) && self.items.get(*key) != Some(*item))
             .map(|(_, item)| Change::Put(item.clone()))
             .collect();
         changes.extend(
             self.items
                 .keys()
-                .filter(|key| !other.items.contains_key(*key))
+                .filter(|key| include(key) && !other.items.contains_key(*key))
                 .map(|key| Change::Gone(key.clone())),
         );
         changes
@@ -466,6 +482,17 @@ impl Snapshot {
                 .map(|(key, item)| (key.clone(), item.clone()))
                 .collect(),
         }
+    }
+
+    /// The projected rows held for one project, in key order.
+    pub fn list<'a>(
+        &'a self,
+        project: &'a ProjectId,
+    ) -> impl Iterator<Item = &'a crate::list::Entry> {
+        self.items.values().filter_map(move |item| match item {
+            Item::List(row) if &row.project == project => Some(row.as_ref()),
+            _ => None,
+        })
     }
 
     /// The state as a [`View`], from what is held. A project whose issues are held lists them,
@@ -530,6 +557,7 @@ impl Snapshot {
                 }
                 Item::Group(g) => view.groups.push(g.clone()),
                 Item::Agent(a) => view.agents.push((**a).clone()),
+                Item::List(_) => {}
                 Item::Issue(line) => {
                     let mut issue = line.issue.clone();
                     if let Some(Item::Detail(d)) = self.items.get(&Key::Detail(issue.id.clone())) {
@@ -687,6 +715,7 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Following {
     projects: BTreeSet<ProjectId>,
+    lists: BTreeSet<ProjectId>,
     issues: BTreeSet<String>,
 }
 
@@ -699,6 +728,7 @@ impl Following {
     pub fn follow(&mut self, what: &Followed) {
         match what {
             Followed::Project(p) => self.projects.insert(p.clone()),
+            Followed::List(p) => self.lists.insert(p.clone()),
             Followed::Issue(i) => self.issues.insert(i.to_string()),
         };
     }
@@ -707,6 +737,7 @@ impl Following {
     pub fn unfollow(&mut self, what: &Followed) {
         match what {
             Followed::Project(p) => self.projects.remove(p),
+            Followed::List(p) => self.lists.remove(p),
             Followed::Issue(i) => self.issues.remove(&i.to_string()),
         };
     }
@@ -726,6 +757,7 @@ impl Following {
             Key::Tracker(id) => self.follows_project(id),
             Key::Issue(id) => self.projects.iter().any(|p| p.0 == project_of(id)),
             Key::Detail(id) => self.issues.contains(id),
+            Key::List(p, _) => self.lists.contains(p),
         }
     }
 }

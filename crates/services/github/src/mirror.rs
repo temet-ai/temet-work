@@ -1873,8 +1873,12 @@ impl GitHub {
 }
 
 impl Mirror for GitHub {
-    fn open_rows<'a>(&'a self, repo: &'a str) -> Call<'a, ::mirror::OpenRows> {
-        Box::pin(async move { self.rows.open(repo, self.now()) })
+    fn open_generation(&self, repo: &str) -> Option<u64> {
+        self.rows.generation(repo)
+    }
+
+    fn local_rows(&self, repo: &str) -> Result<::mirror::OpenRows, Failure> {
+        self.rows.open(repo, self.now())
     }
 
     fn closed_rows<'a>(

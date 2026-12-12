@@ -1,14 +1,18 @@
 //! Open tracker rows, local stages and authorized edits for one project.
 
+mod watch;
+pub use watch::Frame;
+pub(crate) use watch::Watches;
+
 use crate::World;
 use crate::ids::{IssueId, ProjectId};
 use crate::version::{self, MirrorObject, Version};
 use crate::write::{LabelAction, Progress, Write, WriteRecord, Written, normalize_color};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A label on an issue in a compact listing.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RowLabel {
     pub name: String,
     pub color: String,
@@ -48,6 +52,53 @@ pub struct OpenRows {
     pub milestones: Vec<MilestoneRow>,
 }
 
+/// The identity of a tracker row within its configured project.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowId {
+    Issue(u64),
+    Creating(String),
+    Milestone(u64),
+}
+
+/// The same fields returned by the one-shot listing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Row {
+    Issue(Issue),
+    Milestone(Milestone),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub project: ProjectId,
+    pub id: RowId,
+    pub row: Row,
+}
+
+/// A compact local observation. A generation check omits the payload.
+pub struct Source {
+    pub repository: String,
+    pub default_service: bool,
+    pub generation: u64,
+    pub recent_ms: u64,
+    pub rows: Option<OpenRows>,
+    pub history: Option<std::sync::Arc<std::sync::Mutex<Listing>>>,
+}
+
+#[derive(Default)]
+pub struct Listing {
+    pub sequence: u64,
+    pub history: Reconciliation,
+}
+
+impl Source {
+    pub fn accepts(&self, repo: &str) -> bool {
+        (self.default_service || repo.contains(':'))
+            && crate::version::same_repository(repo, &self.repository)
+    }
+}
+
 /// The compact reply for one project.
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
@@ -57,7 +108,7 @@ pub struct Snapshot {
     pub issues: Vec<Issue>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
     pub number: Option<u64>,
     pub title: String,
@@ -71,7 +122,7 @@ pub struct Issue {
     pub pending: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Milestone {
     pub number: u64,
     pub title: String,
@@ -96,7 +147,7 @@ enum Field {
 }
 
 /// Confirmations already visible in the compact source, per repository.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Reconciliation {
     pub generation: u64,
     retired: BTreeSet<(String, Field)>,
@@ -202,6 +253,32 @@ struct Creation {
     pending: Pending,
 }
 
+#[derive(Default)]
+struct Palette {
+    colors: BTreeMap<String, String>,
+    labels: BTreeMap<String, Vec<RowLabel>>,
+}
+
+impl Palette {
+    fn of(rows: &[IssueRow]) -> Self {
+        let mut result = Self::default();
+        for row in rows
+            .iter()
+            .filter(|r| r.state == "open" && r.closed_at.is_none())
+        {
+            for label in &row.labels {
+                let name = label.name.to_lowercase();
+                result.colors.insert(name.clone(), label.color.clone());
+                let labels = result.labels.entry(name).or_default();
+                if !labels.contains(label) {
+                    labels.push(label.clone());
+                }
+            }
+        }
+        result
+    }
+}
+
 /// Project data captured before the compact lookup.
 #[derive(Default)]
 pub struct Inputs {
@@ -213,6 +290,8 @@ pub struct Inputs {
     labels: BTreeMap<String, LabelEdits>,
     aliases: BTreeMap<String, String>,
     live: BTreeSet<String>,
+    palette: Option<std::sync::Arc<Palette>>,
+    partial: bool,
 }
 
 impl Inputs {
@@ -224,14 +303,19 @@ impl Inputs {
         now_ms: u64,
         lifetime: u64,
     ) -> Self {
+        let mut inputs = Self::stages(world, project, None);
+        inputs.overlay(
+            world.writes.iter().filter(|(_, w)| matches(&w.repo)),
+            now_ms,
+            lifetime,
+        );
+        inputs
+    }
+
+    fn stages(world: &World, project: &ProjectId, only: Option<&BTreeSet<RowId>>) -> Self {
         let mut inputs = Self::default();
         let flow = world.project_flow(project);
-        let first = IssueId::new(&project.0, "");
-        for (id, issue) in world
-            .issues
-            .range(first..)
-            .take_while(|(id, _)| &id.project == project)
-        {
+        let mut stage = |id: &IssueId, issue: &crate::model::Issue| {
             if let Ok(number) = id.key.parse::<u64>()
                 && id.key == number.to_string()
             {
@@ -246,26 +330,49 @@ impl Inputs {
                     ),
                 );
             }
-        }
-        let mut writes: Vec<_> = world
-            .writes
-            .iter()
-            .filter(|(_, w)| {
-                let relevant = match w.progress {
-                    Progress::Pending => true,
-                    Progress::Done { .. } => {
-                        now_ms < w.finished_ms.unwrap_or(w.asked_ms).saturating_add(lifetime)
+        };
+        if let Some(keys) = only {
+            for key in keys {
+                if let RowId::Issue(n) = key {
+                    let id = IssueId::new(&project.0, n.to_string());
+                    if let Some(issue) = world.issues.get(&id) {
+                        stage(&id, issue);
                     }
-                    Progress::Failed { .. } => false,
-                };
-                relevant && matches(&w.repo)
+                }
+            }
+        } else {
+            let first = IssueId::new(&project.0, "");
+            for (id, issue) in world
+                .issues
+                .range(first..)
+                .take_while(|(id, _)| &id.project == project)
+            {
+                stage(id, issue);
+            }
+        }
+        inputs.partial = only.is_some();
+        inputs
+    }
+
+    fn overlay<'a>(
+        &mut self,
+        writes: impl Iterator<Item = (&'a String, &'a WriteRecord)>,
+        now_ms: u64,
+        lifetime: u64,
+    ) {
+        let mut writes: Vec<_> = writes
+            .filter(|(_, w)| match w.progress {
+                Progress::Pending => true,
+                Progress::Done { .. } => {
+                    now_ms < w.finished_ms.unwrap_or(w.asked_ms).saturating_add(lifetime)
+                }
+                Progress::Failed { .. } => false,
             })
             .collect();
         writes.sort_by_key(|(_, w)| (w.accepted, w.asked_ms, w.reservation));
         for (position, (id, record)) in writes.into_iter().enumerate() {
-            inputs.accept(id, position, record);
+            self.accept(id, position, record);
         }
-        inputs
     }
 
     fn accept(&mut self, id: &str, position: usize, record: &WriteRecord) {
@@ -411,6 +518,46 @@ impl Inputs {
         }
     }
 
+    /// Pairs a temporary creation with its own client id even when other edits also mark it.
+    pub fn followed(
+        self,
+        project: &ProjectId,
+        rows: OpenRows,
+        history: &mut Reconciliation,
+        repo: &str,
+        revisions: &BTreeMap<MirrorObject, u64>,
+    ) -> Result<crate::follow::Snapshot, String> {
+        use crate::follow::{Item, Snapshot};
+        let temporary: Vec<_> = self
+            .creations
+            .iter()
+            .filter(|c| c.number.is_none())
+            .map(|c| c.id.clone())
+            .collect();
+        let mut ids = temporary.into_iter();
+        let listing = self.project(rows, history, repo, revisions)?;
+        let mut held = Snapshot::default();
+        let mut put = |id, row| {
+            let item = Item::List(Box::new(Entry {
+                project: project.clone(),
+                id,
+                row,
+            }));
+            held.items.insert(item.key(), item);
+        };
+        for m in listing.milestones {
+            put(RowId::Milestone(m.number), Row::Milestone(m));
+        }
+        for i in listing.issues {
+            let id = match i.number {
+                Some(n) => RowId::Issue(n),
+                None => RowId::Creating(ids.next().ok_or("a creation has no client id")?),
+            };
+            put(id, Row::Issue(i));
+        }
+        Ok(held)
+    }
+
     /// Projects one compact generation using the matching source marks and revisions.
     pub fn project(
         mut self,
@@ -423,7 +570,9 @@ impl Inputs {
             return Err("a newer open listing is already available".into());
         }
         history.generation = rows.generation;
-        history.retired.retain(|(id, _)| self.live.contains(id));
+        if !self.partial {
+            history.retired.retain(|(id, _)| self.live.contains(id));
+        }
         let version = |object, mark: &str| {
             let revision = revisions.get(&object).copied().unwrap_or_default();
             version::token(&((repo, object), revision, Some(mark)))
@@ -446,19 +595,16 @@ impl Inputs {
                 pending: edits.pending.into_values().collect(),
             });
         }
-        let mut present = BTreeSet::new();
-        let mut colors = BTreeMap::new();
+        let present: BTreeSet<_> = rows.issues.iter().map(|r| r.number).collect();
+        let palette = self
+            .palette
+            .take()
+            .unwrap_or_else(|| std::sync::Arc::new(Palette::of(&rows.issues)));
+        let colors = &palette.colors;
         let mut observed: BTreeMap<&str, Vec<&RowLabel>> = BTreeMap::new();
-        for row in &rows.issues {
-            present.insert(row.number);
-            if row.state == "open" && row.closed_at.is_none() {
-                for label in &row.labels {
-                    let name = label.name.to_lowercase();
-                    colors.insert(name.clone(), label.color.clone());
-                    if let Some(key) = self.aliases.get(&name) {
-                        observed.entry(key.as_str()).or_default().push(label);
-                    }
-                }
+        for (name, key) in &self.aliases {
+            if let Some(labels) = palette.labels.get(name) {
+                observed.entry(key.as_str()).or_default().extend(labels);
             }
         }
         for (key, edits) in &mut self.labels {
@@ -490,7 +636,7 @@ impl Inputs {
                 version: Some(version(MirrorObject::Issue(row.number), &row.mark)),
                 pending: Vec::new(),
             };
-            issues.push(self.issue(issue, Pending::new(), &colors, history));
+            issues.push(self.issue(issue, Pending::new(), colors, history));
         }
         for creation in std::mem::take(&mut self.creations) {
             if let Some(number) = creation.number {
@@ -507,7 +653,7 @@ impl Inputs {
                 number: creation.number,
                 title: creation.title,
                 milestone: creation.milestone,
-                labels: named_labels(creation.labels, &colors),
+                labels: named_labels(creation.labels, colors),
                 state: "open".into(),
                 stage: None,
                 stage_version: None,
@@ -515,7 +661,7 @@ impl Inputs {
                 version: creation.number.map(|n| version(MirrorObject::Issue(n), "")),
                 pending: Vec::new(),
             };
-            issues.push(self.issue(issue, creation.pending, &colors, history));
+            issues.push(self.issue(issue, creation.pending, colors, history));
         }
         Ok(Snapshot {
             generation: rows.generation,
