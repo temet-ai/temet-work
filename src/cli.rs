@@ -160,8 +160,9 @@ temet-work assign ISSUE AGENT               a person's: move a running refiner, 
 temet-work unassign ISSUE AGENT             a person's: take an agent off the issue it works on and
                                             stop its session now; the issue gets a fresh agent of
                                             that role once it has ended, if its stage needs one
-temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]...
-                                            an investigator's: file an issue in a project or area its
+temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]... [--part-of ISSUE]
+                                            an investigator's, or a refiner's with --part-of ISSUE:
+                                            file an issue in a project or area its
                                             group takes; BODY - reads it from standard input; each
                                             --depends-on links it in the tracker as blocked by that
                                             issue, or, for a tracker that does not link, names it
@@ -250,6 +251,14 @@ const FAILED: &str = "--failed";
 
 /// The flag before each point of the round before a reviewer's block keeps open.
 const OPEN: &str = "--open";
+
+/// Whether a command handled before request parsing refuses the JSON flag.
+pub fn refuses_json(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("help" | "-h" | "--help" | "mcp" | "parts" | "--version")
+    ) && args.iter().any(|a| a == JSON)
+}
 
 /// The response to a command without a JSON form.
 pub fn json_refused() -> String {
@@ -1199,6 +1208,11 @@ pub fn request_in_session(
         },
         "file" => {
             let (rest, depends_on) = take_issues(args, "--depends-on")?;
+            let (rest, parents) = take_issues(&rest, "--part-of")?;
+            if parents.len() > 1 {
+                return Err("file takes one --part-of issue".into());
+            }
+            let part_of = parents.into_iter().next();
             let arg = |i: usize, what: &str| {
                 rest.get(i)
                     .map(String::as_str)
@@ -1217,6 +1231,7 @@ pub fn request_in_session(
                 .map_err(|why| format!("{why} (see .github/ISSUE_TEMPLATE/work.md)"))?,
                 milestone,
                 depends_on,
+                part_of,
             }
         }
         "depend" => {
@@ -2176,6 +2191,7 @@ pub(crate) mod tests {
         assert_eq!(
             r.command,
             Command::File {
+                part_of: None,
                 project: ProjectId::new("ankh"),
                 title: "Wind the clock".into(),
                 body: "Wind it nightly.\nDepends on #12\n".into(),
@@ -2194,6 +2210,8 @@ pub(crate) mod tests {
                 "it",
                 "--depends-on",
                 "klatch#4",
+                "--part-of",
+                "ankh#8",
             ]),
             None,
             no_files,
@@ -2201,8 +2219,8 @@ pub(crate) mod tests {
         .expect("request");
         assert!(matches!(
             linked.command,
-            Command::File { body, depends_on, .. }
-                if body == "Wind it"
+            Command::File { body, depends_on, part_of, .. }
+                if part_of == Some(IssueId::new("ankh", "8")) && body == "Wind it"
                     && depends_on == [IssueId::new("ankh", "12"), IssueId::new("klatch", "4")]
         ));
         assert!(
@@ -2363,6 +2381,15 @@ pub(crate) mod tests {
     }
 
     fn json_asks_for_data_and_is_refused_on_commands_without_a_data_form() {
+        for command in ["parts", "help", "-h", "--help", "mcp", "--version"] {
+            assert!(
+                refuses_json(&args(&format!("{command} --json"))),
+                "{command}"
+            );
+            assert!(!refuses_json(&args(command)), "{command}");
+        }
+        assert!(!refuses_json(&args("status --json")));
+        assert!(!refuses_json(&[]));
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(read("status"), Ok(Command::Status));
         assert_eq!(read("status --json"), Ok(Command::View));

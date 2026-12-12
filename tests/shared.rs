@@ -860,6 +860,76 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
 /// The project's claimant reads its tracker for every issue of the project,
 /// so a change to an issue another daemon holds reaches that daemon as the
 /// claimant's event, and the holder carries out what it leads to.
+fn a_piece_is_recorded_by_its_parents_holder_and_finishes_the_parent_after_restart() {
+    use temet_work_core::model::{Plan, Stage};
+    use temet_work_core::{Command, Peer, Sender};
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    vimes.turn();
+    let file = Command::File {
+        project: watch(),
+        title: "Wind the lamp".into(),
+        body: "Wind it".into(),
+        milestone: None,
+        depends_on: vec![],
+        part_of: Some(issue("2")),
+    };
+    let person = Sender {
+        by: None,
+        proof: None,
+        peer: Peer::Person,
+    };
+    assert_eq!(
+        carrot.shared.refusal(carrot.host.world(), &person, &file),
+        None
+    );
+    assert!(
+        vimes
+            .shared
+            .refusal(vimes.host.world(), &person, &file)
+            .is_some()
+    );
+    let filed = Event::IssueFiled {
+        group: GroupId::new("watch"),
+        agent: AgentId::new("refiner-carrot-1"),
+        issue: issue("3"),
+        title: "Wind the lamp".into(),
+        milestone: None,
+        unlinked: vec![],
+        part_of: Some(issue("2")),
+    };
+    assert_eq!(
+        carrot.host.world().stream(&filed),
+        Stream::Issue(issue("2"))
+    );
+    carrot.host.handle(NOW + 1, filed).unwrap();
+    carrot
+        .host
+        .handle(
+            NOW + 2,
+            Event::PlanWritten {
+                issue: issue("2"),
+                plan: Plan::default(),
+            },
+        )
+        .unwrap();
+    carrot.commit().unwrap();
+    let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+    assert_eq!(loaded.issues[&issue("2")].pieces, [issue("3")]);
+    assert_eq!(loaded.issues[&issue("2")].stage, Stage::Ready);
+    vimes.follow(Cursor::default());
+    vimes.host.handle(NOW + 3, synced_three(true)).unwrap();
+    vimes.commit().unwrap();
+    drop(carrot);
+    let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+    carrot.host.recover(NOW + 4).unwrap();
+    assert_eq!(carrot.host.world().issues[&issue("2")].stage, Stage::Done);
+    assert!(carrot.host.world().issues[&issue("2")].closed_by_loop);
+    carrot.commit().unwrap();
+    let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+    assert_eq!(loaded.issues[&issue("2")].stage, Stage::Done);
+}
+
 fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
@@ -1143,6 +1213,7 @@ fn two_daemons_on_one_store_follow_each_others_events() {
         a_followed_workflow_set_is_heard_when_newer_and_not_when_older,
         a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps,
         a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard,
+        a_piece_is_recorded_by_its_parents_holder_and_finishes_the_parent_after_restart,
         a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue,
         a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again,
         a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload,

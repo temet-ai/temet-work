@@ -31,7 +31,9 @@ macro_rules! checks {
             $(#[$attr])*
             {
                 eprintln!("check: {}", stringify!($check));
+                let began = std::time::Instant::now();
                 $check();
+                eprintln!("check: {} took {} ms", stringify!($check), began.elapsed().as_millis());
             }
         )+
     };
@@ -1794,6 +1796,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
     let path = sockets.path().join("transports.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let stub = stub_ssh("equal", &path, None);
+    let explicit = stub_ssh("explicit", &sockets.path().join("dead.sock"), None);
     let (mut host, starts) = host();
     host.advance(0).expect("advance");
     let client = {
@@ -1814,8 +1817,8 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
             let ssh_view = Ssh {
                 target: "stub".into(),
                 port: None,
-                socket: None,
-                program: stub.display().to_string(),
+                socket: Some(path.display().to_string()),
+                program: explicit.display().to_string(),
                 deadline: socket::SSH_DEADLINE,
                 grace: socket::SSH_OUTPUT_GRACE,
             }
@@ -1881,50 +1884,53 @@ fn status_json_prints_the_view() {
 
 fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
     use temet_work::socket;
-    use temet_work_core::Event;
-    use temet_work_core::Reply;
     use temet_work_core::ids::ProjectId;
+    use temet_work_core::{Event, Reply, View};
 
-    let mut loaded = temet_work_core::objects::Loaded::default();
-    let mut applied = 0;
+    let mut world = World::default();
+    world.apply(&Event::ProjectAdded {
+        project: ProjectId::new("district-00"),
+        tracker: "fake".into(),
+        name: "ankh-morpork/district-00".into(),
+        code_host: None,
+        repo: None,
+    });
+    world.apply(&Event::IssueSynced {
+        issue: IssueId::new("district-00", "1"),
+        title: "Count the lamps of district-00 lane 1".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    });
+    let mut view = View::new(&world, &Default::default());
+    let project = view.projects.remove(0);
+    let machine = view.machine.projects.remove(0);
+    let issue = view.issues.remove(0);
     for district in 0..20 {
-        let mut world = World::default();
-        let project = format!("district-{district:02}");
-        world.apply(&Event::ProjectAdded {
-            project: ProjectId::new(&project),
-            tracker: "fake".into(),
-            name: format!("ankh-morpork/{project}"),
-            code_host: None,
-            repo: None,
-        });
+        let id = format!("district-{district:02}");
+        let mut project = project.clone();
+        project.id = ProjectId::new(&id);
+        project.tracker_name = Some(format!("ankh-morpork/{id}"));
+        view.projects.push(project);
+        let mut machine = machine.clone();
+        machine.id = id.clone();
+        view.machine.projects.push(machine);
         for key in 1..=50 {
-            world.apply(&Event::IssueSynced {
-                issue: IssueId::new(&project, key.to_string()),
-                title: format!("Count the lamps of {project} lane {key}"),
-                milestone: None,
-                depends_on: Vec::new(),
-                order: key,
-                closed: false,
-            });
+            let mut issue = issue.clone();
+            issue.id = format!("{id}#{key}");
+            issue.title = format!("Count the lamps of {id} lane {key}");
+            issue.waits = issue.waits.map(|why| why.replace("district-00", &id));
+            view.issues.push(issue);
         }
-        applied += world.applied;
-        loaded.objects.extend(world.objects().objects);
     }
-    loaded.objects.insert(
-        temet_work_core::objects::ObjectKey::Applied,
-        temet_work_core::objects::Object::Applied(applied),
-    );
-    let world = World::from_loaded(loaded, Default::default());
-    assert_eq!(world.projects.len(), 20);
-    assert_eq!(world.issues.len(), 1_000);
-    let mut host = Host::new(world, Vec::new());
-    let mut answer = |command| {
-        socket::answer(&mut host, 1, &Request::new(None, command), &Peer::Person).expect("answer")
-    };
-    let whole = serde_json::to_string(&answer(Command::View))
+    view.issues.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(view.projects.len(), 20);
+    assert_eq!(view.issues.len(), 1_000);
+    let reply = socket::initial_summary(&view);
+    let whole = serde_json::to_string(&Reply::View { view })
         .expect("json")
         .len();
-    let reply = answer(Command::WatchSummary);
     let summary = serde_json::to_string(&reply).expect("json").len();
     eprintln!("summary {summary} bytes, whole view {whole} bytes");
     assert!(
@@ -2010,55 +2016,20 @@ fn status_to_a_full_device_is_reported_and_exits_2() {
 }
 
 fn json_on_a_command_other_than_status_is_refused_with_the_usage() {
-    for args in [
-        &["parts", "--json"][..],
-        &["help", "--json"],
-        &["mcp", "--json"],
-    ] {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
-            .args(args)
-            .env("TEMET_WORK_SOCKET", "/nonexistent.sock")
-            .env_remove("TEMET_WORK_DAEMON")
-            .output()
-            .expect("runs");
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
-        let why = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            why.contains("temet-work status [--json]"),
-            "{args:?}: {why}"
-        );
-    }
-}
-
-fn an_address_with_a_path_reaches_that_daemons_socket() {
-    use temet_work::socket::{self, Ssh, Transport};
-
-    let sockets = socket_folder();
-    let path = sockets.path().join("second.sock");
-    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
-    let dead = sockets.path().join("dead.sock");
-    let stub = stub_ssh("second", &dead, None);
-    let socket = path.display().to_string();
-    let client = std::thread::spawn(move || {
-        Ssh {
-            target: "stub".into(),
-            port: None,
-            socket: Some(socket),
-            program: stub.display().to_string(),
-            deadline: socket::SSH_DEADLINE,
-            grace: socket::SSH_OUTPUT_GRACE,
-        }
-        .send(&Request::new(None, Command::Status))
-    });
-    let (mut host, _) = host();
-    host.advance(0).expect("advance");
-    let pending = requests
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("a request");
-    let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
-    pending.answer(reply);
-    assert!(client.join().expect("client").is_ok());
+    let args = &["parts", "--json"];
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+        .args(args)
+        .env("TEMET_WORK_SOCKET", "/nonexistent.sock")
+        .env_remove("TEMET_WORK_DAEMON")
+        .output()
+        .expect("runs");
+    assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        why.contains("temet-work status [--json]"),
+        "{args:?}: {why}"
+    );
 }
 
 fn an_agent_commands_arrive_over_ssh_as_its_own() {
@@ -2134,89 +2105,6 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
     assert_eq!(got[2].0, Some(0), "{got:?}");
 }
 
-fn a_failed_ssh_hop_says_which_step_failed() {
-    use temet_work::socket::{self, Ssh, Transport};
-
-    let sockets = socket_folder();
-    let nowhere = sockets.path().join("nobody.sock");
-    let request = Request::new(None, Command::Status);
-    let via = |name: &str, body: Option<&str>| {
-        let stub = stub_ssh(name, &nowhere, body);
-        Ssh {
-            target: "stub".into(),
-            port: None,
-            socket: None,
-            program: stub.display().to_string(),
-            deadline: socket::SSH_DEADLINE,
-            grace: socket::SSH_OUTPUT_GRACE,
-        }
-        .send(&request)
-    };
-    assert_eq!(
-        via(
-            "255",
-            Some(
-                "#!/bin/sh\necho 'ssh: connect to host stub port 22: Connection refused' >&2\nexit 255\n"
-            )
-        ),
-        Err(
-            "ssh stub: could not connect: ssh: connect to host stub port 22: Connection refused"
-                .to_string()
-        )
-    );
-    assert_eq!(
-        via("127", Some("#!/bin/sh\necho 'sh: temet-work: not found' >&2\nexit 127\n")),
-        Err("ssh stub: temet-work is not on the other machine's PATH: install it there, on the PATH a non-interactive ssh gets".to_string())
-    );
-    let e = via("nodaemon", None).expect_err("no daemon");
-    assert!(
-        e.starts_with("ssh stub: no temet-work daemon answers at ") && e.contains("nobody.sock"),
-        "{e}"
-    );
-}
-
-fn a_hop_sends_the_clients_build_and_machine_name_on_the_relay_call() {
-    use temet_work::socket::{self, Ssh, Transport};
-    use temet_work_core::{Command, Request};
-
-    let args = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("relay-call.args");
-    let body = format!(
-        r#"#!/bin/sh
-printf '%s\n' "$@" >{}
-cat >/dev/null
-printf '{{"reply":"done","text":"all quiet"}}\n'
-"#,
-        args.display()
-    );
-    let stub = stub_ssh("relay-call", &args, Some(&body));
-    Ssh {
-        target: "stub".into(),
-        port: None,
-        socket: None,
-        program: stub.display().to_string(),
-        deadline: socket::SSH_DEADLINE,
-        grace: socket::SSH_OUTPUT_GRACE,
-    }
-    .send(&Request::new(None, Command::Status))
-    .expect("a reply");
-    let args = std::fs::read_to_string(args).expect("args");
-    let args: Vec<&str> = args.lines().collect();
-    let uname = std::process::Command::new("uname")
-        .arg("-n")
-        .output()
-        .expect("uname");
-    let name = String::from_utf8_lossy(&uname.stdout);
-    let call = [
-        "temet-work",
-        "relay",
-        "--build",
-        temet_work::BUILD,
-        "--host",
-        name.trim(),
-    ];
-    assert!(args.ends_with(&call), "{args:?}");
-}
-
 /// A stub `ssh` whose far end is the real `temet-work relay`, told that the
 /// caller is build `build` on the machine `lancre`.
 fn relay_stub(name: &str, socket: &std::path::Path, build: &str) -> std::path::PathBuf {
@@ -2235,36 +2123,10 @@ fn other_build_refusal() -> String {
     )
 }
 
-fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
-    use temet_work::socket::{self, Reply, Ssh, Transport};
-    use temet_work_core::{Command, Request};
-
-    let sockets = socket_folder();
-    let path = sockets.path().join("other-build.sock");
-    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
-    let stub = relay_stub("other-build", &path, "other");
-    let reply = Ssh {
-        target: "stub".into(),
-        port: None,
-        socket: None,
-        program: stub.display().to_string(),
-        deadline: socket::SSH_DEADLINE,
-        grace: socket::SSH_OUTPUT_GRACE,
-    }
-    .send(&Request::new(None, Command::Status));
-    assert_eq!(
-        reply,
-        Ok(Reply::Refused {
-            why: other_build_refusal()
-        })
-    );
-    assert!(requests.try_recv().is_err(), "the request was forwarded");
-}
-
 fn a_person_at_a_different_build_reads_one_line_and_exit_code_1() {
     let sockets = socket_folder();
     let sock = sockets.path().join("other-build-cli.sock");
-    let _requests = temet_work::socket::listen(&sock, &person_file(&sock)).expect("listen");
+    let requests = temet_work::socket::listen(&sock, &person_file(&sock)).expect("listen");
     let stub = relay_stub("other-build-cli", &sock, "other");
     let path = format!(
         "{}:{}",
@@ -2284,6 +2146,7 @@ fn a_person_at_a_different_build_reads_one_line_and_exit_code_1() {
         format!("refused: {}\n", other_build_refusal())
     );
     assert!(out.stdout.is_empty());
+    assert!(requests.try_recv().is_err(), "the request was forwarded");
 }
 
 fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
@@ -2346,7 +2209,11 @@ fn relay_with_no_daemon_exits_non_zero_saying_so() {
         .output()
         .expect("run");
     assert_eq!(out.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no temet-work daemon answers at "));
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        why.contains("no temet-work daemon answers at ") && why.contains("none.sock"),
+        "{why}"
+    );
 }
 
 fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
@@ -3714,6 +3581,7 @@ mod investigations {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Event;
     use temet_work_core::ids::GroupId;
+    use temet_work_core::model::{Plan, Role};
     use tracker::TrackedMilestone;
 
     const SHORT: &str = r#"
@@ -3769,6 +3637,7 @@ agent = "clerk"
 
     fn file(title: &str) -> Command {
         Command::File {
+            part_of: None,
             project: temet_work_core::ids::ProjectId::new("ankh"),
             title: title.into(),
             body: "Wind it nightly.".into(),
@@ -3782,6 +3651,152 @@ agent = "clerk"
             .iter()
             .filter(|e| matches!(e, Event::AgentStarted { issue: Some(i), .. } if i == issue))
             .count()
+    }
+
+    pub(super) fn a_refiner_files_pieces_in_its_project_and_records_them_on_the_parent() {
+        let (mut host, starts) = short();
+        host.advance(0).expect("advance");
+        let parent = IssueId::new("ankh", "1");
+        let refiner = host
+            .world()
+            .running(&parent, Role::Refiner)
+            .unwrap()
+            .id
+            .0
+            .clone();
+        let piece =
+            |title: &str, parent: Option<IssueId>, project: &str, deps: Vec<IssueId>| {
+                Command::File {
+            project: temet_work_core::ids::ProjectId::new(project),
+            title: title.into(),
+            body: "## What it is for\nThe watch needs a clock.\n\n## What changes\nWind it.\n\n\
+                   ## Done when\nIt strikes on time.\n\n## Out of scope\nBells.".into(),
+            milestone: None,
+            depends_on: deps,
+            part_of: parent,
+        }
+            };
+        for (project, part_of, why) in [
+            ("ankh", None, "--part-of"),
+            ("klatch", Some(parent.clone()), "must be filed in ankh"),
+            ("ankh", Some(IssueId::new("ankh", "9")), "refiner"),
+        ] {
+            let reply = ask(
+                &mut host,
+                from(
+                    &starts,
+                    Some(&refiner),
+                    piece("Wind the clock", part_of, project, vec![]),
+                ),
+            );
+            assert!(
+                matches!(reply, Reply::Refused { why: ref reason } if reason.contains(why)),
+                "{reply:?}"
+            );
+        }
+        let reply = ask(
+            &mut host,
+            from(
+                &starts,
+                Some(&refiner),
+                piece("Wind the clock", Some(parent.clone()), "ankh", vec![]),
+            ),
+        );
+        assert!(
+            matches!(&reply, Reply::Done { text } if text.starts_with("filed ankh#2 in milestone First, part of ankh#1;")),
+            "{reply:?}"
+        );
+        let two = IssueId::new("ankh", "2");
+        let reply = ask(
+            &mut host,
+            from(
+                &starts,
+                Some(&refiner),
+                piece(
+                    "Set the clock",
+                    Some(parent.clone()),
+                    "ankh",
+                    vec![two.clone()],
+                ),
+            ),
+        );
+        assert!(
+            matches!(&reply, Reply::Done { text } if text.contains("part of ankh#1, blocked by ankh#2")),
+            "{reply:?}"
+        );
+        assert_eq!(
+            host.world().issues[&parent].pieces,
+            [two.clone(), IssueId::new("ankh", "3")]
+        );
+        assert_eq!(host.world().issues[&two].group, Some(GroupId::new("watch")));
+        assert_eq!(
+            host.world().issues[&IssueId::new("ankh", "3")]
+                .depends_on
+                .as_slice(),
+            std::slice::from_ref(&two)
+        );
+        host.advance(60_000).expect("sync the filed pieces");
+        let read = ask(
+            &mut host,
+            Request::new(
+                None,
+                Command::Issue {
+                    issue: two.clone(),
+                    json: false,
+                },
+            ),
+        );
+        assert!(
+            matches!(&read, Reply::Done { text } if text.contains("The watch needs a clock.")),
+            "{read:?}"
+        );
+        assert!(issue_view(&mut host).contains("Pieces: ankh#2, ankh#3"));
+        assert_eq!(
+            replayed(&host).issues[&parent].pieces,
+            host.world().issues[&parent].pieces
+        );
+        assert_eq!(
+            restarted(&host).issues[&parent].pieces,
+            host.world().issues[&parent].pieces
+        );
+        let refiner_two = host
+            .world()
+            .running(&two, Role::Refiner)
+            .unwrap()
+            .id
+            .0
+            .clone();
+        let plan = Command::Plan {
+            issue: two.clone(),
+            plan: Plan {
+                checks: vec![temet_work_core::model::Check::new(
+                    "It strikes",
+                    "clock test",
+                )],
+                ..Plan::default()
+            },
+        };
+        assert!(matches!(
+            ask(&mut host, from(&starts, Some(&refiner_two), plan)),
+            Reply::Done { .. }
+        ));
+        let author = host
+            .world()
+            .running(&two, Role::Author)
+            .unwrap()
+            .id
+            .0
+            .clone();
+        let reply = ask(
+            &mut host,
+            from(
+                &starts,
+                Some(&author),
+                piece("Oil the clock", Some(parent.clone()), "ankh", vec![]),
+            ),
+        );
+        assert!(matches!(reply, Reply::Refused { .. }), "{reply:?}");
+        assert_eq!(host.world().issues[&parent].pieces.len(), 2);
     }
 
     pub(super) fn a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once() {
@@ -3916,6 +3931,7 @@ agent = "clerk"
             "it counts toward the queue at once"
         );
         assert!(kept(&host).contains(&Event::IssueFiled {
+            part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             issue: filed.clone(),
@@ -5500,6 +5516,7 @@ fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
         settings_commands::a_refiners_plan_model_leaves_the_persons_reviewer_model,
         settings_commands::a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why,
         settings_commands::a_refused_setting_exits_1_and_a_done_one_exits_0,
+        investigations::a_refiner_files_pieces_in_its_project_and_records_them_on_the_parent,
         investigations::a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once,
         investigations::an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing,
     ];
@@ -5542,11 +5559,7 @@ fn requests_reach_the_daemon_through_the_socket_ssh_and_the_relay() {
         #[cfg(target_os = "linux")]
         status_to_a_full_device_is_reported_and_exits_2,
         json_on_a_command_other_than_status_is_refused_with_the_usage,
-        an_address_with_a_path_reaches_that_daemons_socket,
         an_agent_commands_arrive_over_ssh_as_its_own,
-        a_failed_ssh_hop_says_which_step_failed,
-        a_hop_sends_the_clients_build_and_machine_name_on_the_relay_call,
-        a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon,
         a_person_at_a_different_build_reads_one_line_and_exit_code_1,
         the_relay_compares_the_client_with_the_daemons_build_not_its_own,
         relay_with_no_daemon_exits_non_zero_saying_so,

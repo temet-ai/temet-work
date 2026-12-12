@@ -145,6 +145,9 @@ pub struct Issue {
     pub milestone: Option<MilestoneId>,
     /// Issues that must be done first.
     pub depends_on: Vec<IssueId>,
+    /// Issues that implement this issue in independently merged pieces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<IssueId>,
     /// The tracker's order (oldest first), used after milestone order.
     pub order: u64,
     /// Where it is in the loop.

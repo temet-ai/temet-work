@@ -666,6 +666,7 @@ fn one_of_each() -> Vec<Command> {
             keep: true,
         },
         Command::File {
+            part_of: None,
             project: ankh.clone(),
             title: "Mend the bell".into(),
             body: String::new(),

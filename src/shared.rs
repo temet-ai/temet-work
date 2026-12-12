@@ -367,7 +367,7 @@ impl Shared {
                 | Command::AddProject { .. }
                 | Command::Machine { .. }
                 | Command::Write { .. }
-                | Command::File { .. }
+                | Command::File { part_of: None, .. }
                 | Command::Investigated { .. }
                 | Command::Offer { .. }
                 | Command::Analysed { .. }

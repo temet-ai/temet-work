@@ -84,12 +84,12 @@ pub enum Effect {
         /// The session store's id for the lesson.
         lesson: String,
     },
-    /// File an issue in the tracker of `source`, for `agent`, the investigator of
-    /// `group`. The part that does it reports the new issue as synced and filed.
+    /// File an issue in the tracker of `source`, for an investigator or refiner.
+    /// The part that does it reports the new issue as synced and filed.
     File {
         /// The group.
         group: GroupId,
-        /// The investigator.
+        /// The filing agent.
         agent: crate::ids::AgentId,
         /// The project or area whose tracker it goes in.
         source: crate::ids::ProjectId,
@@ -102,6 +102,8 @@ pub enum Effect {
         /// The issues it waits for, each linked in the tracker as blocking it
         /// once it is filed.
         depends_on: Vec<IssueId>,
+        /// The issue this piece implements.
+        part_of: Option<IssueId>,
     },
     /// Link `issue` in its tracker as blocked by `on`, for a `depend`. The part
     /// that does it reports the issue synced with the link, and the daemon

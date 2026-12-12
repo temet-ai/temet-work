@@ -121,6 +121,10 @@ impl World {
             Effect::CheckReady { event } => self.decides(&self.stream(event)),
             Effect::ResumeAgent { agent } => self.decides_manual_agent(agent),
             Effect::StopAgent { agent } => self.looks_after(agent),
+            Effect::File {
+                part_of: Some(parent),
+                ..
+            } => issue(parent),
             Effect::Investigate { .. }
             | Effect::File { .. }
             | Effect::Analyse { .. }

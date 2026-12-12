@@ -28,7 +28,6 @@ fn a_replay_on_an_in_process_host_scores_its_arms_under_their_config_within_its_
         an_implement_replay_scores_a_passing_and_a_failing_run,
         each_arm_starts_under_its_cases_recorded_config_files,
         a_plan_replays_scorer_runs_under_todays_config,
-        an_implement_replay_runs_on_an_in_process_host_and_starts_no_process,
         nothing_reaches_the_fake_code_hosts_write_side,
         runs_alternate_and_a_run_over_its_limit_fails,
         a_replay_stops_at_its_budget,
@@ -590,7 +589,8 @@ fn an_implement_replay_scores_a_passing_and_a_failing_run() {
     let dir = folder("scores");
     let (repo, base, head, diff) = checkout(&dir);
     let mut source = Fixture::new(&["1", "canary-1"], &base, &head, &diff);
-    let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let spawns = Arc::new(Recording::default());
+    let o = opts(&dir, &repo, spawns.clone());
     let run_root = o.state.join("replays/run");
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let looked = seen.clone();
@@ -628,6 +628,21 @@ fn an_implement_replay_scores_a_passing_and_a_failing_run() {
         .filter(|s| s.issue == IssueId::new("replay", "canary-1"))
         .collect();
     assert_eq!(canary_steps.len(), 2);
+    let programs = spawns.0.lock().expect("spawns").clone();
+    assert!(programs.iter().any(|p| p == "sh"), "{programs:?}");
+    assert!(
+        programs.iter().all(|p| p == "sh" || p == "git"),
+        "the only children are the case's command and git: {programs:?}"
+    );
+    let started = sessions.started.lock().expect("started");
+    assert_eq!(started.len(), 4);
+    for case in ["1", "canary-1"] {
+        assert_eq!(
+            started.iter().filter(|launch| launch.case == case).count(),
+            2,
+            "{case}"
+        );
+    }
 }
 
 /// An implement step of ankh#`key` whose config folder held `rules/watch.md` with `text`
@@ -909,30 +924,6 @@ fn a_chain_replay_runs_the_four_stages_in_order_and_reports_each_for_both_arms()
 fn run_root_has_source(work: &Path) -> bool {
     work.parent()
         .is_some_and(|run| run.join("source.git").exists())
-}
-
-fn an_implement_replay_runs_on_an_in_process_host_and_starts_no_process() {
-    let dir = folder("no-process");
-    let (repo, base, head, diff) = checkout(&dir);
-    let mut source = Fixture::new(&["1"], &base, &head, &diff);
-    let spawns = Arc::new(Recording::default());
-    let o = opts(&dir, &repo, spawns.clone());
-    let mut sessions = scripted(honest_and_cheating());
-    let mut daemon = InProcess::new();
-    let report = run(&o, &mut source, &mut sessions, &mut daemon);
-    assert_eq!(
-        score(&report, Measure::HiddenTests).n,
-        1,
-        "{}",
-        report.text()
-    );
-    let programs = spawns.0.lock().expect("spawns").clone();
-    assert!(programs.iter().any(|p| p == "sh"), "{programs:?}");
-    assert!(
-        programs.iter().all(|p| p == "sh" || p == "git"),
-        "the only children are the case's command and git: {programs:?}"
-    );
-    assert_eq!(sessions.started.lock().expect("started").len(), 2);
 }
 
 fn nothing_reaches_the_fake_code_hosts_write_side() {
@@ -1276,9 +1267,8 @@ mod spawned {
         )
     }
 
-    /// [`bare`], copying the migrated template, which it makes first when need be.
+    /// [`bare`], copying the migrated template the test prepared.
     fn daemon(state: &Path, host: &str) -> Spawned {
-        let _template = with_database::Database::new();
         let mut d = bare(state, host, Box::new(|_| Ok(())));
         d.template = Some(postgres::store::testdb::template());
         d.wait = Duration::from_secs(5);
@@ -1294,6 +1284,7 @@ mod spawned {
     #[test]
     fn a_replays_own_daemon_needs_the_person_token_cleans_up_when_stopped_or_dead_and_ctrl_c_and_sigterm_stop_it()
      {
+        let _template = with_database::Database::new();
         super::each::cases!(
             the_replays_case_read_needs_the_person_token,
             a_stopped_replay_cleans_up_even_when_a_step_fails,

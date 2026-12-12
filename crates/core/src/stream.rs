@@ -91,6 +91,10 @@ impl World {
         };
         match event {
             E::LaunchPending { agent: a } | E::LaunchSettled { agent: a } => agent(a),
+            E::IssueFiled {
+                part_of: Some(parent),
+                ..
+            } => issue(parent),
             E::FolderPrepared { issue: i, .. }
             | E::PlanWritten { issue: i, .. }
             | E::Refined { issue: i, .. }

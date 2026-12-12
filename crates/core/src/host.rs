@@ -363,6 +363,8 @@ pub struct Host {
     /// with when each was committed: applied, not carried out, once the rows
     /// are back.
     followed_parked: Vec<(u64, Event)>,
+    /// Whether to check the loaded parents for pieces completed by another daemon.
+    recover_pieces: bool,
     /// Whether every open step's lease is to be raised to a whole one at the
     /// next lease check: the world was loaded, and the renewals taken before
     /// were kept in memory alone ([`World::raise_leases`]).
@@ -500,6 +502,7 @@ impl Host {
             record_changes: crate::objects::Changes::default(),
             parked: Vec::new(),
             followed_parked: Vec::new(),
+            recover_pieces: true,
             raise_all: true,
             raise: BTreeSet::new(),
             raise_projects: BTreeSet::new(),
@@ -1129,6 +1132,14 @@ impl Host {
     /// Starts an investigation for each group short of work, then the agents
     /// issues and investigations need and do not have (`World::missing`).
     pub fn recover(&mut self, now_ms: u64) -> Result<(), String> {
+        if std::mem::take(&mut self.recover_pieces) {
+            let mut finished = Vec::new();
+            self.world.finish_pieces(&mut finished);
+            self.run(
+                now_ms,
+                finished.into_iter().rev().map(Step::Effect).collect(),
+            )?;
+        }
         self.investigations(now_ms, true)?;
         let missing = self.world.missing();
         self.problems.retain(|k, _| !k.starts_with(GAVE_UP));
@@ -1635,6 +1646,7 @@ impl Host {
         self.streams.clear();
         self.parked.clear();
         self.followed_parked.clear();
+        self.recover_pieces = true;
         self.rows_out.clear();
         self.rows_asked.clear();
         self.record_changes = crate::objects::Changes::default();
