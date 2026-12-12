@@ -221,6 +221,7 @@ impl World {
         i.reviews.clear();
         i.send_backs = 0;
         i.escalations.clear();
+        i.flow = None;
         i.moved = Some(Moved { at, to });
         self.release(folders, out);
     }

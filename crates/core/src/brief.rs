@@ -530,8 +530,7 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
         return Vec::new();
     }
     vec![Part::Whole(format!(
-        "You are the {me} of {issue}. Its {others} are the other agents of this issue, one of \
-         each at most, and you work on it together with them as one team. Agents of other issues \
+        "You are the {me} of {issue}. Its {others} are the other agents of this issue, and you work on it together. Agents of other issues \
          and the project's other sessions are not part of it. To reach another agent of this \
          issue, run, with the message on standard input:\n\
          temet-work tell {issue} ROLE - <<'TELL'\n\
@@ -980,6 +979,9 @@ fn role_parts(
                     },
                 ),
             })];
+            if !issue.fix.is_empty() {
+                parts.extend(fixes);
+            }
             if issue.plan.is_some() {
                 parts.push(Part::Whole(
                     "It was refined before. The plan yours replaces had these checks:\n".into(),
@@ -1054,6 +1056,51 @@ fn role_parts(
             parts
         }
         Role::Reviewer => {
+            if issue.in_pre_worktree_review() {
+                let stage_name = issue
+                    .active_review()
+                    .map_or("plan-review", |r| r.stage.as_str());
+                let round = issue.active_review().map_or(1, |r| r.round);
+                let source_line = issue
+                    .active_review()
+                    .and_then(|r| r.source_note.as_deref())
+                    .map_or_else(String::new, |n| format!("The plan's result note is {n}.\n"));
+                let mut parts = vec![Part::Whole(format!(
+                    "Review the plan for {id} ({stage_name}, round {round}): {title}. It is \
+                     {source}.\n{source_line}",
+                    title = issue.title,
+                ))];
+                if !issue.fix.is_empty() {
+                    parts.push(Part::Whole(
+                        "Points sent back to this review stage:\n".into(),
+                    ));
+                    parts.push(list(id, &issue.fix, false, TO_FIX, &pointer));
+                }
+                parts.push(Part::Whole("The plan's checks:\n".into()));
+                parts.push(checks(issue, false, &pointer));
+                parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
+                parts.extend(passage_text(
+                    passages,
+                    &Passage::Review,
+                    format!(
+                        "{leave}\n{hold}\n",
+                        leave = leave_the_folder(reads),
+                        hold = hold_to_the_issue(id),
+                    ),
+                    Some(id),
+                ));
+                parts.extend(passage_text(
+                    passages,
+                    &Passage::Choices,
+                    record_choices(id),
+                    Some(id),
+                ));
+                parts.push(Part::Command(format!(
+                    "When the plan holds, run: temet-work review {id} approve\n\
+                     When it needs revision, run: temet-work review {id} block \"<point>\" ..."
+                )));
+                return parts;
+            }
             let round = under_review(issue);
             let mut parts = vec![Part::Whole(format!(
                 "Review the pull request for {id}: {title}. It is {source}.\n{to_review}",
@@ -1096,6 +1143,56 @@ fn role_parts(
         Role::Arbiter => {
             let review = matches!(issue.stage, crate::model::Stage::Arbitration { .. })
                 || issue.open_question().is_none();
+            if review && issue.in_pre_worktree_review() {
+                let stage_name = issue
+                    .active_review()
+                    .map_or("plan-review", |r| r.stage.as_str());
+                let source_line = issue
+                    .active_review()
+                    .and_then(|r| r.source_note.as_deref())
+                    .map_or_else(String::new, |n| format!("The plan's result note is {n}.\n"));
+                let mut parts = vec![
+                    Part::Whole(format!(
+                        "The plan review ({stage_name}) of {id} ({title}) is disputed, and your \
+                         ruling is final. It is {source}.\n{source_line}The plan's checks:\n",
+                        title = issue.title,
+                    )),
+                    checks(issue, false, &pointer),
+                ];
+                parts.extend(open_questions(issue));
+                parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
+                if let Some(points) = issue
+                    .active_review()
+                    .map(|r| &r.block_points)
+                    .filter(|p| !p.is_empty())
+                {
+                    parts.push(Part::Whole("The disputed points:\n".into()));
+                    parts.push(list(id, points, true, POINTS, &pointer));
+                }
+                parts.extend(passage_text(
+                    passages,
+                    &Passage::Review,
+                    format!(
+                        "{leave}\n{hold}\n",
+                        leave = leave_the_folder(reads),
+                        hold = hold_to_the_issue(id),
+                    ),
+                    Some(id),
+                ));
+                let questions = if issue.open_question().is_some() {
+                    format!("\n{}", rule_question_command(id))
+                } else {
+                    String::new()
+                };
+                parts.push(Part::Command(format!(
+                    "Then run, with one line per disputed point, in its order: temet-work rule \
+                     {id} \"1 upheld: <why>\" \"2 rejected: <why>\" ...\n\
+                     With no point upheld the plan passes; upheld points return to the revision \
+                     target and pass this review once its updated result is recorded, with no \
+                     further reviewer round.{questions}"
+                )));
+                return parts;
+            }
             let mut parts = if review {
                 vec![
                     Part::Whole(format!(
@@ -1120,7 +1217,14 @@ fn role_parts(
                 return parts;
             }
             parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
-            parts.extend(rounds(issue, &pointer));
+            if let Some(rev) = issue.active_review().filter(|r| r.seats.len() > 1) {
+                parts.push(Part::Whole(
+                    "The disputed points in reviewer order:\n".into(),
+                ));
+                parts.push(list(id, &rev.block_points, true, POINTS, &pointer));
+            } else {
+                parts.extend(rounds(issue, &pointer));
+            }
             parts.extend(passage_text(
                 passages,
                 &Passage::Review,
@@ -1850,6 +1954,16 @@ pub fn fixes_hearing(
         String::new()
     };
     let fix_these = || Part::Whole("Fix these, from the review or the checks:\n".into());
+    if issue.to_tell() == Some(Role::Refiner) {
+        return laid_out(vec![
+            Part::Whole(format!("Revise the plan for {id}. Address these points:\n")),
+            list(id, points, false, TO_FIX, &pointer),
+            Part::Command(format!(
+                "Then record the updated plan with temet-work note {id} --kind result - and run \
+                 temet-work plan {id} -"
+            )),
+        ]);
+    }
     if issue.fixing_in_review() {
         return laid_out(vec![
             Part::Whole(format!(
@@ -2139,6 +2253,31 @@ pub fn next_round_hearing(
     reads: &ReadersFolder,
 ) -> String {
     let id = &issue.id;
+    if issue.in_pre_worktree_review() {
+        let stage_name = issue
+            .active_review()
+            .map_or("plan-review", |r| r.stage.as_str());
+        let source_line = issue
+            .active_review()
+            .and_then(|r| r.source_note.as_deref())
+            .map_or_else(String::new, |n| format!("The plan's result note is {n}.\n"));
+        let mut parts = vec![Part::Whole(format!(
+            "Updated plan for {id} ({stage_name}, round {round}).\n{source_line}"
+        ))];
+        parts.push(Part::Whole("The plan's checks:\n".into()));
+        parts.push(checks(issue, false, &cut_pointer(id)));
+        parts.push(Part::Whole(format!(
+            "{leave}\n{hold}\n",
+            leave = leave_the_folder(reads),
+            hold = hold_to_the_issue(id),
+        )));
+        parts.extend(since_last(id, heard));
+        parts.push(Part::Command(format!(
+            "When the plan holds, run: temet-work review {id} approve\n\
+             When it needs revision, run: temet-work review {id} block \"<point>\" ..."
+        )));
+        return laid_out(parts);
+    }
     let mut parts = vec![Part::Whole(format!(
         "The author pushed fixes for {id}; this is review round {round}.\n\
          {to_review}",

@@ -158,14 +158,17 @@ place it alike, and `World::missing` asks for the start again once the machine h
 
 An issue's place is the name and kind of its stage in the project's flow and the round
 it is in. `World::place` reads it from the loop state and the project's current flow.
-A new or done issue has no place in the flow. Planning and merging each run in round 1.
-An issue waiting for an author is already at the author's stage, in round 1. A fix
-belongs to the round the author's next `ready` starts, which can be the same round
-after a failed check. Arbitration stays in the review stage and its current round.
-The events and stored issues keep the loop state, so replay uses the same mapping.
+A new or done issue has no place in the flow. Each stage starts in round 1.
+On revision the target and the stages after it get new executions. Earlier results
+survive. A review stage counts its own rounds towards arbitration separately from
+the execution number that distinguishes a new visit from an old one.
+The producer's stage is recorded before its completion can trigger placement.
+Events and stored issues retain the execution, seats, verdicts and result note
+references. Replay of older logs follows the rules in force in the log, including
+the switch at `LoopRulesChanged`.
 
 A machine's build slots (`slots` in the machine file's `[[machine]]`) cap how many issues
-have an author or a reviewer building there at once. They are in the log
+have an author or a code reviewer building there at once. They are in the log
 (`Event::MachineSet`), because a slot decides which issue is placed. An issue holds one slot,
 on the machine where its author or its unapproved reviewer runs, and gives it up when its
 step moves elsewhere or ends. `World::settle_slots` (`crates/core/src/placement.rs`) gives
@@ -197,8 +200,19 @@ its later start when reading and measuring that verdict. A pushed head clears th
 size to unread. The completed read checks the review and head again before applying its
 verdict, so an intervening push or verdict cannot apply a stale result.
 
-Review runs for at most three rounds before an arbiter
-rules. From an issue's second send-back to its author on (a review's block, a failed CI run, a
+A review between planning and the first worktree session runs in the readers
+folder. Each reviewer gets its own instructions and the completed plan's result
+note. All seats can start together. Every seat must approve before work proceeds.
+Planning, plan review and arbitration can run with open dependencies. They need
+no build slot, worktree, bug test, pull request or CI. Dependencies gate preparation
+and author start on every visit to the worktree stage.
+
+A revision below the stage's round limit goes to its `on_revise` target. A dispute
+or a block at the limit starts that stage's arbiter. A final FIX sends only the
+upheld points to the same target. The ruling stands through that fix, so the
+reviewers do not run again for it. A code change still waits for CI.
+
+From an issue's second send-back to its author on (a review's block, a failed CI run, a
 ruling or a person's overturn; never a conflict or a refused merge), its author steps up a
 ladder kept in the core (`crates/core/src/escalate.rs`): its effort, one step along its
 runtime's efforts up to `effort_cap`, then the agent its agent's `escalate_to` names, which
@@ -340,7 +354,7 @@ default) before the error came back, the turn counts as recovery and a new count
 error. A shorter turn counts toward the stop: the next reminder or the stop is still timed from
 the last reminder. The count also starts again when such a turn ends between turns, when the
 agent stops at a prompt or on a usage limit, when it ends, and when its issue stops
-waiting on it. A reviewer starts only once CI has passed on its round's change, so red CI goes
+waiting on it. A code reviewer starts only once CI has passed on its round's change, so red CI goes
 back to the author before any reviewer sees the round. A commit pushed to a pull request while
 its issue is in review, by the author answering a reviewer's point or by anyone else, keeps the
 round (`Event::PullHead`): CI is awaited on the new head as at the
@@ -349,9 +363,9 @@ is told what changed since the head it last heard of (`Issue::revised_from`); a 
 that is refused. CI failing on such a commit goes to the author as a fix, and the issue stays in
 review with the author waited on (`Issue::fixing_in_review`) until it pushes again; it counts
 as a send-back and steps the author up the ladder as one. A commit pushed after the approval,
-which the merge's read finds, takes the approval back in the same round. A reviewer
-whose approval is in is not waited on: it is not reminded, no other is started in its place, and it stays until the merge, so
-a reviewer still running when a later round comes hears that round once CI has passed on it. A refiner
+which the merge's read finds, takes the approval back in the same round. An approved seat gets no reminder or
+replacement. Each start, brief and verdict belongs to a particular execution and
+seat. An old reviewer cannot answer for its successor. A refiner
 stops once its plan is in and an arbiter once its ruling is in. The arbiter also stops when its
 issue goes back to the author by a failed check, a conflict, a refused merge, a person's
 overturn or a pull request a person closed, so a later arbitration on the issue starts a fresh
@@ -615,8 +629,8 @@ no text, such as the arbiter of a review stage that names none, is told the defa
 for that role, after a sentence saying so (`temet_work_core::flow::unnamed_role`).
 
 The first session stage with `checkout = "worktree"` gives the author stage its name.
-The refiner takes the first session stage before it. Review and arbitration share the
-first stage with reviewers after it. The first stage with `merge` names the merge.
+The refiner takes the first session stage before it. Each review and its arbiter
+use the stage that names the reviewers. The first stage with `merge` names the merge.
 A stage with `run` is a command. If a position has no stage in the file, an issue
 at that position takes its name from the default flow. This fallback affects the name
 only. For example, with an author stage and no review after it, the loop skips review.
@@ -1059,7 +1073,7 @@ its calls block, so the tracker part runs them on the daemon's pool, and it keep
 project's addresses from its first read so the loop never calls the program. The
 loop does no I/O, so a runtime whose program takes a call to make (`harness::Blocking`)
 has it made as work: `Harnesses::carry_out` answers a start with `Outcome::Later`, keeps
-the start in flight by issue and role, and `Harnesses::settled` turns the answer into the
+the start in flight by issue, role, execution and seat, and `Harnesses::settled` turns the answer into the
 same `Effect::Run`, or a problem, and frees the start either way. A bridged runner's feed
 is polled by a thread of the bridge's own every 250 ms, which wakes the runner part when
 there is news. `temet-work ext test` runs the conformance checks through the same bridge;

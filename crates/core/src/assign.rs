@@ -19,7 +19,11 @@ impl World {
             Stage::Working | Stage::Fixing { .. } => Some(Role::Author),
             Stage::InReview { .. } if issue.fixing_in_review() => Some(Role::Author),
             Stage::InReview { .. } | Stage::Arbitration { .. } if issue.review_ok => None,
-            Stage::InReview { .. } if issue.checks_ok != Some(true) => None,
+            Stage::InReview { .. }
+                if !issue.in_pre_worktree_review() && issue.checks_ok != Some(true) =>
+            {
+                None
+            }
             Stage::InReview { .. } => Some(Role::Reviewer),
             Stage::Arbitration { .. } => Some(Role::Arbiter),
             _ => None,
@@ -229,10 +233,21 @@ impl World {
         if !self.issues.contains_key(issue) || issue == from {
             return;
         }
+        let flow = self.issues[issue].flow.as_ref();
+        let stage = flow.map(|f| f.stage.clone());
+        let generation = flow.map(|f| f.generation);
+        let seat = flow
+            .and_then(|f| f.review.as_ref())
+            .filter(|_| role == Role::Reviewer)
+            .and_then(|r| {
+                self.next_unstarted_seat(issue, &[])
+                    .map(|(_, _, s)| s)
+                    .or_else(|| r.seats.iter().find(|s| !r.seat_done(s)).cloned())
+            });
         let had: Vec<AgentId> = self
             .agents
             .values()
-            .filter(|a| a.id != *agent && a.role == role && a.works_on(issue))
+            .filter(|a| a.id != *agent && a.role == role && a.works_on(issue) && a.seat == seat)
             .map(|a| a.id.clone())
             .collect();
         for id in &had {
@@ -240,6 +255,9 @@ impl World {
         }
         if let Some(a) = self.agents.get_mut(agent) {
             a.issue = Some(issue.clone());
+            a.stage = stage;
+            a.execution = generation;
+            a.seat.clone_from(&seat);
             a.moved_from = Some(from.clone());
             a.assigned_at = Some(self.applied);
             a.briefed = false;
@@ -247,6 +265,11 @@ impl World {
         if role == Role::Reviewer
             && let Some(i) = self.issues.get_mut(issue)
         {
+            if let Some(rev) = i.flow.as_mut().and_then(|f| f.review.as_mut())
+                && let Some(seat) = seat
+            {
+                rev.seat_state.entry(seat).or_default().told = false;
+            }
             i.told = false;
         }
         out.push(Effect::Brief {
@@ -306,7 +329,17 @@ impl World {
             && let Some(i) = self.issues.get_mut(issue)
             && matches!(i.stage, Stage::InReview { .. })
         {
-            i.told = true;
+            if let Some(rev) = i.flow.as_mut().and_then(|f| f.review.as_mut())
+                && let Some(seat) = a.seat.clone()
+            {
+                rev.seat_state.entry(seat).or_default().told = true;
+                i.told = rev
+                    .seats
+                    .iter()
+                    .all(|s| rev.seat_done(s) || rev.seat_told(s));
+            } else {
+                i.told = true;
+            }
         }
     }
 
@@ -347,7 +380,13 @@ impl World {
             &self.reads_of(a),
             &self.pulled(i),
             &brief::Rules {
-                own: &self.brief_notes_on(&i.id, &self.repos_of(i), a.role),
+                own: &self.brief_notes_for_stage(
+                    &i.id,
+                    &self.repos_of(i),
+                    a.role,
+                    a.stage.as_deref(),
+                    a.seat.as_deref(),
+                ),
                 kept: &self.rules_for(&i.id, &a.group),
                 heard: &self
                     .brief_notes_for(&i.id, a.role)

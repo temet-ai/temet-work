@@ -225,7 +225,7 @@ impl World {
         let Stage::InReview { round } = issue.stage else {
             return None;
         };
-        if issue.review_ok || issue.review_waived {
+        if issue.review_ok || issue.review_waived || issue.in_pre_worktree_review() {
             return None;
         }
         issue.plan.as_ref()?.bug_test.as_ref()?;

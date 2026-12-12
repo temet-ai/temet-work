@@ -459,6 +459,339 @@ fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_s
         review.contains("You review one pull request. The plan that passed plan review"),
         "{review}"
     );
+
+    default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_for_both_approvals();
+    review_rounds_and_on_revise_validation_and_defaults();
+}
+
+/// Default flow plan-review starts both reviewers in the readers folder with their own
+/// instructions and the completed plan result note, and advances only after both approve.
+fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_for_both_approvals() {
+    use crate::command::Command;
+    use crate::event::Verdict;
+    use crate::model::{Check, FolderKind, Plan};
+
+    let twelve = IssueId::new("ankh", "12");
+    let watch_group = GroupId::new("watch");
+    let f1 = FolderId::new("f1");
+    let mut w = watch_in(
+        None,
+        FolderKind::Worktree {
+            checkout: "/srv/ankh/repo".into(),
+        },
+    );
+    w.readers = Some(std::path::PathBuf::from("/srv/readers"));
+    w.apply(&Event::LoopRulesChanged);
+    let synced = w.apply(&Event::IssueSynced {
+        issue: twelve.clone(),
+        title: "Light the watch lanterns".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: vec![],
+        order: 12,
+        from_outside: false,
+        closed: false,
+    });
+    assert_eq!(started(&synced), [Role::Refiner]);
+
+    let refiner = AgentId::new("refiner-1");
+    w.apply(&Event::AgentStarted {
+        agent: refiner.clone(),
+        group: watch_group.clone(),
+        role: Role::Refiner,
+        issue: Some(twelve.clone()),
+        machine: MachineId::new(crate::world::LOCAL),
+        folder: None,
+        fresh: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session_id: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+    });
+
+    let result_id = "01950000-0000-7000-8000-000000000012";
+    let note_cmd = Command::Note {
+        issue: twelve.clone(),
+        id: result_id.into(),
+        kind: "result".into(),
+        text: "Plan for ankh-morpork/watch#12: wire the brass lantern switch.".into(),
+        replaces: None,
+        step: None,
+    };
+    for e in w.events(Some(&refiner), &note_cmd).expect("result note") {
+        w.apply(&e);
+    }
+
+    let plan_cmd = Command::Plan {
+        issue: twelve.clone(),
+        plan: Plan {
+            checks: vec![Check {
+                done_when: "the brass lantern lights at dusk".into(),
+                proven_by: "cargo test lantern_dusk".into(),
+                state: None,
+            }],
+            bug_test: Some("cargo test lantern_dusk".into()),
+            ..Plan::default()
+        },
+    };
+    let plan_events = w.events(Some(&refiner), &plan_cmd).expect("plan accepted");
+    let plan_effects: Vec<Effect> = plan_events.iter().flat_map(|e| w.apply(e)).collect();
+
+    let reviewer_starts = plan_effects
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Reviewer,
+                    issue,
+                    folder: None,
+                    ..
+                } if *issue == twelve
+            )
+        })
+        .count();
+    assert_eq!(reviewer_starts, 2, "{plan_effects:?}");
+    assert!(
+        !plan_effects.iter().any(|e| matches!(
+            e,
+            Effect::Prepare { .. }
+                | Effect::RunBugTest { .. }
+                | Effect::StartAgent {
+                    role: Role::Author,
+                    ..
+                }
+        )),
+        "{plan_effects:?}"
+    );
+    assert!(w.issues[&twelve].pulls.is_empty());
+    assert!(w.issues[&twelve].checks_ok.is_none());
+    assert!(!w.slot_holders.contains_key(&twelve));
+    assert_eq!(w.issues[&twelve].stage, IssueStage::InReview { round: 1 });
+
+    let readers_dir = w.readers_folder(&ankh(), &MachineId::new(crate::world::LOCAL));
+    let l1 = w
+        .launch(&watch_group, Role::Reviewer, &twelve, None)
+        .expect("first reviewer launch");
+    assert_eq!(l1.brief.folder, readers_dir);
+    assert!(
+        l1.brief
+            .task
+            .contains("plan-specialist reviews the same plan"),
+        "{}",
+        l1.brief.task
+    );
+    assert!(l1.brief.task.contains(result_id), "{}", l1.brief.task);
+    assert!(
+        l1.brief.task.contains("wire the brass lantern switch"),
+        "{}",
+        l1.brief.task
+    );
+    assert!(
+        !l1.brief.task.contains("temet-work pull"),
+        "{}",
+        l1.brief.task
+    );
+    let r1 = l1.agent.clone();
+    w.apply(&Event::AgentStarted {
+        agent: r1.clone(),
+        group: watch_group.clone(),
+        role: Role::Reviewer,
+        issue: Some(twelve.clone()),
+        machine: l1.machine.clone(),
+        folder: None,
+        fresh: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session_id: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+    });
+
+    let l2 = w
+        .launch(&watch_group, Role::Reviewer, &twelve, None)
+        .expect("second reviewer launch");
+    assert_ne!(l2.agent, r1);
+    assert_eq!(l2.brief.folder, readers_dir);
+    assert!(
+        l2.brief
+            .task
+            .contains("plan-architect reviews the same plan"),
+        "{}",
+        l2.brief.task
+    );
+    assert!(l2.brief.task.contains(result_id), "{}", l2.brief.task);
+    let r2 = l2.agent.clone();
+    w.apply(&Event::AgentStarted {
+        agent: r2.clone(),
+        group: watch_group.clone(),
+        role: Role::Reviewer,
+        issue: Some(twelve.clone()),
+        machine: l2.machine.clone(),
+        folder: None,
+        fresh: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session_id: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+    });
+
+    assert_eq!(
+        w.missing()
+            .start
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Reviewer,
+                    ..
+                } | Effect::StartReview { .. }
+            ))
+            .count(),
+        0
+    );
+
+    let approve = Command::Review {
+        issue: twelve.clone(),
+        verdict: Verdict::Approve,
+        failed: Vec::new(),
+        open: Vec::new(),
+    };
+    let first_events = w.events(Some(&r1), &approve).expect("seat 1 approves");
+    let first_effects: Vec<Effect> = first_events.iter().flat_map(|e| w.apply(e)).collect();
+    assert_eq!(w.issues[&twelve].stage, IssueStage::InReview { round: 1 });
+    assert!(
+        !first_effects.iter().any(|e| matches!(
+            e,
+            Effect::Prepare { .. }
+                | Effect::StartAgent {
+                    role: Role::Author,
+                    ..
+                }
+        )),
+        "{first_effects:?}"
+    );
+    assert!(w.events(Some(&r1), &approve).is_err());
+
+    let second_events = w.events(Some(&r2), &approve).expect("seat 2 approves");
+    let second_effects: Vec<Effect> = second_events.iter().flat_map(|e| w.apply(e)).collect();
+    assert_eq!(
+        second_effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Prepare { issue, folder } if *issue == twelve && *folder == f1))
+            .count(),
+        1,
+        "{second_effects:?}"
+    );
+    let after_prepare = w.apply(&Event::FolderPrepared {
+        folder: f1.clone(),
+        issue: twelve.clone(),
+        commit: None,
+    });
+    assert_eq!(
+        after_prepare
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Author,
+                    issue,
+                    folder: Some(f),
+                    ..
+                } if *issue == twelve && *f == f1
+            ))
+            .count(),
+        1,
+        "{after_prepare:?}"
+    );
+    assert_eq!(w.issues[&twelve].stage, IssueStage::Working);
+}
+
+/// Validates per-stage rounds and on_revise parsing, explicit earlier-stage targets and diagnostics.
+fn review_rounds_and_on_revise_validation_and_defaults() {
+    let valid_earlier_review = r#"
+[[stage]]
+name = "draft"
+brief = "Draft the plan."
+
+[[stage]]
+name = "plan-check"
+reviewers = ["vimes"]
+rounds = 2
+
+[[stage]]
+name = "build"
+checkout = "worktree"
+
+[[stage]]
+name = "code-check"
+reviewers = ["vimes"]
+rounds = 3
+on_revise = "plan-check"
+
+[[stage]]
+name = "land"
+merge = "squash"
+"#;
+    let parsed = parse(valid_earlier_review).expect("valid explicit review target");
+    assert!(parsed.unread.is_empty());
+
+    let invalid_cases = [
+        (
+            "zero rounds",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\nrounds = 0\n",
+        ),
+        (
+            "negative rounds",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\nrounds = -1\n",
+        ),
+        (
+            "overflow rounds",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\nrounds = 256\n",
+        ),
+        (
+            "text rounds",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\nrounds = '2'\n",
+        ),
+        (
+            "empty on_revise",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\non_revise = ''\n",
+        ),
+        (
+            "unknown on_revise",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\non_revise = 'nope'\n",
+        ),
+        (
+            "self on_revise",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\non_revise = 'r'\n",
+        ),
+        (
+            "forward on_revise",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\non_revise = 'build'\n[[stage]]\nname = 'build'\ncheckout = 'worktree'\n",
+        ),
+        (
+            "ambiguous on_revise",
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\non_revise = 'plan'\n",
+        ),
+    ];
+    for (case, text) in invalid_cases {
+        assert!(parse(text).is_err(), "{case}: {text}");
+        let w = watch(Some(&[(FILE.into(), text.into())]));
+        assert!(
+            !w.project_file_problems().is_empty(),
+            "{case}: expected flow diagnostic"
+        );
+    }
 }
 
 #[test]

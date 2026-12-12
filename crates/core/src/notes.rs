@@ -99,8 +99,8 @@ impl World {
                 None => return Err(format!("{issue} has no note {r} to replace")),
             }
         }
-        let (stage, session) = match by {
-            None => (None, None),
+        let (stage, round, session) = match by {
+            None => (None, (i.round > 0).then_some(i.round), None),
             Some(by) => {
                 let Some(agent) = self.agents.get(by) else {
                     return Err(format!(
@@ -122,6 +122,9 @@ impl World {
                          on the issue you work on"
                     ));
                 }
+                if kind == NoteKind::Result && !self.agent_is_active_for_stage(agent, i) {
+                    return Err(format!("{by} no longer runs the current stage of {issue}"));
+                }
                 if let Some(same) = self
                     .notes
                     .values()
@@ -133,8 +136,14 @@ impl World {
                         same.id
                     ));
                 }
+                let stage_round = agent
+                    .stage
+                    .as_deref()
+                    .and_then(|s| i.flow.as_ref()?.stage_rounds.get(s).copied())
+                    .or_else(|| (i.round > 0).then_some(i.round));
                 (
                     Some(Step::of(agent.role).name().to_string()),
+                    stage_round,
                     agent.session_id.clone(),
                 )
             }
@@ -145,7 +154,7 @@ impl World {
             kind,
             by: by.cloned(),
             stage,
-            round: (i.round > 0).then_some(i.round),
+            round,
             step: step.or_else(|| by.and_then(|a| self.agent_step(issue, a))),
             session,
             heads: i.heads.clone(),
@@ -185,6 +194,27 @@ impl World {
         out
     }
 
+    /// The latest result note written by an eligible producer agent for `issue` and `role`
+    /// in the current stage execution, ignoring findings, handoffs and other roles' notes.
+    pub fn producer_result_note(
+        &self,
+        issue: &IssueId,
+        by: Option<&AgentId>,
+        role: Role,
+        generation: Option<u32>,
+    ) -> Option<&Note> {
+        self.notes_on(issue).into_iter().rev().find(|note| {
+            note.kind == NoteKind::Result
+                && note.role() == Some(role)
+                && by.is_none_or(|sender| note.by.as_ref() == Some(sender))
+                && note
+                    .by
+                    .as_ref()
+                    .and_then(|id| self.agents.get(id))
+                    .is_some_and(|agent| agent.execution == generation && !self.before_move(agent))
+        })
+    }
+
     /// The notes on `issue` that a fresh agent of `role` there starts with: the
     /// latest `handoff` of its role, then the notes of the roles it judges or
     /// follows, oldest first.
@@ -195,8 +225,19 @@ impl World {
             .rev()
             .find(|n| n.kind == NoteKind::Handoff && n.role() == Some(role))
             .copied();
+        let pre_worktree = self
+            .issues
+            .get(issue)
+            .is_some_and(crate::model::Issue::in_pre_worktree_review);
+        let source_note = self
+            .issues
+            .get(issue)
+            .and_then(|i| i.active_review())
+            .and_then(|r| r.source_note.as_deref());
         let read: &[Role] = match role {
+            Role::Reviewer if pre_worktree => &[Role::Refiner],
             Role::Reviewer => &[Role::Author],
+            Role::Arbiter if pre_worktree => &[Role::Refiner, Role::Reviewer],
             Role::Arbiter => &[Role::Author, Role::Reviewer],
             Role::Refiner => &[Role::Refiner],
             Role::Author | Role::Investigator | Role::Analyst => &[],
@@ -205,7 +246,14 @@ impl World {
             .into_iter()
             .chain(on.into_iter().filter(|n| {
                 Some(n.id.as_str()) != handoff.map(|h| h.id.as_str())
-                    && n.role().is_some_and(|r| read.contains(&r))
+                    && if n.kind == NoteKind::Result
+                        && ((pre_worktree && n.role() == Some(Role::Refiner))
+                            || (source_note.is_some() && n.role() == Some(Role::Author)))
+                    {
+                        source_note == Some(n.id.as_str())
+                    } else {
+                        n.role().is_some_and(|r| read.contains(&r))
+                    }
             }))
             .collect()
     }

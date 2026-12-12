@@ -299,6 +299,46 @@ fn two_daemons_each_work_their_own_issues_and_apply_each_others_events_once() {
             .agents
             .contains_key(&AgentId::new("refiner-carrot-1"))
     );
+    let by = AgentId::new("refiner-vimes-1");
+    for cmd in [
+        temet_work_core::Command::Note {
+            issue: issue("1"),
+            id: "01950000-0000-7000-8000-000000000832".into(),
+            kind: "result".into(),
+            text: "Check Gaspode's lamp at dusk.".into(),
+            replaces: None,
+            step: None,
+        },
+        temet_work_core::Command::Plan {
+            issue: issue("1"),
+            plan: temet_work_core::model::Plan {
+                checks: vec![temet_work_core::model::Check::new(
+                    "the lamp lights",
+                    "look at dusk",
+                )],
+                ..Default::default()
+            },
+        },
+    ] {
+        for event in vimes.host.world().events(Some(&by), &cmd).unwrap() {
+            vimes.host.handle(NOW + 3, event).unwrap();
+        }
+    }
+    vimes.commit().unwrap();
+    carrot.follow(from);
+    let pending =
+        |world: &World| {
+            world.missing().start.iter().filter(|e| matches!(e,
+            Effect::StartAgent {issue: id, role: Role::Reviewer, ..} if *id == issue("1")
+        ) && world.acts_on(e)).count()
+        };
+    assert_eq!(pending(vimes.host.world()), 2);
+    assert_eq!(pending(carrot.host.world()), 0);
+    fake.advance(store::LEASE_MS + 1);
+    carrot.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    carrot.turn();
+    assert_eq!(pending(carrot.host.world()), 2);
 }
 
 fn a_daemon_whose_renewals_stop_pauses_and_goes_on_after_the_next() {

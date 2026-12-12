@@ -635,7 +635,7 @@ pub struct Harnesses {
     /// The starts whose program is being made away from the loop, by
     /// [`starting_key`]. A start offered again while its program is made starts
     /// nothing more; the entry goes when the work comes back, whatever it brought.
-    starting: std::collections::BTreeSet<String>,
+    starting: std::collections::BTreeSet<Starting>,
 }
 
 /// Fresh session ids, as random version 4 UUIDs, each made from the SHA-256 of
@@ -1206,11 +1206,71 @@ impl Part for Harnesses {
             _ => return Outcome::NotMine,
         };
         let launch = manual.clone().or_else(|| match issue {
+            Some(issue) if role == Role::Reviewer => {
+                if let Some(rev) = world.issues.get(issue).and_then(|i| i.active_review()) {
+                    let in_flight: Vec<&str> = self
+                        .starting
+                        .iter()
+                        .filter_map(|(key, generation)| match key {
+                            temet_work_core::admission::Key::Seat {
+                                issue: id,
+                                role: Role::Reviewer,
+                                stage,
+                                seat,
+                            } if id == issue
+                                && stage == &rev.stage
+                                && *generation == Some(rev.generation) =>
+                            {
+                                seat.as_deref()
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let (stage, _, seat) = world.next_unstarted_seat(issue, &in_flight)?;
+                    let extra = self
+                        .starting
+                        .iter()
+                        .filter(|(key, _)| {
+                            matches!(
+                                key,
+                                temet_work_core::admission::Key::Seat {
+                                    role: Role::Reviewer,
+                                    ..
+                                } | temet_work_core::admission::Key::Issue {
+                                    role: Role::Reviewer,
+                                    ..
+                                }
+                            )
+                        })
+                        .count() as u64;
+                    world.launch_for(
+                        &group,
+                        role,
+                        issue,
+                        folder,
+                        Some(&stage),
+                        Some(&seat),
+                        extra,
+                    )
+                } else {
+                    world.launch(&group, role, issue, folder)
+                }
+            }
             Some(issue) => world.launch(&group, role, issue, folder),
             None if role == Role::Analyst => world.launch_analyst(&group),
             None => world.launch_investigator(&group),
         });
         let Some(launch) = launch else {
+            if role == Role::Reviewer
+                && let Some(issue) = issue
+                && world
+                    .issues
+                    .get(issue)
+                    .and_then(|i| i.active_review())
+                    .is_some()
+            {
+                return Outcome::done();
+            }
             return Outcome::Failed(match issue {
                 Some(issue) => {
                     format!("cannot start a {} on {issue}: it is not known", role.name())
@@ -1299,24 +1359,31 @@ impl Part for Harnesses {
 /// What the work that makes a [`Blocking`] runtime's program brings back.
 struct Made {
     /// The start it was for ([`starting_key`]).
-    key: String,
+    key: Starting,
     /// The run, or why there is none.
     made: Result<Effect, String>,
 }
 
-/// The start a launch is: its issue's role, or its group's investigator.
-fn starting_key(launch: &temet_work_core::launch::Launch) -> String {
-    match &launch.brief.issue {
-        Some(issue) => format!("{issue} {}", launch.brief.role.name()),
-        None => format!("{} {}", launch.group, launch.brief.role.name()),
-    }
+type Starting = (temet_work_core::admission::Key, Option<u32>);
+
+fn starting_key(launch: &temet_work_core::launch::Launch) -> Starting {
+    (
+        temet_work_core::admission::Key::for_launch(launch),
+        launch.execution,
+    )
 }
 
-/// The agent a launch starts, in words: `watch#12's author`.
+/// The agent a launch starts, in words: `watch#12's author` or `watch#12's reviewer (plan-review/plan-architect)`.
 fn starting_what(launch: &temet_work_core::launch::Launch) -> String {
-    match &launch.brief.issue {
-        Some(issue) => format!("{issue}'s {}", launch.brief.role.name()),
-        None => format!("{}'s {}", launch.group, launch.brief.role.name()),
+    match (&launch.brief.issue, &launch.stage, &launch.seat) {
+        (Some(issue), Some(stage), Some(seat)) => {
+            format!("{issue}'s {} ({stage}/{seat})", launch.brief.role.name())
+        }
+        (Some(issue), Some(stage), None) => {
+            format!("{issue}'s {} ({stage})", launch.brief.role.name())
+        }
+        (Some(issue), None, _) => format!("{issue}'s {}", launch.brief.role.name()),
+        (None, _, _) => format!("{}'s {}", launch.group, launch.brief.role.name()),
     }
 }
 
@@ -2888,6 +2955,68 @@ mod tests {
             part.carry_out(&start(Role::Author, "1"), &world, 0),
             Outcome::Later { .. }
         ));
+
+        let mut staged = world_with_issue();
+        use temet_work_core::model::{FlowState, ReviewState, Stage};
+        let item = staged.issues.get_mut(&IssueId::new("ankh", "1")).unwrap();
+        item.stage = Stage::InReview { round: 1 };
+        item.round = 1;
+        item.flow = Some(FlowState {
+            stage: "plan-review".into(),
+            generation: 2,
+            review: Some(ReviewState {
+                stage: "plan-review".into(),
+                generation: 2,
+                round: 1,
+                pre_worktree: true,
+                seats: vec!["plan-architect".into(), "plan-specialist".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let (mut seats_part, seats_n) = away(false);
+        let Outcome::Later { work: w1, .. } =
+            seats_part.carry_out(&start(Role::Reviewer, "1"), &staged, 0)
+        else {
+            panic!("first reviewer seat must start");
+        };
+        let Outcome::Later { work: w2, .. } =
+            seats_part.carry_out(&start(Role::Reviewer, "1"), &staged, 0)
+        else {
+            panic!("second reviewer seat must not be suppressed by role deduplication");
+        };
+        let third = seats_part.carry_out(&start(Role::Reviewer, "1"), &staged, 0);
+        assert!(
+            matches!(&third, Outcome::Done { events, effects } if events.is_empty() && effects.is_empty()),
+            "third start while both seats are in flight is suppressed: {third:?}"
+        );
+        let Outcome::Done { effects: e1, .. } = seats_part.settled(w1.wait(), &staged, 0) else {
+            panic!("seat 1 settled");
+        };
+        let Outcome::Done { effects: e2, .. } = seats_part.settled(w2.wait(), &staged, 0) else {
+            panic!("seat 2 settled");
+        };
+        assert_eq!(asked(&seats_n), 2);
+        let (l1, l2) = match (&e1[..], &e2[..]) {
+            ([Effect::Run { launch: a, .. }], [Effect::Run { launch: b, .. }]) => (a, b),
+            other => panic!("expected two Run effects: {other:?}"),
+        };
+        assert_ne!(l1.agent, l2.agent);
+        assert_eq!(l1.stage.as_deref(), Some("plan-review"));
+        assert_eq!(l2.stage.as_deref(), Some("plan-review"));
+        assert_ne!(l1.seat, l2.seat);
+
+        let (mut fail_part, _) = away(true);
+        let Outcome::Later { work: wf, .. } =
+            fail_part.carry_out(&start(Role::Reviewer, "1"), &staged, 0)
+        else {
+            panic!("failing seat start");
+        };
+        let failed = fail_part.settled(wf.wait(), &staged, 0);
+        assert!(
+            matches!(&failed, Outcome::Failed(why) if why.contains("plan-review/plan-architect")),
+            "failure must name stage and seat: {failed:?}"
+        );
     }
 
     #[test]

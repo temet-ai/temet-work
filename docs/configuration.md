@@ -369,7 +369,7 @@ how = "merge"  # how a pull request merges: squash, merge or rebase
 | `[checkout] setup` | Run in each worktree, or the main folder, before an author starts there ("Where authors work", below) | Nothing runs |
 | `[merge] how` | How the code host merges a pull request: `squash`, `merge` or `rebase` | `squash` |
 | `[merge] by` | Who merges an approved pull request whose checks pass: `daemon`, or `person`, who merges it on the code host ("CI and merging", below) | `daemon` |
-| `[review] rounds` | Nothing: a reviewer's block goes to the arbiter at once. A file that still gives it loads, with one problem line saying it is ignored | |
+| `[review] rounds` | Ignored with a problem line. Set `rounds` on each review stage in `.temet/flow.toml` | |
 | `[investigate] focus` | Added to each investigator's brief under the project's name | Nothing added |
 | `[briefs] ROLE` | The file whose text is added to that role's brief, for `investigator`; `refiner`, `author`, `reviewer` and `arbiter` take their text from the stage file `.temet/flow.toml` instead, and theirs is read but added to no brief | Nothing added |
 | `[[milestone]]` | `name`, and `[milestone.checks]` and `[milestone.merge]` for that milestone's issues | The project's values |
@@ -956,8 +956,8 @@ out. It does only the stages in `does`:
 |---|---|
 | `refine` | Takes new issues, `refining_at_once` at a time, and starts a refiner on each to write its plan |
 | `author` | Starts an author on a ready issue once a folder is free, and from then on holds the issue |
-| `review` | Starts the reviewer of each round |
-| `arbitrate` | Starts the arbiter when a reviewer's block names a check of the plan that does not hold, and when an agent asks it a question with `temet-work arbitrate` |
+| `review` | Starts each reviewer named by the current stage |
+| `arbitrate` | Starts the arbiter on a dispute or a block at the stage’s round limit, and when an agent asks it a question with `temet-work arbitrate` |
 | `investigate` | Starts an investigator when its queue runs short, which reads the projects and files issues |
 | `analyse` | Starts an analyst once every `analyse_every` days and when a score group's main score falls below its interval, while `analyst_budget` is above 0; it reads the scores and offers one change to try (see "Analyses" below) |
 
@@ -974,6 +974,37 @@ group that does that stage for the same project.
 An issue whose next stage no group does waits, and `temet-work status` and `temet-work
 issue` say so, such as `no group authors rota's Next issues`, or `no group refines rota's
 issues with no milestone` for an issue with no milestone.
+
+### Review stages
+
+Put a review between the plan and the first session with `checkout = "worktree"`
+to review the plan. For example, after a session named `plan`:
+
+```toml
+[[stage]]
+name = "plan-review"
+reviewers = ["plan-architect", "plan-specialist"]
+rounds = 2
+on_revise = "plan"
+```
+
+The two reviewers start together in the readers folder. Each reads its own
+instructions and the plan's result note. Both must approve. Dependencies can
+stay open through planning, review and arbitration. They must close before the
+daemon prepares the author's folder or starts the author, including after a
+revision. Omit the stage to go straight from planning to implementation.
+
+Each review stage has its own `rounds` limit, an integer from 1 to 255. It
+defaults to 1. In the example the first REVISE returns to `plan`. A block in
+the second round or a dispute in either round starts the arbiter. Without an
+`arbiter` name the arbiter gets the default instructions.
+
+By default `on_revise` selects the preceding session. It can name any
+unambiguous earlier stage, including another review. An invalid limit or
+target produces a flow diagnostic in Problems. Returning to an earlier stage
+invalidates its result and all later results and approvals. A final FIX sends
+only the upheld points to that target. Once the fix is complete, the ruling
+stands without another round of that review. Code still has to pass CI.
 
 A stage in `.temet/flow.toml` can set `model` and `effort` for its agents:
 
@@ -1184,7 +1215,7 @@ its replays may spend (`docs/settings.md`).
 
 With `[checks] ci` set to true, temet-work reads the project's CI results from the code host.
 After CI and review pass, the daemon runs the merge stage's `check` if configured, then
-merges the pull request as `[merge] how` specifies. Each review round's reviewer starts once CI has
+merges the pull request as `[merge] how` specifies. Each code review starts once CI has
 passed on that round's change; red CI sends the issue back to its author in the same round, and
 no reviewer sees that change. With `ci = false` the project has no CI, its reviewer starts once
 the daemon has read the pull request from the code host, and the reviewer runs the plan's checks.
@@ -2018,7 +2049,7 @@ id = "local"  # a machine: local for this one, or the machine of a [[project.che
 slots = 2  # the most issues whose author or reviewer builds there at once; the others wait; no limit when left out
 ```
 
-Authors and reviewers count, since both run the project's checks. Refiners, arbiters and
+Authors and code reviewers count. Plan reviewers, refiners, arbiters and
 investigators only read, and take no slot. An issue holds one slot, on the machine where the
 agent that builds for it runs:
 

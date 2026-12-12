@@ -345,6 +345,9 @@ impl World {
                 .and_then(|f| self.folders.get(f))
                 .map(|f| f.machine.clone());
         }
+        if issue.in_pre_worktree_review() {
+            return None;
+        }
         match issue.stage {
             Stage::Working | Stage::Fixing { .. } => issue
                 .folder

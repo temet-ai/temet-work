@@ -339,6 +339,71 @@ pub enum Event {
         /// The account and its folder.
         account: crate::model::AgentAccount,
     },
+    /// An agent just started ([`Event::AgentStarted`], in the same batch) belongs
+    /// to a flow stage execution and optional reviewer seat.
+    AgentStage {
+        /// The agent.
+        agent: AgentId,
+        /// The flow stage name.
+        stage: String,
+        /// The stage execution generation.
+        execution: u32,
+        /// The reviewer seat name, for a reviewer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<String>,
+    },
+    /// Binds a session's result to its execution before completion.
+    StageEntered {
+        /// The issue.
+        issue: IssueId,
+        /// The producing session.
+        stage: String,
+        /// The result the following reviewers read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_note: Option<String>,
+    },
+    /// A reviewer seat recorded its verdict for a named review stage execution.
+    SeatReviewRecorded {
+        /// The issue.
+        issue: IssueId,
+        /// The review stage name.
+        stage: String,
+        /// The review execution generation.
+        generation: u32,
+        /// The review round.
+        round: u8,
+        /// The reviewer seat name.
+        seat: String,
+        /// The reviewer agent that submitted the verdict; none for a person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentId>,
+        /// The verdict.
+        verdict: Verdict,
+        /// Failed plan check numbers (1-based).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<usize>,
+        /// Prior round points kept open.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open: Vec<usize>,
+        /// Whether arbitration was explicitly disputed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dispute: bool,
+    },
+    /// A running seat or stage agent heard its current stage message.
+    StageTold {
+        /// The issue.
+        issue: IssueId,
+        /// The stage name.
+        stage: String,
+        /// The stage execution generation.
+        generation: u32,
+        /// The reviewer seat name, when targeting a reviewer seat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<String>,
+        /// The applied event count when the message was built.
+        #[serde(default)]
+        upto: u64,
+    },
     /// The machine file declares an account, or changed one: a sign-in of
     /// `runtime` kept in `folder` on `machine` ([`crate::model::AccountFolder`]).
     AccountSet {
@@ -1479,6 +1544,10 @@ kinds!(
     MilestoneSynced,
     AgentStarted,
     AgentAccount,
+    AgentStage,
+    StageEntered,
+    SeatReviewRecorded,
+    StageTold,
     AccountSet,
     AccountRemoved,
     AgentVariant,

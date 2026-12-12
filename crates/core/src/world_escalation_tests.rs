@@ -349,6 +349,53 @@ fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_the
     a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder();
     a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to();
     a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent();
+
+    let mut run = refining(climber());
+    run.apply(Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("ankh")),
+        role: None,
+        key: crate::flow::FLOW_SETTING.into(),
+        value: Value::Text(crate::flow::DEFAULT_FLOW.replace("rounds = 1", "rounds = 3")),
+        by: "person".into(),
+    });
+    run.command("refiner-1", &plan(&[])).unwrap();
+    for name in ["reviewer-1", "reviewer-2"] {
+        let mut start = run
+            .log
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    Event::AgentStarted {
+                        role: Role::Refiner,
+                        ..
+                    }
+                )
+            })
+            .unwrap()
+            .clone();
+        if let Event::AgentStarted { agent, role, .. } = &mut start {
+            *agent = AgentId::new(name);
+            *role = Role::Reviewer;
+        }
+        run.apply(start);
+        run.command(
+            name,
+            &Command::Review {
+                issue: watch44(),
+                verdict: Verdict::Approve,
+                failed: vec![],
+                open: vec![],
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(run.w.issues[&watch44()].send_backs, 0);
+    run.start_author();
+    run.block();
+    assert!(run.w.issues[&watch44()].escalations.is_empty());
+    run.block();
+    assert_eq!(run.w.issues[&watch44()].escalations.len(), 1);
 }
 
 #[test]

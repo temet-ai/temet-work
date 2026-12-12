@@ -869,7 +869,7 @@ pub struct Runners {
     /// Actual delivery failures cannot be retried by a terminal update.
     send_failures: BTreeMap<String, SendFailure>,
     /// The last start that failed on each runner and machine.
-    start_failed: BTreeMap<(usize, Option<String>), Failure>,
+    start_failed: BTreeMap<(usize, Option<String>, Option<String>), Failure>,
     /// The last number given to a message or a read.
     serial: u64,
     /// When `due` last ran: a start or stop the loop asks for is timed by it,
@@ -1548,8 +1548,8 @@ impl Runners {
                 f.next(base)
             )
         };
-        self.start_failed.iter().map(move |((runner, machine), f)| {
-            describe(format!("start via {} on {}", self.adapters[*runner].id, machine.as_deref().unwrap_or("this machine")), f, START_AGAIN_MS)
+        self.start_failed.iter().map(move |((runner, machine, seat), f)| {
+            describe(format!("start via {} on {}{}", self.adapters[*runner].id, machine.as_deref().unwrap_or("this machine"), seat.as_deref().unwrap_or_default()), f, START_AGAIN_MS)
         })
         .chain(self.unprepared.iter().map(move |((folder, issue), f)| {
             describe(format!("prepare {folder} for {issue}"), f, PREPARE_AGAIN_MS)
@@ -1763,10 +1763,13 @@ impl Runners {
                 continue;
             };
             if let Some(issue) = &m.issue
-                && world
-                    .agents
-                    .get(&AgentId::new(m.agent.clone()))
-                    .is_some_and(|a| !a.works_on(issue))
+                && let Some(a) = world.agents.get(&AgentId::new(m.agent.clone()))
+                && (!a.works_on(issue)
+                    || ((m.tells || m.hears.is_some() || m.briefs)
+                        && world
+                            .issues
+                            .get(issue)
+                            .is_some_and(|i| !world.agent_is_active_for_stage(a, i))))
             {
                 continue;
             }
@@ -2203,7 +2206,13 @@ impl Runners {
         };
         let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
         let place = machine.clone().unwrap_or_else(|| "this machine".into());
-        if let Some(f) = self.start_failed.get(&(chosen, machine.clone()))
+        let seat = launch.stage.as_ref().map(|_| {
+            format!(
+                " for {}",
+                temet_work_core::admission::Key::for_launch(launch)
+            )
+        });
+        if let Some(f) = self.start_failed.get(&(chosen, machine.clone(), seat))
             && self.due_ms < f.next(START_AGAIN_MS)
         {
             return Outcome::Failed(format!(
@@ -2493,6 +2502,16 @@ impl Runners {
             agent: launch.agent.clone(),
             account,
         });
+        let stage = launch
+            .stage
+            .as_ref()
+            .zip(launch.execution)
+            .map(|(stage, execution)| Event::AgentStage {
+                agent: launch.agent.clone(),
+                stage: stage.clone(),
+                execution,
+                seat: launch.seat.clone(),
+            });
         let variant = launch.variant.as_ref().map(|v| Event::AgentVariant {
             agent: launch.agent.clone(),
             variant: temet_work_core::variants::VariantUsed::of(v),
@@ -2503,6 +2522,7 @@ impl Runners {
                     agent: launch.agent.clone(),
                 }))
                 .chain(under)
+                .chain(stage)
                 .chain(variant)
                 .chain(not_resumed)
                 .chain([Event::LaunchPending {
@@ -2560,6 +2580,18 @@ impl Runners {
             .agents
             .get(&id)
             .is_some_and(|a| a.state == AgentState::Ended);
+        let seat = world.agents.get(&id).and_then(|a| {
+            Some(format!(
+                " for {}",
+                temet_work_core::admission::Key::Seat {
+                    issue: a.issue.clone()?,
+                    role: a.role,
+                    stage: a.stage.clone()?,
+                    seat: a.seat.clone(),
+                }
+            ))
+        });
+        let key = (runner, machine.clone(), seat);
         let result = match result {
             Err(NotUp { sent: true, .. }) if self.terminals.contains_key(&agent) => {
                 Ok(self.terminals[&agent].1.clone())
@@ -2568,7 +2600,7 @@ impl Runners {
         };
         match result {
             Ok(terminal) if ended || cancelled => {
-                self.start_failed.remove(&(runner, machine.clone()));
+                self.start_failed.remove(&key);
                 self.started_here.remove(&agent);
                 self.terminals
                     .insert(agent.clone(), (runner, terminal.clone()));
@@ -2580,7 +2612,7 @@ impl Runners {
                 ))
             }
             Ok(terminal) => {
-                self.start_failed.remove(&(runner, machine.clone()));
+                self.start_failed.remove(&key);
                 self.terminals.insert(agent.clone(), (runner, terminal));
                 self.started_here.insert(agent);
                 Outcome::Done {
@@ -2593,7 +2625,7 @@ impl Runners {
                     self.unknown.insert(agent.clone());
                 }
                 self.started_here.remove(&agent);
-                remember_failure(&mut self.start_failed, (runner, machine), now_ms, &why);
+                remember_failure(&mut self.start_failed, key, now_ms, &why);
                 if ended {
                     return Outcome::Done {
                         events: (!sent)
@@ -2839,10 +2871,27 @@ impl Runners {
                     let m = self.outbox.remove(at);
                     if !ended {
                         if m.tells {
-                            events.extend(m.issue.map(|issue| Event::Told {
-                                issue,
-                                upto: m.upto,
-                            }));
+                            if let Some(issue) = m.issue {
+                                if let Some(a) = world.agents.get(&id)
+                                    && let Some(flow) =
+                                        world.issues.get(&issue).and_then(|i| i.flow.as_ref())
+                                    && world.agent_is_active_for_stage(a, &world.issues[&issue])
+                                {
+                                    events.push(Event::StageTold {
+                                        issue,
+                                        stage: flow.stage.clone(),
+                                        generation: flow.generation,
+                                        seat: a.seat.clone(),
+                                        upto: m.upto,
+                                    });
+                                } else if world.issues.get(&issue).is_none_or(|i| i.flow.is_none())
+                                {
+                                    events.push(Event::Told {
+                                        issue,
+                                        upto: m.upto,
+                                    });
+                                }
+                            }
                         } else if m.briefs {
                             events.extend(m.issue.map(|issue| Event::Briefed {
                                 agent: id.clone(),
@@ -4961,9 +5010,17 @@ impl Part for Runners {
                 resume.as_deref(),
             ),
             Effect::RequestFix { issue, points } => {
-                let (Some(author), Some(i)) =
-                    (world.running(issue, Role::Author), world.issues.get(issue))
-                else {
+                let Some(i) = world.issues.get(issue) else {
+                    return Outcome::done();
+                };
+                let target_role = match i.to_tell() {
+                    Some(Role::Refiner) => Role::Refiner,
+                    Some(Role::Author) | None if i.flow.is_none() || i.fix == *points => {
+                        Role::Author
+                    }
+                    _ => return Outcome::done(),
+                };
+                let Some(target) = world.running(issue, target_role) else {
                     return Outcome::done();
                 };
                 let text = brief::fixes_hearing(
@@ -4971,17 +5028,17 @@ impl Part for Runners {
                     &world.repos_of(i),
                     points,
                     &world
-                        .notes_since(&author.id)
+                        .notes_since(&target.id)
                         .into_iter()
                         .cloned()
                         .collect::<Vec<_>>(),
                 );
                 self.outbox.retain(|m| {
-                    !(m.agent == author.id.0 && m.tells && !m.sending && m.text != text)
+                    !(m.agent == target.id.0 && m.tells && !m.sending && m.text != text)
                 });
                 self.queue(Message {
                     id: 0,
-                    agent: author.id.0.clone(),
+                    agent: target.id.0.clone(),
                     issue: Some(issue.clone()),
                     text,
                     tells: true,
@@ -4990,20 +5047,56 @@ impl Part for Runners {
                     hears: None,
                     sending: false,
                 });
-                self.deliver_to(world, &author.id.0)
+                self.deliver_to(world, &target.id.0)
             }
             Effect::StartReview { issue, round } => {
-                let (Some(reviewer), Some(i)) = (
-                    world.running(issue, Role::Reviewer),
-                    world.issues.get(issue),
-                ) else {
+                let Some(i) = world.issues.get(issue) else {
+                    return Outcome::NotMine;
+                };
+                let reviewer = if let Some(rev) = i.active_review() {
+                    if rev.round != *round
+                        || rev.arbitrating
+                        || i.review_ok
+                        || (!rev.pre_worktree && i.checks_ok != Some(true))
+                    {
+                        return Outcome::done();
+                    }
+                    rev.seats
+                        .iter()
+                        .filter(|s| !rev.seat_done(s) && !rev.seat_told(s))
+                        .filter_map(|s| {
+                            world.running_for(issue, Role::Reviewer, Some(&rev.stage), Some(s))
+                        })
+                        .find(|a| {
+                            !self
+                                .outbox
+                                .iter()
+                                .any(|m| m.agent == a.id.0 && m.tells && m.upto >= i.tells_from)
+                        })
+                } else if i.flow.is_none() {
+                    world.running(issue, Role::Reviewer)
+                } else {
+                    return Outcome::done();
+                };
+                let Some(reviewer) = reviewer else {
+                    if i.active_review().is_some()
+                        && world.next_unstarted_seat(issue, &[]).is_none()
+                    {
+                        return Outcome::done();
+                    }
                     return Outcome::NotMine;
                 };
                 if reviewer.awaits_brief() {
                     self.brief_moved(world, &reviewer.id, issue);
                     return self.deliver_to(world, &reviewer.id.0);
                 }
-                let notes = world.brief_notes_on(issue, &world.repos_of(i), Role::Reviewer);
+                let notes = world.brief_notes_for_stage(
+                    issue,
+                    &world.repos_of(i),
+                    Role::Reviewer,
+                    reviewer.stage.as_deref(),
+                    reviewer.seat.as_deref(),
+                );
                 let heard: Vec<_> = world
                     .notes_since(&reviewer.id)
                     .into_iter()
@@ -6606,6 +6699,26 @@ mod tests {
         );
     }
 
+    fn plan_review(w: &mut World, id: &IssueId) {
+        use temet_work_core::model::{FlowState, ReviewState, Stage};
+        let item = w.issues.get_mut(id).unwrap();
+        item.stage = Stage::InReview { round: 1 };
+        item.round = 1;
+        item.flow = Some(FlowState {
+            stage: "plan-review".into(),
+            generation: 2,
+            review: Some(ReviewState {
+                stage: "plan-review".into(),
+                generation: 2,
+                round: 1,
+                pre_worktree: true,
+                seats: vec!["plan-architect".into(), "plan-specialist".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+
     #[test]
     fn an_idle_reviewer_that_approved_is_neither_reminded_nor_stopped() {
         let mut w = world();
@@ -6644,6 +6757,107 @@ mod tests {
             let screen = part.screen(&reviewer.0).expect("screen");
             assert!(!screen.contains("is still waiting on you"), "{screen}");
         }
+
+        let mut sw = world();
+        let mut spart = runners();
+        plan_review(&mut sw, &id);
+        let mut reviewer = || {
+            run_as(&mut spart, &mut sw, Role::Reviewer, &["cat"])
+                .into_iter()
+                .find_map(|e| match e {
+                    Event::AgentStarted { agent, .. } => Some(agent),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let seat1 = reviewer();
+        let seat2 = reviewer();
+        for e in sw
+            .events(
+                Some(&seat1),
+                &temet_work_core::Command::Review {
+                    issue: id.clone(),
+                    verdict: temet_work_core::event::Verdict::Approve,
+                    failed: Vec::new(),
+                    open: Vec::new(),
+                },
+            )
+            .expect("seat 1 approves")
+        {
+            sw.apply(&e);
+        }
+
+        sw.claims = Some(temet_work_core::Claims {
+            daemon: "lancre".into(),
+            global: true,
+            others: [(temet_work_core::Stream::Issue(id.clone()), "ankh".into())].into(),
+            ..Default::default()
+        });
+        let held_by_other = due_here(&mut spart, &sw, 0).events;
+        apply(&mut sw, &held_by_other);
+        let held_10m = due_here(&mut spart, &sw, 600_000).events;
+        assert!(held_10m.is_empty(), "non-holder does not remind or stop");
+
+        sw.claims = Some(temet_work_core::Claims {
+            daemon: "ankh".into(),
+            global: true,
+            issues: [id.clone()].into(),
+            ..Default::default()
+        });
+        let baseline = due_here(&mut spart, &sw, 600_000).events;
+        apply(&mut sw, &baseline);
+        let at_10m = due_here(&mut spart, &sw, 1_200_000).events;
+        apply(&mut sw, &at_10m);
+        let progress = temet_work_core::Command::Note {
+            id: "01950000-0000-7000-8000-000000000701".into(),
+            issue: id.clone(),
+            kind: "finding".into(),
+            text: "The dusk check uses the Watch clock.".into(),
+            replaces: None,
+            step: None,
+        };
+        let events = sw.events(Some(&seat2), &progress).unwrap();
+        assert_eq!(events.len(), 1);
+        apply(&mut sw, &events);
+        assert!(sw.events(Some(&seat2), &progress).unwrap().is_empty());
+        assert_eq!(
+            spart
+                .screen(&seat2.0)
+                .unwrap()
+                .matches("is still waiting on you")
+                .count(),
+            1
+        );
+        let at_20m = due_here(&mut spart, &sw, 1_800_000).events;
+        apply(&mut sw, &at_20m);
+        let s1_screen = spart.screen(&seat1.0).expect("seat 1 screen");
+        assert!(
+            !s1_screen.contains("is still waiting on you"),
+            "approved seat 1 must not be reminded: {s1_screen}"
+        );
+        let s2_screen = spart.screen(&seat2.0).expect("seat 2 screen");
+        assert_eq!(
+            s2_screen.matches("is still waiting on you").count(),
+            2,
+            "undecided seat 2 gets reminders at 10m and 20m: {s2_screen}"
+        );
+        let at_30m = due_here(&mut spart, &sw, 2_400_000).events;
+        assert!(
+            at_30m.contains(&Event::AgentChanged {
+                agent: seat2.clone(),
+                state: AgentState::Ended,
+                lost: false,
+            }),
+            "undecided seat 2 stops at 30m: {at_30m:?}"
+        );
+        assert!(
+            !at_30m.contains(&Event::AgentChanged {
+                agent: seat1.clone(),
+                state: AgentState::Ended,
+                lost: false,
+            }),
+            "approved seat 1 is not stopped: {at_30m:?}"
+        );
     }
 
     #[test]
@@ -6655,6 +6869,46 @@ mod tests {
         let mut part = runners();
         assert_eq!(carry(&mut part, &fix, &world()), Outcome::done());
         assert_eq!(part.waiting(), 0);
+
+        let mut w = world();
+        let id = IssueId::new("ankh", "1");
+        w.issues.get_mut(&id).expect("issue").stage = temet_work_core::model::Stage::Refining;
+        w.issues.get_mut(&id).expect("issue").fix = vec!["add the missing dusk check".into()];
+        let launch = w
+            .launch(&GroupId::new("watch"), Role::Refiner, &id, None)
+            .expect("refiner launch");
+        let refiner = launch.agent.clone();
+        let Outcome::Done { events, .. } = carry(
+            &mut part,
+            &Effect::Run {
+                launch: Box::new(launch),
+                before: None,
+                resume: None,
+                program: Program {
+                    argv: vec!["cat".into()],
+                    env: vec![],
+                },
+                runtime: "fake".into(),
+            },
+            &w,
+        ) else {
+            panic!("refiner not started");
+        };
+        apply(&mut w, &events);
+        let delivered = carry(
+            &mut part,
+            &Effect::RequestFix {
+                issue: id.clone(),
+                points: vec!["add the missing dusk check".into()],
+            },
+            &w,
+        );
+        assert!(
+            matches!(&delivered, Outcome::Done { events, .. } if !events.is_empty()),
+            "fix delivered to running refiner: {delivered:?}"
+        );
+        let screen = part.screen(&refiner.0).expect("refiner screen");
+        assert!(screen.contains("add the missing dusk check"), "{screen}");
     }
 
     fn two() -> Runners {
@@ -11476,6 +11730,80 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(starts(), 2);
+
+        let mut w = world();
+        let id = IssueId::new("ankh", "1");
+        plan_review(&mut w, &id);
+        let fake = FakeRunner::default();
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake.clone()));
+        let group = GroupId::new("watch");
+        let launch = |w: &World, seat| Effect::Run {
+            launch: Box::new(
+                w.launch_for(
+                    &group,
+                    Role::Reviewer,
+                    &id,
+                    None,
+                    Some("plan-review"),
+                    Some(seat),
+                    0,
+                )
+                .unwrap(),
+            ),
+            before: None,
+            resume: None,
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        let mut now = 0;
+        for (index, delay) in [1, 2, 4, 8, 16, 30, 30].into_iter().enumerate() {
+            part.due_ms = now;
+            fake.clone()
+                .fail_next_start(RunnerError::Unreached("clacks down".into()));
+            let effect = launch(&w, "plan-architect");
+            let Outcome::Done { events, .. } = carry(&mut part, &effect, &w) else {
+                panic!("attempt {index}")
+            };
+            for e in events {
+                w.apply_at(now, &e);
+            }
+            assert!(
+                part.problem()
+                    .unwrap()
+                    .contains("plan-review/plan-architect")
+            );
+            if index == 0 {
+                let Outcome::Done { events, .. } =
+                    carry(&mut part, &launch(&w, "plan-specialist"), &w)
+                else {
+                    panic!("other seat")
+                };
+                for e in events {
+                    w.apply_at(now, &e);
+                }
+            }
+            now += delay * START_AGAIN_MS;
+            part.due_ms = now - 1;
+            assert!(matches!(
+                carry(&mut part, &launch(&w, "plan-architect"), &w),
+                Outcome::Failed(_)
+            ));
+            assert_eq!(
+                calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| matches!(c, fake::Call::Start(_)))
+                    .count(),
+                index + 2
+            );
+            now += temet_work_core::admission::WINDOW_MS;
+        }
     }
 
     #[test]

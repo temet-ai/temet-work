@@ -340,6 +340,9 @@ impl World {
             account,
             variant,
             variant_folder,
+            stage: None,
+            execution: None,
+            seat: None,
             spans: Vec::new(),
             brief: crate::launch::Brief {
                 runtime: chosen.runtime,

@@ -301,6 +301,349 @@ fn starts_authors_in_scope_on_a_free_folder_one_issue_to_a_folder_once_dependenc
         .collect();
     assert_eq!(authors, vec![&author("1", "f1")]);
     assert_eq!(stage(&w, "2"), Stage::Ready);
+
+    only_implementation_waits_for_dependencies_after_a_rewind();
+}
+
+fn only_implementation_waits_for_dependencies_after_a_rewind() {
+    use crate::command::Command;
+    use crate::model::{Check, FolderKind};
+
+    let flow = r#"
+[[stage]]
+name = "plan"
+
+[[stage]]
+name = "plan-review"
+reviewers = ["vimes", "vetinari"]
+rounds = 1
+
+[[stage]]
+name = "implement"
+checkout = "worktree"
+
+[[stage]]
+name = "review"
+reviewers = ["vimes"]
+rounds = 2
+on_revise = "plan"
+
+[[stage]]
+name = "merge"
+merge = "squash"
+"#;
+    let mut w = World::default();
+    let briefs: std::collections::BTreeMap<String, String> = [
+        (crate::flow::FILE.to_string(), flow.to_string()),
+        (".claude/agents/vimes.md".into(), "Vimes checks fit.".into()),
+        (
+            ".claude/agents/vetinari.md".into(),
+            "Vetinari checks done-when.".into(),
+        ),
+    ]
+    .into();
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: Some("fake".into()),
+        repo: None,
+    });
+    w.apply(&Event::ProjectFileRead {
+        project: ProjectId::new("ankh"),
+        commit: "c0ffee7".into(),
+        text: None,
+        briefs,
+    });
+    w.apply(&group(&["m1"], 4));
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("f1"),
+        project: ProjectId::new("ankh"),
+        machine: MachineId::new(LOCAL),
+        path: "/srv/ankh/f1".into(),
+        kind: FolderKind::Worktree {
+            checkout: "/srv/ankh/repo".into(),
+        },
+    });
+    w.apply(&Event::LoopRulesChanged);
+    w.apply(&sync("7", "m1", 1, &[]));
+    w.apply(&sync("12", "m1", 2, &["7"]));
+    assert_eq!(stage(&w, "12"), Stage::Refining);
+
+    let start_role = |w: &mut World, role: Role, folder: Option<&str>| -> AgentId {
+        let f = folder.map(FolderId::new);
+        let l = w
+            .launch(&GroupId::new("watch"), role, &issue("12"), f.as_ref())
+            .expect("launch");
+        let id = l.agent.clone();
+        w.apply(&Event::AgentStarted {
+            agent: id.clone(),
+            group: GroupId::new("watch"),
+            role,
+            issue: Some(issue("12")),
+            machine: l.machine,
+            folder: f,
+            fresh: None,
+            secret_digest: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session_id: None,
+            brief: None,
+            base: None,
+            issue_text: None,
+        });
+        id
+    };
+    let run = |w: &mut World, by: &AgentId, cmd: &Command| -> Vec<Effect> {
+        w.events(Some(by), cmd)
+            .expect("accepted")
+            .iter()
+            .flat_map(|e| w.apply(e))
+            .collect()
+    };
+    let prep_or_author = |effects: &[Effect]| -> usize {
+        effects
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::Prepare { issue: i, .. }
+                        | Effect::StartAgent {
+                            role: Role::Author,
+                            issue: i,
+                            ..
+                        } if *i == issue("12")
+                )
+            })
+            .count()
+    };
+
+    let ref1 = start_role(&mut w, Role::Refiner, None);
+    run(
+        &mut w,
+        &ref1,
+        &Command::Note {
+            issue: issue("12"),
+            id: "01950000-0000-7000-8000-000000000401".into(),
+            kind: "result".into(),
+            text: "Plan for #12".into(),
+            replaces: None,
+            step: None,
+        },
+    );
+    let plan_fx = run(
+        &mut w,
+        &ref1,
+        &Command::Plan {
+            issue: issue("12"),
+            plan: Plan {
+                checks: vec![Check {
+                    done_when: "bell rings".into(),
+                    proven_by: "cargo test bell".into(),
+                    state: None,
+                }],
+                ..Plan::default()
+            },
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::InReview { round: 1 });
+    assert_eq!(prep_or_author(&plan_fx), 0);
+
+    let r1 = start_role(&mut w, Role::Reviewer, None);
+    let r2 = start_role(&mut w, Role::Reviewer, None);
+    run(
+        &mut w,
+        &r1,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    let arb_fx = run(
+        &mut w,
+        &r2,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Block {
+                points: vec!["add bell timing".into()],
+            },
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Arbitration { round: 1 });
+    assert_eq!(prep_or_author(&arb_fx), 0);
+
+    let arb1 = start_role(&mut w, Role::Arbiter, None);
+    let ruled_fx = run(
+        &mut w,
+        &arb1,
+        &Command::Rule {
+            issue: issue("12"),
+            approve: true,
+            reason: "1 rejected: timing is covered".into(),
+            question: None,
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Ready);
+    assert_eq!(prep_or_author(&ruled_fx), 0, "waits while #7 is open");
+    assert_eq!(prep_or_author(&w.missing().start), 0);
+
+    let dep_closed = w.apply(&Event::IssueSynced {
+        issue: issue("7"),
+        title: "issue 7".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: Vec::new(),
+        order: 1,
+        from_outside: false,
+        closed: true,
+    });
+    assert_eq!(
+        dep_closed
+            .iter()
+            .filter(|e| matches!(e, Effect::Prepare { issue: i, .. } if *i == issue("12")))
+            .count(),
+        1
+    );
+    let prepared = w.apply(&Event::FolderPrepared {
+        folder: FolderId::new("f1"),
+        issue: issue("12"),
+        commit: None,
+    });
+    assert_eq!(
+        prepared
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Author,
+                    issue: i,
+                    ..
+                } if *i == issue("12")
+            ))
+            .count(),
+        1
+    );
+
+    let auth1 = start_role(&mut w, Role::Author, Some("f1"));
+    w.apply(&sync("8", "m1", 3, &[]));
+    w.apply(&sync("12", "m1", 2, &["7", "8"]));
+    run(
+        &mut w,
+        &auth1,
+        &Command::Ready {
+            issue: issue("12"),
+            pull: Some("120".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+        },
+    );
+    w.apply(&Event::ChecksFinished {
+        issue: issue("12"),
+        passed: true,
+        failing: Vec::new(),
+        on_main: Vec::new(),
+    });
+    let cr1 = start_role(&mut w, Role::Reviewer, None);
+    run(
+        &mut w,
+        &cr1,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Block {
+                points: vec!["rethink design".into()],
+            },
+            failed: vec![1],
+            open: Vec::new(),
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Refining);
+    w.apply(&Event::AgentChanged {
+        agent: auth1,
+        state: AgentState::Ended,
+        lost: false,
+    });
+    w.apply(&Event::WorktreeRemoved {
+        folder: FolderId::new("f1"),
+    });
+
+    let ref2 = start_role(&mut w, Role::Refiner, None);
+    run(
+        &mut w,
+        &ref2,
+        &Command::Note {
+            issue: issue("12"),
+            id: "01950000-0000-7000-8000-000000000402".into(),
+            kind: "result".into(),
+            text: "Revised plan for #12".into(),
+            replaces: None,
+            step: None,
+        },
+    );
+    run(
+        &mut w,
+        &ref2,
+        &Command::Plan {
+            issue: issue("12"),
+            plan: Plan {
+                checks: vec![Check {
+                    done_when: "bell rings".into(),
+                    proven_by: "cargo test bell".into(),
+                    state: None,
+                }],
+                ..Plan::default()
+            },
+        },
+    );
+    let r3 = start_role(&mut w, Role::Reviewer, None);
+    let r4 = start_role(&mut w, Role::Reviewer, None);
+    run(
+        &mut w,
+        &r3,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    let after_rewind_approve = run(
+        &mut w,
+        &r4,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Ready);
+    assert_eq!(
+        prep_or_author(&after_rewind_approve),
+        0,
+        "waits while #8 is open after rewind"
+    );
+    assert_eq!(prep_or_author(&w.missing().start), 0);
+
+    let dep8_closed = w.apply(&Event::IssueSynced {
+        issue: issue("8"),
+        title: "issue 8".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: Vec::new(),
+        order: 3,
+        from_outside: false,
+        closed: true,
+    });
+    assert_eq!(
+        dep8_closed
+            .iter()
+            .filter(|e| matches!(e, Effect::Prepare { issue: i, .. } if *i == issue("12")))
+            .count(),
+        1
+    );
 }
 
 #[test]
