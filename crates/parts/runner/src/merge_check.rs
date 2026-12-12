@@ -31,7 +31,7 @@ fi
 cd "$path" || fail 'cannot enter the merge-check worktree'
 if git symbolic-ref -q HEAD >/dev/null; then fail 'the merge-check worktree is on a branch'; fi
 gitdir=$(git rev-parse --absolute-git-dir) || fail 'cannot find the worktree metadata'
-key=$(printf '%s\n' "$issue" "$commit" "$main" | git hash-object --stdin) || fail 'cannot identify the merge check'
+key=$(printf '%s\n' "$issue" "$commit" "$main" "$command" "$limit" "$7" | git hash-object --stdin) || fail 'cannot identify the merge check'
 printf '@@merge-check-main %s\n' "$main"
 begin_command merge-check "$key"
 run 'check out the default branch' git checkout --quiet --force --detach "$main"
@@ -45,7 +45,7 @@ fi
 run_command "$main"
 "#;
 
-pub(crate) type CheckKey = (IssueId, ProjectId, String);
+pub(crate) type CheckKey = (IssueId, ProjectId, String, u32, u32);
 
 impl Runners {
     pub(crate) fn run_merge_check(
@@ -63,16 +63,24 @@ impl Runners {
         else {
             return Outcome::done();
         };
-        if self.merge_checks.contains(repo) {
+        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+            || self.merge_checks.contains(repo)
+        {
             return Outcome::done();
         }
-        let key = (issue.clone(), repo.clone(), check.head.clone());
+        let key = (
+            issue.clone(),
+            repo.clone(),
+            check.head.clone(),
+            check.execution,
+            check.attempt,
+        );
         if let Some(f) = self.merge_check_failures.get(&key)
             && now_ms < f.next(PREPARE_AGAIN_MS)
         {
             return Outcome::Failed(f.why.clone());
         }
-        let Some(run) = world.merge_commands.get(repo) else {
+        let Some(run) = world.merge_command(issue, repo) else {
             return Outcome::done();
         };
         if check.head.is_empty() {
@@ -96,6 +104,7 @@ impl Runners {
                 &run.command,
                 &seconds.to_string(),
                 &issue.to_string(),
+                &format!("{}:{}", check.execution, run.on),
             ],
             true,
         );
@@ -123,13 +132,20 @@ impl Runners {
         result: Result<String, RunnerError>,
         now_ms: u64,
     ) -> Outcome {
-        let (issue, repo, head) = &key;
+        let (issue, repo, head, execution, attempt) = &key;
         self.merge_checks.remove(repo);
-        if !world
-            .projects
-            .get(repo)
-            .and_then(|p| p.merge_check.as_ref())
-            .is_some_and(|c| c.issue == *issue && c.head == *head && c.main.is_none())
+        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+            || !world
+                .projects
+                .get(repo)
+                .and_then(|p| p.merge_check.as_ref())
+                .is_some_and(|c| {
+                    c.issue == *issue
+                        && c.head == *head
+                        && c.main.is_none()
+                        && c.execution == *execution
+                        && c.attempt == *attempt
+                })
         {
             self.merge_check_failures.remove(&key);
             return Outcome::done();
@@ -144,6 +160,8 @@ impl Runners {
             self.merge_check_failures.remove(&key);
             return Outcome::Done {
                 events: vec![Event::MergeCheckRan {
+                    execution: *execution,
+                    attempt: *attempt,
                     issue: issue.clone(),
                     repo: repo.clone(),
                     head: head.clone(),
@@ -199,17 +217,28 @@ mod tests {
             path: "/srv/watch".into(),
             kind: FolderKind::Main,
         });
+        w.apply(&Event::IssueFlowsEnabled);
         let i = w.issues.get_mut(&issue).unwrap();
         i.stage = Stage::Merging;
         i.pulls.insert(repo.clone(), "57".into());
         i.heads.insert(repo.clone(), "feed".into());
-        let flow = "[[stage]]\nname='land'\nmerge=true\ncheck='make check'\non='morpork'\ntimeout_minutes=7";
-        let effects = w.apply(&Event::ProjectFileRead {
-            project: repo.clone(),
-            commit: "c0".into(),
-            text: None,
-            briefs: [(temet_work_core::flow::FILE.into(), flow.into())].into(),
-        });
+        let edit = |stages, at_ms| Event::WorkflowSet {
+            workflow: temet_work_core::model::IssueWorkflow {
+                issue: issue.clone(),
+                stages,
+                at_ms,
+                planned: false,
+                runs: true,
+                until: None,
+                agents: Default::default(),
+                agents_commit: None,
+            },
+        };
+        let stages = serde_json::from_value(serde_json::json!([
+            {"name":"land","merge":true,"check":"make check","on":"morpork","timeout_minutes":7}
+        ]))
+        .unwrap();
+        let effects = w.apply(&edit(stages, 1));
         let effect = Effect::RunMergeCheck {
             issue: issue.clone(),
             repo: repo.clone(),
@@ -226,10 +255,15 @@ mod tests {
             part
         };
         let mut part = runner();
+        w.claims = Some(Default::default());
+        assert_eq!(part.carry_out(&effect, &w, 0), Outcome::done());
+        assert!(calls.lock().unwrap().is_empty());
+        w.claims = None;
         let Outcome::Later { work, .. } = part.carry_out(&effect, &w, 0) else {
             panic!("missing check")
         };
         assert_eq!(part.carry_out(&effect, &w, 1), Outcome::done());
+        w.apply(&edit(None, 2));
         let result = work.wait();
         assert_eq!(part.carry_out(&effect, &w, 2), Outcome::done());
         {
@@ -245,7 +279,8 @@ mod tests {
                     "feed",
                     "make check",
                     "420",
-                    "watch#12"
+                    "watch#12",
+                    "1:morpork"
                 ]
             );
             assert!(program.argv[2].contains("nice -n 19"));
@@ -266,6 +301,7 @@ mod tests {
             repo,
             main: "c1".into(),
         });
+        assert!(w.apply(&events[0]).is_empty());
         let _ = fake.clone().prints("-c", "failed fetch");
         let call =
             |part: &mut Runners, now| temet_work_core::host::carry_out_here(part, &effect, &w, now);

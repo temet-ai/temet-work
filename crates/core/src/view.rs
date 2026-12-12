@@ -1014,7 +1014,7 @@ impl View {
                     let flow = flows
                         .entry(&i.id.project)
                         .or_insert_with(|| world.project_flow(&i.id.project));
-                    issue(world, i, flow, work.remove(&i.id))
+                    issue(world, i, &world.flow_for_view(i, flow), work.remove(&i.id))
                 })
                 .collect(),
             done: world
@@ -1195,7 +1195,7 @@ pub fn issue_view(world: &World, i: &model::Issue) -> Issue {
     issue(
         world,
         i,
-        &world.project_flow(&i.id.project),
+        &world.issue_flow(&i.id),
         world.work_health().remove(&i.id),
     )
 }
@@ -1451,7 +1451,9 @@ fn stage_rows(
             } else {
                 (StageRowState::Waiting, StageLook::Waiting)
             };
-            let round = if let Some(p) = place.filter(|p| p.stage == stage.name) {
+            let round = if let Some(selected) = i.selection.get(&stage.name) {
+                selected.round
+            } else if let Some(p) = place.filter(|p| p.stage == stage.name) {
                 p.round
             } else if Some(stage) == merge && i.has_merged {
                 1

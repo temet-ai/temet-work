@@ -96,7 +96,7 @@ impl World {
 
     /// The names a person can give to move this issue, in flow order.
     pub fn moves_of(&self, issue: &Issue) -> Vec<String> {
-        self.move_names(issue, &self.project_flow(&issue.id.project))
+        self.move_names(issue, &self.issue_flow(&issue.id))
     }
 
     pub(crate) fn move_names(&self, issue: &Issue, flow: &Flow) -> Vec<String> {
@@ -204,7 +204,26 @@ impl World {
         );
         self.settle_taken_back(issue);
         let at = self.applied;
-        let def = self.project_flow(&issue.project);
+        let prior = if to == Stage::Ready && self.issue_flows_enabled() {
+            let old = self.issue_flow(issue);
+            old.stage_of(crate::model::Step::Author).map(|stage| {
+                old.ancestors(&stage.name)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+        } else {
+            None
+        };
+        if let Some(i) = self.issues.get_mut(issue) {
+            i.selection.stages.retain(|s| {
+                prior
+                    .as_ref()
+                    .is_some_and(|names| names.contains(&s.stage.name))
+            });
+            i.selection.merges.clear();
+        }
+        let def = self.issue_flow(issue);
         self.record_step_rewind(issue, def.stage_name(to.into()));
         let Some(i) = self.issues.get_mut(issue) else {
             return;

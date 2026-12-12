@@ -184,9 +184,11 @@ pub fn news(event: &crate::Event) -> Option<Reply> {
         crate::Event::RepositoryChanged { change } => Some(Reply::RepositoryChange {
             change: change.clone(),
         }),
-        crate::Event::WorkflowSet { workflow } => Some(Reply::Workflow {
-            workflows: vec![workflow.clone()],
-        }),
+        crate::Event::WorkflowSet { workflow } | crate::Event::WorkflowRenamed { workflow, .. } => {
+            Some(Reply::Workflow {
+                workflows: vec![workflow.clone()],
+            })
+        }
         crate::Event::NoteWritten { note } => Some(Reply::Notes {
             notes: vec![note.clone()],
         }),

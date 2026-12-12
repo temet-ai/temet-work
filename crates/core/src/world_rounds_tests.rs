@@ -32,6 +32,7 @@ fn launch_of(w: &World, role: Role, folder: Option<&str>) -> crate::launch::Laun
 
 #[test]
 fn the_next_rounds_agents_resume_or_start_fresh_by_how_the_last_ones_ended() {
+    crate::flow::tests::edited_round();
     a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round();
     an_author_whose_context_was_renewed_starts_fresh_and_one_that_ended_otherwise_hears_its_fixes();
     a_reviewer_stopped_after_its_last_reminder_starts_fresh_and_one_that_ended_otherwise_resumes();

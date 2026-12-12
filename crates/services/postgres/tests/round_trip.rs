@@ -597,9 +597,42 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
         set("quirm", "3", &broken, false, None, 3),
     ]);
     events.push(vec![set("ankh", "12", &checked, false, None, 4)]);
+    let selected = IssueId::new("quirm", "4");
+    events.push(vec![
+        Event::IssueFlowsEnabled,
+        Event::Held,
+        Event::ProjectAdded {
+            project: selected.project.clone(),
+            tracker: "fake".into(),
+            name: "quirm/guard".into(),
+            repo: None,
+            code_host: None,
+        },
+        synced("quirm", "4"),
+        set("quirm", "4", &checked, true, None, 1),
+        Event::GroupCreated {
+            group: GroupId::new("guard"),
+            name: "Guard".into(),
+            projects: vec![selected.project.clone()],
+            areas: vec![],
+            milestones: vec![],
+            refining_at_once: 4,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        Event::Resumed,
+        Event::PlanWritten {
+            issue: selected.clone(),
+            plan: Default::default(),
+        },
+        set("quirm", "4", &json!(null), true, None, 2),
+    ]);
     let (made, world) = made(events);
     let count = made.iter().map(|batch| batch.events.len()).sum();
-    assert_eq!(world.workflows.len(), 5);
+    assert_eq!(world.workflows.len(), 6);
     block_on(store.commit(made)).expect("a commit");
     drop(store);
 
@@ -614,6 +647,21 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
     assert_eq!(history.len(), count);
     let replayed = World::replay(history.iter().map(|entry| &entry.event)).0;
     assert_eq!(kept.workflows, replayed.workflows);
+    assert!(kept.issue_flows_enabled());
+    assert!(kept.workflows[&selected].stages.is_none());
+    let item = &kept.issues[&selected];
+    assert_eq!(item.selection, replayed.issues[&selected].selection);
+    assert_eq!(item.active_review().unwrap().seats, ["angua"]);
+    assert!(
+        kept.stage_text_for(
+            &selected,
+            &selected.project,
+            Role::Reviewer,
+            Some("plan-review"),
+            Some("angua")
+        )
+        .contains("Read the roster")
+    );
     let saved = &kept.workflows[&IssueId::new("ankh", "12")].stages;
     assert!(matches!(saved, Some(WorkflowStages::Checked(_))));
     assert_eq!(serde_json::to_value(saved).unwrap(), checked);

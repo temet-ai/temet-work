@@ -390,7 +390,7 @@ impl Shared {
 /// its issue's rows is not passed over.
 fn ignored(world: &World, event: &Event) -> bool {
     match event {
-        Event::WorkflowSet { workflow } => world
+        Event::WorkflowSet { workflow } | Event::WorkflowRenamed { workflow, .. } => world
             .workflows
             .get(&workflow.issue)
             .is_some_and(|kept| kept.at_ms > workflow.at_ms),

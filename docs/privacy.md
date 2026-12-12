@@ -348,14 +348,25 @@ reviewer and model settings, tool names, machine names and commands to run or
 check. The daemon updates references to renamed stages and drops `renamed_from`
 before storage. For issue roles outside the project cache and built-in set, the
 daemon reads up to 32 distinct files from the repository at the applied project
-commit. The row and the `WorkflowSet` event keep the full file text in `agents`
+commit. The row and the save event keep the full file text in `agents`
 (up to 64 KiB per file and 256 KiB total) and the commit in `agents_commit`.
 Replay restores them. The role body without its header goes into the session
 instructions. Clearing the stages removes the files and commit from the row.
 A later set replaces the row. Older rows can contain unchecked JSON, including
 prompt text, which stays readable until the list is replaced or cleared. Each
 accepted set also writes the whole record to the event log. Replacing or clearing
-the list leaves those events intact. Every daemon on the database loads every issue's workflow,
+the list leaves those events intact. A save that carries a rename across a
+started execution records the validated old and new names in `WorkflowRenamed`.
+
+The issue row also keeps the selected definition, name, workflow version when
+available, round and execution, including the brief, referenced role files,
+model settings, seats, revision target and commands. The review state keeps
+answers and approvals. A clear leaves started and completed selections in
+place for the round. The daemon sends the selected role body and stage brief
+to the session as applicable. At merge it keeps each repository's selected
+check and commands on the issue, including machine names and timeouts.
+
+Every daemon on the database loads every issue's workflow,
 done or open, and keeps it in memory. It goes to whoever sends `workflow` on the daemon's
 socket, through `temet-work relay` or over TCP with the token, and to every client that follows
 the view (`watch`) when it is set. An experiment's stages variant is given in the answer to
@@ -825,16 +836,18 @@ in a result note on the issue. The note has the same readers as other issue note
 
 ## Commands after merges
 
-The project record keeps the running and newest waiting merge commits, their commands,
-machine names, timeout limits and affected issue ids. Issues keep the repositories whose
+The project record keeps running, waiting and failed jobs with their merge commits,
+commands, checks, machine names, timeout limits and affected issue ids. It also
+keeps failure output tails until a matching list passes. Issues keep the repositories whose
 commands must pass before they close. The event log records the merged commit and each
 run's outcome with the last 30 output lines, capped at 4 KiB. Each covered issue receives a
 result note naming the commit that ran, its outcome and that tail; failures also produce a
 problem line sent to configured notify channels.
 
-The runner sends the command, commit and worktree path to the named machine. Its dedicated
+The runner sends the command and optional check, commit, timeout, worktree path
+and a digest of the run to the named machine. Its dedicated
 worktree's Git metadata holds the command output and a completed result used to avoid
-executing the same commit again after a daemon restart. Output remains on that machine
+executing the same job again after a daemon restart. Output remains on that machine
 until another run replaces it or the worktree is removed. Commands use that machine's
 existing credentials and may send data wherever the project's command specifies.
 

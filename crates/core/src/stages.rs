@@ -269,26 +269,33 @@ impl World {
         stage_name: Option<&str>,
         seat: Option<&str>,
     ) -> Selection {
-        let flow = issue.map(|i| {
-            if let Some(crate::model::WorkflowStages::Checked(stages)) =
-                self.workflows.get(i).and_then(|w| w.stages.as_ref())
+        if let Some(id) = issue
+            && let Some(node) = self.instruction_stage(id, role, stage_name)
+        {
+            let source = if node.revision.is_some() {
+                StageSource::Workflow
+            } else if node
+                .inputs
+                .get(&id.project)
+                .is_some_and(|input| input.default)
             {
-                let flow = crate::flow::Flow {
-                    stages: stages.clone(),
-                    ..Default::default()
-                };
-                (flow, StageSource::Workflow)
+                StageSource::BuiltIn
             } else {
-                let (flow, fallback) = self.project_flow_with_fallback(&i.project);
-                (
-                    flow,
-                    if fallback {
-                        StageSource::BuiltIn
-                    } else {
-                        StageSource::Project
-                    },
-                )
-            }
+                StageSource::Project
+            };
+            return self.selection_at(Some(group), role, issue, Some((&node.stage, &source)), seat);
+        }
+        let flow = issue.map(|id| {
+            let (mut flow, fallback) = self.project_flow_with_fallback(&id.project);
+            let source = if let Some(stages) = self.saved_stages(id) {
+                flow.use_stages(stages);
+                StageSource::Workflow
+            } else if fallback {
+                StageSource::BuiltIn
+            } else {
+                StageSource::Project
+            };
+            (flow, source)
         });
         let stage = flow.as_ref().and_then(|(f, source)| {
             stage_name

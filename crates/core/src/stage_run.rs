@@ -82,7 +82,7 @@ impl World {
         if self.issues.get(id).is_none_or(|i| i.flow.is_some()) {
             return false;
         }
-        let def = self.project_flow(&id.project);
+        let def = self.issue_flow(id);
         let Some(first) = def.stages.first().filter(|s| s.kind == Kind::Run) else {
             return false;
         };
@@ -179,6 +179,10 @@ impl World {
                 .unwrap()
                 .command = None;
             self.advance_stage(&id, &stage, out);
+            self.select_executions(&id, false);
+        }
+        if advanced {
+            self.settle_merge_checks(out);
         }
         waiting.sort_unstable();
         for (_, id, key, head) in waiting {
@@ -197,6 +201,7 @@ impl World {
             let stage = job.stage.clone();
             let on = job.run.on.clone();
             let phase = i.stage;
+            self.select_executions(&id, false);
             self.open_loop(&id, None, phase, StepStart::Unknown, at);
             let record = self.steps.get_mut(&(id.clone(), n)).expect("command step");
             record.stage = stage;
@@ -285,7 +290,7 @@ impl World {
         let failure =
             (report.exit != 0).then(|| StepResult::Failed(format!("exit {}", report.exit)));
         step.finish_loop(at, failure);
-        let def = self.project_flow(&id.project);
+        let def = self.issue_flow(id);
         let i = self.issues.get_mut(id).expect("issue");
         let f = i.flow.as_mut().expect("flow");
         if report.exit == 0 {
@@ -401,8 +406,50 @@ mod tests {
             head: head.into(),
         }
     }
+    fn an_edit_changes_a_waiting_command_and_leaves_a_dispatched_command_alone() {
+        use crate::flow::tests::saved;
+        use serde_json::json;
+        let (mut w, id) = watch(RUN, "", false);
+        w.apply(&Event::IssueFlowsEnabled);
+        let definition = |run, at| {
+            saved(
+                &id,
+                json!([
+                    {"name":"plan"},
+                    {"name":"implement","checkout":"worktree"},
+                    {"name":"integration","run":run,"on":"morpork"},
+                    {"name":"land","merge":true}
+                ]),
+                at,
+            )
+        };
+        w.apply(&definition("make old", 1));
+        w.apply(&Event::Held);
+        assert!(
+            !ready(&mut w, &id, "cafe")
+                .iter()
+                .any(|e| matches!(e, Effect::RunStage { .. }))
+        );
+        w.apply(&definition("make bell", 2));
+        let step = started(&w.apply(&Event::Resumed));
+        w.apply(&saved(&id, json!(null), 3));
+        let mut restored = World::from_loaded(w.objects(), Default::default());
+        let job = restored.issues[&id].pending_command().unwrap();
+        assert_eq!(job.run.command, "make bell");
+        assert_eq!(job.step, Some(step));
+        assert_eq!(started(&restored.missing().start), step);
+        let finished = done(&id, step, "cafe", 0);
+        restored.apply(&finished);
+        assert!(restored.apply(&finished).is_empty());
+        assert_eq!(
+            restored.issues[&id].active_review().unwrap().seats,
+            ["vimes"]
+        );
+    }
+
     #[test]
     fn pre_merge_run_stage_runs_once_per_head_routes_failures_and_supports_any_position() {
+        an_edit_changes_a_waiting_command_and_leaves_a_dispatched_command_alone();
         let (mut w, id) = watch(RUN, "", false);
         let n = started(&ready(&mut w, &id, "cafe"));
         let step = &w.steps[&(id.clone(), n)];

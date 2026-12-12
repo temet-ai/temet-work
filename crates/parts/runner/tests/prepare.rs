@@ -1644,7 +1644,6 @@ fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
     let mut restarted = part(Local::new(&r.root));
     assert_eq!(carry_out_here(&mut restarted, &effect, &w, 0), outcome);
     assert_eq!(read(&path, "calls").as_deref(), Some("ran\n"));
-    let newer = r.push_to_origin("The watch house is repaired\n");
     let run = w
         .projects
         .get_mut(&project)
@@ -1653,7 +1652,6 @@ fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
         .running
         .as_mut()
         .expect("run");
-    run.commit = newer;
     run.commands[0].command = "echo last failure line; exit 42".into();
     let outcome = carry_out_here(&mut runner, &effect, &w, 0);
     assert!(

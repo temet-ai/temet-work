@@ -4,7 +4,7 @@ use super::{Kind, STAGE_KEYS, Source, Stage, decode_stage, validate_stage_graph}
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum After {
     #[default]
     Implicit,
@@ -19,7 +19,7 @@ enum Merge {
     Text(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct StageForm {
     after: After,
     agent: Option<String>,

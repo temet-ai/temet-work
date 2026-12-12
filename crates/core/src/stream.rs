@@ -143,7 +143,9 @@ impl World {
             E::NoteWritten { note } => issue(&note.issue),
             E::MessageSent { message } => issue(&message.issue),
             E::QuestionAsked { issue: i, .. } => issue(i),
-            E::WorkflowSet { workflow } => issue(&workflow.issue),
+            E::WorkflowSet { workflow } | E::WorkflowRenamed { workflow, .. } => {
+                issue(&workflow.issue)
+            }
             E::StepStarted { step }
             | E::StepChanged { step }
             | E::StepEnded { step }
@@ -215,6 +217,7 @@ impl World {
             | E::GroupRemoved { .. }
             | E::LogStarted { .. }
             | E::LoopRulesChanged
+            | E::IssueFlowsEnabled
             | E::AreaDefined { .. }
             | E::SettingSet { .. }
             | E::SettingUnset { .. }

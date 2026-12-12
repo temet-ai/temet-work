@@ -53,7 +53,7 @@ pub fn unnamed_role(role: &str) -> String {
 }
 
 /// What a stage does, by the keys it sets, as TemeT reads them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// An agent's session.
@@ -77,7 +77,7 @@ pub struct Place {
 }
 
 /// A reviewer's overrides for one stage, including its reviewer_models entry.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReviewerChoice {
     pub program: Option<String>,
     pub model: Option<String>,
@@ -90,7 +90,7 @@ pub(crate) fn built(program: &str, runtime: Option<&crate::settings::Choice>) ->
 }
 
 /// One stage of a stage file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stage {
     /// A stable identity for matching stages across edits.
     pub key: Option<String>,
@@ -621,6 +621,16 @@ pub fn body(file: &str) -> &str {
 }
 
 impl Flow {
+    pub(crate) fn use_stages(&mut self, stages: &[Stage]) {
+        let mut stages = stages.to_vec();
+        let order = validate_stage_graph(&mut stages, Source::Issue).expect("checked workflow");
+        if order.iter().copied().eq(0..stages.len()) {
+            self.stages = stages;
+        } else {
+            self.stages = order.into_iter().map(|n| stages[n].clone()).collect();
+        }
+    }
+
     pub(crate) fn check_problems(&self) -> impl Iterator<Item = String> + '_ {
         self.stages
             .iter()
@@ -1226,7 +1236,7 @@ pub fn stage_settings(briefs: &BTreeMap<String, String>) -> Vec<(String, String)
 impl World {
     /// An issue's place in its project's flow.
     pub fn place(&self, issue: &Issue) -> Option<Place> {
-        self.project_flow(&issue.id.project).place(issue)
+        self.issue_flow(&issue.id).place(issue)
     }
 
     /// All current places in dependency order.
@@ -1250,7 +1260,7 @@ impl World {
                 with_arbiter: rev.arbitrating,
             }));
             if i.in_session() {
-                let def = self.project_flow(&id.project);
+                let def = self.issue_flow(id);
                 places.sort_by_key(|p| def.stage_index(&p.stage));
             }
         }
@@ -1365,7 +1375,19 @@ impl World {
         stage: Option<&str>,
         seat: Option<&str>,
     ) -> String {
-        let (flow, agents, default) = self.issue_instructions(issue, project);
+        let node = self.instruction_stage(issue, role, stage);
+        let (flow, agents, default) = if let Some(node) = node
+            && let Some(input) = node.inputs.get(project)
+        {
+            let mut flow = self.project_flow(project);
+            let mut selected = input.local.as_ref().unwrap_or(&node.stage).clone();
+            selected.name.clone_from(&node.stage.name);
+            flow.stages = vec![selected];
+            (flow, input.agents.clone(), input.default)
+        } else {
+            self.issue_instructions(issue, project)
+        };
+        let stage = node.map(|s| s.stage.name.as_str()).or(stage);
         let mut parts = Vec::new();
         if default {
             parts.push(ON_DEFAULT.to_string());

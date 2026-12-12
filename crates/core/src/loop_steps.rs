@@ -122,7 +122,7 @@ impl World {
             not_started: false,
         };
         let n = self.next_step_number(issue);
-        let mut step = record.step(issue, &self.flow_of(&issue.project).0, n, at);
+        let mut step = record.step(issue, &self.issue_flow(issue), n, at);
         if let Some(a) = a {
             step.machine = a.machine.clone();
             step.runtime.clone_from(&a.runtime);
@@ -472,7 +472,7 @@ impl World {
             .filter_map(|s| s.by_loop.as_ref().map(|l| l.agent.clone()))
             .collect();
         let mut next = self.next_step_number(&issue);
-        for mut step in fold.steps(&issue, &self.flow_of(&issue.project).0) {
+        for mut step in fold.steps(&issue, &self.issue_flow(&issue)) {
             if let Some(l) = &step.by_loop
                 && !existing.contains(&l.agent)
             {

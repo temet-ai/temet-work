@@ -61,6 +61,7 @@ pub mod review_requests;
 pub mod runs;
 pub mod scores;
 pub mod search;
+mod selection;
 pub mod sender;
 pub mod settings;
 mod setup;

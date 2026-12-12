@@ -161,6 +161,7 @@ fn events_are_applied_at_their_logged_time_in_a_batch_a_reload_drops() {
     a_batch_holds_its_events_with_their_times_and_the_objects_they_changed();
     a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on();
     a_split_is_checked_on_load_and_reload_but_not_on_idle_passes();
+    idle_and_following_hosts_start_no_selected_session();
 }
 
 fn a_split_is_checked_on_load_and_reload_but_not_on_idle_passes() {
@@ -2720,4 +2721,75 @@ fn a_trend_read_is_wanted_once_a_day_and_again_only_an_hour_after_no_read_came()
     assert_eq!(h.trends_wanted(read_at + 2 * hour), None, "read today");
     assert_eq!(h.trends_wanted(read_at + day - 1), None, "not a day yet");
     assert!(h.trends_wanted(read_at + day).is_some(), "a day on");
+}
+
+fn idle_and_following_hosts_start_no_selected_session() {
+    let id = ankh_one();
+    let mut log = setup(1);
+    if let Some(Event::GroupCreated { queue_low, .. }) = log.last_mut() {
+        *queue_low = Some(0);
+    }
+    log.extend([
+        Event::Held,
+        synced("1"),
+        Event::IssueFlowsEnabled,
+        crate::flow::tests::saved(
+            &id,
+            serde_json::json!([
+                {"name":"plan","brief":"Plan the rota."},
+                {"name":"implement","checkout":"worktree"},
+                {"name":"merge","merge":true}
+            ]),
+            1,
+        ),
+        Event::Resumed,
+    ]);
+    let (w, effects) = World::replay(&log);
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::StartAgent { .. }))
+            .count(),
+        1
+    );
+    let selected = &w.issues[&id].selection;
+    assert_eq!(selected.stages.len(), 1);
+    let reload = || World::from_loaded(w.objects(), Default::default());
+    let (mut follower, seen) = recorded(reload(), Some(crate::Claims::default()));
+    follower.recover(1).unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(follower.flush(2).unwrap().batch.events.is_empty());
+    let recorder = Recorder::default();
+    let seen = recorder.seen.clone();
+    let mut holder = Host::new(
+        reload(),
+        vec![
+            Box::new(Brains),
+            Box::new(Terms::default()),
+            Box::new(recorder),
+        ],
+    );
+    holder.recover(1).unwrap();
+    let batch = holder.flush(2).unwrap().batch;
+    assert_eq!(
+        batch
+            .events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::AgentStarted { .. }))
+            .count(),
+        1
+    );
+    let resumed = World::from_loaded(holder.world().objects(), Default::default());
+    holder.reload(resumed);
+    holder.recover(3).unwrap();
+    let idle = holder.flush(4).unwrap().batch;
+    assert_eq!(&holder.world().issues[&id].selection, selected);
+    assert!(idle.events.is_empty());
+    assert!(
+        Recorder::offered(&seen, |e| matches!(
+            e,
+            Effect::Brief { .. } | Effect::StartAgent { .. }
+        ))
+        .is_empty()
+    );
 }

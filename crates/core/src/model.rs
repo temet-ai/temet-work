@@ -316,6 +316,8 @@ pub struct Issue {
     /// Active flow-stage execution state, reviewer seats and final-ruling waivers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<FlowState>,
+    #[serde(default, skip_serializing_if = "crate::selection::Selection::is_empty")]
+    pub selection: crate::selection::Selection,
 }
 
 /// Active execution state of an issue moving through its project's flow stages.

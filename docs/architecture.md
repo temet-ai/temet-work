@@ -167,6 +167,30 @@ Events and stored issues retain the execution, seats, verdicts and result note
 references. Replay of older logs follows the rules in force in the log, including
 the switch at `LoopRulesChanged`.
 
+`IssueFlowsEnabled` marks the change to issue stages in the log. It records the
+project definitions already in use on open issues. An older checked list takes
+effect at the next stage boundary. Older unchecked data stays readable.
+Placement, review entry and command dispatch select the definition as part of
+applying the event that starts the work. The issue row holds that selection.
+Following the log and idle passes need no extra writes to select a stage.
+
+`WorkflowRenamed` carries the validated names across a save. A revision uses the
+old review's target and resolves it against the current list. If it was removed,
+the search proceeds one level back at a time, in flow order within each level.
+With no surviving predecessor the flow starts again. The affected executions
+lose their results and take the current definitions as they reopen. A late
+answer cannot fill a seat in a different execution.
+
+Entry to merge selects the check and ordered commands for each repository.
+The code host reads the merge commit only when those commands need it, including
+when a person merged. The core queues that same list. A daemon check belongs to
+one issue, pull head and merge attempt. A move of the default branch invalidates
+a pass. Each repository runs one job at a time after merge. Adjacent waits with
+equal lists can share the newest commit. A success covers failures only for
+that same list. Older rows carry failed issue ids without their command list.
+The upgrade assigns them the project's list at that point. The runner identifies a job by the commit, list and issues it
+covers so that a restart can reuse its result.
+
 When an author submits a worktree, the ready event carries the ordered jobs
 for that submission. The issue claim owns the jobs. The runner executes one
 at a time on the worktree machine, under the issue's build slot. A session
@@ -627,11 +651,14 @@ its `search` and `change` (`docs/commands.md`, "The analyst and its offerings").
 
 ## Where a stage's instructions come from
 
-A project's stages and what each session is told belong to the project. Its stage file,
-`.temet/flow.toml` in its repository, and the role files that file names
-(`.claude/agents/NAME.md`) are the only source of them. temet-workd and TemeT read the same
-file and run its stages in dependency order. Neither system adds a stage, a reviewer or a role
-instruction of its own: a session's prompt is the project's instruction text followed by
+The project supplies `.temet/flow.toml` and role files such as
+`.claude/agents/NAME.md`. In `crates/core/src/selection.rs`, `World::issue_flow`
+uses the saved, checked stages in dependency order when the issue has them.
+It keeps the repository facts and defaults. Clearing the list restores the
+project stages for work still to start. The scheduler, stage rows, role choices
+and briefs use the same definitions.
+
+Each session gets its stage instructions followed by
 facts (the issue, the approved plan, the earlier points, the head, the checkout it works in)
 and the commands that record a result and reach the issue's other sessions. What stays in
 `brief.rs` is those facts and the commands' forms; `crates/core/tests/no_role_text.rs` lists

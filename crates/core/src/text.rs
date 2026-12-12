@@ -268,7 +268,7 @@ pub fn moved(
 
 /// An issue's stage, and "out of scope" when its group no longer covers it.
 pub(crate) fn issue_stage(world: &World, issue: &Issue) -> String {
-    stage_line(world, issue, &world.project_flow(&issue.id.project)).1
+    stage_line(world, issue, &world.issue_flow(&issue.id)).1
 }
 
 /// The stage name and the line describing the issue's place.
@@ -516,7 +516,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             out,
             "  {}  {}  {}{milestone}{pulls}{stopped}{escalated}",
             i.id,
-            stage_line(world, i, flow).1,
+            stage_line(world, i, &world.flow_for_view(i, flow)).1,
             i.title
         );
     }

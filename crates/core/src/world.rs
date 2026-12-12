@@ -93,6 +93,8 @@ pub struct Counters {
     /// Whether [`Event::LoopRulesChanged`] has been applied.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub one_round: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub issue_flows: bool,
     /// The review rounds each scope was given before [`Event::LoopRulesChanged`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub old_rounds: Vec<(Scope, u64)>,
@@ -912,6 +914,7 @@ impl World {
                 self.log.get_or_insert_with(|| id.clone());
             }
             Event::LoopRulesChanged => self.counters.one_round = true,
+            Event::IssueFlowsEnabled => self.enable_issue_flows(&mut out),
             Event::ProjectAdded {
                 project,
                 tracker,
@@ -1126,6 +1129,7 @@ impl World {
                     tells_from: 0,
                     questions: Vec::new(),
                     flow: None,
+                    selection: Default::default(),
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
@@ -1150,6 +1154,7 @@ impl World {
                     entry.review_waived = false;
                     entry.reviews.clear();
                     entry.flow = None;
+                    entry.selection = Default::default();
                     entry.send_backs = 0;
                     entry.escalations.clear();
                     entry.measured = None;
@@ -1482,14 +1487,20 @@ impl World {
                     }
                 }
             }
-            Event::WorkflowSet { workflow } => {
+            Event::WorkflowSet { workflow } | Event::WorkflowRenamed { workflow, .. } => {
                 if self
                     .workflows
                     .get(&workflow.issue)
                     .is_none_or(|kept| kept.at_ms <= workflow.at_ms)
                 {
+                    if let Event::WorkflowRenamed { renames, .. } = event
+                        && let Some(i) = self.issues.get_mut(&workflow.issue)
+                    {
+                        i.selection.rename(renames);
+                    }
                     self.workflows
                         .insert(workflow.issue.clone(), workflow.clone());
+                    self.refresh_pending(&workflow.issue, &mut out);
                 }
             }
             Event::CorpusRead {
@@ -1845,7 +1856,7 @@ impl World {
                 replies,
                 tests,
             } => {
-                let flow_def = self.project_flow(&issue.project);
+                let flow_def = self.issue_flow(issue);
                 let reviewed = !flow_def.has(Step::Author) || flow_def.has(Step::Review);
                 let first = self
                     .issues
@@ -2349,6 +2360,8 @@ impl World {
                 }
             }
             Event::MergeCheckRan {
+                execution,
+                attempt,
                 issue,
                 repo,
                 head,
@@ -2361,6 +2374,8 @@ impl World {
                     .get_mut(repo)
                     .and_then(|p| p.merge_check.as_mut())
                     && check.issue == *issue
+                    && check.execution == *execution
+                    && check.attempt == *attempt
                     && check.head == *head
                     && check.main.is_none()
                     && self.issues.get(issue).is_some_and(|i| {
@@ -2375,7 +2390,9 @@ impl World {
                     } else {
                         let point = format!(
                             "merge check `{}` failed in {repo} on {head} merged onto {main}",
-                            self.merge_commands[repo].command
+                            self.merge_command(issue, repo)
+                                .expect("selected check")
+                                .command
                         );
                         self.command_result(
                             issue,
@@ -2397,6 +2414,9 @@ impl World {
                     && check.main.as_ref().is_some_and(|m| m != main)
                 {
                     check.main = None;
+                    if self.counters.issue_flows {
+                        check.attempt = check.attempt.saturating_add(1);
+                    }
                     out.push(Effect::RunMergeCheck {
                         issue: issue.clone(),
                         repo: repo.clone(),
@@ -2404,18 +2424,30 @@ impl World {
                 }
             }
             Event::AfterMergeRan {
+                key,
                 project,
                 commit,
                 passed,
                 tail,
             } => {
-                out.extend(self.after_merge_ran(project, commit, *passed, tail));
+                out.extend(self.after_merge_ran(project, commit, key.as_deref(), *passed, tail));
             }
             Event::Merged {
                 issue,
                 repo,
                 commit,
             } => {
+                let project = repo.as_ref().unwrap_or(&issue.project);
+                if self.issue_flows_enabled()
+                    && (self
+                        .issues
+                        .get(issue)
+                        .is_none_or(|i| i.stage != Stage::Merging || i.merged.contains(project))
+                        || self.needs_merge_commit(issue, project)
+                            && commit.as_deref().is_none_or(|c| c.trim().is_empty()))
+                {
+                    return out;
+                }
                 let person = self.person_merges(issue);
                 let overturned = self.overturned_on(issue);
                 let at = self.applied;
@@ -2564,11 +2596,6 @@ impl World {
                 }) {
                     self.cancel_command(issue, at);
                 }
-                let reopen = self
-                    .issues
-                    .get(issue)
-                    .filter(|i| i.flow.is_some() && i.heads.get(repo).is_some_and(|h| h != head))
-                    .map(|_| self.project_flow(&issue.project));
                 let first = self
                     .issues
                     .get(issue)
@@ -2583,6 +2610,15 @@ impl World {
                     i.preparation.saw_head(repo);
                     let before = i.heads.insert(repo.clone(), head.clone());
                     let moved = before.as_ref().filter(|b| *b != head);
+                    if moved.is_some()
+                        && i.stage == Stage::Merging
+                        && (person || !i.merged.contains(repo))
+                    {
+                        i.selection.release_merge();
+                    }
+                    let reopen =
+                        (i.flow.is_some() && moved.is_some()).then(|| self.issue_flow(issue));
+                    let i = self.issues.get_mut(issue).expect("accepted pull head");
                     if let (Stage::InReview { .. } | Stage::Arbitration { .. }, Some(before)) =
                         (i.stage, moved)
                     {
@@ -2601,6 +2637,13 @@ impl World {
                             i.sync_review();
                         }
                         Self::revised(i, repo, before, at);
+                        if self.counters.issue_flows
+                            && reopen
+                                .as_ref()
+                                .is_some_and(|def| def.has(Step::Author) && !def.has(Step::Review))
+                        {
+                            i.review_ok = i.pending_command().is_none();
+                        }
                     }
                     if let (Stage::Merging, Some(before)) = (i.stage, moved)
                         && !person
@@ -2615,6 +2658,13 @@ impl World {
                             i.sync_review();
                         }
                         Self::revised(i, repo, before, at);
+                        if self.counters.issue_flows
+                            && reopen
+                                .as_ref()
+                                .is_some_and(|def| def.has(Step::Author) && !def.has(Step::Review))
+                        {
+                            i.review_ok = i.pending_command().is_none();
+                        }
                     }
                     if person && i.stage == Stage::Merging && moved.is_some() {
                         let round = i.round.max(1).saturating_add(1);
@@ -2629,7 +2679,11 @@ impl World {
                         }
                         i.stage = Stage::InReview { round };
                         i.round = round;
-                        i.review_ok = false;
+                        i.review_ok = self.counters.issue_flows
+                            && reopen
+                                .as_ref()
+                                .is_some_and(|def| def.has(Step::Author) && !def.has(Step::Review))
+                            && i.pending_command().is_none();
                         i.review_waived = false;
                         i.forget_checks();
                         i.told = false;
@@ -3017,6 +3071,11 @@ impl World {
                 | Event::AfterMergeRan { passed: true, .. }
         ) {
             self.finish_pieces(&mut out);
+        }
+        if self.issue_flows_enabled()
+            && let crate::Stream::Issue(id) = self.stream(event)
+        {
+            self.select_executions(&id, false);
         }
         self.settle_merge_checks(&mut out);
         self.record_probe_start(event);
@@ -4227,6 +4286,11 @@ impl World {
         {
             return Some(r.stage.clone());
         }
+        if matches!(role, Role::Author | Role::Refiner)
+            && let Some(node) = self.instruction_stage(id, role, None)
+        {
+            return Some(node.stage.name.clone());
+        }
         Some(i.flow.as_ref()?.stage.clone())
     }
 
@@ -4692,6 +4756,9 @@ impl World {
     ) {
         out.extend(arbiters);
         i.checks_wait();
+        if i.stage == Stage::Merging {
+            i.selection.release_merge();
+        }
         i.stage = Stage::Fixing { round };
         i.fix.clone_from(&points);
         i.told = false;
@@ -4720,7 +4787,7 @@ impl World {
         out: &mut Vec<Effect>,
     ) {
         let one_round = self.one_round();
-        let flow_def = self.project_flow(&issue_id.project);
+        let flow_def = self.issue_flow(issue_id);
         let ran_as = agent.and_then(|r| self.ran_as(r));
         let arbiter_running = self
             .running_for(issue_id, Role::Arbiter, Some(stage), None)
@@ -4866,7 +4933,11 @@ impl World {
         }
     }
 
-    fn stop_reviews(&self, id: &IssueId, affected: impl Fn(&str) -> bool) -> Vec<Effect> {
+    pub(crate) fn stop_reviews(
+        &self,
+        id: &IssueId,
+        affected: impl Fn(&str) -> bool,
+    ) -> Vec<Effect> {
         self.agents
             .values()
             .filter(|a| {
@@ -4883,7 +4954,7 @@ impl World {
     }
 
     pub(crate) fn advance_stage(&mut self, id: &IssueId, stage: &str, out: &mut Vec<Effect>) {
-        let def = self.project_flow(&id.project);
+        let def = self.issue_flow(id);
         let person = self.person_merges(id);
         out.extend(self.stop_reviews(id, |name| name == stage));
         let Some(i) = self.issues.get_mut(id) else {
@@ -4964,10 +5035,27 @@ impl World {
         waive_review_stage: bool,
         out: &mut Vec<Effect>,
     ) {
-        let flow_def = self.project_flow(&issue_id.project);
-        let Some(target) = flow_def.revise_target(from_review_stage).cloned() else {
+        let previous = self.issue_flow(issue_id);
+        let Some(prior) = previous.revise_target(from_review_stage) else {
             return;
         };
+        let previous_author = self.issues[issue_id]
+            .selection
+            .get(&prior.name)
+            .filter(|s| s.stage.is_worktree())
+            .cloned();
+        let revised_by = self.issues[issue_id]
+            .selection
+            .get(from_review_stage)
+            .map_or_else(|| from_review_stage.to_owned(), |s| s.current.clone());
+        let Some(name) = self.reopen_target(issue_id, &previous, &prior.name, out) else {
+            return;
+        };
+        let flow_def = self.issue_flow(issue_id);
+        let Some(target) = flow_def.stage_by_name(&name).cloned() else {
+            return;
+        };
+        let from_review_stage = revised_by.as_str();
         self.record_step_rewind(issue_id, &target.name);
         let descendants = flow_def.descendants(&target.name);
         let person = self.person_merges(issue_id);
@@ -5002,9 +5090,19 @@ impl World {
                 )
             })
             .flatten();
+        let changed_author = previous_author.is_some_and(|old| {
+            old.stage != target
+                || old.inputs.iter().any(|(repo, input)| {
+                    let (_, agents, _) = self.issue_instructions(issue_id, repo);
+                    input
+                        .agents
+                        .iter()
+                        .any(|(role, text)| agents.get(role) != Some(text))
+                })
+        });
         let renewed = self
             .running(issue_id, Role::Author)
-            .filter(|a| self.renewed_past(a))
+            .filter(|a| changed_author || self.renewed_past(a))
             .map(|a| a.id.clone());
         let Some(i) = self.issues.get_mut(issue_id) else {
             return;
@@ -5778,6 +5876,7 @@ impl World {
                     if self.initial_command(&id) {
                         continue;
                     }
+                    self.start_session(&id, Step::Refine);
                     out.push(Effect::StartAgent {
                         group: group.id.clone(),
                         role: Role::Refiner,
@@ -5832,6 +5931,7 @@ impl World {
                     i.stage = Stage::Working;
                     i.group = Some(group.id.clone());
                 }
+                self.start_session(&id, Step::Author);
                 out.extend(self.author_start(&group.id, &id));
             }
         }
