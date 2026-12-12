@@ -75,10 +75,14 @@ pub fn read_file(file: &Path) -> Option<Reading> {
 /// skipped.
 pub fn read(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading> {
     let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).ok()?;
-    at(lines, now_ms)
+    at(lines, now_ms, ::harness::review_started_ms())
 }
 
-fn at(lines: impl IntoIterator<Item = impl AsRef<str>>, now_ms: u64) -> Option<Reading> {
+fn at(
+    lines: impl IntoIterator<Item = impl AsRef<str>>,
+    now_ms: u64,
+    started_ms: Option<u64>,
+) -> Option<Reading> {
     let mut requests = Some(::harness::SessionRequests::new(now_ms));
     let mut ids = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -107,11 +111,12 @@ fn at(lines: impl IntoIterator<Item = impl AsRef<str>>, now_ms: u64) -> Option<R
             && let Some(count) = &mut requests
         {
             match v["requestId"].as_str().filter(|id| !id.is_empty()) {
-                Some(id) if ids.insert(id.to_owned()) => count.observe(
+                Some(id) if ids.insert(id.to_owned()) => count.observe_since(
                     v["timestamp"]
                         .as_str()
                         .and_then(|s| s.parse::<jiff::Timestamp>().ok())
                         .and_then(|t| u64::try_from(t.as_millisecond()).ok()),
+                    started_ms,
                 ),
                 Some(_) => {}
                 None => requests = None,
@@ -355,12 +360,14 @@ mod tests {
         let last = line("two", end, "watch", false);
         let failed = line("three", end, "watch", true);
         let synthetic = line("four", end, SYNTHETIC, false);
-        let calls = |lines: &[&str]| at(lines, now).unwrap().requests.unwrap();
+        let calls = |lines: &[&str]| at(lines, now, Some(now)).unwrap().requests.unwrap();
         let r = calls(&[&old, &repeat, &failed, &synthetic, &last, &last]);
+        assert_eq!(r.step, Some(1));
         assert_eq!((r.total, r.hour, r.at_ms), (2, Some(1), now));
         assert_eq!(calls(&[&failed]).total, 0);
         let missing = line("five", "", "watch", false);
         assert_eq!(calls(&[&missing]).hour, None);
+        assert_eq!(calls(&[&missing, &last]).step, None);
         let reading = read(TRANSCRIPT.lines()).expect("a reading");
         assert_eq!(
             reading,

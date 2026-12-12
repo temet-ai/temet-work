@@ -370,6 +370,7 @@ mod tests {
             *meter.reading.lock().unwrap() = Some(SessionRequests {
                 total: 201,
                 hour: Some(hour),
+                step: None,
                 at_ms,
             });
         };

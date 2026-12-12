@@ -557,6 +557,7 @@ mod tests {
             fix: vec!["say which tower".into()],
             told: true,
             fix_keeps_round: false,
+            review_meters: Vec::new(),
             round: 2,
             closed_by_loop: false,
             after_merge: Default::default(),

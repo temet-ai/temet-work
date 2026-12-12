@@ -169,6 +169,7 @@ fn work_health_reports_and_clears_overages() {
         requests: Some(crate::model::SessionRequests {
             total: 255,
             hour: Some(n),
+            step: None,
             at_ms: 5000,
         }),
         ..reading(120_000, None)

@@ -219,6 +219,7 @@ impl World {
         i.fix.clear();
         i.told = false;
         i.fix_keeps_round = false;
+        i.review_meters.clear();
         i.round = 0;
         i.review_waived = false;
         i.reviews.clear();

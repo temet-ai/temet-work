@@ -377,7 +377,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 35] = [
+pub const SPECS: [Spec; 36] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -578,6 +578,16 @@ pub const SPECS: [Spec; 35] = [
              that holds all the earlier ones, and so what each fix costs",
         ),
         per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "review_requests",
+        kind: Kind::Count(0),
+        about: "model requests a reviewer may make in one round before a single request for its verdict",
+        agents: Agents::MayNot(
+            "it decides how many model requests a reviewer gets before the loop asks for its verdict",
+        ),
+        per_role: true,
         levels: EVERY_LEVEL,
     },
     Spec {
@@ -1938,6 +1948,7 @@ mod level {
                     "notify",
                     "permission",
                     "replay_budget",
+                    "review_requests",
                     "runner",
                     "runtime",
                     "setup",
@@ -2016,6 +2027,7 @@ mod level {
                 "starts",
                 "compact_at",
                 "subagent_model",
+                "review_requests",
                 "brief",
             ];
             let every = [

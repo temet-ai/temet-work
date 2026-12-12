@@ -2134,6 +2134,303 @@ fn recorded(world: World, claims: Option<crate::Claims>) -> (Host, Arc<Mutex<Vec
     (h, seen)
 }
 
+fn start_reviewer(issue: &IssueId, agent: AgentId) -> Event {
+    Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent,
+        group: GroupId::new("watch"),
+        role: Role::Reviewer,
+        issue: Some(issue.clone()),
+        machine: MachineId::new(crate::world::LOCAL),
+        folder: None,
+        fresh: None,
+        secret_digest: None,
+        runtime: Some("clacks".into()),
+        model: None,
+        session_id: None,
+    }
+}
+
+fn budget_review() -> (World, crate::review_requests::ReviewRead) {
+    use crate::model::Stage;
+    let issue = IssueId::new("ankh", "12");
+    let reviewer = AgentId::new("reviewer-1");
+    let mut w = World::default();
+    for event in [
+        Event::ProjectAdded {
+            project: issue.project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        sync_in_m1("12", false),
+        the_watch(),
+    ] {
+        w.apply(&event);
+    }
+    let i = w.issues.get_mut(&issue).expect("issue");
+    i.group = Some(GroupId::new("watch"));
+    i.stage = Stage::InReview { round: 1 };
+    i.round = 1;
+    i.checks_ok = Some(true);
+    w.apply_at(10, &start_reviewer(&issue, reviewer.clone()));
+    let read = w.review_read(&reviewer).expect("first step");
+    (w, read)
+}
+
+fn review_budget(scope: crate::settings::Scope, role: Option<Role>, limit: u64) -> Event {
+    Event::SettingSet {
+        scope,
+        role,
+        key: "review_requests".into(),
+        value: crate::settings::Value::Number(limit),
+        by: "person".into(),
+    }
+}
+
+fn sample(at_ms: u64, total: u64) -> crate::model::SessionRequests {
+    crate::model::SessionRequests {
+        total,
+        hour: None,
+        step: None,
+        at_ms,
+    }
+}
+
+#[test]
+fn reviewer_request_budget_is_optional_and_resolves_for_the_role() {
+    use crate::settings::Scope;
+    let (world, read) = budget_review();
+    let (mut host, seen) = recorded(world, None);
+    let observe = |host: &mut Host, total| {
+        if let Some(event) = host.world().review_sample(&read, None, sample(11, total)) {
+            host.handle(11, event).expect("usage");
+        }
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Effect::RequestVerdict { .. }))
+            .count()
+    };
+    assert_eq!(observe(&mut host, 91), 0, "no budget");
+    host.handle(11, review_budget(Scope::Global, None, 0))
+        .expect("global");
+    assert!(
+        host.world()
+            .review_sample(&read, None, sample(11, 1))
+            .is_some(),
+        "zero"
+    );
+    host.handle(
+        11,
+        review_budget(
+            Scope::Project(read.issue.project.clone()),
+            Some(Role::Reviewer),
+            2,
+        ),
+    )
+    .expect("project");
+    assert_eq!(
+        host.world()
+            .setting_count(&read.issue, Some(Role::Author), "review_requests"),
+        Some(0)
+    );
+    assert_eq!(observe(&mut host, 2), 0, "project reviewer limit");
+    assert_eq!(observe(&mut host, 3), 1, "past the limit");
+}
+
+#[test]
+fn reviewer_request_budget_is_spent_once_per_round() {
+    use crate::settings::Scope;
+    let (mut w, r) = budget_review();
+    let issue = r.issue.clone();
+    let reviewer = r.agent.clone();
+    w.apply(&review_budget(
+        Scope::Project(issue.project.clone()),
+        Some(Role::Reviewer),
+        2,
+    ));
+    assert!(
+        w.review_sample(&r, None, sample(9, 99)).is_none(),
+        "old reading"
+    );
+    for total in [0, 1, 2] {
+        assert!(
+            w.review_sample(&r, None, sample(12, total)).is_none(),
+            "{total}"
+        );
+    }
+    {
+        use crate::model::{FlowState, ReviewState};
+        let mut pair = w.clone();
+        let next = AgentId::new("reviewer-3");
+        pair.issues.get_mut(&issue).unwrap().flow = Some(FlowState {
+            stage: "review".into(),
+            generation: 7,
+            review: Some(ReviewState {
+                stage: "review".into(),
+                round: 1,
+                generation: 7,
+                seats: vec!["vimes".into(), "carrot".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        pair.apply_at(
+            11,
+            &Event::AgentStage {
+                agent: reviewer.clone(),
+                stage: "review".into(),
+                execution: 7,
+                seat: Some("vimes".into()),
+            },
+        );
+        pair.apply_at(12, &start_reviewer(&issue, next.clone()));
+        assert_eq!(pair.agents[&next].seat.as_deref(), Some("carrot"));
+        let mut sent = 0;
+        for agent in [&reviewer, &next, &reviewer, &next] {
+            let read = pair.review_read(agent).expect("both reviewers are active");
+            if let Some(e) = pair.review_sample(&read, None, sample(13, 3)) {
+                sent += pair
+                    .apply_at(13, &e)
+                    .iter()
+                    .filter(|e| matches!(e, Effect::RequestVerdict { .. }))
+                    .count();
+            }
+            assert!(pair.verdict_due(&read));
+        }
+        assert_eq!(sent, 2);
+        let mut restored = World::from_loaded(pair.objects(), BTreeMap::new());
+        for agent in [&reviewer, &next] {
+            let read = restored.review_read(agent).unwrap();
+            assert!(
+                restored
+                    .review_sample(&read, None, sample(14, 99))
+                    .is_none()
+            );
+        }
+        restored.agents.get_mut(&next).unwrap().execution = Some(6);
+        assert!(restored.review_read(&next).is_none());
+    }
+    let owner = claims_of("watch", false, std::slice::from_ref(&issue));
+    let crossing = w
+        .review_sample(&r, None, sample(13, 3))
+        .expect("past the limit");
+    let loaded = || World::from_loaded(w.objects(), BTreeMap::new());
+    let (mut follower, followed) = recorded(loaded(), Some(claims_of("guild", false, &[])));
+    assert!(
+        follower
+            .world()
+            .review_sample(&r, None, sample(13, 3))
+            .is_none()
+    );
+    follower.follow(13, &crossing).expect("follow");
+    follower.set_claims(Some(owner.clone()));
+    assert!(
+        follower
+            .world()
+            .review_sample(&r, None, sample(14, 4))
+            .is_none()
+    );
+    assert!(
+        !followed
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Effect::RequestVerdict { .. }))
+    );
+    let (mut h, seen) = recorded(loaded(), Some(owner));
+    let asks = || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Effect::RequestVerdict { .. }))
+            .count()
+    };
+    assert_eq!(asks(), 0);
+    h.handle(13, crossing.clone()).expect("first crossing");
+    h.handle(14, crossing).expect("duplicate");
+    assert_eq!(asks(), 1);
+    let mut reloaded = World::from_loaded(h.world().objects(), BTreeMap::new());
+    assert!(reloaded.review_sample(&r, None, sample(15, 10)).is_none());
+    reloaded.apply_at(
+        15,
+        &Event::AgentChanged {
+            agent: reviewer.clone(),
+            state: AgentState::Ended,
+            lost: false,
+        },
+    );
+    let replacement = AgentId::new("reviewer-2");
+    reloaded.apply_at(16, &start_reviewer(&issue, replacement.clone()));
+    let retry = reloaded.review_read(&replacement).expect("replacement");
+    assert!(
+        reloaded
+            .review_sample(&retry, None, sample(17, 20))
+            .is_none()
+    );
+    assert!(!reloaded.verdict_due(&r));
+    let mut blocked = reviewed(1, false);
+    if let Event::ReviewFinished { issue: i, .. } = &mut blocked {
+        *i = issue.clone();
+    }
+    h.handle(18, blocked).expect("revise");
+    assert!(!h.world().verdict_due(&r));
+    let mut ready = ready_for_review();
+    if let Event::PullRequestReady { issue: i, .. } = &mut ready {
+        *i = issue.clone();
+    }
+    h.handle(19, ready).expect("ready");
+    h.handle(
+        20,
+        Event::ChecksFinished {
+            issue: issue.clone(),
+            passed: true,
+            failing: vec![],
+            on_main: vec![],
+        },
+    )
+    .expect("checked");
+    let second = h.world().review_read(&reviewer).expect("next round");
+    assert_eq!(second.round, 2);
+    assert!(
+        h.world().review_sample(&r, None, sample(21, 31)).is_none(),
+        "old step"
+    );
+    let continued = |at_ms, count| crate::model::SessionRequests {
+        step: Some(count),
+        ..sample(at_ms, 33 + count)
+    };
+    assert_eq!(h.world().continued_review_start(&second), Some(20));
+    assert!(
+        h.world()
+            .review_sample(&second, Some(sample(17, 30)), sample(21, 33))
+            .is_none(),
+        "unknown step count"
+    );
+    let baseline = h
+        .world()
+        .review_sample(&second, Some(sample(17, 30)), continued(21, 2))
+        .expect("baseline");
+    h.handle(21, baseline).expect("record");
+    assert_eq!(asks(), 1);
+    let next = World::from_loaded(h.world().objects(), BTreeMap::new());
+    let verdict = next
+        .review_sample(&second, None, continued(22, 3))
+        .expect("second crossing");
+    h.handle(22, verdict).expect("second verdict");
+    assert_eq!(asks(), 2);
+    assert!(
+        h.world()
+            .review_sample(&second, None, continued(23, 6))
+            .is_none()
+    );
+}
+
 fn is_replay(e: &Effect) -> bool {
     matches!(e, Effect::Replay { .. })
 }

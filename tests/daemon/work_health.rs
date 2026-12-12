@@ -133,6 +133,7 @@ fn health_and_issue_detail_show_work_readings() {
         requests: Some(SessionRequests {
             total: 23,
             hour: Some(8),
+            step: None,
             at_ms: observed,
         }),
     };

@@ -715,6 +715,10 @@ fn with_no_settings_every_value_is_the_one_the_code_had() {
     assert_eq!(number("starts"), 3);
     assert_eq!(number("remind_after"), 10);
     assert_eq!(number("reminders"), 2);
+    assert_eq!(
+        w.setting_count(&issue, Some(Role::Reviewer), "review_requests"),
+        None
+    );
     assert_eq!(number("sync_every"), 60);
     assert_eq!(number("ci_every"), 30);
     assert!(w.setting_flag(&issue, None, "ci"));

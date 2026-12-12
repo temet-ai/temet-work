@@ -374,6 +374,14 @@ pub fn is_uuid(id: &str) -> bool {
             .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// The continued review step whose requests the usage program counts.
+pub fn review_started_ms() -> Option<u64> {
+    std::env::var(temet_work_core::review_requests::REVIEW_STARTED_MS)
+        .ok()?
+        .parse()
+        .ok()
+}
+
 /// The hidden command `temet-work agent-usage RUNTIME`, which prints the latest
 /// reading of an agent's session from its folder, start, task digest and id,
 /// with `CLAUDE_CONFIG_DIR` from the daemon's environment when it is set.

@@ -14,6 +14,7 @@ use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
 use temet_work_core::launch::{AGENT_VAR, InputCheck, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
 use temet_work_core::model::{Account, AgentState, DiskReading, FolderKind, Reading, Role};
 use temet_work_core::records::TEXT_BYTES;
+use temet_work_core::review_requests::ReviewRead;
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::tests_changed::BugRun;
@@ -426,6 +427,8 @@ struct Message {
     /// Whether its send is running. It stays queued until the send comes
     /// back, so the same message asked for again is not queued twice.
     sending: bool,
+    /// A verdict request expires with its review step.
+    review: Option<ReviewRead>,
 }
 
 /// The count of reminders to an agent its issue waits on.
@@ -637,6 +640,7 @@ enum Called {
     /// could not run.
     Usage {
         agent: String,
+        review: Option<ReviewRead>,
         result: Result<String, RunnerError>,
     },
     /// What the program that reads a machine's work disk printed, asked at
@@ -1395,6 +1399,7 @@ impl Runners {
                 briefs: false,
                 hears: None,
                 sending: false,
+                review: None,
             });
             return None;
         }
@@ -1733,10 +1738,9 @@ impl Runners {
     /// Queues a message unless the same one is already waiting or being sent.
     /// [`Runners::deliver`] sends it.
     fn queue(&mut self, mut message: Message) {
-        let waiting = self
-            .outbox
-            .iter()
-            .any(|m| m.agent == message.agent && m.text == message.text);
+        let waiting = self.outbox.iter().any(|m| {
+            m.agent == message.agent && m.text == message.text && m.review == message.review
+        });
         if !waiting {
             self.serial += 1;
             message.id = self.serial;
@@ -1770,6 +1774,19 @@ impl Runners {
             if m.sending || only.is_some_and(|a| a != m.agent) {
                 keep.push(m);
                 continue;
+            }
+            if let Some(read) = &m.review {
+                if !world.verdict_due(read) {
+                    continue;
+                }
+                if matches!(
+                    seen.get(&read.agent)
+                        .or_else(|| world.agents.get(&read.agent).map(|a| &a.state)),
+                    Some(AgentState::Working { .. } | AgentState::Ended)
+                ) {
+                    keep.push(m);
+                    continue;
+                }
             }
             if let (Some(n), Some(issue)) = (m.hears, &m.issue)
                 && world
@@ -1869,6 +1886,7 @@ impl Runners {
             briefs: true,
             hears: None,
             sending: false,
+            review: None,
         });
     }
 
@@ -1999,13 +2017,25 @@ impl Runners {
             }
             let held = Arc::clone(&self.adapters[*i].runner);
             let (agent, lost) = (agent.clone(), agent.clone());
+            let review = world.review_read(id);
+            if let Some(start) = review
+                .as_ref()
+                .and_then(|r| world.continued_review_start(r))
+            {
+                program.env.push((
+                    temet_work_core::review_requests::REVIEW_STARTED_MS.into(),
+                    start.to_string(),
+                ));
+            }
             work.push(Work::blocking_or(
                 move || Called::Usage {
                     agent,
+                    review,
                     result: held.exec(machine.as_deref(), &program),
                 },
                 move |why| Called::Usage {
                     agent: lost,
+                    review: None,
                     result: Err(panicked(why)),
                 },
             ));
@@ -4806,7 +4836,11 @@ impl Part for Runners {
                 moved,
                 screen,
             } => self.after_stalled(agent, moved, screen, world, now_ms),
-            Called::Usage { agent, result } => {
+            Called::Usage {
+                agent,
+                review,
+                result,
+            } => {
                 self.usage_reads.remove(&agent);
                 let id = AgentId::new(agent.clone());
                 let known = world.agents.get(&id);
@@ -4827,6 +4861,11 @@ impl Part for Runners {
                         let line = out.lines().find(|l| !l.trim().is_empty());
                         match line.and_then(|l| serde_json::from_str::<Reading>(l).ok()) {
                             Some(reading) => {
+                                if let (Some(read), Some(requests)) = (&review, reading.requests) {
+                                    let previous =
+                                        self.readings.get(&agent).and_then(|r| r.requests);
+                                    events.extend(world.review_sample(read, previous, requests));
+                                }
                                 self.readings.insert(agent, reading);
                             }
                             None => {
@@ -5158,8 +5197,27 @@ impl Part for Runners {
                     briefs: false,
                     hears: None,
                     sending: false,
+                    review: None,
                 });
                 self.deliver_to(world, &target.id.0)
+            }
+            Effect::RequestVerdict { read } => {
+                if !world.verdict_due(read) {
+                    return Outcome::done();
+                }
+                self.queue(Message {
+                    id: 0,
+                    agent: read.agent.0.clone(),
+                    issue: Some(read.issue.clone()),
+                    text: brief::request_verdict(&read.issue, read.round),
+                    tells: false,
+                    upto: 0,
+                    briefs: false,
+                    hears: None,
+                    sending: false,
+                    review: Some(read.clone()),
+                });
+                self.deliver_to(world, &read.agent.0)
             }
             Effect::StartReview { issue, round } => {
                 let Some(i) = world.issues.get(issue) else {
@@ -5242,6 +5300,7 @@ impl Part for Runners {
                     briefs: false,
                     hears: None,
                     sending: false,
+                    review: None,
                 });
                 self.deliver_to(world, &reviewer.id.0)
             }
@@ -5271,6 +5330,7 @@ impl Part for Runners {
                     briefs: false,
                     hears: Some(*message),
                     sending: false,
+                    review: None,
                 });
                 self.deliver_to(world, &agent.0)
             }
@@ -8396,6 +8456,180 @@ mod tests {
                     .expect("new failure")
                     .contains("failed 1 time(s)")
             );
+        }
+    }
+
+    #[test]
+    fn reviewer_request_budget_delivers_only_to_the_current_round() {
+        for (expire, paused) in [(true, false), (false, false), (false, true)] {
+            let (mut part, handle) = shared();
+            let mut w = world();
+            w.apply(&Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "fake".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            });
+            at_stage(&mut w, temet_work_core::model::Stage::Working);
+            w.apply(&pull_ready("7"));
+            run_as(&mut part, &mut w, Role::Reviewer, &["cat"]);
+            let issue = IssueId::new("ankh", "1");
+            let agent = AgentId::new("reviewer-1");
+            assert!(
+                w.review_read(&agent).is_some(),
+                "{:?}",
+                w.issues[&issue].stage
+            );
+            let terminal = TerminalId("t1".into());
+            let mut fake = handle
+                .fake
+                .lock()
+                .expect("fake")
+                .clone()
+                .prints("agent-usage", READING);
+            let calls = fake.calls();
+            let typed = fake.typed();
+            let tells = || {
+                typed.lock().expect("typed").iter().filter(|key| {
+                    matches!(key, fake::Keyed::Send(t, text) if t == &terminal && text.contains("Give your verdict now"))
+                }).count()
+            };
+            w.usage_programs = [(agent.clone(), usage_program(&agent.0))].into();
+            w.apply(&Event::SettingSet {
+                scope: Scope::Project(ProjectId::new("ankh")),
+                role: Some(Role::Reviewer),
+                key: "review_requests".into(),
+                value: temet_work_core::settings::Value::Number(2),
+                by: "person".into(),
+            });
+            let events = still(&mut part, &mut w, 1_000);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::ReviewMetered { .. }))
+            );
+            assert_eq!(reads(&calls), 1);
+            let report = |total: u64, at_ms: u64, step: Option<u64>| {
+                let mut json: serde_json::Value = serde_json::from_str(READING).expect("reading");
+                json["requests"] = serde_json::json!({"total":total,"at_ms":at_ms,"step":step});
+                let _ = handle
+                    .fake
+                    .lock()
+                    .expect("fake")
+                    .clone()
+                    .prints("agent-usage", &json.to_string());
+            };
+            let poll = |part: &mut Runners, w: &mut World, at_ms, total, step| {
+                report(total, at_ms, step);
+                let mut sends = 0;
+                for event in due_here(part, w, at_ms).events {
+                    for effect in w.apply_at(at_ms, &event) {
+                        if matches!(effect, Effect::RequestVerdict { .. }) {
+                            sends += 1;
+                            assert_eq!(carry(part, &effect, w), Outcome::done());
+                        }
+                    }
+                }
+                sends
+            };
+            assert_eq!(poll(&mut part, &mut w, 61_000, 2, None), 0);
+            assert!(w.issues[&issue].review_meters.is_empty());
+            fake.work(&terminal);
+            assert_eq!(poll(&mut part, &mut w, 121_000, 3, None), 1);
+            assert_eq!(tells(), 0);
+            assert_eq!(part.waiting(), 1);
+            if expire {
+                w.issues.get_mut(&issue).expect("issue").review_ok = true;
+            }
+            fake.unblock(&terminal);
+            let events = still(&mut part, &mut w, 125_000);
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                Event::Told { .. } | Event::MessageHeard { .. } | Event::Briefed { .. }
+            )));
+            assert_eq!(part.waiting(), 0);
+            assert_eq!(tells(), usize::from(!expire));
+            report(8, 181_000, None);
+            let later = still(&mut part, &mut w, 181_000);
+            assert!(
+                !later
+                    .iter()
+                    .any(|e| matches!(e, Event::ReviewMetered { .. }))
+            );
+            assert_eq!(reads(&calls), 4);
+            assert_eq!(tells(), usize::from(!expire));
+            if !expire {
+                w.apply_at(
+                    182_000,
+                    &Event::ReviewFinished {
+                        issue: issue.clone(),
+                        round: 1,
+                        verdict: temet_work_core::Verdict::Block {
+                            points: vec!["mend the clock".into()],
+                        },
+                        failed: None,
+                        open: None,
+                        size: None,
+                        opened: None,
+                        took_ms: None,
+                    },
+                );
+                w.apply_at(183_000, &pull_ready("7"));
+                w.apply_at(
+                    184_000,
+                    &Event::ChecksFinished {
+                        issue: issue.clone(),
+                        passed: true,
+                        failing: vec![],
+                        on_main: vec![],
+                    },
+                );
+                assert_eq!(w.review_read(&agent).expect("continued review").round, 2);
+                if paused {
+                    w.apply_at(185_000, &Event::Held);
+                }
+                let in_round = if paused { 3 } else { 0 };
+                assert_eq!(
+                    poll(&mut part, &mut w, 241_000, 11, Some(in_round)),
+                    0,
+                    "paused={paused}"
+                );
+                assert_eq!(tells(), 1, "paused={paused}");
+                if paused {
+                    w.apply_at(242_000, &Event::Resumed);
+                }
+                let total = if paused { 11 } else { 14 };
+                assert_eq!(
+                    poll(&mut part, &mut w, 301_000, total, Some(3)),
+                    1,
+                    "paused={paused}"
+                );
+                assert_eq!(tells(), 2, "paused={paused}");
+                assert_eq!(
+                    poll(&mut part, &mut w, 361_000, total + 1, Some(4)),
+                    0,
+                    "paused={paused}"
+                );
+                assert_eq!(tells(), 2, "paused={paused}");
+                assert_eq!(reads(&calls), 7);
+                let starts: Vec<_> = calls
+                    .lock()
+                    .expect("calls")
+                    .iter()
+                    .filter_map(|call| {
+                        let fake::Call::Exec { program, .. } = call else {
+                            return None;
+                        };
+                        program
+                            .env
+                            .iter()
+                            .find(|(key, _)| key == "TEMET_WORK_REVIEW_STARTED_MS")
+                            .map(|(_, value)| value.clone())
+                    })
+                    .collect();
+                assert_eq!(starts, ["184000"; 3], "paused={paused}");
+            }
         }
     }
 

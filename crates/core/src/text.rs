@@ -1651,6 +1651,13 @@ pub(crate) fn event_detail(event: &crate::Event) -> String {
     use crate::Event;
     let session = |id: Option<&str>| id.map(|s| format!("; session {s}")).unwrap_or_default();
     let detail = match event {
+        Event::ReviewMetered { meter, .. } if meter.requested => format!(
+            "round {} verdict requested from {}",
+            meter.round, meter.agent
+        ),
+        Event::ReviewMetered { meter, .. } => {
+            format!("round {} request baseline for {}", meter.round, meter.agent)
+        }
         Event::ReviewFinished {
             round,
             verdict,

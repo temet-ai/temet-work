@@ -276,6 +276,13 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "review_requests",
+        "review_requests",
+        "model requests a reviewer may make in a round before it is asked once for a verdict",
+    ),
+    setting(
+        Machine,
+        "settings",
         "trial_issues",
         "trial_issues",
         "how many issues a rule on trial is tried on before it is kept or reverted: 5 when left out",

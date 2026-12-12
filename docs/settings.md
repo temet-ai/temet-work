@@ -82,6 +82,7 @@ which is the one in effect.
 | `compact_at` | the machine file, `[settings] compact_at`, usually under `[settings.author]` | yes | every level | none: the runtime compacts as its own settings say. It takes 100,000 to 1,000,000 tokens | the `claude` runtime, which starts the agent with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to it, so Claude Code compacts the agent's context at that size whatever the person's own `autoCompactWindow` says ("Keeping an author's context small", below); the other runtimes leave it out |
 | `subagent_model` | the machine file, `[settings] subagent_model`, usually under `[settings.author]` | yes | every level | none: the agent's subagents run its own model, or the one their definition names | the `claude` runtime, which starts the agent with `CLAUDE_CODE_SUBAGENT_MODEL` set to it and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, so every subagent runs that model, including those whose definition names another; the other runtimes leave it out |
 | `fresh_at` | the machine file, `[settings] fresh_at` | no | every level | 200,000 tokens | the loop, when a review round blocks: an author whose latest reading holds at least that much context is stopped, and a fresh author takes the round ("Keeping an author's context small", below) |
+| `review_requests` | the machine file, `[settings]` | yes | every level | unset | the runner, once per seat and review round in a stage |
 | `trial_issues` | the machine file, `[settings] trial_issues` | no | every level | 5 | the loop, read for a rule's issue when a person puts the rule on trial: how many issues the trial takes, and how many merged issues before it they are measured against (`docs/commands.md`, "Rules on trial") |
 | `replay_budget` | the machine file, `[settings] replay_budget` | no | every level | 0: a replay starts no agent | `temet-work replay`, which reads it for the project from the machine file and the project's own file in its checkout: the most a replay's agents may spend, in cents. A replay's limit is the smaller of it and `--budget` (`docs/commands.md`, "Replaying a stage") |
 | `analyse_every` | the machine file, `[settings] analyse_every` | no | every level | 7 days | the loop, read for a group that does `analyse`: how many days after its last analysis started the next one starts on the score group with the worst main score. A score group that falls below its interval starts one sooner (`docs/commands.md`, "The analyst and its offerings") |
@@ -293,6 +294,25 @@ no `escalate_to` left, nothing changes: the author fixes the issue as it runs.
 
 Each step is kept with the issue as the loop applies the review, check or ruling that sent
 it back, so a restart, which replays the event log, takes the same steps.
+
+### Asking a reviewer for a verdict
+
+Set `review_requests = 40` under `[project.settings.reviewer]` to override a global
+budget for that project's reviewers. The normal settings order applies. Only a
+person can set the budget. With no setting or no request count, the daemon sends
+no prompt.
+
+At 40 requests the reviewer can keep reading. The daemon queues a verdict prompt
+when it sees 41 or more on its once-a-minute session read. Zero asks after the
+first request. A busy reviewer gets the prompt between turns if the review is
+still open.
+
+Each reviewer seat in each review stage has its own budget. A new round starts
+a new count. When the same session continues, the reader counts requests from
+the start of the new review step. Requests made during a pause count toward
+the limit. The daemon checks it on the next reading after the pause ends.
+Replacing a reviewer or retrying in the same round cannot trigger a second
+prompt for that seat.
 
 ### Keeping an author's context small
 
@@ -590,6 +610,7 @@ not recorded:
 | `compact_at` | it decides how much context every later agent on the issue carries into each request, and so what each request costs |
 | `subagent_model` | it decides the model, and so the cost, of every subagent of every later agent on the issue |
 | `fresh_at` | it decides whether every later review round on the issue goes to the author that holds all the earlier ones, and so what each fix costs |
+| `review_requests` | it decides how many model requests a reviewer gets before the loop asks for its verdict |
 | `trial_issues` | it decides how long a rule an agent did not choose is tried on later agents, and what its outcome is measured against |
 | `replay_budget` | it decides what agents a replay starts may spend |
 | `investigate` | it is text written into every later investigator's brief |

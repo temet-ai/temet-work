@@ -134,6 +134,26 @@ pub fn main_red_title(check: &str) -> String {
     format!("Main is red: {check}")
 }
 
+/// A review's session baseline and whether its prompt was scheduled.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReviewMeter {
+    /// The seat, unchanged when its reviewer is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    /// The review stage.
+    pub stage: String,
+    /// Its round.
+    pub round: u8,
+    /// The reviewer of this step.
+    pub agent: AgentId,
+    /// The step that supplied the reading.
+    pub step: u32,
+    /// Requests made before this round in this session.
+    pub baseline: u64,
+    /// Whether a prompt was scheduled, even if delivery was interrupted.
+    pub requested: bool,
+}
+
 /// An issue as the loop sees it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Issue {
@@ -198,6 +218,9 @@ pub struct Issue {
     /// Whether it is being fixed for CI or a merge, not for a review: the next
     /// review keeps its round.
     pub fix_keeps_round: bool,
+    /// The latest request budget for each stage and reviewer seat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_meters: Vec<ReviewMeter>,
     /// Its latest review round; 0 before its first review.
     pub round: u8,
     /// Whether the loop closed it, after its last pull request merged. One the
@@ -1386,6 +1409,9 @@ pub struct SessionRequests {
     /// Requests in the preceding hour when each request has a known time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hour: Option<u64>,
+    /// Requests since the supplied step start when every request has a known time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
     /// The time of this reading in milliseconds since the epoch.
     pub at_ms: u64,
 }
@@ -1396,11 +1422,24 @@ impl SessionRequests {
         Self {
             total: 0,
             hour: Some(0),
+            step: None,
             at_ms,
         }
     }
     /// Adds a distinct request, keeping its time only as part of the count.
     pub fn observe(&mut self, time: Option<u64>) {
+        self.observe_since(time, None);
+    }
+
+    /// Counts a request in the session and, when supplied, the current step.
+    pub fn observe_since(&mut self, time: Option<u64>, started_ms: Option<u64>) {
+        self.step = match (started_ms, time) {
+            (Some(start), Some(t)) if self.total == 0 || self.step.is_some() => {
+                let count = self.step.unwrap_or(0);
+                Some(count.saturating_add(u64::from(t >= start && t <= self.at_ms)))
+            }
+            _ => None,
+        };
         self.total = self.total.saturating_add(1);
         match time {
             Some(t) if t <= self.at_ms && self.at_ms - t < 3_600_000 => {

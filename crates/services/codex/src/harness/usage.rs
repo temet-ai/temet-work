@@ -214,10 +214,14 @@ fn first_prompt(line: &str) -> Option<String> {
 /// `info`; none when there is none.
 pub fn last_count(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Reading> {
     let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).ok()?;
-    at(lines, now_ms)
+    at(lines, now_ms, ::harness::review_started_ms())
 }
 
-fn at(lines: impl IntoIterator<Item = impl AsRef<str>>, now_ms: u64) -> Option<Reading> {
+fn at(
+    lines: impl IntoIterator<Item = impl AsRef<str>>,
+    now_ms: u64,
+    started_ms: Option<u64>,
+) -> Option<Reading> {
     let mut requests = Some(::harness::SessionRequests::new(now_ms));
     let mut output = 0;
     let mut last = None;
@@ -245,11 +249,12 @@ fn at(lines: impl IntoIterator<Item = impl AsRef<str>>, now_ms: u64) -> Option<R
             if next > output
                 && let Some(count) = &mut requests
             {
-                count.observe(
+                count.observe_since(
                     v["timestamp"]
                         .as_str()
                         .and_then(|s| s.parse::<jiff::Timestamp>().ok())
                         .and_then(|t| u64::try_from(t.as_millisecond()).ok()),
+                    started_ms,
                 );
             }
             output = next;
@@ -408,14 +413,16 @@ mod tests {
         let reset = line("2026-12-10T10:40:00Z", 0, 42);
         let latest = line("2026-12-10T11:00:00Z", 2, 133);
         let future = line("2026-12-10T11:00:01Z", 3, 202);
-        let calls = |lines: &[&str]| at(lines, now).unwrap().requests.unwrap();
+        let calls = |lines: &[&str]| at(lines, now, Some(now)).unwrap().requests.unwrap();
         assert_eq!(calls(&[&reset]).hour, Some(0));
         let r = calls(&[
             &old, &current, &current, NO_INFO, &changed, &reset, &latest, &future,
         ]);
+        assert_eq!(r.step, Some(1));
         assert_eq!((r.total, r.hour, r.at_ms), (4, Some(2), now));
         let no_time = line("", 4, 140);
         assert_eq!(calls(&[&no_time]).hour, None);
+        assert_eq!(calls(&[&no_time, &latest]).step, None);
         let home = home("null");
         write(
             &home,
