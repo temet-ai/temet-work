@@ -258,6 +258,14 @@ pub enum Command {
         /// The plan.
         plan: Plan,
     },
+    /// A refiner's plan and the issue stages it proposes together.
+    PlanStages {
+        issue: IssueId,
+        plan: Plan,
+        stages: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u64>,
+    },
     /// The author's pull request is open and the plan's checks hold.
     Ready {
         /// The issue.
@@ -457,7 +465,7 @@ pub enum Command {
         issue: IssueId,
         /// The submitted stage list, or none to clear the issue's stages.
         stages: Option<Vec<serde_json::Value>>,
-        /// Whether the planner wrote them.
+        /// Accepted from older clients. The daemon derives ownership from the writer.
         #[serde(default)]
         planned: bool,
         /// Whether the workflow runs by itself; false while it waits for a
@@ -1303,6 +1311,7 @@ impl Command {
             | Self::Decisions { issue, .. }
             | Self::Start { issue } => Some(issue),
             Self::Plan { issue, .. }
+            | Self::PlanStages { issue, .. }
             | Self::Ready { issue, .. }
             | Self::Review { issue, .. }
             | Self::Rule { issue, .. }
@@ -1400,10 +1409,15 @@ impl World {
         command: &Command,
     ) -> Result<Vec<Event>, crate::version::Refusal> {
         self.check_version(by, command)?;
-        self.events_after_version(by, command).map_err(Into::into)
+        let events = self.events_before_workflow(by, command)?;
+        if matches!(command, Command::PlanStages { .. }) {
+            return crate::workflow::with_plan(events, self.checked_workflow(command)?)
+                .map_err(Into::into);
+        }
+        Ok(events)
     }
 
-    fn events_after_version(
+    pub(crate) fn events_before_workflow(
         &self,
         by: Option<&AgentId>,
         command: &Command,
@@ -1921,7 +1935,7 @@ impl World {
 
     /// Why `by` may not run a step command of `role` on `issue`. An agent must
     /// have that role and work on that issue; a person may only rule.
-    fn may_step(
+    pub(crate) fn may_step(
         &self,
         by: Option<&AgentId>,
         step: &str,
@@ -2391,6 +2405,9 @@ impl World {
     /// The event a command becomes, or why the loop refuses it. A command that
     /// only reads, such as `Status`, becomes no event.
     pub fn check(&self, by: Option<&AgentId>, command: &Command) -> Result<Option<Event>, String> {
+        if matches!(command, Command::PlanStages { .. }) {
+            return Ok(self.events(by, command)?.pop());
+        }
         self.check_version(by, command)
             .map_err(|refusal| refusal.why)?;
         self.check_after_version(by, command)
@@ -2759,7 +2776,7 @@ impl World {
                 }
                 return Ok(None);
             }
-            Command::Plan { issue, plan } => {
+            Command::Plan { issue, plan } | Command::PlanStages { issue, plan, .. } => {
                 self.may_step(by, "plan", Role::Refiner, issue)?;
                 let now = at(issue)?;
                 if now != Stage::Refining {
@@ -5103,6 +5120,9 @@ mod tests {
 }
 
 #[cfg(test)]
+pub(crate) use plan_settings::{plan as test_plan, refining, staged};
+
+#[cfg(test)]
 mod plan_settings {
     use super::*;
     use crate::ids::{GroupId, MachineId, ProjectId};
@@ -5114,7 +5134,7 @@ mod plan_settings {
     }
 
     /// ankh#1 is being refined by refiner-1.
-    fn refining() -> World {
+    pub(crate) fn refining() -> World {
         let (w, _) = World::replay(&[
             Event::ProjectAdded {
                 project: ProjectId::new("ankh"),
@@ -5198,7 +5218,7 @@ mod plan_settings {
         });
     }
 
-    fn plan(settings: &[(&str, Value)]) -> Command {
+    pub(crate) fn plan(settings: &[(&str, Value)]) -> Command {
         Command::Plan {
             issue: issue(),
             plan: Plan {
@@ -5260,8 +5280,121 @@ mod plan_settings {
         Some((value.to_string(), source.to_string()))
     }
 
+    pub(crate) fn staged(expect: Option<u64>, stages: Vec<serde_json::Value>) -> Command {
+        let Command::Plan { issue, plan } = plan(&[("starts", Value::Number(5))]) else {
+            unreachable!()
+        };
+        Command::PlanStages {
+            issue,
+            plan,
+            stages,
+            expect,
+        }
+    }
+
+    fn a_staged_plan_checks_the_writer_again_when_its_role_arrives() {
+        let mut w = refining();
+        let id = issue();
+        let sender = AgentId::new("refiner-1");
+        w.apply(&Event::ProjectFileRead {
+            project: id.project.clone(),
+            commit: "c0ffee".into(),
+            text: None,
+            briefs: [(
+                crate::flow::FILE.into(),
+                "[project]\nagents='roles'\n[[stage]]\nname='plan'".into(),
+            )]
+            .into(),
+        });
+        let command = staged(
+            Some(0),
+            vec![serde_json::json!({"name":"plan","agent":"vimes"})],
+        );
+        assert!(w.workflow_read_for(None, &command).is_err());
+        let read = w
+            .workflow_read_for(Some(&sender), &command)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.files["vimes"].path, "roles/vimes.md");
+        let roles = || [("vimes".into(), "Read the ledger".into())].into();
+        assert!(read.finish(&w, Default::default()).is_err());
+        let mut follower = w.clone();
+        follower.claims = Some(Default::default());
+        assert!(read.finish(&follower, roles()).is_err());
+        let mut stopped = w.clone();
+        stopped.agents.remove(&sender);
+        assert!(read.finish(&stopped, roles()).is_err());
+        let mut changed = w.clone();
+        changed.project_files.get_mut(&id.project).unwrap().commit = "faded".into();
+        assert!(read.finish(&changed, roles()).is_err());
+        let batch = read.finish(&w, roles()).unwrap();
+        assert!(matches!(batch.as_slice(), [
+            Event::SettingSet { .. }, Event::WorkflowSet { workflow }, Event::PlanWritten { .. }
+        ] if workflow.planned && workflow.agents["vimes"] == "Read the ledger"));
+        let replayed = w.replay_onto(&batch).0;
+        assert_eq!(replayed.workflows[&id].agents["vimes"], "Read the ledger");
+        assert!(read.finish(&replayed, roles()).is_err());
+    }
+
+    fn a_refused_staged_plan_returns_no_partial_batch() {
+        let w = refining();
+        let sender = AgentId::new("refiner-1");
+        let stages = vec![serde_json::json!({"name":"plan"})];
+        let good = staged(Some(0), stages.clone());
+        let before = w.events(Some(&sender), &good).unwrap();
+        assert!(
+            matches!(before.as_slice(), [Event::SettingSet { .. }, Event::WorkflowSet { workflow }, Event::PlanWritten { .. }] if workflow.planned)
+        );
+        let check = |command: &Command| w.versioned_events(Some(&sender), command).unwrap_err();
+        assert!(check(&staged(Some(42), stages.clone())).current.is_some());
+        assert!(check(&staged(None, stages)).why.contains("version"));
+        for raw in [
+            serde_json::json!(null),
+            serde_json::json!({"name":"bell","after":["watch"]}),
+            serde_json::json!({"name":"tock","unknown":true}),
+        ] {
+            check(&staged(Some(0), vec![raw]));
+        }
+        check(&staged(Some(0), vec![]));
+        for bad in [None, Some(AgentId::new("author-1"))] {
+            assert!(w.events(bad.as_ref(), &good).is_err());
+        }
+        for role in [Role::Author, Role::Reviewer] {
+            let mut wrong = w.clone();
+            wrong.agents.get_mut(&sender).unwrap().role = role;
+            assert!(wrong.events(Some(&sender), &good).is_err(), "{role:?}");
+        }
+        let mut illegal = good.clone();
+        if let Command::PlanStages { plan, .. } = &mut illegal {
+            plan.settings
+                .insert("runtime".into(), Value::Text("hex".into()));
+        }
+        check(&illegal);
+        let mut empty = good.clone();
+        if let Command::PlanStages { plan, .. } = &mut empty {
+            plan.checks.clear();
+        }
+        check(&empty);
+        let mut other = good.clone();
+        if let Command::PlanStages { issue, .. } = &mut other {
+            *issue = IssueId::new("ankh", "2");
+        }
+        check(&other);
+        assert!(w.workflows.is_empty());
+        assert_eq!(w.events(Some(&sender), &good).unwrap(), before);
+        let mut advanced = refining();
+        apply_all(&mut advanced, &before);
+        let next = staged(
+            Some(advanced.workflows[&issue()].at_ms),
+            vec![serde_json::json!({"name":"plan"})],
+        );
+        assert!(advanced.events(Some(&sender), &next).is_err());
+    }
+
     #[test]
     fn a_plans_settings_are_the_refiners_task_level_events_first_and_its_model_is_the_authors() {
+        a_refused_staged_plan_returns_no_partial_batch();
+        a_staged_plan_checks_the_writer_again_when_its_role_arrives();
         {
             let mut w = refining();
             let command = plan(&[

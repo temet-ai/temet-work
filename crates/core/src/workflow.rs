@@ -28,6 +28,12 @@ fn check_size(stages: &impl serde::Serialize) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the submitted list before a client reads the workflow version.
+pub fn check_stage_input(stages: &[serde_json::Value]) -> Result<(), String> {
+    check_size(&stages)?;
+    decode_workflow_input(stages, true).map(|_| ())
+}
+
 #[derive(Default)]
 struct Baseline {
     names: BTreeMap<String, Vec<usize>>,
@@ -162,11 +168,46 @@ impl World {
     }
 
     /// Builds the next workflow after the command's version is checked.
+    fn planned_workflow(
+        &self,
+        issue: &IssueId,
+        stages: &[serde_json::Value],
+    ) -> Result<(IssueWorkflow, Renames), String> {
+        let kept = self.workflows.get(issue);
+        if kept.is_some_and(|w| w.stages.is_some() && !w.planned) {
+            return Err(format!(
+                "a person set the stages of {issue}; submit a plain plan or ask them to clear the stages"
+            ));
+        }
+        check_size(&stages)?;
+        let next = kept
+            .map_or(0, |w| w.at_ms)
+            .checked_add(1)
+            .ok_or("workflow version exhausted")?;
+        let (checked, renames) = self.workflow_stages(issue, stages)?;
+        Ok((
+            IssueWorkflow {
+                issue: issue.clone(),
+                stages: Some(checked),
+                agents: Default::default(),
+                agents_commit: None,
+                planned: true,
+                runs: kept.is_some_and(|w| w.runs),
+                until: kept.and_then(|w| w.until.clone()),
+                at_ms: self.clock.now_ms.max(next),
+            },
+            renames,
+        ))
+    }
+
     fn workflow_draft(&self, command: &Command) -> Result<(IssueWorkflow, Renames), String> {
+        if let Command::PlanStages { issue, stages, .. } = command {
+            return self.planned_workflow(issue, stages);
+        }
         let Command::SetWorkflow {
             issue,
             stages,
-            planned,
+            planned: _,
             runs,
             until,
             at_ms,
@@ -210,13 +251,18 @@ impl World {
             }
             None => (None, Renames::new()),
         };
+        let planned = stages.is_some()
+            && self
+                .workflows
+                .get(issue)
+                .is_some_and(|kept| kept.planned && kept.stages == stages);
         Ok((
             IssueWorkflow {
                 agents: Default::default(),
                 agents_commit: None,
                 issue: issue.clone(),
                 stages,
-                planned: *planned,
+                planned,
                 runs: *runs,
                 until: until.clone(),
                 at_ms,
@@ -312,9 +358,30 @@ pub struct RoleRead {
     pub commit: String,
     pub files: BTreeMap<String, RoleFile>,
     command: Command,
+    by: Option<crate::ids::AgentId>,
     revision: u64,
     version: u64,
     observed: String,
+}
+
+pub(crate) fn with_plan(
+    mut events: Vec<crate::Event>,
+    saved: crate::Event,
+) -> Result<Vec<crate::Event>, String> {
+    let Some(crate::Event::PlanWritten { issue, .. }) = events.last() else {
+        return Err("the stages have no plan".into());
+    };
+    let workflow = match &saved {
+        crate::Event::WorkflowSet { workflow } | crate::Event::WorkflowRenamed { workflow, .. } => {
+            workflow
+        }
+        _ => return Err("expected the stages of the plan".into()),
+    };
+    if issue != &workflow.issue {
+        return Err("the stages belong to another issue".into());
+    }
+    events.insert(events.len() - 1, saved);
+    Ok(events)
 }
 
 impl RoleRead {
@@ -322,7 +389,7 @@ impl RoleRead {
         &self,
         world: &World,
         mut texts: BTreeMap<String, String>,
-    ) -> Result<crate::Event, String> {
+    ) -> Result<Vec<crate::Event>, String> {
         if self.revision != world.updated.revision(&self.issue)
             || self.version != world.workflows.get(&self.issue).map_or(0, |w| w.at_ms)
         {
@@ -340,6 +407,7 @@ impl RoleRead {
                 self.issue
             ));
         }
+        let plan = world.plan_for_roles(self.by.as_ref(), &self.command)?;
         let (mut workflow, files, renames) = world.workflow_files(&self.command)?;
         if files != self.files {
             return Err(format!(
@@ -360,7 +428,11 @@ impl RoleRead {
                 &self.commit,
             )?;
         }
-        Ok(world.workflow_event(workflow, renames))
+        let saved = world.workflow_event(workflow, renames);
+        match plan {
+            Some(events) => with_plan(events, saved),
+            None => Ok(vec![saved]),
+        }
     }
 }
 
@@ -527,7 +599,28 @@ impl World {
         Ok(self.workflow_event(workflow, renames))
     }
 
+    fn plan_for_roles(
+        &self,
+        by: Option<&crate::ids::AgentId>,
+        command: &Command,
+    ) -> Result<Option<Vec<crate::Event>>, String> {
+        if !matches!(command, Command::PlanStages { .. }) {
+            return Ok(None);
+        }
+        self.check_version(by, command).map_err(|r| r.why)?;
+        self.events_before_workflow(by, command).map(Some)
+    }
+
     pub fn workflow_read(&self, command: &Command) -> Result<Option<RoleRead>, String> {
+        self.workflow_read_for(None, command)
+    }
+
+    pub fn workflow_read_for(
+        &self,
+        by: Option<&crate::ids::AgentId>,
+        command: &Command,
+    ) -> Result<Option<RoleRead>, String> {
+        self.plan_for_roles(by, command)?;
         let (workflow, files, _) = self.workflow_files(command)?;
         if files.is_empty() {
             return Ok(None);
@@ -535,6 +628,7 @@ impl World {
         let issue = workflow.issue;
         let project = &self.project_files[&issue.project];
         Ok(Some(RoleRead {
+            by: by.cloned(),
             revision: self.updated.revision(&issue),
             version: self.workflows.get(&issue).map_or(0, |w| w.at_ms),
             observed: project.commit.clone(),

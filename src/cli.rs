@@ -75,6 +75,7 @@ temet-work code PROJECT NAME|FILE:LINE [--callers] [--at COMMIT]
 temet-work ci ISSUE [--json]                each check of the issue's pull requests, and the
                                             output of each failing one
 temet-work plan ISSUE FILE                  a refiner's plan, as YAML; FILE - reads it from standard input
+temet-work plan ISSUE --stages -            one YAML document with checks and issue stages on standard input
 temet-work ready ISSUE PULL|REPO=PULL...     the pull request is open and the checks hold;
                                             PULL is its number, needed the first time;
                                             the first ready after a block takes
@@ -1261,6 +1262,30 @@ pub fn request_in_session(
         "screen" => Command::Screen {
             agent: AgentId::new(arg(1, "AGENT")?),
         },
+        "plan" if args.get(2).is_some_and(|flag| flag == "--stages") => {
+            if args.len() != 4 || args[3] != "-" {
+                return Err(
+                    "use plan ISSUE --stages - with one YAML document on standard input".into(),
+                );
+            }
+            #[derive(serde::Deserialize)]
+            struct WithStages {
+                stages: Vec<serde_json::Value>,
+                #[serde(flatten)]
+                plan: Plan,
+            }
+            let issue = issue()?;
+            let yaml = read(Path::new("-"))?;
+            let WithStages { stages, plan } = serde_saphyr::from_str(&yaml)
+                .map_err(|e| format!("the plan with stages is not readable: {e}"))?;
+            temet_work_core::workflow::check_stage_input(&stages)?;
+            Command::PlanStages {
+                issue,
+                plan,
+                stages,
+                expect: None,
+            }
+        }
         "plan" => Command::Plan {
             issue: issue()?,
             plan: plan(&read(Path::new(arg(2, "FILE")?))?)?,
@@ -2932,6 +2957,40 @@ pub(crate) mod tests {
         };
         assert_eq!(issue, IssueId::new("ankh", "1"));
         assert_eq!(plan.checks[0].proven_by, "listening at midnight");
+        let input = args("plan ankh#1 --stages -");
+        let reads = std::cell::Cell::new(0);
+        let staged = request(&input, Some("refiner-1".into()), |path| {
+            assert_eq!(path, Path::new("-"));
+            reads.set(reads.get() + 1);
+            Ok(format!("{yaml}stages:\n  - name: plan\n  - name: implement\n    checkout: worktree\n    brief: Mend the clock at Pseudopolis Yard\n"))
+        })
+        .unwrap();
+        assert_eq!(reads.get(), 1);
+        assert!(
+            matches!(staged.command, Command::PlanStages { issue: id, plan: p, stages, expect: None }
+            if id == issue && p == plan && stages.len() == 2)
+        );
+        for bad in [
+            "",
+            "stages: null",
+            "stages: build",
+            "stages: {}",
+            "stages: []",
+            "stages: [null]",
+            "stages: [{name: build, typo: true}]",
+        ] {
+            assert!(
+                request(&input, None, |_| Ok(format!("{yaml}{bad}"))).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in [
+            "plan ankh#1 --stages",
+            "plan ankh#1 --stages - --force",
+            "plan ankh#1 --stages file",
+        ] {
+            assert!(request(&args(bad), None, no_files).is_err(), "{bad}");
+        }
     }
 
     fn reads_review_points_one_argument_each() {

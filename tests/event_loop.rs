@@ -915,7 +915,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
         agents_commit: None,
         issue: six.clone(),
         stages: stages().map(temet_work_core::model::WorkflowStages::from_values),
-        planned: true,
+        planned: false,
         runs: true,
         until: None,
         at_ms: 20,

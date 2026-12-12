@@ -4451,8 +4451,8 @@ impl Part for CodeHosts {
             Ok(result) => {
                 let WorkflowRead(read, found) = *result;
                 return match found.and_then(|texts| read.finish(world, texts)) {
-                    Ok(event) => Outcome::Done {
-                        events: vec![event],
+                    Ok(events) => Outcome::Done {
+                        events,
                         effects: vec![],
                     },
                     Err(why) => Outcome::Failed(why),

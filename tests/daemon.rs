@@ -356,6 +356,389 @@ fn host_on_trackers(
     )
 }
 
+fn staged_document() -> &'static str {
+    include_str!("../docs/commands.md")
+        .split_once("temet-work plan ankh#1 --stages - <<'PLAN'\n")
+        .unwrap()
+        .1
+        .split_once("PLAN\n")
+        .unwrap()
+        .0
+}
+
+fn plan_request(starts: &Starts, staged: bool, yaml: &str) -> Result<Request, String> {
+    let args = if staged {
+        "plan ankh#1 --stages -"
+    } else {
+        "plan ankh#1 -"
+    };
+    let input = args
+        .split_whitespace()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let mut request = temet_work::cli::request(&input, Some("refiner-1".into()), |path| {
+        assert_eq!(path, std::path::Path::new("-"));
+        Ok(yaml.into())
+    })?;
+    request.secret = Some(secret(starts, "refiner-1"));
+    Ok(request)
+}
+
+fn persons_stages() -> Request {
+    Request::new(
+        None,
+        Command::SetWorkflow {
+            issue: IssueId::new("ankh", "1"),
+            stages: Some(vec![
+                serde_json::json!({"name":"plan","brief":"Keep the rota"}),
+            ]),
+            planned: true,
+            runs: true,
+            until: None,
+            at_ms: 8,
+            expect: Some(0),
+            force: false,
+        },
+    )
+}
+
+#[test]
+fn staged_plan_uses_the_workflow_version_and_starts_the_saved_stage() {
+    use std::cell::RefCell;
+    use temet_work::socket::{self, Reply, Transport};
+    use temet_work_core::Event;
+    use temet_work_core::version::{Target, Version};
+
+    struct Wire {
+        host: RefCell<Host>,
+        sent: RefCell<Vec<Request>>,
+        case: &'static str,
+    }
+    impl Transport for Wire {
+        fn describe(&self) -> (String, Option<String>) {
+            ("local:watch".into(), None)
+        }
+        fn send(&self, r: &Request) -> Result<Reply, String> {
+            self.sent.borrow_mut().push(r.clone());
+            let mut host = self.host.borrow_mut();
+            if matches!(r.command, Command::Version { .. }) {
+                if self.case == "lost read" {
+                    return Err("connection closed".into());
+                }
+                let version = socket::answer(&mut host, 1, r, &Peer::NONE)?;
+                if self.case == "changed" {
+                    let reply = socket::answer(&mut host, 1, &persons_stages(), &Peer::Person)?;
+                    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+                }
+                return Ok(version);
+            }
+            socket::answer(&mut host, 1, r, &Peer::NONE)
+        }
+    }
+    for case in ["staged", "changed", "lost read", "malformed", "plain"] {
+        eprintln!("case: {case}");
+        let (mut host, starts) = host();
+        host.advance(0).unwrap();
+        code_review_only(&mut host, 1);
+        host.handle(0, Event::IssueFlowsEnabled).unwrap();
+        let before = kept(&host).len();
+        let initial = starts.lock().unwrap().len();
+        let id = IssueId::new("ankh", "1");
+        let staged = case != "plain";
+        let yaml = match case {
+            "plain" => ONE_CHECK,
+            "malformed" => "checks: []\nstages: [null]\n",
+            _ => staged_document(),
+        };
+        let wire = Wire {
+            host: RefCell::new(host),
+            sent: RefCell::default(),
+            case,
+        };
+        let result = plan_request(&starts, staged, yaml)
+            .and_then(|request| socket::send_request(&wire, &request));
+        let mut host = wire.host.into_inner();
+        let sent = wire.sent.into_inner();
+        let proof = secret(&starts, "refiner-1");
+        assert!(
+            sent.iter()
+                .all(|r| r.by == Some(AgentId::new("refiner-1"))
+                    && r.secret.as_ref() == Some(&proof))
+        );
+        if case == "malformed" {
+            assert!(result.is_err() && sent.is_empty());
+            continue;
+        }
+        if staged {
+            assert!(
+                matches!(&sent[0].command, Command::Version { target: Target::Workflow { issue } } if *issue == id)
+            );
+            if case == "lost read" {
+                assert_eq!(sent.len(), 1);
+                assert!(result.is_err());
+                continue;
+            }
+            assert_eq!(sent.len(), 2);
+            assert!(sent[0].client_id.is_none() && sent[1].client_id.is_some());
+            assert!(
+                matches!(&sent[1].command, Command::PlanStages { expect: Some(0), issue, .. } if *issue == id)
+            );
+        } else {
+            assert_eq!(sent.len(), 1);
+            assert!(matches!(sent[0].command, Command::Plan { .. }));
+        }
+        let reply = result.unwrap();
+        let log = kept(&host);
+        let effects = log[before..]
+            .iter()
+            .filter_map(|e| match e {
+                Event::WorkflowSet { workflow } if workflow.planned => Some("workflow"),
+                Event::SettingSet { .. } => Some("setting"),
+                Event::PlanWritten { .. } => Some("plan"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if case == "changed" {
+            let Reply::Refused {
+                why,
+                conflict: Some(conflict),
+            } = reply
+            else {
+                panic!("{reply:?}")
+            };
+            assert_eq!(conflict.current, Version::Revision(8));
+            assert!(socket::refusal_text(&why, Some(&conflict)).contains("current version 8"));
+            assert!(effects.is_empty());
+            assert!(!host.world().workflows[&id].planned);
+            assert_eq!(starts.lock().unwrap().len(), initial);
+            continue;
+        }
+        assert!(
+            matches!(reply, Reply::Done { .. } | Reply::Applied { .. }),
+            "{reply:?}"
+        );
+        if staged {
+            assert_eq!(effects, ["workflow", "plan"]);
+            let saved = &host.world().workflows[&id];
+            assert!(saved.planned);
+            assert_eq!(replayed(&host).workflows[&id], *saved);
+            assert_eq!(restarted(&host).workflows[&id], *saved);
+        } else {
+            assert_eq!(effects, ["plan"]);
+            assert!(!host.world().workflows.contains_key(&id));
+        }
+        host.advance(2).unwrap();
+        host.advance(3).unwrap();
+        let actual = starts.lock().unwrap();
+        assert_eq!(actual.len(), initial + 1);
+        let author = &actual[initial];
+        assert_eq!(
+            author.labels.get("agent").map(String::as_str),
+            Some("author-1")
+        );
+        assert_eq!(
+            author
+                .program
+                .argv
+                .iter()
+                .map(|arg| arg.matches("Mend the clock at Pseudopolis Yard").count())
+                .sum::<usize>(),
+            usize::from(staged)
+        );
+    }
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn staged_plan_settles_roles_before_committing_the_plan() {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+    use temet_work::Keep;
+    use temet_work::daemon::{Daemon, Input};
+    use temet_work::socket::{Pending, Reply};
+    use temet_work_core::workflow::RoleRead;
+    use temet_work_core::{Effect, Event, Note, Outcome, Part, Work};
+
+    const WAIT: Duration = Duration::from_secs(2);
+    type Roles = Result<String, String>;
+    struct Resolver {
+        reads: mpsc::Sender<mpsc::Sender<Roles>>,
+        started: mpsc::Sender<String>,
+        store: store::Fake,
+        launching: bool,
+    }
+    impl Part for Resolver {
+        fn id(&self) -> &'static str {
+            "roles"
+        }
+        fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+            match effect {
+                Effect::CheckWorkflow(read) => {
+                    assert_eq!(read.commit, "c0ffee");
+                    assert_eq!(read.files.len(), 1);
+                    assert!(read.files["vimes"].path.ends_with("/vimes.md"));
+                    let reads = self.reads.clone();
+                    let read = read.clone();
+                    Outcome::later(Work::blocking(move || {
+                        let (send, receive) = mpsc::channel();
+                        reads.send(send).unwrap();
+                        (read, receive.recv_timeout(WAIT).unwrap())
+                    }))
+                }
+                Effect::Prepare { issue, folder } => Outcome::Done {
+                    events: vec![Event::FolderPrepared {
+                        issue: issue.clone(),
+                        folder: folder.clone(),
+                        commit: None,
+                    }],
+                    effects: Vec::new(),
+                },
+                Effect::Run { program, .. } => {
+                    if self.launching {
+                        return Outcome::done();
+                    }
+                    self.launching = true;
+                    let started = self.started.clone();
+                    let store = self.store.clone();
+                    let argv = program.argv.join(" ");
+                    Outcome::later(Work::blocking(move || {
+                        assert!(
+                            store
+                                .events()
+                                .iter()
+                                .any(|(_, e)| matches!(e, Event::PlanWritten { .. }))
+                        );
+                        started.send(argv).unwrap();
+                    }))
+                }
+                _ => Outcome::NotMine,
+            }
+        }
+        fn settled(&mut self, note: Note, world: &World, _: u64) -> Outcome {
+            let Ok(result) = note.downcast::<(Box<RoleRead>, Roles)>() else {
+                return Outcome::done();
+            };
+            let (read, role) = *result;
+            match role.and_then(|text| read.finish(world, [("vimes".into(), text)].into())) {
+                Ok(events) => Outcome::Done {
+                    events,
+                    effects: Vec::new(),
+                },
+                Err(why) => Outcome::Failed(why),
+            }
+        }
+    }
+
+    for case in ["lost", "changed", "commit", "accepted"] {
+        eprintln!("case: {case}");
+        let (mut seed, starts) = host();
+        seed.advance(0).unwrap();
+        code_review_only(&mut seed, 1);
+        seed.handle(0, Event::IssueFlowsEnabled).unwrap();
+        let yaml = staged_document().replace("    checkout:", "    agent: vimes\n    checkout:");
+        let mut request = plan_request(&starts, true, &yaml).unwrap();
+        let Command::PlanStages { expect, plan, .. } = &mut request.command else {
+            unreachable!()
+        };
+        *expect = Some(0);
+        plan.settings
+            .insert("starts".into(), temet_work_core::settings::Value::Number(5));
+        let world = restarted(&seed);
+        let store = store::Fake::holding(world.objects());
+        let (reads, reading) = mpsc::channel();
+        let (started, launches) = mpsc::channel();
+        let resolver = Resolver {
+            reads,
+            started,
+            store: store.clone(),
+            launching: false,
+        };
+        let host = Host::new(world, vec![Box::new(resolver), Box::new(fake_runtimes())]);
+        let daemon = Daemon::new(host, Keep::store(Arc::new(store.clone())), || 1);
+        let inbox = daemon.inbox();
+        let server = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _ = runtime.block_on(daemon.run());
+        });
+        let send = |request, peer| {
+            let (pending, reply) = Pending::new(request, peer);
+            inbox
+                .blocking_send(Input::Request(Box::new(pending)))
+                .unwrap();
+            reply
+        };
+        let reply = send(request, Peer::NONE);
+        let release = reading
+            .recv_timeout(WAIT)
+            .unwrap_or_else(|err| panic!("{case}: {err}, {:?}", reply.try_recv()));
+        assert!(reply.try_recv().is_err());
+        assert!(launches.try_recv().is_err());
+        if case == "changed" {
+            let edit = send(persons_stages(), Peer::Person)
+                .recv_timeout(WAIT)
+                .unwrap();
+            assert!(matches!(edit, Reply::Applied { .. }), "{edit:?}");
+        }
+        if case == "commit" {
+            store.fail_next("the disk is full");
+        }
+        let before = store.events().len();
+        release
+            .send(if case == "lost" {
+                Err("lost role lookup".into())
+            } else {
+                Ok("Inspect the rota".into())
+            })
+            .unwrap();
+        let reply = reply.recv_timeout(WAIT).unwrap();
+        if case == "accepted" {
+            assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+            let argv = launches.recv_timeout(WAIT).unwrap();
+            assert!(
+                argv.contains("Mend the clock at Pseudopolis Yard"),
+                "{argv}"
+            );
+        } else {
+            let Reply::Refused { why, .. } = reply else {
+                panic!("{case}: {reply:?}")
+            };
+            assert!(
+                why.contains(match case {
+                    "lost" => "lost role lookup",
+                    "changed" => "changed",
+                    _ => "disk is full",
+                }),
+                "{case}: {why}"
+            );
+        }
+        inbox.blocking_send(Input::Closed).unwrap();
+        server.join().unwrap();
+        assert!(reading.try_recv().is_err() && launches.try_recv().is_err());
+        let events = store.events();
+        let submitted = events[before..]
+            .iter()
+            .filter_map(|(_, event)| match event {
+                Event::WorkflowSet { workflow } => {
+                    assert!(workflow.planned);
+                    assert_eq!(workflow.agents["vimes"], "Inspect the rota");
+                    Some("workflow")
+                }
+                Event::SettingSet { .. } => Some("setting"),
+                Event::PlanWritten { .. } => Some("plan"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if case == "accepted" {
+            assert_eq!(submitted, ["setting", "workflow", "plan"]);
+        } else {
+            assert!(submitted.is_empty(), "{case}: {submitted:?}");
+        }
+    }
+}
+
 fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
     let (mut host, _) = host();
     assert_eq!(

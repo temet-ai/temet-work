@@ -192,6 +192,7 @@ impl Command {
             Self::Code { .. } => "code",
             Self::Ci { .. } => "ci",
             Self::Plan { .. } => "plan",
+            Self::PlanStages { .. } => "plan_stages",
             Self::Ready { .. } => "ready",
             Self::Review { .. } => "review",
             Self::Set { .. } => "set",

@@ -122,7 +122,7 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
             agents_commit: None,
             issue: six.clone(),
             stages: Some(WorkflowStages::from_values(vec![json!({"name": "review"})])),
-            planned: true,
+            planned: false,
             runs: false,
             until: None,
             at_ms: 1_764_770_000_500,
@@ -396,8 +396,128 @@ fn until(command: Command, stop: &str) -> Command {
     }
 }
 
+fn plan_stages_follow_the_writer_across_control_changes_clear_and_replay() {
+    use crate::command::{refining, staged, test_plan};
+    let id = issue("ankh", "1");
+    let sender = AgentId::new("refiner-1");
+    let initial = vec![
+        serde_json::json!({"name":"plan"}),
+        serde_json::json!({"name":"build"}),
+    ];
+    let mut w = refining();
+    let first = w
+        .events(Some(&sender), &staged(Some(0), initial.clone()))
+        .unwrap();
+    assert!(
+        matches!(first.as_slice(), [Event::SettingSet { .. }, Event::WorkflowSet { workflow }, Event::PlanWritten { .. }] if workflow.planned)
+    );
+    let mut history = Vec::new();
+    let mut save = |w: &mut World, events: &[Event]| {
+        for event in events {
+            if matches!(event, Event::WorkflowSet { .. }) {
+                w.apply(event);
+                history.push(event.clone());
+                let replayed = refining().replay_onto(&history).0;
+                let loaded = World::from_loaded(replayed.objects(), Default::default());
+                assert_eq!(replayed.workflows[&id], w.workflows[&id]);
+                assert_eq!(loaded.workflows[&id], w.workflows[&id]);
+            }
+        }
+    };
+    save(&mut w, &first);
+    let revised = vec![
+        serde_json::json!({"name":"plan"}),
+        serde_json::json!({"name":"build","brief":"Mend the clock"}),
+    ];
+    let next = staged(Some(w.workflows[&id].at_ms), revised.clone());
+    assert!(
+        w.events(Some(&sender), &next)
+            .unwrap_err()
+            .contains("result note")
+    );
+    let result = Command::Note {
+        issue: id.clone(),
+        id: "0193a1b2-7c3d-4e4f-8a5b-000000000123".into(),
+        kind: "result".into(),
+        text: "Update the clock stages".into(),
+        replaces: None,
+        step: None,
+    };
+    let note = w.events(Some(&sender), &result).unwrap();
+    for event in &note {
+        w.apply(event);
+    }
+    let revised_events = w.events(Some(&sender), &next).unwrap();
+    save(&mut w, &revised_events);
+    assert!(w.workflows[&id].planned);
+    let person = |world: &World, stages, planned| {
+        let version = world.workflows[&id].at_ms;
+        world
+            .events(
+                None,
+                &Command::SetWorkflow {
+                    issue: id.clone(),
+                    stages,
+                    planned,
+                    runs: true,
+                    until: Some("build".into()),
+                    at_ms: version + 1,
+                    expect: Some(version),
+                    force: false,
+                },
+            )
+            .unwrap()
+    };
+    let controls = person(&w, Some(revised.clone()), false);
+    save(&mut w, &controls);
+    assert!(w.workflows[&id].planned && w.workflows[&id].runs);
+    let changed = person(&w, Some(initial), true);
+    save(&mut w, &changed);
+    assert!(!w.workflows[&id].planned);
+    let version = w.workflows[&id].at_ms;
+    assert!(
+        w.events(Some(&sender), &staged(Some(version), revised.clone()))
+            .unwrap_err()
+            .contains("person")
+    );
+    let plain = w.events(Some(&sender), &test_plan(&[])).unwrap();
+    assert!(matches!(
+        plain.as_slice(),
+        [
+            Event::StageEntered {
+                source_note: Some(_),
+                ..
+            },
+            Event::PlanWritten { .. }
+        ]
+    ));
+    let mut ordinary = w.clone();
+    for event in &plain {
+        ordinary.apply(event);
+    }
+    assert_eq!(ordinary.workflows[&id], w.workflows[&id]);
+    let clear = person(&w, None, true);
+    save(&mut w, &clear);
+    assert!(w.workflows[&id].stages.is_none() && !w.workflows[&id].planned);
+    assert!(w.workflows[&id].runs);
+    assert_eq!(w.workflows[&id].until.as_deref(), Some("build"));
+    assert!(w.workflows[&id].agents.is_empty() && w.workflows[&id].agents_commit.is_none());
+    assert_eq!(w.issue_flow(&id), w.project_flow(&id.project));
+    let set_again = w
+        .events(
+            Some(&sender),
+            &staged(Some(w.workflows[&id].at_ms), revised),
+        )
+        .unwrap();
+    save(&mut w, &set_again);
+    let kept = &w.workflows[&id];
+    assert!(kept.planned && kept.runs);
+    assert_eq!(kept.until.as_deref(), Some("build"));
+}
+
 #[test]
 fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
+    plan_stages_follow_the_writer_across_control_changes_clear_and_replay();
     let six = issue("ankh", "6");
     let docs = include_str!("../../../docs/commands.md")
         .split("## An issue's workflow")
@@ -1098,6 +1218,9 @@ fn workflow_roles_follow_the_selected_program_and_survive_reload() {
     let event = read
         .finish(&w, [("vimes".into(), raw.into())].into())
         .unwrap();
+    let [event] = &event[..] else {
+        panic!("one workflow set")
+    };
     let event: Event = serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
     let replayed = w.replay_onto([&event]).0;
     let mut loaded = World::from_loaded(replayed.objects(), Default::default());
