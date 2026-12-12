@@ -2386,13 +2386,13 @@ fn compact_writes_while_the_lists_lag() {
     let sync = || wait(tracker.issues(REPO)).unwrap();
     sync();
     wait(tracker.milestones(REPO)).unwrap();
-    let open = || {
+    let open = |stand: &Stand| {
         let before = stand.seen().len();
         let rows = wait(service.open_rows(REPO)).unwrap();
         assert_eq!(stand.seen().len(), before);
         rows
     };
-    let original = open();
+    let original = open(&stand);
     let write =
         |change: Write| wait(service.write(REPO, &change, &WriteContext::default())).unwrap();
     let create = Write::Issue {
@@ -2420,7 +2420,7 @@ fn compact_writes_while_the_lists_lag() {
         issue: 1,
         milestone: None,
     });
-    let changed = open();
+    let changed = open(&stand);
     assert!(changed.generation > original.generation);
     assert_eq!(changed.issues.len(), 2);
     assert_eq!(changed.issues[0].milestone, None);
@@ -2433,9 +2433,9 @@ fn compact_writes_while_the_lists_lag() {
     assert_eq!(full["issues"].as_array().unwrap().len(), 2);
     assert_eq!(full["issues"][0]["labels"], json!([]));
     assert_eq!(full["issues"][1]["milestone"], Value::Null);
-    assert_eq!(open(), changed);
+    assert_eq!(open(&stand), changed);
     sync();
-    let caught = open();
+    let caught = open(&stand);
     assert_eq!(caught.issues.len(), 2);
     for (row, record) in caught.issues.iter().zip(full["issues"].as_array().unwrap()) {
         assert_eq!(row.mark, ::mirror::issue_mark(record));
@@ -2451,17 +2451,17 @@ fn compact_writes_while_the_lists_lag() {
     });
     let lagging = wait(service.state(REPO)).unwrap();
     assert_eq!(lagging["issues"][0]["milestone"], 1);
-    let recent = open();
+    let recent = open(&stand);
     assert_eq!(recent.issues[0].milestone, Some(1));
     sync();
-    assert_eq!(open(), recent);
+    assert_eq!(open(&stand), recent);
     stand.catch_up();
     sync();
-    let synced = open();
+    let synced = open(&stand);
     assert_eq!(synced.issues[0].milestone, Some(1));
     stand.state.lock().unwrap().issues[0]["milestone"] = Value::Null;
     sync();
-    let reverted = open();
+    let reverted = open(&stand);
     assert_eq!(reverted.issues[0].milestone, None);
     assert!(reverted.generation > synced.generation);
     assert_eq!(
@@ -2473,13 +2473,13 @@ fn compact_writes_while_the_lists_lag() {
         issue: 1,
         milestone: Some(1),
     });
-    let pending = open();
+    let pending = open(&stand);
     assert!(pending.generation > reverted.generation);
     assert_eq!(pending.issues[0].milestone, Some(1));
     let expired = service.rows.open(REPO, now_ms() + super::MADE_MS).unwrap();
     assert_eq!(expired.issues, reverted.issues);
     assert!(expired.generation > pending.generation);
-    assert_eq!(open(), expired);
+    assert_eq!(open(&stand), expired);
     assert_eq!(
         wait(service.state(REPO)).unwrap()["issues"][0]["milestone"],
         1
@@ -2496,7 +2496,7 @@ fn compact_writes_while_the_lists_lag() {
     assert!(wait(service.write(REPO, &recovered, &ctx)).is_err());
     let found = wait(service.find(REPO, &recovered, now_ms(), &ctx)).expect("find");
     assert!(matches!(found, Some(Written::Issue { .. })));
-    let rows = open();
+    let rows = open(&stand);
     assert_eq!(rows.issues.len(), 3);
     assert_eq!(rows.issues[2].title, "Lost reply");
     assert!(!format!("{rows:?}").contains("private"));
