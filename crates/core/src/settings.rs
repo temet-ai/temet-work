@@ -1596,6 +1596,12 @@ impl World {
                 scope: None,
                 by: Some(format!("{} of group {group}", agent.id)),
             }),
+            (Some(v), None, _) => Some(Resolved {
+                value: Value::Text(v),
+                level: Level::Project,
+                scope: Some(Scope::Project(issue.project.clone())),
+                by: Some(crate::flow::FILE.into()),
+            }),
             (None, _, _) if key == "runtime" => self.resolve(scope, Some(role), key),
             _ => None,
         }

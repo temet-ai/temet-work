@@ -1274,6 +1274,161 @@ merge = "squash"
     .expect("review the code");
 }
 
+#[cfg(all(feature = "harness-codex", feature = "harness-claude"))]
+fn each_plan_reviewer_starts_its_own_program_and_model_once_each_round() {
+    use temet_work::socket::{Reply, answer};
+    use temet_work_core::{Event, event::Verdict, ids::ProjectId, model::Role};
+    for mixed in [false, true] {
+        let mut runtimes = fake_runtimes();
+        runtimes.add(Box::new(claude::harness::Claude));
+        runtimes.add(Box::new(codex::harness::Codex));
+        let (mut host, starts) = host_with_runtimes(runtimes);
+        let specialist = if mixed {
+            "{agent='plan-specialist',program='codex',model='gpt-5-codex',effort='medium'}"
+        } else {
+            "'plan-specialist'"
+        };
+        host.handle(
+            0,
+            Event::ProjectFileRead {
+                project: ProjectId::new("ankh"),
+                commit: "c0ffee".into(),
+                text: None,
+                briefs: [(
+                    temet_work_core::flow::FILE.into(),
+                    format!(
+                        r#"
+[[stage]]
+name = 'plan'
+[[stage]]
+name = 'plan-review'
+reviewers = ['plan-architect', {specialist}]
+program = 'claude'
+model = 'opus'
+effort = 'high'
+reviewer_models = {{ plan-specialist='sonnet' }}
+rounds = 2
+on_revise = 'plan'
+[[stage]]
+name = 'implement'
+checkout = 'worktree'
+"#
+                    ),
+                )]
+                .into(),
+            },
+        )
+        .unwrap();
+        host.advance(0).unwrap();
+        let id = IssueId::new("ankh", "1");
+        let run = |host: &mut Host, who: &str, cmd| {
+            let request = from(&starts, Some(who), cmd);
+            let reply = answer(host, 1, &request, &Peer::Person).unwrap();
+            assert!(matches!(reply, Reply::Done { .. }), "{who}: {reply:?}");
+        };
+        for round in [1, 2] {
+            let refiner = format!("refiner-{round}");
+            run(
+                &mut host,
+                &refiner,
+                Command::Note {
+                    issue: id.clone(),
+                    id: format!("01950000-0000-7000-8000-00000000001{round}"),
+                    kind: "result".into(),
+                    text: format!("Repair the clock, draft {round}"),
+                    replaces: None,
+                    step: None,
+                },
+            );
+            run(
+                &mut host,
+                &refiner,
+                Command::Plan {
+                    issue: id.clone(),
+                    plan: temet_work::cli::plan(ONE_CHECK).unwrap(),
+                },
+            );
+            assert_eq!(host.world().issues[&id].stage, Stage::InReview { round });
+            assert!(host.problems().is_empty(), "{:?}", host.problems());
+            let count = || starts.lock().unwrap().len();
+            let before = count();
+            host.advance(u64::from(round) + 1).unwrap();
+            assert_eq!(count(), before, "idle advance started a terminal");
+            let rows: Vec<_> = kept(&host)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::AgentStarted {
+                        role: Role::Reviewer,
+                        agent,
+                        runtime,
+                        model,
+                        effort,
+                        ..
+                    } => Some((agent, runtime.unwrap(), model.unwrap(), effort.unwrap())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rows.len(), usize::from(round) * 2);
+            let seats = &rows[rows.len() - 2..];
+            for (n, (agent, runtime, model, effort)) in seats.iter().enumerate() {
+                let seat = ["plan-architect", "plan-specialist"][n];
+                assert_eq!(host.world().agents[agent].seat.as_deref(), Some(seat));
+                let expected = match (mixed, n) {
+                    (_, 0) => ("claude", "opus", "high"),
+                    (false, _) => ("claude", "sonnet", "high"),
+                    (true, _) => ("codex", "gpt-5-codex", "medium"),
+                };
+                assert_eq!(
+                    (runtime.as_str(), model.as_str(), effort.as_str()),
+                    expected
+                );
+                let list = starts.lock().unwrap();
+                let mut own = list
+                    .iter()
+                    .filter(|s| s.labels.get("agent") == Some(&agent.0));
+                let argv = &own.next().unwrap().program.argv;
+                assert!(own.next().is_none(), "duplicate terminal for {seat}");
+                assert_eq!(argv[0], runtime.as_str());
+                assert!(argv.windows(2).any(|a| a[0] == "--model" && a[1] == *model));
+                if runtime == "claude" {
+                    assert!(
+                        argv.windows(2)
+                            .any(|a| a[0] == "--effort" && a[1] == *effort)
+                    );
+                } else {
+                    assert!(
+                        argv.iter()
+                            .any(|a| a == &format!("model_reasoning_effort={effort}"))
+                    );
+                }
+            }
+            if round == 1 {
+                for (n, verdict) in [
+                    Verdict::Approve,
+                    Verdict::Block {
+                        points: vec!["test the chime".into()],
+                    },
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    run(
+                        &mut host,
+                        &seats[n].0.0,
+                        Command::Review {
+                            issue: id.clone(),
+                            verdict,
+                            failed: Vec::new(),
+                            open: Vec::new(),
+                        },
+                    );
+                }
+                host.advance(2).unwrap();
+            }
+        }
+    }
+}
+
 /// Sends [`ONE_CHECK`] for ankh#1 as its refiner.
 fn plan_one_check(host: &mut Host, starts: &Starts) {
     use temet_work::socket::{self, Reply};
@@ -5725,6 +5880,8 @@ fn the_daemon_starts_agents_from_what_it_synced_and_keeps_their_setup() {
         a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents,
         #[cfg(feature = "harness-codex")]
         a_reviewer_whose_agent_runs_codex_starts_the_codex_program,
+        #[cfg(all(feature = "harness-codex", feature = "harness-claude"))]
+        each_plan_reviewer_starts_its_own_program_and_model_once_each_round,
         #[cfg(feature = "harness-bridge")]
         an_issues_author_runs_through_the_example_runtime,
         #[cfg(feature = "tracker-bridge")]

@@ -4202,7 +4202,13 @@ impl World {
         } else {
             Vec::new()
         };
-        let chosen = self.chosen_for(group, role, Some(issue), stage_name.as_deref());
+        let chosen = self.chosen_for(
+            group,
+            role,
+            Some(issue),
+            stage_name.as_deref(),
+            seat_name.as_deref(),
+        );
         let (resume, fresh) = match self.start_resume_for(
             issue,
             role,
@@ -4302,7 +4308,7 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_resume_for(
+    pub(crate) fn start_resume_for(
         &self,
         issue: &IssueId,
         role: Role,

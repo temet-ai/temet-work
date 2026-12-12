@@ -1050,23 +1050,44 @@ stands without another round of that review, including through CI repairs on
 the same pull request. Other review stages still run. If the head changes
 while a person is waiting to merge, the new head needs fresh approvals after CI.
 
-A stage in `.temet/flow.toml` can set `model` and `effort` for its agents:
+A stage in `.temet/flow.toml` can choose its agents' runtime with `program`.
+It can also set `model` and `effort`.
 
 ```toml
 [[stage]]
-name = "review"
-reviewers = ["code-reviewer"]
-arbiter = "arbiter"
+name = "plan-review"
+program = "claude"
 model = "opus"
 effort = "high"
+reviewers = ["plan-architect", "plan-specialist"]
+reviewer_models = { plan-specialist = "sonnet" }
+arbiter = "arbiter"
 ```
 
-Both the reviewer and arbiter use these values with the runtime their group gives them.
-Stage values override the group's agent defaults. A person's issue settings, a plan's
-settings, experiment values and the escalation ladder retain their precedence over
-stage values. A value the selected runtime does not accept falls back to the group's
-value; the other stage key still applies. Problems names the stage and any value its
-group's runtime refuses. Stage keys do not select a runtime.
+In each round the architect uses opus and the specialist uses sonnet. The
+arbiter uses opus if called. To choose a different runtime or effort for one
+reviewer, replace its name in `reviewers` with a table. The list below starts
+the architect on the stage runtime and the specialist on Codex.
+
+```toml
+reviewers = [
+  "plan-architect",
+  { agent = "plan-specialist", program = "codex", model = "gpt-5-codex", effort = "medium" },
+]
+```
+
+A person's settings for the issue take precedence. Plan settings, experiment
+values and the escalation ladder also take precedence over the flow file.
+Reviewer settings take precedence over stage settings, then the group's agent
+supplies the defaults. A reviewer's table supplies its model when both the
+table and `reviewer_models` name one. A model tied to a particular `program`
+only applies when that runtime runs the seat.
+
+Problems names the stage and, for a reviewer choice, the reviewer whose value
+was refused. A runtime missing from the build or an unsupported model or effort
+falls back to the next applicable choice. The other valid settings still apply.
+Problems also lists unknown reviewer table keys and names in `reviewer_models`
+that do not appear in `reviewers`.
 
 ### Settings for one issue
 

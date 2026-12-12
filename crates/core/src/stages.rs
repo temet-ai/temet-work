@@ -185,16 +185,17 @@ impl World {
                 _ => false,
             })
             .map(|f| f.stage.as_str());
-        self.chosen_for(group, role, issue, stage)
+        self.chosen_for(group, role, issue, stage, None)
     }
 
-    /// [`Self::chosen`] scoped to an explicit flow stage name when given.
+    /// [`Self::chosen`] with overrides for the given flow stage and reviewer seat.
     pub fn chosen_for(
         &self,
         group: &GroupId,
         role: Role,
         issue: Option<&IssueId>,
         stage_name: Option<&str>,
+        seat: Option<&str>,
     ) -> Chosen {
         let step = issue
             .and_then(|id| self.issues.get(id))
@@ -219,15 +220,6 @@ impl World {
                 .filter(|_| switched.is_none())
                 .map(|(v, _)| v)
         };
-        let runtime = task("runtime")
-            .or_else(|| experiment("runtime"))
-            .or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
-        let runs = runtime
-            .clone()
-            .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()));
-        let own = agent
-            .as_ref()
-            .filter(|a| runs.as_deref() == Some(a.runtime.as_str()));
         let flow = issue.map(|i| self.flow_of(&i.project).0);
         let stage = flow
             .as_ref()
@@ -237,17 +229,37 @@ impl World {
                     .or_else(|| f.stage_of(Step::of(role)))
             })
             .filter(|_| switched.is_none());
+        let reviewer = stage
+            .filter(|s| {
+                role == Role::Reviewer
+                    && seat.is_some_and(|name| s.reviewers.iter().any(|n| n == name))
+            })
+            .and_then(|s| s.reviewer_choices.get(seat?));
+        let catalog = self.catalog.get("runtime");
+        let program = |v: &Option<String>| v.clone().filter(|r| crate::flow::built(r, catalog));
+        let reviewer_program = reviewer.and_then(|r| program(&r.program));
+        let stage_program = stage.and_then(|s| program(&s.program));
+        let runtime = task("runtime")
+            .or_else(|| experiment("runtime"))
+            .or_else(|| reviewer_program.clone())
+            .or_else(|| stage_program.clone())
+            .or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
+        let runs = runtime.clone().or_else(|| catalog?.default.clone());
+        let own = agent
+            .as_ref()
+            .filter(|a| runs.as_deref() == Some(a.runtime.as_str()));
         let takes = runs
             .as_ref()
-            .and_then(|r| Some((r, self.catalog.get("runtime")?.takes.get(r)?)));
-        let stage_model = || {
-            stage
-                .and_then(|s| s.model.clone())
-                .filter(|v| takes.is_none_or(|(r, t)| t.check_model(r, v).is_ok()))
+            .and_then(|r| Some((r, catalog?.takes.get(r)?)));
+        let model_of = |program: &Option<String>, model: &Option<String>| {
+            model.clone().filter(|v| {
+                (program.is_none() || program == &runs)
+                    && takes.is_none_or(|(r, t)| t.check_model(r, v).is_ok())
+            })
         };
-        let stage_effort = || {
-            stage
-                .and_then(|s| s.effort.clone())
+        let effort_of = |effort: &Option<String>| {
+            effort
+                .clone()
                 .filter(|v| takes.is_none_or(|(r, t)| t.check_effort(r, v).is_ok()))
         };
         let variant_model = || {
@@ -260,13 +272,15 @@ impl World {
             .and_then(|r| task(&format!("model.{r}")))
             .or_else(|| task("model"))
             .or_else(variant_model)
-            .or_else(stage_model)
+            .or_else(|| reviewer.and_then(|r| model_of(&reviewer_program, &r.model)))
+            .or_else(|| stage.and_then(|s| model_of(&stage_program, &s.model)))
             .or_else(|| own.map(|a| a.model.clone()));
         let effort = match step {
             Some(e) => person("effort").or_else(|| e.effort.clone()),
             None => task("effort")
                 .or_else(|| experiment("effort"))
-                .or_else(stage_effort)
+                .or_else(|| reviewer.and_then(|r| effort_of(&r.effort)))
+                .or_else(|| stage.and_then(|s| effort_of(&s.effort)))
                 .or_else(|| own.and_then(|a| a.effort.clone())),
         };
         Chosen {

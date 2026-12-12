@@ -1559,6 +1559,8 @@ impl crate::world::World {
                         })
                         .flat_map(|g| flow.problems(g, self.catalog.get("runtime")))
                         .collect();
+                    let mut seen = std::collections::BTreeSet::new();
+                    problems.retain(|p| seen.insert(p.clone()));
                     problems.extend(flow.unread.iter().map(|(stage, key)| {
                         format!(
                             "stage {stage} has an unknown key {key}. Correct its name or remove it"
