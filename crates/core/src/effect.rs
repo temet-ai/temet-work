@@ -296,6 +296,7 @@ pub enum Effect {
         /// The beginning of this reviewer's round in Unix milliseconds.
         since_ms: Option<u64>,
     },
+    CheckWorkflow(Box<crate::workflow::RoleRead>),
     /// Check what an author named ready before it counts: a pull request whose
     /// change touches a file under `.temet-work/` is refused. The part reports
     /// `event`, a [`crate::Event::PullRequestReady`], when none does.
@@ -534,6 +535,7 @@ impl Effect {
             Self::ReadOpened { issue, .. } => {
                 format!("read the files {issue}'s reviewer opened")
             }
+            Self::CheckWorkflow(read) => format!("read workflow agents for {}", read.issue),
             Self::CheckReady { event } => match event.as_ref() {
                 crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
                 _ => "check a pull request is ready".to_string(),

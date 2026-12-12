@@ -2582,3 +2582,97 @@ fn main_moved_after_the_merge_check_so_the_host_gets_no_merge_request() {
     );
     assert_eq!(merged.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn workflow_reads_only_distinct_uncached_roles_at_the_applied_commit() {
+    let dir = scratch("roles");
+    let origin = Origin::new(&dir, "watch");
+    let ids = origin.import(&[
+        (
+            None,
+            &[
+                ("roles/vimes.md", "Old rota"),
+                ("roles/angua.md", "Night watch"),
+                ("roles/nobby.md", "Unrelated"),
+            ],
+            "First rota",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[("roles/vimes.md", "New rota")],
+            "Second rota",
+            "refs/heads/main",
+        ),
+    ]);
+    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    w.apply(&Event::ProjectFileRead {
+        project: watch_12().project,
+        commit: ids[0].clone(),
+        text: None,
+        briefs: [
+            (
+                temet_work_core::flow::FILE.into(),
+                "[project]\nagents='roles'\n[[stage]]\nname='check'\nreviewers=['carrot']".into(),
+            ),
+            ("roles/carrot.md".into(), "Day watch".into()),
+        ]
+        .into(),
+    });
+    w.native_agents.insert("hex".into());
+    let set = |name: &str| Command::SetWorkflow {
+        issue: watch_12(),
+        stages: Some(vec![
+            serde_json::json!({"name":"plan","agent":name}),
+            serde_json::json!({"name":"inspect","reviewers":[name,"angua","carrot","code-reviewer",{"agent":"nobby","program":"hex"}],"arbiter":"angua"}),
+        ]),
+        planned: false,
+        runs: false,
+        until: None,
+        at_ms: 1,
+        expect: None,
+        force: true,
+    };
+    let command = set("vimes");
+    let read = w.workflow_read(&command).unwrap().unwrap();
+    assert_eq!(read.files.len(), 2);
+    let Outcome::Later { events, work } =
+        part.carry_out(&Effect::CheckWorkflow(Box::new(read)), &w, 1)
+    else {
+        panic!("expected one job")
+    };
+    assert!(events.is_empty());
+    let Outcome::Done { events, effects } = part.settled(work.wait(), &w, 1) else {
+        panic!("expected one result")
+    };
+    assert!(effects.is_empty());
+    assert_eq!(events.len(), 1);
+    w.apply(&events[0]);
+    assert_eq!(w.workflows[&watch_12()].agents["vimes"], "Old rota");
+    assert_eq!(w.workflows[&watch_12()].agents["angua"], "Night watch");
+    assert!(w.workflow_read(&command).unwrap().is_none());
+    assert_eq!(count(&part, "fetch"), 0);
+    let copies = part.copies_kept().unwrap();
+    let ran = copies.ran.lock().unwrap();
+    let blobs: Vec<_> = ran
+        .iter()
+        .filter(|a| a[0] == "cat-file" && a[1] == "blob")
+        .map(|a| a[2].clone())
+        .collect();
+    assert_eq!(
+        blobs,
+        [
+            format!("{}:roles/angua.md", ids[0]),
+            format!("{}:roles/vimes.md", ids[0])
+        ]
+    );
+    assert_eq!(ran.iter().filter(|a| a[0] == "cat-file").count(), 4);
+    drop(ran);
+    let missing = w.workflow_read(&set("vetinari")).unwrap().unwrap();
+    let outcome = carry_out_here(&mut part, &Effect::CheckWorkflow(Box::new(missing)), &w, 1);
+    assert!(
+        matches!(outcome,Outcome::Failed(ref why) if why.contains("vetinari") && why.contains("plan")),
+        "{outcome:?}"
+    );
+}

@@ -484,6 +484,7 @@ impl Host {
         world.input_checks = parts.iter().flat_map(|p| p.input_checks()).collect();
         world.instruction_rules = parts.iter().flat_map(|p| p.instruction_rules()).collect();
         world.cost_runtimes = parts.iter().flat_map(|p| p.cost_runtimes()).collect();
+        world.native_agents = parts.iter().flat_map(|p| p.native_agents()).collect();
         world.takes_lessons = parts.iter().any(|p| p.takes_lessons());
         world.takes_replays = parts.iter().any(|p| p.takes_replays());
         world.takes_stage_checks = parts.iter().any(|p| p.takes_stage_checks());
@@ -1688,6 +1689,7 @@ impl Host {
         world.input_checks = now.input_checks.clone();
         world.instruction_rules = now.instruction_rules.clone();
         world.cost_runtimes = now.cost_runtimes.clone();
+        world.native_agents = now.native_agents.clone();
         world.takes_lessons = now.takes_lessons;
         world.takes_replays = now.takes_replays;
         world.takes_stage_checks = now.takes_stage_checks;

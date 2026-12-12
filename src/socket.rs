@@ -1417,6 +1417,60 @@ fn after(
     }
 }
 
+fn answer_with_roles(
+    host: &mut Host,
+    now_ms: u64,
+    request: &Request,
+    peer: &Peer,
+) -> Result<Answered, String> {
+    let temet_work_core::Command::SetWorkflow { issue, .. } = &request.command else {
+        return answer_here(host, now_ms, request, peer).map(Answered::now);
+    };
+    let refused = |why| {
+        Answered::now(Reply::Refused {
+            why,
+            conflict: None,
+        })
+    };
+    let admitted = match admitted(host, request, peer) {
+        Ok(r) => r,
+        Err(why) => return Ok(refused(why)),
+    };
+    if let Err(e) = host
+        .world()
+        .check_version(admitted.by.as_ref(), &admitted.command)
+    {
+        return Ok(Answered::now(Reply::version_refused(e)));
+    }
+    let read = match host.world().workflow_read(&admitted.command) {
+        Ok(Some(read)) => read,
+        Ok(None) => return answer_here(host, now_ms, request, peer).map(Answered::now),
+        Err(why) => return Ok(refused(why)),
+    };
+    let issue = issue.clone();
+    let performed = host.perform(
+        now_ms,
+        &temet_work_core::Effect::CheckWorkflow(Box::new(read)),
+    )?;
+    after(
+        host,
+        now_ms,
+        performed,
+        Box::new(move |host, _, result| {
+            Ok(match result {
+                Err(why) => refused(why),
+                Ok(_) => match host.world().workflows.get(&issue) {
+                    Some(w) => Answered::now(Reply::Applied {
+                        text: temet_work_core::workflow::kept(&issue),
+                        version: temet_work_core::version::Version::Revision(w.at_ms),
+                    }),
+                    None => refused(format!("no workflow kept for {issue}")),
+                },
+            })
+        }),
+    )
+}
+
 /// Answers `request` once `read` has taken its issue in from its tracker
 /// ([`temet_work_core::World::unread_issue`]). An issue the tracker does not have
 /// stays unknown and is refused, a failed read is refused with why, and a build with no tracker answers at once.
@@ -1439,7 +1493,7 @@ fn read_issue_first(
                 conflict: None,
                 why,
             })),
-            _ => answer_here(host, now_ms, &request, &peer).map(Answered::now),
+            _ => answer_with_roles(host, now_ms, &request, &peer),
         }),
     )
 }
@@ -1559,7 +1613,7 @@ pub fn answer_or_defer(
     }
     let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
     if !request.command.read_by_a_part() && !screen {
-        return answer_here(host, now_ms, request, peer).map(Answered::now);
+        return answer_with_roles(host, now_ms, request, peer);
     }
     let request = &match admitted(host, request, peer) {
         Ok(request) => request,
@@ -3897,6 +3951,8 @@ mod tests {
         let write = |path: &str, text: &str| std::fs::write(repo.join(path), text).expect("write");
         git(&repo, &["init", "--quiet", "-b", "main"]);
         write(".temet-work/config.toml", "[review]\nrounds = 2\n");
+        std::fs::create_dir_all(repo.join("roles")).unwrap();
+        write("roles/vimes.md", "Read the roster");
         write("src/rota.rs", "pub fn rota() {}\n");
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "--quiet", "-m", "The watch house"]);
@@ -4125,6 +4181,155 @@ mod tests {
                 text: "watch#12 is in review, round 1".into()
             }
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "codehost")]
+    fn workflow_jobs_recheck_the_issue_and_project_before_writing() {
+        use temet_work_core::{Command as Write, Effect, Event, Note, Outcome, Part, World};
+        struct Roles(codehost::CodeHosts);
+        impl Part for Roles {
+            fn id(&self) -> &'static str {
+                "roles"
+            }
+            fn native_agents(&self) -> std::collections::BTreeSet<String> {
+                ["hex".into()].into()
+            }
+            fn carry_out(&mut self, effect: &Effect, w: &World, now: u64) -> Outcome {
+                self.0.carry_out(effect, w, now)
+            }
+            fn settled(&mut self, note: Note, w: &World, now: u64) -> Outcome {
+                self.0.settled(note, w, now)
+            }
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/tmp/roles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let origin = watch_origin(&dir);
+        let commit = std::fs::read_to_string(origin.join(".git/refs/heads/main")).unwrap();
+        let project = |commit: &str| Event::ProjectFileRead {
+            project: watch_12().project,
+            commit: commit.trim().into(),
+            text: None,
+            briefs: [
+                (
+                    temet_work_core::flow::FILE.into(),
+                    "[project]\nagents='roles'\n[[stage]]\nname='inspect'\nreviewers=['carrot']"
+                        .into(),
+                ),
+                ("roles/carrot.md".into(), "Day watch".into()),
+            ]
+            .into(),
+        };
+        let mut fake = codehost::FakeCodeHost::default();
+        fake.clones
+            .insert("ankh-morpork/watch".into(), origin.display().to_string());
+        let mut part = codehost::CodeHosts::default().copies(dir.join("copies"));
+        part.add(Box::new(fake));
+        let copies = part.copies_kept().unwrap();
+        let mut w = working();
+        w.apply(&project(&commit));
+        let mut host = Host::new(w, vec![Box::new(Roles(part))]).defer();
+        let request = |name: &str, program: &str| {
+            Request::new(
+                None,
+                Write::SetWorkflow {
+                    issue: watch_12(),
+                    stages: Some(vec![
+                        serde_json::json!({"name":"plan","agent":name,"program":program}),
+                    ]),
+                    planned: false,
+                    runs: false,
+                    until: None,
+                    at_ms: 1,
+                    force: true,
+                    expect: None,
+                },
+            )
+        };
+        assert!(host.flush(1).unwrap().jobs.is_empty());
+        for (name, program) in [
+            ("carrot", "octavo"),
+            ("arbiter", "octavo"),
+            ("nobby", "hex"),
+            ("../rota", "octavo"),
+        ] {
+            let reply = answer_or_defer(&mut host, 1, &request(name, program), &Peer::Person)
+                .unwrap()
+                .wait();
+            assert_eq!(
+                matches!(reply, Reply::Applied { .. }),
+                name != "../rota",
+                "{reply:?}"
+            );
+            assert!(host.flush(1).unwrap().jobs.is_empty());
+        }
+        assert!(copies.ran.lock().unwrap().is_empty());
+        for case in ["missing", "failure", "issue", "project", "success"] {
+            let name = if case == "missing" { "nobby" } else { "vimes" };
+            if case == "failure" {
+                host.handle(1, project("invalid")).unwrap();
+            }
+            let before = host.world().workflows.clone();
+            let Answered::Waiting { ticket, then } =
+                answer_or_defer(&mut host, 1, &request(name, "octavo"), &Peer::Person).unwrap()
+            else {
+                panic!("{case}")
+            };
+            let mut jobs = host.flush(1).unwrap().jobs;
+            assert_eq!(jobs.len(), 1, "{case}");
+            let finished = jobs.pop().unwrap().run();
+            match case {
+                "project" => host.handle(2, project("faded")).unwrap(),
+                "issue" => host
+                    .handle(
+                        2,
+                        Event::IssueSynced {
+                            issue: watch_12(),
+                            title: "Changed rota".into(),
+                            milestone: None,
+                            depends_on: vec![],
+                            order: 2,
+                            from_outside: false,
+                            closed: false,
+                        },
+                    )
+                    .unwrap(),
+                _ => {}
+            }
+            let (answered, result) = host.settle(2, finished).unwrap().pop().unwrap();
+            assert_eq!(answered, ticket);
+            let reply = then(&mut host, 2, result).unwrap().wait();
+            if case == "success" {
+                assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+                assert_eq!(
+                    host.world().workflows[&watch_12()].agents["vimes"],
+                    "Read the roster"
+                );
+            } else {
+                assert!(
+                    matches!(reply,Reply::Refused{ref why,..} if !why.is_empty()),
+                    "{case}: {reply:?}"
+                );
+                assert_eq!(host.world().workflows, before, "{case}");
+                assert!(
+                    !host
+                        .logged()
+                        .iter()
+                        .any(|(_, e)| matches!(e, Event::WorkflowSet { .. }))
+                );
+            }
+            if matches!(case, "failure" | "project") {
+                host.handle(2, project(&commit)).unwrap();
+            }
+        }
+        let reads = copies.ran.lock().unwrap().len();
+        assert!(matches!(
+            as_the_daemon(&mut host, &request("vimes", "octavo")),
+            Reply::Applied { .. }
+        ));
+        assert_eq!(copies.ran.lock().unwrap().len(), reads);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

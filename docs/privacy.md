@@ -321,7 +321,12 @@ or `null`, whether the planner wrote it, whether it runs, its optional stop and 
 time of the change. Stages can contain stable keys, explicit kinds, briefs,
 reviewer and model settings, tool names, machine names and commands to run or
 check. The daemon updates references to renamed stages and drops `renamed_from`
-before storage.
+before storage. For issue roles outside the project cache and built-in set, the
+daemon reads up to 32 distinct files from the repository at the applied project
+commit. The row and the `WorkflowSet` event keep the full file text in `agents`
+(up to 64 KiB per file and 256 KiB total) and the commit in `agents_commit`.
+Replay restores them. The role body without its header goes into the session
+instructions. Clearing the stages removes the files and commit from the row.
 A later set replaces the row. Older rows can contain unchecked JSON, including
 prompt text, which stays readable until the list is replaced or cleared. Each
 accepted set also writes the whole record to the event log. Replacing or clearing

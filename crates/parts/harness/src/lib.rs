@@ -1116,7 +1116,14 @@ impl Part for Harnesses {
             .collect()
     }
 
-    /// The runtimes whose reading carries a running cost, by id.
+    fn native_agents(&self) -> std::collections::BTreeSet<String> {
+        self.adapters
+            .iter()
+            .filter(|a| a.agent_args("reviewer").is_some())
+            .map(|a| a.id().to_owned())
+            .collect()
+    }
+
     fn cost_runtimes(&self) -> std::collections::BTreeSet<String> {
         self.adapters
             .iter()
@@ -2149,6 +2156,9 @@ mod tests {
     struct Other;
 
     impl Harness for Other {
+        fn agent_args(&self, agent: &str) -> Option<Vec<String>> {
+            Some(vec![agent.into()])
+        }
         fn id(&self) -> &'static str {
             "other"
         }
@@ -2374,6 +2384,7 @@ mod tests {
         let [choice] = part.choices().try_into().expect("one choice");
         assert_eq!(choice.key, "runtime");
         assert_eq!(choice.allowed, ["fake", "other"]);
+        assert_eq!(part.native_agents(), ["other".to_owned()].into());
         assert_eq!(choice.default.as_deref(), Some("fake"));
         assert_eq!(
             choice.takes.keys().map(String::as_str).collect::<Vec<_>>(),

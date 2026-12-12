@@ -214,14 +214,42 @@ impl World {
         stage_name: Option<&str>,
         seat: Option<&str>,
     ) -> Chosen {
+        let flow = issue.map(|i| {
+            if let Some(crate::model::WorkflowStages::Checked(stages)) =
+                self.workflows.get(i).and_then(|w| w.stages.as_ref())
+            {
+                crate::flow::Flow {
+                    stages: stages.clone(),
+                    ..Default::default()
+                }
+            } else {
+                self.project_flow(&i.project)
+            }
+        });
+        let stage = flow.as_ref().and_then(|f| {
+            stage_name
+                .and_then(|name| f.stage_by_name(name))
+                .or_else(|| f.stage_of(Step::of(role)))
+        });
+        self.chosen_at(Some(group), role, issue, stage, seat)
+    }
+
+    pub(crate) fn chosen_at(
+        &self,
+        group: Option<&GroupId>,
+        role: Role,
+        issue: Option<&IssueId>,
+        stage: Option<&crate::flow::Stage>,
+        seat: Option<&str>,
+    ) -> Chosen {
         let step = issue
             .and_then(|id| self.issues.get(id))
             .filter(|_| role == Role::Author)
             .and_then(|i| i.escalations.last());
         let switched = step.and_then(|e| e.agent.clone());
         let agent = switched.clone().or_else(|| {
-            self.groups
-                .get(group)
+            group
+                .and_then(|id| self.groups.get(id))
                 .and_then(|g| g.agents.get(&role))
                 .cloned()
         });
@@ -237,15 +265,7 @@ impl World {
                 .filter(|_| switched.is_none())
                 .map(|(v, _)| v)
         };
-        let flow = issue.map(|i| self.flow_of(&i.project).0);
-        let stage = flow
-            .as_ref()
-            .and_then(|f| {
-                stage_name
-                    .and_then(|name| f.stage_by_name(name))
-                    .or_else(|| f.stage_of(Step::of(role)))
-            })
-            .filter(|_| switched.is_none());
+        let stage = stage.filter(|_| switched.is_none());
         let reviewer = stage
             .filter(|s| {
                 role == Role::Reviewer

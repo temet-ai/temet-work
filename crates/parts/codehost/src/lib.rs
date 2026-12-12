@@ -1574,6 +1574,11 @@ struct Touched {
     size: Option<temet_work_core::tests_changed::ChangeSize>,
 }
 
+struct WorkflowRead(
+    Box<temet_work_core::workflow::RoleRead>,
+    Result<BTreeMap<String, String>, String>,
+);
+
 /// What reading the change of each pull request an author named ready found,
 /// with the event the ready leads to.
 struct ReadyChecked {
@@ -4155,6 +4160,19 @@ impl Part for CodeHosts {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let note = match note.downcast::<WorkflowRead>() {
+            Ok(result) => {
+                let WorkflowRead(read, found) = *result;
+                return match found.and_then(|texts| read.finish(world, texts)) {
+                    Ok(event) => Outcome::Done {
+                        events: vec![event],
+                        effects: vec![],
+                    },
+                    Err(why) => Outcome::Failed(why),
+                };
+            }
+            Err(note) => note,
+        };
         let note = match note.downcast::<PullsRead>() {
             Ok(read) => {
                 let PullsRead {
@@ -4272,6 +4290,25 @@ impl Part for CodeHosts {
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        if let Effect::CheckWorkflow(read) = effect {
+            let project = &read.issue.project;
+            let setup = self.shared_copies().and_then(|copies| {
+                let route = self.host_for(world, project)?;
+                Ok((copies, repo_of(&route, project)?))
+            });
+            let (copies, repo) = match setup {
+                Ok(pair) => pair,
+                Err(why) => return Outcome::Failed(why),
+            };
+            let (read, lost) = (read.clone(), read.clone());
+            return Outcome::later(Work::blocking_or(
+                move || {
+                    let found = read::workflow_agents(copies, repo, &read);
+                    WorkflowRead(read, found)
+                },
+                move |why| WorkflowRead(lost, Err(why)),
+            ));
+        }
         if let Effect::CheckReady { event } = effect {
             return self.check_ready(world, event);
         }

@@ -2382,6 +2382,12 @@ impl<'de> serde::Deserialize<'de> for WorkflowStages {
 /// An issue's stages, run settings and version.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IssueWorkflow {
+    /// Role files read for this workflow outside the project set.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub agents: std::collections::BTreeMap<String, String>,
+    /// The repository commit those files came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_commit: Option<String>,
     /// The issue.
     pub issue: IssueId,
     /// The issue's own stages, if set.

@@ -450,6 +450,9 @@ fn both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view() {
     }
     #[cfg(feature = "store")]
     {
+        for follower in [&whole, &brief] {
+            follower.get_ref().set_read_timeout(Some(AT_ONCE)).unwrap();
+        }
         inbox
             .blocking_send(temet_work::daemon::Input::Problem {
                 key: "store-follow",
@@ -457,7 +460,6 @@ fn both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view() {
             })
             .unwrap();
         for follower in [&mut whole, &mut brief] {
-            follower.get_ref().set_read_timeout(Some(AT_ONCE)).unwrap();
             let mut line = String::new();
             assert_eq!(
                 follower
@@ -893,6 +895,8 @@ fn a_follower_hears_a_workflow_another_client_set() {
         }
     );
     let kept = IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: six.clone(),
         stages: stages().map(temet_work_core::model::WorkflowStages::from_values),
         planned: true,

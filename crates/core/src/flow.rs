@@ -1181,7 +1181,12 @@ impl Flow {
                 .into_iter()
                 .chain(brief())
                 .collect(),
-            _ => brief().into_iter().collect(),
+            _ => stage
+                .agent()
+                .and_then(file)
+                .into_iter()
+                .chain(brief())
+                .collect(),
         };
         parts.into_iter().filter(|(_, p)| !p.is_empty()).collect()
     }
@@ -1353,7 +1358,7 @@ impl World {
         stage: Option<&str>,
         seat: Option<&str>,
     ) -> String {
-        let (flow, agents, default) = self.flow_of(project);
+        let (flow, agents, default) = self.issue_instructions(issue, project);
         let mut parts = Vec::new();
         if default {
             parts.push(ON_DEFAULT.to_string());

@@ -159,7 +159,7 @@ impl World {
     }
 
     /// Builds the next workflow after the command's version is checked.
-    pub(crate) fn checked_workflow(&self, command: &Command) -> Result<IssueWorkflow, String> {
+    fn workflow_draft(&self, command: &Command) -> Result<IssueWorkflow, String> {
         let Command::SetWorkflow {
             issue,
             stages,
@@ -201,6 +201,8 @@ impl World {
             }
         }
         Ok(IssueWorkflow {
+            agents: Default::default(),
+            agents_commit: None,
             issue: issue.clone(),
             stages: stages
                 .as_deref()
@@ -248,6 +250,8 @@ impl World {
                     out.insert(
                         id.clone(),
                         IssueWorkflow {
+                            agents: Default::default(),
+                            agents_commit: None,
                             issue: id.clone(),
                             stages: Some(WorkflowStages::from_values(stages.clone())),
                             planned: false,
@@ -267,6 +271,260 @@ impl World {
 /// whether the set changed it or it was kept already.
 pub fn kept(issue: &IssueId) -> String {
     format!("the workflow of {issue} is kept")
+}
+
+pub const ROLE_BYTES: usize = 64 * 1024;
+pub const ROLES_BYTES: usize = 256 * 1024;
+const ROLE_COUNT: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleFile {
+    pub stage: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleRead {
+    pub issue: IssueId,
+    pub commit: String,
+    pub files: BTreeMap<String, RoleFile>,
+    command: Command,
+    revision: u64,
+    version: u64,
+    observed: String,
+}
+
+impl RoleRead {
+    pub fn finish(
+        &self,
+        world: &World,
+        mut texts: BTreeMap<String, String>,
+    ) -> Result<crate::Event, String> {
+        if self.revision != world.updated.revision(&self.issue)
+            || self.version != world.workflows.get(&self.issue).map_or(0, |w| w.at_ms)
+        {
+            return Err(format!(
+                "{} changed while reading workflow agents",
+                self.issue
+            ));
+        }
+        let state = world.project_files.get(&self.issue.project);
+        if state
+            .is_none_or(|p| p.commit != self.observed || p.applied.as_ref() != Some(&self.commit))
+        {
+            return Err(format!(
+                "{} project revision changed while reading workflow agents",
+                self.issue
+            ));
+        }
+        let (mut workflow, files) = world.workflow_files(&self.command)?;
+        if files != self.files {
+            return Err(format!(
+                "{} workflow roles changed during the read",
+                self.issue
+            ));
+        }
+        for (name, file) in files {
+            let text = texts
+                .remove(&name)
+                .ok_or_else(|| format!("{}: missing agent {name} at {}", file.stage, file.path))?;
+            keep_role(
+                &mut workflow.agents,
+                &mut workflow.agents_commit,
+                &file.stage,
+                &name,
+                text,
+                &self.commit,
+            )?;
+        }
+        Ok(crate::Event::WorkflowSet { workflow })
+    }
+}
+
+fn keep_role(
+    agents: &mut BTreeMap<String, String>,
+    agents_commit: &mut Option<String>,
+    stage: &str,
+    name: &str,
+    text: String,
+    commit: &str,
+) -> Result<(), String> {
+    if text.len() > ROLE_BYTES || crate::flow::body(&text).trim().is_empty() {
+        return Err(format!(
+            "{stage}: agent {name} needs a nonempty body and at most {ROLE_BYTES} bytes"
+        ));
+    }
+    agents.insert(name.into(), text);
+    if agents.values().map(String::len).sum::<usize>() > ROLES_BYTES {
+        return Err(format!(
+            "{stage}: agent {name} exceeds the {ROLES_BYTES} byte workflow agent limit"
+        ));
+    }
+    *agents_commit = Some(commit.into());
+    Ok(())
+}
+
+impl World {
+    pub(crate) fn issue_instructions(
+        &self,
+        issue: &IssueId,
+        project: &ProjectId,
+    ) -> (crate::flow::Flow, BTreeMap<String, String>, bool) {
+        let (mut flow, mut agents, default) = self.flow_of(project);
+        if project == &issue.project
+            && let Some(w) = self.workflows.get(issue)
+            && let Some(WorkflowStages::Checked(stages)) = &w.stages
+        {
+            flow.stages.clone_from(stages);
+            agents.retain(|_, text| !crate::flow::body(text).is_empty());
+            for (name, text) in crate::flow::DEFAULT_AGENTS {
+                agents.entry(name.into()).or_insert_with(|| text.into());
+            }
+            agents.extend(w.agents.clone());
+            return (flow, agents, false);
+        }
+        (flow, agents, default)
+    }
+
+    fn workflow_files(
+        &self,
+        command: &Command,
+    ) -> Result<(IssueWorkflow, BTreeMap<String, RoleFile>), String> {
+        use crate::model::{Role, Step};
+        let mut workflow = self.workflow_draft(command)?;
+        let id = workflow.issue.clone();
+        let issue = self
+            .issues
+            .get(&id)
+            .ok_or_else(|| format!("there is no issue {id}"))?;
+        let mut files = BTreeMap::new();
+        let Some(WorkflowStages::Checked(stages)) = workflow.stages.as_ref() else {
+            return Ok((workflow, files));
+        };
+        let (flow, agents, _) = self.flow_of(&id.project);
+        let commit = self
+            .project_files
+            .get(&id.project)
+            .and_then(|p| p.applied.as_deref())
+            .filter(|c| !c.is_empty());
+        let previous = self
+            .workflows
+            .get(&id)
+            .filter(|w| commit.is_some() && w.agents_commit.as_deref() == commit);
+        let author = stages
+            .iter()
+            .position(crate::flow::Stage::is_worktree)
+            .unwrap_or(stages.len());
+        for (index, stage) in stages.iter().enumerate() {
+            let mut check = |role: Role, name: &str| -> Result<(), String> {
+                let group = self.stage_group(issue, Step::of(role));
+                let seat = (role == Role::Reviewer).then_some(name);
+                let chosen = self.chosen_at(group.as_ref(), role, Some(&id), Some(stage), seat);
+                let runtime = chosen
+                    .runtime
+                    .or_else(|| self.catalog.get("runtime")?.default.clone());
+                if runtime.is_some_and(|r| self.native_agents.contains(&r)) {
+                    return Ok(());
+                }
+                let label = format!("{}: agent {name}", stage.name);
+                if !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                {
+                    return Err(format!("{label} is not a safe role name"));
+                }
+                if agents
+                    .get(name)
+                    .is_some_and(|t| !crate::flow::body(t).trim().is_empty())
+                    || crate::flow::DEFAULT_AGENTS.iter().any(|(n, _)| *n == name)
+                    || workflow.agents.contains_key(name)
+                    || files.contains_key(name)
+                {
+                    return Ok(());
+                }
+                let commit = commit.ok_or_else(|| {
+                    format!("{label} is missing and there is no recorded project commit")
+                })?;
+                if let Some(text) = previous.and_then(|w| w.agents.get(name)) {
+                    return keep_role(
+                        &mut workflow.agents,
+                        &mut workflow.agents_commit,
+                        &stage.name,
+                        name,
+                        text.clone(),
+                        commit,
+                    );
+                }
+                let path = flow.facts.agent_path(name);
+                if path.contains(['\\', ':'])
+                    || path.chars().any(char::is_control)
+                    || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+                {
+                    return Err(format!("{label} has an unsafe path {path}"));
+                }
+                if files.len() >= ROLE_COUNT {
+                    return Err(format!(
+                        "{label} exceeds the limit of {ROLE_COUNT} uncached roles"
+                    ));
+                }
+                files.insert(
+                    name.into(),
+                    RoleFile {
+                        stage: stage.name.clone(),
+                        path,
+                    },
+                );
+                Ok(())
+            };
+            if let Some(name) = stage.agent() {
+                check(
+                    if index < author {
+                        Role::Refiner
+                    } else {
+                        Role::Author
+                    },
+                    name,
+                )?
+            }
+            for name in &stage.reviewers {
+                check(Role::Reviewer, name)?
+            }
+            if let Some(name) = &stage.arbiter {
+                check(Role::Arbiter, name)?
+            }
+        }
+        Ok((workflow, files))
+    }
+
+    pub(crate) fn checked_workflow(&self, command: &Command) -> Result<IssueWorkflow, String> {
+        let (workflow, files) = self.workflow_files(command)?;
+        if let Some((name, file)) = files.first_key_value() {
+            return Err(format!(
+                "{}: missing agent {name} at {}",
+                file.stage, file.path
+            ));
+        }
+        Ok(workflow)
+    }
+
+    pub fn workflow_read(&self, command: &Command) -> Result<Option<RoleRead>, String> {
+        let (workflow, files) = self.workflow_files(command)?;
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let issue = workflow.issue;
+        let project = &self.project_files[&issue.project];
+        Ok(Some(RoleRead {
+            revision: self.updated.revision(&issue),
+            version: self.workflows.get(&issue).map_or(0, |w| w.at_ms),
+            observed: project.commit.clone(),
+            commit: project.applied.clone().ok_or("missing project commit")?,
+            command: command.clone(),
+            issue,
+            files,
+        }))
+    }
 }
 
 #[cfg(test)]

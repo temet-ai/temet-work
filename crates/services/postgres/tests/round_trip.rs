@@ -570,6 +570,12 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
                at_ms: u64| {
         Event::WorkflowSet {
             workflow: IssueWorkflow {
+                agents: if stages == &checked {
+                    [("angua".into(), "Read the roster".into())].into()
+                } else {
+                    Default::default()
+                },
+                agents_commit: (stages == &checked).then(|| "c0ffee".into()),
                 issue: IssueId::new(project, key),
                 stages: serde_json::from_value(stages.clone()).unwrap(),
                 planned: false,
@@ -634,7 +640,8 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
                 .is_err(),
             "{issue}"
         );
-        for stages in [Some(&checked), None] {
+        let built_in = json!([{"name":"plan","agent":"plan-architect"}]);
+        for stages in [Some(&built_in), None] {
             let edit = change(stages.and_then(|v| v.as_array().cloned()));
             let events = kept.events(None, &edit).unwrap();
             let [Event::WorkflowSet { workflow }] = events.as_slice() else {

@@ -2109,7 +2109,7 @@ socket, through `temet-work relay`, or over TCP with the token. The CLI and `tem
 do not expose them.
 
 ```
-{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["angua"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["plan-specialist"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000,"expect":0}}
 {"by":null,"command":{"command":"workflow","issue":{"project":"ankh","key":"6"}}}
 {"by":null,"command":{"command":"workflow","project":"ankh"}}
 ```
@@ -2149,6 +2149,24 @@ Sessions and reviews can set `brief`, `program`, `model`, `effort`, `checkout`
 without other names. A worktree session, a review or a merge can include a
 `check` command. For either `run` or `check`, `timeout_minutes` is a positive
 integer. Any stage can set a nonblank `color`.
+
+For each session agent, reviewer and arbiter, the daemon uses the program
+selection rules for that role. A reviewer's program overrides the stage program.
+Task settings and experiments take precedence over both. A program that accepts
+native agent names needs no file. Otherwise the name must match
+`[A-Za-z0-9][A-Za-z0-9._-]*`. The daemon checks the project's cached files,
+built-in roles and files saved on this workflow at the same commit.
+
+For up to 32 distinct uncached names it runs one code-host job at the commit
+of the applied project configuration. It reads each `NAME.md` once under
+`[project].agents` (default `.claude/agents`). A file must have a nonempty
+UTF-8 body and fit in 64 KiB. Saved files together must fit in 256 KiB.
+An unsafe path, missing commit or file, read error or exceeded limit refuses
+the set. A change to the issue, workflow version or project revision during
+the read also refuses it, even with `force`. The reply gives the reason and
+the daemon writes no workflow event. The workflow reply includes the additional
+files in `agents` and their commit in `agents_commit` when present. Clearing
+the stages clears both fields.
 
 The daemon preserves list order and omitted fields. Without `after`, a stage
 follows the previous entry, if any. Use `after: []`
@@ -2197,7 +2215,7 @@ reading the workflow.
 `workflow` reads one issue's workflow, or every one of a project's issues in one answer:
 
 ```
-{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["angua"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}]}
+{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"name":"plan","brief":"Sam Vimes plans"},{"name":"plan-review","kind":"review","after":"plan","reviewers":["plan-specialist"],"after_fix":2,"on_revise":"plan"},{"name":"land","after":["plan","plan-review"],"merge":"squash"},{"name":"ring","run":"ring","on":"morpork"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}]}
 ```
 
 The list is empty when none is kept, and a workflow with no stop leaves `until` out. Anyone who

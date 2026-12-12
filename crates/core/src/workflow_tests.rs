@@ -87,6 +87,8 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
     let first = set(&six, Some(stages()), true, 1_764_770_000_000);
     let event = run(&mut w, &first).expect("taken").expect("an event");
     let kept = IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: six.clone(),
         stages: Some(WorkflowStages::from_values(stages())),
         planned: false,
@@ -116,6 +118,8 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
     assert_eq!(
         read(&w, &six),
         vec![IssueWorkflow {
+            agents: Default::default(),
+            agents_commit: None,
             issue: six.clone(),
             stages: Some(WorkflowStages::from_values(vec![json!({"name": "review"})])),
             planned: true,
@@ -143,6 +147,8 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
         .expect("taken")
         .expect("an event");
     let kept = IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: six.clone(),
         stages: Some(WorkflowStages::from_values(stages())),
         planned: false,
@@ -518,6 +524,8 @@ fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
         assert_eq!(serde_json::to_string(&command).expect("json"), read);
     }
     let workflow = IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: issue("p1", "6"),
         stages: None,
         planned: false,
@@ -868,6 +876,7 @@ fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form
         } else {
             world()
         };
+        runtimes(&mut w, "hex");
         let mut logged = Vec::new();
         let mut raw = vec![
             json!({
@@ -943,6 +952,7 @@ fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form
     }
 
     let mut w = project_world(&six, "[[stage]]\nname='draft'\n[[stage]]\nname='polish'");
+    runtimes(&mut w, "hex");
     let swap = vec![
         json!({"name":"polish","renamed_from":"draft"}),
         json!({"name":"draft","renamed_from":"polish","after":"draft"}),
@@ -955,5 +965,153 @@ fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form
             {"name":"polish"}, {"name":"draft","after":"polish"},
             {"name":"review","reviewers":["vimes"],"after":["polish","draft"],"on_revise":"polish"}
         ])
+    );
+}
+
+fn runtimes(w: &mut World, default: &str) {
+    w.native_agents.insert("hex".into());
+    w.catalog.insert(
+        "runtime".into(),
+        crate::settings::Choice {
+            key: "runtime".into(),
+            allowed: vec!["hex".into(), "octavo".into()],
+            default: Some(default.into()),
+            takes: Default::default(),
+            accounts: vec![],
+            resumes: vec![],
+        },
+    );
+}
+
+#[test]
+fn workflow_roles_follow_the_selected_program_and_survive_reload() {
+    let six = issue("ankh", "6");
+    let mut w = project_world(&six, "[[stage]]\nname='plan'");
+    runtimes(&mut w, "octavo");
+    w.apply(&Event::ProjectFileRead {
+        project: six.project.clone(),
+        commit: "c0ffee".into(),
+        text: None,
+        briefs: [
+            (
+                crate::flow::FILE.into(),
+                "[project]\nagents='roles'\n[[stage]]\nname='inspect'\nreviewers=['carrot']".into(),
+            ),
+            ("roles/carrot.md".into(), "Check the rota".into()),
+        ]
+        .into(),
+    });
+    let edit = |stage| set(&six, Some(vec![stage]), true, 1);
+    for (name, stage) in [
+        ("vimes", json!({"name":"draft","agent":"vimes"})),
+        ("vimes", json!({"name":"draft","reviewers":["vimes"]})),
+        (
+            "vimes",
+            json!({"name":"draft","program":"hex","reviewers":[{"agent":"vimes","program":"octavo"}]}),
+        ),
+        (
+            "vimes",
+            json!({"name":"draft","reviewers":["carrot"],"arbiter":"vimes"}),
+        ),
+        ("../rota", json!({"name":"draft","agent":"../rota"})),
+        ("a/b", json!({"name":"draft","reviewers":["a/b"]})),
+        (
+            "-bell",
+            json!({"name":"draft","reviewers":["carrot"],"arbiter":"-bell"}),
+        ),
+    ] {
+        let mut logged = vec![];
+        let why = submit(&mut w, None, &edit(stage.clone()), &mut logged).unwrap_err();
+        assert!(
+            why.contains("draft") && why.contains(name) && logged.is_empty(),
+            "{stage}: {why}"
+        );
+    }
+    for stage in [
+        json!({"name":"draft","agent":"carrot"}),
+        json!({"name":"draft","agent":"plan-architect"}),
+        json!({"name":"draft","program":"hex","agent":"vimes"}),
+        json!({"name":"draft","reviewers":[{"agent":"vimes","program":"hex"}],"arbiter":"arbiter"}),
+    ] {
+        let command = edit(stage.clone());
+        assert!(w.workflow_read(&command).unwrap().is_none(), "{stage}");
+        assert_eq!(w.events(None, &command).unwrap().len(), 1, "{stage}");
+    }
+    let mut grouped = w.clone();
+    grouped.apply(&Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Watch".into(),
+        projects: vec![six.project.clone()],
+        areas: vec![],
+        milestones: vec![],
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: [(
+            Role::Reviewer,
+            crate::model::AgentSpec {
+                id: "watch".into(),
+                runtime: "hex".into(),
+                model: "octavo".into(),
+                effort: None,
+                escalate_to: None,
+            },
+        )]
+        .into(),
+    });
+    assert!(
+        grouped
+            .workflow_read(&edit(json!({"name":"inspect","reviewers":["vimes"]})))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        grouped
+            .workflow_read(&edit(
+                json!({"name":"inspect","reviewers":[{"agent":"vimes","program":"octavo"}]})
+            ))
+            .unwrap()
+            .is_some()
+    );
+    let roles = |count| {
+        edit(
+            json!({"name":"inspect","reviewers":(0..count).map(|n|format!("watch-{n}")).collect::<Vec<_>>()}),
+        )
+    };
+    assert!(w.workflow_read(&roles(33)).unwrap_err().contains("32"));
+    let many = w.workflow_read(&roles(5)).unwrap().unwrap();
+    let large = many
+        .files
+        .keys()
+        .map(|n| (n.clone(), "x".repeat(crate::workflow::ROLE_BYTES)))
+        .collect();
+    assert!(many.finish(&w, large).unwrap_err().contains("262144"));
+    let command = edit(json!({"name":"draft","agent":"vimes","brief":"Plan the shift"}));
+    let read = w.workflow_read(&command).unwrap().unwrap();
+    assert_eq!(read.files["vimes"].path, "roles/vimes.md");
+    for text in [String::new(), "x".repeat(crate::workflow::ROLE_BYTES + 1)] {
+        assert!(read.finish(&w, [("vimes".into(), text)].into()).is_err());
+    }
+    let raw = "---\nname: Watch\n---\nRead the ledger";
+    let event = read
+        .finish(&w, [("vimes".into(), raw.into())].into())
+        .unwrap();
+    let event: Event = serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
+    let replayed = w.replay_onto([&event]).0;
+    let mut loaded = World::from_loaded(replayed.objects(), Default::default());
+    assert_eq!(loaded.workflows, replayed.workflows);
+    assert_eq!(loaded.workflows[&six].agents["vimes"], raw);
+    assert!(loaded.workflow_read(&command).unwrap().is_none());
+    let notes = loaded.brief_notes_on(&six, std::slice::from_ref(&six.project), Role::Refiner);
+    assert!(
+        notes[0].1.contains("Read the ledger\n\nPlan the shift")
+            && !notes[0].1.contains("name: Watch"),
+        "{notes:?}"
+    );
+    run(&mut loaded, &set(&six, None, false, 2)).unwrap();
+    assert!(
+        loaded.workflows[&six].agents.is_empty() && loaded.workflows[&six].agents_commit.is_none()
     );
 }

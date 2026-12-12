@@ -382,6 +382,8 @@ fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
     let (mut vimes, mut carrot) = two(&fake);
     let set = |runs: bool, at_ms: u64| Event::WorkflowSet {
         workflow: IssueWorkflow {
+            agents: Default::default(),
+            agents_commit: None,
             issue: issue("2"),
             stages: None,
             planned: false,
@@ -847,6 +849,8 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         position: 0,
     };
     let workflow = IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: three.clone(),
         stages: None,
         planned: false,
@@ -1229,6 +1233,8 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
     let mut claimer = Claimer::new(Arc::clone(&store), clock);
     block_on(claimer.turn(&Wants::of(&world))).expect("claims");
     let set = |at_ms| IssueWorkflow {
+        agents: Default::default(),
+        agents_commit: None,
         issue: one.clone(),
         stages: None,
         planned: false,
@@ -1369,12 +1375,16 @@ fn progressing_on_one_daemon_reaches_its_peer_without_a_second_origin_notice() {
                     .is_ok()
             );
         }
+        store.hold();
         let mut request = Request::new(None, Command::Hold);
         request.client_id = Some("vimes-4".into());
         let (pending, reply) = Pending::new(request, Peer::Person);
         first.send(Input::Request(Box::new(pending))).await.unwrap();
-        for stream in [&mut local, &mut remote] {
-            for state in [CommandState::Pending, CommandState::Done] {
+        for state in [CommandState::Pending, CommandState::Done] {
+            if state == CommandState::Done {
+                store.release();
+            }
+            for stream in [&mut local, &mut remote] {
                 let line = tokio::time::timeout(std::time::Duration::from_secs(1), stream.recv())
                     .await
                     .unwrap()
@@ -1385,7 +1395,7 @@ fn progressing_on_one_daemon_reaches_its_peer_without_a_second_origin_notice() {
                     Reply::Progress {
                         progress: CommandProgress {
                             id: "vimes-4".into(),
-                            state
+                            state: state.clone()
                         },
                     }
                 );
